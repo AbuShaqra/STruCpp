@@ -83,7 +83,7 @@ describe("CONFIGURATION and RESOURCE globals", () => {
             options,
           ),
         ).toEqual([
-          "The initial values of the globals 'r' and 'b' depend on each other (R -> B -> R)",
+          "The initial values of the globals 'r' and 'b' depend on each other (r -> b -> r)",
           ...(constantOnly ? [refusal("b", "r"), refusal("r", "b")] : []),
         ]);
         expect(

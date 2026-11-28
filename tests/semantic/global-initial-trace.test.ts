@@ -98,7 +98,7 @@ END_FUNCTION
         ),
       ),
     ).toEqual([
-      "16:3 The initial values of the globals 'x' and 'y' depend on each other (X -> Y -> X)",
+      "16:3 The initial values of the globals 'x' and 'y' depend on each other (x -> y -> x)",
     ]);
   });
 
@@ -143,7 +143,7 @@ ${CFG_TAIL}`,
           ),
         ),
       ).toEqual([
-        "9:12 The initial values of the globals 'x' and 'c' depend on each other (X -> C -> X)",
+        "9:12 The initial values of the globals 'x' and 'c' depend on each other (x -> c -> x)",
       ]);
     },
   );

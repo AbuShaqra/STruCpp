@@ -1098,6 +1098,42 @@ END_PROGRAM${CFG_R}`).map.retainLayoutHash;
       );
     });
 
+    it("does not depend on the order of the additional sources", () => {
+      const MAIN = `VAR_GLOBAL RETAIN m0 : INT; END_VAR
+PROGRAM Main
+VAR RETAIN v : INT; END_VAR
+v := 1;
+END_PROGRAM
+CONFIGURATION C VAR_GLOBAL RETAIN cg : INT; END_VAR RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T : Main; END_RESOURCE END_CONFIGURATION
+`;
+      const A = {
+        source: "VAR_GLOBAL RETAIN a1 : INT; a2 : REAL; END_VAR",
+        fileName: "GVL_A.st",
+      };
+      const B = {
+        source: "VAR_GLOBAL RETAIN b1 : DINT; END_VAR",
+        fileName: "GVL_B.st",
+      };
+      const C = {
+        source: "VAR_GLOBAL RETAIN c1 : BOOL; END_VAR",
+        fileName: "aux/GVL_C.st",
+      };
+      const layout = (add: { source: string; fileName: string }[]) => {
+        const r = compile(MAIN, { fileName: "main.st", additionalSources: add });
+        expect(r.errors).toEqual([]);
+        return [
+          r.debugMap!.retainLayoutHash,
+          r.debugMap!.retainVars!.map((v) => v.path).join(" "),
+        ];
+      };
+      // The values development gave for one source and for sources in name order
+      expect(layout([])).toEqual(["eb0c067c", "CG M0 P1.V"]);
+      const sorted = ["967a3e7e", "CG M0 A1 A2 B1 C1 P1.V"];
+      expect(layout([A, B, C])).toEqual(sorted);
+      expect(layout([B, A, C])).toEqual(sorted);
+      expect(layout([C, B, A])).toEqual(sorted);
+    });
+
     it("changes when retained variables are reordered", () => {
       // Order is the blob's packing order, so a swap has to invalidate it.
       expect(hashOf("VAR RETAIN a : DINT; b : INT; END_VAR", "a := 1;")).not.toBe(
