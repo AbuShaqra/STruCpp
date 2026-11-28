@@ -21,6 +21,7 @@ import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
+import { exactIntegerValue } from "../literal-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
@@ -121,16 +122,19 @@ function serializeInitialValue(
   }
 }
 
-/** The value of an integer literal, optionally negated; undefined otherwise. */
-function integerLiteral(e: Expression): number | undefined {
-  if (e.kind === "LiteralExpression" && e.literalType === "INT") {
-    return typeof e.value === "number" ? e.value : undefined;
+/** An ARRAY TYPE's default list (`[11, 12]`, nested lists too) as ST text; undefined for anything else. */
+function serializeArrayDefault(
+  expr: Expression,
+  constant: (name: string) => string | undefined,
+): string | undefined {
+  if (expr.kind !== "ArrayLiteralExpression") {
+    return serializeInitialValue(expr, constant);
   }
-  if (e.kind === "UnaryExpression" && e.operator === "-") {
-    const v = integerLiteral(e.operand);
-    return v === undefined ? undefined : -v;
-  }
-  return undefined;
+  if (expr.fill === true || expr.fillRest !== undefined) return undefined;
+  const parts = expr.elements.map((e) => serializeArrayDefault(e, constant));
+  return parts.some((p) => p === undefined)
+    ? undefined
+    : `[${parts.join(", ")}]`;
 }
 
 /** The standard functions and conversions a serialized default may call. */
@@ -1259,8 +1263,23 @@ export function compileLibrary(
       }
       Object.assign(entry, aliasBase(t.definition));
       if (t.definition.kind === "SubrangeDefinition") {
-        const low = integerLiteral(t.definition.lowerBound);
-        if (low !== undefined) entry.subrangeLow = low;
+        const low = exactIntegerValue(t.definition.lowerBound);
+        if (low !== undefined) entry.subrangeLow = low.toString();
+        // A subrange's own default (`INT(4..8) := 6`), where its variables start
+        const text =
+          t.defaultValue !== undefined
+            ? serializeInitialValue(t.defaultValue, (name) =>
+                libraryConstantText(name, ast, 0),
+              )
+            : undefined;
+        if (text !== undefined) entry.defaultValue = text;
+      }
+      // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
+      if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
+        const text = serializeArrayDefault(t.defaultValue, (name) =>
+          libraryConstantText(name, ast, 0),
+        );
+        if (text !== undefined) entry.defaultValue = text;
       }
       // An alias TYPE's own default, so a consumer's variables start at it
       if (t.definition.kind === "TypeReference" && t.defaultValue) {

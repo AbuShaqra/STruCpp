@@ -1676,8 +1676,21 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
           element: t.elementTypeName.toUpperCase(),
         });
       }
-      if (typeof t.subrangeLow === "number" && !subrangeLows.has(key)) {
+      if (typeof t.subrangeLow === "string" && !subrangeLows.has(key)) {
         subrangeLows.set(key, integerLiteralExpression(t.subrangeLow));
+      }
+      // A subrange's or ARRAY type's own default (no baseType is recorded for those)
+      if (
+        typeof t.defaultValue === "string" &&
+        !defaults.has(key) &&
+        (typeof t.subrangeLow === "string" || t.arrayDimensions !== undefined)
+      ) {
+        const base =
+          t.arrayDimensions !== undefined && t.elementTypeName !== undefined
+            ? `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${t.elementTypeName}`
+            : "LINT";
+        const value = libraryTypeDefault(t.name, base, t.defaultValue);
+        if (value !== undefined) defaults.set(key, value);
       }
       if (t.kind !== "alias" || typeof t.baseType !== "string") continue;
       if (!aliasTargets.has(key)) {
@@ -1691,16 +1704,18 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   return { defaults, aliasTargets, arrays, subrangeLows };
 }
 
-/** An integer literal `n` (negated when below 0), as the AST builder writes one. */
-function integerLiteralExpression(n: number): Expression {
+/** The integer literal of decimal `text` (negated when below 0), as the AST builder writes one. */
+function integerLiteralExpression(text: string): Expression {
+  const negative = text.startsWith("-");
+  const digits = negative ? text.slice(1) : text;
   const literal: Expression = {
     kind: "LiteralExpression",
     sourceSpan: createDefaultSourceSpan(),
     literalType: "INT",
-    value: Math.abs(n),
-    rawValue: String(Math.abs(n)),
+    value: Number(digits),
+    rawValue: digits,
   };
-  return n < 0
+  return negative
     ? {
         kind: "UnaryExpression",
         sourceSpan: createDefaultSourceSpan(),

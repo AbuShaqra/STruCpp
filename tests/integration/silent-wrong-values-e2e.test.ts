@@ -24,6 +24,7 @@ import * as path from "path";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
+import { execSync } from "child_process";
 import {
   hasGpp,
   createPCH,
@@ -188,7 +189,58 @@ END_PROGRAM
 `,
     expected: "5 5 5 5 7",
   },
+  {
+    title:
+      "an operand read before a by-copy call keeps its value, a plain variable too",
+    count: 6,
+    source: `FUNCTION INC : INT VAR_IN_OUT x : DINT; END_VAR x := x + 10; INC := 1; END_FUNCTION
+FUNCTION FS : STRING VAR_IN_OUT q : STRING; END_VAR q := CONCAT(q, 'x'); FS := q; END_FUNCTION
+PROGRAM Main
+VAR n1, n2, n4, n6 : INT; s3 : STRING(10); sa : ARRAY[0..1] OF STRING(10); v : ARRAY[0..5] OF INT; END_VAR
+v[0] := n1 + INC(x := n1);
+v[1] := n2 * 100 + INC(x := n2);
+v[2] := BOOL_TO_INT(s3 = FS(q := s3));
+v[3] := INC(x := n4) + n4;
+v[4] := BOOL_TO_INT(sa[0] < FS(q := sa[0]));
+v[5] := (n6) - INC(x := n6);
+END_PROGRAM
+`,
+    expected: "1 1 0 11 1 -1",
+  },
+  {
+    title:
+      "a subrange STRUCT field and global start at the lower bound, ARRAY TYPE defaults inside STRUCTs",
+    count: 5,
+    source: `TYPE R : INT(3..9); END_TYPE
+TYPE A3 : ARRAY[0..2] OF R; END_TYPE
+TYPE A3D : ARRAY[0..2] OF INT := [21, 22, 23]; END_TYPE
+TYPE ST1 : STRUCT a : R; c : A3; d : A3D; END_STRUCT; END_TYPE
+VAR_GLOBAL gr : R; ga : ARRAY[0..1] OF R; END_VAR
+PROGRAM Main
+VAR_EXTERNAL gr : R; ga : ARRAY[0..1] OF R; END_VAR
+VAR s : ST1; v : ARRAY[0..4] OF INT; END_VAR
+v[0] := s.a; v[1] := s.c[2]; v[2] := s.d[1]; v[3] := gr; v[4] := ga[1];
+END_PROGRAM
+`,
+    expected: "3 3 22 3 3",
+  },
 ];
+
+/** True when g++ links an AddressSanitizer build here. */
+const hasAsan = ((): boolean => {
+  if (!hasGpp) return false;
+  try {
+    execSync(
+      "echo 'int main(){return 0;}' | g++ -fsanitize=address -x c++ - -o /dev/null",
+      {
+        stdio: "ignore",
+      },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+})();
 
 /** Print `v[0..count-1]` of Main, space-separated. */
 function mainPrinting(count: number): string {
@@ -349,5 +401,90 @@ END_PROGRAM
       mainCode: mainPrinting(8),
     });
     expect(out.trim()).toBe("0 3 -4 5 3 3 1 5");
+  });
+
+  it("a call result read beside a by-copy call is taken by value (call_result_access)", () => {
+    const r = compile(
+      `TYPE S : STRUCT n : INT; t : STRING(10); END_STRUCT; END_TYPE
+TYPE AR : ARRAY[0..3] OF INT; END_TYPE
+FUNCTION FSt : S VAR_IN_OUT q : STRING; END_VAR q := CONCAT(q, 'x'); FSt.n := 40; FSt.t := q; END_FUNCTION
+FUNCTION FAr : AR VAR_IN_OUT q : STRING; END_VAR q := CONCAT(q, 'x'); FAr[0] := 50; FAr[1] := 60; END_FUNCTION
+PROGRAM Main
+VAR a1, a2, a3 : STRING(10); v : ARRAY[0..2] OF INT; END_VAR
+v[0] := FSt(q := a1).n + LEN(a1);
+v[1] := FAr(q := a2)[1] + LEN(a2);
+v[2] := LEN(a3) + FAr(q := a3)[0];
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", features: ["+call_result_access"] },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "s16a_call_result_snapshot",
+      mainCode: mainPrinting(3),
+      extraFlags: hasAsan ? ["-fsanitize=address", "-g"] : [],
+    });
+    expect(out.trim()).toBe("41 61 50");
+  });
+
+  it("library subranges keep exact 64-bit bounds and their own defaults; a library ARRAY TYPE its default", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE
+  BL : LINT(-9223372036854775807..0);
+  BU : ULINT(18446744073709551000..18446744073709551615);
+  B53 : LINT(9007199254740993..9007199254740999);
+  RD : INT(4..8) := 6;
+  R : INT(3..9);
+  ARRX : ARRAY[0..1] OF INT := [11, 12];
+  SRT : STRUCT a : R; b : INT; END_STRUCT;
+END_TYPE
+`,
+          fileName: "lb64.st",
+        },
+      ],
+      {
+        name: "LB64",
+        version: "1.0.0",
+        namespace: "LB64",
+        globalConstants: {},
+      },
+    );
+    expect(lib.errors).toEqual([]);
+    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    const r = compile(
+      `PROGRAM Main
+VAR bl : BL; bu : BU; b53 : B53; rd : RD; ax : ARRX; sr : SRT; v : ARRAY[0..5] OF LREAL;
+  o1 : LINT; o2 : ULINT; o3 : LINT; END_VAR
+o1 := bl; o2 := bu; o3 := b53; v[0] := rd; v[1] := ax[1]; v[2] := sr.a;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [archive] },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "s16a_library_subrange_bounds",
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << p.O1.get() << " " << p.O2.get() << " " << p.O3.get() << " "
+            << +p.V[0] << " " << +p.V[1] << " " << +p.V[2] << std::endl;
+  return 0;
+}
+`,
+    });
+    expect(out.trim()).toBe(
+      "-9223372036854775807 18446744073709551000 9007199254740993 6 12 3",
+    );
   });
 });

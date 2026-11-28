@@ -2073,6 +2073,17 @@ inline T iec_subrange_store(const V& value, T lo, T hi, const char* name, iec_si
     return static_cast<T>(v);
 }
 
+/**
+ * The value of an operand evaluated before a call later in the same
+ * expression may write the variable it reads: a copy, so the call's write
+ * does not show through. A function block (polymorphic) is kept by reference.
+ */
+template<typename T, std::enable_if_t<!std::is_polymorphic<T>::value, int> = 0>
+inline T iec_snapshot(const T& v) { return v; }
+
+template<typename T, std::enable_if_t<std::is_polymorphic<T>::value, int> = 0>
+inline const T& iec_snapshot(const T& v) noexcept { return v; }
+
 namespace detail {
 template<typename A>
 constexpr auto subrange_array_count(int) -> decltype(A::total_size, size_t()) { return A::total_size; }

@@ -984,7 +984,7 @@ export class CodeGenerator {
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
   /** Lower bound of each library subrange TYPE whose archive records it. */
-  private librarySubrangeLows = new Map<string, number>();
+  private librarySubrangeLows = new Map<string, string>();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -1926,12 +1926,12 @@ export class CodeGenerator {
       fields?: Array<{ name: string; type: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
-      subrangeLow?: number;
+      subrangeLow?: string;
     }>,
   ): void {
     for (const t of types) {
       const nameUpper = t.name.toUpperCase();
-      if (typeof t.subrangeLow === "number") {
+      if (typeof t.subrangeLow === "string") {
         this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
       }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
@@ -8432,7 +8432,7 @@ export class CodeGenerator {
     if (this.sequencedBinaries.has(expr)) {
       const n = this.tempVarCounter++;
       const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
-      return `[&]{ const auto& __sql${n} = ${left}; const auto& __sqr${n} = ${right}; return ${body}; }()`;
+      return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
     }
     return this.binaryExpressionCpp(expr, left, right);
   }
@@ -11579,7 +11579,9 @@ export class CodeGenerator {
       if (!td) {
         // A library subrange starts at its lower bound, a library alias as its base
         const low = this.librarySubrangeLows.get(name);
-        if (low !== undefined) return `{${low}}`;
+        if (low !== undefined) {
+          return `{${formatIntegerLiteral(low, Number(low))}}`;
+        }
         const base = this.libraryAliasBases.get(name);
         if (base !== undefined && base !== name) {
           name = base;

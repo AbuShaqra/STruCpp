@@ -101,6 +101,21 @@ export function applyTypeDefaults(
     return;
   }
 
+  // STRUCT fields and globals, whose C++ storage starts at zero: a subrange
+  // one starts at its lower bound (POU members and locals already do)
+  const zeroStarting = new Set<VarDeclaration>();
+  for (const td of unit.types) {
+    if (td.definition.kind === "StructDefinition") {
+      for (const f of td.definition.fields) zeroStarting.add(f);
+    }
+  }
+  for (const block of [
+    ...unit.globalVarBlocks,
+    ...unit.configurations.flatMap((c) => c.varBlocks),
+  ]) {
+    for (const d of block.declarations) zeroStarting.add(d);
+  }
+
   walkAST(unit, (node): boolean => {
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
     // the caller; neither owns storage to initialise.
@@ -128,7 +143,10 @@ export function applyTypeDefaults(
       const defaultValue =
         shape !== undefined
           ? arrayFill(shape, shapes, decl.sourceSpan)
-          : resolveDefault(decl.type.name, defaults, aliasTargets);
+          : (resolveDefault(decl.type.name, defaults, aliasTargets) ??
+            (zeroStarting.has(decl) && decl.type.arrayDimensions === undefined
+              ? subrangeLow(decl.type.name, shapes)
+              : undefined));
       if (defaultValue) decl.initialValue = defaultValue;
     }
     return true;
@@ -249,6 +267,14 @@ function elementDefault(
       ? arrayFill(arr, shapes, span, depth + 1)
       : undefined;
   }
+  return subrangeLow(typeName, shapes);
+}
+
+/** The lower bound of the subrange `typeName` is (through aliases); undefined for 0 or another type. */
+function subrangeLow(
+  typeName: string,
+  shapes: TypeShapes,
+): Expression | undefined {
   let current = typeName.toUpperCase();
   for (let d = 0; d < MAX_ALIAS_DEPTH; d++) {
     const low = shapes.subrangeLows.get(current);
