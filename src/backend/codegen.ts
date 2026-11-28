@@ -11463,7 +11463,6 @@ export class CodeGenerator {
     return undefined;
   }
 
-  /** Member `field` of type `typeName` is a by-reference VAR_IN_OUT. */
   /** `field` of the project FB (or a base) or STRUCT `typeName` is a REFERENCE TO. */
   private isReferenceMember(
     typeName: string | undefined,
@@ -11504,6 +11503,7 @@ export class CodeGenerator {
     return false;
   }
 
+  /** Member `field` of type `typeName` is a by-reference VAR_IN_OUT. */
   private isRefInOutMember(
     typeName: string | undefined,
     field: string,

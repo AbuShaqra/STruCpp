@@ -51,6 +51,20 @@ END_PROGRAM
     });
   }
 
+  it("--strict types ADD and SUB of dates and times by their Table 35 result", () => {
+    const d = diags(
+      `PROGRAM P
+VAR o1 : TOD; o2 : TOD; d1 : DATE; d2 : DATE; t : TIME; l : LINT; END_VAR
+l := TIME_TO_LINT(SUB(o1, o2));
+l := TIME_TO_LINT(SUB(d1, d2));
+t := MAX(SUB(o1, o2), T#1s);
+END_PROGRAM
+`,
+      { strict: true },
+    );
+    expect(d.errors).toEqual([]);
+  });
+
   it("a FUNCTION of the sources named like a typed name is that FUNCTION", () => {
     expect(
       diags(`FUNCTION SUB_DT_DT : INT
@@ -119,6 +133,21 @@ END_PROGRAM
     ).toEqual([]);
   });
 
+  it("a METHOD or ACTION of the block named like a standard function may store a member", () => {
+    for (const callee of [
+      "METHOD CONCAT : STRING\nVAR_INPUT a : STRING; b : STRING; END_VAR\nm := 9; CONCAT := a;\nEND_METHOD",
+      "ACTION CONCAT:\nm := 9;\nEND_ACTION",
+    ]) {
+      const source = FB("s := CONCAT('a', 'b');").replace(
+        "END_FUNCTION_BLOCK",
+        `${callee}\nEND_FUNCTION_BLOCK`,
+      );
+      expect(
+        diags(source, opts).errors.map((e) => e.replace(/^\d+: /, "")),
+      ).toEqual([refused]);
+    }
+  });
+
   it("a REFERENCE local declared through a TYPE alias may store any member", () => {
     expect(
       diags(FB("VAR r : RefInt := REF(p^); END_VAR\nr := 7;"), opts).errors,
@@ -141,9 +170,9 @@ FC := 1;
 END_FUNCTION
 PROGRAM P
 VAR a : ARRAY[0..2] OF INT; x : INT; END_VAR
-x := FO(1, o => a);
-x := FO(1);
-x := FC(0);
+x := FO(n := 1, o => a);
+x := FO(n := 1);
+x := FC(n := 0);
 END_PROGRAM
 `;
   const message =
@@ -153,6 +182,31 @@ END_PROGRAM
     expect(d.errors).toEqual([]);
     expect(d.warnings).toEqual([message]);
   });
+  it("does not fire where the store is not certain", () => {
+    const F = `FUNCTION FS : INT
+VAR_INPUT c : BOOL; END_VAR
+VAR_OUTPUT a : ARRAY[*] OF INT; END_VAR
+BODY
+FS := 1;
+END_FUNCTION
+PROGRAM P
+VAR arr : ARRAY[0..3] OF INT; r : INT; END_VAR
+CALL;
+END_PROGRAM
+`;
+    for (const [body, call] of [
+      ["a[0] := 5;", "r := FS(TRUE, arr)"],
+      ["a[0] := 5;", "r := FS(EN := FALSE, c := TRUE)"],
+      ["IF c THEN RETURN; END_IF;\na[0] := 5;", "r := FS(c := TRUE)"],
+    ]) {
+      for (const mode of [{}, { strict: true }, { dialect: "iec-3" }]) {
+        const d = diags(F.replace("BODY", body!).replace("CALL", call!), mode);
+        expect(d.errors).toEqual([]);
+        expect(d.warnings).toEqual([]);
+      }
+    }
+  });
+
   it("is an error under --strict and iec-3", () => {
     expect(diags(SRC, { strict: true }).errors).toEqual([message]);
     expect(diags(SRC, { dialect: "iec-3" }).errors).toEqual([message]);

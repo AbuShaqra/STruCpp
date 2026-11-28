@@ -612,6 +612,46 @@ END_PROGRAM
       ).toBe("2 2 1");
     });
 
+    it("a library FUNCTION named like a Table 35 typed name is that FUNCTION", () => {
+      const lib = compileStlib(
+        [
+          {
+            source: `FUNCTION SUB_DT_DT : DINT
+VAR_INPUT IN1 : DT; IN2 : DT; END_VAR
+SUB_DT_DT := 42;
+END_FUNCTION
+FUNCTION ADD_TOD_TIME : TOD
+VAR_INPUT IN1 : TOD; IN2 : TIME; END_VAR
+ADD_TOD_TIME := TOD#12:00:00;
+END_FUNCTION
+`,
+            fileName: "L35.st",
+          },
+        ],
+        {
+          name: "L35",
+          version: "1.0.0",
+          namespace: "l35",
+          dependencies: BUNDLED,
+        },
+      );
+      expect(lib.errors).toEqual([]);
+      const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+      expect(
+        build(
+          `PROGRAM MAIN
+VAR A : DINT; x : DT; o : TOD; T : TOD; END_VAR
+T := ADD_TOD_TIME(o, T#1s);
+A := SUB_DT_DT(x, x);
+END_PROGRAM
+`,
+          [],
+          '(long long)p.A << " " << TOD_TO_MS(p.T)',
+          [...BUNDLED, archive],
+        ),
+      ).toBe("42 43200000");
+    });
+
     it("a test variable hiding a list global reaches the global as LIST.x", () => {
       const { stdout, exitCode } = runE2ETestPipeline({
         sourceST:

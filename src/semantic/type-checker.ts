@@ -4010,6 +4010,14 @@ export class TypeChecker {
       return undefined;
     }
     if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
+    // A library FUNCTION of the name is that FUNCTION
+    const declared = this.symbolTables.lookupFunction(nameUpper);
+    if (
+      declared !== undefined &&
+      declared.libraryName !== STD_FUNCTIONS_LIBRARY
+    ) {
+      return undefined;
+    }
     if (this.ownMethod(nameUpper)) return undefined;
     const args = stripEnEno(expr.arguments);
     const named = (n: string): Argument | undefined =>
@@ -7992,10 +8000,15 @@ export class TypeChecker {
         if (!this.isVariableLengthType(decl.type)) continue;
         for (const n of decl.names) {
           const upper = n.toUpperCase();
-          const bound = expr.arguments.some(
-            (a) => a.isOutput && a.name?.toUpperCase() === upper,
+          // Unproven: an output capture of it, a positional argument (it may
+          // bind it) or an EN input (the call may not run)
+          const unproven = expr.arguments.some(
+            (a) =>
+              (a.isOutput && a.name?.toUpperCase() === upper) ||
+              a.name === undefined ||
+              a.name.toUpperCase() === "EN",
           );
-          if (bound || !this.alwaysStoresInto(fn.body, upper)) continue;
+          if (unproven || !this.alwaysStoresInto(fn.body, upper)) continue;
           const message = `'${fn.name}' always stores into its VAR_OUTPUT ARRAY[*] '${n}', which this call leaves unbound: the store faults at run time; bind it to an array with an output capture`;
           const span = expr.sourceSpan;
           if (this.strict || this.inOutErrors) {
@@ -8008,10 +8021,17 @@ export class TypeChecker {
     }
   }
 
-  /** A top-level statement of `body` before any RETURN assigns `upper` (whole or a part). */
+  /**
+   * A top-level statement of `body` assigns `upper` (whole or a part) with no
+   * RETURN before it, also none nested in an earlier statement.
+   */
   private alwaysStoresInto(body: readonly Statement[], upper: string): boolean {
     for (const statement of body) {
-      if (statement.kind === "ReturnStatement") return false;
+      let returns = false;
+      walkAST(statement, (node) => {
+        if (node.kind === "ReturnStatement") returns = true;
+      });
+      if (returns) return false;
       if (statement.kind !== "AssignmentStatement") continue;
       const target = statement.target;
       if (
@@ -8098,11 +8118,14 @@ export class TypeChecker {
     locals: ReadonlySet<string>,
     members: ReadonlyMap<string, string>,
     seen = new Set<string>(),
+    methods?: ReadonlySet<string>,
   ): boolean {
     const upper = call.functionName.toUpperCase();
     if (call.instance !== undefined || upper.includes(".")) return false;
     // An FB instance called by name (a local or member) runs its body
     if (locals.has(upper) || members.has(upper)) return false;
+    // A METHOD or ACTION of the block (own, inherited, or of a library base)
+    if (methods === undefined || methods.has(upper)) return false;
     if (call.arguments.some((a) => a.isOutput)) return false;
     let addressed = false;
     for (const a of call.arguments) {
@@ -8173,6 +8196,7 @@ export class TypeChecker {
               new Set(),
               new Map(),
               seen,
+              new Set(),
             )
           ) {
             pure = false;
@@ -8183,6 +8207,23 @@ export class TypeChecker {
       });
     }
     return pure;
+  }
+
+  /**
+   * The upper-case METHOD and ACTION names of `chain` (base first, project blocks);
+   * undefined when its base extends a block outside the project, whose
+   * methods are not listed here.
+   */
+  private chainMethodNames(
+    chain: readonly FunctionBlockDeclaration[],
+  ): Set<string> | undefined {
+    const root = chain[0];
+    if (root?.extends !== undefined) return undefined;
+    return new Set(
+      chain.flatMap((fb) =>
+        [...fb.methods, ...fb.actions].map((m) => m.name.toUpperCase()),
+      ),
+    );
   }
 
   /** `type` is a REFERENCE TO or a pointer, directly or through TYPE aliases. */
@@ -8241,6 +8282,8 @@ export class TypeChecker {
     }
     const written = new Set<string>();
     let everything = false;
+    // Methods of the chain; undefined (any name may be one) under a library base
+    const methods = this.chainMethodNames(chain);
     for (const { method } of fbInitChain(fbs, upper)) {
       const locals = new Set(
         method.varBlocks.flatMap((b) =>
@@ -8262,6 +8305,8 @@ export class TypeChecker {
                 node as FunctionCallExpression,
                 locals,
                 members,
+                undefined,
+                methods,
               )) ||
             node.kind === "MethodCallExpression"
           ) {
@@ -16583,7 +16628,9 @@ export class TypeChecker {
       case "FunctionCallExpression": {
         // MAX(-1, s) takes its type from s, not from the literal. A still-generic
         // result (LIMIT, SEL, MUX) stays unchecked: this wave adds no rejections.
+        // Table 35 arithmetic (SUB(tod, tod) is a TIME) has its own result type.
         if (
+          expr.durationOperator !== undefined ||
           expr.resolvedType?.typeKind !== "elementary" ||
           isGenericGroupType(expr.resolvedType)
         ) {
