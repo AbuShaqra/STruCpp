@@ -1622,6 +1622,39 @@ export class TypeChecker {
    * back to the FB symbol's registered inputs/outputs/inouts/locals fixes the root
    * cause: `rmp.DN` now resolves to its real `BOOL` type.
    */
+  /** The declared type of a member of a library FB (its library bases included). */
+  private libraryMemberDeclaredType(
+    typeName: string,
+    fieldName: string,
+  ): TypeReference | undefined {
+    const fu = fieldName.toUpperCase();
+    const seen = new Set<string>();
+    let fb = this.symbolTables.lookupFunctionBlock(typeName);
+    while (
+      fb !== undefined &&
+      fb.libraryName !== undefined &&
+      !seen.has(fb.name.toUpperCase())
+    ) {
+      seen.add(fb.name.toUpperCase());
+      for (const m of [
+        ...fb.inputs,
+        ...fb.outputs,
+        ...fb.inouts,
+        ...fb.locals,
+      ]) {
+        if (m.name.toUpperCase() === fu) {
+          return m.declaration?.type as TypeReference | undefined;
+        }
+      }
+      const base = fb.declaration.extends;
+      fb =
+        base === undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(base);
+    }
+    return undefined;
+  }
+
   private resolveFieldTypeAnywhere(
     typeName: string,
     fieldName: string,
@@ -2067,9 +2100,7 @@ export class TypeChecker {
         t.definition.kind === "StructDefinition" ? t.definition.fields : [],
       ),
     );
-    this.fieldDefaultValues = new Set(
-      [...fieldDecls].flatMap((d) => (d.initialValue ? [d.initialValue] : [])),
-    );
+
     const visit = (root: ASTNode, context: string | undefined): void =>
       walkAST(root, (node) => {
         if (node.kind !== "VarDeclaration") return;
@@ -2126,7 +2157,7 @@ export class TypeChecker {
       if (t.defaultValue && t.definition.kind === "TypeReference") {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
-          this.refuseElementOfOtherKind(t.name, t.defaultValue);
+          this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
         }
       }
       if (t.defaultValue) {
@@ -2198,6 +2229,20 @@ export class TypeChecker {
         el.value = this.ltimeElementIntoTime(field.type, el.value);
         continue;
       }
+      // A library block's member (`t : TON := (PT := 5)`): checked as a field
+      const libraryMember = this.libraryMemberDeclaredType(upper, el.name);
+      if (libraryMember !== undefined) {
+        this.checkInitializerElements(
+          {
+            ...libraryMember,
+            referenceKind: libraryMember.referenceKind ?? "none",
+          },
+          el.value,
+          context,
+          true,
+        );
+        continue;
+      }
       if (this.resolveFieldTypeAnywhere(upper, el.name) !== undefined) continue;
       const memberUpper = el.name.toUpperCase();
       let what: string | undefined;
@@ -2225,28 +2270,44 @@ export class TypeChecker {
   }
 
   /**
-   * An array or structure initializer element whose elementary type is of
-   * another kind than its elementary target (a STRING or CHAR, a WSTRING or
-   * WCHAR, a duration, a date, a time of day, a date and time, or a number,
-   * bit string or BOOL): `(t :=
-   * 'abc')` into a TIME. Refused as the scalar initial value is.
+   * An array, STRUCT or FB initializer element, a STRUCT field's default or a
+   * TYPE's default whose elementary type is of another kind than its target.
+   * A STRING or WSTRING beside any other kind, and a date, time of day, date
+   * and time or duration beside another of these, is refused in every mode,
+   * as is a duration literal that does not fit an integer target. A number,
+   * bit string or BOOL beside a duration or date kind, a CHAR into an integer
+   * or bit string and a CHAR into a STRING become the conversion
+   * (`LTIME_TO_DINT`, `CHAR_TO_STRING`): a warning by default, an error under
+   * iec-3 and --strict, as the assignment is there. A number into a DATE is
+   * refused, but kept unconverted as a TYPE default.
    */
   private refuseElementOfOtherKind(
     targetName: string,
     value: Expression,
+    typeDefault = false,
   ): void {
-    const kindOf = (name: string): string | undefined => {
-      const upper = canonicalElementaryName(this.elementaryAliasName(name));
+    const shortName = (upper: string): string =>
+      ({
+        TIME_OF_DAY: "TOD",
+        DATE_AND_TIME: "DT",
+        LTIME_OF_DAY: "LTOD",
+        LDATE_AND_TIME: "LDT",
+      })[upper] ?? upper;
+    const kindOf = (upper: string): string | undefined => {
       if (ELEMENTARY_TYPES[upper] === undefined) return undefined;
-      if (upper === "STRING" || upper === "CHAR") return "string";
-      if (upper === "WSTRING" || upper === "WCHAR") return "wstring";
-      if (upper === "TIME" || upper === "LTIME") return "duration";
-      if (upper === "DATE" || upper === "LDATE") return "date";
-      if (upper === "TOD" || upper === "LTOD") return "tod";
-      if (upper === "DT" || upper === "LDT") return "dt";
+      const short = shortName(upper);
+      if (short === "STRING" || short === "WSTRING") return short;
+      if (short === "CHAR" || short === "WCHAR") return "char";
+      if (short === "TIME" || short === "LTIME") return "duration";
+      if (short === "DATE" || short === "LDATE") return "date";
+      if (short === "TOD" || short === "LTOD") return "tod";
+      if (short === "DT" || short === "LDT") return "dt";
       return "number";
     };
-    const targetKind = kindOf(targetName);
+    const target = canonicalElementaryName(
+      this.elementaryAliasName(targetName),
+    );
+    const targetKind = kindOf(target);
     if (targetKind === undefined || this.reportedCharValues.has(value)) return;
     // Typed without resolving the expression (that would retype it for
     // codegen): a literal, or a bare constant or variable name
@@ -2274,43 +2335,74 @@ export class TypeChecker {
       }
     }
     if (valueName === undefined) return;
-    const valueType = ELEMENTARY_TYPES[canonicalElementaryName(valueName)];
-    if (valueType === undefined) return;
-    const valueKind = kindOf(valueName);
-    if (valueKind === undefined) return;
-    const target = canonicalElementaryName(
-      this.elementaryAliasName(targetName),
-    );
     const source = canonicalElementaryName(this.elementaryAliasName(valueName));
-    // A CHAR into a STRING is refused as its assignment is; a STRUCT field's
-    // default of one builds and keeps its value.
-    const charIntoString =
-      ((target === "STRING" && source === "CHAR") ||
-        (target === "WSTRING" && source === "WCHAR")) &&
-      !this.fieldDefaultValues.has(value);
-    if (valueKind === targetKind && !charIntoString) return;
-    // --strict words an integer for a duration as its assignment does
-    if (
-      this.strict &&
-      targetKind === "duration" &&
-      this.isIntegerType(valueType)
-    ) {
-      this.addError(
-        target === "LTIME"
-          ? "An integer cannot be used as LTIME; write an LTIME literal such as LTIME#100ms"
-          : `An integer cannot be used as ${targetName.toUpperCase()}; write a TIME literal such as T#100ms`,
-        value.sourceSpan.startLine,
-        value.sourceSpan.startCol,
-        value.sourceSpan.file,
+    const valueType = ELEMENTARY_TYPES[source];
+    const valueKind = kindOf(source);
+    if (valueType === undefined || valueKind === undefined) return;
+    if (valueKind === targetKind) return;
+    const span = value.sourceSpan;
+    const refuse = (message: string): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    const from = shortName(source);
+    const to = shortName(target);
+    const temporal = (k: string): boolean =>
+      k === "duration" || k === "date" || k === "tod" || k === "dt";
+    const convertible =
+      (valueKind === "char" &&
+        (targetKind === "number" ||
+          (to === "STRING" && from === "CHAR") ||
+          (to === "WSTRING" && from === "WCHAR"))) ||
+      (valueKind === "number" && temporal(targetKind)) ||
+      (temporal(valueKind) && targetKind === "number");
+    if (!convertible) {
+      refuse(
+        `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
       );
       return;
     }
-    this.addError(
-      `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
+    // A duration literal whose value the integer target cannot hold
+    const range = integerTypeRange(
+      { BYTE: "USINT", WORD: "UINT", DWORD: "UDINT", LWORD: "ULINT" }[to] ?? to,
     );
+    if (
+      range !== undefined &&
+      value.kind === "LiteralExpression" &&
+      (from === "TIME" || from === "LTIME")
+    ) {
+      const ns = exactTimeLiteralNanoseconds(String(value.value));
+      const units = from === "TIME" ? ns / 1000000n : ns;
+      if (units < range.min || units > range.max) {
+        refuse(
+          `The value of ${value.rawValue} (${String(units)}) does not fit ${targetName.toUpperCase()}`,
+        );
+        return;
+      }
+    }
+    const conversion = `${from}_TO_${to}`;
+    // A number's conversion to a DATE keeps whole days: an element of one
+    // (failed in C++ before) is refused, a TYPE default keeps its raw value
+    const rawDate = valueKind === "number" && targetKind === "date";
+    if (
+      (rawDate && !typeDefault) ||
+      this.stdRegistry?.resolveConversion(conversion) === undefined
+    ) {
+      refuse(
+        `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
+      );
+      return;
+    }
+    const message =
+      this.strict && valueKind === "number" && targetKind === "duration"
+        ? to === "LTIME"
+          ? "An integer cannot be used as LTIME; write an LTIME literal such as LTIME#100ms"
+          : `An integer cannot be used as ${targetName.toUpperCase()}; write a TIME literal such as T#100ms`
+        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}`;
+    if (this.strict || this.inOutErrors) {
+      refuse(message);
+      return;
+    }
+    this.addWarning(message, span.startLine, span.startCol, span.file);
+    if (!rawDate) this.convertInPlace(value, conversion, target);
   }
 
   /**
@@ -2389,6 +2481,15 @@ export class TypeChecker {
    * declaration included) sees the conversion.
    */
   private convertLtimeInPlace(value: Expression): void {
+    this.convertInPlace(value, "LTIME_TO_TIME", "TIME");
+  }
+
+  /** `value` becomes `conversion(value)` in place, typed `resultType` (see convertLtimeInPlace). */
+  private convertInPlace(
+    value: Expression,
+    conversion: string,
+    resultType: string,
+  ): void {
     const span = value.sourceSpan;
     const original = { ...value } as Expression;
     const node = value as unknown as Record<string, unknown>;
@@ -2396,7 +2497,7 @@ export class TypeChecker {
     const call: FunctionCallExpression = {
       kind: "FunctionCallExpression",
       sourceSpan: span,
-      functionName: "LTIME_TO_TIME",
+      functionName: conversion,
       arguments: [
         {
           kind: "Argument",
@@ -2406,8 +2507,8 @@ export class TypeChecker {
         },
       ],
     };
-    const time = ELEMENTARY_TYPES["TIME"];
-    if (time !== undefined) call.resolvedType = time;
+    const type = ELEMENTARY_TYPES[resultType];
+    if (type !== undefined) call.resolvedType = type;
     Object.assign(node, call);
   }
 
@@ -6535,8 +6636,14 @@ export class TypeChecker {
       );
       return undefined;
     }
+    // A METHOD of the block wins over a member of its name (`pa^.X()`)
+    const ownMethod = this.lookupChainMethod(
+      owner.name.toUpperCase(),
+      expr.methodName,
+    );
     const member =
-      owner.referenceKind === "none"
+      owner.referenceKind === "none" &&
+      (ownMethod === undefined || ownMethod === "missing")
         ? this.lookupMember(owner.name, expr.methodName)
         : undefined;
     if (member !== undefined && object.callResult === true) {
@@ -15072,9 +15179,6 @@ export class TypeChecker {
     return "refused";
   }
 
-  /** The initial values of STRUCT field declarations (see refuseElementOfOtherKind). */
-  private fieldDefaultValues = new Set<Expression>();
-
   /** Indices already checked by refuseEnumIndex. */
   private checkedEnumIndices = new WeakSet<Expression>();
 
@@ -15084,13 +15188,18 @@ export class TypeChecker {
     this.checkedEnumIndices.add(index);
     const type = index.resolvedType;
     // `a[ADR(x)]`: an address is no index (the C++ subscript takes an integer)
-    // Without pointer_to ADR is refused already; a user FUNCTION ADR is no address
-    if (
+    // A REF_TO is refused in every dialect; an ADR form or a POINTER TO only
+    // with pointer_to (refused already without it), a user FUNCTION ADR's call never
+    const inner = unparenthesized(index);
+    const refTo =
+      inner.kind === "RefExpression" ||
+      (inner.kind === "VariableExpression" &&
+        this.declaredReferenceShape(inner, scope)?.chain[0] === "ref_to");
+    const pointer =
       this.features.has("pointer_to") &&
-      this.findUserFunction("ADR") === undefined &&
-      (this.isAddressValue(index, scope) ||
-        unparenthesized(index).kind === "RefExpression")
-    ) {
+      !(isAddressOf(inner) && this.findUserFunction("ADR") !== undefined) &&
+      this.isAddressValue(index, scope);
+    if (refTo || pointer) {
       this.addError(
         "Array index must be an integer, got an address; convert it explicitly",
         index.sourceSpan.startLine,

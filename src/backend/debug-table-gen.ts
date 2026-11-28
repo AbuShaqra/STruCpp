@@ -43,10 +43,8 @@ import {
 } from "../semantic/type-utils.js";
 import { formatArrayElementAccess } from "./codegen-utils.js";
 import {
-  libraryMemberFunctionNames,
   mangledMemberName,
   memberFunctionNamesByFB,
-  type LibraryClassLookup,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
@@ -497,20 +495,7 @@ export function generateDebugTable(
    * FB type name → upper-cased member function names of its class, as
    * `CodeGenerator` renames members by (member-mangling.ts).
    */
-  const libraryClasses: LibraryClassLookup = {
-    methodNames: (upper) => {
-      const sym = symbolTables.lookupFunctionBlock(upper);
-      if (sym?.libraryName === undefined) return undefined;
-      return sym.libraryMethods?.()?.map((m) => m.name.toUpperCase());
-    },
-    baseOf: (upper) => {
-      const sym = symbolTables.lookupFunctionBlock(upper);
-      return sym?.libraryName === undefined
-        ? undefined
-        : sym.declaration.extends?.toUpperCase();
-    },
-  };
-  const fbInterfaceMethods = memberFunctionNamesByFB(ast, libraryClasses);
+  const fbInterfaceMethods = memberFunctionNamesByFB(ast);
 
   // Buckets of entries — grown in order, flushed at program boundary or size cap.
   const arrays: Entry[][] = [[]];
@@ -769,7 +754,9 @@ export function generateDebugTable(
     /** A member's path step and C++ member, qualified when a derived block hides it. */
     const step = (member: string, cppMember: string): [string, string] =>
       hiddenBy.has(member) ||
-      (hiddenByMethods.has(member) && ownFunctions?.has(member) !== true)
+      (hiddenByMethods.has(member) &&
+        ownFunctions?.has(member) !== true &&
+        cppMember.toUpperCase() === member)
         ? [`${name}::${member}`, `${name}::${cppMember}`]
         : [member, cppMember];
     const base = fbSym.declaration.extends;
@@ -1361,11 +1348,7 @@ export function generateDebugTable(
       shadowingNames,
       memberFunctions:
         ownerTypeName !== undefined
-          ? (fbInterfaceMethods.get(ownerTypeName.toUpperCase()) ??
-            libraryMemberFunctionNames(
-              ownerTypeName.toUpperCase(),
-              libraryClasses,
-            ))
+          ? fbInterfaceMethods.get(ownerTypeName.toUpperCase())
           : undefined,
     });
 

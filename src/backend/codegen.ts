@@ -117,7 +117,6 @@ import {
   translateIECString,
 } from "./codegen-utils.js";
 import {
-  libraryMemberFunctionNames,
   mangledMemberName,
   memberFunctionNamesByFB,
   needsMemberMangling,
@@ -964,6 +963,9 @@ export class CodeGenerator {
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
+  /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
+  private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
+    new Map();
 
   /** Library functions by upper-cased name, and their parsed declarations. */
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
@@ -2103,6 +2105,18 @@ export class CodeGenerator {
         );
       }
       for (const fb of archive.manifest.functionBlocks) {
+        // Its own members by upper-cased name, with the C++ name its archive records
+        this.libraryMemberCppNames.set(
+          fb.name.toUpperCase(),
+          new Map(
+            [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...(fb.locals ?? []),
+            ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
+          ),
+        );
         const methods = libraryMethodDeclarations(fb, stringDefault);
         if (methods !== undefined && methods.length > 0) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
@@ -9141,7 +9155,12 @@ export class CodeGenerator {
       ownerType !== undefined && this.isInterfaceType(ownerType)
         ? `itf_ref(${obj})`
         : obj;
-    return `${receiver}.${resolvedName}(${args})`;
+    // A variable of a derived class hides an inherited METHOD of its name
+    const qualifier =
+      ownerType !== undefined && !this.isInterfaceType(ownerType)
+        ? this.inheritedMethodQualifier(ownerType, expr.methodName)
+        : "";
+    return `${receiver}.${qualifier}${resolvedName}(${args})`;
   }
 
   /**
@@ -10013,7 +10032,11 @@ export class CodeGenerator {
       ) {
         // THIS.M(), or MAIN.M() inside MAIN (the only place the analyzer
         // lets a program's method be called from)
-        return `this->${resolvedMethod}(${args.join(", ")})`;
+        const qualifier = this.inheritedMethodQualifier(
+          this.currentFBName,
+          methodName,
+        );
+        return `this->${qualifier}${resolvedMethod}(${args.join(", ")})`;
       } else if (prefix.toUpperCase() === "SUPER" && this.currentFBExtends) {
         return `${this.currentFBExtends}::${resolvedMethod}(${args.join(", ")})`;
       } else {
@@ -10055,7 +10078,11 @@ export class CodeGenerator {
                       "reference_to"
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
-        return `${receiver}.${resolvedMethod}(${args.join(", ")})`;
+        const qualifier =
+          ownerType !== undefined && !this.isInterfaceType(ownerType)
+            ? this.inheritedMethodQualifier(ownerType, methodName)
+            : "";
+        return `${receiver}.${qualifier}${resolvedMethod}(${args.join(", ")})`;
       }
     }
 
@@ -10085,7 +10112,11 @@ export class CodeGenerator {
         expr.arguments,
         expr.sourceSpan,
       );
-      return `${expr.functionName}(${bound.join(", ")})`;
+      const qualifier = this.inheritedMethodQualifier(
+        this.currentFBName,
+        expr.functionName,
+      );
+      return `${qualifier}${expr.functionName}(${bound.join(", ")})`;
     }
 
     // A user FUNCTION wins over an operator or standard function of its name,
@@ -12702,46 +12733,64 @@ export class CodeGenerator {
    */
   private addInheritedMangledNames(): void {
     if (this.currentFBName === undefined || !this.ast) return;
-    const seen = new Set<string>();
-    const fbs = this.ast.functionBlocks;
-    const own = fbs.find(
-      (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
-    );
-    let current = own?.extends?.toUpperCase();
+    const own = this.currentFBName.toUpperCase();
     const found: Array<[string, string]> = [];
+    const seen = new Set<string>([own]);
+    // METHODs of the classes walked so far, which hide a base member of their name
+    const methodsBelow = new Set<string>();
+    const ownFb = this.ast.functionBlocks.find(
+      (f) => f.name.toUpperCase() === own,
+    );
+    for (const m of ownFb?.methods ?? [])
+      methodsBelow.add(m.name.toUpperCase());
+    let current = this.baseOfFB(own);
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
-      const name: string = current;
-      const fb = fbs.find((f) => f.name.toUpperCase() === name);
-      if (!fb) break;
-      const ctx = {
-        isUserDefinedType: (t: string): boolean => this.isUserDefinedType(t),
-        shadowingNames: this.shadowingNames(),
-        memberFunctions: this.memberFunctionNamesOf(fb.name),
-      };
-      for (const block of fb.varBlocks) {
-        if (
-          block.blockType !== "VAR" &&
-          block.blockType !== "VAR_INPUT" &&
-          block.blockType !== "VAR_OUTPUT" &&
-          block.blockType !== "VAR_IN_OUT"
-        ) {
-          continue;
-        }
-        for (const decl of block.declarations) {
-          for (const n of decl.names) {
-            const cpp = mangledMemberName(n, decl.type.name, ctx);
-            // A METHOD of a derived class of the same name hides it: qualified
-            const hidden =
-              own !== undefined &&
-              this.memberFunctionNamesOf(own.name).has(n.toUpperCase()) &&
-              !ctx.memberFunctions.has(n.toUpperCase());
-            if (hidden) found.push([n.toUpperCase(), `${fb.name}::${cpp}`]);
-            else if (cpp !== n) found.push([n.toUpperCase(), cpp]);
+      const base: string = current;
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      const members: Array<[string, string]> = [];
+      if (fb !== undefined) {
+        const ctx = {
+          isUserDefinedType: (t: string): boolean => this.isUserDefinedType(t),
+          shadowingNames: this.shadowingNames(),
+          memberFunctions: this.memberFunctionNamesOf(fb.name),
+        };
+        for (const block of fb.varBlocks) {
+          if (
+            block.blockType !== "VAR" &&
+            block.blockType !== "VAR_INPUT" &&
+            block.blockType !== "VAR_OUTPUT" &&
+            block.blockType !== "VAR_IN_OUT"
+          ) {
+            continue;
+          }
+          for (const decl of block.declarations) {
+            for (const n of decl.names) {
+              members.push([n, mangledMemberName(n, decl.type.name, ctx)]);
+            }
           }
         }
+      } else {
+        const library = this.libraryMemberCppNames.get(base);
+        if (library === undefined) break;
+        for (const [n, cpp] of library) members.push([n, cpp ?? n]);
       }
-      current = fb.extends?.toUpperCase();
+      const className = this.fbDisplayName(base);
+      for (const [n, cpp] of members) {
+        const upper = n.toUpperCase();
+        // A METHOD of a derived class of the same name hides it: qualified
+        if (methodsBelow.has(upper) && cpp.toUpperCase() === upper) {
+          found.push([upper, `${className}::${cpp}`]);
+        } else if (cpp !== n) {
+          found.push([upper, cpp]);
+        }
+      }
+      for (const m of fb?.methods ?? this.libraryMethods.get(base) ?? []) {
+        methodsBelow.add(m.name.toUpperCase());
+      }
+      current = this.baseOfFB(base);
     }
     // The nearest base's declaration wins.
     for (const [upper, cpp] of found.reverse()) {
@@ -12749,37 +12798,16 @@ export class CodeGenerator {
     }
   }
 
-  /** {@link libraryMemberFunctionNames} of a library FB; undefined for any other name. */
-  private libraryMemberFunctions(fbName: string): Set<string> | undefined {
-    const upper = fbName.toUpperCase();
-    if (
-      !this.knownFBTypes.has(upper) ||
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
-        true
-    ) {
-      return undefined;
-    }
-    return libraryMemberFunctionNames(upper, {
-      methodNames: (u) =>
-        this.libraryMethods.get(u)?.map((m) => m.name.toUpperCase()),
-      baseOf: (u) => this.libraryFBExtends.get(u),
-    });
-  }
-
   /**
-   * Upper-cased member function names of a user FB's class, the set its members
-   * are renamed by (member-mangling.ts); empty for any other name.
+   * Upper-cased member function names a user FB's members are renamed by
+   * (member-mangling.ts); empty for any other name.
    */
   protected memberFunctionNamesOf(fbName: string): Set<string> {
     if (!this.ast) return new Set();
     if (this.memberFunctionsCache?.ast !== this.ast) {
       this.memberFunctionsCache = {
         ast: this.ast,
-        byFB: memberFunctionNamesByFB(this.ast, {
-          methodNames: (upper) =>
-            this.libraryMethods.get(upper)?.map((m) => m.name.toUpperCase()),
-          baseOf: (upper) => this.libraryFBExtends.get(upper),
-        }),
+        byFB: memberFunctionNamesByFB(this.ast),
       };
     }
     return new Set(this.memberFunctionsCache.byFB.get(fbName.toUpperCase()));
@@ -13033,44 +13061,131 @@ export class CodeGenerator {
       parentTypeName !== undefined
         ? (this.declaringFBOf(parentTypeName, fieldName) ?? parentTypeName)
         : undefined;
+    // A library block's member: the C++ name its archive records, if any
+    const recorded = this.libraryMemberCppNames
+      .get(owner?.toUpperCase() ?? "")
+      ?.get(fieldName.toUpperCase());
+    if (recorded !== undefined) return recorded !== fieldName;
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
       memberFunctions:
         owner !== undefined
-          ? (this.fbInterfaceMethodNames.get(owner.toUpperCase()) ??
-            this.libraryMemberFunctions(owner))
+          ? this.fbInterfaceMethodNames.get(owner.toUpperCase())
           : undefined,
     });
   }
 
   /**
-   * The user FB, `fbName` or a base, whose own VAR, VAR_INPUT, VAR_OUTPUT or
-   * VAR_IN_OUT block declares `member`; undefined when none of the user FBs on
-   * the chain does.
+   * The FB, `fbName` or a base (a library one included), whose own VAR,
+   * VAR_INPUT, VAR_OUTPUT or VAR_IN_OUT block declares `member`; undefined
+   * when none on the chain does.
    */
   /**
    * `Base::` when member `field` of an instance of `ownerType` is declared by a
-   * user base and a METHOD of `ownerType`'s class (not of the base's) has its
-   * name: the METHOD hides it in C++. Empty otherwise.
+   * base, user or library, and a METHOD of a class below it has its name: the
+   * METHOD hides it in C++. Empty otherwise, and for a member its base renamed.
    */
   private hiddenMemberQualifier(
     ownerType: string | undefined,
     field: string,
   ): string {
     if (ownerType === undefined) return "";
-    const declaring = this.declaringFBOf(ownerType, field);
-    if (
-      declaring === undefined ||
-      declaring.toUpperCase() === ownerType.toUpperCase()
-    ) {
-      return "";
-    }
+    const declaring = this.declaringFBOf(ownerType, field)?.toUpperCase();
+    if (declaring === undefined) return "";
     const upper = field.toUpperCase();
-    return this.memberFunctionNamesOf(ownerType).has(upper) &&
-      !this.memberFunctionNamesOf(declaring).has(upper)
-      ? `${declaring}::`
-      : "";
+    let hidden = false;
+    const seen = new Set<string>();
+    let current: string | undefined = ownerType.toUpperCase();
+    while (
+      current !== undefined &&
+      current !== declaring &&
+      !seen.has(current)
+    ) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper)) hidden = true;
+      current = this.baseOfFB(current);
+    }
+    if (!hidden || current !== declaring) return "";
+    if (this.isRenamedMember(declaring, field)) return "";
+    return `${this.fbDisplayName(declaring)}::`;
+  }
+
+  /** A METHOD (or lowered action) `upper` of the user or library FB `fbUpper` itself. */
+  private declaresMethod(fbUpper: string, upper: string): boolean {
+    const fb = this.ast?.functionBlocks.find(
+      (f) => f.name.toUpperCase() === fbUpper,
+    );
+    if (fb !== undefined) {
+      return fb.methods.some((m) => m.name.toUpperCase() === upper);
+    }
+    return (
+      this.libraryMethods
+        .get(fbUpper)
+        ?.some((m) => m.name.toUpperCase() === upper) === true
+    );
+  }
+
+  /** The upper-cased base of a user or library FB. */
+  private baseOfFB(fbUpper: string): string | undefined {
+    const fb = this.ast?.functionBlocks.find(
+      (f) => f.name.toUpperCase() === fbUpper,
+    );
+    return fb !== undefined
+      ? fb.extends?.toUpperCase()
+      : this.libraryFBExtends.get(fbUpper);
+  }
+
+  /** The C++ class name of a user or library FB given upper-cased. */
+  private fbDisplayName(fbUpper: string): string {
+    return (
+      this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === fbUpper)
+        ?.name ?? fbUpper
+    );
+  }
+
+  /** Whether the FB declaring `field` renamed it in C++ (member-mangling.ts). */
+  private isRenamedMember(declaringUpper: string, field: string): boolean {
+    const library = this.libraryMemberCppNames.get(declaringUpper);
+    if (library !== undefined) {
+      const cpp = library.get(field.toUpperCase());
+      return cpp !== undefined && cpp !== field;
+    }
+    return this.memberFunctionNamesOf(declaringUpper).has(field.toUpperCase());
+  }
+
+  /**
+   * `Base::` for a call of METHOD `method` on an instance of `ownerType` when
+   * the base declaring it is above one declaring a variable of its name (that
+   * variable hides the METHOD in C++). Empty otherwise.
+   */
+  protected inheritedMethodQualifier(
+    ownerType: string | undefined,
+    method: string,
+  ): string {
+    if (ownerType === undefined) return "";
+    const upper = method.toUpperCase();
+    let hiddenBy = false;
+    const seen = new Set<string>();
+    let current: string | undefined = ownerType.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper)) {
+        return hiddenBy ? `${this.fbDisplayName(current)}::` : "";
+      }
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (
+        fb !== undefined
+          ? declaresMember(fb.varBlocks, upper)
+          : this.libraryMemberCppNames.get(current)?.has(upper) === true
+      ) {
+        hiddenBy = true;
+      }
+      current = this.baseOfFB(current);
+    }
+    return "";
   }
 
   private declaringFBOf(fbName: string, member: string): string | undefined {
@@ -13083,7 +13198,13 @@ export class CodeGenerator {
       const fb = this.ast.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
       );
-      if (!fb) return undefined;
+      if (!fb) {
+        const library = this.libraryMemberCppNames.get(name);
+        if (library === undefined) return undefined;
+        if (library.has(upper)) return name;
+        current = this.libraryFBExtends.get(name);
+        continue;
+      }
       if (declaresMember(fb.varBlocks, upper)) return fb.name;
       current = fb.extends?.toUpperCase();
     }

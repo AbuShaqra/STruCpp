@@ -533,4 +533,113 @@ END_CONFIGURATION`;
       { encoding: "utf-8" },
     );
   });
+
+  const LIB_INHERITED = `FUNCTION_BLOCK FB_L
+VAR_INPUT Gi : INT; END_VAR
+VAR_OUTPUT Res : INT; Mark : INT := 8; END_VAR
+METHOD Go : INT
+  Go := 40;
+END_METHOD
+METHOD Twice : INT
+  Twice := Res * 2;
+END_METHOD
+  Res := Gi + 1;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_L2 EXTENDS FB_L
+VAR_OUTPUT Twice : INT; END_VAR
+  SUPER^();
+  Twice := Res * 3;
+END_FUNCTION_BLOCK`;
+
+  const USER_DERIVED = `FUNCTION_BLOCK FB_U EXTENDS FB_L2
+VAR_OUTPUT Out2 : INT; END_VAR
+  SUPER^();
+  Out2 := Res + Twice;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_M EXTENDS FB_L
+VAR_OUTPUT Out2 : INT; END_VAR
+METHOD Mark : INT
+  Mark := 900;
+END_METHOD
+  SUPER^();
+  Out2 := Res + Mark();
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR u : FB_U; m : FB_M; l2 : FB_L2; V : ARRAY[0..7] OF INT; END_VAR
+u(Gi := 7); m(Gi := 7); l2(Gi := 2);
+V[0] := u.Out2; V[1] := u.Twice; V[2] := u.Twice();
+V[3] := m.Out2; V[4] := m.Mark(); V[5] := m.Mark;
+V[6] := l2.Twice(); V[7] := l2.Twice;
+END_PROGRAM`;
+
+  const V8 = `p.V[0] << " " << p.V[1] << " " << p.V[2] << " " << p.V[3] << " " << p.V[4] << " " << p.V[5] << " " << p.V[6] << " " << p.V[7]`;
+
+  it("a library member named like an inherited METHOD keeps its name; derived user FBs reach both", () => {
+    const lib = library("s16b-inherited", LIB_INHERITED);
+    const l2 = lib.manifest.functionBlocks.find((f) => f.name === "FB_L2")!;
+    // Not renamed: the base METHOD is called through FB_L
+    expect(l2.outputs.find((v) => v.name === "TWICE")?.cppName).toBeUndefined();
+    expect(build(USER_DERIVED, PROGRAM_MAIN(V8), [lib])).toBe(
+      "32 24 16 908 900 8 6 9",
+    );
+  });
+
+  it("an archive without recorded C++ names (an older one) is read by the ST names", () => {
+    const built = compileStlib(
+      [{ source: LIB_INHERITED, fileName: "old.st" }],
+      {
+        name: "s16b-old",
+        version: "1.0.0",
+        namespace: "strucpp",
+        dependencies: BUNDLED,
+      },
+    );
+    expect(built.errors).toEqual([]);
+    const json = JSON.parse(JSON.stringify(built.archive)) as {
+      manifest: {
+        functionBlocks: Array<Record<string, Array<{ cppName?: string }>>>;
+      };
+    };
+    for (const fb of json.manifest.functionBlocks) {
+      for (const key of ["inputs", "outputs", "inouts", "locals"]) {
+        for (const v of fb[key] ?? []) delete v.cppName;
+      }
+    }
+    const lib = loadStlibArchive(json as unknown as StlibArchive);
+    expect(build(USER_DERIVED, PROGRAM_MAIN(V8), [lib])).toBe(
+      "32 24 16 908 900 8 6 9",
+    );
+  });
+
+  it("a derived user FB reads a library member renamed for its own METHOD", () => {
+    const lib = library(
+      "s16b-own",
+      `FUNCTION_BLOCK FB_L
+VAR_INPUT Go : INT; END_VAR
+VAR_OUTPUT Res : INT; END_VAR
+METHOD Go : INT
+  Go := 40;
+END_METHOD
+  Res := Go + 1;
+END_FUNCTION_BLOCK`,
+    );
+    const l = lib.manifest.functionBlocks.find((f) => f.name === "FB_L")!;
+    expect(l.inputs.find((v) => v.name === "GO")?.cppName).toBe("GO_");
+    expect(
+      build(
+        `FUNCTION_BLOCK FB_U EXTENDS FB_L
+VAR_OUTPUT o : INT; END_VAR
+  SUPER^();
+  o := Go * 10 + Res + THIS.Go();
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR u : FB_U; V : ARRAY[0..3] OF DINT; END_VAR
+u(Go := 3);
+V[0] := u.o; V[1] := u.Go();
+END_PROGRAM`,
+        PROGRAM_MAIN(V4),
+        [lib],
+      ),
+    ).toBe("74 40 0 0");
+  });
 });

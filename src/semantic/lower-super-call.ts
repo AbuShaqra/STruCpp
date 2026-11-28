@@ -117,6 +117,7 @@ function lowerCall(
   fb: FunctionBlockDeclaration,
   params: Map<string, { dir: Direction; owner: string }>,
   errors: CompileError[],
+  spelling: (name: string, span: ASTNode["sourceSpan"]) => string,
 ): Statement[] | undefined {
   const refuse = (message: string, at: Argument): void => {
     errors.push({
@@ -141,14 +142,17 @@ function lowerCall(
     }
     const upper = arg.name.toUpperCase();
     if (upper === "EN" || upper === "ENO") {
-      refuse(`${arg.name} is not supported in SUPER^()`, arg);
+      refuse(
+        `${spelling(arg.name, arg.sourceSpan)} is not supported in SUPER^()`,
+        arg,
+      );
       failed = true;
       continue;
     }
     const param = params.get(upper);
     if (param === undefined) {
       refuse(
-        `The base '${fb.extends ?? ""}' of '${fb.name}' has no input or output named '${arg.name}'`,
+        `The base '${fb.extends ?? ""}' of '${fb.name}' has no input or output named '${spelling(arg.name, arg.sourceSpan)}'`,
         arg,
       );
       failed = true;
@@ -156,7 +160,7 @@ function lowerCall(
     }
     if (param.dir === "inout") {
       refuse(
-        `SUPER^() cannot bind the VAR_IN_OUT '${arg.name}' of '${param.owner}'`,
+        `SUPER^() cannot bind the VAR_IN_OUT '${spelling(arg.name, arg.sourceSpan)}' of '${param.owner}'`,
         arg,
       );
       failed = true;
@@ -165,8 +169,8 @@ function lowerCall(
     if (arg.isOutput !== (param.dir === "output")) {
       refuse(
         param.dir === "output"
-          ? `'${arg.name}' is a VAR_OUTPUT of '${param.owner}': capture it with '=>'`
-          : `'${arg.name}' is a VAR_INPUT of '${param.owner}': give it with ':='`,
+          ? `'${spelling(arg.name, arg.sourceSpan)}' is a VAR_OUTPUT of '${param.owner}': capture it with '=>'`
+          : `'${spelling(arg.name, arg.sourceSpan)}' is a VAR_INPUT of '${param.owner}': give it with ':='`,
         arg,
       );
       failed = true;
@@ -212,23 +216,29 @@ function rewriteStatementLists(
       continue;
     }
     for (const item of value) rewriteStatementLists(item, rewrite);
+    // Lowered in source order (so are the errors), spliced from the end
     const statements = value as Statement[];
+    const lowered = statements.map((item) =>
+      (item as ASTNode | undefined)?.kind === "FunctionCallStatement"
+        ? rewrite(item)
+        : undefined,
+    );
     for (let i = statements.length - 1; i >= 0; i--) {
-      const item = statements[i] as ASTNode | undefined;
-      if (item?.kind !== "FunctionCallStatement") continue;
-      const lowered = rewrite(item as Statement);
-      if (lowered !== undefined) statements.splice(i, 1, ...lowered);
+      const replacement = lowered[i];
+      if (replacement !== undefined) statements.splice(i, 1, ...replacement);
     }
   }
 }
 
 /**
  * Lower `SUPER^(args)` in every FUNCTION_BLOCK of `unit` (body, methods and
- * lowered actions, property accessors). Mutates `unit`; returns the errors.
+ * lowered actions, property accessors). Mutates `unit`; returns the errors,
+ * naming an argument as `spelling` finds it written.
  */
 export function lowerSuperCallArguments(
   unit: CompilationUnit,
   libraryFB: (upper: string) => SuperCallLibraryBlock | undefined,
+  spelling: (name: string, span: ASTNode["sourceSpan"]) => string = (n) => n,
 ): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
@@ -246,9 +256,15 @@ export function lowerSuperCallArguments(
         }
         return params === undefined
           ? undefined
-          : lowerCall(stmt, fb, params, errors);
+          : lowerCall(stmt, fb, params, errors, spelling);
       },
     );
   }
-  return errors;
+  // Source order: an FB's body and METHODs are walked apart
+  return errors.sort(
+    (a, b) =>
+      (a.file ?? "").localeCompare(b.file ?? "") ||
+      a.line - b.line ||
+      a.column - b.column,
+  );
 }

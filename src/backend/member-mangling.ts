@@ -15,11 +15,12 @@
  *      a declaration of the same scope uses (`s3 : STRING(3)` next to
  *      `a : S3`): see {@link typeShadowingMemberNames}.
  *
- *   2. **The member's name matches a member function of the owning FB's
- *      class:** a METHOD of the FB or of a base (library bases included), or a
- *      METHOD of an interface one of them implements ({@link
- *      memberFunctionNamesByFB}). `VAR Start : BOOL` beside `METHOD Start` would
- *      otherwise redeclare the method as a data member, or hide an inherited one.
+ *   2. **The member's name matches a METHOD the owning FB declares, or one of
+ *      an interface it implements** ({@link memberFunctionNamesByFB}). `VAR
+ *      Start : BOOL` beside `METHOD Start` would otherwise redeclare the method
+ *      as a data member. A member named like an inherited METHOD keeps its name
+ *      (a base, a library's in particular, is compiled without knowing it);
+ *      codegen calls that METHOD qualified by the base declaring it.
  *
  * Every emitter that writes or addresses a member has to agree, because they all
  * name the same C++ entity: the class definition (`codegen` / `type-codegen`),
@@ -89,25 +90,15 @@ export interface MemberManglingContext {
   shadowingNames?: ReadonlySet<string> | undefined;
 }
 
-/** A library block's METHOD names and base, for blocks the AST does not declare. */
-export interface LibraryClassLookup {
-  /** Upper-cased METHOD names of a library FB (upper-cased name), or undefined. */
-  methodNames(fbUpper: string): Iterable<string> | undefined;
-  /** Upper-cased base of a library FB (upper-cased name), or undefined. */
-  baseOf(fbUpper: string): string | undefined;
-}
-
 /**
- * FB type name (upper case) → upper-cased names of the member functions of its
- * C++ class: its own and inherited METHODs (a library base through `library`)
- * and the METHODs of every interface it or a user base implements, interface
- * bases included. Every FB of the AST has an entry.
+ * FB type name (upper case) → upper-cased names of the member functions its
+ * members are renamed by: the METHODs it declares (lowered actions included)
+ * and those of the interfaces it implements, interface bases included. Every
+ * FB of the AST has an entry.
  */
 export function memberFunctionNamesByFB(
   ast: CompilationUnit,
-  library?: LibraryClassLookup,
 ): Map<string, Set<string>> {
-  const fbs = new Map(ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]));
   const interfaces = new Map(
     ast.interfaces.map((i) => [i.name.toUpperCase(), i]),
   );
@@ -125,48 +116,15 @@ export function memberFunctionNamesByFB(
     }
   };
   const result = new Map<string, Set<string>>();
-  for (const owner of fbs.keys()) {
-    const names = new Set<string>();
+  for (const fb of ast.functionBlocks) {
+    const names = new Set(fb.methods.map((m) => m.name.toUpperCase()));
     const seen = new Set<string>();
-    let current: string | undefined = owner;
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const fb = fbs.get(current);
-      if (fb === undefined) {
-        for (const m of library?.methodNames(current) ?? []) names.add(m);
-        current = library?.baseOf(current);
-        continue;
-      }
-      for (const m of fb.methods) names.add(m.name.toUpperCase());
-      const seenInterfaces = new Set<string>();
-      for (const i of fb.implements ?? []) {
-        addInterface(names, i.toUpperCase(), seenInterfaces);
-      }
-      current = fb.extends?.toUpperCase();
+    for (const i of fb.implements ?? []) {
+      addInterface(names, i.toUpperCase(), seen);
     }
-    result.set(owner, names);
+    result.set(fb.name.toUpperCase(), names);
   }
   return result;
-}
-
-/**
- * Upper-cased member function names of a library FB's class (upper-cased
- * name): its METHODs and its library bases'. What the library's own compile
- * renamed its members by, so a consumer names them alike.
- */
-export function libraryMemberFunctionNames(
-  fbUpper: string,
-  library: LibraryClassLookup,
-): Set<string> {
-  const names = new Set<string>();
-  const seen = new Set<string>();
-  let current: string | undefined = fbUpper;
-  while (current !== undefined && !seen.has(current)) {
-    seen.add(current);
-    for (const m of library.methodNames(current) ?? []) names.add(m);
-    current = library.baseOf(current);
-  }
-  return names;
 }
 
 /** The declarations of one scope: each type used, with the name it declares. */

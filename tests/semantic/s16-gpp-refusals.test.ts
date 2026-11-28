@@ -9,6 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
+import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import type { CompileOptions } from "../../src/types.js";
 
@@ -194,22 +195,66 @@ describe("initializer elements of another kind", () => {
   const S =
     "TYPE S : STRUCT t : TIME; i : INT; r : REAL; c : STRING(3); END_STRUCT END_TYPE";
 
-  it("refuses what the assignment refuses, in every mode", () => {
+  it("refuses kinds that do not convert and values that do not fit, in every mode", () => {
     for (const [, options] of MODES) {
       expect(
         errors(program("s : S := (t := 'abc');", "", S), options),
       ).toContain("Cannot assign STRING to TIME");
-      expect(
-        errors(program("a : ARRAY[0..1] OF TIME := [5, T#1s];", ""), options),
-      ).toContain(
-        options.strict === true
-          ? "An integer cannot be used as TIME; write a TIME literal such as T#100ms"
-          : "Cannot assign INT to TIME",
-      );
       expect(errors(program("s : S := (i := 'x');", "", S), options)).toContain(
         "Cannot assign STRING to INT",
       );
+      expect(
+        errors(
+          program("a : ARRAY[0..0] OF TIME := [D#2020-01-02];", ""),
+          options,
+        ),
+      ).toContain("Cannot assign DATE to TIME");
+      expect(
+        errors(program("a : ARRAY[0..0] OF INT := [LT#1s];", ""), options).some(
+          (m) =>
+            /^The value of LT#1s \(1000000000\) does not fit INT$/i.test(m),
+        ),
+      ).toBe(true);
+      expect(
+        errors(program("a : ARRAY[0..0] OF DATE := [5];", ""), options),
+      ).toContain("Cannot assign INT to DATE");
     }
+  });
+
+  it("converts another kind with a warning by default, an error under iec-3 and --strict", () => {
+    const source = program(
+      "a : ARRAY[0..1] OF TIME := [5, T#1s]; b : ARRAY[0..0] OF LINT := [T#1s]; c : ARRAY[0..0] OF BYTE := [CHAR#'a'];",
+      "",
+      "TYPE TA : TIME := 5; END_TYPE TYPE TS : STRUCT f : STRING := CHAR#'a'; END_STRUCT END_TYPE",
+    );
+    const plain = compile(source);
+    expect(plain.errors).toEqual([]);
+    expect(plain.warnings.map((w) => w.message).sort()).toEqual(
+      [
+        "Cannot assign CHAR to BYTE without a conversion; use CHAR_TO_BYTE",
+        "Cannot assign CHAR to STRING without a conversion; use CHAR_TO_STRING",
+        "Cannot assign INT to TA without a conversion; use INT_TO_TIME",
+        "Cannot assign INT to TIME without a conversion; use INT_TO_TIME",
+        "Cannot assign TIME to LINT without a conversion; use TIME_TO_LINT",
+      ].sort(),
+    );
+    expect(plain.headerCode + plain.cppCode).toContain("TO_LINT");
+    for (const options of [{ dialect: "iec-3" }, { strict: true }]) {
+      expect(compile(source, options).errors.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("checks a library FB instance's initializer as a user FB's", () => {
+    const result = compile(
+      program("t : TON := (PT := 5); u : TON := (PT := 'x');", ""),
+      { libraries: discoverStlibs("libs") },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([
+      "Cannot assign STRING to TIME",
+    ]);
+    expect(result.warnings.map((w) => w.message)).toEqual([
+      "Cannot assign INT to TIME without a conversion; use INT_TO_TIME",
+    ]);
   });
 
   it("accepts the conversions the assignment accepts", () => {
@@ -331,7 +376,68 @@ ${program("f : PB; v : ST;", "f.pp := v;")}`;
         (e) => e.message,
       ),
     ).toEqual([
-      "The bounds of a subrange must be integer constants: 'LNN' is not a constant",
+      "The bounds of a subrange must be integer constants: 'LNN' is a library constant, which carries no value here",
+    ]);
+  });
+
+  it("a REF_TO as an array index in every dialect; a user FUNCTION ADR's call is no address", () => {
+    const refs = program(
+      "a : ARRAY[0..3] OF INT; b : INT; r : REF_TO INT; v : INT;",
+      "v := a[REF(b)] + a[r] + a[r^];",
+    );
+    for (const options of [
+      {},
+      { dialect: "iec-3" },
+      { features: ["-pointer_to"] },
+    ]) {
+      expect(errors(refs, options)).toEqual([
+        "Array index must be an integer, got an address; convert it explicitly",
+        "Array index must be an integer, got an address; convert it explicitly",
+      ]);
+    }
+    expect(
+      errors(
+        program(
+          "a : ARRAY[0..3] OF INT; x : INT; p : POINTER TO INT; v : INT;",
+          "v := a[ADR(x)] + a[p];",
+          "FUNCTION ADR : INT VAR_INPUT q : INT; END_VAR ADR := 1; END_FUNCTION",
+        ),
+      ),
+    ).toEqual([
+      "Array index must be an integer, got an address; convert it explicitly",
+    ]);
+  });
+
+  it("calls the METHOD of an FB that also has a VAR_OUTPUT of its name, on any receiver", () => {
+    expect(
+      errors(`FUNCTION_BLOCK FB
+VAR_OUTPUT X : INT; END_VAR
+METHOD X : INT
+  X := 7;
+END_METHOD
+END_FUNCTION_BLOCK
+${program("f : FB; pa : POINTER TO FB; arr : ARRAY[0..1] OF FB; v : INT;", "pa := ADR(f); v := pa^.X() + arr[1].X() + f.X() + f.X;")}`),
+    ).toEqual([]);
+  });
+
+  it("reports SUPER^() refusals in source order, as the arguments are written", () => {
+    expect(
+      errors(`FUNCTION_BLOCK B0
+VAR_INPUT IN : BOOL; END_VAR
+VAR_IN_OUT IO : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B0
+VAR X : INT; END_VAR
+METHOD M
+  SUPER^(Foo := 1);
+END_METHOD
+SUPER^(Bar := 1);
+SUPER^(io := X);
+END_FUNCTION_BLOCK`),
+    ).toEqual([
+      "The base 'B0' of 'D' has no input or output named 'Foo'",
+      "The base 'B0' of 'D' has no input or output named 'Bar'",
+      "SUPER^() cannot bind the VAR_IN_OUT 'io' of 'B0'",
     ]);
   });
 

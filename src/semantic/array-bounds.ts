@@ -186,6 +186,7 @@ class BoundResolver {
 export function resolveArrayBounds(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
+  libraryConstants: ReadonlySet<string> = new Set(),
 ): CompileError[] {
   const errors: CompileError[] = [];
   const resolver = new BoundResolver(unit, supplied);
@@ -250,7 +251,9 @@ export function resolveArrayBounds(
       }
       reported.add(expr);
       errors.push({
-        message: `The bounds of a subrange must be integer constants: '${result.unknown}' is not a constant`,
+        message: libraryConstants.has(result.unknown.toUpperCase())
+          ? `The bounds of a subrange must be integer constants: '${result.unknown}' is a library constant, which carries no value here`
+          : `The bounds of a subrange must be integer constants: '${result.unknown}' is not a constant`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
         severity: "error",

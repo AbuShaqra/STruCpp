@@ -702,19 +702,29 @@ function emptyManifest(options: {
  * interface identically — the native path differs only in what it adds
  * afterwards (`implementation`, `sourceFile`).
  */
-function buildFBEntry(fb: {
-  name: string;
-  varBlocks: Array<{
-    blockType: string;
-    declarations: Array<{ names: string[]; type: TypeReference }>;
-  }>;
-}): LibraryFBEntry {
+function buildFBEntry(
+  fb: {
+    name: string;
+    varBlocks: Array<{
+      blockType: string;
+      declarations: Array<{ names: string[]; type: TypeReference }>;
+    }>;
+  },
+  ctx?: MemberManglingContext,
+): LibraryFBEntry {
+  // With the block's mangling inputs, a renamed member records its C++ name
   const varsOfBlock = (blockType: string): LibraryVarType[] =>
     fb.varBlocks
       .filter((b) => b.blockType === blockType)
       .flatMap((b) =>
         b.declarations.flatMap((d) =>
-          d.names.map((n) => serializeVarType(n, d.type)),
+          d.names.map((n) => {
+            const entry = serializeVarType(n, d.type);
+            const cppName =
+              ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
+            if (cppName !== n) entry.cppName = cppName;
+            return entry;
+          }),
         ),
       );
 
@@ -1048,18 +1058,7 @@ export function compileLibrary(
   // member functions each block's class has. See serializeLocal().
   const userTypes = userDefinedTypeNames(ast);
   const shadowingNames = typeShadowingMemberNames(ast);
-  const depBlocks = new Map(
-    (options.dependencies ?? []).flatMap((d) =>
-      d.manifest.functionBlocks.map(
-        (fb) => [fb.name.toUpperCase(), fb] as const,
-      ),
-    ),
-  );
-  const memberFunctions = memberFunctionNamesByFB(ast, {
-    methodNames: (upper) =>
-      depBlocks.get(upper)?.methods?.map((m) => m.name.toUpperCase()),
-    baseOf: (upper) => depBlocks.get(upper)?.extends?.toUpperCase(),
-  });
+  const memberFunctions = memberFunctionNamesByFB(ast);
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
@@ -1115,7 +1114,7 @@ export function compileLibrary(
         tagDocumentation(
           tagCategory(
             {
-              ...buildFBEntry(fb),
+              ...buildFBEntry(fb, manglingCtx(fb)),
               ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                 ? { inoutByReference: true as const }
                 : {}),
