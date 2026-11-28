@@ -51,6 +51,7 @@ import type {
   RefExpression,
   RefAssignStatement,
 } from "./frontend/ast.js";
+import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import { resolveArrayBounds } from "./semantic/array-bounds.js";
@@ -70,7 +71,10 @@ import {
 } from "./semantic/implicit-parameters.js";
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import { lowerLibraryNamespaces } from "./semantic/library-namespaces.js";
-import { applyTypeDefaults } from "./frontend/type-defaults.js";
+import {
+  applyTypeDefaults,
+  type ArrayShape,
+} from "./frontend/type-defaults.js";
 import { libraryTypeDefault } from "./library/library-methods.js";
 import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
@@ -1695,12 +1699,45 @@ function runPipeline(
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
   aliasTargets: Map<string, string>;
+  arrays: Map<string, ArrayShape>;
+  subrangeLows: Map<string, Expression>;
 } {
   const defaults = new Map<string, Expression>();
   const aliasTargets = new Map<string, string>();
+  const arrays = new Map<string, ArrayShape>();
+  const subrangeLows = new Map<string, Expression>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
       const key = t.name.toUpperCase();
+      if (
+        t.kind === "alias" &&
+        t.arrayDimensions !== undefined &&
+        t.elementTypeName !== undefined &&
+        !arrays.has(key)
+      ) {
+        arrays.set(key, {
+          dims: t.arrayDimensions.map((d) =>
+            d.end >= d.start ? d.end - d.start + 1 : undefined,
+          ),
+          element: t.elementTypeName.toUpperCase(),
+        });
+      }
+      if (typeof t.subrangeLow === "string" && !subrangeLows.has(key)) {
+        subrangeLows.set(key, integerLiteralExpression(t.subrangeLow));
+      }
+      // A subrange's or ARRAY type's own default (no baseType is recorded for those)
+      if (
+        typeof t.defaultValue === "string" &&
+        !defaults.has(key) &&
+        (typeof t.subrangeLow === "string" || t.arrayDimensions !== undefined)
+      ) {
+        const base =
+          t.arrayDimensions !== undefined && t.elementTypeName !== undefined
+            ? `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${t.elementTypeName}`
+            : "LINT";
+        const value = libraryTypeDefault(t.name, base, t.defaultValue);
+        if (value !== undefined) defaults.set(key, value);
+      }
       if (t.kind !== "alias" || typeof t.baseType !== "string") continue;
       if (!aliasTargets.has(key)) {
         aliasTargets.set(key, t.baseType.toUpperCase());
@@ -1710,7 +1747,28 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
       if (value !== undefined) defaults.set(key, value);
     }
   }
-  return { defaults, aliasTargets };
+  return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** The integer literal of decimal `text` (negated when below 0), as the AST builder writes one. */
+function integerLiteralExpression(text: string): Expression {
+  const negative = text.startsWith("-");
+  const digits = negative ? text.slice(1) : text;
+  const literal: Expression = {
+    kind: "LiteralExpression",
+    sourceSpan: createDefaultSourceSpan(),
+    literalType: "INT",
+    value: Number(digits),
+    rawValue: digits,
+  };
+  return negative
+    ? {
+        kind: "UnaryExpression",
+        sourceSpan: createDefaultSourceSpan(),
+        operator: "-",
+        operand: literal,
+      }
+    : literal;
 }
 
 export function compile(
