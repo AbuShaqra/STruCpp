@@ -894,7 +894,7 @@ export class CodeGenerator {
   private sequencedCalls = new Set<Expression>();
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
-  /** The non-local reads and writes of a FUNCTION body, by upper-case name (functionBodyEffects). */
+  /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<
     string,
     { reads: boolean; writes: boolean }
@@ -6676,7 +6676,10 @@ export class CodeGenerator {
       }
     }
     for (const { call, args } of copyCalls) {
-      if (verdict.get(call) !== true) continue;
+      // A call with EN/ENO is emitted from a copy of its node: copied around the statement
+      const callArgs = (call as FunctionCallExpression | MethodCallExpression)
+        .arguments;
+      if (verdict.get(call) !== true || this.hasEnEno(callArgs)) continue;
       this.globalInOutCallWraps.set(call, args);
       wrapped.push(call);
     }
@@ -6725,7 +6728,88 @@ export class CodeGenerator {
         bound.add(arg.value.name.toUpperCase());
       }
     }
+    // A METHOD changes its instance: the object, or every member of this POU
+    const method = this.calledMethod(call);
+    if (method?.own === true) {
+      for (const block of this.memberBlocks(method.owner)) {
+        for (const decl of block.declarations) {
+          for (const n of decl.names) bound.add(n.toUpperCase());
+        }
+      }
+      bound.add("THIS");
+    } else if (method?.object !== undefined) {
+      bound.add(method.object.toUpperCase());
+    }
     return { bound, ...this.calleeEffects(call) };
+  }
+
+  /**
+   * The METHOD `call` calls, its owner type, whether it is the current POU's
+   * own (bare, THIS, SUPER) and else the root name of the instance it is
+   * called on; undefined for any other call or one not resolved.
+   */
+  private calledMethod(call: FunctionCallExpression | MethodCallExpression):
+    | {
+        decl: MethodDeclaration | undefined;
+        owner: string | undefined;
+        own: boolean;
+        object?: string;
+      }
+    | undefined {
+    const current = this.currentFBName ?? this.currentProgramName;
+    if (call.kind === "MethodCallExpression") {
+      let object = call.object;
+      while (object.kind === "ParenthesizedExpression")
+        object = object.expression;
+      const root =
+        object.kind === "VariableExpression"
+          ? object.name.toUpperCase()
+          : undefined;
+      const own = root === "THIS" || root === "SUPER";
+      const owner = this.methodCallOwnerType(call.object);
+      return {
+        decl: this.findMethodDeclaration(owner, call.methodName),
+        owner: own ? current : owner,
+        own,
+        ...(own || root === undefined ? {} : { object: root }),
+      };
+    }
+    if (call.instance !== undefined) return undefined;
+    const name = call.functionName;
+    if (name.includes(".")) {
+      const dot = name.indexOf(".");
+      const prefix = name.substring(0, dot);
+      const owner = this.dottedCallOwnerType(prefix);
+      const own = prefix.toUpperCase() === "THIS";
+      return {
+        decl: this.findMethodDeclaration(owner, name.substring(dot + 1)),
+        owner: own ? current : owner,
+        own,
+        ...(own ? {} : { object: prefix }),
+      };
+    }
+    const decl = this.ownMethodCalled(call);
+    return decl === undefined ? undefined : { decl, owner: current, own: true };
+  }
+
+  /** The VAR blocks of FUNCTION_BLOCK or PROGRAM `owner` and its bases, in this compile. */
+  private memberBlocks(owner: string | undefined): VarBlock[] {
+    const out: VarBlock[] = [];
+    let name = owner?.toUpperCase();
+    for (let depth = 0; name !== undefined && depth < 32; depth++) {
+      const current = name;
+      const pou =
+        this.ast?.functionBlocks.find(
+          (f) => f.name.toUpperCase() === current,
+        ) ?? this.ast?.programs.find((p) => p.name.toUpperCase() === current);
+      if (pou === undefined) break;
+      out.push(...pou.varBlocks);
+      name =
+        pou.kind === "FunctionBlockDeclaration"
+          ? pou.extends?.toUpperCase()
+          : undefined;
+    }
+    return out;
   }
 
   /** Whether the callee of `call` writes or reads state other than its parameters (see callEffects). */
@@ -6735,13 +6819,31 @@ export class CodeGenerator {
   } {
     const any = { reads: true, writes: true };
     const none = { reads: false, writes: false };
+    const method = this.calledMethod(call);
+    if (method !== undefined) {
+      // A method of a block of this compile: its body, its instance's members
+      // counted as its own; one of an interface or library: its instance only
+      const owner = method.owner?.toUpperCase();
+      if (method.decl === undefined || owner === undefined) {
+        return { reads: true, writes: false };
+      }
+      const members = this.memberBlocks(owner);
+      if (members.length === 0) return { reads: true, writes: false };
+      const effects = this.bodyEffects(
+        method.decl.name,
+        `${owner}.${method.decl.name.toUpperCase()}`,
+        method.decl.varBlocks,
+        method.decl.body,
+        members,
+      );
+      // This POU's own method reads its members, which no argument names
+      return method.own ? { ...effects, reads: true } : effects;
+    }
     if (call.kind === "MethodCallExpression") return any;
     const name = call.functionName;
     const upper = name.toUpperCase();
     if (
-      name.includes(".") ||
       call.instance !== undefined ||
-      this.ownMethodCalled(call) !== undefined ||
       this.getFBInvocationType(name, call.instance) !== undefined
     ) {
       return any;
@@ -6755,33 +6857,49 @@ export class CodeGenerator {
     const func = this.ast?.functions.find(
       (f) => f.name.toUpperCase() === upper,
     );
-    if (func) return this.functionBodyEffects(func);
+    if (func) {
+      return this.bodyEffects(func.name, upper, func.varBlocks, func.body, []);
+    }
     // A library FUNCTION: only its parameters are known
     if (this.libraryFunctionDeclaration(name) !== undefined) return none;
     return any;
   }
 
   /**
-   * Whether a FUNCTION's body writes or reads state other than its own
-   * variables and parameters: a global, through a pointer or REFERENCE TO,
-   * through a call that does. In-outs and outputs are its callers' bindings.
+   * Whether a FUNCTION's or METHOD's body writes or reads state other than
+   * its own variables, parameters and (a METHOD) its instance's `members`:
+   * a global, through a pointer or REFERENCE TO, through a call that does.
+   * In-outs and outputs are its callers' bindings.
    */
-  private functionBodyEffects(func: FunctionDeclaration): {
+  private bodyEffects(
+    name: string,
+    cacheKey: string,
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    members: readonly VarBlock[],
+  ): {
     reads: boolean;
     writes: boolean;
   } {
-    const key = func.name.toUpperCase();
-    const cached = this.functionEffectsCache.get(key);
+    const key = name.toUpperCase();
+    const cached = this.functionEffectsCache.get(cacheKey);
     if (cached !== undefined) return cached;
     // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(key, { reads: true, writes: true });
+    this.functionEffectsCache.set(cacheKey, { reads: true, writes: true });
     const locals = new Map<string, TypeReference>();
-    for (const block of func.varBlocks) {
-      if (block.blockType === "VAR_EXTERNAL") continue;
+    for (const block of [...varBlocks, ...members]) {
+      // A block's in-out member refers to its caller's variable
+      if (
+        block.blockType === "VAR_EXTERNAL" ||
+        (members.includes(block) && block.blockType === "VAR_IN_OUT")
+      ) {
+        continue;
+      }
       for (const decl of block.declarations) {
         for (const n of decl.names) locals.set(n.toUpperCase(), decl.type);
       }
     }
+    const func = { varBlocks, body };
     // The function's own variable or result, not through a pointer or REFERENCE TO
     const isLocalRoot = (e: Expression): boolean => {
       if (
@@ -6918,7 +7036,7 @@ export class CodeGenerator {
         return true;
       });
     }
-    this.functionEffectsCache.set(key, result);
+    this.functionEffectsCache.set(cacheKey, result);
     return result;
   }
 
@@ -9119,6 +9237,9 @@ export class CodeGenerator {
     // Operands evaluated left to right, as ST does: the right one holds a
     // call that writes what the left one reads (registerEvaluationOrder)
     if (this.sequencedBinaries.has(expr)) {
+      // A helper taking `{left, right}`: a braced list is evaluated in order
+      const plain = this.binaryExpressionCpp(expr, left, right);
+      if (plain.includes(`({${left}, ${right}})`)) return plain;
       const n = this.tempVarCounter++;
       const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
       return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
