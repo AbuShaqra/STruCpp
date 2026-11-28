@@ -10193,14 +10193,33 @@ export class CodeGenerator {
         }
         return vendorOperatorCpp(expr.vendorOperator, arg);
       }
-      // MUL/DIV of a TIME or LTIME by a number: built as `*` / `/`
+      // Table 35 date and time arithmetic: built as `*`, `/`, `+` or `-`
       if (expr.durationOperator !== undefined) {
         // EN/ENO are wired around the statement
         const operands = stripEnEno(expr.arguments);
         const named = (n: string): Expression | undefined =>
           operands.find((a) => a.name?.toUpperCase() === n)?.value;
-        const left = named("IN1") ?? operands[0]!.value;
+        const in1 = named("IN1") ?? operands[0]!.value;
         const right = named("IN2") ?? operands[1]!.value;
+        // A long typed name given two short arguments: IN1 converted first
+        const widened = expr.temporalWidenLeft;
+        const left: Expression =
+          widened === undefined
+            ? in1
+            : {
+                kind: "FunctionCallExpression",
+                functionName: widened,
+                arguments: [
+                  {
+                    kind: "Argument",
+                    isOutput: false,
+                    value: in1,
+                    sourceSpan: in1.sourceSpan,
+                  },
+                ],
+                sourceSpan: in1.sourceSpan,
+                resolvedType: ELEMENTARY_TYPES[widened.split("_TO_")[1]!]!,
+              };
         const binary: BinaryExpression = {
           kind: "BinaryExpression",
           operator: expr.durationOperator,

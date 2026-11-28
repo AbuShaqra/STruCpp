@@ -7,6 +7,7 @@
  * Builds symbol tables, performs type checking, and validates IEC semantics.
  */
 
+import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import type {
   Argument,
   ASTNode,
@@ -7892,6 +7893,16 @@ export class SemanticAnalyzer {
       if (type?.kind === "type" && type.resolvedType?.typeKind === "enum") {
         return;
       }
+      // `x.E#M` with x no library namespace: x is the qualifier
+      if (expr.fieldAccess.length > 1) {
+        this.addError(
+          `'${expr.name}.${expr.fieldAccess[0]!}#${expr.fieldAccess[1]!}' is not a valid literal: '${expr.name}' is not a library namespace`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+        return;
+      }
       const member = expr.fieldAccess[0] ?? "";
       const hint = /^[0-9A-F_]+$/i.test(member)
         ? `; did you mean '16#${member}' or '${expr.name}#16#${member}'?`
@@ -8170,6 +8181,7 @@ export class SemanticAnalyzer {
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
     if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)
     if (this.hasExternalCode) return;
     if (this.refusePouOperator(upper, call.sourceSpan)) return;
