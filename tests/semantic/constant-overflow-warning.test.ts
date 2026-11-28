@@ -25,7 +25,6 @@ describe("constant expression overflow", () => {
         "2:16 The constant expression is 32768, outside INT (-32768..32767): it wraps",
         "3:6 The constant expression is 40000, outside INT (-32768..32767): it wraps",
         "5:6 The constant expression is -1, outside USINT (0..255): it wraps",
-        "5:6 Implicit narrowing conversion from INT to USINT",
         "6:6 The constant expression is 32768, outside INT (-32768..32767): it wraps",
       ],
     );

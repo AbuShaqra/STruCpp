@@ -8,7 +8,6 @@
  *   and an LTIME FB_init argument into a TIME input (converted);
  * - `-1` into UDINT / ULINT (wraps), a SEL constant outside its target;
  * - a TYPE alias of REFERENCE TO ARRAY used as a variable, input and member;
- * - an alias in-out bound to its own base type (copied back);
  * - ADR of what a returned pointer reaches;
  * - SEL and MUX of a name that is a user enum value and a library FB global;
  * - `v := p^` typed: narrowing and LTIME into TIME keep their values;
@@ -131,27 +130,6 @@ END_PROGRAM
     expected: "2 9 3 9",
   },
   {
-    title: "an alias in-out bound to its base type is copied back",
-    count: 3,
-    source: `TYPE MyInt : INT; END_TYPE
-FUNCTION F : INT
-VAR_IN_OUT a : MyInt; END_VAR
-a := a + 1; F := a;
-END_FUNCTION
-FUNCTION H : INT
-VAR_IN_OUT a : INT; END_VAR
-a := a + 10; H := a;
-END_FUNCTION
-PROGRAM Main
-VAR x : INT := 1; m : MyInt := 5; v : ARRAY[0..2] OF INT; END_VAR
-v[0] := F(a := x);
-v[1] := H(a := m);
-v[2] := x + m;
-END_PROGRAM
-`,
-    expected: "2 15 17",
-  },
-  {
     title: "ADR of what a returned pointer reaches",
     count: 2,
     options: { features: ["+call_result_access"] },
@@ -192,6 +170,46 @@ v[0] := SHL(si, 2); v[1] := SHR(d, 1); v[2] := SHL(i, 2); v[3] := SHR(si, 10);
 END_PROGRAM
 `,
     expected: "-32 -3 4 -1",
+  },
+  {
+    title:
+      "VAR_TEMP references, inline and through an alias, are unbound each call",
+    count: 4,
+    source: `TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+VAR_TEMP rt : RA; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR a : ARRAY[0..2] OF INT := [4, 5, 6]; END_VAR
+rt REF= a; o := rt[2];
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; a : ARRAY[0..2] OF INT := [1, 2, 3]; i : INT := 4; v : ARRAY[0..3] OF INT; END_VAR
+VAR_TEMP rt : REFERENCE TO ARRAY[0..2] OF INT; ra : RA; ri : REFERENCE TO INT; END_VAR
+ri REF= i; v[0] := ri;
+rt REF= a; v[1] := rt[1];
+ra REF= a; v[2] := ra[2];
+f(); v[3] := f.o;
+END_PROGRAM
+`,
+    expected: "4 2 3 6",
+  },
+  {
+    title: "LTIME FUNCTION outputs captured into dereferences",
+    count: 2,
+    source: `TYPE ST : STRUCT t : TIME; END_STRUCT; END_TYPE
+FUNCTION F : INT
+VAR_INPUT x : LTIME; END_VAR
+VAR_OUTPUT o : LTIME; END_VAR
+o := x; F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR t : TIME; pt : POINTER TO TIME; s : ST; ps : POINTER TO ST; k : INT; v : ARRAY[0..1] OF LINT; END_VAR
+pt := ADR(t); ps := ADR(s);
+k := F(x := LTIME#2s, o => pt^); v[0] := TIME_TO_LINT(t);
+k := F(x := LTIME#5s, o => ps^.t); v[1] := TIME_TO_LINT(s.t);
+END_PROGRAM
+`,
+    expected: "2000 5000",
   },
 ];
 
@@ -268,5 +286,41 @@ END_PROGRAM
       mainCode: mainPrinting(3),
     });
     expect(out.trim()).toBe("1 1 1");
+  });
+
+  it("a library POINTER alias to a library STRUCT read through: LTIME into TIME converted", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE LS : STRUCT t : LTIME; END_STRUCT; END_TYPE
+TYPE LSP : POINTER TO LS; END_TYPE
+VAR_GLOBAL gs : LS; gsp : LSP; END_VAR
+`,
+          fileName: "lib.st",
+        },
+      ],
+      { name: "LP", version: "1.0.0", namespace: "LP", globalConstants: {} },
+    );
+    expect(lib.errors).toEqual([]);
+    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    const r = compile(
+      `PROGRAM Main
+VAR t : TIME; v : ARRAY[0..0] OF LINT; END_VAR
+gs.t := LTIME#3s; gsp := ADR(gs);
+t := gsp^.t; v[0] := TIME_TO_LINT(t);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [archive] },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "s16c_lib_pointer",
+      mainCode: mainPrinting(1),
+    });
+    expect(out.trim()).toBe("3000");
   });
 });

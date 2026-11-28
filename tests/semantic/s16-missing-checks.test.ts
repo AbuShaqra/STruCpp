@@ -192,34 +192,20 @@ FUNCTION F : INT
 VAR_IN_OUT a : MyInt; END_VAR
 a := a + 1; F := a;
 END_FUNCTION
-FUNCTION H : INT
-VAR_IN_OUT a : INT; END_VAR
-a := a + 1; H := a;
-END_FUNCTION
 PROGRAM Main
-VAR x : INT; m : MyInt; k : INT; END_VAR
+VAR x : INT; k : INT; END_VAR
 k := F(a := x);
-k := H(a := m);
 END_PROGRAM
 `;
-  it("is copied without a warning by default and under --strict", () => {
-    expect(diags(src)).toEqual({ errors: [], warnings: [] });
-    expect(diags(src, MODES.strict)).toEqual({ errors: [], warnings: [] });
-  });
-  it("still names the two types under iec-3", () => {
-    expect(diags(src, MODES.iec3).errors).toEqual([
-      "12:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT",
-      "13:13: VAR_IN_OUT 'a' of type INT is bound to a variable of type MYINT",
-    ]);
-  });
-  it("keeps the warning for an alias of another type", () => {
-    expect(
-      diags(src.replace("TYPE MyInt : INT;", "TYPE MyInt : DINT;")).warnings,
-    ).toEqual([
-      "12:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
-      "13:13: VAR_IN_OUT 'a' of type INT is bound to a variable of type MYINT; it is passed by copy-in / copy-out, not by reference",
-      "4:18: Implicit narrowing conversion from DINT to INT",
-    ]);
+  it("keeps the copy-in / copy-out warning (an alias variable is another C++ type)", () => {
+    for (const mode of [MODES.def, MODES.strict]) {
+      expect(diags(src, mode)).toEqual({
+        errors: [],
+        warnings: [
+          "8:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
+        ],
+      });
+    }
   });
 });
 
@@ -520,6 +506,158 @@ END_PROGRAM
       "7:31: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
       "7:39: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
       "8:15: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+    ]);
+  });
+});
+
+describe("one diagnostic per mistake (review)", () => {
+  it("gives the wrap warning only for -1 into a bit string or unsigned integer under --strict", () => {
+    const d = diags(
+      main(
+        "b : BYTE; us : USINT; ui : UINT; si : SINT;",
+        "b := -1;\nb := 0 - 1;\nb := -(1);\nus := -1;\nui := -1;\nsi := -129;",
+      ),
+      MODES.strict,
+    );
+    expect(d.errors).toEqual([]);
+    expect(d.warnings).toEqual([
+      "3:6: The constant expression is -1, outside BYTE (0..255): it wraps",
+      "4:6: The constant expression is -1, outside BYTE (0..255): it wraps",
+      "5:6: The constant expression is -1, outside BYTE (0..255): it wraps",
+      "6:7: The constant expression is -1, outside USINT (0..255): it wraps",
+      "7:7: The constant expression is -1, outside UINT (0..65535): it wraps",
+      "8:7: The constant expression is -129, outside SINT (-128..127): it wraps",
+    ]);
+  });
+
+  it("refuses -1 into UDINT in an array or STRUCT initializer under --strict without a wrap warning", () => {
+    const d = diags(
+      `TYPE ST : STRUCT d : UDINT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..1] OF UDINT := [-1, 1]; s : ST := (d := -1); u : UDINT := -1; END_VAR
+END_PROGRAM
+`,
+      MODES.strict,
+    );
+    expect(d.errors).toEqual([
+      "3:34: Cannot assign INT to UDINT",
+      "3:58: Cannot assign INT to UDINT",
+      "3:76: Cannot assign INT to UDINT",
+    ]);
+    expect(d.warnings).toEqual([]);
+  });
+
+  it("refuses a bit-string base of ** once, not again as a conversion", () => {
+    expect(
+      diags(
+        main("w : WORD := 3; b : BYTE := 2; k : DINT;", "k := w ** b;"),
+        MODES.strict,
+      ).errors,
+    ).toEqual([
+      "3:6: The base of ** is ANY_REAL (IEC 61131-3 Table 29 note f), not WORD: a bit string is not a number; convert it with WORD_TO_DINT, WORD_TO_REAL or the like",
+      "3:11: The exponent of ** is ANY_NUM (IEC 61131-3 Table 29), not BYTE: a bit string is not a number; convert it with BYTE_TO_DINT or the like",
+    ]);
+  });
+
+  it("refuses a negative SEL or MUX input into UDINT under iec-3 and --strict, as u := -1", () => {
+    const src = main(
+      "u : UDINT; x : BOOL := TRUE;",
+      "u := SEL(x, 1, -1);\nu := MUX(0, -2, 1);",
+    );
+    for (const mode of [MODES.iec3, MODES.strict]) {
+      expect(diags(src, mode)).toEqual({
+        errors: [
+          "3:16: Cannot assign INT to UDINT",
+          "4:13: Cannot assign INT to UDINT",
+        ],
+        warnings: [],
+      });
+    }
+    expect(diags(src).warnings).toEqual([
+      "3:16: The constant expression is -1, outside UDINT (0..4294967295): it wraps",
+      "4:13: The constant expression is -2, outside UDINT (0..4294967295): it wraps",
+    ]);
+  });
+});
+
+describe("more dereferences typed (review)", () => {
+  it("reads through a library POINTER alias to a library STRUCT", () => {
+    const lib =
+      library(`TYPE LS : STRUCT s : STRING; t : LTIME; END_STRUCT; END_TYPE
+TYPE LSP : POINTER TO LS; END_TYPE
+VAR_GLOBAL gs : LS; gsp : LSP; END_VAR
+`);
+    const d = diags(
+      main("t : TIME; i : INT;", "gsp := ADR(gs);\nt := gsp^.t;\ni := gsp^.s;"),
+      { libraries: [lib] },
+    );
+    expect(d.errors).toEqual(["5:6: Cannot assign STRING to INT"]);
+    expect(d.warnings).toEqual([
+      "4:6: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+    ]);
+  });
+
+  it("checks a FUNCTION output captured into a dereference", () => {
+    const d = diags(`TYPE ST : STRUCT t : TIME; END_STRUCT; END_TYPE
+FUNCTION F : INT
+VAR_OUTPUT o : LTIME; END_VAR
+F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR t : TIME; pt : POINTER TO TIME; s : ST; ps : POINTER TO ST; k : INT; END_VAR
+pt := ADR(t); ps := ADR(s);
+k := F(o => pt^);
+k := F(o => ps^.t);
+END_PROGRAM
+`);
+    expect(d).toEqual({
+      errors: [],
+      warnings: [
+        "9:13: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+        "10:13: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+      ],
+    });
+  });
+
+  it("refuses an enumeration through a pointer stored as a number, and the reverse", () => {
+    expect(
+      diags(`TYPE E : (A, B); END_TYPE
+PROGRAM Main
+VAR e : E; pe : POINTER TO E; x : INT; pi : POINTER TO INT; i : INT; e2 : E; END_VAR
+pe := ADR(e); pi := ADR(x);
+i := pe^;
+e2 := pi^;
+e2 := pe^;
+END_PROGRAM
+`).errors,
+    ).toEqual(["5:6: Cannot assign E to INT", "6:7: Cannot assign INT to E"]);
+  });
+
+  it("names the conversion in a softened warning", () => {
+    expect(
+      diags(
+        main(
+          "lt : LTIME; pl : POINTER TO LTIME; i : INT;",
+          "pl := ADR(lt);\ni := pl^;",
+        ),
+      ).warnings,
+    ).toEqual([
+      "4:6: Cannot assign LTIME to INT without a conversion; use LTIME_TO_INT",
+    ]);
+  });
+});
+
+describe("SHL and SHR of a known non-negative signed constant (review)", () => {
+  it("give no warning; an LWORD is named with its article", () => {
+    expect(
+      diags(
+        main(
+          "i : INT; li : LINT := -3; n : INT := 1;",
+          "i := SHL(INT#16#4000, 1);\ni := SHR(INT#8, n);\nli := SHR(li, 1);",
+        ),
+      ).warnings,
+    ).toEqual([
+      "5:11: SHR takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the LINT is shifted arithmetically (its sign bit is copied in), not as an LWORD",
     ]);
   });
 });

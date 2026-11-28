@@ -167,17 +167,8 @@ END_PROGRAM
     it(`warns, with one diagnostic each (${label})`, () => {
       const d = diagnostics(source, options);
       expect(d.errors).toEqual([]);
-      // --strict also keeps its narrowing warning beside the wrap
-      const strictNarrowing =
-        label === "strict"
-          ? [
-              "8: Implicit narrowing conversion from INT to UINT",
-              "10: Implicit narrowing conversion from INT to SINT",
-            ]
-          : [];
-      expect(sorted(d.warnings)).toEqual(
-        sorted([...wraps, ...strictNarrowing]),
-      );
+      // --strict too: the wrap warning, not also a narrowing one
+      expect(sorted(d.warnings)).toEqual(sorted(wraps));
     });
   }
 

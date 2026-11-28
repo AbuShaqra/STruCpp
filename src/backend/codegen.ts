@@ -4629,6 +4629,19 @@ export class CodeGenerator {
             isDereference: false,
             sourceSpan: decl.sourceSpan,
           });
+          // A REFERENCE TO is unbound, not written through: it refers to nothing yet
+          const reference =
+            (decl.type.referenceKind ?? "none") === "reference_to" &&
+            decl.type.referenceChain === undefined &&
+            initValue === undefined
+              ? /^strucpp::iec_ref\(([A-Za-z_][A-Za-z0-9_]*), /.exec(target)
+              : null;
+          if (reference !== null) {
+            this.emit(
+              `    ${reference[1]!}.bind(decltype(${reference[1]!})());`,
+            );
+            continue;
+          }
           // The initial value is built in the storage: a temporary copied in
           // would leave a pointer into itself (`p := ADR(x)`) dangling
           this.emit(

@@ -250,10 +250,9 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(result.errors).toEqual([]);
-    // `al` (an alias of INT) is copied unremarked
     expect(
       result.warnings.filter((w) => w.message.includes("VAR_IN_OUT")),
-    ).toHaveLength(4);
+    ).toHaveLength(5);
     const out = compileAndRunStandalone({
       tempDir,
       pchPath,
