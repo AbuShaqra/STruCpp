@@ -101,8 +101,8 @@ export class TestCodeGenerator extends CodeGenerator {
           prop.name,
         );
       }
-      // Precompute interface method names for field access mangling
-      const ifaceMethods = this.getInterfaceMethodNames(fb);
+      // Precompute member function names for field access mangling
+      const ifaceMethods = this.memberFunctionNamesOf(fb.name);
       if (ifaceMethods.size > 0) {
         this.fbInterfaceMethodNames.set(fb.name.toUpperCase(), ifaceMethods);
       }
