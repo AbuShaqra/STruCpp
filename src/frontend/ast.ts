@@ -165,6 +165,8 @@ export interface FunctionDeclaration extends ASTNode {
   kind: "FunctionDeclaration";
   name: string;
   returnType: TypeReference;
+  /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
+  resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
   body: Statement[];
 }
@@ -203,6 +205,8 @@ export interface MethodDeclaration extends ASTNode {
   isFinal: boolean;
   isOverride: boolean;
   returnType?: TypeReference;
+  /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
+  resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
   body: Statement[];
   /** True when the method is a lowered ACTION (needs no feature in a PROGRAM). */
@@ -238,6 +242,8 @@ export interface PropertyDeclaration extends ASTNode {
   kind: "PropertyDeclaration";
   name: string;
   type: TypeReference;
+  /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
+  resultDefault?: ArrayLiteralExpression;
   visibility: Visibility;
   getter?: Statement[];
   setter?: Statement[];

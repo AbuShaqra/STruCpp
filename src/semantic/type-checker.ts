@@ -2855,8 +2855,9 @@ export class TypeChecker {
   }
 
   /**
-   * MEMCPY into the address of a FUNCTION_BLOCK instance from anything but
-   * an instance of the same FB: the bytes there start with the instance's
+   * MEMCPY into the address of a FUNCTION_BLOCK instance, or of a value
+   * holding one (an ARRAY of one, a STRUCT field at any depth), from anything
+   * but a value of the same shape: the bytes there start with the instance's
    * hidden dispatch data, not its first member, so the copy breaks the
    * instance (a fault later). Reading an instance's bytes breaks nothing. A
    * warning, an error under --strict and iec-3.
@@ -2874,14 +2875,19 @@ export class TypeChecker {
       )?.value;
     const dest = pick("DEST", 0);
     const src = pick("SRC", 1);
-    const fb =
-      dest === undefined ? undefined : this.addressedFbName(dest, scope);
-    if (fb === undefined) return;
+    const held =
+      dest === undefined ? undefined : this.addressedFbHolder(dest, scope);
+    if (held === undefined) return;
     // One instance copied over another of its own type keeps its dispatch data
-    if (src !== undefined && this.addressedFbName(src, scope) === fb) return;
+    const from =
+      src === undefined ? undefined : this.addressedFbHolder(src, scope);
+    if (from?.fb === held.fb && from.struct === held.struct) return;
     const message =
-      `MEMCPY into an instance of FUNCTION_BLOCK '${fb}' overwrites its hidden ` +
-      `dispatch data as if it were its members and breaks the instance; copy its members instead`;
+      held.struct === undefined
+        ? `MEMCPY into an instance of FUNCTION_BLOCK '${held.fb}' overwrites its hidden ` +
+          `dispatch data as if it were its members and breaks the instance; copy its members instead`
+        : `MEMCPY into STRUCT '${held.struct}', which holds an instance of FUNCTION_BLOCK '${held.fb}', ` +
+          `overwrites the instance's hidden dispatch data as if it were its members and breaks it; copy the members instead`;
     const span = dest!.sourceSpan;
     if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
@@ -2890,8 +2896,15 @@ export class TypeChecker {
     }
   }
 
-  /** The FUNCTION_BLOCK an address argument points at (`ADR(fb)`, a POINTER TO an FB); undefined otherwise. */
-  private addressedFbName(arg: Expression, scope: Scope): string | undefined {
+  /**
+   * The FUNCTION_BLOCK an address argument points at, or into (`ADR(fb)`, a
+   * POINTER TO or REF_TO an FB, through aliases; an ARRAY of one; a STRUCT
+   * holding one, named as `struct`); undefined otherwise.
+   */
+  private addressedFbHolder(
+    arg: Expression,
+    scope: Scope,
+  ): { fb: string; struct?: string } | undefined {
     while (arg.kind === "ParenthesizedExpression") arg = arg.expression;
     let target: AccessType | undefined;
     if (
@@ -2902,20 +2915,58 @@ export class TypeChecker {
       target = this.accessedType(arg.arguments[0]!.value, scope);
       if ((target?.referenceKind ?? "none") !== "none") return undefined;
     } else {
-      target = this.accessedType(arg, scope);
-      if (
-        target?.referenceKind !== "pointer_to" ||
-        (target.referenceChain?.length ?? 1) !== 1
-      ) {
-        return undefined;
+      const t = this.accessedType(arg, scope);
+      if (t === undefined || t.arrayDimensions !== undefined) return undefined;
+      const kind = t.referenceKind ?? "none";
+      if (kind === "pointer_to" || kind === "ref_to") {
+        if ((t.referenceChain?.length ?? 1) !== 1) return undefined;
+        target = { name: t.name, referenceKind: "none" };
+      } else {
+        // A POINTER TO alias (TYPE PFB : POINTER TO FB)
+        const pointee = this.pointerAliasTarget(t.name);
+        if (pointee === undefined) return undefined;
+        target = { name: pointee, referenceKind: "none" };
       }
     }
-    if (target === undefined || target.arrayDimensions !== undefined) {
+    return target === undefined ? undefined : this.heldFunctionBlock(target, 0);
+  }
+
+  /** The FUNCTION_BLOCK a value of `type` is or holds (see addressedFbHolder). */
+  private heldFunctionBlock(
+    type: AccessType,
+    depth: number,
+  ): { fb: string; struct?: string } | undefined {
+    if (depth > 16 || (type.referenceKind ?? "none") !== "none") {
       return undefined;
     }
-    return this.symbolTables.lookupFunctionBlock(target.name) !== undefined
-      ? target.name.toUpperCase()
-      : undefined;
+    if (type.arrayDimensions !== undefined) {
+      if ((type.elementReferenceChain?.length ?? 0) > 0) return undefined;
+      return this.heldFunctionBlock(
+        { name: type.elementTypeName ?? type.name, referenceKind: "none" },
+        depth + 1,
+      );
+    }
+    const name = this.aliasBase(type.name);
+    if (this.symbolTables.lookupFunctionBlock(name) !== undefined) {
+      return { fb: name };
+    }
+    const def =
+      this.ast?.types.find((td) => td.name.toUpperCase() === name)
+        ?.definition ??
+      this.symbolTables.lookupType(name)?.declaration?.definition;
+    if (def?.kind === "ArrayDefinition") {
+      return this.heldFunctionBlock(def.elementType, depth + 1);
+    }
+    if (def?.kind === "TypeReference" && def.arrayDimensions !== undefined) {
+      return this.heldFunctionBlock(def, depth + 1);
+    }
+    if (def?.kind === "StructDefinition") {
+      for (const field of def.fields) {
+        const held = this.heldFunctionBlock(field.type, depth + 1);
+        if (held !== undefined) return { fb: held.fb, struct: name };
+      }
+    }
+    return undefined;
   }
 
   /** ADR and REF values already reported by {@link refuseInterfaceAddress}. */
@@ -2972,6 +3023,68 @@ export class TypeChecker {
       v.sourceSpan.file,
     );
     return true;
+  }
+
+  /**
+   * refuseInterfaceAddress for an initial value and, inside it, each STRUCT
+   * initializer field and array literal element at any depth
+   * (`s : SP := (p := ADR(gi))`). True when anything was refused.
+   */
+  private refuseInterfaceAddressNested(
+    type: AccessType,
+    value: Expression,
+    scope: Scope,
+    depth = 0,
+  ): boolean {
+    if (depth > 16) return false;
+    if (value.kind === "StructInitializerExpression") {
+      if ((type.referenceKind ?? "none") !== "none") return false;
+      let refused = false;
+      for (const el of value.elements) {
+        const field = this.lookupMember(type.name, el.name);
+        if (
+          field !== undefined &&
+          this.refuseInterfaceAddressNested(
+            field.type,
+            el.value,
+            scope,
+            depth + 1,
+          )
+        ) {
+          refused = true;
+        }
+      }
+      return refused;
+    }
+    if (value.kind === "ArrayLiteralExpression") {
+      let element: AccessType | undefined;
+      if (type.arrayDimensions !== undefined) {
+        const chain = type.elementReferenceChain ?? [];
+        element =
+          type.elementTypeName === undefined
+            ? undefined
+            : chain.length > 0
+              ? {
+                  name: type.elementTypeName,
+                  referenceKind: chain[0]!,
+                  referenceChain: chain,
+                }
+              : { name: type.elementTypeName, referenceKind: "none" };
+      } else if ((type.referenceKind ?? "none") === "none") {
+        element = this.namedArrayElementType(type.name) as
+          | AccessType
+          | undefined;
+      }
+      if (element === undefined) return false;
+      let refused = false;
+      for (const e of value.elements) {
+        if (this.refuseInterfaceAddressNested(element, e, scope, depth + 1)) {
+          refused = true;
+        }
+      }
+      return refused;
+    }
+    return depth > 0 && this.refuseInterfaceAddress(type, value, scope);
   }
 
   /**
@@ -8484,7 +8597,10 @@ export class TypeChecker {
         }
         if (!decl.initialValue) continue;
         if (this.refuseInOutInInitialValue(blocks, decl, scope)) continue;
-        if (this.refuseInterfaceAddress(decl.type, decl.initialValue, scope)) {
+        if (
+          this.refuseInterfaceAddress(decl.type, decl.initialValue, scope) ||
+          this.refuseInterfaceAddressNested(decl.type, decl.initialValue, scope)
+        ) {
           continue;
         }
         const outerKind = decl.type.referenceKind;
@@ -9274,6 +9390,11 @@ export class TypeChecker {
         if (!decl.initialValue) continue;
         if (
           this.refuseInterfaceAddress(
+            decl.type,
+            decl.initialValue,
+            this.symbolTables.globalScope,
+          ) ||
+          this.refuseInterfaceAddressNested(
             decl.type,
             decl.initialValue,
             this.symbolTables.globalScope,
