@@ -2359,6 +2359,16 @@ export class TypeChecker {
         return;
       }
       if (from === `L${to}` && from !== "LTIME") {
+        // A TYPE default of one built and kept its value: it warns, as it did
+        if (typeDefault && !this.strict && !this.inOutErrors) {
+          this.addWarning(
+            `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${from}_TO_${to}`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return;
+        }
         refuse(
           `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
         );
