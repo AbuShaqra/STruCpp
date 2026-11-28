@@ -95,7 +95,7 @@ describe("CONFIGURATION and RESOURCE globals", () => {
             options,
           ),
         ).toEqual([
-          "The initial values of the globals 'b' and 'c' depend on each other (B -> C -> B)",
+          "The initial values of the globals 'b' and 'c' depend on each other (b -> c -> b)",
         ]);
       });
 
