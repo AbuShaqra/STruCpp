@@ -1,0 +1,500 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Missing checks and inconsistencies: each form is diagnosed as its
+ * counterpart is, a warning by default where it builds and runs, an error
+ * under iec-3 and --strict.
+ */
+import { describe, it, expect } from "vitest";
+import { compile, type CompileOptions } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
+import { analyzeTestFile } from "../../src/semantic/analyzer.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+
+type Diags = { errors: string[]; warnings: string[] };
+
+function diags(source: string, options: Partial<CompileOptions> = {}): Diags {
+  const r = compile(source, options);
+  const fmt = (e: { line?: number; column?: number; message: string }) =>
+    `${e.line}:${e.column}: ${e.message}`;
+  return { errors: r.errors.map(fmt), warnings: r.warnings.map(fmt) };
+}
+
+const MODES: Record<string, Partial<CompileOptions>> = {
+  def: {},
+  iec3: { dialect: "iec-3" },
+  strict: { strict: true },
+};
+
+function library(source: string): StlibArchive {
+  const lib = compileStlib([{ source, fileName: "lib.st" }], {
+    name: "my-lib",
+    version: "1.0.0",
+    namespace: "my_lib",
+    globalConstants: {},
+  });
+  expect(lib.errors).toEqual([]);
+  return loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+}
+
+const main = (vars: string, body: string): string =>
+  `PROGRAM Main\nVAR ${vars} END_VAR\n${body}\nEND_PROGRAM\n`;
+
+describe("a bit string base or exponent of ** and EXPT (Table 29)", () => {
+  const src = main(
+    "w : WORD := 3; b : BYTE := 2; d : DINT; lr : LREAL;",
+    "d := w ** 2;\nd := EXPT(w, 2);\nlr := EXPT(LREAL#2.0, b);\nd := 2 ** b;",
+  );
+  const base =
+    "3:6: The base of ** is ANY_REAL (IEC 61131-3 Table 29 note f), not WORD: a bit string is not a number; convert it with WORD_TO_DINT, WORD_TO_REAL or the like";
+  const expt =
+    "4:11: Argument 'IN1' of 'EXPT' expects ANY_REAL, got WORD; a bit string is not a number (the base of EXPT is ANY_REAL, IEC 61131-3 Table 29 note f): convert it with WORD_TO_REAL or WORD_TO_LREAL";
+  const in2 =
+    "5:23: Argument 'IN2' of 'EXPT' expects ANY_NUM, got BYTE; a bit string is not a number (the exponent of EXPT is ANY_NUM, IEC 61131-3 Table 29): convert it with BYTE_TO_DINT or the like";
+  const exponent =
+    "6:11: The exponent of ** is ANY_NUM (IEC 61131-3 Table 29), not BYTE: a bit string is not a number; convert it with BYTE_TO_DINT or the like";
+
+  it("warns by default for the operator and the function alike", () => {
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [base, expt, in2, exponent],
+    });
+  });
+
+  it("refuses both under iec-3 and --strict", () => {
+    expect(diags(src, MODES.iec3).errors).toEqual([base, expt, in2, exponent]);
+    expect(diags(src, MODES.strict).errors).toEqual(
+      expect.arrayContaining([base, expt, in2, exponent]),
+    );
+  });
+
+  it("takes any number as the exponent, but not a BOOL", () => {
+    const d = diags(
+      main(
+        "i : INT := 3; r : REAL; lr : LREAL;",
+        "r := EXPT(REAL#2.0, i);\nlr := EXPT(LREAL#2.0, 0.5);\nlr := EXPT(LREAL#2.0, TRUE);",
+      ),
+    );
+    expect(d.errors).toEqual([
+      "5:23: Argument 'IN2' of 'EXPT' expects ANY_NUM, got BOOL",
+    ]);
+  });
+});
+
+describe("a dereference typed by what it reaches", () => {
+  it("refuses a value of another kind that does not build", () => {
+    const d = diags(
+      main(
+        "x : INT; p : POINTER TO INT; s : STRING; t : TIME;",
+        "p := ADR(x);\ns := p^;\nt := p^;",
+      ),
+    );
+    expect(d.errors).toEqual([
+      "4:6: Cannot assign INT to STRING",
+      "5:6: Cannot assign INT to TIME",
+    ]);
+  });
+
+  it("warns, as the plain variable does, where the C++ builds", () => {
+    const viaPointer = diags(
+      main(
+        "x : INT := 300; p : POINTER TO INT; si : SINT; lt : LTIME; pl : POINTER TO LTIME; t : TIME;",
+        "p := ADR(x); pl := ADR(lt);\nsi := p^;\nt := pl^;",
+      ),
+    );
+    const plain = diags(
+      main("x : INT := 300; si : SINT; lt : LTIME; t : TIME;", "\nsi := x;\nt := lt;"),
+    );
+    expect(viaPointer.errors).toEqual([]);
+    expect(viaPointer.warnings).toEqual(plain.warnings);
+    expect(viaPointer.warnings).toEqual([
+      "4:7: Implicit narrowing conversion from INT to SINT",
+      "5:6: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+    ]);
+  });
+
+  it("keeps a dereference that matches its target clean", () => {
+    expect(
+      diags(main("x : INT; p : POINTER TO INT; y : INT; d : DINT;", "p := ADR(x);\ny := p^;\nd := p^;")),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("is an error under --strict where an implicit conversion is", () => {
+    expect(
+      diags(main("x : INT; p : POINTER TO INT; si : SINT;", "p := ADR(x);\nsi := p^;"), MODES.strict)
+        .errors,
+    ).toEqual(["4:7: Implicit conversion from INT to SINT is not allowed; use INT_TO_SINT"]);
+  });
+});
+
+describe("a TYPE alias of REFERENCE TO ARRAY", () => {
+  it("is a variable, an input and a STRUCT member as the inline form is", () => {
+    expect(
+      diags(`TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
+TYPE ST : STRUCT r : RA; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB
+VAR_INPUT ri : RA; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR arr : ARRAY[0..2] OF INT; ra : RA; s : ST; v : INT; END_VAR
+ra REF= arr;
+v := ra[1];
+END_PROGRAM
+`),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("is refused at a use the inline form is refused at", () => {
+    const misplaced = (at: string, where: string): string =>
+      `${at}: REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE in ${where}`;
+    expect(
+      diags(`TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
+TYPE AA : ARRAY[0..1] OF RA; END_TYPE
+FUNCTION F : RA
+END_FUNCTION
+FUNCTION G : INT
+VAR_IN_OUT io : RA; END_VAR
+G := 0;
+END_FUNCTION
+PROGRAM Main
+VAR b : ARRAY[0..1] OF RA; END_VAR
+END_PROGRAM
+`).errors,
+    ).toEqual([
+      misplaced("10:9", "PROGRAM 'Main'"),
+      misplaced("3:14", "FUNCTION 'F' return type"),
+      "6:17: A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in FUNCTION 'G'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+      misplaced("2:26", "ARRAY type 'AA'"),
+    ]);
+  });
+});
+
+describe("an alias in-out bound to its own base type", () => {
+  const src = `TYPE MyInt : INT; END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT a : MyInt; END_VAR
+a := a + 1; F := a;
+END_FUNCTION
+FUNCTION H : INT
+VAR_IN_OUT a : INT; END_VAR
+a := a + 1; H := a;
+END_FUNCTION
+PROGRAM Main
+VAR x : INT; m : MyInt; k : INT; END_VAR
+k := F(a := x);
+k := H(a := m);
+END_PROGRAM
+`;
+  it("is copied without a warning by default and under --strict", () => {
+    expect(diags(src)).toEqual({ errors: [], warnings: [] });
+    expect(diags(src, MODES.strict)).toEqual({ errors: [], warnings: [] });
+  });
+  it("still names the two types under iec-3", () => {
+    expect(diags(src, MODES.iec3).errors).toEqual([
+      "12:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT",
+      "13:13: VAR_IN_OUT 'a' of type INT is bound to a variable of type MYINT",
+    ]);
+  });
+  it("keeps the warning for an alias of another type", () => {
+    expect(
+      diags(src.replace("TYPE MyInt : INT;", "TYPE MyInt : DINT;")).warnings,
+    ).toEqual([
+      "12:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
+      "13:13: VAR_IN_OUT 'a' of type INT is bound to a variable of type MYINT; it is passed by copy-in / copy-out, not by reference",
+    ]);
+  });
+});
+
+describe("ADR of what a returned pointer reaches", () => {
+  const src = `TYPE ST : STRUCT a : INT; b : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL g : ST; END_VAR
+FUNCTION FP : POINTER TO ST
+FP := ADR(g);
+END_FUNCTION
+FUNCTION FS : ST
+FS := g;
+END_FUNCTION
+PROGRAM Main
+VAR p : POINTER TO ST; q : POINTER TO INT; END_VAR
+p := ADR(FP()^);
+q := ADR(FP()^.b);
+q := ADR(FS().a);
+END_PROGRAM
+`;
+  it("is taken; a field of a returned value still is no variable", () => {
+    expect(diags(src, { features: ["+call_result_access"] }).errors).toEqual([
+      "13:6: ADR() requires a variable reference, not an expression",
+    ]);
+  });
+});
+
+describe("ADVANCE_TIME of a typed enumeration literal beside a test variable of its name", () => {
+  it("is the literal, refused as an enumeration (pinned)", () => {
+    const src = compile("TYPE E : (a, b); END_TYPE\nPROGRAM P\nEND_PROGRAM\n");
+    for (const type of ["INT", "TIME", "DINT"]) {
+      const parsed = parseTestFile(
+        `TEST 'x'\nVAR e : ${type}; END_VAR\nADVANCE_TIME(E#a);\nEND_TEST\n`,
+        "t.st",
+      );
+      expect(parsed.errors).toEqual([]);
+      const r = analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast);
+      expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
+        "3:14: ADVANCE_TIME takes a TIME, an LTIME or a number of nanoseconds (an integer), not E",
+      ]);
+    }
+  });
+});
+
+describe("LTIME into TIME through outputs and FB_init", () => {
+  const ltime = (at: string): string =>
+    `${at}: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME`;
+  const src = `FUNCTION F : INT
+VAR_OUTPUT o : LTIME; END_VAR
+F := 1;
+END_FUNCTION
+FUNCTION_BLOCK FBO
+VAR_OUTPUT o : LTIME; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBH
+VAR_OUTPUT inst : FBO; END_VAR
+METHOD M : INT
+VAR_OUTPUT o : LTIME; END_VAR
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR t1, t2, t3 : TIME; h : FBH; k : INT; END_VAR
+k := F(o => t1);
+k := h.M(o => t2);
+h.inst(o => t3);
+END_PROGRAM
+`;
+  it("warns by default (converted)", () => {
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [ltime("17:13"), ltime("18:15"), ltime("19:13")],
+    });
+  });
+  it("is an error under iec-3 and --strict", () => {
+    for (const mode of [MODES.iec3, MODES.strict]) {
+      expect(diags(src, mode).errors).toEqual([
+        ltime("17:13"),
+        ltime("18:15"),
+        ltime("19:13"),
+      ]);
+    }
+  });
+  it("warns at an FB_init argument, and checks an input named like a standard function", () => {
+    const fbInit = `VAR_GLOBAL CONSTANT KL : LTIME := LTIME#5s; END_VAR
+FUNCTION_BLOCK FBI
+VAR_OUTPUT t : TIME; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; lt : TIME; END_VAR
+t := lt;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR i : FBI(lt := KL); j : FBI(lt := 'abc'); END_VAR
+END_PROGRAM
+`;
+    const d = diags(fbInit, { features: ["+fb_init"] });
+    expect(d.errors).toEqual(["10:38: Cannot assign STRING to TIME"]);
+    expect(d.warnings).toEqual([ltime("10:19")]);
+    expect(diags(fbInit, { features: ["+fb_init"], strict: true }).errors).toEqual(
+      expect.arrayContaining([ltime("10:19")]),
+    );
+  });
+});
+
+describe("a name that is a user enumeration value and a library FB global", () => {
+  const archive = (): StlibArchive =>
+    library(`FUNCTION_BLOCK LFB
+VAR_INPUT x : INT; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL GS : LFB; GF : LFB; END_VAR
+`);
+  it("is the value as a SEL or MUX input stored or compared as the enumeration", () => {
+    expect(
+      diags(
+        `TYPE EU : (GS, GF); END_TYPE
+PROGRAM Main
+VAR u : EU; b : BOOL; END_VAR
+u := SEL(TRUE, GS, GF);
+b := SEL(TRUE, GS, GF) = GF;
+u := MUX(1, GS, GF);
+END_PROGRAM
+`,
+        { libraries: [archive()] },
+      ),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+  it("stays ambiguous beside an elementary library global", () => {
+    const lib = library("VAR_GLOBAL GS : INT; GF : INT; END_VAR\n");
+    expect(
+      diags(
+        `TYPE EU : (GS, GF); END_TYPE
+PROGRAM Main
+VAR b : BOOL; END_VAR
+b := SEL(TRUE, GS, GF) = GF;
+END_PROGRAM
+`,
+        { libraries: [lib] },
+      ).errors,
+    ).toEqual([
+      "4:16: 'GS' is both a value of enumeration EU and a library global; write EU#GS for the value",
+      "4:20: 'GF' is both a value of enumeration EU and a library global; write EU#GF for the value",
+      "4:26: 'GF' is both a value of enumeration EU and a library global; write EU#GF for the value",
+    ]);
+  });
+});
+
+describe("the enum_dot_qualify refusal", () => {
+  it("names the value as written, its namespace kept", () => {
+    const lib = library("TYPE LCol : (LRed, LGreen); END_TYPE\n");
+    expect(
+      diags(
+        `TYPE eCol : (Red, Green); END_TYPE
+PROGRAM Main
+VAR c : eCol; l : my_lib.LCol; END_VAR
+c := eCol.Green;
+l := my_lib.LCol.LGreen;
+END_PROGRAM
+`,
+        {
+          libraries: [lib],
+          features: ["+library_namespaces", "-enum_dot_qualify"],
+        },
+      ).errors,
+    ).toEqual([
+      "4:6: eCol.Green needs the feature enum_dot_qualify; write eCol#Green",
+      "5:6: my_lib.LCol.LGreen needs the feature enum_dot_qualify; write LCol#LGreen",
+    ]);
+  });
+});
+
+describe("constants that wrap or fault", () => {
+  it("warns on a literal outside a bit string, also through SEL and MUX", () => {
+    const d = diags(
+      main(
+        "b : BYTE; w : WORD; si : SINT := 1; x : BOOL := TRUE;",
+        "b := 300;\nw := -1;\nb := 16#FF;\nsi := SEL(x, si, 300);\nsi := MUX(1, si, 300);\nb := NOT 0;",
+      ),
+    );
+    expect(d).toEqual({
+      errors: [],
+      warnings: [
+        "3:6: The constant expression is 300, outside BYTE (0..255): it wraps",
+        "4:6: The constant expression is -1, outside WORD (0..65535): it wraps",
+        "6:18: The constant expression is 300, outside SINT (-128..127): it wraps",
+        "7:18: The constant expression is 300, outside SINT (-128..127): it wraps",
+      ],
+    });
+  });
+
+  it("warns once under --strict where narrowing also applies", () => {
+    expect(diags(main("b : BYTE;", "b := -1;"), MODES.strict).warnings).toEqual([
+      "3:6: The constant expression is -1, outside BYTE (0..255): it wraps",
+    ]);
+  });
+
+  it("reports 0 ** -1: a warning by default, an error under iec-3 and --strict", () => {
+    const src = `PROGRAM Main
+VAR i : INT; d : DINT; r : REAL; END_VAR
+VAR CONSTANT k : DINT := 0; END_VAR
+i := 0 ** -1;
+d := k ** -2;
+r := 0.0 ** -1.0;
+i := 2 ** -1;
+END_PROGRAM
+`;
+    const msg = (at: string, e: string): string =>
+      `${at}: 0 ** ${e} divides by zero (an integer power of 0 to a negative exponent): it faults at run time`;
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [msg("4:6", "-1"), msg("5:6", "-2")],
+    });
+    expect(diags(src, MODES.iec3).errors).toEqual([msg("4:6", "-1"), msg("5:6", "-2")]);
+    expect(diags(src, MODES.strict).errors).toEqual([msg("4:6", "-1"), msg("5:6", "-2")]);
+  });
+
+  it("warns on -1 into UDINT and ULINT by default, in an assignment and an initializer alike", () => {
+    const src = main(
+      "ul : ULINT := -1; aul : ARRAY[0..1] OF ULINT := [-1, 2]; ud : UDINT;",
+      "ud := -1;",
+    );
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [
+        "2:15: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
+        "2:50: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
+        "3:7: The constant expression is -1, outside UDINT (0..4294967295): it wraps",
+      ],
+    });
+    expect(diags(src, MODES.iec3).errors).toEqual([
+      "2:15: Cannot assign INT to ULINT",
+      "2:50: Cannot assign INT to ULINT",
+      "3:7: Cannot assign INT to UDINT",
+    ]);
+  });
+});
+
+describe("5 - dt (pinned)", () => {
+  it("stays refused: a number and a 32-bit DT have no C++ operator; 5 - ldt warns", () => {
+    const d = diags(main("dt : DT; ldt : LDT; t : TIME; lt : LTIME;", "t := 5 - dt;\nlt := 5 - ldt;"));
+    expect(d.errors).toHaveLength(1);
+    expect(d.errors[0]).toMatch(/^3:6: Operator '-' does not apply to INT and DT;/);
+    expect(d.warnings).toEqual([
+      "4:7: INT - LDT subtracts the LDT from a number (in its unit), giving a value of type LDT; refused under iec-3 and --strict",
+    ]);
+  });
+});
+
+describe("SHL and SHR of a signed integer", () => {
+  const src = main(
+    "si : SINT := -8; d : DINT := -5; i : INT;",
+    "i := SHL(si, 2);\nd := SHR(d, 1);\ni := ROL(si, 2);",
+  );
+  it("warn by default as ROL and ROR do", () => {
+    expect(diags(src).warnings).toEqual([
+      "3:10: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the SINT is shifted as a BYTE and read back as a SINT",
+      "4:10: SHR takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the DINT is shifted arithmetically (its sign bit is copied in), not as a DWORD",
+      "5:10: ROL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the SINT is rotated as a BYTE",
+    ]);
+  });
+});
+
+describe("initializer elements graded as a scalar initial value is", () => {
+  const src = `TYPE ST : STRUCT a : INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR CONSTANT kd : DINT := 5; END_VAR
+VAR
+  ai : ARRAY[0..1] OF INT := [2.7, 3];
+  s : ST := (a := 2.7);
+  an : ARRAY[0..1] OF INT := [DINT#5, kd];
+  i3 : INT := DINT#5;
+  ab : ARRAY[0..1] OF BYTE := [300, 1];
+END_VAR
+END_PROGRAM
+`;
+  it("narrows with a warning by default", () => {
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [
+        "7:31: Implicit narrowing conversion from DINT to INT",
+        "8:15: Implicit narrowing conversion from DINT to INT",
+        "9:32: The constant expression is 300, outside BYTE (0..255): it wraps",
+      ],
+    });
+  });
+  it("refuses implicit conversions under --strict", () => {
+    expect(diags(src, MODES.strict).errors).toEqual([
+      "5:31: Implicit conversion from REAL to INT is not allowed; use REAL_TO_INT",
+      "6:19: Implicit conversion from REAL to INT is not allowed; use REAL_TO_INT",
+      "7:31: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+      "7:39: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+      "8:15: Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+    ]);
+  });
+});

@@ -52,6 +52,7 @@ import type {
   RefAssignStatement,
 } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
+import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import { resolveArrayBounds } from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
@@ -1401,6 +1402,7 @@ function runPipeline(
       ...lowerAccessorLocals(ast),
       ...lowerInlineTypes(ast),
     ];
+    lowerReferenceArrayAliases(ast);
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
     if (dialect.features.has("program_methods")) lowerProgramSelfMembers(ast);
     if (dialect.features.has("string_default_80")) {
