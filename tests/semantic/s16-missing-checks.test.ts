@@ -105,7 +105,10 @@ describe("a dereference typed by what it reaches", () => {
       ),
     );
     const plain = diags(
-      main("x : INT := 300; si : SINT; lt : LTIME; t : TIME;", "\nsi := x;\nt := lt;"),
+      main(
+        "x : INT := 300; si : SINT; lt : LTIME; t : TIME;",
+        "\nsi := x;\nt := lt;",
+      ),
     );
     expect(viaPointer.errors).toEqual([]);
     expect(viaPointer.warnings).toEqual(plain.warnings);
@@ -117,15 +120,27 @@ describe("a dereference typed by what it reaches", () => {
 
   it("keeps a dereference that matches its target clean", () => {
     expect(
-      diags(main("x : INT; p : POINTER TO INT; y : INT; d : DINT;", "p := ADR(x);\ny := p^;\nd := p^;")),
+      diags(
+        main(
+          "x : INT; p : POINTER TO INT; y : INT; d : DINT;",
+          "p := ADR(x);\ny := p^;\nd := p^;",
+        ),
+      ),
     ).toEqual({ errors: [], warnings: [] });
   });
 
   it("is an error under --strict where an implicit conversion is", () => {
     expect(
-      diags(main("x : INT; p : POINTER TO INT; si : SINT;", "p := ADR(x);\nsi := p^;"), MODES.strict)
-        .errors,
-    ).toEqual(["4:7: Implicit conversion from INT to SINT is not allowed; use INT_TO_SINT"]);
+      diags(
+        main(
+          "x : INT; p : POINTER TO INT; si : SINT;",
+          "p := ADR(x);\nsi := p^;",
+        ),
+        MODES.strict,
+      ).errors,
+    ).toEqual([
+      "4:7: Implicit conversion from INT to SINT is not allowed; use INT_TO_SINT",
+    ]);
   });
 });
 
@@ -241,7 +256,9 @@ describe("ADVANCE_TIME of a typed enumeration literal beside a test variable of 
       );
       expect(parsed.errors).toEqual([]);
       const r = analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast);
-      expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
+      expect(
+        r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`),
+      ).toEqual([
         "3:14: ADVANCE_TIME takes a TIME, an LTIME or a number of nanoseconds (an integer), not E",
       ]);
     }
@@ -303,9 +320,9 @@ END_PROGRAM
     const d = diags(fbInit, { features: ["+fb_init"] });
     expect(d.errors).toEqual(["10:38: Cannot assign STRING to TIME"]);
     expect(d.warnings).toEqual([ltime("10:19")]);
-    expect(diags(fbInit, { features: ["+fb_init"], strict: true }).errors).toEqual(
-      expect.arrayContaining([ltime("10:19")]),
-    );
+    expect(
+      diags(fbInit, { features: ["+fb_init"], strict: true }).errors,
+    ).toEqual(expect.arrayContaining([ltime("10:19")]));
   });
 });
 
@@ -410,8 +427,14 @@ END_PROGRAM
       errors: [],
       warnings: [msg("4:6", "-1"), msg("5:6", "-2")],
     });
-    expect(diags(src, MODES.iec3).errors).toEqual([msg("4:6", "-1"), msg("5:6", "-2")]);
-    expect(diags(src, MODES.strict).errors).toEqual([msg("4:6", "-1"), msg("5:6", "-2")]);
+    expect(diags(src, MODES.iec3).errors).toEqual([
+      msg("4:6", "-1"),
+      msg("5:6", "-2"),
+    ]);
+    expect(diags(src, MODES.strict).errors).toEqual([
+      msg("4:6", "-1"),
+      msg("5:6", "-2"),
+    ]);
   });
 
   it("warns on -1 into UDINT and ULINT by default, in an assignment and an initializer alike", () => {
@@ -437,9 +460,16 @@ END_PROGRAM
 
 describe("5 - dt (pinned)", () => {
   it("stays refused: a number and a 32-bit DT have no C++ operator; 5 - ldt warns", () => {
-    const d = diags(main("dt : DT; ldt : LDT; t : TIME; l2 : LDT;", "t := 5 - dt;\nl2 := 5 - ldt;"));
+    const d = diags(
+      main(
+        "dt : DT; ldt : LDT; t : TIME; l2 : LDT;",
+        "t := 5 - dt;\nl2 := 5 - ldt;",
+      ),
+    );
     expect(d.errors).toHaveLength(1);
-    expect(d.errors[0]).toMatch(/^3:6: Operator '-' does not apply to INT and DT;/);
+    expect(d.errors[0]).toMatch(
+      /^3:6: Operator '-' does not apply to INT and DT;/,
+    );
     expect(d.warnings).toEqual([
       "4:7: INT - LDT subtracts the LDT from a number (in its unit), giving a value of type LDT; refused under iec-3 and --strict",
     ]);
