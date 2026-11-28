@@ -2280,6 +2280,8 @@ export class TypeChecker {
    * (`LTIME_TO_DINT`, `CHAR_TO_STRING`): a warning by default, an error under
    * iec-3 and --strict, as the assignment is there. A number into a DATE is
    * rounded down to whole days (said so); a TYPE default keeps it unconverted.
+   * A date and time kind's short form into its long one is converted silently,
+   * the long form into the short one refused (LTIME into TIME has its own rule).
    */
   private refuseElementOfOtherKind(
     targetName: string,
@@ -2339,12 +2341,30 @@ export class TypeChecker {
     const valueType = ELEMENTARY_TYPES[source];
     const valueKind = kindOf(source);
     if (valueType === undefined || valueKind === undefined) return;
-    if (valueKind === targetKind) return;
     const span = value.sourceSpan;
     const refuse = (message: string): void =>
       this.addError(message, span.startLine, span.startCol, span.file);
     const from = shortName(source);
     const to = shortName(target);
+    if (valueKind === targetKind) {
+      // One date and time kind in its short and long form: the long one holds
+      // the short one (`TIME_TO_LTIME`, no diagnostic, as the assignment); the
+      // other way round is refused as the assignment is, LTIME into TIME aside
+      if (from === to || valueKind === "number" || valueKind === "char") return;
+      if (to === `L${from}`) {
+        const widening = `${from}_TO_${to}`;
+        if (this.stdRegistry?.resolveConversion(widening) !== undefined) {
+          this.convertInPlace(value, widening, target);
+        }
+        return;
+      }
+      if (from === `L${to}` && from !== "LTIME") {
+        refuse(
+          `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
+        );
+      }
+      return;
+    }
     const temporal = (k: string): boolean =>
       k === "duration" || k === "date" || k === "tod" || k === "dt";
     const convertible =
@@ -6641,7 +6661,8 @@ export class TypeChecker {
     );
     const member =
       owner.referenceKind === "none" &&
-      (ownMethod === undefined || ownMethod === "missing")
+      (ownMethod === undefined || ownMethod === "missing") &&
+      !this.libraryChainHasMethod(owner.name, expr.methodName)
         ? this.lookupMember(owner.name, expr.methodName)
         : undefined;
     if (member !== undefined && object.callResult === true) {
@@ -6792,6 +6813,36 @@ export class TypeChecker {
       else if (found !== "missing") return found;
     }
     return unknownBase ? undefined : "missing";
+  }
+
+  /**
+   * A METHOD `method` of a library FB on the chain of `typeName` (a block of
+   * this compile extending one included), from archives that list methods.
+   */
+  private libraryChainHasMethod(typeName: string, method: string): boolean {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const name: string = current;
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name,
+      );
+      if (own !== undefined) {
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const sym = this.symbolTables.lookupFunctionBlock(name);
+      if (sym?.libraryName === undefined) return false;
+      const names =
+        sym.libraryMethodNames ??
+        sym.libraryMethods?.()?.map((m) => m.name) ??
+        [];
+      if (names.some((n) => n.toUpperCase() === upper)) return true;
+      current = sym.declaration.extends?.toUpperCase();
+    }
+    return false;
   }
 
   /** `a.b[...].c^` as written, for messages. */

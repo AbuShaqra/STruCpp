@@ -9156,11 +9156,13 @@ export class CodeGenerator {
         ? `itf_ref(${obj})`
         : obj;
     // A variable of a derived class hides an inherited METHOD of its name
-    const qualifier =
+    const hiddenOwner =
       ownerType !== undefined && !this.isInterfaceType(ownerType)
-        ? this.inheritedMethodQualifier(ownerType, expr.methodName)
-        : "";
-    return `${receiver}.${qualifier}${resolvedName}(${args})`;
+        ? this.hiddenMethodOwner(ownerType, expr.methodName)
+        : undefined;
+    return hiddenOwner !== undefined
+      ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedName}(${args})`
+      : `${receiver}.${resolvedName}(${args})`;
   }
 
   /**
@@ -10032,13 +10034,20 @@ export class CodeGenerator {
       ) {
         // THIS.M(), or MAIN.M() inside MAIN (the only place the analyzer
         // lets a program's method be called from)
-        const qualifier = this.inheritedMethodQualifier(
+        const hiddenOwner = this.hiddenMethodOwner(
           this.currentFBName,
           methodName,
         );
-        return `this->${qualifier}${resolvedMethod}(${args.join(", ")})`;
+        return hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}*>(this)->${resolvedMethod}(${args.join(", ")})`
+          : `this->${resolvedMethod}(${args.join(", ")})`;
       } else if (prefix.toUpperCase() === "SUPER" && this.currentFBExtends) {
-        return `${this.currentFBExtends}::${resolvedMethod}(${args.join(", ")})`;
+        // The base implementation, non-virtually, named by the class declaring it
+        const owner = this.methodDeclaringClass(
+          this.currentFBExtends,
+          methodName,
+        );
+        return `${owner}::${resolvedMethod}(${args.join(", ")})`;
       } else {
         // instance.method() call; through an interface, on the instance it refers to
         const instance = (): string =>
@@ -10078,11 +10087,13 @@ export class CodeGenerator {
                       "reference_to"
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
-        const qualifier =
+        const hiddenOwner =
           ownerType !== undefined && !this.isInterfaceType(ownerType)
-            ? this.inheritedMethodQualifier(ownerType, methodName)
-            : "";
-        return `${receiver}.${qualifier}${resolvedMethod}(${args.join(", ")})`;
+            ? this.hiddenMethodOwner(ownerType, methodName)
+            : undefined;
+        return hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedMethod}(${args.join(", ")})`
+          : `${receiver}.${resolvedMethod}(${args.join(", ")})`;
       }
     }
 
@@ -10112,11 +10123,13 @@ export class CodeGenerator {
         expr.arguments,
         expr.sourceSpan,
       );
-      const qualifier = this.inheritedMethodQualifier(
+      const hiddenOwner = this.hiddenMethodOwner(
         this.currentFBName,
         expr.functionName,
       );
-      return `${qualifier}${expr.functionName}(${bound.join(", ")})`;
+      return hiddenOwner !== undefined
+        ? `static_cast<${hiddenOwner}*>(this)->${expr.functionName}(${bound.join(", ")})`
+        : `${expr.functionName}(${bound.join(", ")})`;
     }
 
     // A user FUNCTION wins over an operator or standard function of its name,
@@ -13155,15 +13168,16 @@ export class CodeGenerator {
   }
 
   /**
-   * `Base::` for a call of METHOD `method` on an instance of `ownerType` when
-   * the base declaring it is above one declaring a variable of its name (that
-   * variable hides the METHOD in C++). Empty otherwise.
+   * The base declaring METHOD `method` when, seen from `ownerType`, a class
+   * below it declares a variable of its name (which hides the METHOD in C++);
+   * undefined otherwise. The call goes through a cast to that base, which
+   * keeps it virtual: `static_cast<Base&>(recv).M()`.
    */
-  protected inheritedMethodQualifier(
+  protected hiddenMethodOwner(
     ownerType: string | undefined,
     method: string,
-  ): string {
-    if (ownerType === undefined) return "";
+  ): string | undefined {
+    if (ownerType === undefined) return undefined;
     const upper = method.toUpperCase();
     let hiddenBy = false;
     const seen = new Set<string>();
@@ -13171,7 +13185,7 @@ export class CodeGenerator {
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       if (this.declaresMethod(current, upper)) {
-        return hiddenBy ? `${this.fbDisplayName(current)}::` : "";
+        return hiddenBy ? this.fbDisplayName(current) : undefined;
       }
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === current,
@@ -13185,7 +13199,21 @@ export class CodeGenerator {
       }
       current = this.baseOfFB(current);
     }
-    return "";
+    return undefined;
+  }
+
+  /** The class, `start` or a base, declaring METHOD `method`; `start` if none does. */
+  private methodDeclaringClass(start: string, method: string): string {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = start.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper))
+        return this.fbDisplayName(current);
+      current = this.baseOfFB(current);
+    }
+    return start;
   }
 
   private declaringFBOf(fbName: string, member: string): string | undefined {

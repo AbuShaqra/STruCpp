@@ -257,6 +257,31 @@ describe("initializer elements of another kind", () => {
     }
   });
 
+  it("widens a short date and time form silently and refuses LDATE into DATE", () => {
+    for (const [, options] of MODES) {
+      const widened = compile(
+        program(
+          "a : ARRAY[0..0] OF LTIME := [T#1s];",
+          "",
+          "TYPE TA : LTIME := T#1s; END_TYPE TYPE TB : LDT := DT#2020-01-02-00:00:00; END_TYPE",
+        ),
+        options,
+      );
+      expect(widened.errors).toEqual([]);
+      expect(widened.warnings).toEqual([]);
+      expect(
+        errors(
+          program(
+            "",
+            "",
+            "TYPE S : STRUCT f : DATE := LDATE#2020-01-02; END_STRUCT END_TYPE",
+          ),
+          options,
+        ),
+      ).toEqual(["Cannot assign LDATE to DATE"]);
+    }
+  });
+
   it("checks a library FB instance's initializer as a user FB's", () => {
     const result = compile(
       program("t : TON := (PT := 5); u : TON := (PT := 'x');", ""),
@@ -431,6 +456,29 @@ END_METHOD
 END_FUNCTION_BLOCK
 ${program("f : FB; pa : POINTER TO FB; arr : ARRAY[0..1] OF FB; v : INT;", "pa := ADR(f); v := pa^.X() + arr[1].X() + f.X() + f.X;")}`),
     ).toEqual([]);
+  });
+
+  it("calls the METHOD of a library FB that a library base's variable hides, through a pointer", () => {
+    const lib = library(
+      "s16b-unit-hidden",
+      `FUNCTION_BLOCK FB_A
+METHOD Twice : INT
+  Twice := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_A
+VAR_OUTPUT Twice : INT; END_VAR
+END_FUNCTION_BLOCK`,
+    );
+    const result = compile(
+      program(
+        "b : FB_B; pb : POINTER TO FB_B; v : INT;",
+        "pb := ADR(b); v := pb^.Twice() + b.Twice() + pb^.Twice;",
+      ),
+      { libraries: [lib] },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("static_cast<FB_A&>(");
   });
 
   it("reports SUPER^() refusals in source order, as the arguments are written", () => {

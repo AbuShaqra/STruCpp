@@ -642,4 +642,97 @@ END_PROGRAM`,
       ),
     ).toBe("74 40 0 0");
   });
+
+  // FB_B's variable Twice hides FB_A's METHOD Twice; FB_C2 overrides it.
+  const HIDDEN_BASE = `INTERFACE I_T
+METHOD Twice : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_A IMPLEMENTS I_T
+VAR_OUTPUT Res : INT := 5; END_VAR
+METHOD Twice : INT
+  Twice := Res * 2;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_A
+VAR_OUTPUT Twice : INT; END_VAR
+  Twice := Res * 3;
+END_FUNCTION_BLOCK`;
+
+  const HIDDEN_USERS = `FUNCTION_BLOCK FB_B2 EXTENDS FB_B
+VAR_OUTPUT got : INT; viaThis : INT; END_VAR
+METHOD Probe : INT
+  Probe := Twice();
+END_METHOD
+  SUPER^();
+  got := Twice();
+  viaThis := THIS.Twice();
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C2 EXTENDS FB_B2
+VAR_OUTPUT viaSuper : INT; viaSuperCaret : INT; END_VAR
+METHOD Twice : INT
+  Twice := 999;
+END_METHOD
+  SUPER^();
+  viaSuper := SUPER.Twice();
+  viaSuperCaret := SUPER^.Twice();
+END_FUNCTION_BLOCK
+FUNCTION F_IO : INT
+VAR_IN_OUT x : FB_B; END_VAR
+  F_IO := x.Twice();
+END_FUNCTION
+PROGRAM MAIN
+VAR c : FB_C2; pb : POINTER TO FB_B; it : I_T; V : ARRAY[0..9] OF INT; END_VAR
+c();
+pb := ADR(c); it := c;
+V[0] := c.got; V[1] := c.viaThis; V[2] := c.Probe(); V[3] := pb^.Twice();
+V[4] := F_IO(c); V[5] := it.Twice(); V[6] := c.Twice();
+V[7] := c.viaSuper; V[8] := c.viaSuperCaret; V[9] := pb^.Twice;
+END_PROGRAM`;
+
+  const V10 = `p.V[0] << " " << p.V[1] << " " << p.V[2] << " " << p.V[3] << " " << p.V[4] << " " << p.V[5] << " " << p.V[6] << " " << p.V[7] << " " << p.V[8] << " " << p.V[9]`;
+
+  it("a METHOD hidden by an inherited variable stays virtual: an override wins on every call form", () => {
+    // SUPER calls the base implementation non-virtually, through the class declaring it
+    expect(build(`${HIDDEN_BASE}\n${HIDDEN_USERS}`, PROGRAM_MAIN(V10))).toBe(
+      "999 999 999 999 999 999 999 10 10 15",
+    );
+  });
+
+  it("the same with the hiding base and its base in one library, and in two", () => {
+    // A library's INTERFACE is not visible to the consumer: called on the instance
+    const users = HIDDEN_USERS.replace(" it : I_T;", "")
+      .replace(" it := c;", "")
+      .replace("V[5] := it.Twice();", "V[5] := c.Twice();");
+    const lib = library("s16b-hidden", HIDDEN_BASE);
+    expect(build(users, PROGRAM_MAIN(V10), [lib])).toBe(
+      "999 999 999 999 999 999 999 10 10 15",
+    );
+    const [iface, rest] = HIDDEN_BASE.split("FUNCTION_BLOCK FB_B EXTENDS");
+    const lib0 = library("s16b-hidden0", iface!);
+    const lib1 = library(
+      "s16b-hidden1",
+      `FUNCTION_BLOCK FB_B EXTENDS${rest!}`,
+      [lib0],
+    );
+    expect(build(users, PROGRAM_MAIN(V10), [lib0, lib1])).toBe(
+      "999 999 999 999 999 999 999 10 10 15",
+    );
+  });
+
+  it("date and time elements: a short form widened to the long one", () => {
+    expect(
+      build(
+        `TYPE TA : LTIME := T#1s; END_TYPE
+TYPE TB : LDT := DT#2020-01-02-00:00:00; END_TYPE
+TYPE S : STRUCT f : LTIME := T#2s; g : LDATE := D#2020-01-02; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR V : ARRAY[0..3] OF LINT; x : TA; y : TB; s : S; END_VAR
+V[0] := LTIME_TO_LINT(x); V[1] := LDT_TO_LINT(y) / 1000000000;
+V[2] := LTIME_TO_LINT(s.f); V[3] := LDATE_TO_LINT(s.g) / 1000000000;
+END_PROGRAM`,
+        PROGRAM_MAIN(V4),
+      ),
+    ).toBe("1000000000 1577923200 2000000000 1577923200");
+  });
 });
