@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * Unary minus on a DATE, TOD or DT (or an L form) is refused in every mode
- * (Table 30 has no negation of a point in time; the C++ value wraps). A named
+ * (Table 35 has no negation of a point in time; the C++ value wraps). A named
  * constant DIM of UPPER_BOUND / LOWER_BOUND outside 1..rank is refused as a
  * literal one is. Pinned: `DATE * n`, `LTIME * LTIME`, and UPPER_BOUND with
  * one argument, of a literal or of a POINTER global stay refused.
@@ -44,7 +44,7 @@ describe("unary minus on a date or time of day", () => {
           [8, "LDT"],
         ].map(
           ([line, name]) =>
-            `${line}: Unary '-' does not apply to ${name}: a date or time of day has no negation (IEC 61131-3 Table 30)`,
+            `${line}: Unary '-' does not apply to ${name}: a date or time of day has no negation (IEC 61131-3 Table 35)`,
         ),
       );
     });
@@ -57,18 +57,18 @@ describe("unary minus on a date or time of day", () => {
   }
 });
 
-describe("date and time arithmetic outside Table 30 (pinned)", () => {
+describe("date and time arithmetic outside Table 35 (pinned)", () => {
   for (const [label, options] of MODES) {
     it(`refuses DATE * n and LTIME * LTIME (${label})`, () => {
-      const table30 =
+      const table35 =
         "date and time arithmetic is TIME + or - TIME, DATE, TOD or DT + or - TIME, TIME + DATE, TOD or DT, DT - DT, TOD - TOD or DATE - DATE (a TIME), TIME * or / a number, TIME / TIME and TIME, TOD or DT MOD TIME (an L form counts as its short one)";
       expect(errors("d : DATE; lt : LTIME;", "d := d * 2;", options)).toEqual([
-        `3: Operator '*' does not apply to DATE and INT; ${table30}`,
+        `3: Operator '*' does not apply to DATE and INT; ${table35}`,
       ]);
       expect(
         errors("d : DATE; lt : LTIME;", "lt := lt * lt;", options),
       ).toEqual([
-        `3: Operator '*' does not apply to LTIME and LTIME; ${table30}`,
+        `3: Operator '*' does not apply to LTIME and LTIME; ${table35}`,
       ]);
     });
   }

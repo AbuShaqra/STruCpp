@@ -6,7 +6,9 @@
  * The lexer upper-cases identifiers, so a message built from the AST names
  * `FB_MOTOR` for a block declared `Fb_Motor`. This pass re-spells a quoted
  * name in a message (`'FB_MOTOR'`, `'FB_MOTOR.NCNT'`, ``identifier `R2` ``)
- * with its declared spelling. Only names the sources declare are re-spelled;
+ * with its declared spelling, and the unquoted type names and paths of a few
+ * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`). Only names
+ * the sources declare are re-spelled;
  * elementary type names, keywords, library names and names declared twice
  * in different cases keep the message's spelling.
  */
@@ -209,6 +211,69 @@ export function withDeclaredSpelling(
 }
 
 /**
+ * Messages that name types or declarations unquoted: each group is a part
+ * whose words are names (the assigned and target types; a cycle's path).
+ */
+const BARE_NAME_PARTS: readonly RegExp[] = [
+  /^Cannot assign (.+?) to (?:parameter '[^'\n]*' of type )?(.+?)(?=: |$)(?:: ([A-Za-z_][A-Za-z0-9_]*) does not implement ([A-Za-z_][A-Za-z0-9_]*)$)?/d,
+  /depend on each other \(([^()]*)\)$/d,
+  /^Circular EXTENDS in STRUCT '[^'\n]*': (.+)$/d,
+  /^Circular dependency detected: (.+)$/d,
+];
+
+/** The [start, end) offsets of the unquoted name parts of `message`. */
+function bareNameParts(message: string): Array<[number, number]> {
+  for (const re of BARE_NAME_PARTS) {
+    const m = re.exec(message);
+    if (m?.indices === undefined) continue;
+    return m.indices
+      .slice(1)
+      .filter((r): r is [number, number] => r !== undefined);
+  }
+  return [];
+}
+
+/**
+ * `message` with each upper-cased word of `parts` that is a declared name in
+ * its declared spelling; a word in quotes or next to a `#` (a typed literal)
+ * is left as it is.
+ */
+function withBareSpellings(
+  message: string,
+  parts: ReadonlyArray<[number, number]>,
+  spellings: Pick<DeclaredSpellings, "get">,
+): string {
+  let out = "";
+  let from = 0;
+  for (const [start, end] of parts) {
+    out += message.slice(from, start);
+    let quoted = false;
+    let last = start;
+    const part = message.slice(start, end);
+    for (const m of part.matchAll(/'|[A-Za-z_][A-Za-z0-9_]*/g)) {
+      const at = start + m.index;
+      out += message.slice(last, at);
+      last = at + m[0].length;
+      if (m[0] === "'") {
+        quoted = !quoted;
+        out += m[0];
+        continue;
+      }
+      const word = m[0];
+      const literal = message[at - 1] === "#" || message[last] === "#";
+      const spelled =
+        !quoted && !literal && word === word.toUpperCase()
+          ? spellings.get(word)
+          : undefined;
+      out += typeof spelled === "string" ? spelled : word;
+    }
+    out += message.slice(last, end);
+    from = end;
+  }
+  return out + message.slice(from);
+}
+
+/**
  * Messages that quote a name not declared as what they call it, read at the
  * diagnostic's position: a name written on that line keeps the spelling
  * written there, over a declaration of another kind with that name.
@@ -336,6 +401,10 @@ export function respellDiagnostics(
         },
       );
       continue;
+    }
+    const bare = bareNameParts(d.message);
+    if (bare.length > 0 && context !== undefined) {
+      d.message = withBareSpellings(d.message, bare, context.spellings());
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;

@@ -221,21 +221,21 @@ describe("globals that name later globals", () => {
 
   it("refuses a cycle, naming it", () => {
     expect(errorsFor("  d : INT := d2;\n  d2 : INT := d;")).toEqual([
-      "The initial values of the globals 'd' and 'd2' depend on each other (D -> D2 -> D)",
+      "The initial values of the globals 'd' and 'd2' depend on each other (d -> d2 -> d)",
     ]);
     expect(
       errorsFor(
         "  p : INT := q + 1;\n  q : INT := r;\n  r : INT := p;\n  ok : INT := 1;",
       ),
     ).toEqual([
-      "The initial values of the globals 'p', 'q' and 'r' depend on each other (P -> Q -> R -> P)",
+      "The initial values of the globals 'p', 'q' and 'r' depend on each other (p -> q -> r -> p)",
     ]);
     expect(
       errorsFor(
         "  pa : POINTER TO POINTER TO INT := ADR(pb);\n  pb : POINTER TO POINTER TO INT := ADR(pa);",
       ),
     ).toEqual([
-      "The initial values of the globals 'pa' and 'pb' depend on each other (PA -> PB -> PA)",
+      "The initial values of the globals 'pa' and 'pb' depend on each other (pa -> pb -> pa)",
     ]);
   });
 
