@@ -7768,9 +7768,10 @@ export class CodeGenerator {
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName =
             this.bitMemberPath(currentType, field) ??
-            (this.needsFieldMangling(field, fieldType, currentType)
-              ? `${field}_`
-              : field);
+            this.hiddenMemberQualifier(currentType, field) +
+              (this.needsFieldMangling(field, fieldType, currentType)
+                ? `${field}_`
+                : field);
           if (i > 0) result += ".";
           result += fieldCppName;
           if (this.isRefInOutMember(currentType, field)) {
@@ -8207,9 +8208,10 @@ export class CodeGenerator {
         const fieldType = this.resolveMemberType(currentType, field);
         const fieldCppName =
           this.bitMemberPath(bitOwner, field) ??
-          (this.needsFieldMangling(field, fieldType, currentType)
-            ? `${field}_`
-            : field);
+          this.hiddenMemberQualifier(currentType, field) +
+            (this.needsFieldMangling(field, fieldType, currentType)
+              ? `${field}_`
+              : field);
         bitOwner = this.bitFieldType(bitOwner, field);
         result += `.${fieldCppName}`;
         if (this.isRefInOutMember(currentType, field)) {
@@ -8331,9 +8333,10 @@ export class CodeGenerator {
           const fieldType = this.resolveMemberType(currentType, step.name);
           const fieldCppName =
             this.bitMemberPath(bitOwner, step.name) ??
-            (this.needsFieldMangling(step.name, fieldType, currentType)
-              ? `${step.name}_`
-              : step.name);
+            this.hiddenMemberQualifier(currentType, step.name) +
+              (this.needsFieldMangling(step.name, fieldType, currentType)
+                ? `${step.name}_`
+                : step.name);
           bitOwner = this.bitFieldType(bitOwner, step.name);
           // Array elements store T directly — always use . for field access
           result += `.${fieldCppName}`;
@@ -12694,7 +12697,8 @@ export class CodeGenerator {
 
   /**
    * Members the current FB inherits from user bases, renamed in the base that
-   * declares them (member-mangling.ts), under their C++ names.
+   * declares them (member-mangling.ts), under their C++ names; one a METHOD of
+   * the current class hides, qualified by its base.
    */
   private addInheritedMangledNames(): void {
     if (this.currentFBName === undefined || !this.ast) return;
@@ -12727,7 +12731,13 @@ export class CodeGenerator {
         for (const decl of block.declarations) {
           for (const n of decl.names) {
             const cpp = mangledMemberName(n, decl.type.name, ctx);
-            if (cpp !== n) found.push([n.toUpperCase(), cpp]);
+            // A METHOD of a derived class of the same name hides it: qualified
+            const hidden =
+              own !== undefined &&
+              this.memberFunctionNamesOf(own.name).has(n.toUpperCase()) &&
+              !ctx.memberFunctions.has(n.toUpperCase());
+            if (hidden) found.push([n.toUpperCase(), `${fb.name}::${cpp}`]);
+            else if (cpp !== n) found.push([n.toUpperCase(), cpp]);
           }
         }
       }
@@ -13039,6 +13049,30 @@ export class CodeGenerator {
    * VAR_IN_OUT block declares `member`; undefined when none of the user FBs on
    * the chain does.
    */
+  /**
+   * `Base::` when member `field` of an instance of `ownerType` is declared by a
+   * user base and a METHOD of `ownerType`'s class (not of the base's) has its
+   * name: the METHOD hides it in C++. Empty otherwise.
+   */
+  private hiddenMemberQualifier(
+    ownerType: string | undefined,
+    field: string,
+  ): string {
+    if (ownerType === undefined) return "";
+    const declaring = this.declaringFBOf(ownerType, field);
+    if (
+      declaring === undefined ||
+      declaring.toUpperCase() === ownerType.toUpperCase()
+    ) {
+      return "";
+    }
+    const upper = field.toUpperCase();
+    return this.memberFunctionNamesOf(ownerType).has(upper) &&
+      !this.memberFunctionNamesOf(declaring).has(upper)
+      ? `${declaring}::`
+      : "";
+  }
+
   private declaringFBOf(fbName: string, member: string): string | undefined {
     const upper = member.toUpperCase();
     const seen = new Set<string>();

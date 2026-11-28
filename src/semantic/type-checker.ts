@@ -2248,12 +2248,34 @@ export class TypeChecker {
     };
     const targetKind = kindOf(targetName);
     if (targetKind === undefined || this.reportedCharValues.has(value)) return;
-    const valueType = this.resolveExprType(
-      value,
-      this.initializerScope ?? this.symbolTables.globalScope,
-    );
-    if (valueType?.typeKind !== "elementary") return;
-    const valueName = (valueType as ElementaryType).name;
+    // Typed without resolving the expression (that would retype it for
+    // codegen): a literal, or a bare constant or variable name
+    let valueName: string | undefined;
+    if (value.resolvedType?.typeKind === "elementary") {
+      valueName = (value.resolvedType as ElementaryType).name;
+    } else if (value.kind === "LiteralExpression") {
+      valueName = value.typePrefix ?? value.literalType;
+    } else if (
+      value.kind === "VariableExpression" &&
+      value.fieldAccess.length === 0 &&
+      value.subscripts.length === 0 &&
+      !value.isDereference &&
+      value.accessChain === undefined
+    ) {
+      const named = (
+        this.initializerScope ?? this.symbolTables.globalScope
+      ).lookup(value.name);
+      const type =
+        named?.kind === "variable" || named?.kind === "constant"
+          ? named.type
+          : undefined;
+      if (type?.typeKind === "elementary") {
+        valueName = (type as ElementaryType).name;
+      }
+    }
+    if (valueName === undefined) return;
+    const valueType = ELEMENTARY_TYPES[canonicalElementaryName(valueName)];
+    if (valueType === undefined) return;
     const valueKind = kindOf(valueName);
     if (valueKind === undefined) return;
     const target = canonicalElementaryName(

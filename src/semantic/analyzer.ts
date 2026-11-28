@@ -4308,8 +4308,8 @@ export class SemanticAnalyzer {
    * cannot be both, so refused. An FB variable named like a member function of
    * its class (own, inherited or interface METHOD) is renamed in C++
    * (member-mangling.ts) and accepted; a VAR_EXTERNAL is no member. A METHOD
-   * named like a variable an FB inherits is refused: the base's C++ member
-   * keeps its name and the METHOD would hide it.
+   * named like a variable the FB inherits is accepted too: codegen reaches
+   * the variable qualified by its base.
    */
   private validateMethodNameCollisions(ast: CompilationUnit): void {
     for (const owner of ast.programs) {
@@ -4332,67 +4332,6 @@ export class SemanticAnalyzer {
         }
       }
     }
-    for (const fb of ast.functionBlocks) {
-      if (fb.methods.length === 0 || fb.extends === undefined) continue;
-      const inherited = this.inheritedMemberVariables(fb);
-      for (const m of fb.methods) {
-        const base = inherited.get(m.name.toUpperCase());
-        if (base === undefined) continue;
-        this.addError(
-          `Method '${m.name}' in FUNCTION_BLOCK '${fb.name}' has the same name as variable '${base.name}' inherited from '${base.owner}'`,
-          m.sourceSpan.startLine,
-          m.sourceSpan.startCol,
-          m.sourceSpan.file,
-        );
-      }
-    }
-  }
-
-  /**
-   * Upper-cased name → spelling and declaring block of each VAR, VAR_INPUT,
-   * VAR_OUTPUT and VAR_IN_OUT member an FB inherits (user or library bases).
-   */
-  private inheritedMemberVariables(
-    fb: FunctionBlockDeclaration,
-  ): Map<string, { name: string; owner: string }> {
-    const result = new Map<string, { name: string; owner: string }>();
-    const seen = new Set<string>([fb.name.toUpperCase()]);
-    let current = fb.extends?.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const sym = this.symbolTables.lookupFunctionBlock(current);
-      if (sym === undefined) break;
-      const owner = sym.declaration.name;
-      const add = (name: string): void => {
-        if (!result.has(name.toUpperCase())) {
-          result.set(name.toUpperCase(), { name, owner });
-        }
-      };
-      if (sym.libraryName !== undefined) {
-        for (const v of [
-          ...sym.inputs,
-          ...sym.outputs,
-          ...sym.inouts,
-          ...sym.locals,
-        ]) {
-          add(v.name);
-        }
-      } else {
-        for (const block of sym.declaration.varBlocks) {
-          if (
-            block.blockType !== "VAR" &&
-            block.blockType !== "VAR_INPUT" &&
-            block.blockType !== "VAR_OUTPUT" &&
-            block.blockType !== "VAR_IN_OUT"
-          ) {
-            continue;
-          }
-          for (const decl of block.declarations) decl.names.forEach(add);
-        }
-      }
-      current = sym.declaration.extends?.toUpperCase();
-    }
-    return result;
   }
 
   /**

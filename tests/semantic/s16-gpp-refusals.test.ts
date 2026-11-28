@@ -69,19 +69,34 @@ END_PROGRAM`,
     );
   });
 
-  it("refuses a METHOD named like a variable the FB inherits", () => {
-    expect(
-      errors(`FUNCTION_BLOCK A
+  it("accepts a METHOD named like a variable the FB inherits, qualifying the variable", () => {
+    const result = compile(`FUNCTION_BLOCK A
 VAR_OUTPUT Get : INT; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK B EXTENDS A
+VAR_OUTPUT o : INT; END_VAR
 METHOD Get : INT
   Get := 1;
 END_METHOD
-END_FUNCTION_BLOCK`),
-    ).toEqual([
-      "Method 'Get' in FUNCTION_BLOCK 'B' has the same name as variable 'Get' inherited from 'A'",
-    ]);
+o := Get;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : B; x : INT; END_VAR
+x := f.Get;
+END_PROGRAM
+CONFIGURATION Config0
+  RESOURCE Res0 ON PLC
+    TASK task0(INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH task0 : Main;
+  END_RESOURCE
+END_CONFIGURATION`);
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("O = A::GET;");
+    expect(result.cppCode).toContain("F.A::GET");
+    // Listed as a hidden base member is
+    expect(result.debugMap!.leaves.map((l) => l.path)).toContain(
+      "INSTANCE0.F.A::GET",
+    );
   });
 
   it("keeps the ST name in the debugger paths and the retain layout hash", () => {
@@ -186,7 +201,11 @@ describe("initializer elements of another kind", () => {
       ).toContain("Cannot assign STRING to TIME");
       expect(
         errors(program("a : ARRAY[0..1] OF TIME := [5, T#1s];", ""), options),
-      ).toContain("Cannot assign INT to TIME");
+      ).toContain(
+        options.strict === true
+          ? "An integer cannot be used as TIME; write a TIME literal such as T#100ms"
+          : "Cannot assign INT to TIME",
+      );
       expect(errors(program("s : S := (i := 'x');", "", S), options)).toContain(
         "Cannot assign STRING to INT",
       );

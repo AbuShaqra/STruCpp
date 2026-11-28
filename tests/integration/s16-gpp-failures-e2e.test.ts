@@ -14,6 +14,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { execSync } from "child_process";
 import { compile, compileStlib } from "../../src/index.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
@@ -483,5 +484,53 @@ END_TEST
     });
     expect(stdout).toContain("[PASS] renamed members");
     expect(exitCode).toBe(0);
+  });
+
+  it("a METHOD hiding an inherited variable, and renamed members, in the program and its debug table", () => {
+    const source = `FUNCTION_BLOCK A
+VAR_OUTPUT Get : INT := 4; END_VAR
+VAR RETAIN k : INT := 1; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A
+VAR_OUTPUT o : INT; END_VAR
+VAR RETAIN Peek : INT := 2; END_VAR
+METHOD Get : INT
+  Get := 10;
+END_METHOD
+METHOD Peek : INT
+  Peek := 20;
+END_METHOD
+o := Get + SUPER.Get + THIS.Get() * 100 + Peek * 1000;
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR V : ARRAY[0..3] OF DINT; f : B; END_VAR
+f();
+V[0] := f.o; V[1] := f.Get(); V[2] := f.Get; V[3] := f.Peek();
+END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : MAIN;
+END_RESOURCE
+END_CONFIGURATION`;
+    expect(build(source, CONFIG_MAIN(V4))).toBe("3008 10 4 20");
+    const result = compile(source, {
+      headerFileName: "generated.hpp",
+      libraries: BUNDLED,
+    });
+    const paths = result.debugMap!.leaves.map((l) => l.path);
+    expect(paths).toContain("INST.F.A::GET");
+    expect(paths).toContain("INST.F.PEEK");
+    const dir = fs.mkdtempSync(path.join(tempDir, "dbg-"));
+    fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);
+    fs.writeFileSync(
+      path.join(dir, "generated_debug.cpp"),
+      result.debugTableCpp!,
+    );
+    const runtime = path.resolve(__dirname, "../../src/runtime/include");
+    execSync(
+      `g++ -std=c++14 -fsyntax-only -I"${runtime}" -I"${dir}" "${path.join(dir, "generated_debug.cpp")}"`,
+      { encoding: "utf-8" },
+    );
   });
 });
