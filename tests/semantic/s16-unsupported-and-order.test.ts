@@ -153,8 +153,9 @@ END_PROGRAM
     expect(d.errors).toEqual([]);
     expect(d.warnings).toEqual([message]);
   });
-  it("is an error under --strict", () => {
+  it("is an error under --strict and iec-3", () => {
     expect(diags(SRC, { strict: true }).errors).toEqual([message]);
+    expect(diags(SRC, { dialect: "iec-3" }).errors).toEqual([message]);
   });
 });
 

@@ -4064,8 +4064,8 @@ export class TypeChecker {
       return undefined;
     }
     const wrong = [
-      { arg: in1!, n: n1, kind: typed.in1, param: "IN1" },
-      { arg: in2!, n: n2, kind: typed.in2, param: "IN2" },
+      { arg: in1, n: n1, kind: typed.in1, param: "IN1" },
+      { arg: in2, n: n2, kind: typed.in2, param: "IN2" },
     ].filter((a) => !accepts(a.n, a.kind));
     if (wrong.length > 0) {
       if (!this.table35Refused.has(expr)) {
@@ -7998,7 +7998,7 @@ export class TypeChecker {
           if (bound || !this.alwaysStoresInto(fn.body, upper)) continue;
           const message = `'${fn.name}' always stores into its VAR_OUTPUT ARRAY[*] '${n}', which this call leaves unbound: the store faults at run time; bind it to an array with an output capture`;
           const span = expr.sourceSpan;
-          if (this.strict) {
+          if (this.strict || this.inOutErrors) {
             this.addError(message, span.startLine, span.startCol, span.file);
           } else {
             this.addWarning(message, span.startLine, span.startCol, span.file);
@@ -8013,7 +8013,7 @@ export class TypeChecker {
     for (const statement of body) {
       if (statement.kind === "ReturnStatement") return false;
       if (statement.kind !== "AssignmentStatement") continue;
-      const target = (statement as AssignmentStatement).target;
+      const target = statement.target;
       if (
         target.kind === "VariableExpression" &&
         target.name.toUpperCase() === upper &&
