@@ -3170,6 +3170,8 @@ export class SemanticAnalyzer {
   ): void {
     if (!decl.initialValue) return;
     if (decl.initialValue.kind !== "ArrayLiteralExpression") return;
+    // The element default every element takes (type-defaults), not a written list
+    if (decl.initialValue.fill === true) return;
     const shape = resolveArrayShape(decl.type, ast);
     if (!shape) return;
     this.checkArrayLiteralShape(

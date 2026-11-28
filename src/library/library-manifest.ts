@@ -296,11 +296,15 @@ export interface LibraryTypeEntry {
   /** The value an enumeration declares as its default (`:= T2`); absent
    *  without one and in older archives. */
   defaultMember?: string;
-  /** The default an alias TYPE declares (`TYPE T : INT := 5`), as ST text;
-   *  absent without one and in older archives. */
+  /** The default an alias, subrange or ARRAY TYPE declares (`TYPE T : INT := 5`),
+   *  as ST text; absent without one and in older archives. */
   defaultValue?: string;
   /** Length of an alias of STRING(n) / WSTRING(n) (`baseType` STRING / WSTRING). */
   maxLength?: number | string;
+  /** The lower bound of a subrange TYPE (`TYPE R : INT(3..9)`) written as an
+   *  integer literal, in decimal (exact to 64 bits), where its variables start
+   *  without a default; absent otherwise and in older archives. */
+  subrangeLow?: string;
   /** Struct member fields (name + declared type), so a consuming compilation
    *  can type member access on a dependency struct (e.g. `MATH.PI`). Only set
    *  for `kind: "struct"` and `kind: "union"`; optional for backward compatibility.

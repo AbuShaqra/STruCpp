@@ -245,10 +245,16 @@ H := 0;
 END_FUNCTION
 `,
     ],
+    ["whose address is taken", "  gi : I_X;\n  lgi : LWORD := ADR(gi);", ""],
     [
-      "whose address is taken",
-      "  gi : I_X;\n  pgi : POINTER TO I_X := ADR(gi);",
-      "",
+      "stored from a POINTER TO the interface bound to an instance",
+      "  gi : I_X;\n  pgi : POINTER TO I_X := ADR(fx);",
+      `FUNCTION G : INT
+VAR_EXTERNAL gi : I_X; pgi : POINTER TO I_X; END_VAR
+gi := pgi^;
+G := 0;
+END_FUNCTION
+`,
     ],
     [
       "a reference is bound to it",
@@ -299,6 +305,35 @@ END_FUNCTION
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatch(
       /The initial value of global 'x' reads 'x' itself, through the code it calls$/,
+    );
+  });
+});
+
+describe("an interface global's address into a POINTER TO the interface", () => {
+  it("is refused", () => {
+    const errors = compile(
+      `INTERFACE I_X
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_X IMPLEMENTS I_X
+METHOD M : INT
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_EXTERNAL gi : I_X; END_VAR
+IF gi <> 0 THEN F := gi.M(); ELSE F := 7; END_IF
+END_FUNCTION
+VAR_GLOBAL
+  gi : I_X;
+  pgi : POINTER TO I_X := ADR(gi);
+  x : INT := F();
+END_VAR
+`,
+    ).errors.map((e) => e.message);
+    expect(errors).toContain(
+      "ADR of a variable of interface I_X gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself",
     );
   });
 });

@@ -22,6 +22,7 @@
  */
 
 import type {
+  ArrayLiteralExpression,
   CompilationUnit,
   Expression,
   VarBlock,
@@ -45,25 +46,75 @@ export function applyTypeDefaults(
   library?: {
     defaults: ReadonlyMap<string, Expression>;
     aliasTargets: ReadonlyMap<string, string>;
+    /** Library ARRAY types: elements per dimension and element type. */
+    arrays?: ReadonlyMap<string, ArrayShape>;
+    /** Library subrange types: their lower bound. */
+    subrangeLows?: ReadonlyMap<string, Expression>;
   },
 ): void {
   const defaults = new Map<string, Expression>(library?.defaults ?? []);
   /** Alias target of each type, for chains like `Celsius : Setpoint;`. */
   const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
+  const shapes: TypeShapes = {
+    defaults,
+    aliasTargets,
+    arrays: new Map(library?.arrays ?? []),
+    subrangeLows: new Map(library?.subrangeLows ?? []),
+    libraryArrays: new Set(library?.arrays?.keys() ?? []),
+  };
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
     defaults.delete(key);
     aliasTargets.delete(key);
+    shapes.arrays.delete(key);
+    shapes.subrangeLows.delete(key);
+    shapes.libraryArrays.delete(key);
   }
 
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
     if (td.defaultValue) defaults.set(key, td.defaultValue);
-    if (td.definition.kind === "TypeReference") {
-      aliasTargets.set(key, td.definition.name.toUpperCase());
+    const def = td.definition;
+    if (def.kind === "TypeReference") {
+      aliasTargets.set(key, def.name.toUpperCase());
+    } else if (
+      def.kind === "ArrayDefinition" &&
+      def.elementType.referenceKind === "none" &&
+      def.dimensions.every((d) => !d.isVariableLength)
+    ) {
+      shapes.arrays.set(key, {
+        dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
+        element: def.elementType.name.toUpperCase(),
+      });
+    } else if (
+      def.kind === "SubrangeDefinition" &&
+      integerLiteralValue(def.lowerBound) !== undefined
+    ) {
+      shapes.subrangeLows.set(key, def.lowerBound);
     }
   }
-  if (defaults.size === 0) return;
+  if (
+    defaults.size === 0 &&
+    shapes.subrangeLows.size === 0 &&
+    shapes.arrays.size === 0
+  ) {
+    return;
+  }
+
+  // STRUCT fields and globals, whose C++ storage starts at zero: a subrange
+  // one starts at its lower bound (POU members and locals already do)
+  const zeroStarting = new Set<VarDeclaration>();
+  for (const td of unit.types) {
+    if (td.definition.kind === "StructDefinition") {
+      for (const f of td.definition.fields) zeroStarting.add(f);
+    }
+  }
+  for (const block of [
+    ...unit.globalVarBlocks,
+    ...unit.configurations.flatMap((c) => c.varBlocks),
+  ]) {
+    for (const d of block.declarations) zeroStarting.add(d);
+  }
 
   walkAST(unit, (node): boolean => {
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
@@ -77,66 +128,267 @@ export function applyTypeDefaults(
     if (node.kind !== "VarDeclaration") return true;
 
     const decl = node as VarDeclaration;
+    // A reference binds to existing storage — it has no value of its own.
+    const plain =
+      !decl.type.referenceKind || decl.type.referenceKind === "none";
+    const shape = plain ? declArrayShape(decl, shapes) : undefined;
     // `[1]` for an ARRAY of a type with a default: the other elements take it
     if (
-      decl.initialValue?.kind === "ArrayLiteralExpression" &&
-      decl.initialValue.fill !== true &&
-      decl.initialValue.fillRest === undefined &&
-      decl.initialValue.elements.length > 0 &&
-      decl.initialValue.elements.every(
-        (e) => e.kind !== "ArrayLiteralExpression",
-      )
+      shape !== undefined &&
+      decl.initialValue?.kind === "ArrayLiteralExpression"
     ) {
-      const rest = arrayOfDefaults(decl, defaults, aliasTargets);
-      if (rest?.kind === "ArrayLiteralExpression" && rest.elements[0]) {
-        decl.initialValue.fillRest = rest.elements[0];
-      }
+      decl.initialValue = completePartial(decl.initialValue, shape, shapes);
     }
-    // A reference binds to existing storage — it has no value of its own.
-    if (
-      decl.initialValue === undefined &&
-      (!decl.type.referenceKind || decl.type.referenceKind === "none")
-    ) {
+    if (decl.initialValue === undefined && plain) {
       const defaultValue =
-        decl.type.arrayDimensions === undefined
-          ? resolveDefault(decl.type.name, defaults, aliasTargets)
-          : arrayOfDefaults(decl, defaults, aliasTargets);
+        shape !== undefined
+          ? arrayFill(shape, shapes, decl.sourceSpan)
+          : (resolveDefault(decl.type.name, defaults, aliasTargets) ??
+            (zeroStarting.has(decl) && decl.type.arrayDimensions === undefined
+              ? subrangeLow(decl.type.name, shapes)
+              : undefined));
       if (defaultValue) decl.initialValue = defaultValue;
     }
     return true;
   });
 }
 
-/**
- * An inline ARRAY of a type with a default (`ARRAY[0..1] OF AL2`): every
- * element starts at that default, given once (`fill`). Undefined for other
- * arrays.
- */
-function arrayOfDefaults(
+/** What the pass knows about the unit's types. */
+interface TypeShapes {
+  defaults: Map<string, Expression>;
+  aliasTargets: Map<string, string>;
+  /** Named ARRAY types: element count per dimension (undefined when not literal) and element type. */
+  arrays: Map<string, ArrayShape>;
+  /** Lower bound of each subrange TYPE with an integer-literal bound. */
+  subrangeLows: Map<string, Expression>;
+  /** The ARRAY types of {@link arrays} a library declares. */
+  libraryArrays: Set<string>;
+}
+
+/** The type `typeName` ends at through aliases, upper-cased. */
+function resolveName(typeName: string, shapes: TypeShapes): string {
+  let current = typeName.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return current;
+    current = target;
+  }
+  return current;
+}
+
+export interface ArrayShape {
+  dims: Array<number | undefined>;
+  element: string;
+}
+
+/** Element count of a dimension whose bounds are integer literals. */
+function literalBounds(
+  start: Expression | undefined,
+  end: Expression | undefined,
+): number | undefined {
+  const lo = start ? integerLiteralValue(start) : undefined;
+  const hi = end ? integerLiteralValue(end) : undefined;
+  return lo !== undefined && hi !== undefined && hi >= lo
+    ? hi - lo + 1
+    : undefined;
+}
+
+/** Value of an integer literal, optionally negated. */
+function integerLiteralValue(e: Expression): number | undefined {
+  if (e.kind === "LiteralExpression" && e.literalType === "INT") {
+    return typeof e.value === "number" ? e.value : undefined;
+  }
+  if (e.kind === "UnaryExpression" && e.operator === "-") {
+    const v = integerLiteralValue(e.operand);
+    return v === undefined ? undefined : -v;
+  }
+  return undefined;
+}
+
+/** The named ARRAY type `typeName` resolves to through aliases, if any. */
+function namedArrayShape(
+  typeName: string,
+  shapes: TypeShapes,
+): ArrayShape | undefined {
+  let current = typeName.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    const arr = shapes.arrays.get(current);
+    if (arr !== undefined) return arr;
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return undefined;
+    current = target;
+  }
+  return undefined;
+}
+
+/** The array shape of a declaration: inline `ARRAY[..] OF T` or a named ARRAY type. */
+function declArrayShape(
   decl: VarDeclaration,
-  defaults: Map<string, Expression>,
-  aliasTargets: Map<string, string>,
-): Expression | undefined {
+  shapes: TypeShapes,
+): ArrayShape | undefined {
   const t = decl.type;
-  if (
-    t.elementTypeName === undefined ||
-    t.elementReferenceChain !== undefined
-  ) {
+  if (t.arrayDimensions !== undefined) {
+    if (
+      t.elementTypeName === undefined ||
+      t.elementReferenceChain !== undefined
+    ) {
+      return undefined;
+    }
+    return {
+      dims: t.arrayDimensions.map((d) =>
+        d.end >= d.start ? d.end - d.start + 1 : undefined,
+      ),
+      element: t.elementTypeName.toUpperCase(),
+    };
+  }
+  // A named ARRAY type with its own default keeps that default
+  if (resolveDefault(t.name, shapes.defaults, shapes.aliasTargets)) {
     return undefined;
   }
-  // Up to three dimensions: a deeper array nests arrays of arrays
-  if ((t.arrayDimensions?.length ?? 0) > 3) return undefined;
-  const element = resolveDefault(t.elementTypeName, defaults, aliasTargets);
-  // An element that is itself an ARRAY (its default an array literal) keeps
-  // the element type's own initialisation
-  if (element === undefined || element.kind === "ArrayLiteralExpression") {
+  return namedArrayShape(t.name, shapes);
+}
+
+/**
+ * The value every element of a `typeName` starts at: its TYPE default, the
+ * default fill of a named ARRAY type, or a subrange's lower bound (IEC
+ * 61131-3 Table 11). Undefined when it is the base type's zero.
+ */
+function elementDefault(
+  typeName: string,
+  shapes: TypeShapes,
+  span: VarDeclaration["sourceSpan"],
+  depth = 0,
+): Expression | undefined {
+  const own = resolveDefault(typeName, shapes.defaults, shapes.aliasTargets);
+  if (own !== undefined) return own;
+  const arr = namedArrayShape(typeName, shapes);
+  if (arr !== undefined) {
+    return depth < MAX_ALIAS_DEPTH
+      ? arrayFill(arr, shapes, span, depth + 1)
+      : undefined;
+  }
+  return subrangeLow(typeName, shapes);
+}
+
+/** The lower bound of the subrange `typeName` is (through aliases); undefined for 0 or another type. */
+function subrangeLow(
+  typeName: string,
+  shapes: TypeShapes,
+): Expression | undefined {
+  let current = typeName.toUpperCase();
+  for (let d = 0; d < MAX_ALIAS_DEPTH; d++) {
+    const low = shapes.subrangeLows.get(current);
+    if (low !== undefined) {
+      return integerLiteralValue(low) === 0 ? undefined : low;
+    }
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return undefined;
+    current = target;
+  }
+  return undefined;
+}
+
+/**
+ * `{fill}`: every element of an array of `shape` at its element default.
+ * Undefined when the element has none, or for more than three dimensions
+ * (those nest arrays of arrays).
+ */
+function arrayFill(
+  shape: ArrayShape,
+  shapes: TypeShapes,
+  span: VarDeclaration["sourceSpan"],
+  depth = 0,
+): ArrayLiteralExpression | undefined {
+  if (shape.dims.length > 3) return undefined;
+  const element = elementDefault(shape.element, shapes, span, depth);
+  if (element === undefined) return undefined;
+  // An element of a library ARRAY type: the checker does not know its shape
+  if (
+    element.kind === "ArrayLiteralExpression" &&
+    shapes.libraryArrays.has(resolveName(shape.element, shapes))
+  ) {
     return undefined;
   }
   return {
     kind: "ArrayLiteralExpression",
-    sourceSpan: decl.sourceSpan,
+    sourceSpan: span,
     elements: [element],
     fill: true,
+    ...(element.kind === "ArrayLiteralExpression"
+      ? { elementsAreArrays: true as const }
+      : {}),
+  };
+}
+
+/**
+ * Give an explicit initializer of an array of `shape` the element default for
+ * every element it does not name: a flat or row-nested list over elements of
+ * a type with a default, and the lists of an ARRAY whose elements are arrays.
+ * Returns the literal to keep (a row-nested list is flattened row by row).
+ */
+function completePartial(
+  lit: ArrayLiteralExpression,
+  shape: ArrayShape,
+  shapes: TypeShapes,
+  depth = 0,
+): ArrayLiteralExpression {
+  if (
+    lit.fill === true ||
+    lit.fillRest !== undefined ||
+    lit.elements.length === 0 ||
+    shape.dims.length > 3 ||
+    depth > MAX_ALIAS_DEPTH
+  ) {
+    return lit;
+  }
+  const nested = lit.elements.every((e) => e.kind === "ArrayLiteralExpression");
+  const flat = lit.elements.every((e) => e.kind !== "ArrayLiteralExpression");
+  const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
+  const inner =
+    shape.dims.length === 1
+      ? namedArrayShape(shape.element, shapes)
+      : undefined;
+  if (inner !== undefined && nested) {
+    // ARRAY OF <array type>: each list initialises one element array
+    lit.elements = lit.elements.map((e) =>
+      completePartial(e as ArrayLiteralExpression, inner, shapes, depth + 1),
+    );
+    lit.elementsAreArrays = true;
+    if (element !== undefined) lit.fillRest = element;
+    return lit;
+  }
+  if (element === undefined) return lit;
+  if (element.kind === "ArrayLiteralExpression") return lit;
+  if (flat) {
+    lit.fillRest = element;
+    return lit;
+  }
+  if (!nested || shape.dims.length < 2) return lit;
+  // Row-nested `[[1], [2, 3]]`: each row padded to its length, then flat
+  const rowLen = shape.dims
+    .slice(1)
+    .reduce<
+      number | undefined
+    >((n, d) => (n === undefined || d === undefined ? undefined : n * d), 1);
+  if (rowLen === undefined || shape.dims.length !== 2) return lit;
+  const out: Expression[] = [];
+  for (const row of lit.elements as ArrayLiteralExpression[]) {
+    if (
+      row.fill === true ||
+      row.fillRest !== undefined ||
+      row.elements.length > rowLen ||
+      row.elements.some((e) => e.kind === "ArrayLiteralExpression")
+    ) {
+      return lit;
+    }
+    out.push(...row.elements);
+    for (let i = row.elements.length; i < rowLen; i++) out.push(element);
+  }
+  return {
+    kind: "ArrayLiteralExpression",
+    sourceSpan: lit.sourceSpan,
+    elements: out,
+    fillRest: element,
   };
 }
 

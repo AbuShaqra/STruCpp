@@ -3,11 +3,11 @@
 /**
  * The debug table and string_default_80: a STRING or WSTRING of another
  * length than 254 (the plain one under the feature, an explicit STRING(n)
- * scalar or ARRAY element) is skipped with a warning that gives the right
- * advice, never registered with the 254-character size; an ARRAY of them
- * gets one warning. The feature reached through a dialect profile behaves as
- * the --feature form. A library compiled with the feature has its array
- * elements and STRUCT fields at 80 too.
+ * scalar or ARRAY element) is a leaf of its own length (`maxLength`,
+ * LEAF_FLAG_SIZED_STRING), never registered as 254 characters, with no
+ * warning. The feature reached through a dialect profile behaves as the
+ * --feature form. A library compiled with the feature has its array elements
+ * and STRUCT fields at 80 too.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
@@ -45,7 +45,8 @@ function debug(opts: Partial<CompileOptions>): {
   expect(r.errors).toEqual([]);
   return {
     leaves: (r.debugMap?.leaves ?? []).map(
-      (l) => `${l.path} ${l.type} ${l.size}`,
+      (l) =>
+        `${l.path} ${l.type} ${l.size}${l.maxLength !== undefined ? ` n=${l.maxLength}` : ""}`,
     ),
     skipped: r.warnings
       .map((w) => w.message)
@@ -53,37 +54,31 @@ function debug(opts: Partial<CompileOptions>): {
   };
 }
 
-const SKIP80 = (path: string, type: string): string =>
-  `${path} is not debuggable: ${type} without a length holds 80 characters here, but the debug dispatch addresses strings as ${type}(254). Declare it as ${type}(254) to expose it.`;
-
-const ARRAY80 = (path: string): string =>
-  `${path} is not debuggable: its elements are STRING without a length, which holds 80 characters here, but the debug dispatch addresses strings as STRING(254). Declare them as STRING(254) to expose them.`;
-
 describe("debug table and STRING lengths", () => {
   for (const [label, opts] of [
     ["--feature", { features: ["+string_default_80"] }],
     ["a dialect profile", { dialect: PROFILE }],
   ] as const) {
-    it(`skips every 80-character string, array elements included (${label})`, () => {
+    it(`lists every 80-character string at its length, array elements included (${label})`, () => {
       const d = debug(opts);
-      expect(d.leaves).toEqual(["I.K STRING 127"]);
-      expect(d.skipped).toEqual(
-        expect.arrayContaining([
-          SKIP80("I.S", "STRING"),
-          SKIP80("I.W", "WSTRING"),
-          SKIP80("I.ST.S", "STRING"),
-          ARRAY80("I.ARR"),
-          ARRAY80("I.TAS"),
-          "I.E is not debuggable: its elements are declared STRING(10), but the debug dispatch addresses strings as STRING(254). Declare them as STRING(254) to expose them.",
-        ]),
-      );
-      expect(d.skipped.filter((m) => m.startsWith("I.ARR"))).toEqual([
-        ARRAY80("I.ARR"),
+      expect(d.leaves).toEqual([
+        "I.S STRING 127 n=80",
+        "I.W WSTRING 253 n=80",
+        "I.ST.S STRING 127 n=80",
+        "I.ST.W WSTRING 253 n=80",
+        "I.ARR[0] STRING 127 n=80",
+        "I.ARR[1] STRING 127 n=80",
+        "I.TAS[0] STRING 127 n=80",
+        "I.TAS[1] STRING 127 n=80",
+        "I.E[0] STRING 127 n=10",
+        "I.E[1] STRING 127 n=10",
+        "I.K STRING 127",
       ]);
+      expect(d.skipped).toEqual([]);
     });
   }
 
-  it("without the feature registers the plain strings and skips STRING(10) elements", () => {
+  it("without the feature registers the plain strings and STRING(10) elements", () => {
     const d = debug({});
     expect(d.leaves).toEqual([
       "I.S STRING 127",
@@ -94,14 +89,14 @@ describe("debug table and STRING lengths", () => {
       "I.ARR[1] STRING 127",
       "I.TAS[0] STRING 127",
       "I.TAS[1] STRING 127",
+      "I.E[0] STRING 127 n=10",
+      "I.E[1] STRING 127 n=10",
       "I.K STRING 127",
     ]);
-    expect(d.skipped).toEqual([
-      "I.E is not debuggable: its elements are declared STRING(10), but the debug dispatch addresses strings as STRING(254). Declare them as a plain STRING to expose them.",
-    ]);
+    expect(d.skipped).toEqual([]);
   });
 
-  it("warns once for a large ARRAY OF STRING, not once per element", () => {
+  it("lists every element of a large ARRAY OF STRING(80)", () => {
     const r = compile(
       `PROGRAM Main
 VAR big : ARRAY[0..1999] OF STRING; END_VAR
@@ -120,15 +115,17 @@ END_CONFIGURATION
       r.warnings
         .map((w) => w.message)
         .filter((m) => m.includes("not debuggable")),
-    ).toEqual([ARRAY80("I.BIG")]);
-    expect(r.debugMap?.leaves ?? []).toEqual([]);
+    ).toEqual([]);
+    const leaves = r.debugMap?.leaves ?? [];
+    expect(leaves).toHaveLength(2000);
+    expect(leaves[1999]).toMatchObject({ path: "I.BIG[1999]", maxLength: 80 });
   });
 
   for (const [label, opts] of [
     ["with the feature", { features: ["+string_default_80"] }],
     ["without it", {}],
   ] as const) {
-    it(`skips the array elements and STRUCT fields of a library compiled with the feature (${label})`, () => {
+    it(`lists the array elements and STRUCT fields of a library compiled with the feature at 80 (${label})`, () => {
       const lib = compileStlib(
         [
           {
@@ -163,20 +160,22 @@ END_CONFIGURATION
         { headerFileName: "generated.hpp", libraries: [archive], ...opts },
       );
       expect(r.errors).toEqual([]);
-      expect((r.debugMap?.leaves ?? []).map((l) => l.path)).toEqual([
-        "I.LFB80.ST.N",
-        "I.LT.N",
+      expect(
+        (r.debugMap?.leaves ?? []).map((l) => [l.path, l.maxLength]),
+      ).toEqual([
+        ["I.LFB80.SI", 80],
+        ["I.LFB80.AI[0]", 80],
+        ["I.LFB80.AI[1]", 80],
+        ["I.LFB80.ST.S", 80],
+        ["I.LFB80.ST.N", undefined],
+        ["I.LT.S", 80],
+        ["I.LT.N", undefined],
       ]);
-      const skipped = r.warnings
-        .map((w) => w.message)
-        .filter((m) => m.includes("not debuggable"))
-        .map((m) => m.slice(0, m.indexOf(" is not debuggable")));
-      expect(skipped).toEqual([
-        "I.LFB80.SI",
-        "I.LFB80.AI",
-        "I.LFB80.ST.S",
-        "I.LT.S",
-      ]);
+      expect(
+        r.warnings
+          .map((w) => w.message)
+          .filter((m) => m.includes("not debuggable")),
+      ).toEqual([]);
     });
   }
 });
