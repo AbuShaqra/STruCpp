@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * The "not debuggable" warnings for STRINGs the debug dispatch cannot
- * address: one per member of an array's elements (its indices written
- * `[*]`), not one per element, and one per declaration reached in several
- * places; and for a member a library declares, advice that does not ask the
- * program to redeclare it.
+ * STRINGs of another length than the dispatch's 254 (a default of 80, a
+ * written STRING(n)) are debug leaves of that length (LEAF_FLAG_SIZED_STRING),
+ * in arrays, STRUCTs and library types alike, with no "not debuggable"
+ * warning; the collapse of element skips into one warning per member.
  */
 import { describe, it, expect } from "vitest";
+import type { DebugLeaf } from "../../src/backend/debug-table-gen.js";
 import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import { collapseElementSkips } from "../../src/backend/debug-table-gen.js";
@@ -20,23 +20,27 @@ END_RESOURCE
 END_CONFIGURATION
 `;
 
-function skipped(source: string, opts: Partial<CompileOptions>): string[] {
+/** The leaves of `source`, by path, and the "not debuggable" warnings. */
+function leavesOf(
+  source: string,
+  opts: Partial<CompileOptions>,
+): { leaves: Map<string, DebugLeaf>; skipped: string[] } {
   const r = compile(source + CONFIG, {
     headerFileName: "generated.hpp",
     ...opts,
   });
   expect(r.errors).toEqual([]);
-  return r.warnings
-    .map((w) => w.message)
-    .filter((m) => m.includes("not debuggable"));
+  return {
+    leaves: new Map((r.debugMap?.leaves ?? []).map((l) => [l.path, l])),
+    skipped: r.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("not debuggable")),
+  };
 }
 
-const SKIP80 = (path: string): string =>
-  `${path} is not debuggable: STRING without a length holds 80 characters here, but the debug dispatch addresses strings as STRING(254). Declare it as STRING(254) to expose it.`;
-
-describe("debug table: one warning per array member", () => {
-  it("warns once per STRING field of a STRUCT, not once per element or variable", () => {
-    const messages = skipped(
+describe("debug table: STRINGs of another length are sized leaves", () => {
+  it("lists STRUCT fields of a STRING(80) in arrays as leaves of that length", () => {
+    const { leaves, skipped: warned } = leavesOf(
       `TYPE ST_S : STRUCT a : STRING; b : STRING; n : INT; END_STRUCT; END_TYPE
 PROGRAM Main
 VAR arr : ARRAY[0..2] OF ST_S; m : ARRAY[0..1, 0..1] OF ST_S; one : ST_S; END_VAR
@@ -44,11 +48,11 @@ END_PROGRAM
 `,
       { features: ["+string_default_80"] },
     );
-    // One per declaration, naming the first places it is reached by
-    expect(messages).toEqual([
-      SKIP80("ST_S.A (in 3 places: I.ARR[*].A, I.M[*][*].A and 1 more)"),
-      SKIP80("ST_S.B (in 3 places: I.ARR[*].B, I.M[*][*].B and 1 more)"),
-    ]);
+    expect(warned).toEqual([]);
+    for (const p of ["I.ARR[2].A", "I.M[1][0].B", "I.ONE.A"]) {
+      expect(leaves.get(p)).toMatchObject({ type: "STRING", maxLength: 80 });
+    }
+    expect(leaves.get("I.ONE.N")?.maxLength).toBeUndefined();
   });
 
   it("keeps one element's warning as it is, and separates different reasons", () => {
@@ -67,7 +71,7 @@ END_PROGRAM
   });
 });
 
-describe("debug table: advice for a library's members", () => {
+describe("debug table: a library's STRING members", () => {
   const lib = compileStlib(
     [
       {
@@ -89,23 +93,18 @@ END_FUNCTION_BLOCK
   );
   const libraries = [loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)))];
 
-  it("says a library member cannot be exposed instead of asking to redeclare it", () => {
-    const messages = skipped(
+  it("lists a library's STRING(80) members as leaves of that length", () => {
+    const { leaves, skipped: warned } = leavesOf(
       `PROGRAM Main
 VAR fb : FB_L; rec : ST_L; s : STRING; END_VAR
 END_PROGRAM
 `,
       { features: ["+string_default_80"], libraries },
     );
-    const tail = (owner: string, plural = false): string =>
-      `but the debug dispatch addresses strings as STRING(254). ${plural ? "They are" : "It is"} declared in the library type ${owner}, so ${plural ? "they" : "it"} cannot be exposed here.`;
-    expect(messages).toEqual([
-      `I.FB.S is not debuggable: STRING without a length holds 80 characters in its library, ${tail("FB_L")}`,
-      `I.FB.ARR is not debuggable: its elements are STRING without a length, which holds 80 characters in its library, ${tail("FB_L", true)}`,
-      `I.FB.REC.S is not debuggable: STRING without a length holds 80 characters in its library, ${tail("FB_L")}`,
-      `I.REC.S is not debuggable: STRING without a length holds 80 characters in its library, ${tail("ST_L")}`,
-      SKIP80("I.S"),
-    ]);
+    expect(warned).toEqual([]);
+    for (const p of ["I.FB.S", "I.FB.ARR[1]", "I.FB.REC.S", "I.REC.S", "I.S"]) {
+      expect(leaves.get(p)).toMatchObject({ type: "STRING", maxLength: 80 });
+    }
   });
 });
 
@@ -114,7 +113,7 @@ describe("debug table: a library's STRING members of a written length", () => {
     ["254", []],
     ["string_default_80", ["+string_default_80"]],
   ] as const) {
-    it(`leaves a library FB output and STRUCT field STRING(20) out, as declared STRING(20) (${mode})`, () => {
+    it(`lists a library FB output and STRUCT field STRING(20) as leaves of that length (${mode})`, () => {
       const lib = compileStlib(
         [
           {
@@ -148,17 +147,18 @@ END_PROGRAM
         },
       );
       expect(r.errors).toEqual([]);
-      expect((r.debugMap?.leaves ?? []).map((l) => l.path)).toEqual(["I.FB.E"]);
-      const tail =
-        "but the debug dispatch addresses strings as STRING(254). It is declared in the library type";
+      expect(
+        (r.debugMap?.leaves ?? []).map((l) => [l.path, l.maxLength]),
+      ).toEqual([
+        ["I.FB.O", 20],
+        ["I.FB.E", undefined],
+        ["I.REC.S", 20],
+      ]);
       expect(
         r.warnings
           .map((w) => w.message)
           .filter((m) => m.includes("not debuggable")),
-      ).toEqual([
-        `I.FB.O is not debuggable: declared STRING(20), ${tail} FB_L, so it cannot be exposed here.`,
-        `I.REC.S is not debuggable: declared STRING(20), ${tail} ST_L, so it cannot be exposed here.`,
-      ]);
+      ).toEqual([]);
     });
   }
 });

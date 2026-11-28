@@ -2073,6 +2073,33 @@ inline T iec_subrange_store(const V& value, T lo, T hi, const char* name, iec_si
     return static_cast<T>(v);
 }
 
+namespace detail {
+template<typename A>
+constexpr auto subrange_array_count(int) -> decltype(A::total_size, size_t()) { return A::total_size; }
+template<typename A>
+constexpr size_t subrange_array_count(long) { return A::size; }
+}  // namespace detail
+
+/**
+ * A whole-array store into an ARRAY OF a subrange from an array of another
+ * element type: the source, or a run-time fault at the first element outside `lo..hi`.
+ */
+template<typename T, typename A>
+inline const A& iec_subrange_store_each(const A& src, T lo, T hi, const char* name, iec_site site) {
+#ifndef STRUCPP_NO_BOUNDS_CHECK
+    const auto* p = src.data();
+    for (size_t i = 0; i < detail::subrange_array_count<A>(0); ++i) {
+        const auto v = iec_unwrap(p[i]);
+        if (detail::subrange_below(v, lo) || detail::subrange_below(hi, v)) {
+            detail::subrange_fault(v, lo, hi, name, site);
+        }
+    }
+#else
+    (void)lo; (void)hi; (void)name; (void)site;
+#endif
+    return src;
+}
+
 /**
  * Integer `/` whose divisor may be 0: a division by zero is a run-time fault
  * naming the POU, line and task; the minimum value / -1 wraps instead of trapping.

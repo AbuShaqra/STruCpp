@@ -186,6 +186,21 @@ map (`debugMap.leaves`) such a leaf has `"type": "BIT"`, `"size": 1` and
 `"bit": n`, and `typeTags` lists `"BIT": 21`, only in a map that has a BIT leaf.
 A host that does not know the tag treats the leaf as of an unknown type.
 
+### STRING(n) and WSTRING(n) leaves
+
+A STRING or WSTRING variable of another length than 254 (`STRING(10)`, an alias
+of one, an element of an `ARRAY OF STRING(n)`, a list or CONFIGURATION global)
+is a leaf like any other string: `Entry.tag` is `TAG_STRING` or `TAG_WSTRING`
+and `Entry.ptr` addresses its characters, which sit at the variable's address
+whatever its length is. Such an entry also carries `LEAF_FLAG_SIZED_STRING`
+(bit 2 of `Entry.flags`), and the generated `debug_string_capacity(arr, elem)`
+gives its length n. The wire format is the same as for 254: `handle_read` reads
+up to the NUL; `handle_write` and `handle_set` store at most n characters (code
+units for WSTRING), NUL-terminated and zeroed past the NUL, so a longer payload
+is cut instead of writing past the variable. In the debug map the leaf carries
+`"maxLength": n`. A length the table cannot resolve (an unknown constant) is
+left out with a warning.
+
 For a source-level debugger that has stopped the program (the VS Code
 extension), the header exports `strucpp_force_capture(void* ptr, unsigned size)`
 -- force the variable to the bytes it holds now -- and `strucpp_unforce(void*

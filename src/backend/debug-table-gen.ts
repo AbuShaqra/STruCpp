@@ -108,6 +108,9 @@ export const LEAF_FLAG_READONLY = 1 << 0;
 /** Mirrors LEAF_FLAG_RETAIN in runtime/include/debug_table.hpp. */
 export const LEAF_FLAG_RETAIN = 1 << 1;
 
+/** Mirrors LEAF_FLAG_SIZED_STRING in runtime/include/debug_table.hpp: a STRING(n) / WSTRING(n) leaf, n not 254. */
+export const LEAF_FLAG_SIZED_STRING = 1 << 2;
+
 /** How a reference kind reads in a "not debuggable" warning. */
 const REFERENCE_KIND_TEXT: Record<string, string> = {
   pointer_to: "a POINTER TO",
@@ -193,6 +196,7 @@ function flagsLiteral(flags: number): string {
   const names: string[] = [];
   if (flags & LEAF_FLAG_READONLY) names.push("LEAF_FLAG_READONLY");
   if (flags & LEAF_FLAG_RETAIN) names.push("LEAF_FLAG_RETAIN");
+  if (flags & LEAF_FLAG_SIZED_STRING) names.push("LEAF_FLAG_SIZED_STRING");
   const bit = flags >> LEAF_BIT_SHIFT;
   if (bit !== 0) names.push(`(${bit} << LEAF_BIT_SHIFT)`);
   return names.length > 0 ? names.join(" | ") : "0";
@@ -333,6 +337,11 @@ export interface DebugLeaf {
   retain?: true;
   /** For a `"BIT"` leaf: the bit of the addressed byte, 0 the least significant. */
   bit?: number;
+  /**
+   * For a `STRING(n)` / `WSTRING(n)` leaf of another length than 254: `n`, the
+   * most characters (code units) a write or force stores. Additive, as above.
+   */
+  maxLength?: number;
 }
 
 export interface DebugMapV2 {
@@ -424,6 +433,8 @@ interface Entry {
   size: number;
   /** Bitwise OR of LEAF_FLAG_*, emitted into the entry's `flags` byte. */
   flags: number;
+  /** Capacity of a LEAF_FLAG_SIZED_STRING leaf. */
+  capacity?: number;
 }
 
 export function generateDebugTable(
@@ -575,6 +586,8 @@ export function generateDebugTable(
     cppExpr: string,
     iecName: string,
     flags: number,
+    /** A STRING / WSTRING leaf's capacity when it is not 254 (LEAF_FLAG_SIZED_STRING). */
+    capacity?: number,
   ) => {
     const tagName = IEC_NAME_TO_TAG[iecName.toUpperCase()];
     if (tagName === undefined) {
@@ -586,7 +599,15 @@ export function generateDebugTable(
     const bucket = tail();
     const arrIdx = arrays.length - 1;
     const elemIdx = bucket.length;
-    bucket.push({ cppExpr, tagName, path, type: tagName, size, flags });
+    bucket.push({
+      cppExpr,
+      tagName,
+      path,
+      type: tagName,
+      size,
+      flags,
+      ...(capacity !== undefined ? { capacity } : {}),
+    });
     leaves.push({
       arrayIdx: arrIdx,
       elemIdx,
@@ -595,6 +616,7 @@ export function generateDebugTable(
       size,
       ...(flags & LEAF_FLAG_READONLY ? { readOnly: true as const } : {}),
       ...(flags & LEAF_FLAG_RETAIN ? { retain: true as const } : {}),
+      ...(capacity !== undefined ? { maxLength: capacity } : {}),
     });
     if (flags & LEAF_FLAG_RETAIN) {
       retainVars.push({ arrayIdx: arrIdx, elemIdx, path, size, tagName });
@@ -721,7 +743,14 @@ export function generateDebugTable(
       };
     }
     const max = length.maxLength;
-    if (max === undefined || !otherThanDispatch(max)) return undefined;
+    // A resolved length is walked element by element (LEAF_FLAG_SIZED_STRING)
+    if (
+      max === undefined ||
+      !otherThanDispatch(max) ||
+      lengthValue(max) !== undefined
+    ) {
+      return undefined;
+    }
     const declared =
       length.defaultLength === true
         ? `its elements are ${name} without a length, which holds ${max} characters ${defaultLengthPlace()}`
@@ -984,33 +1013,28 @@ export function generateDebugTable(
 
     // Named elementary type (or alias thereof).
     if (IEC_NAME_TO_TAG[name] !== undefined) {
-      // A parameterised STRING(n) / WSTRING(n) cannot be dispatched. Every
-      // string op in `debug_dispatch.hpp` casts the leaf to
-      // `IECStringVar<254>` / `IECWStringVar<254>`, but codegen emits the
-      // DECLARED size (`IECStringVar<n>`), and `length_` sits at a different
-      // offset for every `n` — so the cast reads out of bounds. Measured on
-      // `s20 : STRING(20) := 'hello'`: `sizeof` 50 vs 518, and the length came
-      // back from 468 bytes past the end of the object. It read 0 there, but
-      // the value is undefined: with non-zero neighbouring memory it reads as
-      // the cap, and the read path would then serve that many bytes of
-      // adjacent memory.
-      //
-      // The dispatch has one function per TAG and `Entry` has nowhere to carry
-      // a per-leaf size, so making this work needs a per-leaf width in the
-      // table — a real change to a structure that is deliberately 6 bytes on
-      // AVR. Until then the leaf is SKIPPED rather than registered wrong:
-      // `skipped` is already surfaced to the caller, so this is a visible
-      // build warning instead of an out-of-bounds read at runtime.
-      //
-      // Nothing authored in the editor reaches this: its type picker is a
-      // closed list from the IEC registry, which carries `STRING` with no
-      // length parameter. It is hand-written ST compiled through the CLI that
-      // can declare `STRING(n)`.
+      // A STRING(n) / WSTRING(n) of another capacity than the dispatch's:
+      // its characters sit at the leaf's address whatever n is (the variable
+      // is its n + 1 NUL-terminated units), so reads work as for 254, and the
+      // write and force paths cut to the capacity the entry's
+      // LEAF_FLAG_SIZED_STRING points them at (debug_string_capacity). A
+      // length the walk cannot resolve (an unknown constant) is skipped.
       if (
         (name === "STRING" || name === "WSTRING") &&
         typeRef.maxLength !== undefined &&
         otherThanDispatch(typeRef.maxLength)
       ) {
+        const capacity = lengthValue(typeRef.maxLength);
+        if (capacity !== undefined && capacity >= 1 && capacity <= 0xffff) {
+          addLeaf(
+            path,
+            cppExpr,
+            name,
+            flags | LEAF_FLAG_SIZED_STRING,
+            capacity,
+          );
+          return;
+        }
         const declared =
           typeRef.defaultLength === true
             ? `${name} without a length holds ${typeRef.maxLength} characters ${defaultLengthPlace()}`
@@ -1018,8 +1042,7 @@ export function generateDebugTable(
         skip({
           path,
           reason:
-            `${declared}, but the debug dispatch ` +
-            `addresses strings as ${name}(${DISPATCH_STRING_CAPACITY}). ` +
+            `${declared}, a length the debug table cannot resolve. ` +
             stringRemedy(name, false),
         });
         return;
@@ -1722,6 +1745,44 @@ function renderCpp(
   lines.push("    }");
   lines.push("}");
   lines.push("#endif");
+  lines.push("");
+
+  // The capacity of each STRING(n) / WSTRING(n) leaf of another length than
+  // 254 (LEAF_FLAG_SIZED_STRING): a write or force stores at most that many.
+  lines.push(
+    "uint16_t debug_string_capacity(uint8_t arr, uint16_t elem) noexcept {",
+  );
+  const sized = arrays
+    .map((bucket, ai) => ({
+      ai,
+      leaves: bucket
+        .map((e, ei) => ({ e, ei }))
+        .filter(({ e }) => e.capacity !== undefined),
+    }))
+    .filter(({ leaves }) => leaves.length > 0);
+  if (sized.length === 0) {
+    lines.push("    (void)arr;");
+    lines.push("    (void)elem;");
+  } else {
+    lines.push("    switch (arr) {");
+    for (const { ai, leaves } of sized) {
+      lines.push(`        case ${ai}:`);
+      lines.push("            switch (elem) {");
+      for (const { e, ei } of leaves) {
+        lines.push(
+          `                case ${ei}: return ${e.capacity};  // ${e.path}`,
+        );
+      }
+      lines.push("                default: break;");
+      lines.push("            }");
+      lines.push("            break;");
+    }
+    lines.push("        default:");
+    lines.push("            break;");
+    lines.push("    }");
+  }
+  lines.push(`    return ${DISPATCH_STRING_CAPACITY};`);
+  lines.push("}");
   lines.push("");
 
   // Which arrays hold configuration globals and which a program instance's

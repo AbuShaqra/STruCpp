@@ -1086,6 +1086,11 @@ export interface ArrayLiteralExpression extends TypedNode {
    * value every element after the given ones takes (`iec_head`).
    */
   fillRest?: Expression;
+  /**
+   * Set when the elements are the lists of an ARRAY whose elements are
+   * themselves arrays (not the rows of a multi-dimensional array).
+   */
+  elementsAreArrays?: true;
 }
 
 /**
