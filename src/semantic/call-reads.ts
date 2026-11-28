@@ -60,7 +60,7 @@ import {
 export interface CallReads {
   /** The globals read, as `owner` maps them (upper-case). */
   globals: Set<string>;
-  /** The globals stored into by name (an assignment or output capture). */
+  /** The globals stored into: by name, through a pointer or reference, or bound to an in/out. */
   writes?: Set<string>;
   /** The first call met whose code cannot be known, and why. */
   unresolved?: { node: ASTNode; reason: string };

@@ -21,9 +21,10 @@
  * cell (one per declaring type, shared by every instance); a STRUCT field or
  * an array element is no cell, and a value read from it may point anywhere.
  * Taking the address of a place makes the pointer members of the function
- * blocks held there point anywhere (raw access, MEMCPY). Only a store whose
- * place cannot be told (one a dereference ends at, a library type) makes
- * every dereference read every address.
+ * blocks held there point anywhere (raw access, MEMCPY). A store through a
+ * pointer (`pp^ := ADR(g)`) widens nothing: the cells it can reach had their
+ * address taken, so they point anywhere already. Only a store whose place
+ * cannot be told (a library type) makes every dereference read every address.
  */
 
 import type {
@@ -432,9 +433,11 @@ export class PointerFlow {
       }
       for (const d of block.declarations) {
         for (const n of d.names) {
+          // A REFERENCE TO input binds the variable given, as an in/out does
           out.push({
             name: n.toUpperCase(),
-            inOut: block.blockType === "VAR_IN_OUT",
+            inOut:
+              block.blockType === "VAR_IN_OUT" || this.isReferenceTo(d.type),
           });
         }
       }
@@ -1006,6 +1009,20 @@ export class PointerFlow {
     }
     this.solved = out;
     return out;
+  }
+
+  /** `type` is a REFERENCE TO (outermost level), through aliases. */
+  private isReferenceTo(type: TypeReference): boolean {
+    let current: TypeReference | undefined = type;
+    for (let i = 0; i < 64 && current !== undefined; i++) {
+      if (current.arrayDimensions !== undefined) return false;
+      const level = current.referenceChain?.[0] ?? current.referenceKind;
+      if (level !== undefined && level !== "none") {
+        return level === "reference_to";
+      }
+      current = this.aliases.get(current.name.toUpperCase());
+    }
+    return false;
   }
 
   private isPointer(type: TypeReference): boolean {

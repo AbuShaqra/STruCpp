@@ -7875,7 +7875,7 @@ export class SemanticAnalyzer {
       // `x.E#M` with x no library namespace: x is the qualifier
       if (expr.fieldAccess.length > 1) {
         this.addError(
-          `'${expr.name}.${expr.fieldAccess[0]!}#${expr.fieldAccess[1]!}' is not a valid literal: '${expr.name}' is not a library namespace`,
+          `'${expr.fieldAccess[0]!}#${expr.fieldAccess[1]!}' is qualified by '${expr.name}', which is not a library namespace`,
           expr.sourceSpan.startLine,
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
