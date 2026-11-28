@@ -6782,11 +6782,91 @@ export class CodeGenerator {
         for (const n of decl.names) locals.set(n.toUpperCase(), decl.type);
       }
     }
+    // The function's own variable or result, not through a pointer or REFERENCE TO
+    const isLocalRoot = (e: Expression): boolean => {
+      if (
+        e.kind !== "VariableExpression" ||
+        e.isDereference ||
+        e.accessChain?.some((st) => st.kind === "dereference") === true
+      ) {
+        return false;
+      }
+      const upper = e.name.toUpperCase();
+      return (
+        upper === key ||
+        (locals.has(upper) &&
+          locals.get(upper)?.referenceKind !== "reference_to")
+      );
+    };
+    // Pointer VARs only ever set to ADR of the function's own variables
+    const ownPointers = new Set<string>();
+    for (const block of func.varBlocks) {
+      if (block.blockType !== "VAR" && block.blockType !== "VAR_TEMP") continue;
+      for (const decl of block.declarations) {
+        if (decl.type.referenceKind !== "pointer_to" || decl.initialValue) {
+          continue;
+        }
+        for (const n of decl.names) ownPointers.add(n.toUpperCase());
+      }
+    }
+    const plain = (e: Expression): e is VariableExpression =>
+      e.kind === "VariableExpression" &&
+      !e.isDereference &&
+      e.subscripts.length === 0 &&
+      e.fieldAccess.length === 0 &&
+      (e.accessChain?.length ?? 0) === 0;
+    // ADR of an own variable, an own pointer, either offset by + or -
+    const ownAddress = (e: Expression): boolean => {
+      while (e.kind === "ParenthesizedExpression") e = e.expression;
+      if (
+        e.kind === "BinaryExpression" &&
+        (e.operator === "+" || e.operator === "-")
+      ) {
+        return ownAddress(e.left);
+      }
+      if (plain(e)) return ownPointers.has(e.name.toUpperCase());
+      return (
+        e.kind === "FunctionCallExpression" &&
+        e.functionName.toUpperCase() === "ADR" &&
+        e.arguments.length === 1 &&
+        isLocalRoot(e.arguments[0]!.value)
+      );
+    };
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const stmt of func.body) {
+        walkAST(stmt, (n) => {
+          if (n.kind !== "AssignmentStatement") return true;
+          const a = n as AssignmentStatement;
+          const t = a.target;
+          if (
+            t.kind === "VariableExpression" &&
+            !t.isDereference &&
+            ownPointers.has(t.name.toUpperCase()) &&
+            !(plain(t) && ownAddress(a.value))
+          ) {
+            ownPointers.delete(t.name.toUpperCase());
+            changed = true;
+          }
+          return true;
+        });
+      }
+    }
     const result = { reads: false, writes: false };
-    const through = (v: VariableExpression): boolean =>
-      v.isDereference ||
-      v.accessChain?.some((s) => s.kind === "dereference") === true ||
-      locals.get(v.name.toUpperCase())?.referenceKind === "reference_to";
+    const through = (v: VariableExpression): boolean => {
+      const upper = v.name.toUpperCase();
+      // `pt^` through a pointer to the function's own storage stays local
+      const own =
+        ownPointers.has(upper) &&
+        (v.isDereference || v.accessChain?.[0]?.kind === "dereference") &&
+        v.accessChain?.slice(1).some((s) => s.kind === "dereference") !== true;
+      return (
+        (!own &&
+          (v.isDereference ||
+            v.accessChain?.some((s) => s.kind === "dereference") === true)) ||
+        locals.get(upper)?.referenceKind === "reference_to"
+      );
+    };
     const nonLocal = (v: VariableExpression): boolean => {
       const upper = v.name.toUpperCase();
       return !locals.has(upper) && upper !== key;
