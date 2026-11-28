@@ -8562,8 +8562,8 @@ export class SemanticAnalyzer {
       hidesGlobal: (name): boolean =>
         scope.lookup(name.toUpperCase()) !==
         globalScope.lookup(name.toUpperCase()),
-      defineAlias: (): boolean => false,
-      hiddenBy: "a test variable",
+      defineAlias: (name, alias): boolean =>
+        this.defineTestListAlias(testFile, name, alias),
     });
     const rewrite = (
       blocks: VarBlock[],
@@ -8585,6 +8585,40 @@ export class SemanticAnalyzer {
         this.buildTestScope(tc.varBlocks, setupScope),
       );
     }
+  }
+
+  /**
+   * `LIST.x` in a test file where a test variable is named x: the global is
+   * reached through its list-qualified name, an alias test_main.cpp declares
+   * unless the sources' header has it already.
+   */
+  private defineTestListAlias(
+    testFile: TestFile,
+    name: string,
+    alias: string,
+  ): boolean {
+    const globalScope = this.symbolTables.globalScope;
+    const sym = globalScope.lookupLocal(name);
+    if (sym?.kind !== "variable" && sym?.kind !== "constant") return false;
+    const existing = globalScope.lookupLocal(alias);
+    if (existing) {
+      if (
+        (existing.kind !== "variable" && existing.kind !== "constant") ||
+        existing.declaration !== sym.declaration
+      ) {
+        return false;
+      }
+    } else {
+      globalScope.define({ ...sym, name: alias });
+    }
+    const inHeader = (sym.declaration.listAliases ?? []).some(
+      (a) => a.alias === alias,
+    );
+    const own = (testFile.globalListAliases ??= []);
+    if (!inHeader && !own.some((a) => a.alias === alias)) {
+      own.push({ name, alias });
+    }
+    return true;
   }
 
   /**

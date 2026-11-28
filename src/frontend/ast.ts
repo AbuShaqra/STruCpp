@@ -1142,6 +1142,8 @@ export interface TestFile {
   source?: string;
   /** Its numeric literals whose underscores Ed. 3 refuses; reported under iec-3 and --strict. */
   literalUnderscoreErrors?: CompileError[];
+  /** Set by its analysis: list-qualified names of globals a test variable hides, declared by test_main.cpp. */
+  globalListAliases?: Array<{ name: string; alias: string }>;
 }
 
 /**
