@@ -4304,47 +4304,26 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A variable named like a METHOD of the same block: one C++ class member
-   * cannot be both, so refused. One named like a method of an interface the
-   * block implements is renamed in C++ (member-mangling.ts) and accepted; a
-   * VAR_EXTERNAL is no member and is left alone.
+   * A PROGRAM variable named like one of its METHODs: one C++ class member
+   * cannot be both, so refused. An FB variable named like a member function of
+   * its class (own, inherited or interface METHOD) is renamed in C++
+   * (member-mangling.ts) and accepted; a VAR_EXTERNAL is no member. A METHOD
+   * named like a variable an FB inherits is refused: the base's C++ member
+   * keeps its name and the METHOD would hide it.
    */
   private validateMethodNameCollisions(ast: CompilationUnit): void {
-    const interfaceMethods = new Map(
-      ast.interfaces.map((i) => [
-        i.name.toUpperCase(),
-        new Set(i.methods.map((m) => m.name.toUpperCase())),
-      ]),
-    );
-    const owners: {
-      kind: string;
-      name: string;
-      varBlocks: VarBlock[];
-      methods: MethodDeclaration[];
-      implements?: string[];
-    }[] = [
-      ...ast.functionBlocks.map((f) => ({ ...f, kind: "FUNCTION_BLOCK" })),
-      ...ast.programs.map((p) => ({ ...p, kind: "PROGRAM" })),
-    ];
-    for (const owner of owners) {
+    for (const owner of ast.programs) {
       const methods = new Map(
         owner.methods.map((m) => [m.name.toUpperCase(), m.name]),
       );
-      // Renamed by the member-mangling rule: methods of directly implemented interfaces
-      const renamed = new Set(
-        (owner.implements ?? []).flatMap((i) => [
-          ...(interfaceMethods.get(i.toUpperCase()) ?? []),
-        ]),
-      );
       for (const block of owner.varBlocks) {
+        if (block.blockType === "VAR_EXTERNAL") continue;
         for (const decl of block.declarations) {
           for (const n of decl.names) {
             const method = methods.get(n.toUpperCase());
             if (method === undefined) continue;
-            if (block.blockType === "VAR_EXTERNAL") continue;
-            if (renamed.has(n.toUpperCase())) continue;
             this.addError(
-              `Variable '${n}' in ${owner.kind} '${owner.name}' has the same name as method '${method}'`,
+              `Variable '${n}' in PROGRAM '${owner.name}' has the same name as method '${method}'`,
               decl.sourceSpan.startLine,
               decl.sourceSpan.startCol,
               decl.sourceSpan.file,
@@ -4353,6 +4332,67 @@ export class SemanticAnalyzer {
         }
       }
     }
+    for (const fb of ast.functionBlocks) {
+      if (fb.methods.length === 0 || fb.extends === undefined) continue;
+      const inherited = this.inheritedMemberVariables(fb);
+      for (const m of fb.methods) {
+        const base = inherited.get(m.name.toUpperCase());
+        if (base === undefined) continue;
+        this.addError(
+          `Method '${m.name}' in FUNCTION_BLOCK '${fb.name}' has the same name as variable '${base.name}' inherited from '${base.owner}'`,
+          m.sourceSpan.startLine,
+          m.sourceSpan.startCol,
+          m.sourceSpan.file,
+        );
+      }
+    }
+  }
+
+  /**
+   * Upper-cased name → spelling and declaring block of each VAR, VAR_INPUT,
+   * VAR_OUTPUT and VAR_IN_OUT member an FB inherits (user or library bases).
+   */
+  private inheritedMemberVariables(
+    fb: FunctionBlockDeclaration,
+  ): Map<string, { name: string; owner: string }> {
+    const result = new Map<string, { name: string; owner: string }>();
+    const seen = new Set<string>([fb.name.toUpperCase()]);
+    let current = fb.extends?.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const sym = this.symbolTables.lookupFunctionBlock(current);
+      if (sym === undefined) break;
+      const owner = sym.declaration.name;
+      const add = (name: string): void => {
+        if (!result.has(name.toUpperCase())) {
+          result.set(name.toUpperCase(), { name, owner });
+        }
+      };
+      if (sym.libraryName !== undefined) {
+        for (const v of [
+          ...sym.inputs,
+          ...sym.outputs,
+          ...sym.inouts,
+          ...sym.locals,
+        ]) {
+          add(v.name);
+        }
+      } else {
+        for (const block of sym.declaration.varBlocks) {
+          if (
+            block.blockType !== "VAR" &&
+            block.blockType !== "VAR_INPUT" &&
+            block.blockType !== "VAR_OUTPUT" &&
+            block.blockType !== "VAR_IN_OUT"
+          ) {
+            continue;
+          }
+          for (const decl of block.declarations) decl.names.forEach(add);
+        }
+      }
+      current = sym.declaration.extends?.toUpperCase();
+    }
+    return result;
   }
 
   /**

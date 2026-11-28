@@ -56,6 +56,7 @@ import { resolveArrayBounds } from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
 import { lowerPlatformTypes } from "./semantic/platform-types.js";
 import {
@@ -1355,6 +1356,21 @@ function runPipeline(
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
       ...lowerAccessorLocals(ast),
+      ...lowerSuperCallArguments(ast, (upper) => {
+        for (const a of mergedOptions.libraries ?? []) {
+          const fb = a.manifest.functionBlocks.find(
+            (f) => f.name.toUpperCase() === upper,
+          );
+          if (fb === undefined) continue;
+          return {
+            inputs: fb.inputs.map((v) => v.name),
+            outputs: fb.outputs.map((v) => v.name),
+            inouts: fb.inouts.map((v) => v.name),
+            extends: fb.extends,
+          };
+        }
+        return undefined;
+      }),
       ...lowerInlineTypes(ast),
     ];
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.

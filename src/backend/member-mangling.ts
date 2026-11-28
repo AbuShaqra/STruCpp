@@ -15,10 +15,11 @@
  *      a declaration of the same scope uses (`s3 : STRING(3)` next to
  *      `a : S3`): see {@link typeShadowingMemberNames}.
  *
- *   2. **The member's name matches an interface method the owning FB
- *      implements.** `VAR Start : BOOL` inside a `FUNCTION_BLOCK ... IMPLEMENTS
- *      IMotor` that declares `METHOD Start` would otherwise redeclare the method
- *      as a data member.
+ *   2. **The member's name matches a member function of the owning FB's
+ *      class:** a METHOD of the FB or of a base (library bases included), or a
+ *      METHOD of an interface one of them implements ({@link
+ *      memberFunctionNamesByFB}). `VAR Start : BOOL` beside `METHOD Start` would
+ *      otherwise redeclare the method as a data member, or hide an inherited one.
  *
  * Every emitter that writes or addresses a member has to agree, because they all
  * name the same C++ entity: the class definition (`codegen` / `type-codegen`),
@@ -75,17 +76,97 @@ export interface MemberManglingContext {
   isUserDefinedType(typeName: string): boolean;
 
   /**
-   * Upper-cased method names of every interface implemented by the type that
-   * *declares* the member — not the member's own type. Omitted where the caller
-   * has no owner in hand, which skips that check rather than guessing.
+   * Upper-cased member function names of the type that *declares* the member —
+   * not the member's own type ({@link memberFunctionNamesByFB}). Omitted where
+   * the caller has no owner in hand, which skips that check rather than guessing.
    */
-  interfaceMethods?: ReadonlySet<string> | undefined;
+  memberFunctions?: ReadonlySet<string> | undefined;
 
   /**
    * Upper-cased member names that hide a user type their scope uses
    * ({@link typeShadowingMemberNames}). Omitted where unknown.
    */
   shadowingNames?: ReadonlySet<string> | undefined;
+}
+
+/** A library block's METHOD names and base, for blocks the AST does not declare. */
+export interface LibraryClassLookup {
+  /** Upper-cased METHOD names of a library FB (upper-cased name), or undefined. */
+  methodNames(fbUpper: string): Iterable<string> | undefined;
+  /** Upper-cased base of a library FB (upper-cased name), or undefined. */
+  baseOf(fbUpper: string): string | undefined;
+}
+
+/**
+ * FB type name (upper case) → upper-cased names of the member functions of its
+ * C++ class: its own and inherited METHODs (a library base through `library`)
+ * and the METHODs of every interface it or a user base implements, interface
+ * bases included. Every FB of the AST has an entry.
+ */
+export function memberFunctionNamesByFB(
+  ast: CompilationUnit,
+  library?: LibraryClassLookup,
+): Map<string, Set<string>> {
+  const fbs = new Map(ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]));
+  const interfaces = new Map(
+    ast.interfaces.map((i) => [i.name.toUpperCase(), i]),
+  );
+  const addInterface = (
+    names: Set<string>,
+    upper: string,
+    seen: Set<string>,
+  ): void => {
+    const iface = interfaces.get(upper);
+    if (iface === undefined || seen.has(upper)) return;
+    seen.add(upper);
+    for (const m of iface.methods) names.add(m.name.toUpperCase());
+    for (const base of iface.extends ?? []) {
+      addInterface(names, base.toUpperCase(), seen);
+    }
+  };
+  const result = new Map<string, Set<string>>();
+  for (const owner of fbs.keys()) {
+    const names = new Set<string>();
+    const seen = new Set<string>();
+    let current: string | undefined = owner;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = fbs.get(current);
+      if (fb === undefined) {
+        for (const m of library?.methodNames(current) ?? []) names.add(m);
+        current = library?.baseOf(current);
+        continue;
+      }
+      for (const m of fb.methods) names.add(m.name.toUpperCase());
+      const seenInterfaces = new Set<string>();
+      for (const i of fb.implements ?? []) {
+        addInterface(names, i.toUpperCase(), seenInterfaces);
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    result.set(owner, names);
+  }
+  return result;
+}
+
+/**
+ * Upper-cased member function names of a library FB's class (upper-cased
+ * name): its METHODs and its library bases'. What the library's own compile
+ * renamed its members by, so a consumer names them alike.
+ */
+export function libraryMemberFunctionNames(
+  fbUpper: string,
+  library: LibraryClassLookup,
+): Set<string> {
+  const names = new Set<string>();
+  const seen = new Set<string>();
+  let current: string | undefined = fbUpper;
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    for (const m of library.methodNames(current) ?? []) names.add(m);
+    current = library.baseOf(current);
+  }
+  return names;
 }
 
 /** The declarations of one scope: each type used, with the name it declares. */
@@ -190,7 +271,7 @@ export function needsMemberMangling(
   // declaration: the member would hide the type there.
   if (ctx.shadowingNames?.has(upperMember) === true) return true;
 
-  return ctx.interfaceMethods?.has(upperMember) === true;
+  return ctx.memberFunctions?.has(upperMember) === true;
 }
 
 /** The member's C++ name: {@link needsMemberMangling} applied. */

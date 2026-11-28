@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Lower the arguments of a `SUPER^(...)` call in a FUNCTION_BLOCK to stores and
+ * reads of the base's members around a call without arguments.
+ *
+ *   SUPER^(IN := a, PT := b, Q => q);
+ *     →  SUPER.IN := a;  SUPER.PT := b;  SUPER^();  q := SUPER.Q;
+ *
+ * An FB call assigns its inputs, runs the body and then copies its outputs;
+ * the base body takes no C++ arguments, so the stores are spelled out and
+ * checked as any assignment. Positional
+ * arguments, EN/ENO, a VAR_IN_OUT, an output given with `:=`, an input given
+ * with `=>` and a name the base does not declare are refused. A base chain
+ * that is not fully known (an undeclared base) is left alone.
+ */
+
+import type {
+  ASTNode,
+  Argument,
+  AssignmentStatement,
+  CompilationUnit,
+  Expression,
+  FunctionBlockDeclaration,
+  FunctionCallStatement,
+  Statement,
+  VariableExpression,
+} from "../frontend/ast.js";
+import type { CompileError } from "../types.js";
+
+/** The call interface of a library FB, names as declared. */
+export interface SuperCallLibraryBlock {
+  inputs: readonly string[];
+  outputs: readonly string[];
+  inouts: readonly string[];
+  extends?: string | undefined;
+}
+
+type Direction = "input" | "output" | "inout";
+
+/** Upper-cased parameter name → direction and owning block, or undefined when the chain is unknown. */
+function baseParameters(
+  base: string,
+  unit: CompilationUnit,
+  libraryFB: (upper: string) => SuperCallLibraryBlock | undefined,
+): Map<string, { dir: Direction; owner: string }> | undefined {
+  const result = new Map<string, { dir: Direction; owner: string }>();
+  const add = (name: string, dir: Direction, owner: string): void => {
+    if (!result.has(name.toUpperCase())) {
+      result.set(name.toUpperCase(), { dir, owner });
+    }
+  };
+  const seen = new Set<string>();
+  let current: string | undefined = base.toUpperCase();
+  while (current !== undefined) {
+    if (seen.has(current)) return undefined;
+    seen.add(current);
+    const upper: string = current;
+    const fb = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    if (fb !== undefined) {
+      for (const block of fb.varBlocks) {
+        const dir: Direction | undefined =
+          block.blockType === "VAR_INPUT"
+            ? "input"
+            : block.blockType === "VAR_OUTPUT"
+              ? "output"
+              : block.blockType === "VAR_IN_OUT"
+                ? "inout"
+                : undefined;
+        if (dir === undefined) continue;
+        for (const d of block.declarations) {
+          for (const n of d.names) add(n, dir, fb.name);
+        }
+      }
+      current = fb.extends?.toUpperCase();
+      continue;
+    }
+    const lib = libraryFB(upper);
+    if (lib === undefined) return undefined;
+    for (const n of lib.inputs) add(n, "input", upper);
+    for (const n of lib.outputs) add(n, "output", upper);
+    for (const n of lib.inouts) add(n, "inout", upper);
+    current = lib.extends?.toUpperCase();
+  }
+  return result;
+}
+
+function superMember(
+  name: string,
+  span: ASTNode["sourceSpan"],
+): VariableExpression {
+  return {
+    kind: "VariableExpression",
+    sourceSpan: span,
+    name: "SUPER",
+    subscripts: [],
+    fieldAccess: [name],
+    isDereference: false,
+  };
+}
+
+function isSuperCallWithArguments(
+  stmt: Statement,
+): stmt is FunctionCallStatement {
+  return (
+    stmt.kind === "FunctionCallStatement" &&
+    stmt.call.kind === "FunctionCallExpression" &&
+    stmt.call.functionName === "SUPER" &&
+    stmt.call.instance === undefined &&
+    stmt.call.arguments.length > 0
+  );
+}
+
+/** The statements one SUPER^(...) call becomes, or undefined after an error. */
+function lowerCall(
+  stmt: FunctionCallStatement,
+  fb: FunctionBlockDeclaration,
+  params: Map<string, { dir: Direction; owner: string }>,
+  errors: CompileError[],
+): Statement[] | undefined {
+  const refuse = (message: string, at: Argument): void => {
+    errors.push({
+      message,
+      line: at.sourceSpan.startLine,
+      column: at.sourceSpan.startCol,
+      severity: "error",
+      ...(at.sourceSpan.file !== undefined ? { file: at.sourceSpan.file } : {}),
+    });
+  };
+  const before: Statement[] = [];
+  const after: Statement[] = [];
+  let failed = false;
+  for (const arg of stmt.call.arguments) {
+    if (arg.name === undefined) {
+      refuse(
+        "SUPER^() takes formal arguments only (name := value, name => variable)",
+        arg,
+      );
+      failed = true;
+      continue;
+    }
+    const upper = arg.name.toUpperCase();
+    if (upper === "EN" || upper === "ENO") {
+      refuse(`${arg.name} is not supported in SUPER^()`, arg);
+      failed = true;
+      continue;
+    }
+    const param = params.get(upper);
+    if (param === undefined) {
+      refuse(
+        `The base '${fb.extends ?? ""}' of '${fb.name}' has no input or output named '${arg.name}'`,
+        arg,
+      );
+      failed = true;
+      continue;
+    }
+    if (param.dir === "inout") {
+      refuse(
+        `SUPER^() cannot bind the VAR_IN_OUT '${arg.name}' of '${param.owner}'`,
+        arg,
+      );
+      failed = true;
+      continue;
+    }
+    if (arg.isOutput !== (param.dir === "output")) {
+      refuse(
+        param.dir === "output"
+          ? `'${arg.name}' is a VAR_OUTPUT of '${param.owner}': capture it with '=>'`
+          : `'${arg.name}' is a VAR_INPUT of '${param.owner}': give it with ':='`,
+        arg,
+      );
+      failed = true;
+      continue;
+    }
+    const assignment = (
+      target: Expression,
+      value: Expression,
+    ): AssignmentStatement =>
+      ({
+        kind: "AssignmentStatement",
+        sourceSpan: arg.sourceSpan,
+        target,
+        value,
+      }) satisfies AssignmentStatement;
+    if (arg.isOutput) {
+      after.push(assignment(arg.value, superMember(arg.name, arg.sourceSpan)));
+    } else {
+      before.push(assignment(superMember(arg.name, arg.sourceSpan), arg.value));
+    }
+  }
+  if (failed) return undefined;
+  const call: FunctionCallStatement = {
+    ...stmt,
+    call: { ...stmt.call, arguments: [] },
+  };
+  return [...before, call, ...after];
+}
+
+/** Rewrite every statement list under `node` in place. */
+function rewriteStatementLists(
+  node: unknown,
+  rewrite: (stmt: Statement) => Statement[] | undefined,
+): void {
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) rewriteStatementLists(item, rewrite);
+    return;
+  }
+  for (const value of Object.values(node as Record<string, unknown>)) {
+    if (!Array.isArray(value)) {
+      rewriteStatementLists(value, rewrite);
+      continue;
+    }
+    for (const item of value) rewriteStatementLists(item, rewrite);
+    const statements = value as Statement[];
+    for (let i = statements.length - 1; i >= 0; i--) {
+      const item = statements[i] as ASTNode | undefined;
+      if (item?.kind !== "FunctionCallStatement") continue;
+      const lowered = rewrite(item as Statement);
+      if (lowered !== undefined) statements.splice(i, 1, ...lowered);
+    }
+  }
+}
+
+/**
+ * Lower `SUPER^(args)` in every FUNCTION_BLOCK of `unit` (body, methods and
+ * lowered actions, property accessors). Mutates `unit`; returns the errors.
+ */
+export function lowerSuperCallArguments(
+  unit: CompilationUnit,
+  libraryFB: (upper: string) => SuperCallLibraryBlock | undefined,
+): CompileError[] {
+  const errors: CompileError[] = [];
+  for (const fb of unit.functionBlocks) {
+    if (fb.extends === undefined) continue;
+    const base = fb.extends;
+    let params: Map<string, { dir: Direction; owner: string }> | undefined;
+    let resolved = false;
+    rewriteStatementLists(
+      { body: fb.body, methods: fb.methods, properties: fb.properties },
+      (stmt) => {
+        if (!isSuperCallWithArguments(stmt)) return undefined;
+        if (!resolved) {
+          params = baseParameters(base, unit, libraryFB);
+          resolved = true;
+        }
+        return params === undefined
+          ? undefined
+          : lowerCall(stmt, fb, params, errors);
+      },
+    );
+  }
+  return errors;
+}

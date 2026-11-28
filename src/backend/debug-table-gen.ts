@@ -43,7 +43,10 @@ import {
 } from "../semantic/type-utils.js";
 import { formatArrayElementAccess } from "./codegen-utils.js";
 import {
+  libraryMemberFunctionNames,
   mangledMemberName,
+  memberFunctionNamesByFB,
+  type LibraryClassLookup,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
@@ -491,32 +494,23 @@ export function generateDebugTable(
   };
 
   /**
-   * FB type name → upper-cased method names of every interface it implements,
-   * mirroring `CodeGenerator.fbInterfaceMethodNames`. Directly implemented
-   * interfaces only, which is what codegen consults.
+   * FB type name → upper-cased member function names of its class, as
+   * `CodeGenerator` renames members by (member-mangling.ts).
    */
-  const fbInterfaceMethods = new Map<string, Set<string>>();
-  {
-    const methodsByInterface = new Map<string, Set<string>>();
-    for (const iface of ast.interfaces) {
-      methodsByInterface.set(
-        iface.name.toUpperCase(),
-        new Set(iface.methods.map((m) => m.name.toUpperCase())),
-      );
-    }
-    for (const fb of ast.functionBlocks) {
-      if (!fb.implements || fb.implements.length === 0) continue;
-      const methods = new Set<string>();
-      for (const ifaceName of fb.implements) {
-        for (const m of methodsByInterface.get(ifaceName.toUpperCase()) ?? []) {
-          methods.add(m);
-        }
-      }
-      if (methods.size > 0) {
-        fbInterfaceMethods.set(fb.name.toUpperCase(), methods);
-      }
-    }
-  }
+  const libraryClasses: LibraryClassLookup = {
+    methodNames: (upper) => {
+      const sym = symbolTables.lookupFunctionBlock(upper);
+      if (sym?.libraryName === undefined) return undefined;
+      return sym.libraryMethods?.()?.map((m) => m.name.toUpperCase());
+    },
+    baseOf: (upper) => {
+      const sym = symbolTables.lookupFunctionBlock(upper);
+      return sym?.libraryName === undefined
+        ? undefined
+        : sym.declaration.extends?.toUpperCase();
+    },
+  };
+  const fbInterfaceMethods = memberFunctionNamesByFB(ast, libraryClasses);
 
   // Buckets of entries — grown in order, flushed at program boundary or size cap.
   const arrays: Entry[][] = [[]];
@@ -1355,9 +1349,13 @@ export function generateDebugTable(
     mangledMemberName(varName, typeRef?.name, {
       isUserDefinedType,
       shadowingNames,
-      interfaceMethods:
+      memberFunctions:
         ownerTypeName !== undefined
-          ? fbInterfaceMethods.get(ownerTypeName.toUpperCase())
+          ? (fbInterfaceMethods.get(ownerTypeName.toUpperCase()) ??
+            libraryMemberFunctionNames(
+              ownerTypeName.toUpperCase(),
+              libraryClasses,
+            ))
           : undefined,
     });
 

@@ -8,12 +8,14 @@
  * constant), enumeration values and `+ - * / MOD` on them. The AST builder
  * resolves what one POU can know while it is built; this pass runs on the
  * merged unit and resolves the rest, for named array types and for arrays
- * written inline. A bound it cannot resolve is an error.
+ * written inline. A bound it cannot resolve is an error. The bounds of a
+ * subrange are folded the same way.
  */
 
 import type {
   CompilationUnit,
   Expression,
+  SubrangeDefinition,
   TypeReference,
   VarBlock,
 } from "../frontend/ast.js";
@@ -234,11 +236,37 @@ export function resolveArrayBounds(
       if (value !== undefined) type.elementMaxLength = value;
     }
   };
+  // A subrange's bounds naming constants: their values, which the C++
+  // `constexpr` bounds need. A name that is no constant is an error.
+  const reported = new Set<Expression>();
+  const subrange = (def: SubrangeDefinition): void => {
+    for (const key of ["lowerBound", "upperBound"] as const) {
+      const expr = def[key];
+      if (expr.kind === "LiteralExpression" || reported.has(expr)) continue;
+      const result = resolver.evaluate(expr);
+      if ("value" in result) {
+        def[key] = literal(expr, result.value);
+        continue;
+      }
+      reported.add(expr);
+      errors.push({
+        message: `The bounds of a subrange must be integer constants: '${result.unknown}' is not a constant`,
+        line: expr.sourceSpan.startLine,
+        column: expr.sourceSpan.startCol,
+        severity: "error",
+        ...(expr.sourceSpan.file !== undefined
+          ? { file: expr.sourceSpan.file }
+          : {}),
+      });
+    }
+  };
   const visit = (root: Parameters<typeof walkAST>[0]): void => {
     walkAST(root, (node) => {
       if (node.kind === "TypeReference") {
         inline(node as TypeReference);
         stringLength(node as TypeReference);
+        const def = (node as TypeReference).inlineDefinition;
+        if (def?.kind === "SubrangeDefinition") subrange(def);
       }
     });
   };
@@ -246,6 +274,7 @@ export function resolveArrayBounds(
   resolver.enter([]);
   for (const type of unit.types) {
     const def = type.definition;
+    if (def.kind === "SubrangeDefinition") subrange(def);
     if (def.kind === "ArrayDefinition") {
       for (const dim of def.dimensions) {
         if (dim.isVariableLength || !dim.start || !dim.end) continue;
