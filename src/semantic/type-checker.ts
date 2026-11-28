@@ -2279,7 +2279,7 @@ export class TypeChecker {
    * or bit string and a CHAR into a STRING become the conversion
    * (`LTIME_TO_DINT`, `CHAR_TO_STRING`): a warning by default, an error under
    * iec-3 and --strict, as the assignment is there. A number into a DATE is
-   * refused, but kept unconverted as a TYPE default.
+   * rounded down to whole days (said so); a TYPE default keeps it unconverted.
    */
   private refuseElementOfOtherKind(
     targetName: string,
@@ -2379,13 +2379,11 @@ export class TypeChecker {
       }
     }
     const conversion = `${from}_TO_${to}`;
-    // A number's conversion to a DATE keeps whole days: an element of one
-    // (failed in C++ before) is refused, a TYPE default keeps its raw value
-    const rawDate = valueKind === "number" && targetKind === "date";
-    if (
-      (rawDate && !typeDefault) ||
-      this.stdRegistry?.resolveConversion(conversion) === undefined
-    ) {
+    // A number's conversion to a DATE keeps whole days (said so); a TYPE
+    // default keeps its raw value, as it did
+    const toDate = valueKind === "number" && targetKind === "date";
+    const rawDate = toDate && typeDefault;
+    if (this.stdRegistry?.resolveConversion(conversion) === undefined) {
       refuse(
         `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
       );
@@ -2396,7 +2394,7 @@ export class TypeChecker {
         ? to === "LTIME"
           ? "An integer cannot be used as LTIME; write an LTIME literal such as LTIME#100ms"
           : `An integer cannot be used as ${targetName.toUpperCase()}; write a TIME literal such as T#100ms`
-        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}`;
+        : `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${conversion}${toDate && !rawDate ? " (the value is rounded down to whole days)" : ""}`;
     if (this.strict || this.inOutErrors) {
       refuse(message);
       return;

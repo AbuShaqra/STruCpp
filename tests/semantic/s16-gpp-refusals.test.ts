@@ -215,9 +215,6 @@ describe("initializer elements of another kind", () => {
             /^The value of LT#1s \(1000000000\) does not fit INT$/i.test(m),
         ),
       ).toBe(true);
-      expect(
-        errors(program("a : ARRAY[0..0] OF DATE := [5];", ""), options),
-      ).toContain("Cannot assign INT to DATE");
     }
   });
 
@@ -241,6 +238,22 @@ describe("initializer elements of another kind", () => {
     expect(plain.headerCode + plain.cppCode).toContain("TO_LINT");
     for (const options of [{ dialect: "iec-3" }, { strict: true }]) {
       expect(compile(source, options).errors.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("rounds a number into a DATE down to whole days, with a warning by default", () => {
+    const source = program(
+      "a : ARRAY[0..0] OF DATE := [86405];",
+      "",
+      "TYPE S : STRUCT f : DATE := 86405; END_STRUCT END_TYPE",
+    );
+    const message =
+      "Cannot assign INT to DATE without a conversion; use INT_TO_DATE (the value is rounded down to whole days)";
+    const plain = compile(source);
+    expect(plain.errors).toEqual([]);
+    expect(plain.warnings.map((w) => w.message)).toEqual([message, message]);
+    for (const options of [{ dialect: "iec-3" }, { strict: true }]) {
+      expect(errors(source, options)).toEqual([message, message]);
     }
   });
 
