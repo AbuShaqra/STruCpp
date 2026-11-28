@@ -46,6 +46,37 @@ const build = (): ReturnType<typeof compile> =>
   });
 
 describe("GVL globals in the debug table", () => {
+  it("keeps a global declared with a LIST__ name as it is", () => {
+    const r = compile(
+      `VAR_GLOBAL MAIN__X : INT; END_VAR
+PROGRAM Main
+VAR v : INT; END_VAR
+GVL_A.x := GVL_B.x + 1; v := GVL_A__Z + MAIN__X;
+END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P1 WITH T : Main; END_RESOURCE END_CONFIGURATION
+`,
+      {
+        fileName: "main.st",
+        features: ["named_global_lists"],
+        additionalSources: [
+          {
+            source: "VAR_GLOBAL x : INT := 1; GVL_A__Z : INT; END_VAR",
+            fileName: "GVL_A.st",
+          },
+          { source: "VAR_GLOBAL x : INT := 2; END_VAR", fileName: "GVL_B.st" },
+        ],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.debugMap!.leaves.map((l) => l.path)).toEqual([
+      "MAIN__X",
+      "GVL_A.X",
+      "GVL_A__Z",
+      "GVL_B.X",
+      "P1.V",
+    ]);
+  });
+
   it("lists a global two lists declare as LIST.NAME", () => {
     const r = build();
     expect(r.errors).toEqual([]);

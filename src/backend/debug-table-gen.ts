@@ -1440,9 +1440,10 @@ export function generateDebugTable(
         const key = varName.toUpperCase();
         if (seenGlobals.has(key)) continue;
         seenGlobals.add(key);
+        const declared = decl.listRenames?.[key];
         const path =
-          list !== undefined && key.startsWith(`${list}__`)
-            ? `${list}.${key.slice(list.length + 2)}`
+          list !== undefined && declared !== undefined
+            ? `${list}.${declared.toUpperCase()}`
             : key;
         // Listed for the debugger; a leaf it cannot list is only warned about
         // when retained, where leaving it out loses data at a power cycle.
