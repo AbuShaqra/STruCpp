@@ -3026,7 +3026,8 @@ export class CodeGenerator {
           (this.libraryTypeNames.has(upper) && !ownTypes.has(upper))
         );
       });
-    const { order, dependencies, configurationOf } = orderAllGlobals(ast);
+    const { order, dependencies, configurationOf, programUsers } =
+      orderAllGlobals(ast);
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
@@ -3046,6 +3047,8 @@ export class CodeGenerator {
         // A PROGRAM instance it uses is created after the PROGRAM classes
         at = Math.max(at, d.startsWith("PROGRAM ") ? 3 : (segment.get(d) ?? 0));
       }
+      // After the PROGRAM instances, its FB_init too (global-order.ts lateUsers)
+      if (programUsers.has(upper)) at = 3;
       segment.set(upper, at);
     }
     this.globalPlan = { ast, order, configurationOf, segment };
@@ -8516,6 +8519,14 @@ export class CodeGenerator {
           result += `.${fieldCppName}`;
           if (this.isRefInOutMember(currentType, step.name)) {
             result = `(*${result})`;
+          } else if (
+            !isLast &&
+            site !== undefined &&
+            chain[i + 1]?.kind !== "dereference" &&
+            this.isReferenceMember(currentType, step.name)
+          ) {
+            // A REFERENCE TO member accessed further (`fb.r.x`): its target
+            result = this.refTarget(result, step.name, site);
           }
           currentType = fieldType;
           break;
@@ -11453,6 +11464,46 @@ export class CodeGenerator {
   }
 
   /** Member `field` of type `typeName` is a by-reference VAR_IN_OUT. */
+  /** `field` of the project FB (or a base) or STRUCT `typeName` is a REFERENCE TO. */
+  private isReferenceMember(
+    typeName: string | undefined,
+    field: string,
+  ): boolean {
+    if (typeName === undefined || this.ast === undefined) return false;
+    const upper = field.toUpperCase();
+    const declares = (
+      blocks: readonly VarDeclaration[],
+    ): boolean | undefined => {
+      const d = blocks.find((x) =>
+        x.names.some((n) => n.toUpperCase() === upper),
+      );
+      return d === undefined
+        ? undefined
+        : d.type.referenceKind === "reference_to" &&
+            d.type.arrayDimensions === undefined;
+    };
+    let current: string | undefined = typeName.toUpperCase();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      const owner: string = current;
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === owner,
+      );
+      if (fb !== undefined) {
+        const found = declares(fb.varBlocks.flatMap((b) => b.declarations));
+        if (found !== undefined) return found;
+        current = fb.extends?.toUpperCase();
+        continue;
+      }
+      const def = this.ast.types.find(
+        (t) => t.name.toUpperCase() === owner,
+      )?.definition;
+      return def?.kind === "StructDefinition"
+        ? (declares(def.fields) ?? false)
+        : false;
+    }
+    return false;
+  }
+
   private isRefInOutMember(
     typeName: string | undefined,
     field: string,

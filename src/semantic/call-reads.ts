@@ -111,6 +111,8 @@ interface Receiver {
   dynamic: boolean;
   /** The exact instance types, when known otherwise (an interface bound to one). */
   exact?: FunctionBlockDeclaration[];
+  /** A REFERENCE TO reached through a path: the globals it may refer to. */
+  refTargets?: ReadonlySet<string>;
 }
 
 /** Follows what globals' creation reads through the POUs of `ast`. */
@@ -233,6 +235,56 @@ export class CallReadTracer {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
       for (const g of reached.writes ?? []) out.writes!.add(g);
+      if (reached.unresolved) out.unresolved ??= reached.unresolved;
+    }
+    return out;
+  }
+
+  /**
+   * What the start-up FB_init work of the global `decl` reads or stores:
+   * the FB_init of each function block held in it by value (members of FB
+   * members, array elements and STRUCT fields included), through the code it
+   * calls. It runs once the global's storage segment is created.
+   */
+  fbInitReads(decl: VarDeclaration): CallReads {
+    const unit = this.newUnit();
+    const seen = new Set<string>();
+    const visit = (ty: Typed): void => {
+      if (ty === undefined || ty === UNKNOWN) return;
+      if ("array" in ty) return visit(ty.array);
+      if (ty.refs.length > 0) return;
+      const base = this.deAlias(ty);
+      if (base !== ty) return visit(base);
+      if (seen.has(ty.name)) return;
+      seen.add(ty.name);
+      const struct = this.structs.get(ty.name);
+      if (struct !== undefined) {
+        for (const field of struct.fields) visit(this.tyOf(field.type));
+        return;
+      }
+      const fb = this.fbs.get(ty.name);
+      if (fb === undefined) return;
+      for (const owner of this.chain(fb)) {
+        const init = owner.methods.find(
+          (m) => m.name.toUpperCase() === "FB_INIT",
+        );
+        if (init !== undefined) this.runMethod(unit, owner, init, fb);
+        for (const block of owner.varBlocks) {
+          if (
+            block.blockType === "VAR_EXTERNAL" ||
+            block.blockType === "VAR_IN_OUT"
+          ) {
+            continue;
+          }
+          for (const d of block.declarations) visit(this.tyOf(d.type));
+        }
+      }
+    };
+    visit(this.tyOf(decl.type));
+    const out: CallReads = { globals: new Set() };
+    for (const key of unit.runs) {
+      const reached = this.closure(key);
+      for (const g of reached.globals) out.globals.add(g);
       if (reached.unresolved) out.unresolved ??= reached.unresolved;
     }
     return out;
@@ -622,13 +674,13 @@ export class CallReadTracer {
       if (r.ty === undefined || r.ty === UNKNOWN) return;
       if (step.kind === "subscript") {
         const base = "array" in r.ty ? r.ty : this.deAlias(r.ty);
+        const array = base !== undefined && base !== UNKNOWN && "array" in base;
         // A character of a STRING, or an element of a library array
         r = {
-          ty:
-            base !== undefined && base !== UNKNOWN && "array" in base
-              ? base.array
-              : undefined,
+          ty: array ? base.array : undefined,
           dynamic: false,
+          // An element of an all-NULL interface array holds no instance
+          ...(array && r.exact?.length === 0 ? { exact: [] } : {}),
         };
       } else if (step.kind === "dereference") {
         const base = this.deAlias(r.ty);
@@ -650,6 +702,27 @@ export class CallReadTracer {
           v,
           unit,
         );
+        // A REFERENCE TO member: what its cell may hold (pointer-flow.ts)
+        const reached =
+          r.ty === undefined || r.ty === UNKNOWN || "array" in r.ty
+            ? undefined
+            : this.deAlias(r.ty);
+        if (
+          reached !== undefined &&
+          reached !== UNKNOWN &&
+          !("array" in reached) &&
+          reached.refs[0] === "reference_to"
+        ) {
+          const through = all.slice(0, all.length - steps.length + i + 1);
+          r = {
+            ...r,
+            refTargets: this.flow.pathTargets(
+              upper,
+              through,
+              this.scopeOf(ctx),
+            ),
+          };
+        }
       }
     });
     return r;
@@ -752,7 +825,9 @@ export class CallReadTracer {
       return { ty: UNKNOWN, dynamic: false };
     }
     if (base.refs.length > 0) {
-      for (const g of this.flow.everyAddressed()) unit.reads.add(g);
+      for (const g of r.refTargets ?? this.flow.everyAddressed()) {
+        unit.reads.add(g);
+      }
     }
     const struct = this.structs.get(base.name);
     if (struct !== undefined) {
@@ -789,8 +864,10 @@ export class CallReadTracer {
     let dynamic = r.dynamic;
     let refs = base.refs;
     if (refs[0] === "reference_to") {
-      // A REFERENCE TO reached through a member: what it holds is not known
-      for (const g of this.flow.everyAddressed()) unit.reads.add(g);
+      // A REFERENCE TO reached through a member: what its cell may hold
+      for (const g of r.refTargets ?? this.flow.everyAddressed()) {
+        unit.reads.add(g);
+      }
       refs = refs.slice(1);
       dynamic = true;
     }
@@ -1074,7 +1151,30 @@ export class CallReadTracer {
     ) {
       return { type, dynamic: false, global, exact: [] };
     }
+    // The same for an ARRAY OF an interface every element of which is NULL
+    if (
+      ty !== undefined &&
+      ty !== UNKNOWN &&
+      "array" in ty &&
+      this.isInterfaceTy(ty.array) &&
+      isNullElements(value) &&
+      !this.mayBeSet(global)
+    ) {
+      return { type, dynamic: false, global, exact: [] };
+    }
     return { type, dynamic: false, global };
+  }
+
+  /** `ty` is an interface type (no reference), through aliases. */
+  private isInterfaceTy(ty: Ty): boolean {
+    const base = this.deAlias(ty);
+    return (
+      base !== undefined &&
+      base !== UNKNOWN &&
+      !("array" in base) &&
+      base.refs.length === 0 &&
+      this.interfaces.has(base.name)
+    );
   }
 
   /**
@@ -1220,6 +1320,20 @@ export class CallReadTracer {
  */
 export function programKey(name: string): string {
   return `PROGRAM ${name.toUpperCase()}`;
+}
+
+/** No initial value, or an array literal of NULL or 0 elements only. */
+function isNullElements(value: Expression | undefined): boolean {
+  if (value === undefined) return true;
+  let e = value;
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  if (e.kind !== "ArrayLiteralExpression") return false;
+  return (
+    e.fillRest === undefined &&
+    e.elements.every((x) =>
+      x.kind === "ArrayLiteralExpression" ? isNullElements(x) : isNullValue(x),
+    )
+  );
 }
 
 /** No initial value, NULL, or 0 (an interface holding no instance). */

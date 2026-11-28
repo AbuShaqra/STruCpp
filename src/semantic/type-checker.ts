@@ -8064,7 +8064,22 @@ export class TypeChecker {
     if (addressed) return false;
     const fn = this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
     if (fn === undefined) {
-      return /^[A-Z0-9]+_TO_[A-Z0-9]+$|^TO_[A-Z0-9]+$/.test(upper);
+      // A library FUNCTION is not followed
+      const declared = this.symbolTables.lookupFunction(upper);
+      if (
+        declared !== undefined &&
+        declared.libraryName !== STD_FUNCTIONS_LIBRARY
+      ) {
+        return false;
+      }
+      if (/^[A-Z0-9]+_TO_[A-Z0-9]+$|^TO_[A-Z0-9]+$/.test(upper)) return true;
+      // A standard function of values only (not ADR, SIZEOF, MEMCPY and the like)
+      const std = this.stdRegistry?.lookup(upper);
+      return (
+        std !== undefined &&
+        std.category !== "system" &&
+        std.params.every((p) => !p.isByRef)
+      );
     }
     if (seen.has(upper)) return true;
     seen.add(upper);
@@ -8117,6 +8132,30 @@ export class TypeChecker {
     return pure;
   }
 
+  /** `type` is a REFERENCE TO or a pointer, directly or through TYPE aliases. */
+  private declaresReference(type: TypeReference): boolean {
+    const seen = new Set<string>();
+    let t: TypeReference | undefined = type;
+    while (t !== undefined) {
+      if (
+        (t.referenceKind ?? "none") !== "none" ||
+        t.referenceChain !== undefined
+      ) {
+        return true;
+      }
+      const upper: string = t.name.toUpperCase();
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      const def:
+        | NonNullable<CompilationUnit["types"][number]>["definition"]
+        | undefined = this.ast?.types.find(
+        (d) => d.name.toUpperCase() === upper,
+      )?.definition;
+      t = def?.kind === "TypeReference" ? def : undefined;
+    }
+    return false;
+  }
+
   /**
    * Whether the FB_init work of an instance of `upper` (its chain's FB_init,
    * and that of its FB members) may change what is read of it: a member the
@@ -8158,11 +8197,7 @@ export class TypeChecker {
       const referenceLocals = new Set(
         method.varBlocks.flatMap((b) =>
           b.declarations
-            .filter(
-              (d) =>
-                (d.type.referenceKind ?? "none") !== "none" ||
-                d.type.referenceChain !== undefined,
-            )
+            .filter((d) => this.declaresReference(d.type))
             .flatMap((d) => d.names.map((n) => n.toUpperCase())),
         ),
       );

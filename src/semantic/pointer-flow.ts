@@ -305,7 +305,8 @@ export class PointerFlow {
         } else if (
           cell === undefined &&
           hasPath(s.target) &&
-          this.mayBePointer(s.value, scope)
+          this.mayBePointer(s.value, scope) &&
+          !this.storesThroughPointer(s.target, scope)
         ) {
           this.imprecise = true;
         }
@@ -409,6 +410,30 @@ export class PointerFlow {
       }
     }
     return out;
+  }
+
+  /**
+   * `pp^ := v` with `pp` a pointer reached by a path that can be told: the
+   * store writes a cell whose address was taken (address() makes it
+   * unknown already) or no cell, so it widens nothing.
+   */
+  private storesThroughPointer(
+    target: Expression,
+    scope: PointerScope,
+  ): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const steps = stepsOf(target);
+    if (steps[steps.length - 1]?.kind !== "dereference") return false;
+    const upper = target.name.toUpperCase();
+    const prefix = steps.slice(0, -1);
+    if (prefix.length === 0) {
+      return (
+        upper !== "THIS" &&
+        upper !== "SUPER" &&
+        this.cellOf(upper, scope) !== undefined
+      );
+    }
+    return this.place(upper, prefix, scope) !== undefined;
   }
 
   /**
