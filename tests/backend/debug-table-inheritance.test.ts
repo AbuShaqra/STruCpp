@@ -159,19 +159,21 @@ ${CFG}`,
     expect(r.errors).toEqual([]);
     expect(r.debugMap!.leaves.map((l) => `${l.path} ${l.type}`)).toEqual([
       "P1.E.TYP BYTE",
+      "P1.E.ADRESS STRING",
       "P1.E.DS DT",
       "P1.E.TS TIME",
       ...Array.from({ length: 8 }, (_, i) => `P1.E.DATA[${i}] BYTE`),
       "P1.ST INT",
     ]);
-    // Only the STRING(10) field stays out, for its length
+    // The STRING(10) field is a leaf of its length
+    expect(
+      r.debugMap!.leaves.find((l) => l.path === "P1.E.ADRESS")?.maxLength,
+    ).toBe(10);
     expect(
       r.warnings
         .map((w) => w.message)
         .filter((m) => m.includes("not debuggable")),
-    ).toEqual([
-      "P1.E.ADRESS is not debuggable: declared STRING(10), but the debug dispatch addresses strings as STRING(254). It is declared in the library type ESR_DATA, so it cannot be exposed here.",
-    ]);
+    ).toEqual([]);
   });
 
   it("say what an older archive lacks", () => {
@@ -338,7 +340,7 @@ ${CFG}`,
 });
 
 describe("debug table: a non-RETAIN file-level global holding RETAIN members", () => {
-  it("warns about a RETAIN member it cannot list, as for a program local", () => {
+  it("lists and retains a RETAIN STRING(10) member, as for a program local", () => {
     const r = compile(
       `FUNCTION_BLOCK FB_S
 VAR RETAIN s10 : STRING[10]; k : INT; END_VAR
@@ -359,10 +361,9 @@ ${CFG}`,
       r.warnings
         .map((w) => w.message)
         .filter((m) => m.includes("not debuggable")),
-    ).toEqual([
-      "NFB.S10 is not debuggable: declared STRING(10), but the debug dispatch addresses strings as STRING(254). Declare it as a plain STRING to expose it.",
-    ]);
+    ).toEqual([]);
     expect((r.debugMap!.retainVars ?? []).map((v) => v.path)).toEqual([
+      "NFB.S10",
       "NFB.K",
     ]);
   });

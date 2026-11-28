@@ -118,6 +118,7 @@ import {
 } from "./codegen-utils.js";
 import {
   mangledMemberName,
+  memberFunctionNamesByFB,
   needsMemberMangling,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
@@ -151,6 +152,7 @@ import {
   generateInitializerValue,
   headInitializerCpp,
   isStructInitializerValue,
+  needsTypedArrayInit,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
@@ -875,6 +877,8 @@ export class CodeGenerator {
   /** Copy-out lines (no indent) of the statement being emitted, written after
    *  the call's value is computed (see hoistGlobalInOutCopies). */
   private pendingGlobalCopyOuts: string[] = [];
+  /** Binary operators whose operands are emitted in order (registerReadAfterCopyWraps), for the current statement. */
+  private sequencedBinaries = new Set<Expression>();
 
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
@@ -964,6 +968,9 @@ export class CodeGenerator {
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
+  /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
+  private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
+    new Map();
 
   /** Library functions by upper-cased name, and their parsed declarations. */
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
@@ -982,6 +989,8 @@ export class CodeGenerator {
   private libraryStructFieldTypes: Map<string, string> = new Map();
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
+  /** Lower bound of each library subrange TYPE whose archive records it. */
+  private librarySubrangeLows = new Map<string, string>();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -1031,11 +1040,19 @@ export class CodeGenerator {
    *  or interface method names to mangled names (e.g., SENSOR → SENSOR_) */
   private memberMangledNames: Map<string, string> = new Map();
 
-  /** Interface method names for the current FB (UPPER case), used for variable/method collision detection */
+  /** Member function names of the current FB's class (UPPER case), used for variable/method collision detection */
   private currentFBInterfaceMethods: Set<string> = new Set();
 
-  /** Map of UPPER(fbName) → Set of UPPER(interfaceMethodName) for external field access mangling */
+  /** METHOD names of the interfaces the current FB implements (UPPER case): a method parameter of one is renamed */
+  private currentFBImplementedMethods: Set<string> = new Set();
+
+  /** Map of UPPER(fbName) → UPPER member function names of its class, for external field access mangling */
   protected fbInterfaceMethodNames: Map<string, Set<string>> = new Map();
+
+  /** Cache of {@link memberFunctionNamesOf}, per AST. */
+  private memberFunctionsCache:
+    | { ast: CompilationUnit; byFB: Map<string, Set<string>> }
+    | undefined;
 
   /** Current FB's var blocks, kept so method scopes can see FB member types */
   private currentFBVarBlocks: CompilationUnit["programs"][0]["varBlocks"] = [];
@@ -1078,9 +1095,11 @@ export class CodeGenerator {
   }> = [];
 
   /**
-   * `<archive>/<chunk>` of each library TYPE whose dependencies, transitively,
-   * are library types only, over every registered archive: such a type can
-   * be emitted ahead of this compile's types, so a type holding it is not late.
+   * `<archive>/<chunk>` of each library TYPE or inline global whose
+   * dependencies, transitively, are library types and inline globals only,
+   * over every registered archive: such a chunk can be emitted ahead of this
+   * compile's types (a type bound by a library constant), so a type holding
+   * it is not late.
    */
   private earlyCapableLibraryChunks: Set<string> = new Set();
   /** Upper-cased names of the types in `earlyCapableLibraryChunks`. */
@@ -1106,7 +1125,11 @@ export class CodeGenerator {
       const known = verdict.get(key);
       if (known !== undefined) return known;
       const chunk = chunks.get(key);
-      if (chunk === undefined || chunk.kind !== "type" || depth > 64) {
+      if (
+        chunk === undefined ||
+        (chunk.kind !== "type" && chunk.kind !== "inlineGlobal") ||
+        depth > 64
+      ) {
         return false;
       }
       verdict.set(key, false); // a cycle is not early
@@ -1121,7 +1144,9 @@ export class CodeGenerator {
         const key = `${archive.manifest.name}/${c.name}`;
         if (typesOnly(key, 0)) {
           this.earlyCapableLibraryChunks.add(key);
-          this.earlyCapableLibraryTypes.add(c.name.toUpperCase());
+          if (c.kind === "type") {
+            this.earlyCapableLibraryTypes.add(c.name.toUpperCase());
+          }
         }
       }
     }
@@ -1158,6 +1183,113 @@ export class CodeGenerator {
       this.earlyLibraryTypeChunks.add(key);
     };
     for (const key of byKey.keys()) visit(key);
+  }
+
+  /**
+   * `class X;` / `struct X;` for each library function block or STRUCT that
+   * is emitted after this compile's types and that a TYPE emitted with them
+   * (not one of `late`) names: an alias or array of it needs it declared.
+   */
+  private emitLateLibraryForwardDeclarations(
+    ast: CompilationUnit,
+    late: ReadonlySet<string>,
+  ): void {
+    const named = new Set<string>();
+    const collect = (node: unknown): void => {
+      if (node === null || typeof node !== "object") return;
+      if (Array.isArray(node)) {
+        node.forEach(collect);
+        return;
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (
+          (key === "name" || key === "elementTypeName") &&
+          typeof value === "string"
+        ) {
+          named.add(value.toUpperCase());
+        } else if (key !== "sourceSpan") {
+          collect(value);
+        }
+      }
+    };
+    for (const t of ast.types) {
+      if (!late.has(t.name)) collect(t.definition);
+    }
+    if (named.size === 0) return;
+    const lines: string[] = [];
+    for (const block of this.lateLibraryChunkBlocks()) {
+      for (const chunk of block.chunks) {
+        if (!named.has(chunk.name.toUpperCase())) continue;
+        if (chunk.kind === "functionBlock") {
+          lines.push(`class ${chunk.name};`);
+        } else if (
+          chunk.kind === "type" &&
+          block.archive.manifest.types.some(
+            (t) =>
+              t.name.toUpperCase() === chunk.name.toUpperCase() &&
+              t.kind === "struct",
+          )
+        ) {
+          lines.push(`struct ${chunk.name};`);
+        }
+      }
+    }
+    for (const line of lines) this.emitHeader(line);
+    if (lines.length > 0) this.emitHeader("");
+  }
+
+  /**
+   * The reachable library chunks emitted after this compile's types, each
+   * after the chunks it depends on (across libraries too), ties in library
+   * and chunk order, grouped into runs of one library.
+   */
+  private lateLibraryChunkBlocks(): Array<{
+    archive: StlibArchive;
+    chunks: LibraryChunk[];
+  }> {
+    const byKey = new Map<
+      string,
+      { archive: StlibArchive; chunk: LibraryChunk }
+    >();
+    for (const { archive, reachable } of this.libraryEmissions) {
+      for (const chunk of archive.chunks ?? []) {
+        const key = `${archive.manifest.name}/${chunk.name}`;
+        if (
+          chunk.header.length > 0 &&
+          reachable.has(chunk.name) &&
+          !this.earlyLibraryTypeChunks.has(key)
+        ) {
+          byKey.set(key, { archive, chunk });
+        }
+      }
+    }
+    const blocks: Array<{ archive: StlibArchive; chunks: LibraryChunk[] }> = [];
+    const done = new Set<string>();
+    const visit = (key: string): void => {
+      const entry = byKey.get(key);
+      if (entry === undefined || done.has(key)) return;
+      done.add(key);
+      // A function block's class is declared ahead in its run, so a
+      // dependency on one needs no reordering (FB classes may refer to each other).
+      for (const d of entry.chunk.deps) {
+        const dep = `${d.library}/${d.name}`;
+        if (
+          byKey.get(dep)?.chunk.kind === "functionBlock" &&
+          d.library === entry.archive.manifest.name
+        ) {
+          continue;
+        }
+        visit(dep);
+      }
+      const last = blocks[blocks.length - 1];
+      if (last !== undefined && last.archive === entry.archive) {
+        last.chunks.push(entry.chunk);
+      } else {
+        blocks.push({ archive: entry.archive, chunks: [entry.chunk] });
+      }
+    };
+    for (const key of byKey.keys()) visit(key);
+    return blocks;
   }
 
   /** Map of UPPER(fbTypeName) → ordered VAR_INPUT parameter names (UPPER case).
@@ -1923,10 +2055,14 @@ export class CodeGenerator {
       fields?: Array<{ name: string; type: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
+      subrangeLow?: string;
     }>,
   ): void {
     for (const t of types) {
       const nameUpper = t.name.toUpperCase();
+      if (typeof t.subrangeLow === "string") {
+        this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
+      }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
@@ -1980,6 +2116,18 @@ export class CodeGenerator {
         );
       }
       for (const fb of archive.manifest.functionBlocks) {
+        // Its own members by upper-cased name, with the C++ name its archive records
+        this.libraryMemberCppNames.set(
+          fb.name.toUpperCase(),
+          new Map(
+            [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...(fb.locals ?? []),
+            ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
+          ),
+        );
         const methods = libraryMethodDeclarations(fb, stringDefault);
         if (methods !== undefined && methods.length > 0) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
@@ -2277,8 +2425,8 @@ export class CodeGenerator {
           prop.name,
         );
       }
-      // Precompute interface method names for each FB (for field access mangling)
-      const ifaceMethods = this.getInterfaceMethodNames(fb);
+      // Precompute member function names for each FB (for field access mangling)
+      const ifaceMethods = this.memberFunctionNamesOf(fb.name);
       if (ifaceMethods.size > 0) {
         this.fbInterfaceMethodNames.set(fb.name.toUpperCase(), ifaceMethods);
       }
@@ -2562,6 +2710,10 @@ export class CodeGenerator {
     }
     if (earlyArchive !== undefined) this.emitHeader("");
 
+    // A library FB or STRUCT emitted after this compile's types that one of
+    // them names (`TYPE A : ARRAY[0..1] OF LibFB`, `TYPE B : LibStruct`)
+    this.emitLateLibraryForwardDeclarations(ast, new Set(lateStructs));
+
     // Generate user-defined types (Phase 2.2). Late structs wait for the FB
     // classes below; the enum lookups cover all types.
     const typeCodeGen = new TypeCodeGenerator({
@@ -2615,31 +2767,16 @@ export class CodeGenerator {
     // chunk-array order; types come first, FBs next, functions last
     // because that's the order the library compiler emitted them
     // before slicing.
-    for (const { archive, reachable } of this.libraryEmissions) {
-      const reachableChunks: LibraryChunk[] = [];
-      for (const chunk of archive.chunks ?? []) {
-        if (chunk.header.length === 0) continue;
-        // Emitted before this compile's types
-        if (
-          this.earlyLibraryTypeChunks.has(
-            `${archive.manifest.name}/${chunk.name}`,
-          )
-        ) {
-          continue;
-        }
-        if (reachable.has(chunk.name)) reachableChunks.push(chunk);
-      }
-      if (reachableChunks.length === 0) continue;
+    for (const block of this.lateLibraryChunkBlocks()) {
+      this.emitHeader(`// Library: ${block.archive.manifest.name}`);
 
-      this.emitHeader(`// Library: ${archive.manifest.name}`);
-
-      for (const chunk of reachableChunks) {
+      for (const chunk of block.chunks) {
         if (chunk.kind === "functionBlock") {
           this.emitHeader(`class ${chunk.name};`);
         }
       }
 
-      for (const chunk of reachableChunks) {
+      for (const chunk of block.chunks) {
         for (const line of chunk.header.split("\n")) {
           this.emitHeader(line);
         }
@@ -2678,6 +2815,9 @@ export class CodeGenerator {
       this.generateFBHeaderDeclaration(fb);
       this.emitHeaderChunkMarker("end", "functionBlock", fb.name);
     }
+    // The PROGRAM classes below rename by no FB's member functions
+    this.currentFBInterfaceMethods = new Set();
+    this.currentFBImplementedMethods = new Set();
 
     // GVL globals that hold a function block, now that its class is complete,
     // then their FB_init
@@ -2892,7 +3032,18 @@ export class CodeGenerator {
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
-      let at = configurationOf.has(upper) ? 1 : holdsFB(item.decl.type) ? 2 : 0;
+      // A CONFIGURATION global of a late type (holding a library FB through
+      // a library STRUCT) waits for it, after the FB classes
+      const holdsLate = typeNamesHeldByValue(item.decl.type).some((n) =>
+        this.lateTypeNames.has(n.toUpperCase()),
+      );
+      let at = configurationOf.has(upper)
+        ? holdsLate
+          ? 2
+          : 1
+        : holdsFB(item.decl.type)
+          ? 2
+          : 0;
       for (const d of dependencies.get(upper) ?? []) {
         // A PROGRAM instance it uses is created after the PROGRAM classes
         at = Math.max(at, d.startsWith("PROGRAM ") ? 3 : (segment.get(d) ?? 0));
@@ -3057,7 +3208,8 @@ export class CodeGenerator {
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
     // Populate interface method names for variable/method collision detection
-    this.currentFBInterfaceMethods = this.getInterfaceMethodNames(fb);
+    this.currentFBInterfaceMethods = this.memberFunctionNamesOf(fb.name);
+    this.currentFBImplementedMethods = this.getInterfaceMethodNames(fb);
 
     // Build inheritance clause
     const bases: string[] = [];
@@ -4211,6 +4363,7 @@ export class CodeGenerator {
     this.currentFBExtends = undefined;
     this.currentFBVarBlocks = prog.varBlocks;
     this.currentFBInterfaceMethods = new Set();
+    this.currentFBImplementedMethods = new Set();
     this.currentProgramName = prog.name;
     this.programExternals = new Set(
       externals.map((ext) => ext.name.toUpperCase()),
@@ -4229,6 +4382,7 @@ export class CodeGenerator {
     this.currentFBExtends = undefined;
     this.currentFBVarBlocks = [];
     this.currentFBInterfaceMethods = new Set();
+    this.currentFBImplementedMethods = new Set();
     this.currentProgramName = undefined;
     this.programExternals = new Set();
     this.compositeExternals = new Set();
@@ -4251,7 +4405,8 @@ export class CodeGenerator {
     this.currentFBName = fb.name;
     this.currentFBExtends = fb.extends;
     this.currentFBVarBlocks = fb.varBlocks;
-    this.currentFBInterfaceMethods = this.getInterfaceMethodNames(fb);
+    this.currentFBInterfaceMethods = this.memberFunctionNamesOf(fb.name);
+    this.currentFBImplementedMethods = this.getInterfaceMethodNames(fb);
 
     // VAR_EXTERNAL: body access (operator(), methods, properties) is rewritten
     // to go through the GlobalVar pointer (g->read()/write()/with_lock), exactly
@@ -4405,6 +4560,7 @@ export class CodeGenerator {
     this.currentFBExtends = undefined;
     this.currentFBVarBlocks = [];
     this.currentFBInterfaceMethods = new Set();
+    this.currentFBImplementedMethods = new Set();
     this.programExternals = new Set();
     this.compositeExternals = new Set();
   }
@@ -5552,7 +5708,10 @@ export class CodeGenerator {
     if (this.isCompoundStatement(stmt)) {
       wrapped = this.registerGlobalInOutCallWraps(stmt);
     } else {
-      hoisted = this.hoistGlobalInOutCopies(stmt, indent);
+      const calls = this.findGlobalInOutCalls(stmt);
+      wrapped = this.registerReadAfterCopyWraps(stmt, calls);
+      const rest = calls.filter(({ call }) => !wrapped.includes(call));
+      hoisted = this.hoistGlobalInOutCopies(indent, rest);
     }
     // Hoisted copy-ins open a block (see hoistGlobalInOutCopies): the
     // statement and its copy-outs go one level in, and the block closes after.
@@ -5707,6 +5866,7 @@ export class CodeGenerator {
     this.inOutBindExprs = outerBinds;
     for (const arg of hoisted) this.globalInOutTemps.delete(arg);
     for (const call of wrapped) this.globalInOutCallWraps.delete(call);
+    if (!isCompound) this.sequencedBinaries.clear();
     if (!isCompound) {
       this.recordLineMapping(stmt.sourceSpan.startLine, cppStartLine);
     }
@@ -5828,6 +5988,65 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
+    const type = this.declaredStoreType(target);
+    if (type === undefined || target.kind !== "VariableExpression") {
+      return undefined;
+    }
+    const shown = [target.name, ...target.fieldAccess].join(".");
+    const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
+    if (scalar !== undefined) return scalar;
+    // A whole ARRAY OF a subrange from an array of another element type: each element checked
+    const element = this.subrangeTypeOf(this.arrayElementShape(type));
+    if (
+      element === undefined ||
+      valueExpr === undefined ||
+      valueExpr.kind === "ArrayLiteralExpression"
+    ) {
+      return undefined;
+    }
+    const source = this.declaredStoreType(valueExpr);
+    if (source === undefined) return undefined;
+    const sourceElement = this.arrayElementShape(source);
+    if (
+      sourceElement === undefined ||
+      this.subrangeTypeOf(sourceElement) === element
+    ) {
+      return undefined;
+    }
+    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element.name}_MIN, ::strucpp::${element.name}_MAX, "${shown}", ${this.faultSite(target)})`;
+  }
+
+  /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
+  private arrayElementShape(type: TypeShape): TypeShape | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName !== undefined &&
+        type.elementReferenceChain === undefined
+        ? { name: type.elementTypeName }
+        : undefined;
+    }
+    let name = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = name;
+      const decl = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      );
+      if (decl === undefined) return undefined;
+      const def = decl.definition;
+      if (def.kind === "ArrayDefinition") {
+        return def.elementType.referenceKind === "none"
+          ? { name: def.elementType.name }
+          : undefined;
+      }
+      if (def.kind !== "TypeReference") return undefined;
+      if (def.arrayDimensions !== undefined) return this.arrayElementShape(def);
+      name = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** The declared type of a variable expression (a local, member, result field or global, through its accesses). */
+  private declaredStoreType(target: Expression): TypeShape | undefined {
     if (target.kind !== "VariableExpression") return undefined;
     const upper = target.name.toUpperCase();
     const hasAccess =
@@ -5847,11 +6066,9 @@ export class CodeGenerator {
         : undefined) ??
       this.globalVarTypeRef(upper);
     if (root === undefined) return undefined;
-    const type = hasAccess
+    return hasAccess
       ? resolveAccessType(root, target, this.accessLookup)
       : root;
-    const shown = [target.name, ...target.fieldAccess].join(".");
-    return this.subrangeChecked(type, value, valueExpr, shown, target);
   }
 
   /**
@@ -6049,10 +6266,10 @@ export class CodeGenerator {
    * over by the next label (C++ "jump to case label").
    */
   private hoistGlobalInOutCopies(
-    stmt: Statement,
     indent: string,
+    /** The statement's calls (findGlobalInOutCalls) not wrapped in place. */
+    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
   ): VariableExpression[] {
-    const calls = this.findGlobalInOutCalls(stmt);
     if (!calls.some(({ args }) => args.length > 0)) return [];
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
@@ -6271,6 +6488,96 @@ export class CodeGenerator {
       this.globalInOutCallWraps.set(call, args);
     }
     return calls.map(({ call }) => call);
+  }
+
+  /**
+   * Simple statement: a call in a value whose by-copy argument the statement
+   * also reads or stores elsewhere (`o := SO(a := s) + LEN(s[0])`) copies in
+   * and out around the call itself, so the rest of the statement sees the
+   * callee's writes in evaluation order. Returns the calls so marked.
+   */
+  private registerReadAfterCopyWraps(
+    stmt: Statement,
+    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+  ): Expression[] {
+    const wrapped: Expression[] = [];
+    if (stmt.kind !== "AssignmentStatement") return wrapped;
+    for (const { call, args } of calls) {
+      const names = new Set(args.map((a) => a.value.name.toUpperCase()));
+      const isRead = (node: ASTNode): boolean =>
+        node !== call &&
+        node.kind === "VariableExpression" &&
+        names.has((node as VariableExpression).name.toUpperCase());
+      // A read in the target keeps the copy-back after the statement
+      if (this.findPath(stmt.target, isRead, call) !== undefined) continue;
+      const callPath = this.findPath(stmt.value, (n) => n === call, call);
+      if (callPath === undefined) continue;
+      const reads: ASTNode[][] = [];
+      this.collectPaths(stmt.value, isRead, call, [], reads);
+      if (reads.length === 0) continue;
+      // Each read meets the call at a binary operator, which is then
+      // emitted with its operands sequenced; any other meeting point (a
+      // function's arguments) keeps the copy-back after the statement.
+      const meets: BinaryExpression[] = [];
+      let ordered = true;
+      for (const path of reads) {
+        let i = 0;
+        while (
+          i < path.length &&
+          i < callPath.length &&
+          path[i] === callPath[i]
+        ) {
+          i++;
+        }
+        const lca = path[i - 1];
+        if (lca?.kind !== "BinaryExpression") {
+          ordered = false;
+          break;
+        }
+        meets.push(lca as BinaryExpression);
+      }
+      if (!ordered) continue;
+      for (const m of meets) this.sequencedBinaries.add(m);
+      this.globalInOutCallWraps.set(call, args);
+      wrapped.push(call);
+    }
+    return wrapped;
+  }
+
+  /** Nodes from `root` down to the first node `match` accepts, not entering `skip`; undefined when none. */
+  private findPath(
+    root: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+  ): ASTNode[] | undefined {
+    const found: ASTNode[][] = [];
+    this.collectPaths(root, match, skip, [], found);
+    return found[0];
+  }
+
+  /** Every path from `node` to a node `match` accepts, not entering `skip` (unless it matches). */
+  private collectPaths(
+    node: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+    prefix: ASTNode[],
+    out: ASTNode[][],
+  ): void {
+    const path = [...prefix, node];
+    if (match(node)) {
+      out.push(path);
+      return;
+    }
+    if (node === skip) return;
+    const children: ASTNode[] = [];
+    walkAST(node, (n) => {
+      if (n === node) return true;
+      children.push(n);
+      return false;
+    });
+    for (const child of children) {
+      this.collectPaths(child, match, skip, path, out);
+    }
   }
 
   /** Copy-in, call and copy-out as one expression (see registerGlobalInOutCallWraps). */
@@ -7640,19 +7947,25 @@ export class CodeGenerator {
         for (let i = 0; i < expr.fieldAccess.length; i++) {
           const field = expr.fieldAccess[i]!;
           const isLast = i === expr.fieldAccess.length - 1;
-          if (isLast) {
-            const propName = this.resolvePropertyName(currentType, field);
-            if (propName) {
-              result += `get_${propName}()`;
-              return result;
-            }
+          // A property read, also one whose value is accessed further (`THIS.P.x`)
+          const propName = this.resolvePropertyName(currentType, field);
+          if (propName) {
+            if (i > 0) result += ".";
+            result += `get_${propName}()`;
+            if (isLast) return result;
+            currentType =
+              currentType !== undefined
+                ? this.propertyTypeName(currentType, propName)
+                : undefined;
+            continue;
           }
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName =
             this.bitMemberPath(currentType, field) ??
-            (this.needsFieldMangling(field, fieldType, currentType)
-              ? `${field}_`
-              : field);
+            this.hiddenMemberQualifier(currentType, field) +
+              (this.needsFieldMangling(field, fieldType, currentType)
+                ? `${field}_`
+                : field);
           if (i > 0) result += ".";
           result += fieldCppName;
           if (this.isRefInOutMember(currentType, field)) {
@@ -7675,12 +7988,17 @@ export class CodeGenerator {
         for (let i = 0; i < expr.fieldAccess.length; i++) {
           const field = expr.fieldAccess[i]!;
           const isLast = i === expr.fieldAccess.length - 1;
-          if (isLast) {
-            const propName = this.resolvePropertyName(currentType, field);
-            if (propName) {
-              result += `get_${propName}()`;
-              return result;
-            }
+          // A property read, also one whose value is accessed further (`THIS.P.x`)
+          const propName = this.resolvePropertyName(currentType, field);
+          if (propName) {
+            if (i > 0) result += ".";
+            result += `get_${propName}()`;
+            if (isLast) return result;
+            currentType =
+              currentType !== undefined
+                ? this.propertyTypeName(currentType, propName)
+                : undefined;
+            continue;
           }
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName =
@@ -7967,24 +8285,21 @@ export class CodeGenerator {
 
   /**
    * A bare name inside a function block naming a PROPERTY of it or of a base
-   * (`P`, no variable of that name in scope) as `THIS.P`; else undefined.
+   * (`P`, no variable of that name in scope) as `THIS.P`, also with fields or
+   * a bit of its value after it (`P.x`, `P.4`); else undefined.
    */
   private selfPropertyAccess(
     expr: VariableExpression,
   ): VariableExpression | undefined {
     const upper = expr.name.toUpperCase();
-    // `P.4`: a bit of the property's value
-    const bit =
-      expr.fieldAccess.length === 1 &&
-      this.bitIndexCode(expr.fieldAccess[0]!, expr.namedBitIndex) !== undefined
-        ? expr.fieldAccess[0]!
-        : undefined;
+    const fieldsOnly =
+      expr.accessChain === undefined ||
+      expr.accessChain.every((step) => step.kind === "field");
     if (
       this.currentFBName === undefined ||
-      (expr.fieldAccess.length > 0 && bit === undefined) ||
+      !fieldsOnly ||
       expr.subscripts.length > 0 ||
       expr.isDereference ||
-      (expr.accessChain?.length ?? 0) > (bit === undefined ? 0 : 1) ||
       this.currentScopeVarTypes.has(upper) ||
       this.isCurrentFunctionResult(upper) ||
       this.currentSetterProperty === upper ||
@@ -7995,10 +8310,10 @@ export class CodeGenerator {
     return {
       ...expr,
       name: "THIS",
-      fieldAccess: bit === undefined ? [expr.name] : [expr.name, bit],
+      fieldAccess: [expr.name, ...expr.fieldAccess],
       accessChain: [
         { kind: "field", name: expr.name },
-        ...(bit === undefined ? [] : [{ kind: "field" as const, name: bit }]),
+        ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
       ],
     };
   }
@@ -8069,20 +8384,28 @@ export class CodeGenerator {
           i === expr.fieldAccess.length - 2 &&
           this.bitIndexCode(expr.fieldAccess[i + 1]!, expr.namedBitIndex) !==
             undefined;
-        if (isLast || bitNext) {
-          const propName = this.resolvePropertyName(currentType, field);
-          if (propName) {
-            result = this.propertyRead(result, currentType, propName);
-            continue;
+        // A property read, also one whose value is accessed further (`fb.P.x`)
+        const propName = this.resolvePropertyName(currentType, field);
+        if (propName) {
+          const owner = currentType;
+          result = this.propertyRead(result, owner, propName);
+          if (!isLast && !bitNext) {
+            currentType =
+              owner !== undefined
+                ? this.propertyTypeName(owner, propName)
+                : undefined;
+            bitOwner = currentType;
           }
+          continue;
         }
         // Check if this field needs mangling (name == type or interface method in parent)
         const fieldType = this.resolveMemberType(currentType, field);
         const fieldCppName =
           this.bitMemberPath(bitOwner, field) ??
-          (this.needsFieldMangling(field, fieldType, currentType)
-            ? `${field}_`
-            : field);
+          this.hiddenMemberQualifier(currentType, field) +
+            (this.needsFieldMangling(field, fieldType, currentType)
+              ? `${field}_`
+              : field);
         bitOwner = this.bitFieldType(bitOwner, field);
         result += `.${fieldCppName}`;
         if (this.isRefInOutMember(currentType, field)) {
@@ -8174,13 +8497,18 @@ export class CodeGenerator {
             continue;
           }
           // Property access on the last step, before a bit read of its value
-          // (`fb.P.4`) or before `^` on the pointer it returns (`h.P^`)
+          // (`fb.P.4`), a member of it (`fb.P.x`) or `^` on the pointer it returns (`h.P^`)
           const next = chain[i + 1];
           const bitNext =
             i === chain.length - 2 &&
             next?.kind === "field" &&
             this.bitIndexCode(next.name, namedBit) !== undefined;
-          if (isLast || bitNext || next?.kind === "dereference") {
+          if (
+            isLast ||
+            bitNext ||
+            next?.kind === "dereference" ||
+            next?.kind === "field"
+          ) {
             const propName = this.resolvePropertyName(currentType, step.name);
             if (propName) {
               if (isLast) {
@@ -8199,9 +8527,10 @@ export class CodeGenerator {
           const fieldType = this.resolveMemberType(currentType, step.name);
           const fieldCppName =
             this.bitMemberPath(bitOwner, step.name) ??
-            (this.needsFieldMangling(step.name, fieldType, currentType)
-              ? `${step.name}_`
-              : step.name);
+            this.hiddenMemberQualifier(currentType, step.name) +
+              (this.needsFieldMangling(step.name, fieldType, currentType)
+                ? `${step.name}_`
+                : step.name);
           bitOwner = this.bitFieldType(bitOwner, step.name);
           // Array elements store T directly — always use . for field access
           result += `.${fieldCppName}`;
@@ -8287,7 +8616,22 @@ export class CodeGenerator {
   private generateBinaryExpression(expr: BinaryExpression): string {
     const left = this.generateExpression(expr.left);
     const right = this.generateExpression(expr.right);
+    // Operands evaluated left to right, as ST does: the right one holds a
+    // call whose by-copy argument the left one reads (registerReadAfterCopyWraps)
+    if (this.sequencedBinaries.has(expr)) {
+      const n = this.tempVarCounter++;
+      const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
+      return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
+    }
+    return this.binaryExpressionCpp(expr, left, right);
+  }
 
+  /** C++ for `expr` with its operands already emitted as `left` and `right`. */
+  private binaryExpressionCpp(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -8552,6 +8896,22 @@ export class CodeGenerator {
     const literal = literalTemporalType(e);
     if (literal !== undefined && e.resolvedType === undefined) {
       return canonicalElementaryName(literal);
+    }
+    // An unanalysed duration sum or scaling (a TYPE default): the duration's type
+    if (
+      e.kind === "BinaryExpression" &&
+      e.resolvedType === undefined &&
+      ["+", "-", "*", "/"].includes(e.operator)
+    ) {
+      const l = this.temporalBase(e.left);
+      const r = this.temporalBase(e.right);
+      const isDuration = (k: string | undefined): boolean =>
+        k === "TIME" || k === "LTIME";
+      const temporal = (k: string | undefined): boolean =>
+        /^L?(TIME|DATE|TOD|DT)$/.test(k ?? "");
+      const sum = e.operator === "+" || e.operator === "-";
+      if (isDuration(l) && (sum ? r === l : !temporal(r))) return l;
+      if (e.operator === "*" && isDuration(r) && !temporal(l)) return r;
     }
     let t = e.resolvedType;
     if (t?.typeKind === "reference") t = (t as ReferenceType).referencedType;
@@ -8888,7 +9248,9 @@ export class CodeGenerator {
     const type =
       operand.resolvedType !== undefined || plain
         ? this.elementaryAliasBase(this.inferExprType(operand))
-        : undefined;
+        : operand.resolvedType === undefined
+          ? this.uncheckedBitLogicType(bare)
+          : undefined;
     if (
       type === undefined ||
       (INTEGER_RANGES[type] === undefined &&
@@ -8898,6 +9260,45 @@ export class CodeGenerator {
     }
     const cpp = operandCpp ?? this.generateExpression(operand);
     return `static_cast<${type}_t>(~static_cast<${type}_t>(${cpp}))`;
+  }
+
+  /**
+   * The type of an unchecked AND/OR/XOR (or NOT) over plain variables and
+   * untyped constants (a test body): the variables' one bit-string type, a
+   * constant taking it. Undefined for anything else.
+   */
+  private uncheckedBitLogicType(e: Expression): string | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.resolvedType !== undefined) return undefined;
+    if (e.kind === "VariableExpression") {
+      if (
+        e.fieldAccess.length > 0 ||
+        e.subscripts.length > 0 ||
+        e.isDereference
+      ) {
+        return undefined;
+      }
+      const t = this.elementaryAliasBase(this.inferExprType(e));
+      return t !== undefined && ["BYTE", "WORD", "DWORD", "LWORD"].includes(t)
+        ? t
+        : undefined;
+    }
+    if (e.kind === "UnaryExpression" && e.operator === "NOT") {
+      return this.uncheckedBitLogicType(e.operand);
+    }
+    if (
+      e.kind !== "BinaryExpression" ||
+      !["AND", "OR", "XOR"].includes(e.operator)
+    ) {
+      return undefined;
+    }
+    const sides = [e.left, e.right].filter((x) => !isUntypedIntegerConstant(x));
+    if (sides.length === 0) return undefined;
+    const types = sides.map((x) => this.uncheckedBitLogicType(x));
+    const first = types[0];
+    return first !== undefined && types.every((t) => t === first)
+      ? first
+      : undefined;
   }
 
   /**
@@ -9006,7 +9407,14 @@ export class CodeGenerator {
       ownerType !== undefined && this.isInterfaceType(ownerType)
         ? `itf_ref(${obj})`
         : obj;
-    return `${receiver}.${resolvedName}(${args})`;
+    // A variable of a derived class hides an inherited METHOD of its name
+    const hiddenOwner =
+      ownerType !== undefined && !this.isInterfaceType(ownerType)
+        ? this.hiddenMethodOwner(ownerType, expr.methodName)
+        : undefined;
+    return hiddenOwner !== undefined
+      ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedName}(${args})`
+      : `${receiver}.${resolvedName}(${args})`;
   }
 
   /**
@@ -9879,9 +10287,20 @@ export class CodeGenerator {
       ) {
         // THIS.M(), or MAIN.M() inside MAIN (the only place the analyzer
         // lets a program's method be called from)
-        return `this->${resolvedMethod}(${args.join(", ")})`;
+        const hiddenOwner = this.hiddenMethodOwner(
+          this.currentFBName,
+          methodName,
+        );
+        return hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}*>(this)->${resolvedMethod}(${args.join(", ")})`
+          : `this->${resolvedMethod}(${args.join(", ")})`;
       } else if (prefix.toUpperCase() === "SUPER" && this.currentFBExtends) {
-        return `${this.currentFBExtends}::${resolvedMethod}(${args.join(", ")})`;
+        // The base implementation, non-virtually, named by the class declaring it
+        const owner = this.methodDeclaringClass(
+          this.currentFBExtends,
+          methodName,
+        );
+        return `${owner}::${resolvedMethod}(${args.join(", ")})`;
       } else {
         // instance.method() call; through an interface, on the instance it refers to
         const instance = (): string =>
@@ -9921,7 +10340,13 @@ export class CodeGenerator {
                       "reference_to"
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
-        return `${receiver}.${resolvedMethod}(${args.join(", ")})`;
+        const hiddenOwner =
+          ownerType !== undefined && !this.isInterfaceType(ownerType)
+            ? this.hiddenMethodOwner(ownerType, methodName)
+            : undefined;
+        return hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedMethod}(${args.join(", ")})`
+          : `${receiver}.${resolvedMethod}(${args.join(", ")})`;
       }
     }
 
@@ -9951,7 +10376,13 @@ export class CodeGenerator {
         expr.arguments,
         expr.sourceSpan,
       );
-      return `${expr.functionName}(${bound.join(", ")})`;
+      const hiddenOwner = this.hiddenMethodOwner(
+        this.currentFBName,
+        expr.functionName,
+      );
+      return hiddenOwner !== undefined
+        ? `static_cast<${hiddenOwner}*>(this)->${expr.functionName}(${bound.join(", ")})`
+        : `${expr.functionName}(${bound.join(", ")})`;
     }
 
     // A user FUNCTION wins over an operator or standard function of its name,
@@ -11366,6 +11797,16 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32; depth++) {
       const td = this.ast?.types.find((t) => t.name.toUpperCase() === name);
       if (!td) {
+        // A library subrange starts at its lower bound, a library alias as its base
+        const low = this.librarySubrangeLows.get(name);
+        if (low !== undefined) {
+          return `{${formatIntegerLiteral(low, Number(low))}}`;
+        }
+        const base = this.libraryAliasBases.get(name);
+        if (base !== undefined && base !== name) {
+          name = base;
+          continue;
+        }
         if (depth === 0 || name === "STRING" || name === "WSTRING") return "";
         return ELEMENTARY_TYPES[canonicalElementaryName(name)] ? "{}" : "";
       }
@@ -11427,6 +11868,7 @@ export class CodeGenerator {
     this.currentScopeVarRefKinds.clear();
     this.currentScopeVarTypeRefs.clear();
     this.memberMangledNames.clear();
+    this.addInheritedMangledNames();
     this.scopeExternalNames = new Set(
       varBlocks
         .filter((b) => b.blockType === "VAR_EXTERNAL")
@@ -11460,6 +11902,7 @@ export class CodeGenerator {
           ? decl.type.name
           : `IEC_${decl.type.name}`;
         for (const name of decl.names) {
+          this.memberMangledNames.delete(name.toUpperCase());
           this.currentScopeVarTypes.set(name.toUpperCase(), decl.type.name);
           this.currentScopeVarTypeRefs.set(name.toUpperCase(), decl.type);
           if (
@@ -11471,23 +11914,30 @@ export class CodeGenerator {
               decl.type.referenceKind,
             );
           }
-          // The shared rule: a name colliding with a user type or an
-          // implemented interface method (see member-mangling.ts).
+          // The shared rule: a name colliding with a user type or a member
+          // function of the class (see member-mangling.ts).
           // A parameter keeps its name (the signature spells it as written).
           const isParameter =
             stackBlocks.includes(block) &&
             (block.blockType === "VAR_INPUT" ||
               block.blockType === "VAR_OUTPUT" ||
               block.blockType === "VAR_IN_OUT");
+          // A VAR_EXTERNAL is no member, so no member function renames it.
           if (
             (this.isUserDefinedType(decl.type.name) &&
               name.toUpperCase() === cppType.toUpperCase()) ||
             (isParameter
-              ? this.currentFBInterfaceMethods.has(name.toUpperCase())
+              ? this.currentFBImplementedMethods.has(name.toUpperCase())
               : needsMemberMangling(name, decl.type.name, {
                   isUserDefinedType: (t) => this.isUserDefinedType(t),
                   shadowingNames: this.shadowingNames(),
-                  interfaceMethods: this.currentFBInterfaceMethods,
+                  // A method's local keeps the interface rule (C++ lets it hide a method)
+                  memberFunctions:
+                    block.blockType === "VAR_EXTERNAL"
+                      ? undefined
+                      : stackBlocks.includes(block)
+                        ? this.currentFBImplementedMethods
+                        : this.currentFBInterfaceMethods,
                 }))
           ) {
             this.memberMangledNames.set(name.toUpperCase(), `${name}_`);
@@ -11683,11 +12133,16 @@ export class CodeGenerator {
         globalArray?.name)
       : this.invocationTargetType(functionName);
     if (!declaredType) return undefined;
-    const varType = isElementCall
+    const declaredVarType = isElementCall
       ? this.ast
         ? resolveArrayElementTypeUtil(declaredType, this.ast)
         : undefined
       : declaredType;
+    // `TYPE AL : FB;`: an instance of the alias calls the function block
+    const varType =
+      declaredVarType === undefined
+        ? undefined
+        : this.fbAliasTarget(declaredVarType);
     if (
       varType &&
       (this.isFBType(varType) ||
@@ -11696,6 +12151,27 @@ export class CodeGenerator {
       return varType;
     }
     return undefined;
+  }
+
+  /** The function block a user TYPE alias (chain) names, else `name`. */
+  private fbAliasTarget(name: string): string {
+    let current = name;
+    for (let depth = 0; depth < 16 && this.ast; depth++) {
+      if (this.isFBType(current)) return current;
+      const upper = current.toUpperCase();
+      const def = this.ast.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return name;
+      }
+      current = def.name;
+    }
+    return name;
   }
 
   /**
@@ -11751,7 +12227,14 @@ export class CodeGenerator {
       this.currentScopeVarTypes.get(rootUpper) ??
       this.inheritedMemberTypeName(rootUpper) ??
       this.namespaceGlobalType(rootUpper);
-    for (const member of members) type = this.resolveMemberType(type, member);
+    // A member of an alias (`TYPE A : S;`) is the aliased type's
+    for (const member of members) {
+      type =
+        this.resolveMemberType(type, member) ??
+        (type === undefined
+          ? undefined
+          : this.resolveMemberType(this.stringAliasBase(type), member));
+    }
     return type;
   }
 
@@ -11822,7 +12305,10 @@ export class CodeGenerator {
     if (this.reachedProgramNamed(upper) !== undefined) return undefined;
     if (!this.isNamespaceGlobal(upper)) return undefined;
     const sym = this._symbolTables?.globalScope.lookup(upper);
-    return sym?.kind === "variable" ? sym.declaration.type.name : undefined;
+    // A VAR_GLOBAL CONSTANT is a constant symbol with the same declaration.
+    return sym?.kind === "variable" || sym?.kind === "constant"
+      ? sym.declaration.type.name
+      : undefined;
   }
 
   /**
@@ -12517,6 +13003,93 @@ export class CodeGenerator {
   }
 
   /**
+   * Members the current FB inherits from user bases, renamed in the base that
+   * declares them (member-mangling.ts), under their C++ names; one a METHOD of
+   * the current class hides, qualified by its base.
+   */
+  private addInheritedMangledNames(): void {
+    if (this.currentFBName === undefined || !this.ast) return;
+    const own = this.currentFBName.toUpperCase();
+    const found: Array<[string, string]> = [];
+    const seen = new Set<string>([own]);
+    // METHODs of the classes walked so far, which hide a base member of their name
+    const methodsBelow = new Set<string>();
+    const ownFb = this.ast.functionBlocks.find(
+      (f) => f.name.toUpperCase() === own,
+    );
+    for (const m of ownFb?.methods ?? [])
+      methodsBelow.add(m.name.toUpperCase());
+    let current = this.baseOfFB(own);
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const base: string = current;
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      const members: Array<[string, string]> = [];
+      if (fb !== undefined) {
+        const ctx = {
+          isUserDefinedType: (t: string): boolean => this.isUserDefinedType(t),
+          shadowingNames: this.shadowingNames(),
+          memberFunctions: this.memberFunctionNamesOf(fb.name),
+        };
+        for (const block of fb.varBlocks) {
+          if (
+            block.blockType !== "VAR" &&
+            block.blockType !== "VAR_INPUT" &&
+            block.blockType !== "VAR_OUTPUT" &&
+            block.blockType !== "VAR_IN_OUT"
+          ) {
+            continue;
+          }
+          for (const decl of block.declarations) {
+            for (const n of decl.names) {
+              members.push([n, mangledMemberName(n, decl.type.name, ctx)]);
+            }
+          }
+        }
+      } else {
+        const library = this.libraryMemberCppNames.get(base);
+        if (library === undefined) break;
+        for (const [n, cpp] of library) members.push([n, cpp ?? n]);
+      }
+      const className = this.fbDisplayName(base);
+      for (const [n, cpp] of members) {
+        const upper = n.toUpperCase();
+        // A METHOD of a derived class of the same name hides it: qualified
+        if (methodsBelow.has(upper) && cpp.toUpperCase() === upper) {
+          found.push([upper, `${className}::${cpp}`]);
+        } else if (cpp !== n) {
+          found.push([upper, cpp]);
+        }
+      }
+      for (const m of fb?.methods ?? this.libraryMethods.get(base) ?? []) {
+        methodsBelow.add(m.name.toUpperCase());
+      }
+      current = this.baseOfFB(base);
+    }
+    // The nearest base's declaration wins.
+    for (const [upper, cpp] of found.reverse()) {
+      this.memberMangledNames.set(upper, cpp);
+    }
+  }
+
+  /**
+   * Upper-cased member function names a user FB's members are renamed by
+   * (member-mangling.ts); empty for any other name.
+   */
+  protected memberFunctionNamesOf(fbName: string): Set<string> {
+    if (!this.ast) return new Set();
+    if (this.memberFunctionsCache?.ast !== this.ast) {
+      this.memberFunctionsCache = {
+        ast: this.ast,
+        byFB: memberFunctionNamesByFB(this.ast),
+      };
+    }
+    return new Set(this.memberFunctionsCache.byFB.get(fbName.toUpperCase()));
+  }
+
+  /**
    * Collect all interface method names (UPPER case) for a FB's IMPLEMENTS list.
    */
   protected getInterfaceMethodNames(fb: {
@@ -12546,7 +13119,7 @@ export class CodeGenerator {
     const mangled = mangledMemberName(name, stTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
-      interfaceMethods: this.currentFBInterfaceMethods,
+      memberFunctions: this.currentFBInterfaceMethods,
     });
     if (mangled !== name) {
       this.memberMangledNames.set(name.toUpperCase(), mangled);
@@ -12760,14 +13333,173 @@ export class CodeGenerator {
     fieldTypeName: string | undefined,
     parentTypeName?: string,
   ): boolean {
+    const owner =
+      parentTypeName !== undefined
+        ? (this.declaringFBOf(parentTypeName, fieldName) ?? parentTypeName)
+        : undefined;
+    // A library block's member: the C++ name its archive records, if any
+    const recorded = this.libraryMemberCppNames
+      .get(owner?.toUpperCase() ?? "")
+      ?.get(fieldName.toUpperCase());
+    if (recorded !== undefined) return recorded !== fieldName;
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
-      interfaceMethods:
-        parentTypeName !== undefined
-          ? this.fbInterfaceMethodNames.get(parentTypeName.toUpperCase())
+      memberFunctions:
+        owner !== undefined
+          ? this.fbInterfaceMethodNames.get(owner.toUpperCase())
           : undefined,
     });
+  }
+
+  /**
+   * The FB, `fbName` or a base (a library one included), whose own VAR,
+   * VAR_INPUT, VAR_OUTPUT or VAR_IN_OUT block declares `member`; undefined
+   * when none on the chain does.
+   */
+  /**
+   * `Base::` when member `field` of an instance of `ownerType` is declared by a
+   * base, user or library, and a METHOD of a class below it has its name: the
+   * METHOD hides it in C++. Empty otherwise, and for a member its base renamed.
+   */
+  private hiddenMemberQualifier(
+    ownerType: string | undefined,
+    field: string,
+  ): string {
+    if (ownerType === undefined) return "";
+    const declaring = this.declaringFBOf(ownerType, field)?.toUpperCase();
+    if (declaring === undefined) return "";
+    const upper = field.toUpperCase();
+    let hidden = false;
+    const seen = new Set<string>();
+    let current: string | undefined = ownerType.toUpperCase();
+    while (
+      current !== undefined &&
+      current !== declaring &&
+      !seen.has(current)
+    ) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper)) hidden = true;
+      current = this.baseOfFB(current);
+    }
+    if (!hidden || current !== declaring) return "";
+    if (this.isRenamedMember(declaring, field)) return "";
+    return `${this.fbDisplayName(declaring)}::`;
+  }
+
+  /** A METHOD (or lowered action) `upper` of the user or library FB `fbUpper` itself. */
+  private declaresMethod(fbUpper: string, upper: string): boolean {
+    const fb = this.ast?.functionBlocks.find(
+      (f) => f.name.toUpperCase() === fbUpper,
+    );
+    if (fb !== undefined) {
+      return fb.methods.some((m) => m.name.toUpperCase() === upper);
+    }
+    return (
+      this.libraryMethods
+        .get(fbUpper)
+        ?.some((m) => m.name.toUpperCase() === upper) === true
+    );
+  }
+
+  /** The upper-cased base of a user or library FB. */
+  private baseOfFB(fbUpper: string): string | undefined {
+    const fb = this.ast?.functionBlocks.find(
+      (f) => f.name.toUpperCase() === fbUpper,
+    );
+    return fb !== undefined
+      ? fb.extends?.toUpperCase()
+      : this.libraryFBExtends.get(fbUpper);
+  }
+
+  /** The C++ class name of a user or library FB given upper-cased. */
+  private fbDisplayName(fbUpper: string): string {
+    return (
+      this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === fbUpper)
+        ?.name ?? fbUpper
+    );
+  }
+
+  /** Whether the FB declaring `field` renamed it in C++ (member-mangling.ts). */
+  private isRenamedMember(declaringUpper: string, field: string): boolean {
+    const library = this.libraryMemberCppNames.get(declaringUpper);
+    if (library !== undefined) {
+      const cpp = library.get(field.toUpperCase());
+      return cpp !== undefined && cpp !== field;
+    }
+    return this.memberFunctionNamesOf(declaringUpper).has(field.toUpperCase());
+  }
+
+  /**
+   * The base declaring METHOD `method` when, seen from `ownerType`, a class
+   * below it declares a variable of its name (which hides the METHOD in C++);
+   * undefined otherwise. The call goes through a cast to that base, which
+   * keeps it virtual: `static_cast<Base&>(recv).M()`.
+   */
+  protected hiddenMethodOwner(
+    ownerType: string | undefined,
+    method: string,
+  ): string | undefined {
+    if (ownerType === undefined) return undefined;
+    const upper = method.toUpperCase();
+    let hiddenBy = false;
+    const seen = new Set<string>();
+    let current: string | undefined = ownerType.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper)) {
+        return hiddenBy ? this.fbDisplayName(current) : undefined;
+      }
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (
+        fb !== undefined
+          ? declaresMember(fb.varBlocks, upper)
+          : this.libraryMemberCppNames.get(current)?.has(upper) === true
+      ) {
+        hiddenBy = true;
+      }
+      current = this.baseOfFB(current);
+    }
+    return undefined;
+  }
+
+  /** The class, `start` or a base, declaring METHOD `method`; `start` if none does. */
+  private methodDeclaringClass(start: string, method: string): string {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = start.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      if (this.declaresMethod(current, upper))
+        return this.fbDisplayName(current);
+      current = this.baseOfFB(current);
+    }
+    return start;
+  }
+
+  private declaringFBOf(fbName: string, member: string): string | undefined {
+    const upper = member.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = fbName.toUpperCase();
+    while (current !== undefined && !seen.has(current) && this.ast) {
+      seen.add(current);
+      const name: string = current;
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name,
+      );
+      if (!fb) {
+        const library = this.libraryMemberCppNames.get(name);
+        if (library === undefined) return undefined;
+        if (library.has(upper)) return name;
+        current = this.libraryFBExtends.get(name);
+        continue;
+      }
+      if (declaresMember(fb.varBlocks, upper)) return fb.name;
+      current = fb.extends?.toUpperCase();
+    }
+    return undefined;
   }
 
   /**
@@ -12797,11 +13529,17 @@ export class CodeGenerator {
    * A file-level or library VAR_GLOBAL read inside a class (FB, PROGRAM, their
    * methods, actions and accessors) that has a member function of its name:
    * the member function would hide the global in C++, so the caller qualifies it.
-   * Not when a variable of the scope, the current result or an inherited
-   * member carries the name, as those are what the name means in ST.
+   * Not when a variable of the scope (other than a VAR_EXTERNAL of the
+   * global), the current result or an inherited member carries the name, as
+   * those are what the name means in ST.
    */
   private isGlobalHiddenByMemberFunction(upper: string): boolean {
-    if (this.currentScopeVarTypes.has(upper)) return false;
+    if (
+      this.currentScopeVarTypes.has(upper) &&
+      !this.scopeExternalNames.has(upper)
+    ) {
+      return false;
+    }
     if (this.isCurrentFunctionResult(upper)) return false;
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
@@ -12971,7 +13709,8 @@ export class CodeGenerator {
       value.kind === "ArrayLiteralExpression" &&
       value.fillRest !== undefined &&
       cppType !== "" &&
-      !isStructInitializerValue(value)
+      !isStructInitializerValue(value) &&
+      !needsTypedArrayInit(value)
     ) {
       return headInitializerCpp(
         arrayElementCppType(cppType),
@@ -12979,7 +13718,10 @@ export class CodeGenerator {
         value.elements.map((e) => this.generateExpression(e)),
       );
     }
-    if (!isStructInitializerValue(value)) {
+    if (
+      !isStructInitializerValue(value) &&
+      !(cppType !== "" && needsTypedArrayInit(value))
+    ) {
       return this.generateExpression(value);
     }
     if (
@@ -13772,4 +14514,18 @@ export function generateCode(
 ): CodeGenResult {
   const generator = new CodeGenerator(symbolTables, options);
   return generator.generate(ast);
+}
+
+/** True when a VAR, VAR_INPUT, VAR_OUTPUT or VAR_IN_OUT block declares `upper`. */
+function declaresMember(blocks: readonly VarBlock[], upper: string): boolean {
+  return blocks.some(
+    (b) =>
+      (b.blockType === "VAR" ||
+        b.blockType === "VAR_INPUT" ||
+        b.blockType === "VAR_OUTPUT" ||
+        b.blockType === "VAR_IN_OUT") &&
+      b.declarations.some((d) =>
+        d.names.some((n) => n.toUpperCase() === upper),
+      ),
+  );
 }

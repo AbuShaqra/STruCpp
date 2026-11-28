@@ -83,7 +83,7 @@ END_PROGRAM
 });
 
 describe("a variable named like a method of its block", () => {
-  it("is refused for a method of the block itself", () => {
+  it("is accepted for a method of the block itself (renamed in C++)", () => {
     expect(
       errorsOf(`FUNCTION_BLOCK FB_L
 VAR level : INT; END_VAR
@@ -94,10 +94,7 @@ VAR_OUTPUT run : BOOL; END_VAR
   END_METHOD
 END_FUNCTION_BLOCK
 `),
-    ).toEqual([
-      "Variable 'LEVEL' in FUNCTION_BLOCK 'FB_L' has the same name as method 'LEVEL'",
-      "Variable 'RUN' in FUNCTION_BLOCK 'FB_L' has the same name as method 'RUN'",
-    ]);
+    ).toEqual([]);
   });
 
   it("stays accepted for a method of an implemented interface (renamed in C++)", () => {

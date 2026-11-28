@@ -87,9 +87,10 @@ export function generateInitializerValue(
     // type is unused because they lower as scalars. Descending twice produced
     // `typename typename …::element_type::element_type`, which is not even valid
     // C++.
-    const elementCppType = isArrayLiteralOf(value)
-      ? cppTypeExpr
-      : arrayElementCppType(cppTypeExpr);
+    const elementCppType =
+      isArrayLiteralOf(value) && value.elementsAreArrays !== true
+        ? cppTypeExpr
+        : arrayElementCppType(cppTypeExpr);
     const elementStType = emitter.arrayElementTypeName(stTypeName);
     const elements = value.elements.map((element) =>
       generateInitializerValue(
@@ -102,7 +103,8 @@ export function generateInitializerValue(
     );
     // One value for every element (an ARRAY of a type with a default)
     if (value.fill === true && elements.length === 1) {
-      return `{strucpp::iec_fill(${elements[0]})}`;
+      const one = elements[0]!;
+      return `{strucpp::iec_fill(${one.startsWith("{") ? asElementCpp(elementCppType, one) : one})}`;
     }
     // The given values, then the element type's default for the rest
     if (value.fillRest !== undefined) {
@@ -133,8 +135,34 @@ export function headInitializerCpp(
 ): string {
   if (elementCppType === undefined) return `{${elements.join(", ")}}`;
   const e = elementCppType;
-  const head = elements.map((x) => `static_cast<${e}>(${x})`).join(", ");
-  return `{strucpp::iec_head_value<${e}, ${elements.length}>{static_cast<${e}>(${fill}), {{${head}}}}}`;
+  const head = elements.map((x) => asElementCpp(e, x)).join(", ");
+  return `{strucpp::iec_head_value<${e}, ${elements.length}>{${asElementCpp(e, fill)}, {{${head}}}}}`;
+}
+
+/**
+ * `x` as a value of the element type `e`: a cast for a scalar, a construction
+ * for a braced list (an element that is itself an array). Unchanged without `e`.
+ */
+function asElementCpp(e: string | undefined, x: string): string {
+  if (e === undefined) return x;
+  return x.startsWith("{") ? `${e}(${x})` : `static_cast<${e}>(${x})`;
+}
+
+/**
+ * True when an array initializer needs its target's C++ type: a fill or
+ * rest value that is itself a list, or element lists that carry their own.
+ */
+export function needsTypedArrayInit(value: Expression): boolean {
+  if (value.kind !== "ArrayLiteralExpression") return false;
+  if (value.elementsAreArrays === true) return true;
+  if (
+    value.fill === true &&
+    value.elements[0]?.kind === "ArrayLiteralExpression"
+  ) {
+    return true;
+  }
+  if (value.fillRest?.kind === "ArrayLiteralExpression") return true;
+  return value.elements.some(needsTypedArrayInit);
 }
 
 /** True when every element of an array literal is itself an array literal. */

@@ -20,11 +20,14 @@ import { resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
+import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
+import { exactIntegerValue } from "../literal-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import {
   mangledMemberName,
+  memberFunctionNamesByFB,
   typeShadowingMemberNames,
   userDefinedTypeNames,
 } from "../backend/member-mangling.js";
@@ -97,8 +100,84 @@ function serializeInitialValue(
         ? undefined
         : `${left} ${expr.operator} ${right}`;
     }
+    case "FunctionCallExpression": {
+      // A standard function or conversion with positional arguments
+      // (`LTIME_TO_TIME(LTIME#4s)`): a consumer resolves it the same way
+      if (
+        expr.instance !== undefined ||
+        expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
+        (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
+          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+      ) {
+        return undefined;
+      }
+      const args = expr.arguments.map((a) =>
+        serializeInitialValue(a.value, constant),
+      );
+      return args.some((a) => a === undefined)
+        ? undefined
+        : `${expr.functionName}(${args.join(", ")})`;
+    }
     default:
       return undefined;
+  }
+}
+
+/** An ARRAY TYPE's default list (`[11, 12]`, nested lists too) as ST text; undefined for anything else. */
+function serializeArrayDefault(
+  expr: Expression,
+  constant: (name: string) => string | undefined,
+): string | undefined {
+  if (expr.kind !== "ArrayLiteralExpression") {
+    return serializeInitialValue(expr, constant);
+  }
+  if (expr.fill === true || expr.fillRest !== undefined) return undefined;
+  const parts = expr.elements.map((e) => serializeArrayDefault(e, constant));
+  return parts.some((p) => p === undefined)
+    ? undefined
+    : `[${parts.join(", ")}]`;
+}
+
+/** The standard functions and conversions a serialized default may call. */
+const STD_FUNCTIONS = new StdFunctionRegistry();
+
+/**
+ * An LTIME constant expression, also through the library's own LTIME
+ * CONSTANTs (`KTC`, `-KTC`, `(KTC)`).
+ */
+function isLtimeDefault(expr: Expression, ast: CompilationUnit): boolean {
+  if (isLtimeConstantExpression(expr)) return true;
+  switch (expr.kind) {
+    case "ParenthesizedExpression":
+      return isLtimeDefault(expr.expression, ast);
+    case "UnaryExpression":
+      return (
+        (expr.operator === "-" || expr.operator === "+") &&
+        isLtimeDefault(expr.operand, ast)
+      );
+    case "VariableExpression": {
+      if (
+        expr.subscripts.length > 0 ||
+        expr.fieldAccess.length > 0 ||
+        expr.isDereference
+      ) {
+        return false;
+      }
+      const upper = expr.name.toUpperCase();
+      return ast.globalVarBlocks.some(
+        (b) =>
+          b.isConstant &&
+          b.declarations.some(
+            (d) =>
+              d.names.some((n) => n.toUpperCase() === upper) &&
+              (d.type.referenceKind ?? "none") === "none" &&
+              d.type.arrayDimensions === undefined &&
+              aliasElementary(d.type.name, ast) === "LTIME",
+          ),
+      );
+    }
+    default:
+      return false;
   }
 }
 
@@ -701,19 +780,29 @@ function emptyManifest(options: {
  * interface identically — the native path differs only in what it adds
  * afterwards (`implementation`, `sourceFile`).
  */
-function buildFBEntry(fb: {
-  name: string;
-  varBlocks: Array<{
-    blockType: string;
-    declarations: Array<{ names: string[]; type: TypeReference }>;
-  }>;
-}): LibraryFBEntry {
+function buildFBEntry(
+  fb: {
+    name: string;
+    varBlocks: Array<{
+      blockType: string;
+      declarations: Array<{ names: string[]; type: TypeReference }>;
+    }>;
+  },
+  ctx?: MemberManglingContext,
+): LibraryFBEntry {
+  // With the block's mangling inputs, a renamed member records its C++ name
   const varsOfBlock = (blockType: string): LibraryVarType[] =>
     fb.varBlocks
       .filter((b) => b.blockType === blockType)
       .flatMap((b) =>
         b.declarations.flatMap((d) =>
-          d.names.map((n) => serializeVarType(n, d.type)),
+          d.names.map((n) => {
+            const entry = serializeVarType(n, d.type);
+            const cppName =
+              ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
+            if (cppName !== n) entry.cppName = cppName;
+            return entry;
+          }),
         ),
       );
 
@@ -1044,33 +1133,15 @@ export function compileLibrary(
 
   // Mangling inputs, computed once against THIS compilation unit — the only
   // place that knows which of its type names are user-defined and which
-  // interface methods each block implements. See serializeLocal().
+  // member functions each block's class has. See serializeLocal().
   const userTypes = userDefinedTypeNames(ast);
   const shadowingNames = typeShadowingMemberNames(ast);
-  const ifaceMethods = new Map<string, Set<string>>();
-  {
-    const byInterface = new Map<string, Set<string>>();
-    for (const iface of ast.interfaces) {
-      byInterface.set(
-        iface.name.toUpperCase(),
-        new Set(iface.methods.map((m) => m.name.toUpperCase())),
-      );
-    }
-    for (const fb of ast.functionBlocks) {
-      if (!fb.implements || fb.implements.length === 0) continue;
-      const methods = new Set<string>();
-      for (const name of fb.implements) {
-        for (const m of byInterface.get(name.toUpperCase()) ?? [])
-          methods.add(m);
-      }
-      if (methods.size > 0) ifaceMethods.set(fb.name.toUpperCase(), methods);
-    }
-  }
+  const memberFunctions = memberFunctionNamesByFB(ast);
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
     isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
-    interfaceMethods: ifaceMethods.get(fb.name.toUpperCase()),
+    memberFunctions: memberFunctions.get(fb.name.toUpperCase()),
     shadowingNames,
   });
 
@@ -1121,7 +1192,7 @@ export function compileLibrary(
         tagDocumentation(
           tagCategory(
             {
-              ...buildFBEntry(fb),
+              ...buildFBEntry(fb, manglingCtx(fb)),
               ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                 ? { inoutByReference: true as const }
                 : {}),
@@ -1184,6 +1255,25 @@ export function compileLibrary(
         Object.assign(entry, arrayAliasShape(t.definition, ast));
       }
       Object.assign(entry, aliasBase(t.definition));
+      if (t.definition.kind === "SubrangeDefinition") {
+        const low = exactIntegerValue(t.definition.lowerBound);
+        if (low !== undefined) entry.subrangeLow = low.toString();
+        // A subrange's own default (`INT(4..8) := 6`), where its variables start
+        const text =
+          t.defaultValue !== undefined
+            ? serializeInitialValue(t.defaultValue, (name) =>
+                libraryConstantText(name, ast, 0),
+              )
+            : undefined;
+        if (text !== undefined) entry.defaultValue = text;
+      }
+      // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
+      if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
+        const text = serializeArrayDefault(t.defaultValue, (name) =>
+          libraryConstantText(name, ast, 0),
+        );
+        if (text !== undefined) entry.defaultValue = text;
+      }
       // An alias TYPE's own default, so a consumer's variables start at it
       if (t.definition.kind === "TypeReference" && t.defaultValue) {
         let text =
@@ -1195,7 +1285,7 @@ export function compileLibrary(
         // variables are
         if (
           text !== undefined &&
-          isLtimeConstantExpression(t.defaultValue) &&
+          isLtimeDefault(t.defaultValue, ast) &&
           aliasElementary(t.definition.name, ast) === "TIME"
         ) {
           text = `LTIME_TO_TIME(${text})`;

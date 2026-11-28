@@ -3206,6 +3206,8 @@ export class SemanticAnalyzer {
   ): void {
     if (!decl.initialValue) return;
     if (decl.initialValue.kind !== "ArrayLiteralExpression") return;
+    // The element default every element takes (type-defaults), not a written list
+    if (decl.initialValue.fill === true) return;
     const shape = resolveArrayShape(decl.type, ast);
     if (!shape) return;
     this.checkArrayLiteralShape(
@@ -4340,47 +4342,26 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A variable named like a METHOD of the same block: one C++ class member
-   * cannot be both, so refused. One named like a method of an interface the
-   * block implements is renamed in C++ (member-mangling.ts) and accepted; a
-   * VAR_EXTERNAL is no member and is left alone.
+   * A PROGRAM variable named like one of its METHODs: one C++ class member
+   * cannot be both, so refused. An FB variable named like a member function of
+   * its class (own, inherited or interface METHOD) is renamed in C++
+   * (member-mangling.ts) and accepted; a VAR_EXTERNAL is no member. A METHOD
+   * named like a variable the FB inherits is accepted too: codegen reaches
+   * the variable qualified by its base.
    */
   private validateMethodNameCollisions(ast: CompilationUnit): void {
-    const interfaceMethods = new Map(
-      ast.interfaces.map((i) => [
-        i.name.toUpperCase(),
-        new Set(i.methods.map((m) => m.name.toUpperCase())),
-      ]),
-    );
-    const owners: {
-      kind: string;
-      name: string;
-      varBlocks: VarBlock[];
-      methods: MethodDeclaration[];
-      implements?: string[];
-    }[] = [
-      ...ast.functionBlocks.map((f) => ({ ...f, kind: "FUNCTION_BLOCK" })),
-      ...ast.programs.map((p) => ({ ...p, kind: "PROGRAM" })),
-    ];
-    for (const owner of owners) {
+    for (const owner of ast.programs) {
       const methods = new Map(
         owner.methods.map((m) => [m.name.toUpperCase(), m.name]),
       );
-      // Renamed by the member-mangling rule: methods of directly implemented interfaces
-      const renamed = new Set(
-        (owner.implements ?? []).flatMap((i) => [
-          ...(interfaceMethods.get(i.toUpperCase()) ?? []),
-        ]),
-      );
       for (const block of owner.varBlocks) {
+        if (block.blockType === "VAR_EXTERNAL") continue;
         for (const decl of block.declarations) {
           for (const n of decl.names) {
             const method = methods.get(n.toUpperCase());
             if (method === undefined) continue;
-            if (block.blockType === "VAR_EXTERNAL") continue;
-            if (renamed.has(n.toUpperCase())) continue;
             this.addError(
-              `Variable '${n}' in ${owner.kind} '${owner.name}' has the same name as method '${method}'`,
+              `Variable '${n}' in PROGRAM '${owner.name}' has the same name as method '${method}'`,
               decl.sourceSpan.startLine,
               decl.sourceSpan.startCol,
               decl.sourceSpan.file,

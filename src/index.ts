@@ -51,6 +51,7 @@ import type {
   RefExpression,
   RefAssignStatement,
 } from "./frontend/ast.js";
+import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
@@ -58,6 +59,7 @@ import { resolveArrayBounds } from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
+import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
 import { lowerPlatformTypes } from "./semantic/platform-types.js";
 import {
@@ -71,7 +73,10 @@ import {
 } from "./semantic/implicit-parameters.js";
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import { lowerLibraryNamespaces } from "./semantic/library-namespaces.js";
-import { applyTypeDefaults } from "./frontend/type-defaults.js";
+import {
+  applyTypeDefaults,
+  type ArrayShape,
+} from "./frontend/type-defaults.js";
 import { libraryTypeDefault } from "./library/library-methods.js";
 import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
@@ -1350,6 +1355,7 @@ function runPipeline(
     }
     // Actions first, so lowerInlineTypes qualifies inline enum members in
     // action bodies as it does in the owner's methods.
+    const locateSuperArgument = sourceNameLocator(sourcesByFile);
     const loweringErrors = [
       // First: a qualified library name is its bare name for every pass after.
       ...lowerLibraryNamespaces(ast, mergedOptions.libraries ?? [], {
@@ -1396,10 +1402,39 @@ function runPipeline(
             },
           })
         : []),
-      ...resolveArrayBounds(ast, mergedOptions.globalConstants ?? {}),
+      ...resolveArrayBounds(
+        ast,
+        mergedOptions.globalConstants ?? {},
+        new Set(
+          (mergedOptions.libraries ?? []).flatMap((a) =>
+            (a.manifest.globals ?? [])
+              .filter((g) => g.constant === true)
+              .map((g) => g.name.toUpperCase()),
+          ),
+        ),
+      ),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
       ...lowerAccessorLocals(ast),
+      ...lowerSuperCallArguments(
+        ast,
+        (upper) => {
+          for (const a of mergedOptions.libraries ?? []) {
+            const fb = a.manifest.functionBlocks.find(
+              (f) => f.name.toUpperCase() === upper,
+            );
+            if (fb === undefined) continue;
+            return {
+              inputs: fb.inputs.map((v) => v.name),
+              outputs: fb.outputs.map((v) => v.name),
+              inouts: fb.inouts.map((v) => v.name),
+              extends: fb.extends,
+            };
+          }
+          return undefined;
+        },
+        (name, span) => locateSuperArgument(name, span).spelling,
+      ),
       ...lowerInlineTypes(ast),
     ];
     lowerReferenceArrayAliases(ast);
@@ -1697,12 +1732,45 @@ function runPipeline(
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
   aliasTargets: Map<string, string>;
+  arrays: Map<string, ArrayShape>;
+  subrangeLows: Map<string, Expression>;
 } {
   const defaults = new Map<string, Expression>();
   const aliasTargets = new Map<string, string>();
+  const arrays = new Map<string, ArrayShape>();
+  const subrangeLows = new Map<string, Expression>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
       const key = t.name.toUpperCase();
+      if (
+        t.kind === "alias" &&
+        t.arrayDimensions !== undefined &&
+        t.elementTypeName !== undefined &&
+        !arrays.has(key)
+      ) {
+        arrays.set(key, {
+          dims: t.arrayDimensions.map((d) =>
+            d.end >= d.start ? d.end - d.start + 1 : undefined,
+          ),
+          element: t.elementTypeName.toUpperCase(),
+        });
+      }
+      if (typeof t.subrangeLow === "string" && !subrangeLows.has(key)) {
+        subrangeLows.set(key, integerLiteralExpression(t.subrangeLow));
+      }
+      // A subrange's or ARRAY type's own default (no baseType is recorded for those)
+      if (
+        typeof t.defaultValue === "string" &&
+        !defaults.has(key) &&
+        (typeof t.subrangeLow === "string" || t.arrayDimensions !== undefined)
+      ) {
+        const base =
+          t.arrayDimensions !== undefined && t.elementTypeName !== undefined
+            ? `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${t.elementTypeName}`
+            : "LINT";
+        const value = libraryTypeDefault(t.name, base, t.defaultValue);
+        if (value !== undefined) defaults.set(key, value);
+      }
       if (t.kind !== "alias" || typeof t.baseType !== "string") continue;
       if (!aliasTargets.has(key)) {
         aliasTargets.set(key, t.baseType.toUpperCase());
@@ -1712,7 +1780,28 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
       if (value !== undefined) defaults.set(key, value);
     }
   }
-  return { defaults, aliasTargets };
+  return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** The integer literal of decimal `text` (negated when below 0), as the AST builder writes one. */
+function integerLiteralExpression(text: string): Expression {
+  const negative = text.startsWith("-");
+  const digits = negative ? text.slice(1) : text;
+  const literal: Expression = {
+    kind: "LiteralExpression",
+    sourceSpan: createDefaultSourceSpan(),
+    literalType: "INT",
+    value: Number(digits),
+    rawValue: digits,
+  };
+  return negative
+    ? {
+        kind: "UnaryExpression",
+        sourceSpan: createDefaultSourceSpan(),
+        operator: "-",
+        operand: literal,
+      }
+    : literal;
 }
 
 export function compile(

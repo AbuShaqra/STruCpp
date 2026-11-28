@@ -98,7 +98,10 @@ function debug(
   });
   expect(r.errors).toEqual([]);
   return {
-    leaves: (r.debugMap?.leaves ?? []).map((l) => `${l.path} ${l.type}`),
+    leaves: (r.debugMap?.leaves ?? []).map(
+      (l) =>
+        `${l.path} ${l.type}${l.maxLength !== undefined ? ` n=${l.maxLength}` : ""}`,
+    ),
     skipped: r.warnings
       .map((w) => w.message)
       .filter((m) => m.includes("not debuggable"))
@@ -168,33 +171,38 @@ describe("library STRING lengths in the manifest", () => {
     });
   });
 
-  it("leaves a library's STRING(20) out of the debug table instead of addressing it as 254", () => {
+  it("lists a library's STRING(20) at its length, not addressed as 254", () => {
     const d = debug(MEMBERS, { libraries: [library()] });
-    expect(d.skipped).toEqual(["I.FB.SIN20", "I.FB.SOUT20", "I.REC.S20"]);
+    expect(d.skipped).toEqual([]);
     expect(d.leaves).toEqual([
+      "I.FB.SIN20 STRING n=20",
       "I.FB.SIN254 STRING",
       "I.FB.SINPLAIN STRING",
+      "I.FB.SOUT20 STRING n=20",
+      "I.REC.S20 STRING n=20",
       "I.REC.S254 STRING",
       "I.REC.PLAIN STRING",
     ]);
   });
 
-  it("keeps an 80-character library's STRING(254) members in the debug table", () => {
+  it("keeps an 80-character library's STRING(254) members at 254 and the others at their length", () => {
     const d = debug(MEMBERS, {
       libraries: [library(["+string_default_80"])],
       features: ["+string_default_80"],
     });
-    expect(d.leaves).toEqual(["I.FB.SIN254 STRING", "I.REC.S254 STRING"]);
-    expect(d.skipped).toEqual([
-      "I.FB.SIN20",
-      "I.FB.SINPLAIN",
-      "I.FB.SOUT20",
-      "I.REC.S20",
-      "I.REC.PLAIN",
+    expect(d.leaves).toEqual([
+      "I.FB.SIN20 STRING n=20",
+      "I.FB.SIN254 STRING",
+      "I.FB.SINPLAIN STRING n=80",
+      "I.FB.SOUT20 STRING n=20",
+      "I.REC.S20 STRING n=20",
+      "I.REC.S254 STRING",
+      "I.REC.PLAIN STRING n=80",
     ]);
+    expect(d.skipped).toEqual([]);
   });
 
-  it("keeps a STRING(NAME) member whose constant is 254 in the debug table", () => {
+  it("keeps a STRING(NAME) member whose constant is 254 in the debug table, another at its value", () => {
     const lib = compileStlib(
       [
         {
@@ -220,16 +228,8 @@ END_FUNCTION_BLOCK
     const d = debug("PROGRAM Main\nVAR fb : FB_C; END_VAR\nEND_PROGRAM\n", {
       libraries: [loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)))],
     });
-    expect(d.leaves).toEqual(["I.FB.S STRING"]);
-    expect(d.skipped).toEqual(["I.FB.T"]);
-    const warning = compile(
-      "PROGRAM Main\nVAR fb : FB_C; END_VAR\nEND_PROGRAM\n" + CONFIG,
-      {
-        headerFileName: "generated.hpp",
-        libraries: [loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)))],
-      },
-    ).warnings.find((w) => w.message.startsWith("I.FB.T "))?.message;
-    expect(warning).toContain("declared STRING(SHORT_LENGTH = 16)");
+    expect(d.leaves).toEqual(["I.FB.S STRING", "I.FB.T STRING n=16"]);
+    expect(d.skipped).toEqual([]);
   });
 
   it("binds a library global of the parameter's length to a VAR_IN_OUT without a copy", () => {
