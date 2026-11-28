@@ -15,10 +15,12 @@
  *      a declaration of the same scope uses (`s3 : STRING(3)` next to
  *      `a : S3`): see {@link typeShadowingMemberNames}.
  *
- *   2. **The member's name matches an interface method the owning FB
- *      implements.** `VAR Start : BOOL` inside a `FUNCTION_BLOCK ... IMPLEMENTS
- *      IMotor` that declares `METHOD Start` would otherwise redeclare the method
- *      as a data member.
+ *   2. **The member's name matches a METHOD the owning FB declares, or one of
+ *      an interface it implements** ({@link memberFunctionNamesByFB}). `VAR
+ *      Start : BOOL` beside `METHOD Start` would otherwise redeclare the method
+ *      as a data member. A member named like an inherited METHOD keeps its name
+ *      (a base, a library's in particular, is compiled without knowing it);
+ *      codegen calls that METHOD qualified by the base declaring it.
  *
  * Every emitter that writes or addresses a member has to agree, because they all
  * name the same C++ entity: the class definition (`codegen` / `type-codegen`),
@@ -75,17 +77,54 @@ export interface MemberManglingContext {
   isUserDefinedType(typeName: string): boolean;
 
   /**
-   * Upper-cased method names of every interface implemented by the type that
-   * *declares* the member — not the member's own type. Omitted where the caller
-   * has no owner in hand, which skips that check rather than guessing.
+   * Upper-cased member function names of the type that *declares* the member —
+   * not the member's own type ({@link memberFunctionNamesByFB}). Omitted where
+   * the caller has no owner in hand, which skips that check rather than guessing.
    */
-  interfaceMethods?: ReadonlySet<string> | undefined;
+  memberFunctions?: ReadonlySet<string> | undefined;
 
   /**
    * Upper-cased member names that hide a user type their scope uses
    * ({@link typeShadowingMemberNames}). Omitted where unknown.
    */
   shadowingNames?: ReadonlySet<string> | undefined;
+}
+
+/**
+ * FB type name (upper case) → upper-cased names of the member functions its
+ * members are renamed by: the METHODs it declares (lowered actions included)
+ * and those of the interfaces it implements, interface bases included. Every
+ * FB of the AST has an entry.
+ */
+export function memberFunctionNamesByFB(
+  ast: CompilationUnit,
+): Map<string, Set<string>> {
+  const interfaces = new Map(
+    ast.interfaces.map((i) => [i.name.toUpperCase(), i]),
+  );
+  const addInterface = (
+    names: Set<string>,
+    upper: string,
+    seen: Set<string>,
+  ): void => {
+    const iface = interfaces.get(upper);
+    if (iface === undefined || seen.has(upper)) return;
+    seen.add(upper);
+    for (const m of iface.methods) names.add(m.name.toUpperCase());
+    for (const base of iface.extends ?? []) {
+      addInterface(names, base.toUpperCase(), seen);
+    }
+  };
+  const result = new Map<string, Set<string>>();
+  for (const fb of ast.functionBlocks) {
+    const names = new Set(fb.methods.map((m) => m.name.toUpperCase()));
+    const seen = new Set<string>();
+    for (const i of fb.implements ?? []) {
+      addInterface(names, i.toUpperCase(), seen);
+    }
+    result.set(fb.name.toUpperCase(), names);
+  }
+  return result;
 }
 
 /** The declarations of one scope: each type used, with the name it declares. */
@@ -190,7 +229,7 @@ export function needsMemberMangling(
   // declaration: the member would hide the type there.
   if (ctx.shadowingNames?.has(upperMember) === true) return true;
 
-  return ctx.interfaceMethods?.has(upperMember) === true;
+  return ctx.memberFunctions?.has(upperMember) === true;
 }
 
 /** The member's C++ name: {@link needsMemberMangling} applied. */
