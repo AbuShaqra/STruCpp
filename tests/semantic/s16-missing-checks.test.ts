@@ -661,3 +661,24 @@ describe("SHL and SHR of a known non-negative signed constant (review)", () => {
     ]);
   });
 });
+
+describe("dereferences whose raw copy builds but runs wrong (review)", () => {
+  it("stay errors: a 32-bit date and time kind into LINT, an LDATE and a number", () => {
+    expect(
+      diags(
+        main(
+          "t : TIME; pt : POINTER TO TIME; ld : LDATE; pld : POINTER TO LDATE; li : LINT; i : INT; lt : LTIME; plt : POINTER TO LTIME;",
+          "pt := ADR(t); pld := ADR(ld); plt := ADR(lt);\nli := pt^;\ni := pld^;\nld := plt^;\nlt := pt^;",
+        ),
+      ),
+    ).toEqual({
+      errors: [
+        "4:7: Cannot assign TIME to LINT",
+        "5:6: Cannot assign LDATE to INT",
+        "6:7: Cannot assign LTIME to LDATE",
+      ],
+      // TIME into LTIME widens, as for the plain variable
+      warnings: [],
+    });
+  });
+});

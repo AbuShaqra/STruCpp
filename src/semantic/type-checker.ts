@@ -9392,7 +9392,7 @@ export class TypeChecker {
    * The errors of `v := p^` (see dereferencedValueType) past `before` are
    * warnings by default where the C++ builds anyway: a number, BOOL, bit
    * string, CHAR or 64-bit date and time kind into another (and LTIME into
-   * TIME). A STRING kind or a 32-bit date and time kind otherwise fails the
+   * TIME, a 32-bit date and time kind into LINT). A STRING kind or a 32-bit date and time kind otherwise fails the
    * C++ build and stays an error, as under iec-3 and --strict.
    */
   private softenDereferencedStore(
@@ -9416,10 +9416,11 @@ export class TypeChecker {
       this.stringKindOf(reached) === undefined &&
       (short32(to)
         ? to === "TIME" && from === "LTIME"
-        : !short32(from) || ["LTIME", "LDATE", "LTOD", "LDT"].includes(to)) &&
+        : !short32(from) ||
+          ["LTIME", "LDATE", "LTOD", "LDT", "LINT"].includes(to)) &&
       ELEMENTARY_TYPES[to] !== undefined &&
       ELEMENTARY_TYPES[from] !== undefined;
-    if (!builds) return;
+    if (!builds || dereferenceCopyRunsWrong(to, from)) return;
     for (const e of this.errors.splice(before)) {
       // `Cannot assign LTIME to INT`, softened: with the conversion that says what is meant
       const plain = /^Cannot assign ([A-Z_]+) to ([A-Z_]+)$/.exec(e.message);
@@ -17561,4 +17562,16 @@ function bitStringRange(
 /** The indefinite article of an integer or bit-string type name (`an INT`, `a WORD`, `an LWORD`). */
 function article(name: string): string {
   return /^(A|E|I|O|LW)/.test(name) ? "an" : "a";
+}
+
+/**
+ * `v := p^` pairs whose C++ builds but copies the raw value, which is not
+ * what the conversion gives (an LDATE counts days, the others their own
+ * unit): they stay errors, as they ran wrong.
+ */
+function dereferenceCopyRunsWrong(to: string, from: string): boolean {
+  if (to === "LDATE") return !["CHAR", "WCHAR", "DATE", "LTOD"].includes(from);
+  if (from === "LDATE") return !["BOOL", "CHAR", "WCHAR", "LTOD"].includes(to);
+  if (from === "DATE") return ["LDT", "LTIME", "LTOD", "LINT"].includes(to);
+  return to === "LINT" && ["DT", "TIME", "TOD"].includes(from);
 }
