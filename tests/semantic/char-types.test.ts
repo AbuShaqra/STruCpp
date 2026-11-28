@@ -212,7 +212,7 @@ END_PROGRAM
           headerFileName: "generated.hpp",
         });
         expect(r.errors.map((e) => e.message)).toEqual([
-          "Cannot assign STRING to MYC",
+          "Cannot assign STRING to MyC",
           "Cannot assign INT to CHAR",
           "Cannot assign STRING to WCHAR",
           "Cannot assign STRING to parameter 'c' of type CHAR",

@@ -4,7 +4,8 @@
  * Library namespaces (feature library_namespaces): a library's FUNCTIONs,
  * FBs, types, globals and enumeration values named through its namespace,
  * the feature off (refused, naming it) and under iec-3, the names it refuses,
- * and an archive without `stNamespace` (namespace from its name). g++ and run.
+ * an archive without `stNamespace` (namespace from its name) and a block that
+ * EXTENDS a library block through the namespace. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -162,6 +163,44 @@ END_PROGRAM
   });
 });
 
+/** A block extending FB_C through `base`, its own body using the inherited i and o. */
+const EXTENDS_USE = (
+  base: string,
+): string => `FUNCTION_BLOCK FB_D EXTENDS ${base}
+VAR_OUTPUT n : INT; END_VAR
+n := i * 3 + o + M();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : FB_D; r : INT; END_VAR
+d(i := 20);
+r := d.n * 10 + d.o;
+END_PROGRAM
+`;
+
+describe("EXTENDS a library block through its namespace", () => {
+  it("is the bare base with the feature, as C++ too", () => {
+    const build = (base: string) =>
+      compile(EXTENDS_USE(base), {
+        headerFileName: "g.hpp",
+        libraries: [...LIBS, loadStlibArchive(library())],
+        ...ON,
+      });
+    const qualified = build("my_lib.FB_C");
+    expect(qualified.errors).toEqual([]);
+    expect(qualified.cppCode).toBe(build("FB_C").cppCode);
+    expect(qualified.headerCode).toBe(build("FB_C").headerCode);
+  });
+
+  it("is refused once without the feature, and refused for a name the library lacks", () => {
+    expect(errorsOf(EXTENDS_USE("my_lib.FB_C"), library())).toEqual([
+      "1: Qualifying 'FB_C' by the namespace of library my-lib needs the feature library_namespaces",
+    ]);
+    expect(errorsOf(EXTENDS_USE("my_lib.FB_X"), library(), ON)[0]).toBe(
+      "1: Library my-lib (namespace 'my_lib') declares no 'FB_X'",
+    );
+  });
+});
+
 describe.skipIf(!hasGpp)("library namespaces — g++ e2e", () => {
   let tempDir: string;
   let pchPath: string;
@@ -202,6 +241,33 @@ int main() {
 
   it("takes a namespace in any letter case, and the one given at compile", () => {
     expect(run(library("MyLib"), "MYLIB", "libns_given")).toBe("566");
+  });
+
+  it("runs a block that EXTENDS a library block through its namespace", () => {
+    const result = compile(EXTENDS_USE("MY_LIB.FB_C"), {
+      headerFileName: "generated.hpp",
+      libraries: [...LIBS, loadStlibArchive(library())],
+      ...ON,
+    });
+    expect(result.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "libns_extends",
+      mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.R << std::endl;
+    return 0;
+}
+`,
+    });
+    // The derived body runs, not the base's: o stays 0, n = 20 * 3 + 0 + 0
+    expect(out).toBe("600");
   });
 
   it("derives the namespace of an archive written before stNamespace from its name", () => {

@@ -153,7 +153,10 @@ array, `handle_set` hands it to the force slot, and `handle_read` /
 with both locks held, the global's taken first (a global's lock may be held
 while the table lock is taken, never the reverse), and only while the slot
 still holds that variable and lock, so a write never uses a value a slot that
-was cleared, re-forced or reused no longer has. Without `STRUCPP_THREADED`
+was cleared, re-forced or reused no longer has. Only CONFIGURATION globals
+have such a lock: a file-level (GVL) global and a program instance's variable
+have none (`debug_leaf_lock` gives `nullptr`), so a debugger read, write or
+force of one is not serialized with the tasks that use it. Without `STRUCPP_THREADED`
 none of this is compiled. A hand-written debug table (as in the runtime's own
 tests) must define `void* debug_leaf_lock(uint8_t arr, uint16_t elem) noexcept`
 in `strucpp::debug` in a threaded build; returning `nullptr` is valid when no

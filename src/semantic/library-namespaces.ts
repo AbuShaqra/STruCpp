@@ -224,6 +224,25 @@ export function lowerLibraryNamespaces(
   for (const p of ast.programs) lowerNode(p, variableNames(p.varBlocks, p));
   for (const f of ast.functions) lowerNode(f, variableNames(f.varBlocks, f));
   for (const fb of ast.functionBlocks) {
+    // `EXTENDS NS.FB`: the base is a library block named through its namespace
+    const dot = fb.extends?.indexOf(".") ?? -1;
+    if (fb.extends !== undefined && dot > 0) {
+      const reported = errors.length;
+      const bare = resolve(
+        fb.extends.slice(0, dot),
+        fb.extends.slice(dot + 1),
+        fb.sourceSpan,
+        none,
+      );
+      if (bare !== undefined) fb.extends = bare;
+      // Refused for the feature only: the base is still that block, so its
+      // members are not reported again as undeclared
+      else if (!options.enabled && errors.length > reported) {
+        fb.extends = fb.extends.slice(dot + 1);
+      }
+    }
+  }
+  for (const fb of ast.functionBlocks) {
     lowerNode(fb, blockMemberNames(fb, ast, archives));
   }
   for (const a of ast.actions) lowerNode(a, none);

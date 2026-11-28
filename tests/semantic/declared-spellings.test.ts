@@ -204,3 +204,85 @@ describe("names in messages: parse errors on one long line", () => {
     );
   });
 });
+
+describe("names in messages: unquoted type names and cycle paths", () => {
+  it("re-spells the types of 'Cannot assign X to Y'", () => {
+    const r = compile(`TYPE
+  St_Point : STRUCT x : INT; END_STRUCT;
+  St_Other : STRUCT y : INT; END_STRUCT;
+  E_Mode : (Idle, Run);
+END_TYPE
+FUNCTION_BLOCK Fb_Motor
+VAR_INPUT p : St_Point; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR pt : St_Point; ot : St_Other; i : INT; m : Fb_Motor; e : E_Mode; END_VAR
+i := pt;
+ot := pt;
+m(p := ot);
+i := e;
+END_PROGRAM
+`);
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "Cannot assign St_Point to INT",
+      "Cannot assign St_Point to St_Other",
+      "Cannot assign St_Other to parameter 'p' of type St_Point",
+      "Cannot assign E_Mode to INT",
+    ]);
+  });
+
+  it("re-spells a cycle's path", () => {
+    const r = compile(`VAR_GLOBAL
+  gA : INT := gB;
+  gB : INT := gA;
+END_VAR
+PROGRAM Main
+VAR x : INT; END_VAR
+x := gA;
+END_PROGRAM
+`);
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "The initial values of the globals 'gA' and 'gB' depend on each other (gA -> gB -> gA)",
+    ]);
+    const s = compile(
+      `TYPE St_A EXTENDS St_B : STRUCT x : INT; END_STRUCT; END_TYPE
+TYPE St_B EXTENDS St_A : STRUCT y : INT; END_STRUCT; END_TYPE
+PROGRAM Main
+END_PROGRAM
+`,
+      { features: ["struct_extends"] },
+    );
+    expect(s.errors.map((e) => e.message)).toContain(
+      "Circular EXTENDS in STRUCT 'St_A': St_A EXTENDS St_B EXTENDS St_A",
+    );
+  });
+
+  it("leaves a name declared in two spellings, a quoted text and a typed literal", () => {
+    const r = compile(`TYPE St_P : STRUCT x : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB_X
+VAR st_p : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR pt : St_P; i : INT; END_VAR
+i := pt;
+END_PROGRAM
+`);
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "Cannot assign ST_P to INT",
+    ]);
+    const spellings = new Map<string, string | null>([["MOTOR", "Motor"]]);
+    const d = [
+      {
+        message: "Cannot assign 'MOTOR' to MOTOR#A: MOTOR",
+        line: 1,
+        column: 1,
+        severity: "error" as const,
+      },
+    ];
+    respellDiagnostics(d, {
+      spellings: () => spellings,
+      isLibraryMember: () => false,
+    });
+    expect(d[0]!.message).toBe("Cannot assign 'Motor' to MOTOR#A: MOTOR");
+  });
+});

@@ -172,9 +172,9 @@ END_PROGRAM
         opts.dialect === "iec-3" || opts.strict === true
           ? [
               "2:29: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
-              "2:51: Cannot assign LTIME to MYT without a conversion; use LTIME_TO_TIME",
+              "2:51: Cannot assign LTIME to MyT without a conversion; use LTIME_TO_TIME",
               "4:17: Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
-              "4:39: Cannot assign LTIME to MYT without a conversion; use LTIME_TO_TIME",
+              "4:39: Cannot assign LTIME to MyT without a conversion; use LTIME_TO_TIME",
             ]
           : [],
       );

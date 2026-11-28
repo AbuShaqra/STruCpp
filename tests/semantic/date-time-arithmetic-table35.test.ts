@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Date and time arithmetic follows IEC 61131-3 Table 30: TIME +/- TIME, an
+ * Date and time arithmetic follows IEC 61131-3 Table 35: TIME +/- TIME, an
  * instant +/- a TIME, TIME + an instant, the difference of two instants of
  * one kind, TIME * or / a number, TIME / TIME and TIME, TOD or DT MOD a TIME.
  * Any other form with a DATE, TOD or DT operand, and a number +/- a TIME,
@@ -72,7 +72,7 @@ const REFUSED: Array<[string, string, string, string]> = [
   ["lt := lt * lt;", "*", "LTIME", "LTIME"],
 ];
 
-describe("date and time arithmetic outside Table 30", () => {
+describe("date and time arithmetic outside Table 35", () => {
   for (const [label, opts] of MODES) {
     it(`refuses each form naming the allowed ones (${label})`, () => {
       const got = errors(REFUSED.map((f) => f[0]).join("\n"), opts);
@@ -84,7 +84,7 @@ describe("date and time arithmetic outside Table 30", () => {
       );
     });
 
-    it(`accepts the Table 30 forms (${label})`, () => {
+    it(`accepts the Table 35 forms (${label})`, () => {
       expect(
         errors(
           `t := t + T#1s; t := t - T#1s; t := T#2s - t;

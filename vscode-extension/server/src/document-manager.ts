@@ -609,9 +609,13 @@ export class DocumentManager {
             })),
           ];
         } else if (parseResult.testFile) {
+          // The source AST gives the checks that need it and the names as declared
           const testDiags = analyzeTestFile(
             parseResult.testFile,
             state.analysisResult.symbolTables,
+            state.analysisResult.ast,
+            undefined,
+            options.strict === true,
           );
           state.analysisResult.errors = [
             ...state.analysisResult.errors,

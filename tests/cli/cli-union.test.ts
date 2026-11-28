@@ -76,17 +76,36 @@ function run(args: string[]): { status: number; out: string; err: string } {
     });
     return { status: 0, out: stdout, err: "" };
   } catch (err: unknown) {
-    const e = err as { status?: number; stdout?: string; stderr?: string };
-    return { status: e.status ?? -1, out: e.stdout ?? "", err: e.stderr ?? "" };
+    const e = err as {
+      status?: number | null;
+      signal?: string | null;
+      stdout?: string;
+      stderr?: string;
+    };
+    // A killed child (timeout, out of memory) has no status but a signal
+    const signal = e.signal ? `killed by ${e.signal}` : "";
+    return {
+      status: e.status ?? -1,
+      out: e.stdout ?? "",
+      err: `${e.stderr ?? ""}${signal}`,
+    };
   }
 }
 
 /** `--check --json` diagnostics as `line:col message`. */
 function checkJson(args: string[]): { status: number; diags: string[] } {
   const r = run(["--check", "--json", ...args]);
-  const report = JSON.parse(r.out) as {
+  let report: {
     diagnostics: { line: number; column: number; message: string }[];
   };
+  try {
+    report = JSON.parse(r.out) as typeof report;
+  } catch {
+    // No report: the CLI died before printing one; name how
+    throw new Error(
+      `--check --json printed no report (status ${r.status}): ${r.err || r.out || "no output"}`,
+    );
+  }
   return {
     status: r.status,
     diags: report.diagnostics.map((d) => `${d.line}:${d.column} ${d.message}`),
@@ -169,7 +188,7 @@ describe("UNION and END_UNION as names", () => {
         status: 0,
         diags: [],
       });
-      const out = join(DIR, `names${flags.length}.cpp`);
+      const out = join(DIR, `names_${flags.join("").replace(/\W/g, "")}.cpp`);
       expect(run(["names.st", ...flags, "-o", out]).status).toBe(0);
       expect(existsSync(out)).toBe(true);
     });

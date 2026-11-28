@@ -8,7 +8,7 @@
  * machines (labels, jumps) alike.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { analyze, compile } from "../../src/index.js";
 import { transpileILSource } from "../../src/il/il-transpiler.js";
 
 const STRAIGHT = `FUNCTION_BLOCK FB_Il
@@ -121,5 +121,70 @@ END_FUNCTION_BLOCK
         (il + AFTER).split("\n").length,
       );
     }
+  });
+});
+
+describe("IL operator and codegen diagnostics", () => {
+  it("reports an operator's error at the instruction applying it", () => {
+    const src = `FUNCTION_BLOCK FB_Op
+VAR_INPUT a : INT; d : DATE; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+VAR s : STRING; END_VAR
+  LD a
+  ADD s
+  ST q
+  LD d
+  MUL 2
+  ST q
+  LD a
+  ADD 1
+  ADD undX
+  ST q
+END_FUNCTION_BLOCK
+`;
+    expect(
+      compile(src, { fileName: "il.st" }).errors.map(
+        (e) => `${e.line}:${e.column} ${e.message.slice(0, 44)}`,
+      ),
+    ).toEqual([
+      "6:7 Operator '+' does not apply to STRING; join ",
+      "9:7 Operator '*' does not apply to DATE and INT;",
+      "13:7 Undeclared variable 'undX'",
+    ]);
+  });
+
+  it("moves a codegen warning to its IL operand, in compile and analyze", () => {
+    const src = `FUNCTION_BLOCK FB_B
+VAR_IN_OUT x : INT; END_VAR
+x := x + 1;
+END_FUNCTION_BLOCK
+PROGRAM P1
+VAR_EXTERNAL g : INT; END_VAR
+VAR f : FB_B; END_VAR
+  CAL f(x :=   g)
+END_PROGRAM
+PROGRAM P2
+VAR_EXTERNAL g : INT; END_VAR
+g := g + 1;
+END_PROGRAM
+CONFIGURATION C
+VAR_GLOBAL g : INT; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK T2(INTERVAL := T#20ms, PRIORITY := 2);
+PROGRAM I1 WITH T1 : P1;
+PROGRAM I2 WITH T2 : P2;
+END_RESOURCE
+END_CONFIGURATION
+`;
+    const shared = (r: {
+      warnings: { line: number; column: number; message: string }[];
+    }): string[] =>
+      r.warnings
+        .filter((w) => w.message.includes("shared global 'g'"))
+        .map((w) => `${w.line}:${w.column} ${w.message.slice(0, 30)}`);
+    const want = ["8:7 VAR_IN_OUT 'x' refers to the s"];
+    expect(shared(compile(src, { fileName: "il.st" }))).toEqual(want);
+    expect(shared(analyze(src, { fileName: "il.st" }))).toEqual(want);
   });
 });

@@ -83,8 +83,8 @@ END_PROGRAM
       { headerFileName: "g.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign E_ST to INT",
-      "Cannot assign E_ST to INT",
+      "Cannot assign E_St to INT",
+      "Cannot assign E_St to INT",
     ]);
   });
 });

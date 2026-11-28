@@ -178,7 +178,7 @@ describe("interface-typed variables: refusals", () => {
   for (const mode of MODES) {
     it(`an FB that does not implement the interface, ${mode.name}`, () => {
       expect(messages(program("ia := p;"), mode.options)).toEqual([
-        `${BODY_LINE}:7 Cannot assign FB_PLAIN to IA: FB_PLAIN does not implement IA`,
+        `${BODY_LINE}:7 Cannot assign FB_Plain to IA: FB_Plain does not implement IA`,
       ]);
     });
   }
@@ -211,7 +211,7 @@ describe("interface-typed variables: refusals", () => {
 
   it("an FB that does not implement the interface into an input", () => {
     expect(messages(program("u(src := p);"), { dialect: "iec-3" })).toEqual([
-      `${BODY_LINE}:10 Cannot assign FB_PLAIN to IA: FB_PLAIN does not implement IA`,
+      `${BODY_LINE}:10 Cannot assign FB_Plain to IA: FB_Plain does not implement IA`,
     ]);
   });
 

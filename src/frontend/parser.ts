@@ -183,10 +183,14 @@ export class STParser extends CstParser {
         this.CONSUME(tokens.FINAL);
       });
       this.SUBRULE(this.identifierOrKeyword);
-      // Optional EXTENDS clause
+      // Optional EXTENDS clause; the base may be qualified (`NS.FB`, library_namespaces)
       this.OPTION2(() => {
         this.CONSUME(tokens.EXTENDS);
         this.CONSUME2(tokens.Identifier);
+        this.OPTION7(() => {
+          this.CONSUME(tokens.Dot);
+          this.CONSUME4(tokens.Identifier);
+        });
       });
       // Optional IMPLEMENTS clause
       this.OPTION3(() => {

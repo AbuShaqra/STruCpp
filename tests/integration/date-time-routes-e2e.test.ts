@@ -53,7 +53,7 @@ dt[5] := LINT_TO_DT(-2);
 dt[6] := CONCAT_DATE_TOD(CONCAT_DATE(1969, 12, 31), TOD#23:59:58);
 dt[7] := dt[2] + T#2s;
 dt[8] := DT#2024-02-29-12:00:00 + T#1d12h;
-(* Table 30 arithmetic of the 32-bit types *)
+(* Table 35 arithmetic of the 32-bit types *)
 tm[1] := DT#2024-03-01-00:00:00 - DT#2024-02-28-12:00:00;
 tm[2] := TOD#12:00:00 - TOD#11:59:59.250;
 tm[3] := D#2024-03-01 - D#2024-02-28;
