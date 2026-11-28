@@ -137,6 +137,57 @@ END_PROGRAM
     // a read before the call still sees the old value
     expected: "4 5 1 3",
   },
+  {
+    title: "a by-copy call copies back in place only where ST order is kept",
+    count: 13,
+    source: `FUNCTION SO : INT
+VAR_IN_OUT a : ARRAY[*] OF STRING; END_VAR
+a[0] := CONCAT(a[0], 'x');
+SO := 1;
+END_FUNCTION
+FUNCTION ADD2 : INT
+VAR_INPUT x, y : INT; END_VAR
+ADD2 := x * 10 + y;
+END_FUNCTION
+PROGRAM Main
+VAR s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11 : ARRAY[0..1] OF STRING(10);
+  b : BOOL; t : STRING; v : ARRAY[0..12] OF INT; END_VAR
+v[0] := MAX(LEN(s1[0]), SO(a := s1) - 1);
+v[1] := ADD2(x := LEN(s2[0]), y := SO(a := s2));
+v[2] := ADD2(LEN(s3[0]), SO(a := s3));
+v[3] := SO(a := s4) + LEN(s4[0]) + LEN(s4[0]);
+v[4] := SO(a := s5) + SO(a := s5) * 10 + LEN(s5[0]) * 100;
+b := LEN(s6[0]) < SO(a := s6); v[5] := BOOL_TO_INT(b);
+b := (LEN(s7[0]) = 0) AND (SO(a := s7) = 1); v[6] := BOOL_TO_INT(b);
+t := CONCAT(s8[0], INT_TO_STRING(SO(a := s8))); v[7] := LEN(t);
+v[8] := LIMIT(LEN(s9[0]), 0, SO(a := s9));
+v[9] := LEN(s10[0]) * SO(a := s10);
+v[10] := LEN(s11[0]) - SO(a := s11);
+v[11] := LEN(s11[0]);
+v[LEN(s1[0])] := SO(a := s1) + 100;
+END_PROGRAM
+`,
+    // A read before the call sees the old value, one after it the new one;
+    // through function arguments (v[0], v[1], v[2], v[7], v[8]) the copy-back
+    // stays after the statement. The last line stores into v[1] (index read before).
+    expected: "0 101 1 3 211 1 1 1 0 0 -1 1 0",
+  },
+  {
+    title: "a 2-D or 3-D ARRAY of an array TYPE with element defaults",
+    count: 5,
+    source: `TYPE T5 : INT := 5; END_TYPE
+TYPE ROW : ARRAY[0..1] OF T5; END_TYPE
+TYPE M2 : ARRAY[0..1, 0..1] OF ROW; END_TYPE
+TYPE ROWD : ARRAY[0..1] OF INT := [6, 7]; END_TYPE
+PROGRAM Main
+VAR m : M2; n : ARRAY[0..1, 0..1] OF ROW; o : ARRAY[0..1, 0..1, 0..1] OF ROWD;
+  v : ARRAY[0..4] OF INT; END_VAR
+v[0] := m[0, 0][0]; v[1] := m[1, 1][1]; v[2] := n[1, 0][1]; v[3] := n[0, 1][0];
+v[4] := o[1, 1, 1][1];
+END_PROGRAM
+`,
+    expected: "5 5 5 5 7",
+  },
 ];
 
 /** Print `v[0..count-1]` of Main, space-separated. */
@@ -256,5 +307,47 @@ END_TEST
     });
     expect(stdout).toContain("[PASS] not of a promoted bit string");
     expect(exitCode).toBe(0);
+  });
+
+  it("a library alias, subrange and ARRAY type start at their defaults", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE
+  LI : INT;
+  LSR : INT(3..9);
+  LNEG : INT(-4..9);
+  LT5 : INT := 5;
+  LROW : ARRAY[0..2] OF LT5;
+  LSROW : ARRAY[0..1] OF LSR;
+END_TYPE
+`,
+          fileName: "lt.st",
+        },
+      ],
+      { name: "LT", version: "1.0.0", namespace: "LT", globalConstants: {} },
+    );
+    expect(lib.errors).toEqual([]);
+    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    const r = compile(
+      `PROGRAM Main
+VAR pad : ARRAY[0..3] OF INT := [111, 222, 333, 444];
+  li : LI; lsr : LSR; lneg : LNEG; row : LROW; srow : LSROW; d : ARRAY[0..1] OF LSR; e : LROW := [1];
+  v : ARRAY[0..7] OF INT; END_VAR
+v[0] := li; v[1] := lsr; v[2] := lneg; v[3] := row[2]; v[4] := srow[1]; v[5] := d[1]; v[6] := e[0]; v[7] := e[2];
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [archive] },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "s16a_library_alias_init",
+      mainCode: mainPrinting(8),
+    });
+    expect(out.trim()).toBe("0 3 -4 5 3 3 1 5");
   });
 });

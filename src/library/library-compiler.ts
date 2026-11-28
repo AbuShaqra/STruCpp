@@ -121,6 +121,18 @@ function serializeInitialValue(
   }
 }
 
+/** The value of an integer literal, optionally negated; undefined otherwise. */
+function integerLiteral(e: Expression): number | undefined {
+  if (e.kind === "LiteralExpression" && e.literalType === "INT") {
+    return typeof e.value === "number" ? e.value : undefined;
+  }
+  if (e.kind === "UnaryExpression" && e.operator === "-") {
+    const v = integerLiteral(e.operand);
+    return v === undefined ? undefined : -v;
+  }
+  return undefined;
+}
+
 /** The standard functions and conversions a serialized default may call. */
 const STD_FUNCTIONS = new StdFunctionRegistry();
 
@@ -1246,6 +1258,10 @@ export function compileLibrary(
         Object.assign(entry, arrayAliasShape(t.definition, ast));
       }
       Object.assign(entry, aliasBase(t.definition));
+      if (t.definition.kind === "SubrangeDefinition") {
+        const low = integerLiteral(t.definition.lowerBound);
+        if (low !== undefined) entry.subrangeLow = low;
+      }
       // An alias TYPE's own default, so a consumer's variables start at it
       if (t.definition.kind === "TypeReference" && t.defaultValue) {
         let text =

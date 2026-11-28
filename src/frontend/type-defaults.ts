@@ -46,23 +46,31 @@ export function applyTypeDefaults(
   library?: {
     defaults: ReadonlyMap<string, Expression>;
     aliasTargets: ReadonlyMap<string, string>;
+    /** Library ARRAY types: elements per dimension and element type. */
+    arrays?: ReadonlyMap<string, ArrayShape>;
+    /** Library subrange types: their lower bound. */
+    subrangeLows?: ReadonlyMap<string, Expression>;
   },
 ): void {
   const defaults = new Map<string, Expression>(library?.defaults ?? []);
   /** Alias target of each type, for chains like `Celsius : Setpoint;`. */
   const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
+  const shapes: TypeShapes = {
+    defaults,
+    aliasTargets,
+    arrays: new Map(library?.arrays ?? []),
+    subrangeLows: new Map(library?.subrangeLows ?? []),
+    libraryArrays: new Set(library?.arrays?.keys() ?? []),
+  };
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
     defaults.delete(key);
     aliasTargets.delete(key);
+    shapes.arrays.delete(key);
+    shapes.subrangeLows.delete(key);
+    shapes.libraryArrays.delete(key);
   }
 
-  const shapes: TypeShapes = {
-    defaults,
-    aliasTargets,
-    arrays: new Map(),
-    subrangeLows: new Map(),
-  };
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
     if (td.defaultValue) defaults.set(key, td.defaultValue);
@@ -85,7 +93,13 @@ export function applyTypeDefaults(
       shapes.subrangeLows.set(key, def.lowerBound);
     }
   }
-  if (defaults.size === 0 && shapes.subrangeLows.size === 0) return;
+  if (
+    defaults.size === 0 &&
+    shapes.subrangeLows.size === 0 &&
+    shapes.arrays.size === 0
+  ) {
+    return;
+  }
 
   walkAST(unit, (node): boolean => {
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
@@ -129,9 +143,22 @@ interface TypeShapes {
   arrays: Map<string, ArrayShape>;
   /** Lower bound of each subrange TYPE with an integer-literal bound. */
   subrangeLows: Map<string, Expression>;
+  /** The ARRAY types of {@link arrays} a library declares. */
+  libraryArrays: Set<string>;
 }
 
-interface ArrayShape {
+/** The type `typeName` ends at through aliases, upper-cased. */
+function resolveName(typeName: string, shapes: TypeShapes): string {
+  let current = typeName.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return current;
+    current = target;
+  }
+  return current;
+}
+
+export interface ArrayShape {
   dims: Array<number | undefined>;
   element: string;
 }
@@ -249,8 +276,11 @@ function arrayFill(
   if (shape.dims.length > 3) return undefined;
   const element = elementDefault(shape.element, shapes, span, depth);
   if (element === undefined) return undefined;
-  // An element that is itself an ARRAY: one value per element, of that type
-  if (element.kind === "ArrayLiteralExpression" && shape.dims.length !== 1) {
+  // An element of a library ARRAY type: the checker does not know its shape
+  if (
+    element.kind === "ArrayLiteralExpression" &&
+    shapes.libraryArrays.has(resolveName(shape.element, shapes))
+  ) {
     return undefined;
   }
   return {

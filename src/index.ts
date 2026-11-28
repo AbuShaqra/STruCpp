@@ -50,6 +50,7 @@ import type {
   RefExpression,
   RefAssignStatement,
 } from "./frontend/ast.js";
+import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import { resolveArrayBounds } from "./semantic/array-bounds.js";
@@ -69,7 +70,10 @@ import {
 } from "./semantic/implicit-parameters.js";
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import { lowerLibraryNamespaces } from "./semantic/library-namespaces.js";
-import { applyTypeDefaults } from "./frontend/type-defaults.js";
+import {
+  applyTypeDefaults,
+  type ArrayShape,
+} from "./frontend/type-defaults.js";
 import { libraryTypeDefault } from "./library/library-methods.js";
 import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
@@ -1649,12 +1653,32 @@ function runPipeline(
 function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   defaults: Map<string, Expression>;
   aliasTargets: Map<string, string>;
+  arrays: Map<string, ArrayShape>;
+  subrangeLows: Map<string, Expression>;
 } {
   const defaults = new Map<string, Expression>();
   const aliasTargets = new Map<string, string>();
+  const arrays = new Map<string, ArrayShape>();
+  const subrangeLows = new Map<string, Expression>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
       const key = t.name.toUpperCase();
+      if (
+        t.kind === "alias" &&
+        t.arrayDimensions !== undefined &&
+        t.elementTypeName !== undefined &&
+        !arrays.has(key)
+      ) {
+        arrays.set(key, {
+          dims: t.arrayDimensions.map((d) =>
+            d.end >= d.start ? d.end - d.start + 1 : undefined,
+          ),
+          element: t.elementTypeName.toUpperCase(),
+        });
+      }
+      if (typeof t.subrangeLow === "number" && !subrangeLows.has(key)) {
+        subrangeLows.set(key, integerLiteralExpression(t.subrangeLow));
+      }
       if (t.kind !== "alias" || typeof t.baseType !== "string") continue;
       if (!aliasTargets.has(key)) {
         aliasTargets.set(key, t.baseType.toUpperCase());
@@ -1664,7 +1688,26 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
       if (value !== undefined) defaults.set(key, value);
     }
   }
-  return { defaults, aliasTargets };
+  return { defaults, aliasTargets, arrays, subrangeLows };
+}
+
+/** An integer literal `n` (negated when below 0), as the AST builder writes one. */
+function integerLiteralExpression(n: number): Expression {
+  const literal: Expression = {
+    kind: "LiteralExpression",
+    sourceSpan: createDefaultSourceSpan(),
+    literalType: "INT",
+    value: Math.abs(n),
+    rawValue: String(Math.abs(n)),
+  };
+  return n < 0
+    ? {
+        kind: "UnaryExpression",
+        sourceSpan: createDefaultSourceSpan(),
+        operator: "-",
+        operand: literal,
+      }
+    : literal;
 }
 
 export function compile(

@@ -2618,10 +2618,11 @@ export class TypeChecker {
   }
 
   /**
-   * MEMCPY to or from the address of a FUNCTION_BLOCK instance: the bytes
-   * there start with the instance's hidden dispatch data, not its first
-   * member, so the copy breaks the instance (a fault later). A warning, an
-   * error under --strict and iec-3.
+   * MEMCPY into the address of a FUNCTION_BLOCK instance from anything but
+   * an instance of the same FB: the bytes there start with the instance's
+   * hidden dispatch data, not its first member, so the copy breaks the
+   * instance (a fault later). Reading an instance's bytes breaks nothing. A
+   * warning, an error under --strict and iec-3.
    */
   private warnMemcpyOfFunctionBlock(
     expr: FunctionCallExpression,
@@ -2634,28 +2635,21 @@ export class TypeChecker {
         args.find((a) => a.name?.toUpperCase() === name) ??
         (args.every((a) => a.name === undefined) ? args[index] : undefined)
       )?.value;
-    const sides = [
-      [pick("DEST", 0), "into"],
-      [pick("SRC", 1), "from"],
-    ] as const;
-    const fbs = sides.map(([arg]) =>
-      arg === undefined ? undefined : this.addressedFbName(arg, scope),
-    );
+    const dest = pick("DEST", 0);
+    const src = pick("SRC", 1);
+    const fb =
+      dest === undefined ? undefined : this.addressedFbName(dest, scope);
+    if (fb === undefined) return;
     // One instance copied over another of its own type keeps its dispatch data
-    if (fbs[0] !== undefined && fbs[0] === fbs[1]) return;
-    for (const [i, [arg, role]] of sides.entries()) {
-      const fb = fbs[i];
-      if (fb === undefined) continue;
-      const message =
-        `MEMCPY ${role} an instance of FUNCTION_BLOCK '${fb}' copies its hidden ` +
-        `dispatch data as if it were its members and breaks the instance; copy its members instead`;
-      const span = arg!.sourceSpan;
-      if (this.strict || this.inOutErrors) {
-        this.addError(message, span.startLine, span.startCol, span.file);
-      } else {
-        this.addWarning(message, span.startLine, span.startCol, span.file);
-      }
-      return;
+    if (src !== undefined && this.addressedFbName(src, scope) === fb) return;
+    const message =
+      `MEMCPY into an instance of FUNCTION_BLOCK '${fb}' overwrites its hidden ` +
+      `dispatch data as if it were its members and breaks the instance; copy its members instead`;
+    const span = dest!.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
     }
   }
 
@@ -2704,6 +2698,14 @@ export class TypeChecker {
   ): boolean {
     const kind = target?.referenceKind ?? "none";
     if (target === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
+      return false;
+    }
+    // Only a pointer whose target is an interface (through aliases) reads an instance there
+    if (
+      (target.referenceChain?.length ?? 1) !== 1 ||
+      target.arrayDimensions !== undefined ||
+      this.interfaceNamed(this.aliasBase(target.name)) === undefined
+    ) {
       return false;
     }
     let v = value;

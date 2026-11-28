@@ -301,6 +301,9 @@ export interface LibraryTypeEntry {
   defaultValue?: string;
   /** Length of an alias of STRING(n) / WSTRING(n) (`baseType` STRING / WSTRING). */
   maxLength?: number | string;
+  /** The lower bound of a subrange TYPE (`TYPE R : INT(3..9)`) written as an
+   *  integer literal, where its variables start; absent otherwise and in older archives. */
+  subrangeLow?: number;
   /** Struct member fields (name + declared type), so a consuming compilation
    *  can type member access on a dependency struct (e.g. `MATH.PI`). Only set
    *  for `kind: "struct"` and `kind: "union"`; optional for backward compatibility.

@@ -874,6 +874,8 @@ export class CodeGenerator {
   /** Copy-out lines (no indent) of the statement being emitted, written after
    *  the call's value is computed (see hoistGlobalInOutCopies). */
   private pendingGlobalCopyOuts: string[] = [];
+  /** Binary operators whose operands are emitted in order (registerReadAfterCopyWraps), for the current statement. */
+  private sequencedBinaries = new Set<Expression>();
 
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
@@ -981,6 +983,8 @@ export class CodeGenerator {
   private libraryStructFieldTypes: Map<string, string> = new Map();
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
+  /** Lower bound of each library subrange TYPE whose archive records it. */
+  private librarySubrangeLows = new Map<string, number>();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -1922,10 +1926,14 @@ export class CodeGenerator {
       fields?: Array<{ name: string; type: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
+      subrangeLow?: number;
     }>,
   ): void {
     for (const t of types) {
       const nameUpper = t.name.toUpperCase();
+      if (typeof t.subrangeLow === "number") {
+        this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
+      }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
@@ -5709,6 +5717,7 @@ export class CodeGenerator {
     this.inOutBindExprs = outerBinds;
     for (const arg of hoisted) this.globalInOutTemps.delete(arg);
     for (const call of wrapped) this.globalInOutCallWraps.delete(call);
+    if (!isCompound) this.sequencedBinaries.clear();
     if (!isCompound) {
       this.recordLineMapping(stmt.sourceSpan.startLine, cppStartLine);
     }
@@ -6328,28 +6337,83 @@ export class CodeGenerator {
     calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
   ): Expression[] {
     const wrapped: Expression[] = [];
+    if (stmt.kind !== "AssignmentStatement") return wrapped;
     for (const { call, args } of calls) {
-      if (stmt.kind === "FunctionCallStatement" && stmt.call === call) {
-        continue;
-      }
       const names = new Set(args.map((a) => a.value.name.toUpperCase()));
-      let elsewhere = false;
-      const visit = (node: ASTNode): boolean => {
-        if (node === call) return false;
-        if (
-          node.kind === "VariableExpression" &&
-          names.has((node as VariableExpression).name.toUpperCase())
+      const isRead = (node: ASTNode): boolean =>
+        node !== call &&
+        node.kind === "VariableExpression" &&
+        names.has((node as VariableExpression).name.toUpperCase());
+      // A read in the target keeps the copy-back after the statement
+      if (this.findPath(stmt.target, isRead, call) !== undefined) continue;
+      const callPath = this.findPath(stmt.value, (n) => n === call, call);
+      if (callPath === undefined) continue;
+      const reads: ASTNode[][] = [];
+      this.collectPaths(stmt.value, isRead, call, [], reads);
+      if (reads.length === 0) continue;
+      // Each read meets the call at a binary operator, which is then
+      // emitted with its operands sequenced; any other meeting point (a
+      // function's arguments) keeps the copy-back after the statement.
+      const meets: BinaryExpression[] = [];
+      let ordered = true;
+      for (const path of reads) {
+        let i = 0;
+        while (
+          i < path.length &&
+          i < callPath.length &&
+          path[i] === callPath[i]
         ) {
-          elsewhere = true;
+          i++;
         }
-        return !elsewhere;
-      };
-      walkAST(stmt, visit);
-      if (!elsewhere) continue;
+        const lca = path[i - 1];
+        if (lca?.kind !== "BinaryExpression") {
+          ordered = false;
+          break;
+        }
+        meets.push(lca as BinaryExpression);
+      }
+      if (!ordered) continue;
+      for (const m of meets) this.sequencedBinaries.add(m);
       this.globalInOutCallWraps.set(call, args);
       wrapped.push(call);
     }
     return wrapped;
+  }
+
+  /** Nodes from `root` down to the first node `match` accepts, not entering `skip`; undefined when none. */
+  private findPath(
+    root: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+  ): ASTNode[] | undefined {
+    const found: ASTNode[][] = [];
+    this.collectPaths(root, match, skip, [], found);
+    return found[0];
+  }
+
+  /** Every path from `node` to a node `match` accepts, not entering `skip` (unless it matches). */
+  private collectPaths(
+    node: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+    prefix: ASTNode[],
+    out: ASTNode[][],
+  ): void {
+    const path = [...prefix, node];
+    if (match(node)) {
+      out.push(path);
+      return;
+    }
+    if (node === skip) return;
+    const children: ASTNode[] = [];
+    walkAST(node, (n) => {
+      if (n === node) return true;
+      children.push(n);
+      return false;
+    });
+    for (const child of children) {
+      this.collectPaths(child, match, skip, path, out);
+    }
   }
 
   /** Copy-in, call and copy-out as one expression (see registerGlobalInOutCallWraps). */
@@ -8363,7 +8427,22 @@ export class CodeGenerator {
   private generateBinaryExpression(expr: BinaryExpression): string {
     const left = this.generateExpression(expr.left);
     const right = this.generateExpression(expr.right);
+    // Operands evaluated left to right, as ST does: the right one holds a
+    // call whose by-copy argument the left one reads (registerReadAfterCopyWraps)
+    if (this.sequencedBinaries.has(expr)) {
+      const n = this.tempVarCounter++;
+      const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
+      return `[&]{ const auto& __sql${n} = ${left}; const auto& __sqr${n} = ${right}; return ${body}; }()`;
+    }
+    return this.binaryExpressionCpp(expr, left, right);
+  }
 
+  /** C++ for `expr` with its operands already emitted as `left` and `right`. */
+  private binaryExpressionCpp(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -11498,6 +11577,14 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32; depth++) {
       const td = this.ast?.types.find((t) => t.name.toUpperCase() === name);
       if (!td) {
+        // A library subrange starts at its lower bound, a library alias as its base
+        const low = this.librarySubrangeLows.get(name);
+        if (low !== undefined) return `{${low}}`;
+        const base = this.libraryAliasBases.get(name);
+        if (base !== undefined && base !== name) {
+          name = base;
+          continue;
+        }
         if (depth === 0 || name === "STRING" || name === "WSTRING") return "";
         return ELEMENTARY_TYPES[canonicalElementaryName(name)] ? "{}" : "";
       }
