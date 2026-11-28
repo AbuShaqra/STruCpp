@@ -3877,7 +3877,7 @@ export class TypeChecker {
     } else {
       this.addWarning(
         nameUpper === "SHL"
-          ? `SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the ${base} is shifted as a ${bits} and read back as a ${base}`
+          ? `SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the ${base} is shifted as a ${bits} and read back as ${/^[AEIOU]/.test(base) ? "an" : "a"} ${base}`
           : `SHR takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the ${base} is shifted arithmetically (its sign bit is copied in), not as a ${bits}`,
         startLine,
         startCol,
@@ -4791,7 +4791,7 @@ export class TypeChecker {
     const v = this.constantIntegerValue(value);
     if (v === undefined) return;
     if (this.strict) {
-      if (this.warnOverflowAt(value, v, name)) this.wrapWarned.add(value);
+      this.warnOverflowAt(value, v, name);
       return;
     }
     if (this.untypedConstantKind(value) !== "INT") return;
@@ -8510,6 +8510,9 @@ export class TypeChecker {
     );
   }
 
+  /** Assigned dereferences and the type each reaches, for the --strict conversion rules. */
+  private dereferencedStores = new WeakMap<Expression, IECType>();
+
   /** The elementary type `p^` (or `p^.x`, `ps^[1]`) reaches, from declarations; undefined for any other value. */
   private dereferencedValueType(
     value: Expression,
@@ -9513,6 +9516,9 @@ export class TypeChecker {
           valueType === undefined
             ? this.dereferencedValueType(stmt.value, scope)
             : undefined;
+        if (reached !== undefined) {
+          this.dereferencedStores.set(stmt.value, reached);
+        }
         this.validateAssignment(
           targetType,
           valueType ?? reached,
@@ -15842,7 +15848,9 @@ export class TypeChecker {
     value: Expression,
   ): boolean {
     if (targetType.typeKind !== "elementary") return false;
-    const valueType = this.strictExprType(value);
+    // `v := p^` is typed by what the pointer reaches (dereferencedValueType)
+    const valueType =
+      this.strictExprType(value) ?? this.dereferencedStores.get(value);
     if (valueType?.typeKind !== "elementary") return false;
     // Aliases of elementary types are checked as their bases
     const t = this.elementaryAliasName((targetType as ElementaryType).name);

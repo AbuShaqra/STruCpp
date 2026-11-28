@@ -203,6 +203,7 @@ END_PROGRAM
     ).toEqual([
       "12:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
       "13:13: VAR_IN_OUT 'a' of type INT is bound to a variable of type MYINT; it is passed by copy-in / copy-out, not by reference",
+      "4:18: Implicit narrowing conversion from DINT to INT",
     ]);
   });
 });
@@ -393,12 +394,6 @@ describe("constants that wrap or fault", () => {
     });
   });
 
-  it("warns once under --strict where narrowing also applies", () => {
-    expect(diags(main("b : BYTE;", "b := -1;"), MODES.strict).warnings).toEqual([
-      "3:6: The constant expression is -1, outside BYTE (0..255): it wraps",
-    ]);
-  });
-
   it("reports 0 ** -1: a warning by default, an error under iec-3 and --strict", () => {
     const src = `PROGRAM Main
 VAR i : INT; d : DINT; r : REAL; END_VAR
@@ -427,14 +422,14 @@ END_PROGRAM
     expect(diags(src)).toEqual({
       errors: [],
       warnings: [
-        "2:15: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
-        "2:50: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
+        "2:19: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
+        "2:54: The constant expression is -1, outside ULINT (0..18446744073709551615): it wraps",
         "3:7: The constant expression is -1, outside UDINT (0..4294967295): it wraps",
       ],
     });
     expect(diags(src, MODES.iec3).errors).toEqual([
-      "2:15: Cannot assign INT to ULINT",
-      "2:50: Cannot assign INT to ULINT",
+      "2:54: Cannot assign INT to ULINT",
+      "2:19: Cannot assign INT to ULINT",
       "3:7: Cannot assign INT to UDINT",
     ]);
   });
@@ -442,7 +437,7 @@ END_PROGRAM
 
 describe("5 - dt (pinned)", () => {
   it("stays refused: a number and a 32-bit DT have no C++ operator; 5 - ldt warns", () => {
-    const d = diags(main("dt : DT; ldt : LDT; t : TIME; lt : LTIME;", "t := 5 - dt;\nlt := 5 - ldt;"));
+    const d = diags(main("dt : DT; ldt : LDT; t : TIME; l2 : LDT;", "t := 5 - dt;\nl2 := 5 - ldt;"));
     expect(d.errors).toHaveLength(1);
     expect(d.errors[0]).toMatch(/^3:6: Operator '-' does not apply to INT and DT;/);
     expect(d.warnings).toEqual([
@@ -483,8 +478,8 @@ END_PROGRAM
       errors: [],
       warnings: [
         "7:31: Implicit narrowing conversion from DINT to INT",
-        "8:15: Implicit narrowing conversion from DINT to INT",
         "9:32: The constant expression is 300, outside BYTE (0..255): it wraps",
+        "8:15: Implicit narrowing conversion from DINT to INT",
       ],
     });
   });

@@ -101,7 +101,13 @@ END_PROGRAM
       const typed = label === "default" ? source : source.replace(shl, "");
       expect(diagnostics(typed, options)).toEqual({
         errors: [],
-        warnings: [],
+        // By default it builds, as the vendor extension, with a warning
+        warnings:
+          label === "default"
+            ? [
+                "11: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the SINT is shifted as a BYTE and read back as a SINT",
+              ]
+            : [],
       });
       const r = compile(typed, options);
       const body = r.ast!.programs[0]!.body;

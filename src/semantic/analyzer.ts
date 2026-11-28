@@ -1183,7 +1183,12 @@ export class SemanticAnalyzer {
     member: string,
   ): void {
     const span = expr.sourceSpan;
-    const text = this.options.sources?.get(span.file ?? "");
+    const text =
+      this.options.sources?.get(span.file ?? "") ??
+      (this.testFileSource !== undefined &&
+      (span.file ?? this.testFileSource.file) === this.testFileSource.file
+        ? this.testFileSource.text
+        : undefined);
     let parts = [expr.name, member];
     if (text !== undefined && span.endLine === span.startLine) {
       let start = 0;
@@ -8311,6 +8316,8 @@ export class SemanticAnalyzer {
    */
   /** The dialect a test file was parsed under, for the profiles a refusal names. */
   private testFileDialect: ResolvedDialect | undefined;
+  /** The test file being analyzed, for names as written in its messages. */
+  private testFileSource: { file: string; text: string } | undefined;
 
   analyzeTestFile(
     testFile: TestFile,
@@ -8320,6 +8327,10 @@ export class SemanticAnalyzer {
     this.errors = [];
     this.warnings = [];
     this.testFileDialect = testFile.dialect;
+    this.testFileSource =
+      testFile.source !== undefined
+        ? { file: testFile.fileName, text: testFile.source }
+        : undefined;
     this.symbolTables = sourceSymbolTables;
 
     // Build enum member map from source symbol tables for bare enum resolution

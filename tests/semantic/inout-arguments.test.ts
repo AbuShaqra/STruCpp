@@ -105,6 +105,8 @@ describe("arguments of VAR_IN_OUT parameters", () => {
     body: string;
     error: string;
     fallback: string;
+    /** Copied without a warning outside iec-3 (an alias of the parameter's own type). */
+    silent?: true;
   }> = [
     {
       what: "another elementary type",
@@ -119,6 +121,7 @@ describe("arguments of VAR_IN_OUT parameters", () => {
       body: "f(x := b);",
       error: "VAR_IN_OUT 'x' of type INT is bound to a variable of type T_AL",
       fallback: "it is passed by copy-in / copy-out, not by reference",
+      silent: true,
     },
     {
       what: "a STRING of another length",
@@ -157,7 +160,9 @@ describe("arguments of VAR_IN_OUT parameters", () => {
         it(`${c.what} (${mode.name})`, () => {
           const d = diagnostics(program(c.vars, c.body), mode.options);
           expect(d.errors).toEqual([]);
-          expect(d.warnings).toEqual([`1: ${c.error}; ${c.fallback}`]);
+          expect(d.warnings).toEqual(
+            c.silent ? [] : [`1: ${c.error}; ${c.fallback}`],
+          );
         });
       }
     }
