@@ -150,7 +150,7 @@ inline int64_t DIFF_DT(const IECVar<L_>& a, const IECVar<L_>& b) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// + and - on the 32-bit types (Table 30): a TOD, DT or DATE moved by a TIME,
+// + and - on the 32-bit types (Table 35): a TOD, DT or DATE moved by a TIME,
 // and the TIME between two of them, each modulo 2^32. A DT or DATE moved by a
 // TIME is the second or day that holds the resulting instant. A DATE moves by whole
 // days in its raw seconds, so a wrapped day before 1970 moves as on the PLC.

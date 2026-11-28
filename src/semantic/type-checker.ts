@@ -529,7 +529,7 @@ const SHORT_TEMPORAL_KIND: Readonly<Record<string, string>> = {
 };
 
 /** The number types a date or time meets in arithmetic (ANY_NUM and ANY_BIT but BOOL). */
-const TABLE30_NUMBERS: ReadonlySet<string> = new Set([
+const TABLE35_NUMBERS: ReadonlySet<string> = new Set([
   "SINT",
   "INT",
   "DINT",
@@ -546,8 +546,8 @@ const TABLE30_NUMBERS: ReadonlySet<string> = new Set([
   "LWORD",
 ]);
 
-/** The forms of date and time arithmetic IEC 61131-3 Table 30 allows. */
-const TABLE30_FORMS =
+/** The forms of date and time arithmetic IEC 61131-3 Table 35 allows. */
+const TABLE35_FORMS =
   "date and time arithmetic is TIME + or - TIME, DATE, TOD or DT + or - TIME, " +
   "TIME + DATE, TOD or DT, DT - DT, TOD - TOD or DATE - DATE (a TIME), " +
   "TIME * or / a number, TIME / TIME and TIME, TOD or DT MOD TIME " +
@@ -1077,7 +1077,7 @@ export class TypeChecker {
         name === "LTIME" ||
         (name !== "REAL" &&
           name !== "LREAL" &&
-          (this.isIntegerType(type) || TABLE30_NUMBERS.has(name)))
+          (this.isIntegerType(type) || TABLE35_NUMBERS.has(name)))
       ) {
         return;
       }
@@ -1379,7 +1379,7 @@ export class TypeChecker {
    * field default, an array or structure initializer, a global's initial
    * value) are refused as in a body: a mixed STRING/WSTRING comparison, a
    * negated TIME constant, MOD of a REAL or LREAL and the date and time
-   * operators of Tables 30 and 31. Operand types come from
+   * operators of Table 35. Operand types come from
    * literals, declared variables and types already resolved; nothing is
    * inferred anew.
    */
@@ -1399,10 +1399,10 @@ export class TypeChecker {
         }
         if (node.kind !== "BinaryExpression") return;
         const expr = node as BinaryExpression;
-        // Table 30/31 in a STRUCT field default or an initializer element
+        // Table 35 in a STRUCT field default or an initializer element
         this.withLeafOperandTypes(expr, scope, () => {
           if (!this.refuseTemporalOperands(expr, scope)) {
-            this.refuseTable30Operands(expr, scope);
+            this.refuseTable35Operands(expr, scope);
           }
         });
         this.markInitialMixedSignBitwise(expr, scope);
@@ -3383,7 +3383,7 @@ export class TypeChecker {
     }
 
     if (this.refuseTemporalOperands(expr, scope)) return undefined;
-    if (this.refuseTable30Operands(expr, scope)) return undefined;
+    if (this.refuseTable35Operands(expr, scope)) return undefined;
     this.requireStructCompare(expr, leftType, rightType, scope);
 
     if (leftType === undefined || rightType === undefined) {
@@ -3613,7 +3613,7 @@ export class TypeChecker {
     else if (expr.operator === "MOD" && this.temporalPeriodMod(expr, scope)) {
       type = leftType;
     }
-    // A TIME or LTIME times a number, in either order, is the duration (Table 30)
+    // A TIME or LTIME times a number, in either order, is the duration (Table 35)
     else if (
       expr.operator === "*" &&
       this.durationTimesNumber(leftType, rightType) !== undefined
@@ -3667,7 +3667,7 @@ export class TypeChecker {
     const base = (t: IECType): string =>
       canonicalElementaryName(this.aliasBase((t as ElementaryType).name));
     if (base(t1) !== "TIME" && base(t1) !== "LTIME") return undefined;
-    if (!TABLE30_NUMBERS.has(base(t2))) {
+    if (!TABLE35_NUMBERS.has(base(t2))) {
       // The duration is right: the factor or divisor is the wrong argument
       if (!this.durationArgumentRefused.has(expr)) {
         this.durationArgumentRefused.add(expr);
@@ -3699,7 +3699,7 @@ export class TypeChecker {
 
   /**
    * A number + or - an LTIME, LDATE, LTOD or LDT (in that type's unit, refused
-   * under iec-3 and --strict by refuseTable30Operands) is of the temporal
+   * under iec-3 and --strict by refuseTable35Operands) is of the temporal
    * type, whichever side the number is on.
    */
   private numberBesideLongTemporal(
@@ -3714,7 +3714,7 @@ export class TypeChecker {
         : "";
     const l = name(leftType);
     const r = name(rightType);
-    if (TABLE30_NUMBERS.has(l) && TEMPORAL_ANY_NAMES.has(r)) {
+    if (TABLE35_NUMBERS.has(l) && TEMPORAL_ANY_NAMES.has(r)) {
       return TEMPORAL32_NAMES.has(r) ? undefined : rightType;
     }
     return undefined;
@@ -5129,7 +5129,7 @@ export class TypeChecker {
   }
 
   /**
-   * `-d` of a DATE, TOD or DT (or an L form): Table 30 has no negation of a
+   * `-d` of a DATE, TOD or DT (or an L form): Table 35 has no negation of a
    * point in time, and the C++ value wraps (`-D#2020-01-01` gave 2056-02-07).
    * Refused in every mode. True when refused.
    */
@@ -5145,7 +5145,7 @@ export class TypeChecker {
       return false;
     }
     this.addError(
-      `Unary '-' does not apply to ${name}: a date or time of day has no negation (IEC 61131-3 Table 30)`,
+      `Unary '-' does not apply to ${name}: a date or time of day has no negation (IEC 61131-3 Table 35)`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
@@ -5306,8 +5306,8 @@ export class TypeChecker {
         : "";
     const duration = (t: IECType): boolean =>
       name(t) === "TIME" || name(t) === "LTIME";
-    if (duration(left) && TABLE30_NUMBERS.has(name(right))) return left;
-    if (duration(right) && TABLE30_NUMBERS.has(name(left))) return right;
+    if (duration(left) && TABLE35_NUMBERS.has(name(right))) return left;
+    if (duration(right) && TABLE35_NUMBERS.has(name(left))) return right;
     return undefined;
   }
 
@@ -5365,7 +5365,7 @@ export class TypeChecker {
   }
 
   /**
-   * Date and time arithmetic outside IEC 61131-3 Table 30, in every mode:
+   * Date and time arithmetic outside IEC 61131-3 Table 35, in every mode:
    * `+` and `-` other than TIME +/- TIME, an instant +/- a TIME, a TIME + an
    * instant and the difference of two instants of one kind, so also a number
    * +/- a TIME, DATE, TOD or DT; an instant in `*`, `/` or `**`, or in MOD
@@ -5373,7 +5373,7 @@ export class TypeChecker {
    * LDT and TOD or DT MOD a number build, and are refused under iec-3 and
    * --strict only. Long forms count as their short kind. True when refused.
    */
-  private refuseTable30Operands(expr: BinaryExpression, scope: Scope): boolean {
+  private refuseTable35Operands(expr: BinaryExpression, scope: Scope): boolean {
     const op = expr.operator;
     if (!["+", "-", "*", "/", "MOD", "**"].includes(op)) return false;
     if (expr.addressArithmetic === true) return false;
@@ -5388,8 +5388,8 @@ export class TypeChecker {
     if (lk === undefined && rk === undefined) return false;
     // The other operand must be a known number (not ANY, a STRING or a struct)
     if (
-      (lk === undefined && !TABLE30_NUMBERS.has(l)) ||
-      (rk === undefined && !TABLE30_NUMBERS.has(r))
+      (lk === undefined && !TABLE35_NUMBERS.has(l)) ||
+      (rk === undefined && !TABLE35_NUMBERS.has(r))
     ) {
       return false;
     }
@@ -5446,7 +5446,7 @@ export class TypeChecker {
     }
     this.refusedTemporalOperands.add(expr);
     this.addError(
-      `Operator '${op}' does not apply to ${l} and ${r}; ${TABLE30_FORMS}`,
+      `Operator '${op}' does not apply to ${l} and ${r}; ${TABLE35_FORMS}`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,

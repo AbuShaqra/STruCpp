@@ -679,16 +679,19 @@ export class ASTBuilder {
 
     // Check for EXTENDS clause
     let extendsName: string | undefined;
+    // A qualified base (`NS.FB`) takes two identifiers, joined by its Dot
+    const extendsIds = children.EXTENDS ? (children.Dot ? 2 : 1) : 0;
     if (children.EXTENDS) {
       // The identifier after EXTENDS is the first Identifier token
-      extendsName = allIdentifiers[0]?.image;
+      const ids = allIdentifiers.slice(0, extendsIds).map((t) => t.image);
+      if (ids.length > 0) extendsName = ids.join(".");
     }
 
     // Check for IMPLEMENTS clause (identifiers after IMPLEMENTS keyword)
     let implementsList: string[] | undefined;
     if (children.IMPLEMENTS) {
-      // Skip the EXTENDS identifier if present
-      const startIdx = extendsName ? 1 : 0;
+      // Skip the EXTENDS identifiers if present
+      const startIdx = extendsIds;
       const implNames = allIdentifiers.slice(startIdx).map((t) => t.image);
       if (implNames.length > 0) {
         implementsList = implNames;

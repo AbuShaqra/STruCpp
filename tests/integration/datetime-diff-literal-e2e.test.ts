@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * DT - DT, TOD - TOD and DATE - DATE are durations whether each side is a
- * variable or a typed literal (IEC 61131-3 Table 30): the result is stored
+ * variable or a typed literal (IEC 61131-3 Table 35): the result is stored
  * in a TIME (an LTIME for a long operand) and holds the difference in ms.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";

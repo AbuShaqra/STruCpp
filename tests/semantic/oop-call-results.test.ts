@@ -262,7 +262,7 @@ VAR one : I_S; n : INT; END_VAR
 n := one.State();
 END_PROGRAM
 `),
-    ).toEqual(Array(3).fill("Cannot assign E_ST to INT"));
+    ).toEqual(Array(3).fill("Cannot assign E_St to INT"));
   });
 });
 
@@ -289,7 +289,7 @@ END_FUNCTION
         ),
       ).toEqual([
         "Cannot assign TIME to INT",
-        "Cannot assign E_ST to INT",
+        "Cannot assign E_St to INT",
         "Cannot assign TIME to S",
       ]);
     });

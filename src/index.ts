@@ -46,6 +46,7 @@ import type {
   VariableExpression,
   VarBlock,
   Expression,
+  BinaryExpression,
   MethodCallExpression,
   RefExpression,
   RefAssignStatement,
@@ -672,6 +673,11 @@ type OperandOrigins = Map<
   ReturnType<typeof prepareFile>["operandOrigins"]
 >;
 
+/** No IL operand origins (a pipeline that stopped before analysis). */
+function noOperandOrigins(): OperandOrigins {
+  return new Map<string, ReturnType<typeof prepareFile>["operandOrigins"]>();
+}
+
 /**
  * Each diagnostic at an IL operand of the generated ST moved to the IL line
  * and column naming that operand; a statement's own diagnostics stay on the
@@ -695,6 +701,42 @@ function moveToIlOperands(
     d.line = o.ilLine;
     d.column = o.ilColumn + (d.column - o.column);
   }
+}
+
+/**
+ * A binary expression an IL body generated (both operands IL operands) starts
+ * at its right operand: the IL instruction applying the operator, so an error
+ * of the operation is reported there and not at the `LD` of the left one.
+ */
+function anchorIlOperators(
+  ast: CompilationUnit,
+  origins: OperandOrigins,
+  primaryFile: string,
+): void {
+  if (origins.size === 0) return;
+  const starts = new Map<string, Set<string>>();
+  for (const [file, list] of origins) {
+    starts.set(file, new Set(list.map((o) => `${o.line}:${o.column}`)));
+  }
+  const startOf = (e: Expression): string =>
+    `${e.sourceSpan.startLine}:${e.sourceSpan.startCol}`;
+  walkAST(ast, (node) => {
+    if (node.kind !== "BinaryExpression") return;
+    const expr = node as BinaryExpression;
+    const inFile = starts.get(expr.sourceSpan.file || primaryFile);
+    if (
+      inFile === undefined ||
+      !inFile.has(startOf(expr)) ||
+      !inFile.has(startOf(expr.right)) ||
+      expr.right.sourceSpan.startLine !== expr.sourceSpan.startLine
+    ) {
+      return;
+    }
+    expr.sourceSpan = {
+      ...expr.sourceSpan,
+      startCol: expr.right.sourceSpan.startCol,
+    };
+  });
 }
 
 /**
@@ -938,6 +980,8 @@ interface PipelineResult {
   stringDefaultLength: number;
   /** File name → lines the conditional-pragma pass blanked (set once analysis ran). */
   blankedByFile?: ReadonlyMap<string, ReadonlySet<number>>;
+  /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
+  ilOrigins?: OperandOrigins;
 }
 
 /**
@@ -1554,6 +1598,7 @@ function runPipeline(
       dialect,
       sources: sourcesByFile,
     });
+  anchorIlOperators(ast, ilOrigins, mergedOptions.fileName ?? "main.st");
   // A variable declared twice with two types: the tree as it is before
   // analysis, to check it again with the other declaration (pickedEchoes).
   const doubled = variablesDeclaredTwice(ast);
@@ -1646,6 +1691,7 @@ function runPipeline(
     fbInit,
     stringDefaultLength,
     blankedByFile,
+    ilOrigins,
   };
 }
 
@@ -1718,7 +1764,10 @@ export function compile(
   }
 
   const generated = generateCode(pipeline, pipeline.ast);
+  const ilOrigins = pipeline.ilOrigins ?? noOperandOrigins();
+  const primaryFile = pipeline.mergedOptions.fileName ?? "main.st";
   if (generated.loweringErrors !== undefined) {
+    moveToIlOperands(generated.loweringErrors, ilOrigins, primaryFile);
     respellDiagnostics(generated.loweringErrors, spellingsOf(pipeline.ast));
     return {
       success: false,
@@ -1740,6 +1789,7 @@ export function compile(
       severity: "error",
       ...(err.file !== undefined ? { file: err.file } : {}),
     }));
+    moveToIlOperands(errors, ilOrigins, primaryFile);
     respellDiagnostics(errors, spellingsOf(pipeline.ast));
     return {
       success: false,
@@ -1753,7 +1803,8 @@ export function compile(
     };
   }
 
-  // Collect codegen warnings
+  // Collect codegen warnings, each at its IL operand inside an IL body
+  const codegenWarnings: CompileError[] = [];
   for (const warn of codeResult.warnings) {
     const entry: CompileError = {
       message: withDeclaredNames(warn.message, pouDisplayNames),
@@ -1764,8 +1815,10 @@ export function compile(
     if (warn.file !== undefined) {
       entry.file = warn.file;
     }
-    pipeline.warnings.push(entry);
+    codegenWarnings.push(entry);
   }
+  moveToIlOperands(codegenWarnings, ilOrigins, primaryFile);
+  pipeline.warnings.push(...codegenWarnings);
 
   respellDiagnostics(pipeline.warnings, spellingsOf(pipeline.ast));
 
@@ -1782,6 +1835,7 @@ export function compile(
       {
         md5: pipeline.mergedOptions.md5 ?? "",
         stringDefaultLength: pipeline.stringDefaultLength,
+        primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
         ...(pipeline.mergedOptions.globalConstants !== undefined
           ? { globalConstants: pipeline.mergedOptions.globalConstants }
           : {}),
@@ -2039,6 +2093,11 @@ export function analyze(
     } catch {
       // Code generation failing adds nothing the analysis can report
     }
+    moveToIlOperands(
+      racy,
+      pipeline.ilOrigins ?? noOperandOrigins(),
+      pipeline.mergedOptions.fileName ?? "main.st",
+    );
     annotateErrorsWithPouContext(
       racy,
       pipeline.ast,

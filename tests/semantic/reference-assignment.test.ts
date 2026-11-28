@@ -265,7 +265,7 @@ rb := rd;
 END_PROGRAM
 `);
     expect(result.errors.map((e) => e.message)).toEqual([
-      "Cannot assign DERIVEDFB to BASEFB",
+      "Cannot assign DerivedFB to BaseFB",
     ]);
   });
 });
