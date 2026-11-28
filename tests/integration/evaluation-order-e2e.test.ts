@@ -179,74 +179,76 @@ int main() {
 `;
 }
 
-describe.skipIf(!hasGpp)("evaluation order and values (S16 F) — g++ e2e", () => {
-  let tempDir: string;
-  let pchPath: string;
-  beforeAll(() => {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-s16f-"));
-    pchPath = createPCH(tempDir);
-  });
-  afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
-
-  const run = (
-    source: string,
-    count: number,
-    name: string,
-    options: { libraries?: StlibArchive[]; extraFlags?: string[] } = {},
-  ): string => {
-    const r = compile(source, {
-      headerFileName: "generated.hpp",
-      ...(options.libraries ? { libraries: options.libraries } : {}),
+describe.skipIf(!hasGpp)(
+  "evaluation order and values (S16 F) — g++ e2e",
+  () => {
+    let tempDir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-s16f-"));
+      pchPath = createPCH(tempDir);
     });
-    expect(r.errors).toEqual([]);
-    return compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: name,
-      mainCode: mainPrinting(count),
-      ...(options.extraFlags ? { extraFlags: options.extraFlags } : {}),
-      timeout: 60000,
-    }).trim();
-  };
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-  it.each(CASES)("$title", ({ title, source, count, expected }) => {
-    const i = CASES.findIndex((c) => c.title === title);
-    expect(run(source, count, `s16f_${i}`)).toBe(expected);
-  });
+    const run = (
+      source: string,
+      count: number,
+      name: string,
+      options: { libraries?: StlibArchive[]; extraFlags?: string[] } = {},
+    ): string => {
+      const r = compile(source, {
+        headerFileName: "generated.hpp",
+        ...(options.libraries ? { libraries: options.libraries } : {}),
+      });
+      expect(r.errors).toEqual([]);
+      return compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: name,
+        mainCode: mainPrinting(count),
+        ...(options.extraFlags ? { extraFlags: options.extraFlags } : {}),
+        timeout: 60000,
+      }).trim();
+    };
 
-  it.each(CASES.filter((c) => c.asan === true))(
-    "$title, under AddressSanitizer",
-    ({ title, source, count, expected }) => {
+    it.each(CASES)("$title", ({ title, source, count, expected }) => {
       const i = CASES.findIndex((c) => c.title === title);
-      expect(
-        run(source, count, `s16f_asan_${i}`, {
-          extraFlags: ["-fsanitize=address", "-fno-omit-frame-pointer"],
-        }),
-      ).toBe(expected);
-    },
-  );
+      expect(run(source, count, `s16f_${i}`)).toBe(expected);
+    });
 
-  it("element defaults through library ARRAY types, and a nested list of one", () => {
-    const lib = compileStlib(
-      [
-        {
-          source: `TYPE R : INT(3..9); END_TYPE
+    it.each(CASES.filter((c) => c.asan === true))(
+      "$title, under AddressSanitizer",
+      ({ title, source, count, expected }) => {
+        const i = CASES.findIndex((c) => c.title === title);
+        expect(
+          run(source, count, `s16f_asan_${i}`, {
+            extraFlags: ["-fsanitize=address", "-fno-omit-frame-pointer"],
+          }),
+        ).toBe(expected);
+      },
+    );
+
+    it("element defaults through library ARRAY types, and a nested list of one", () => {
+      const lib = compileStlib(
+        [
+          {
+            source: `TYPE R : INT(3..9); END_TYPE
 TYPE AD : INT := 7; END_TYPE
 TYPE ARR : ARRAY[0..2] OF R; END_TYPE
 TYPE ARRD : ARRAY[0..1] OF AD; END_TYPE
 TYPE ARR2 : ARRAY[0..1, 0..1] OF R; END_TYPE
 `,
-          fileName: "lx.st",
-        },
-      ],
-      { name: "LX", version: "1.0.0", namespace: "LX", globalConstants: {} },
-    );
-    expect(lib.errors).toEqual([]);
-    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
-    const out = run(
-      `TYPE M2 : ARRAY[0..1] OF ARR; END_TYPE
+            fileName: "lx.st",
+          },
+        ],
+        { name: "LX", version: "1.0.0", namespace: "LX", globalConstants: {} },
+      );
+      expect(lib.errors).toEqual([]);
+      const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+      const out = run(
+        `TYPE M2 : ARRAY[0..1] OF ARR; END_TYPE
 TYPE ST : STRUCT f : ARRAY[0..1] OF ARR; g : M2; END_STRUCT; END_TYPE
 VAR_GLOBAL gm : ARRAY[0..1] OF ARRD; END_VAR
 FUNCTION_BLOCK FB
@@ -264,26 +266,27 @@ v[0] := st.f[1][2]; v[1] := st.g[0][0]; v[2] := gm[1][1]; v[3] := fb.o; v[4] := 
 v[5] := ap[0][1]; v[6] := ap[1][2];
 END_PROGRAM
 `,
-      7,
-      "s16f_library_arrays",
-      { libraries: [archive] },
-    );
-    expect(out).toBe("3 3 7 33 7 5 3");
-  });
+        7,
+        "s16f_library_arrays",
+        { libraries: [archive] },
+      );
+      expect(out).toBe("3 3 7 33 7 5 3");
+    });
 
-  it("an ARRAY OF a subrange input out of its range faults on entry", () => {
-    expect(() =>
-      run(
-        `TYPE R : INT(3..9); END_TYPE
+    it("an ARRAY OF a subrange input out of its range faults on entry", () => {
+      expect(() =>
+        run(
+          `TYPE R : INT(3..9); END_TYPE
 FUNCTION FI : INT VAR_INPUT a : ARRAY[0..1] OF R; END_VAR FI := a[0] + a[1]; END_FUNCTION
 PROGRAM Main
 VAR x : ARRAY[0..1] OF INT := [1, 2]; v : ARRAY[0..0] OF INT; END_VAR
 v[0] := FI(a := x);
 END_PROGRAM
 `,
-        1,
-        "s16f_subrange_input",
-      ),
-    ).toThrow(/Value 1 outside 3\.\.9 stored in A in FI/);
-  });
-});
+          1,
+          "s16f_subrange_input",
+        ),
+      ).toThrow(/Value 1 outside 3\.\.9 stored in A in FI/);
+    });
+  },
+);
