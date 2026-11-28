@@ -244,9 +244,18 @@ export function resolveArrayBounds(
     for (const key of ["lowerBound", "upperBound"] as const) {
       const expr = def[key];
       if (expr.kind === "LiteralExpression" || reported.has(expr)) continue;
+      // Only a bound naming a constant needs folding; one of literals keeps
+      // its exact text (a 64-bit bound is beyond a double)
+      let named = false;
+      walkAST(expr, (node) => {
+        if (node.kind === "VariableExpression") named = true;
+      });
+      if (!named) continue;
       const result = resolver.evaluate(expr);
       if ("value" in result) {
-        def[key] = literal(expr, result.value);
+        if (Number.isSafeInteger(result.value)) {
+          def[key] = literal(expr, result.value);
+        }
         continue;
       }
       reported.add(expr);
