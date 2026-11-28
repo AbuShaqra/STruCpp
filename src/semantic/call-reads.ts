@@ -88,6 +88,10 @@ interface Context {
   pou?: string;
   /** Accesses written to (assignment targets, output captures). */
   writes: ReadonlySet<ASTNode>;
+  /** Accesses rebound (`r REF= x` targets): their referents are not written. */
+  rebinds?: ReadonlySet<ASTNode>;
+  /** Accesses bound to a callee's VAR_IN_OUT (or an unknown callee's): it may store into them. */
+  stores?: ReadonlySet<ASTNode>;
 }
 
 /** A type as far as calls need it: an array, or a name behind references. */
@@ -209,7 +213,10 @@ export class CallReadTracer {
     const start = `g:${self}`;
     this.builders.set(start, () => {
       const unit = this.newUnit();
-      const ctx: Context = { blocks: [], writes: new Set() };
+      const ctx = this.withStores({ blocks: [], writes: new Set() }, [
+        ...(decl.initialValue ? [decl.initialValue] : []),
+        ...(decl.fbInitArguments ?? []).map((a) => a.value),
+      ]);
       // An interface bound to an instance (`itf : I := inst`) reads nothing
       if (
         decl.initialValue &&
@@ -368,12 +375,46 @@ export class CallReadTracer {
     unit.runs.add(upper);
   }
 
+  /** `ctx` with the accesses the calls in `roots` bind to an in/out. */
+  private withStores(ctx: Context, roots: readonly ASTNode[]): Context {
+    const scope = this.scopeOf(ctx);
+    const stores = new Set<ASTNode>();
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const value of this.flow.inOutArguments(call, scope)) {
+            if (value.kind === "VariableExpression") stores.add(value);
+          }
+        }
+      });
+    }
+    return stores.size > 0 ? { ...ctx, stores } : ctx;
+  }
+
   private bodyUnit(
     roots: readonly ASTNode[],
     ctx: Omit<Context, "writes">,
   ): Unit {
     const unit = this.newUnit();
-    const full: Context = { ...ctx, writes: writtenAccesses(roots) };
+    const full = this.withStores(
+      {
+        ...ctx,
+        writes: writtenAccesses(roots),
+        rebinds: reboundAccesses(roots),
+      },
+      [
+        ...roots,
+        ...ctx.blocks.flatMap((b) =>
+          b.declarations.flatMap((d) =>
+            d.initialValue ? [d.initialValue] : [],
+          ),
+        ),
+      ],
+    );
     for (const block of ctx.blocks) {
       for (const decl of block.declarations) {
         if (decl.initialValue) this.walk(decl.initialValue, full, unit);
@@ -614,6 +655,10 @@ export class CallReadTracer {
     const all = stepsOf(v);
     const steps = self && all[0]?.kind === "dereference" ? all.slice(1) : all;
     const written = ctx.writes.has(v);
+    // A store into the place reached (not a rebinding): a store through a
+    // pointer or reference stores into what it may point to
+    const stored =
+      (written && ctx.rebinds?.has(v) !== true) || ctx.stores?.has(v) === true;
     let r: Receiver;
     if (upper === "THIS" && ctx.self) {
       r = this.exactly(ctx.self);
@@ -642,6 +687,12 @@ export class CallReadTracer {
         ) {
           this.readTargets(upper, ctx, unit);
         }
+        if (stored && (steps[0]?.kind === "dereference" || reference)) {
+          for (const g of this.targetsOf(upper, ctx)) unit.writes.add(g);
+        }
+        if (resolved.global !== undefined && ctx.stores?.has(v) === true) {
+          unit.writes.add(resolved.global);
+        }
         r = {
           ty: reference ? this.dereferenced(ty) : ty,
           dynamic: resolved.dynamic,
@@ -668,6 +719,7 @@ export class CallReadTracer {
       const scope = this.scopeOf(ctx);
       for (const g of this.flow.pathTargets(upper, all.slice(0, i), scope)) {
         unit.reads.add(g);
+        if (stored) unit.writes.add(g);
       }
     });
     steps.forEach((step, i) => {
@@ -722,6 +774,12 @@ export class CallReadTracer {
               this.scopeOf(ctx),
             ),
           };
+          // A store into it, or into a part of it, reaches its referent
+          const rebinding =
+            i === steps.length - 1 && ctx.rebinds?.has(v) === true;
+          if (stored && !rebinding) {
+            for (const g of r.refTargets!) unit.writes.add(g);
+          }
         }
       }
     });
@@ -740,12 +798,15 @@ export class CallReadTracer {
 
   /** A dereference of the variable `upper`: it reads what it may point to. */
   private readTargets(upper: string, ctx: Context, unit: Unit): void {
+    for (const g of this.targetsOf(upper, ctx)) unit.reads.add(g);
+  }
+
+  /** What the pointer or reference variable `upper` may point to. */
+  private targetsOf(upper: string, ctx: Context): ReadonlySet<string> {
     const cell = this.flow.cellOf(upper, this.scopeOf(ctx));
-    const targets =
-      cell === undefined
-        ? this.flow.everyAddressed()
-        : this.flow.pointsTo(cell);
-    for (const g of targets) unit.reads.add(g);
+    return cell === undefined
+      ? this.flow.everyAddressed()
+      : this.flow.pointsTo(cell);
   }
 
   /** A called name's type; a REFERENCE TO is dereferenced, reading its targets. */
@@ -1364,6 +1425,19 @@ function writtenAccesses(roots: readonly ASTNode[]): Set<ASTNode> {
         out.add((node as RefAssignStatement).target);
       } else if (node.kind === "Argument" && (node as Argument).isOutput) {
         out.add((node as Argument).value);
+      }
+    });
+  }
+  return out;
+}
+
+/** The targets of `r REF= x` in `roots`. */
+function reboundAccesses(roots: readonly ASTNode[]): Set<ASTNode> {
+  const out = new Set<ASTNode>();
+  for (const root of roots) {
+    walkAST(root, (node) => {
+      if (node.kind === "RefAssignStatement") {
+        out.add((node as RefAssignStatement).target);
       }
     });
   }

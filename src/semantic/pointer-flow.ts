@@ -332,6 +332,36 @@ export class PointerFlow {
   }
 
   /**
+   * The arguments of `call` (a body's, `scope`) bound to a VAR_IN_OUT, or to
+   * any parameter when the callee's are not known: the callee may store
+   * into them. Output captures are not included.
+   */
+  inOutArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: PointerScope,
+  ): Expression[] {
+    const params = this.parameters(call, scope);
+    const out: Expression[] = [];
+    let position = 0;
+    for (const arg of call.arguments) {
+      if (arg.isOutput) continue;
+      let bound: boolean;
+      if (params === undefined) {
+        bound = true;
+      } else if (arg.name !== undefined) {
+        const upper = arg.name.toUpperCase();
+        const p = params.find((q) => q.name === upper);
+        bound = p === undefined || p.inOut;
+      } else {
+        bound = params[position]?.inOut !== false;
+      }
+      if (arg.name === undefined) position++;
+      if (bound) out.push(arg.value);
+    }
+    return out;
+  }
+
+  /**
    * A call's arguments that may be written: output captures and in/outs.
    * When the callee's parameters are not known, every argument may be.
    */

@@ -6044,6 +6044,7 @@ export class TypeChecker {
     }
     this.refuseNarrowAddressArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
+    this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
@@ -7971,6 +7972,58 @@ export class TypeChecker {
         arg.value.sourceSpan.file,
       );
     }
+  }
+
+  /**
+   * A FUNCTION call leaving a VAR_OUTPUT ARRAY[*] unbound, where the
+   * function stores into it in a statement of its body that always runs (at
+   * its top level, before any RETURN): the store faults at run time. A
+   * warning by default, an error under iec-3 and --strict.
+   */
+  private warnUnboundOutputView(expr: FunctionCallExpression): void {
+    if (expr.instance !== undefined || expr.functionName.includes(".")) return;
+    if (this.unboundViewChecked.has(expr)) return;
+    this.unboundViewChecked.add(expr);
+    const fn = this.findUserFunction(expr.functionName);
+    if (fn === undefined) return;
+    for (const block of fn.varBlocks) {
+      if (block.blockType !== "VAR_OUTPUT") continue;
+      for (const decl of block.declarations) {
+        if (!this.isVariableLengthType(decl.type)) continue;
+        for (const n of decl.names) {
+          const upper = n.toUpperCase();
+          const bound = expr.arguments.some(
+            (a) => a.isOutput && a.name?.toUpperCase() === upper,
+          );
+          if (bound || !this.alwaysStoresInto(fn.body, upper)) continue;
+          const message = `'${fn.name}' always stores into its VAR_OUTPUT ARRAY[*] '${n}', which this call leaves unbound: the store faults at run time; bind it to an array with an output capture`;
+          const span = expr.sourceSpan;
+          if (this.strict) {
+            this.addError(message, span.startLine, span.startCol, span.file);
+          } else {
+            this.addWarning(message, span.startLine, span.startCol, span.file);
+          }
+        }
+      }
+    }
+  }
+
+  /** A top-level statement of `body` before any RETURN assigns `upper` (whole or a part). */
+  private alwaysStoresInto(body: readonly Statement[], upper: string): boolean {
+    for (const statement of body) {
+      if (statement.kind === "ReturnStatement") return false;
+      if (statement.kind !== "AssignmentStatement") continue;
+      const target = (statement as AssignmentStatement).target;
+      if (
+        target.kind === "VariableExpression" &&
+        target.name.toUpperCase() === upper &&
+        !target.isDereference &&
+        target.accessChain?.some((st) => st.kind === "dereference") !== true
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** An inline `ARRAY[*]` or a TYPE of one. */
@@ -15691,6 +15744,8 @@ export class TypeChecker {
 
   /** MUL/DIV calls of a duration whose second argument was refused. */
   private durationArgumentRefused = new WeakSet<FunctionCallExpression>();
+  /** Calls checked for an unbound VAR_OUTPUT ARRAY[*] (reported once). */
+  private unboundViewChecked = new WeakSet<FunctionCallExpression>();
   /** Table 35 typed-name calls refused already (reported once). */
   private table35Refused = new WeakSet<FunctionCallExpression>();
 
