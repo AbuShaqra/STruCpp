@@ -43,6 +43,7 @@ import type {
   InterfaceDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
+  PropertyDeclaration,
   Statement,
   VarBlock,
   UnterminatedEnd,
@@ -1520,6 +1521,25 @@ export class TypeChecker {
         : undefined;
     if (widened !== undefined) {
       expr.computeAs = (widened as ElementaryType).name.toUpperCase();
+      return;
+    }
+    // A signed integer with a BYTE or WORD of its width: computed in that bit
+    // string, as in a body (C++ would promote both to int and keep the sign)
+    const l = this.initialIntegerType(expr.left, scope, true);
+    const r = this.initialIntegerType(expr.right, scope, true);
+    if (l === undefined || r === undefined) return;
+    const name = (t: IECType): string =>
+      this.aliasBase((t as ElementaryType).name).toUpperCase();
+    const signed = (t: IECType): boolean =>
+      ["SINT", "INT", "DINT", "LINT"].includes(name(t));
+    const bits = (t: IECType): boolean => STRICT_BIT_STRINGS.has(name(t));
+    const type = this.bitwiseResultType(l, r);
+    if (
+      type?.typeKind === "elementary" &&
+      ["BYTE", "WORD"].includes(name(type)) &&
+      ((signed(l) && bits(r)) || (bits(l) && signed(r)))
+    ) {
+      expr.computeAs = (type as ElementaryType).name.toUpperCase();
     }
   }
 
@@ -1530,11 +1550,13 @@ export class TypeChecker {
   private initialIntegerType(
     expr: Expression,
     scope: Scope,
+    /** Also a bit string (BYTE, WORD, DWORD, LWORD). */
+    bitStrings = false,
   ): IECType | undefined {
     let type: IECType | undefined;
     switch (expr.kind) {
       case "ParenthesizedExpression":
-        type = this.initialIntegerType(expr.expression, scope);
+        type = this.initialIntegerType(expr.expression, scope, bitStrings);
         break;
       case "LiteralExpression":
         type =
@@ -1545,14 +1567,15 @@ export class TypeChecker {
         break;
       case "UnaryExpression":
         type =
-          expr.resolvedType ?? this.initialIntegerType(expr.operand, scope);
+          expr.resolvedType ??
+          this.initialIntegerType(expr.operand, scope, bitStrings);
         break;
       case "BinaryExpression": {
         if (expr.resolvedType !== undefined) {
           type = expr.resolvedType;
         } else if (["AND", "OR", "XOR"].includes(expr.operator)) {
-          const l = this.initialIntegerType(expr.left, scope);
-          const r = this.initialIntegerType(expr.right, scope);
+          const l = this.initialIntegerType(expr.left, scope, bitStrings);
+          const r = this.initialIntegerType(expr.right, scope, bitStrings);
           type =
             l !== undefined && r !== undefined
               ? this.bitwiseResultType(l, r)
@@ -1563,7 +1586,15 @@ export class TypeChecker {
       default:
         type = this.knownOperandType(expr, scope);
     }
-    return type !== undefined && this.isIntegerType(type) ? type : undefined;
+    return type !== undefined &&
+      (this.isIntegerType(type) ||
+        (bitStrings &&
+          type.typeKind === "elementary" &&
+          STRICT_BIT_STRINGS.has(
+            this.aliasBase((type as ElementaryType).name),
+          )))
+      ? type
+      : undefined;
   }
 
   /** An operand's type when known without inference: a literal, a declared name or a resolved type. */
@@ -2566,21 +2597,10 @@ export class TypeChecker {
       value.kind === "VariableExpression" &&
       value.fieldAccess.length === 1 &&
       value.subscripts.length === 0 &&
-      !value.isDereference
+      !value.isDereference &&
+      this.refuseUnknownEnumValue(value)
     ) {
-      const named = this.symbolTables.lookupType(value.name)?.resolvedType;
-      const member = value.fieldAccess[0]!;
-      if (
-        named?.typeKind === "enum" &&
-        !(named as EnumType).values.some(
-          (v) => v.toUpperCase() === member.toUpperCase(),
-        )
-      ) {
-        fail(
-          `'${member.toUpperCase()}' is not a value of enumeration ${typeNameUtil(named)}`,
-        );
-        return;
-      }
+      return;
     }
     const valueType = this.resolveExprType(
       value,
@@ -2835,6 +2855,303 @@ export class TypeChecker {
   }
 
   /**
+   * MEMCPY into the address of a FUNCTION_BLOCK instance from anything but
+   * an instance of the same FB: the bytes there start with the instance's
+   * hidden dispatch data, not its first member, so the copy breaks the
+   * instance (a fault later). Reading an instance's bytes breaks nothing. A
+   * warning, an error under --strict and iec-3.
+   */
+  private warnMemcpyOfFunctionBlock(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.functionName.toUpperCase() !== "MEMCPY") return;
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const pick = (name: string, index: number): Expression | undefined =>
+      (
+        args.find((a) => a.name?.toUpperCase() === name) ??
+        (args.every((a) => a.name === undefined) ? args[index] : undefined)
+      )?.value;
+    const dest = pick("DEST", 0);
+    const src = pick("SRC", 1);
+    const fb =
+      dest === undefined ? undefined : this.addressedFbName(dest, scope);
+    if (fb === undefined) return;
+    // One instance copied over another of its own type keeps its dispatch data
+    if (src !== undefined && this.addressedFbName(src, scope) === fb) return;
+    const message =
+      `MEMCPY into an instance of FUNCTION_BLOCK '${fb}' overwrites its hidden ` +
+      `dispatch data as if it were its members and breaks the instance; copy its members instead`;
+    const span = dest!.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
+  /** The FUNCTION_BLOCK an address argument points at (`ADR(fb)`, a POINTER TO an FB); undefined otherwise. */
+  private addressedFbName(arg: Expression, scope: Scope): string | undefined {
+    while (arg.kind === "ParenthesizedExpression") arg = arg.expression;
+    let target: AccessType | undefined;
+    if (
+      arg.kind === "FunctionCallExpression" &&
+      arg.functionName.toUpperCase() === "ADR" &&
+      arg.arguments.length === 1
+    ) {
+      target = this.accessedType(arg.arguments[0]!.value, scope);
+      if ((target?.referenceKind ?? "none") !== "none") return undefined;
+    } else {
+      target = this.accessedType(arg, scope);
+      if (
+        target?.referenceKind !== "pointer_to" ||
+        (target.referenceChain?.length ?? 1) !== 1
+      ) {
+        return undefined;
+      }
+    }
+    if (target === undefined || target.arrayDimensions !== undefined) {
+      return undefined;
+    }
+    return this.symbolTables.lookupFunctionBlock(target.name) !== undefined
+      ? target.name.toUpperCase()
+      : undefined;
+  }
+
+  /** ADR and REF values already reported by {@link refuseInterfaceAddress}. */
+  private readonly interfaceAddressReported = new WeakSet<Expression>();
+
+  /**
+   * `p := ADR(i)` into a POINTER TO, where `i` is an interface variable (a
+   * STRUCT field or array element too): a POINTER TO an interface points at
+   * the implementing instance, so the stored address of the variable is read
+   * as an instance and faults. An error. `r := REF(i)` into a REF_TO fails
+   * g++, an error too. True when it was refused.
+   */
+  private refuseInterfaceAddress(
+    target: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const kind = target?.referenceKind ?? "none";
+    if (target === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
+      return false;
+    }
+    // Only a pointer whose target is an interface (through aliases) reads an instance there
+    if (
+      (target.referenceChain?.length ?? 1) !== 1 ||
+      target.arrayDimensions !== undefined ||
+      this.interfaceNamed(this.aliasBase(target.name)) === undefined
+    ) {
+      return false;
+    }
+    let v = value;
+    while (v.kind === "ParenthesizedExpression") v = v.expression;
+    const adr =
+      v.kind === "FunctionCallExpression" &&
+      v.functionName.toUpperCase() === "ADR" &&
+      v.arguments.length === 1;
+    if (!adr && v.kind !== "RefExpression") return false;
+    const operand =
+      v.kind === "RefExpression"
+        ? v.operand
+        : (v as FunctionCallExpression).arguments[0]!.value;
+    const operandType = this.accessedType(operand, scope);
+    if (operandType === undefined || !this.isInterfaceDeclType(operandType)) {
+      return false;
+    }
+    if (this.interfaceAddressReported.has(v)) return true;
+    this.interfaceAddressReported.add(v);
+    const name = operandType.name.toUpperCase();
+    this.addError(
+      adr
+        ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
+        : `REF of a variable of interface ${name} cannot give a REF_TO: take REF of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+      v.sourceSpan.startLine,
+      v.sourceSpan.startCol,
+      v.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * `r REF= i` with `i` an interface variable: the reference binds the
+   * instance `i` refers to now (a fault when it is NULL), and a store through
+   * `r` does not change `i`. A warning, an error under --strict and iec-3.
+   */
+  private warnInterfaceRebind(source: Expression, scope: Scope): void {
+    const t = this.accessedType(source, scope);
+    if (t === undefined || !this.isInterfaceDeclType(t)) return;
+    const message = `REF= of a variable of interface ${t.name.toUpperCase()} binds the instance it refers to now, not the variable: a NULL one faults and a store through the reference leaves the variable unchanged; bind the FUNCTION_BLOCK instance instead`;
+    const span = source.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
+  /** Reads already refused by {@link refuseConstantInterfaceProperty}. */
+  private readonly constantPropertyReads = new WeakSet<Expression>();
+
+  /**
+   * `c.P` where `c` is a CONSTANT instance and P an interface-typed PROPERTY
+   * whose GET returns a member of the instance: a method called through the
+   * result could change the constant, as binding `c` itself would.
+   */
+  private refuseConstantInterfaceProperty(
+    expr: VariableExpression,
+    scope: Scope,
+  ): void {
+    if (
+      this.constantPropertyReads.has(expr) ||
+      expr.subscripts.length > 0 ||
+      expr.fieldAccess.length !== 1 ||
+      expr.isDereference
+    ) {
+      return;
+    }
+    const symbol = scope.lookup(expr.name);
+    if (symbol?.kind !== "constant") return;
+    const declared = (symbol as { declaration?: { type?: TypeReference } })
+      .declaration?.type;
+    if (
+      declared === undefined ||
+      (declared.referenceKind ?? "none") !== "none" ||
+      declared.arrayDimensions !== undefined
+    ) {
+      return;
+    }
+    const found = this.ownPropertyDeclaration(
+      declared.name,
+      expr.fieldAccess[0]!,
+    );
+    if (
+      found === undefined ||
+      this.interfaceTypeOf(
+        this.symbolTables.lookupType(found.prop.type.name)?.resolvedType,
+      ) === undefined ||
+      !this.getterReturnsOwnMember(found.fb, found.prop)
+    ) {
+      return;
+    }
+    this.constantPropertyReads.add(expr);
+    this.addError(
+      `The CONSTANT instance '${expr.name}' cannot give its PROPERTY ${found.prop.name} of interface ${found.prop.type.name}: it refers to a member of the instance, which a method called through it could change`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  /** The PROPERTY of FB `fbName` (or a base of this compile) and the FB declaring it. */
+  private ownPropertyDeclaration(
+    fbName: string,
+    propertyName: string,
+  ): { fb: FunctionBlockDeclaration; prop: PropertyDeclaration } | undefined {
+    const prop = propertyName.toUpperCase();
+    let name: string | undefined = fbName.toUpperCase();
+    const seen = new Set<string>();
+    while (name !== undefined && !seen.has(name) && seen.size < 64) {
+      seen.add(name);
+      const current: string = name;
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (fb === undefined) return undefined;
+      const found = fb.properties.find((p) => p.name.toUpperCase() === prop);
+      if (found !== undefined) return { fb, prop: found };
+      name = fb.extends?.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /**
+   * A GET of `prop` stores, into the property, a member the instance holds
+   * itself (a plain variable of `fb`, not a VAR_IN_OUT, VAR_EXTERNAL or
+   * reference) or THIS.
+   */
+  private getterReturnsOwnMember(
+    fb: FunctionBlockDeclaration,
+    prop: PropertyDeclaration,
+  ): boolean {
+    const own = new Set<string>();
+    for (const block of fb.varBlocks) {
+      if (
+        block.blockType === "VAR_EXTERNAL" ||
+        block.blockType === "VAR_IN_OUT"
+      ) {
+        continue;
+      }
+      for (const d of block.declarations) {
+        if ((d.type.referenceKind ?? "none") !== "none") continue;
+        for (const n of d.names) own.add(n.toUpperCase());
+      }
+    }
+    const bodies: Statement[][] = [prop.getter ?? []];
+    if (prop.getterMethod !== undefined) {
+      const m = fb.methods.find(
+        (x) => x.name.toUpperCase() === prop.getterMethod!.toUpperCase(),
+      );
+      if (m !== undefined) bodies.push(m.body);
+    }
+    const target = prop.name.toUpperCase();
+    let found = false;
+    for (const body of bodies) {
+      for (const stmt of body) {
+        walkAST(stmt, (node) => {
+          if (found || node.kind !== "AssignmentStatement") return !found;
+          const a = node as AssignmentStatement;
+          if (
+            a.target.kind !== "VariableExpression" ||
+            a.target.name.toUpperCase() !== target ||
+            a.target.fieldAccess.length > 0 ||
+            a.value.kind !== "VariableExpression"
+          ) {
+            return true;
+          }
+          const root = a.value.name.toUpperCase();
+          if (root === "THIS" || (own.has(root) && !a.value.isDereference)) {
+            found = true;
+          }
+          return !found;
+        });
+      }
+    }
+    return found;
+  }
+
+  /** Expressions already refused by {@link refuseUnknownEnumValue}. */
+  private readonly unknownEnumValues = new WeakSet<Expression>();
+
+  /**
+   * `E#Z` / `E.Z` where E is an enumeration with no value Z: an error, once
+   * per expression. True when it was (or had been) refused.
+   */
+  private refuseUnknownEnumValue(expr: VariableExpression): boolean {
+    if (this.unknownEnumValues.has(expr)) return true;
+    const named = this.symbolTables.lookupType(expr.name)?.resolvedType;
+    const member = expr.fieldAccess[0];
+    if (
+      member === undefined ||
+      named?.typeKind !== "enum" ||
+      (named as EnumType).values.some(
+        (v) => v.toUpperCase() === member.toUpperCase(),
+      )
+    ) {
+      return false;
+    }
+    this.unknownEnumValues.add(expr);
+    this.addError(
+      `'${member.toUpperCase()}' is not a value of enumeration ${typeNameUtil(named)}`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
    * The enumeration an enumeration value belongs to: `E#M`, `E.M`, or a bare
    * member. A bare member of several enumerations has a type only once the
    * analyzer settled it from its context (`enumType`).
@@ -2901,6 +3218,15 @@ export class TypeChecker {
       }
     }
     const symbol = scope.lookup(expr.name);
+    // `E#Z` / `E.Z` naming no value of the enumeration E (fails g++ otherwise)
+    if (
+      expr.fieldAccess.length === 1 &&
+      expr.subscripts.length === 0 &&
+      !expr.isDereference &&
+      (expr.typedLiteral === true || symbol?.kind === "type")
+    ) {
+      this.refuseUnknownEnumValue(expr);
+    }
     if (symbol === undefined) {
       this.refuseSelfMember(expr);
       // Don't report error here — Pass 3 undeclared-variable check handles this
@@ -3507,6 +3833,20 @@ export class TypeChecker {
     if (this.checkEnumOperands(expr, leftType, rightType)) return undefined;
     if (expr.operator === "MOD") {
       this.refuseRealMod(expr, leftType, rightType, scope);
+      // MOD's operands are integers: a `**` there is an exact integer power
+      // in its own type, unless a target already widened it
+      for (const [side, t] of [
+        [expr.left, leftType],
+        [expr.right, rightType],
+      ] as const) {
+        if (t?.typeKind === "elementary" && this.isIntegerType(t)) {
+          this.markIntegerPowers(
+            side,
+            this.aliasBase((t as ElementaryType).name).toUpperCase(),
+            true,
+          );
+        }
+      }
     }
 
     let type: IECType | undefined;
@@ -5601,6 +5941,7 @@ export class TypeChecker {
     this.refuseNarrowAddressArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
     this.refuseBitMemberArguments(expr, scope);
+    this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
     const compared = this.realPowerOperands(expr);
     if (compared?.some((a) => this.isRealTarget(a.resolvedType)) === true) {
@@ -5866,6 +6207,10 @@ export class TypeChecker {
   ): IECType | undefined {
     // Resolve the object expression
     const objType = this.resolveExprType(expr.object, scope);
+    // `c.P.M()`: a call through a CONSTANT instance's interface property
+    if (expr.object.kind === "VariableExpression") {
+      this.refuseConstantInterfaceProperty(expr.object, scope);
+    }
 
     // Resolve argument expressions
     for (const arg of expr.arguments) {
@@ -8139,6 +8484,9 @@ export class TypeChecker {
         }
         if (!decl.initialValue) continue;
         if (this.refuseInOutInInitialValue(blocks, decl, scope)) continue;
+        if (this.refuseInterfaceAddress(decl.type, decl.initialValue, scope)) {
+          continue;
+        }
         const outerKind = decl.type.referenceKind;
         if (
           (outerKind === "ref_to" || outerKind === "pointer_to") &&
@@ -8924,6 +9272,15 @@ export class TypeChecker {
     for (const block of blocks) {
       for (const decl of block.declarations) {
         if (!decl.initialValue) continue;
+        if (
+          this.refuseInterfaceAddress(
+            decl.type,
+            decl.initialValue,
+            this.symbolTables.globalScope,
+          )
+        ) {
+          continue;
+        }
         // `gp : POINTER TO DINT := ADR(gd) + 1` misaligns as its assignment does.
         if (decl.type.referenceKind === "pointer_to") {
           this.refuseMisalignedPointerStore(
@@ -8970,6 +9327,7 @@ export class TypeChecker {
         if (input === undefined || input.inOut || input.type.name === "") {
           continue;
         }
+        if (this.refuseInterfaceAddress(input.type, arg.value, scope)) continue;
         this.refuseMisalignedPointerStore(input.type, arg.value, scope);
         if ((input.type.referenceKind ?? "none") !== "none") continue;
         this.checkAddressStore(input.type.name, arg.value, scope);
@@ -9678,6 +10036,15 @@ export class TypeChecker {
         if (this.checkWholeViewStore(stmt.target, stmt.value, scope)) break;
         let targetType = this.resolveExprType(stmt.target, scope);
         const valueType = this.resolveExprType(stmt.value, scope);
+        if (
+          this.refuseInterfaceAddress(
+            this.storeTargetDeclaredType(stmt.target, scope),
+            stmt.value,
+            scope,
+          )
+        ) {
+          break;
+        }
         this.refuseMisalignedPointerStore(
           this.storeTargetDeclaredType(stmt.target, scope),
           stmt.value,
@@ -9804,6 +10171,7 @@ export class TypeChecker {
       case "RefAssignStatement": {
         this.resolveExprType(stmt.target, scope);
         this.resolveExprType(stmt.source, scope);
+        this.warnInterfaceRebind(stmt.source, scope);
         this.refuseBitMember(stmt.source, "REF= cannot bind to", scope);
         if (
           stmt.source.kind === "VariableExpression" &&
@@ -10325,14 +10693,19 @@ export class TypeChecker {
    * computed in the wider of `target` and its own type (narrower than 32 bits
    * in DINT), so it wraps only at the target's width.
    */
-  private markIntegerPowers(value: Expression, target: string): void {
+  private markIntegerPowers(
+    value: Expression,
+    target: string,
+    /** Leave a power already marked (by a wider target) as it is. */
+    keep = false,
+  ): void {
     switch (value.kind) {
       case "ParenthesizedExpression":
-        this.markIntegerPowers(value.expression, target);
+        this.markIntegerPowers(value.expression, target, keep);
         return;
       case "UnaryExpression":
         if (value.operator !== "NOT") {
-          this.markIntegerPowers(value.operand, target);
+          this.markIntegerPowers(value.operand, target, keep);
         }
         return;
       case "BinaryExpression": {
@@ -10341,20 +10714,24 @@ export class TypeChecker {
         if (!integer(value)) return;
         if (value.operator === "**") {
           // A negative exponent too: the exact integer result is 0, 1 or -1.
-          if (integer(value.left) && integer(value.right)) {
+          if (
+            integer(value.left) &&
+            integer(value.right) &&
+            !(keep && value.integerPower !== undefined)
+          ) {
             value.integerPower = this.powerComputeType(
               target,
               this.aliasBase(
                 (value.resolvedType as ElementaryType).name,
               ).toUpperCase(),
             );
-            this.markIntegerPowers(value.left, target);
+            this.markIntegerPowers(value.left, target, keep);
           }
           return;
         }
         if (["+", "-", "*", "/", "MOD"].includes(value.operator)) {
-          this.markIntegerPowers(value.left, target);
-          this.markIntegerPowers(value.right, target);
+          this.markIntegerPowers(value.left, target, keep);
+          this.markIntegerPowers(value.right, target, keep);
         }
         return;
       }
@@ -10854,6 +11231,10 @@ export class TypeChecker {
     if (isUntypedZero(value)) {
       this.checkInterfaceZero(target, value);
       return;
+    }
+    // `i := c.P`: binding a CONSTANT instance's interface property
+    if (value.kind === "VariableExpression" && this.lastResolvedScope) {
+      this.refuseConstantInterfaceProperty(value, this.lastResolvedScope);
     }
     let source: string | undefined;
     if (valueType === undefined) {

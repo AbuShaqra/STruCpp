@@ -152,6 +152,7 @@ import {
   generateInitializerValue,
   headInitializerCpp,
   isStructInitializerValue,
+  needsTypedArrayInit,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
@@ -874,6 +875,8 @@ export class CodeGenerator {
   /** Copy-out lines (no indent) of the statement being emitted, written after
    *  the call's value is computed (see hoistGlobalInOutCopies). */
   private pendingGlobalCopyOuts: string[] = [];
+  /** Binary operators whose operands are emitted in order (registerReadAfterCopyWraps), for the current statement. */
+  private sequencedBinaries = new Set<Expression>();
 
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
@@ -984,6 +987,8 @@ export class CodeGenerator {
   private libraryStructFieldTypes: Map<string, string> = new Map();
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
+  /** Lower bound of each library subrange TYPE whose archive records it. */
+  private librarySubrangeLows = new Map<string, string>();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -2048,10 +2053,14 @@ export class CodeGenerator {
       fields?: Array<{ name: string; type: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
+      subrangeLow?: string;
     }>,
   ): void {
     for (const t of types) {
       const nameUpper = t.name.toUpperCase();
+      if (typeof t.subrangeLow === "string") {
+        this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
+      }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
@@ -5697,7 +5706,10 @@ export class CodeGenerator {
     if (this.isCompoundStatement(stmt)) {
       wrapped = this.registerGlobalInOutCallWraps(stmt);
     } else {
-      hoisted = this.hoistGlobalInOutCopies(stmt, indent);
+      const calls = this.findGlobalInOutCalls(stmt);
+      wrapped = this.registerReadAfterCopyWraps(stmt, calls);
+      const rest = calls.filter(({ call }) => !wrapped.includes(call));
+      hoisted = this.hoistGlobalInOutCopies(indent, rest);
     }
     // Hoisted copy-ins open a block (see hoistGlobalInOutCopies): the
     // statement and its copy-outs go one level in, and the block closes after.
@@ -5852,6 +5864,7 @@ export class CodeGenerator {
     this.inOutBindExprs = outerBinds;
     for (const arg of hoisted) this.globalInOutTemps.delete(arg);
     for (const call of wrapped) this.globalInOutCallWraps.delete(call);
+    if (!isCompound) this.sequencedBinaries.clear();
     if (!isCompound) {
       this.recordLineMapping(stmt.sourceSpan.startLine, cppStartLine);
     }
@@ -5973,6 +5986,65 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
+    const type = this.declaredStoreType(target);
+    if (type === undefined || target.kind !== "VariableExpression") {
+      return undefined;
+    }
+    const shown = [target.name, ...target.fieldAccess].join(".");
+    const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
+    if (scalar !== undefined) return scalar;
+    // A whole ARRAY OF a subrange from an array of another element type: each element checked
+    const element = this.subrangeTypeOf(this.arrayElementShape(type));
+    if (
+      element === undefined ||
+      valueExpr === undefined ||
+      valueExpr.kind === "ArrayLiteralExpression"
+    ) {
+      return undefined;
+    }
+    const source = this.declaredStoreType(valueExpr);
+    if (source === undefined) return undefined;
+    const sourceElement = this.arrayElementShape(source);
+    if (
+      sourceElement === undefined ||
+      this.subrangeTypeOf(sourceElement) === element
+    ) {
+      return undefined;
+    }
+    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element.name}_MIN, ::strucpp::${element.name}_MAX, "${shown}", ${this.faultSite(target)})`;
+  }
+
+  /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
+  private arrayElementShape(type: TypeShape): TypeShape | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName !== undefined &&
+        type.elementReferenceChain === undefined
+        ? { name: type.elementTypeName }
+        : undefined;
+    }
+    let name = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = name;
+      const decl = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      );
+      if (decl === undefined) return undefined;
+      const def = decl.definition;
+      if (def.kind === "ArrayDefinition") {
+        return def.elementType.referenceKind === "none"
+          ? { name: def.elementType.name }
+          : undefined;
+      }
+      if (def.kind !== "TypeReference") return undefined;
+      if (def.arrayDimensions !== undefined) return this.arrayElementShape(def);
+      name = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** The declared type of a variable expression (a local, member, result field or global, through its accesses). */
+  private declaredStoreType(target: Expression): TypeShape | undefined {
     if (target.kind !== "VariableExpression") return undefined;
     const upper = target.name.toUpperCase();
     const hasAccess =
@@ -5992,11 +6064,9 @@ export class CodeGenerator {
         : undefined) ??
       this.globalVarTypeRef(upper);
     if (root === undefined) return undefined;
-    const type = hasAccess
+    return hasAccess
       ? resolveAccessType(root, target, this.accessLookup)
       : root;
-    const shown = [target.name, ...target.fieldAccess].join(".");
-    return this.subrangeChecked(type, value, valueExpr, shown, target);
   }
 
   /**
@@ -6194,10 +6264,10 @@ export class CodeGenerator {
    * over by the next label (C++ "jump to case label").
    */
   private hoistGlobalInOutCopies(
-    stmt: Statement,
     indent: string,
+    /** The statement's calls (findGlobalInOutCalls) not wrapped in place. */
+    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
   ): VariableExpression[] {
-    const calls = this.findGlobalInOutCalls(stmt);
     if (!calls.some(({ args }) => args.length > 0)) return [];
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
@@ -6401,6 +6471,96 @@ export class CodeGenerator {
       this.globalInOutCallWraps.set(call, args);
     }
     return calls.map(({ call }) => call);
+  }
+
+  /**
+   * Simple statement: a call in a value whose by-copy argument the statement
+   * also reads or stores elsewhere (`o := SO(a := s) + LEN(s[0])`) copies in
+   * and out around the call itself, so the rest of the statement sees the
+   * callee's writes in evaluation order. Returns the calls so marked.
+   */
+  private registerReadAfterCopyWraps(
+    stmt: Statement,
+    calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+  ): Expression[] {
+    const wrapped: Expression[] = [];
+    if (stmt.kind !== "AssignmentStatement") return wrapped;
+    for (const { call, args } of calls) {
+      const names = new Set(args.map((a) => a.value.name.toUpperCase()));
+      const isRead = (node: ASTNode): boolean =>
+        node !== call &&
+        node.kind === "VariableExpression" &&
+        names.has((node as VariableExpression).name.toUpperCase());
+      // A read in the target keeps the copy-back after the statement
+      if (this.findPath(stmt.target, isRead, call) !== undefined) continue;
+      const callPath = this.findPath(stmt.value, (n) => n === call, call);
+      if (callPath === undefined) continue;
+      const reads: ASTNode[][] = [];
+      this.collectPaths(stmt.value, isRead, call, [], reads);
+      if (reads.length === 0) continue;
+      // Each read meets the call at a binary operator, which is then
+      // emitted with its operands sequenced; any other meeting point (a
+      // function's arguments) keeps the copy-back after the statement.
+      const meets: BinaryExpression[] = [];
+      let ordered = true;
+      for (const path of reads) {
+        let i = 0;
+        while (
+          i < path.length &&
+          i < callPath.length &&
+          path[i] === callPath[i]
+        ) {
+          i++;
+        }
+        const lca = path[i - 1];
+        if (lca?.kind !== "BinaryExpression") {
+          ordered = false;
+          break;
+        }
+        meets.push(lca as BinaryExpression);
+      }
+      if (!ordered) continue;
+      for (const m of meets) this.sequencedBinaries.add(m);
+      this.globalInOutCallWraps.set(call, args);
+      wrapped.push(call);
+    }
+    return wrapped;
+  }
+
+  /** Nodes from `root` down to the first node `match` accepts, not entering `skip`; undefined when none. */
+  private findPath(
+    root: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+  ): ASTNode[] | undefined {
+    const found: ASTNode[][] = [];
+    this.collectPaths(root, match, skip, [], found);
+    return found[0];
+  }
+
+  /** Every path from `node` to a node `match` accepts, not entering `skip` (unless it matches). */
+  private collectPaths(
+    node: ASTNode,
+    match: (n: ASTNode) => boolean,
+    skip: ASTNode,
+    prefix: ASTNode[],
+    out: ASTNode[][],
+  ): void {
+    const path = [...prefix, node];
+    if (match(node)) {
+      out.push(path);
+      return;
+    }
+    if (node === skip) return;
+    const children: ASTNode[] = [];
+    walkAST(node, (n) => {
+      if (n === node) return true;
+      children.push(n);
+      return false;
+    });
+    for (const child of children) {
+      this.collectPaths(child, match, skip, path, out);
+    }
   }
 
   /** Copy-in, call and copy-out as one expression (see registerGlobalInOutCallWraps). */
@@ -8436,7 +8596,22 @@ export class CodeGenerator {
   private generateBinaryExpression(expr: BinaryExpression): string {
     const left = this.generateExpression(expr.left);
     const right = this.generateExpression(expr.right);
+    // Operands evaluated left to right, as ST does: the right one holds a
+    // call whose by-copy argument the left one reads (registerReadAfterCopyWraps)
+    if (this.sequencedBinaries.has(expr)) {
+      const n = this.tempVarCounter++;
+      const body = this.binaryExpressionCpp(expr, `__sql${n}`, `__sqr${n}`);
+      return `[&]{ const auto __sql${n} = strucpp::iec_snapshot(${left}); const auto __sqr${n} = strucpp::iec_snapshot(${right}); return ${body}; }()`;
+    }
+    return this.binaryExpressionCpp(expr, left, right);
+  }
 
+  /** C++ for `expr` with its operands already emitted as `left` and `right`. */
+  private binaryExpressionCpp(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // STRUCT = / <> STRUCT: memberwise, each operand evaluated once
     // Not when a pointer or reference to the STRUCT is compared itself.
     if (
@@ -8701,6 +8876,22 @@ export class CodeGenerator {
     const literal = literalTemporalType(e);
     if (literal !== undefined && e.resolvedType === undefined) {
       return canonicalElementaryName(literal);
+    }
+    // An unanalysed duration sum or scaling (a TYPE default): the duration's type
+    if (
+      e.kind === "BinaryExpression" &&
+      e.resolvedType === undefined &&
+      ["+", "-", "*", "/"].includes(e.operator)
+    ) {
+      const l = this.temporalBase(e.left);
+      const r = this.temporalBase(e.right);
+      const isDuration = (k: string | undefined): boolean =>
+        k === "TIME" || k === "LTIME";
+      const temporal = (k: string | undefined): boolean =>
+        /^L?(TIME|DATE|TOD|DT)$/.test(k ?? "");
+      const sum = e.operator === "+" || e.operator === "-";
+      if (isDuration(l) && (sum ? r === l : !temporal(r))) return l;
+      if (e.operator === "*" && isDuration(r) && !temporal(l)) return r;
     }
     let t = e.resolvedType;
     if (t?.typeKind === "reference") t = (t as ReferenceType).referencedType;
@@ -9037,7 +9228,9 @@ export class CodeGenerator {
     const type =
       operand.resolvedType !== undefined || plain
         ? this.elementaryAliasBase(this.inferExprType(operand))
-        : undefined;
+        : operand.resolvedType === undefined
+          ? this.uncheckedBitLogicType(bare)
+          : undefined;
     if (
       type === undefined ||
       (INTEGER_RANGES[type] === undefined &&
@@ -9047,6 +9240,45 @@ export class CodeGenerator {
     }
     const cpp = operandCpp ?? this.generateExpression(operand);
     return `static_cast<${type}_t>(~static_cast<${type}_t>(${cpp}))`;
+  }
+
+  /**
+   * The type of an unchecked AND/OR/XOR (or NOT) over plain variables and
+   * untyped constants (a test body): the variables' one bit-string type, a
+   * constant taking it. Undefined for anything else.
+   */
+  private uncheckedBitLogicType(e: Expression): string | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.resolvedType !== undefined) return undefined;
+    if (e.kind === "VariableExpression") {
+      if (
+        e.fieldAccess.length > 0 ||
+        e.subscripts.length > 0 ||
+        e.isDereference
+      ) {
+        return undefined;
+      }
+      const t = this.elementaryAliasBase(this.inferExprType(e));
+      return t !== undefined && ["BYTE", "WORD", "DWORD", "LWORD"].includes(t)
+        ? t
+        : undefined;
+    }
+    if (e.kind === "UnaryExpression" && e.operator === "NOT") {
+      return this.uncheckedBitLogicType(e.operand);
+    }
+    if (
+      e.kind !== "BinaryExpression" ||
+      !["AND", "OR", "XOR"].includes(e.operator)
+    ) {
+      return undefined;
+    }
+    const sides = [e.left, e.right].filter((x) => !isUntypedIntegerConstant(x));
+    if (sides.length === 0) return undefined;
+    const types = sides.map((x) => this.uncheckedBitLogicType(x));
+    const first = types[0];
+    return first !== undefined && types.every((t) => t === first)
+      ? first
+      : undefined;
   }
 
   /**
@@ -11544,6 +11776,16 @@ export class CodeGenerator {
     for (let depth = 0; depth < 32; depth++) {
       const td = this.ast?.types.find((t) => t.name.toUpperCase() === name);
       if (!td) {
+        // A library subrange starts at its lower bound, a library alias as its base
+        const low = this.librarySubrangeLows.get(name);
+        if (low !== undefined) {
+          return `{${formatIntegerLiteral(low, Number(low))}}`;
+        }
+        const base = this.libraryAliasBases.get(name);
+        if (base !== undefined && base !== name) {
+          name = base;
+          continue;
+        }
         if (depth === 0 || name === "STRING" || name === "WSTRING") return "";
         return ELEMENTARY_TYPES[canonicalElementaryName(name)] ? "{}" : "";
       }
@@ -13446,7 +13688,8 @@ export class CodeGenerator {
       value.kind === "ArrayLiteralExpression" &&
       value.fillRest !== undefined &&
       cppType !== "" &&
-      !isStructInitializerValue(value)
+      !isStructInitializerValue(value) &&
+      !needsTypedArrayInit(value)
     ) {
       return headInitializerCpp(
         arrayElementCppType(cppType),
@@ -13454,7 +13697,10 @@ export class CodeGenerator {
         value.elements.map((e) => this.generateExpression(e)),
       );
     }
-    if (!isStructInitializerValue(value)) {
+    if (
+      !isStructInitializerValue(value) &&
+      !(cppType !== "" && needsTypedArrayInit(value))
+    ) {
       return this.generateExpression(value);
     }
     if (
