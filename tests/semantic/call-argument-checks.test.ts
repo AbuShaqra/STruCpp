@@ -4,7 +4,7 @@
  * Checks that were missing: an unknown named input of a library block, the
  * argument of a typed conversion, values of an alias type, scalar in/outs of
  * a library FUNCTION, ARRAY values of other bounds or element type, --strict
- * BYTE arithmetic through a dereference, Tables 30/31 in STRUCT defaults and
+ * BYTE arithmetic through a dereference, Table 35 in STRUCT defaults and
  * initializers, a POINTER TO result stored in a pointer, `0` into a METHOD's
  * interface result and an LTIME element of an initializer stored in a TIME.
  */
@@ -62,6 +62,24 @@ e := t.ET;
 END_PROGRAM
 `).errors,
     ).toEqual([]);
+  });
+
+  it("refuses a write of an inherited library output once", () => {
+    const src = `FUNCTION_BLOCK Fb_Tm EXTENDS TON
+VAR nX : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR tm : Fb_Tm; END_VAR
+tm.ET := T#1s;
+tm.Q := TRUE;
+END_PROGRAM
+`;
+    for (const options of [{}, IEC, STRICT]) {
+      expect(diagnostics(src, options).errors).toEqual([
+        "6: 'ET' is a VAR_OUTPUT of FUNCTION_BLOCK 'TON'; from outside it can be read, not written",
+        "7: 'Q' is a VAR_OUTPUT of FUNCTION_BLOCK 'TON'; from outside it can be read, not written",
+      ]);
+    }
   });
 });
 
@@ -151,7 +169,7 @@ END_PROGRAM
         "8: Cannot assign STRING to INT",
         "10: Cannot assign TIME to INT",
         "11: Cannot assign STRING to INT",
-        "12: Cannot assign MYA to INT",
+        "12: Cannot assign MyA to INT",
       ]);
       expect(r.warnings).toEqual([
         "9: Implicit narrowing conversion from REAL to INT",
@@ -296,7 +314,7 @@ END_PROGRAM
   });
 });
 
-describe("Tables 30 and 31 in STRUCT field defaults and initializers", () => {
+describe("Table 35 in STRUCT field defaults and initializers", () => {
   it("refuses an operator a date or time does not take, in every mode", () => {
     const src = `TYPE S_D : STRUCT
   d : DINT := 5 + T#1s;
@@ -489,7 +507,7 @@ END_PROGRAM
   });
 });
 
-describe("Table 30 MOD in STRUCT defaults and initial values", () => {
+describe("Table 35 MOD in STRUCT defaults and initial values", () => {
   it("accepts TOD, DT and TIME MOD a TIME", () => {
     const src = `TYPE S_M : STRUCT a : TOD := TOD#01:30:00 MOD T#1h; b : TIME := T#90m MOD T#1h;
   c : DT := DT#2020-01-01-01:30:00 MOD T#1h; END_STRUCT END_TYPE

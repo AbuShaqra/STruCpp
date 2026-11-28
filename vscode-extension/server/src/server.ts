@@ -793,14 +793,15 @@ connection.onRequest(RunTestsRequest, async (params: RunTestsParams): Promise<Ru
   const additionalSources = workspaceSources.slice(1);
   const libraries = docManager.getLibraryArchives();
 
-  const compileResult = compile(primarySource.source, {
+  const compileOptions: Partial<import("strucpp").CompileOptions> = {
     fileName: primarySource.fileName,
     headerFileName: "generated.hpp",
     isTestBuild: true,
     ...(additionalSources.length > 0 ? { additionalSources } : {}),
     ...(libraries.length > 0 ? { libraries } : {}),
     ...docManager.getDialectOptions(),
-  });
+  };
+  const compileResult = compile(primarySource.source, compileOptions);
 
   if (!compileResult.success) {
     return {
@@ -842,7 +843,13 @@ connection.onRequest(RunTestsRequest, async (params: RunTestsParams): Promise<Ru
 
   // 5. Semantic analysis of test file
   if (compileResult.symbolTables) {
-    const testAnalysis = analyzeTestFile(parseResult.testFile, compileResult.symbolTables);
+    const testAnalysis = analyzeTestFile(
+      parseResult.testFile,
+      compileResult.symbolTables,
+      compileResult.ast,
+      undefined,
+      compileOptions.strict === true,
+    );
     if (testAnalysis.errors.length > 0) {
       return {
         success: false,

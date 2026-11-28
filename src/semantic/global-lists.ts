@@ -196,6 +196,7 @@ export function prepareGlobalLists(
           });
         }
         list?.variables.set(upper, renamed);
+        decl.listRenames = { ...decl.listRenames, [renamed]: varName };
         return renamed;
       });
     }
@@ -222,13 +223,11 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
       };
       lists.set(key, list);
     }
-    const prefix = `${key}__`;
     for (const decl of block.declarations) {
       for (const varName of decl.names) {
         const upper = varName.toUpperCase();
-        const own = upper.startsWith(prefix)
-          ? upper.slice(prefix.length)
-          : upper;
+        // Only a rename gives LIST__NAME; a name declared so stays itself
+        const own = decl.listRenames?.[upper]?.toUpperCase() ?? upper;
         list.variables.set(own, varName);
         if (own !== upper) {
           declaredBy.set(own, [...(declaredBy.get(own) ?? []), list.name]);

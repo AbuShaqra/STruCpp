@@ -162,10 +162,10 @@ expression` and the like).
 A library archive has a namespace, an ST name that qualifies what it declares: its FUNCTIONs and function
 blocks, its types, its global variables and, through an enumeration's name, the enumeration's values. With
 `library_namespaces` each may be written qualified: `NS.F(1)`, `fb : NS.FB_A;`, `ARRAY[1..2] OF NS.ST_A`,
-`NS.G := 1;`, `e := NS.E_C.Green;` (the enumeration form `E.M` itself needs `enum_dot_qualify`), and
-`NS.G.M()` on a global function block. A qualified name is the library's declaration of that name: it is
-checked and generated as the bare name is, which stays valid as well. The namespace is compared in any
-letter case.
+`NS.G := 1;`, `e := NS.E_C.Green;` (the enumeration form `E.M` itself needs `enum_dot_qualify`),
+`NS.G.M()` on a global function block, and the base of `FUNCTION_BLOCK FB_B EXTENDS NS.FB_A`. A
+qualified name is the library's declaration of that name: it is checked and generated as the bare name
+is, which stays valid as well. The namespace is compared in any letter case.
 
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,
 `library.json`'s `stNamespace`, `compileStlib`'s `stNamespace`); without one, and for an archive written
@@ -478,7 +478,9 @@ END_PROGRAM
   `inline T& GVL_A__X = X;` (`const` for a constant) after its definition. Messages, hover and the symbol
   table show `GVL_A.X`; the language server's completion lists neither form. The lexer accepts `__` in an
   identifier, so a program declaring `GVL_A__X` itself makes that access an error naming the clash.
-  Top-level globals are not in the debug table.
+  Top-level globals are in the debug table; one two lists declare is listed as `GVL_A.X`. The retain
+  layout takes the primary file's globals first, then the other files' in file-name order, so the order
+  the files are given in does not change it.
 - With the feature off, `GVL_A.x` is refused at the access only where `GVL_A` names a list and nothing
   else; an unknown name is still `Undeclared variable 'GVL_A'`.
 

@@ -327,7 +327,7 @@ o1 := x;
 END_PROGRAM
 `).errors.map((e) => e.message),
     ).toEqual([
-      "The initial values of the globals 'x' and 'gb' depend on each other (X -> GB -> X)",
+      "The initial values of the globals 'x' and 'gb' depend on each other (x -> gb -> x)",
     ]);
   });
 

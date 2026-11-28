@@ -102,7 +102,7 @@ PROGRAM Main
 VAR s : Sub; x : INT; END_VAR
 x := s;
 END_PROGRAM`);
-    expect(r.errors.map((e) => e.message).join("\n")).toMatch(/\bSUB\b/);
+    expect(r.errors.map((e) => e.message).join("\n")).toMatch(/\bSub\b/);
     expect(r.errors.map((e) => e.message).join("\n")).not.toMatch(/SUB_/);
   });
 });

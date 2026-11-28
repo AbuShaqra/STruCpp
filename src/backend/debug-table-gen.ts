@@ -412,10 +412,16 @@ export interface DebugTableGenOptions {
   stringDefaultLength?: number;
   /** The compilation's global constants, which a `STRING(NAME)` length names. */
   globalConstants?: Readonly<Record<string, number>>;
+  /** The primary source file: its file-level globals come first, before the
+   *  additional sources' in file-name order. */
+  primaryFile?: string;
 }
 
 const DEFAULTS: Required<
-  Omit<DebugTableGenOptions, "md5" | "stringDefaultLength" | "globalConstants">
+  Omit<
+    DebugTableGenOptions,
+    "md5" | "stringDefaultLength" | "globalConstants" | "primaryFile"
+  >
 > = {
   maxEntriesPerArray: 8000,
   configGlobalName: "g_config",
@@ -1438,19 +1444,37 @@ export function generateDebugTable(
 
   // File-level VAR_GLOBALs (GVL files): plain file-scope objects under their
   // C++ global name, with no GlobalVar wrapper (codegen.ts emitGvlGlobals).
-  for (const block of ast.globalVarBlocks) {
+  // The primary file's first, then by file name: the retain layout (and its
+  // hash) does not depend on the order the additional sources are given in.
+  const primary = opts.primaryFile;
+  const rank = (b: (typeof ast.globalVarBlocks)[number]): string =>
+    primary === undefined || (b.sourceSpan.file || primary) === primary
+      ? ""
+      : `\u0001${b.sourceSpan.file}`;
+  const gvlBlocks = ast.globalVarBlocks
+    .map((block, i) => ({ block, i, key: rank(block) }))
+    .sort((x, y) => (x.key < y.key ? -1 : x.key > y.key ? 1 : x.i - y.i))
+    .map((x) => x.block);
+  for (const block of gvlBlocks) {
+    // A global two lists declare is renamed LIST__NAME; its path is LIST.NAME
+    const list = block.globalListName?.toUpperCase();
     for (const decl of block.declarations) {
       for (const varName of decl.names) {
         const key = varName.toUpperCase();
         if (seenGlobals.has(key)) continue;
         seenGlobals.add(key);
+        const declared = decl.listRenames?.[key];
+        const path =
+          list !== undefined && declared !== undefined
+            ? `${list}.${declared.toUpperCase()}`
+            : key;
         // Listed for the debugger; a leaf it cannot list is only warned about
         // when retained, where leaving it out loses data at a power cycle.
         silentSkips = true;
         try {
-          inDecl(key, () =>
+          inDecl(path, () =>
             visitTypeRef(
-              key,
+              path,
               globalCppName(varName),
               decl.type,
               applyBlockFlags(0, block),
@@ -1731,8 +1755,11 @@ function renderCpp(
     lines.push(`        case ${ai}: {`);
     lines.push(`            static void* const locks[${bucket.length}] = {`);
     for (const e of bucket) {
-      const root = e.cppExpr.substring(0, e.cppExpr.indexOf(".value"));
-      lines.push(`                &${root}.mutex(),  // ${e.path}`);
+      // A file-level (GVL) global is a plain object, with no lock of its own
+      const value = e.cppExpr.indexOf(".value");
+      const lock =
+        value < 0 ? "nullptr" : `&${e.cppExpr.substring(0, value)}.mutex()`;
+      lines.push(`                ${lock},  // ${e.path}`);
     }
     lines.push("            };");
     lines.push(

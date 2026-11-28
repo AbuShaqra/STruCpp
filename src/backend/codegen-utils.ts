@@ -513,7 +513,7 @@ const WIDEN: Record<string, string> = {
 };
 
 /**
- * A binary operation on temporal operands (Table 30, Table 35). `l` and `r`
+ * A binary operation on temporal operands (Table 35). `l` and `r`
  * are the operands' canonical types; undefined when it is no such operation.
  * - Both 32-bit: TIME +/- TIME and TIME * or / a number stay C++ operators;
  *   any other + or - (TOD, DT or DATE with TIME, or a difference) calls

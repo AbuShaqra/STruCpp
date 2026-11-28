@@ -324,6 +324,8 @@ export interface VarDeclaration extends ASTNode {
   implicitParameter?: string;
   /** Global list aliases of these names (`LIST__NAME`), emitted as C++ references (feature named_global_lists). */
   listAliases?: Array<{ name: string; alias: string }>;
+  /** Each name renamed `LIST__NAME` because two lists declare it → its name as declared (feature named_global_lists). */
+  listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
