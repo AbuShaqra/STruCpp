@@ -6836,8 +6836,8 @@ export class CodeGenerator {
         method.decl.body,
         members,
       );
-      // This POU's own method reads its members, which no argument names
-      return method.own ? { ...effects, reads: true } : effects;
+      // A method reads its instance, which a dotted call names in no argument
+      return { ...effects, reads: true };
     }
     if (call.kind === "MethodCallExpression") return any;
     const name = call.functionName;
