@@ -3740,7 +3740,10 @@ export class TypeChecker {
             // as the last step only (a member reached past it keeps no reference shape).
             const last = step === expr.accessChain[expr.accessChain.length - 1];
             currentTypeName = last
-              ? this.pointerAliasTarget(currentTypeName)
+              ? (this.pointerAliasTarget(currentTypeName) ??
+                (index === 0
+                  ? this.declaredPointee(symbol.declaration)
+                  : undefined))
               : undefined;
             currentType =
               currentTypeName !== undefined
@@ -3810,7 +3813,9 @@ export class TypeChecker {
         expr.subscripts.length === 0
       ) {
         // `q^` with `q : PI` and `TYPE PI : POINTER TO INT`: the target type
-        const target = this.pointerAliasTarget(currentTypeName);
+        const target =
+          this.pointerAliasTarget(currentTypeName) ??
+          this.declaredPointee(symbol.declaration);
         if (target !== undefined) currentType = this.resolveNamedType(target);
       }
     }
@@ -15628,6 +15633,25 @@ export class TypeChecker {
       return undefined;
     }
     return def.name;
+  }
+
+  /**
+   * `p^` with `p : POINTER TO T` or `REF_TO T` declared inline (one level,
+   * no ARRAY): T when it is an elementary type or a TYPE alias of one.
+   */
+  private declaredPointee(declaration: unknown): string | undefined {
+    const type = (declaration as VarDeclaration | undefined)?.type;
+    if (
+      type === undefined ||
+      (type.referenceKind !== "pointer_to" &&
+        type.referenceKind !== "ref_to") ||
+      (type.referenceChain?.length ?? 1) !== 1 ||
+      type.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const base = canonicalElementaryName(this.aliasBase(type.name));
+    return ELEMENTARY_TYPES[base] !== undefined ? type.name : undefined;
   }
 
   /** A library type's definition when it records a reference level; undefined otherwise. */
