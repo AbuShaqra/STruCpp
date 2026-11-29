@@ -76,7 +76,7 @@ ${program("s : S; l : LINT;", "l := 2147483647 * 4;")}`,
     ["iec-3", { dialect: "iec-3" }],
     ["strict", { strict: true }],
   ] as const) {
-    it(`accepts a non-negative one into ULINT and refuses a negative one into UDINT or ULINT (${label})`, () => {
+    it(`accepts a non-negative one into ULINT; a negative one into UDINT or ULINT wraps, refused under iec-3 and --strict (${label})`, () => {
       compileOk(program("u : ULINT := 9223372036854775807 + 1;"), options);
       for (const decl of [
         "u : UDINT := -1;",
@@ -85,9 +85,19 @@ ${program("s : S; l : LINT;", "l := 2147483647 * 4;")}`,
         "u : ULINT := -1;",
       ]) {
         const result = compile(program(decl), options);
-        expect(result.errors.map((e) => e.message)).toEqual([
-          `Cannot assign INT to ${decl.includes("ULINT") ? "ULINT" : "UDINT"}`,
-        ]);
+        const type = decl.includes("ULINT") ? "ULINT" : "UDINT";
+        if (label === "no dialect") {
+          expect(result.errors).toEqual([]);
+          expect(result.warnings.map((e) => e.message)).toEqual([
+            expect.stringMatching(
+              new RegExp(`^The constant expression is -\\d+, outside ${type} .*: it wraps$`),
+            ),
+          ]);
+        } else {
+          expect(result.errors.map((e) => e.message)).toEqual([
+            `Cannot assign INT to ${type}`,
+          ]);
+        }
       }
     });
   }
