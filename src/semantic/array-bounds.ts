@@ -46,7 +46,7 @@ export interface LibraryConstant {
 /**
  * The library constants of `archives` by upper-case name. A name reaches the
  * first declaring library's declaration, as the symbols and a namespace
- * qualifier take it.
+ * qualifier take it; a library FUNCTION of the name is no declaration here.
  */
 export function libraryConstantTable(
   archives: readonly StlibArchive[],
@@ -65,8 +65,8 @@ export function libraryConstantTable(
       constantNames.add(upper);
       if (g.value !== undefined) recorded.add(upper);
     }
+    // A FUNCTION of the name (iec-std-functions' NEG) gives way to the constant
     for (const d of [
-      ...m.functions,
       ...m.functionBlocks,
       ...m.types,
       ...(m.globals ?? []),
