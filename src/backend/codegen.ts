@@ -42,7 +42,6 @@ import type {
   Visibility,
   ASTNode,
   AssertCall,
-  FunctionCallStatement,
 } from "../frontend/ast.js";
 import {
   charLiteralUnits,
@@ -182,6 +181,29 @@ interface CallEffects {
   bound: Set<string>;
   reads: boolean;
   writes: boolean;
+}
+
+/** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
+interface BodyEffects {
+  reads: boolean;
+  writes: boolean;
+  /** Writes a member of its own instance. */
+  instance: boolean;
+}
+
+/** A METHOD call's target and receiver (see calledMethod). */
+interface CalledMethod {
+  name: string;
+  /** The type its implementations are looked up in. */
+  owner: string | undefined;
+  /** No override can run instead (SUPER). */
+  exact: boolean;
+  /** Runs on the current POU's own instance. */
+  own: boolean;
+  /** Upper-case root name of the instance, when not own. */
+  object?: string;
+  /** The instance is held by value: no pointer, reference, in-out or interface on the way. */
+  byValue: boolean;
 }
 
 interface InOutCopyArg {
@@ -895,10 +917,9 @@ export class CodeGenerator {
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
-  private functionEffectsCache = new Map<
-    string,
-    { reads: boolean; writes: boolean }
-  >();
+  private functionEffectsCache = new Map<string, BodyEffects>();
+  /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
+  private implementingPousCache = new Map<string, string[] | undefined>();
 
   /** Calls in a compound statement's header (IF / ELSIF / WHILE / REPEAT
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
@@ -1330,6 +1351,8 @@ export class CodeGenerator {
   /** Names (UPPER) in the current scope that are by-reference VAR_IN_OUT
    *  members of the enclosing function block: read and written as `(*X)`. */
   private scopeInOutRefs: Set<string> = new Set();
+  /** Upper-case names of the current scope's VAR_IN_OUT variables. */
+  private scopeInOutNames: Set<string> = new Set();
 
   /** Arguments a method or function call binds to a VAR_IN_OUT by reference
    *  that render differently from a read (a shared global's storage). */
@@ -5768,10 +5791,9 @@ export class CodeGenerator {
           const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
             stmt.call.arguments,
           );
-          const callExpr = this.generateMethodCallExpression({
-            ...stmt.call,
-            arguments: filteredArgs,
-          });
+          const callExpr = this.generateExpression(
+            this.strippedCall(stmt.call, filteredArgs),
+          );
           this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
             this.emit(`${bi}${callExpr};`);
             this.flushGlobalCopyOuts(bi);
@@ -5799,11 +5821,9 @@ export class CodeGenerator {
             const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
               stmt.call.arguments,
             );
-            const modifiedCall: FunctionCallExpression = {
-              ...stmt.call,
-              arguments: filteredArgs,
-            };
-            const callExpr = this.generateFunctionCallExpression(modifiedCall);
+            const callExpr = this.generateExpression(
+              this.strippedCall(stmt.call, filteredArgs),
+            );
             this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
               this.emit(`${bi}${callExpr};`);
               this.flushGlobalCopyOuts(bi);
@@ -5918,7 +5938,7 @@ export class CodeGenerator {
       );
       const stripped: AssignmentStatement = {
         ...stmt,
-        value: { ...stmt.value, arguments: filteredArgs },
+        value: this.strippedCall(stmt.value, filteredArgs),
       };
       // Copy-outs of arguments passed by copy run only with the call
       this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
@@ -6573,15 +6593,16 @@ export class CodeGenerator {
   ): { wrapped: Expression[]; ordered: Expression[] } {
     const wrapped: Expression[] = [];
     const ordered: Expression[] = [];
-    if (!compound) {
-      if (stmt.kind === "FunctionCallStatement") {
-        if (this.isInstanceCallStatement(stmt)) return { wrapped, ordered };
-      } else if (stmt.kind !== "AssignmentStatement") {
-        return { wrapped, ordered };
-      }
+    if (
+      !compound &&
+      stmt.kind !== "FunctionCallStatement" &&
+      stmt.kind !== "AssignmentStatement"
+    ) {
+      return { wrapped, ordered };
     }
     const parent = new Map<ASTNode, ASTNode>();
-    const calls: Array<FunctionCallExpression | MethodCallExpression> = [];
+    // Calls, and PROPERTY reads whose getter reads or writes beyond its instance
+    const calls: Expression[] = [];
     const vars: VariableExpression[] = [];
     const visit = (node: ASTNode): void => {
       walkAST(node, (n) => {
@@ -6601,9 +6622,20 @@ export class CodeGenerator {
       }
     };
     visit(stmt);
-    if (calls.length === 0) return { wrapped, ordered };
     const effects = new Map<ASTNode, CallEffects>();
-    for (const c of calls) effects.set(c, this.callEffects(c));
+    for (const c of calls) {
+      effects.set(
+        c,
+        this.callEffects(c as FunctionCallExpression | MethodCallExpression),
+      );
+    }
+    for (const v of vars) {
+      const getter = this.propertyReadEffects(v);
+      if (getter === undefined || (!getter.reads && !getter.writes)) continue;
+      calls.push(v);
+      effects.set(v, { bound: new Set(), ...getter });
+    }
+    if (calls.length === 0) return { wrapped, ordered };
     if (![...effects.values()].some((e) => e.writes || e.bound.size > 0)) {
       return { wrapped, ordered };
     }
@@ -6643,9 +6675,9 @@ export class CodeGenerator {
         // Inside w: evaluated before w's call
         if (xChain.includes(w)) continue;
         const hit =
-          x.kind === "VariableExpression"
-            ? e.writes || e.bound.has(x.name.toUpperCase())
-            : effects.get(x)!.reads;
+          (x.kind === "VariableExpression" &&
+            (e.writes || e.bound.has(x.name.toUpperCase()))) ||
+          effects.get(x)?.reads === true;
         if (!hit) continue;
         const xSet = new Set(xChain);
         const lca = wChain.find((n) => xSet.has(n));
@@ -6686,29 +6718,11 @@ export class CodeGenerator {
     return { wrapped, ordered };
   }
 
-  /** A call statement that invokes a FUNCTION_BLOCK or PROGRAM instance, or has EN/ENO (see generateStatement). */
-  private isInstanceCallStatement(stmt: FunctionCallStatement): boolean {
-    const call = stmt.call;
-    if (call.kind === "MethodCallExpression") {
-      return (
-        this.memberInstanceCall(call) !== undefined ||
-        this.hasEnEno(call.arguments)
-      );
-    }
-    return (
-      this.hasEnEno(call.arguments) ||
-      this.getFBInvocationType(call.functionName, call.instance) !==
-        undefined ||
-      (call.instance === undefined &&
-        this.reachedProgramNamed(call.functionName) !== undefined)
-    );
-  }
-
   /**
    * What a call may change or read beyond its arguments' values: the root
-   * names it binds by reference (in-outs, outputs, REFERENCE TO inputs, ENO),
-   * and whether its callee writes or reads other state (a global, through a
-   * pointer, an instance's members).
+   * names it binds by reference (in-outs, outputs, REFERENCE TO inputs, ENO,
+   * the instance a METHOD writes), and whether its callee writes or reads
+   * other state (a global, through a pointer).
    */
   private callEffects(
     call: FunctionCallExpression | MethodCallExpression,
@@ -6728,50 +6742,75 @@ export class CodeGenerator {
         bound.add(arg.value.name.toUpperCase());
       }
     }
-    // A METHOD changes its instance: the object, or every member of this POU
     const method = this.calledMethod(call);
-    if (method?.own === true) {
-      for (const block of this.memberBlocks(method.owner)) {
-        for (const decl of block.declarations) {
-          for (const n of decl.names) bound.add(n.toUpperCase());
+    if (method === undefined) return { bound, ...this.calleeEffects(call) };
+    const effects = this.methodEffects(method);
+    // A METHOD writing its instance: the object, or every member of this POU
+    if (effects.instance) {
+      if (method.own) {
+        for (const block of this.memberBlocks(
+          this.currentFBName ?? this.currentProgramName,
+        )) {
+          for (const decl of block.declarations) {
+            for (const n of decl.names) bound.add(n.toUpperCase());
+          }
         }
+        bound.add("THIS");
+      } else if (method.object !== undefined) {
+        bound.add(method.object.toUpperCase());
       }
-      bound.add("THIS");
-    } else if (method?.object !== undefined) {
-      bound.add(method.object.toUpperCase());
     }
-    return { bound, ...this.calleeEffects(call) };
+    return { bound, reads: effects.reads, writes: effects.writes };
   }
 
   /**
-   * The METHOD `call` calls, its owner type, whether it is the current POU's
-   * own (bare, THIS, SUPER) and else the root name of the instance it is
-   * called on; undefined for any other call or one not resolved.
+   * The METHOD `call` calls: the type its implementations are looked up in,
+   * whether that lookup is exact (SUPER) or covers overrides, whether it runs
+   * on the current POU's own instance (bare, THIS, SUPER) and else the root
+   * name of the instance and whether that is held by value (not through a
+   * pointer, reference, in-out or interface); undefined for any other call.
    */
-  private calledMethod(call: FunctionCallExpression | MethodCallExpression):
-    | {
-        decl: MethodDeclaration | undefined;
-        owner: string | undefined;
-        own: boolean;
-        object?: string;
-      }
-    | undefined {
+  private calledMethod(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): CalledMethod | undefined {
     const current = this.currentFBName ?? this.currentProgramName;
     if (call.kind === "MethodCallExpression") {
       let object = call.object;
       while (object.kind === "ParenthesizedExpression")
         object = object.expression;
-      const root =
-        object.kind === "VariableExpression"
-          ? object.name.toUpperCase()
-          : undefined;
-      const own = root === "THIS" || root === "SUPER";
       const owner = this.methodCallOwnerType(call.object);
+      if (object.kind !== "VariableExpression") {
+        return {
+          name: call.methodName,
+          owner,
+          exact: false,
+          own: false,
+          byValue: false,
+        };
+      }
+      const root = object.name.toUpperCase();
+      const steps = this.accessSteps(object);
+      if (root === "THIS" || root === "SUPER") {
+        const direct = steps.every((s) => s.kind === "dereference");
+        return {
+          name: call.methodName,
+          owner: direct
+            ? root === "THIS"
+              ? current
+              : this.currentFBExtends
+            : owner,
+          exact: direct && root === "SUPER",
+          own: true,
+          byValue: direct || this.receiverByValue(undefined, steps),
+        };
+      }
       return {
-        decl: this.findMethodDeclaration(owner, call.methodName),
-        owner: own ? current : owner,
-        own,
-        ...(own || root === undefined ? {} : { object: root }),
+        name: call.methodName,
+        owner,
+        exact: false,
+        own: false,
+        object: root,
+        byValue: !object.isDereference && this.receiverByValue(root, steps),
       };
     }
     if (call.instance !== undefined) return undefined;
@@ -6779,17 +6818,319 @@ export class CodeGenerator {
     if (name.includes(".")) {
       const dot = name.indexOf(".");
       const prefix = name.substring(0, dot);
+      const upper = prefix.toUpperCase();
       const owner = this.dottedCallOwnerType(prefix);
-      const own = prefix.toUpperCase() === "THIS";
+      const method = name.substring(dot + 1);
+      if (this.findMethodDeclaration(owner, method) === undefined) {
+        return undefined;
+      }
+      const own = upper === "THIS" || upper === "SUPER";
       return {
-        decl: this.findMethodDeclaration(owner, name.substring(dot + 1)),
-        owner: own ? current : owner,
+        name: method,
+        owner,
+        exact: upper === "SUPER",
         own,
         ...(own ? {} : { object: prefix }),
+        byValue: own || this.receiverByValue(upper, []),
       };
     }
     const decl = this.ownMethodCalled(call);
-    return decl === undefined ? undefined : { decl, owner: current, own: true };
+    return decl === undefined
+      ? undefined
+      : { name, owner: current, exact: false, own: true, byValue: true };
+  }
+
+  /** The access steps of `v` after its root, in order. */
+  private accessSteps(v: VariableExpression): AccessStep[] {
+    return (
+      v.accessChain ?? [
+        ...(v.subscripts.length > 0
+          ? [{ kind: "subscript" as const, indices: v.subscripts }]
+          : []),
+        ...v.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ]
+    );
+  }
+
+  /**
+   * Whether the instance that `root` (undefined: this instance) and `steps`
+   * name is held by value: no pointer, reference or in-out on the way, so it
+   * is no other variable and its type is the declared one.
+   */
+  private receiverByValue(
+    root: string | undefined,
+    steps: readonly AccessStep[],
+  ): boolean {
+    if (!this.ast) return false;
+    let type: string | undefined = this.currentFBName;
+    if (root !== undefined) {
+      if (this.scopeInOutNames.has(root) || this.scopeInOutRefs.has(root)) {
+        return false;
+      }
+      const ref =
+        this.currentScopeVarTypeRefs.get(root) ??
+        this.namespaceGlobalTypeRef(root);
+      if (ref === undefined)
+        return this.reachedProgramNamed(root) !== undefined;
+      if ((ref.referenceKind ?? "none") !== "none") return false;
+      type = ref.name;
+    }
+    for (const step of steps) {
+      if (step.kind === "dereference" || type === undefined) return false;
+      if (step.kind === "field") {
+        const decl = resolveFieldDeclarationUtil(type, step.name, this.ast);
+        if (decl === undefined) return false;
+        if ((decl.type.referenceKind ?? "none") !== "none") return false;
+        type = decl.type.name;
+      } else if (step.kind === "subscript") {
+        const element = resolveArrayElementAccessType(type, this.ast);
+        if (element !== undefined) {
+          if ((element.referenceKind ?? "none") !== "none") return false;
+          type = element.name;
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * The effects of a METHOD call: the union over the bodies it may run.
+   * A callee whose body is not in this compile (a library method) reads and
+   * writes its instance, and writes through a pointer parameter; a call on
+   * an instance not held by value writes whatever its instance may be.
+   */
+  private methodEffects(method: CalledMethod): BodyEffects {
+    const aliased =
+      !method.own &&
+      (!method.byValue ||
+        (method.owner !== undefined && this.isUserInterface(method.owner)) ||
+        (method.owner !== undefined &&
+          this.knownInterfaceTypes.has(method.owner.toUpperCase())));
+    const bodies = this.methodBodies(method.owner, method.name, method.exact);
+    if (bodies === undefined) {
+      const decl = this.findMethodDeclaration(method.owner, method.name);
+      const pointer =
+        decl === undefined || this.hasPointerParameter(decl.varBlocks);
+      return { reads: true, writes: aliased || pointer, instance: true };
+    }
+    const out: BodyEffects = { reads: true, writes: false, instance: false };
+    for (const { decl, declaring, program } of bodies) {
+      const e = this.bodyEffects(
+        decl.name,
+        `${declaring.toUpperCase()}.${decl.name.toUpperCase()}`,
+        decl.varBlocks,
+        decl.body,
+        this.memberBlocks(declaring),
+        { name: declaring, program },
+      );
+      out.writes ||= e.writes;
+      out.instance ||= e.instance;
+    }
+    out.writes ||= aliased && out.instance;
+    return out;
+  }
+
+  /**
+   * The METHOD bodies a call of `name` on a `type` may run, with the POU
+   * declaring each: its own (`exact`), else every override in a block
+   * deriving from it or implementing it; undefined when one is not in this
+   * compile.
+   */
+  private methodBodies(
+    type: string | undefined,
+    name: string,
+    exact: boolean,
+  ):
+    | Array<{ decl: MethodDeclaration; declaring: string; program: boolean }>
+    | undefined {
+    if (type === undefined || !this.ast) return undefined;
+    const owners = exact ? [type] : this.implementingPous(type);
+    if (owners === undefined) return undefined;
+    const out: Array<{
+      decl: MethodDeclaration;
+      declaring: string;
+      program: boolean;
+    }> = [];
+    for (const owner of owners) {
+      const decl = this.findMethodDeclaration(owner, name);
+      if (decl === undefined) return undefined;
+      if (out.some((b) => b.decl === decl)) continue;
+      const fb = this.ast.functionBlocks.find((f) => f.methods.includes(decl));
+      const prog =
+        fb === undefined
+          ? this.ast.programs.find((p) => p.methods.includes(decl))
+          : undefined;
+      const declaring = fb?.name ?? prog?.name;
+      if (declaring === undefined) return undefined;
+      out.push({ decl, declaring, program: prog !== undefined });
+    }
+    return out;
+  }
+
+  /**
+   * The POUs of this compile an instance of `type` may be: a user FUNCTION_BLOCK
+   * and the blocks deriving from it, the blocks implementing a user INTERFACE,
+   * a PROGRAM itself; undefined for a library type or an interface no block
+   * implements.
+   */
+  private implementingPous(type: string): string[] | undefined {
+    const upper = type.toUpperCase();
+    if (this.implementingPousCache.has(upper)) {
+      return this.implementingPousCache.get(upper);
+    }
+    let out: string[] | undefined;
+    const ast = this.ast;
+    if (ast !== undefined) {
+      const fbs = ast.functionBlocks;
+      // The blocks a block is, itself first, as far as this compile declares them
+      const chain = (fb: (typeof fbs)[number]): Array<(typeof fbs)[number]> => {
+        const seen: Array<(typeof fbs)[number]> = [];
+        let f: (typeof fbs)[number] | undefined = fb;
+        while (f !== undefined && !seen.includes(f) && seen.length < 32) {
+          seen.push(f);
+          const base = f.extends?.toUpperCase();
+          f = fbs.find((g) => g.name.toUpperCase() === base);
+        }
+        return seen;
+      };
+      if (this.isUserInterface(upper)) {
+        const found = fbs
+          .filter((fb) =>
+            chain(fb).some((f) =>
+              (f.implements ?? []).some((i) => this.interfaceReaches(i, upper)),
+            ),
+          )
+          .map((fb) => fb.name);
+        out = found.length > 0 ? found : undefined;
+      } else if (fbs.some((f) => f.name.toUpperCase() === upper)) {
+        out = fbs
+          .filter((fb) => chain(fb).some((f) => f.name.toUpperCase() === upper))
+          .map((fb) => fb.name);
+      } else {
+        const prog = ast.programs.find((p) => p.name.toUpperCase() === upper);
+        out = prog === undefined ? undefined : [prog.name];
+      }
+    }
+    this.implementingPousCache.set(upper, out);
+    return out;
+  }
+
+  /** Whether `type` names an INTERFACE declared in this compile. */
+  private isUserInterface(type: string): boolean {
+    const upper = type.toUpperCase();
+    return (
+      this.ast?.interfaces.some((i) => i.name.toUpperCase() === upper) === true
+    );
+  }
+
+  /** Whether interface `name` is `target` or extends it, in this compile. */
+  private interfaceReaches(name: string, target: string, depth = 0): boolean {
+    const upper = name.toUpperCase();
+    if (upper === target) return true;
+    if (depth > 32) return false;
+    const itf = this.ast?.interfaces.find(
+      (i) => i.name.toUpperCase() === upper,
+    );
+    return (
+      itf?.extends?.some((b) => this.interfaceReaches(b, target, depth + 1)) ===
+      true
+    );
+  }
+
+  /** Whether a VAR_INPUT or VAR_IN_OUT of `varBlocks` is a POINTER TO, REF_TO or REFERENCE TO. */
+  private hasPointerParameter(varBlocks: readonly VarBlock[]): boolean {
+    return varBlocks.some(
+      (b) =>
+        (b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT") &&
+        b.declarations.some((d) => (d.type.referenceKind ?? "none") !== "none"),
+    );
+  }
+
+  /**
+   * The effects of the PROPERTY getters reading `v` runs (`f.P`, `THIS.P`,
+   * an own `P`, `a.P.Q`), as a call's; undefined when it reads none.
+   */
+  private propertyReadEffects(
+    v: VariableExpression,
+  ): { reads: boolean; writes: boolean } | undefined {
+    if (!this.ast) return undefined;
+    const root = v.name.toUpperCase();
+    const reads: Array<{ owner: string; prop: string }> = [];
+    let type: string | undefined;
+    if (root === "THIS") type = this.currentFBName;
+    else if (root === "SUPER") type = this.currentFBExtends;
+    else if (
+      this.currentFBName !== undefined &&
+      !this.currentScopeVarTypes.has(root) &&
+      this.resolvePropertyName(this.currentFBName, v.name) !== undefined
+    ) {
+      reads.push({ owner: this.currentFBName, prop: v.name });
+      type = this.propertyTypeName(this.currentFBName, v.name);
+    } else type = this.rootVariableType(root);
+    for (const step of this.accessSteps(v)) {
+      if (type === undefined) break;
+      if (step.kind === "field") {
+        const prop = this.resolvePropertyName(type, step.name);
+        if (prop !== undefined) {
+          reads.push({ owner: type, prop });
+          type = this.propertyTypeName(type, prop);
+        } else type = this.resolveMemberType(type, step.name);
+      } else if (step.kind === "subscript") {
+        type = resolveArrayElementTypeUtil(type, this.ast);
+      }
+    }
+    if (reads.length === 0) return undefined;
+    const out = { reads: false, writes: false };
+    for (const { owner, prop } of reads) {
+      const e = this.getterEffects(owner, prop);
+      out.reads ||= e.reads;
+      out.writes ||= e.writes;
+    }
+    return out;
+  }
+
+  /** The effects of the getters of PROPERTY `prop` an instance of `type` may run. */
+  private getterEffects(
+    type: string,
+    prop: string,
+  ): { reads: boolean; writes: boolean } {
+    // A library or unresolved getter: not known, taken as reading and writing nothing
+    const none = { reads: false, writes: false };
+    const owners = this.implementingPous(type);
+    if (owners === undefined || !this.ast) return none;
+    const out = { reads: false, writes: false };
+    const fbs = this.ast.functionBlocks;
+    const upper = prop.toUpperCase();
+    for (const owner of owners) {
+      // The nearest block declaring the property
+      let fb = fbs.find((f) => f.name.toUpperCase() === owner.toUpperCase());
+      let decl: PropertyDeclaration | undefined;
+      for (let depth = 0; fb !== undefined && depth < 32; depth++) {
+        decl = fb.properties.find((p) => p.name.toUpperCase() === upper);
+        if (decl !== undefined) break;
+        const base = fb.extends?.toUpperCase();
+        fb = fbs.find((f) => f.name.toUpperCase() === base);
+      }
+      if (fb === undefined || decl === undefined) return none;
+      const method =
+        decl.getterMethod !== undefined
+          ? fb.methods.find(
+              (m) => m.name.toUpperCase() === decl.getterMethod!.toUpperCase(),
+            )
+          : undefined;
+      if (decl.getterMethod !== undefined && method === undefined) return none;
+      const e = this.bodyEffects(
+        method?.name ?? decl.name,
+        `${fb.name.toUpperCase()}.${upper}#GET`,
+        method?.varBlocks ?? decl.getterVarBlocks ?? [],
+        method?.body ?? decl.getter ?? [],
+        this.memberBlocks(fb.name),
+        { name: fb.name, program: false },
+      );
+      out.reads ||= e.reads;
+      out.writes ||= e.writes;
+    }
+    return out;
   }
 
   /** The VAR blocks of FUNCTION_BLOCK or PROGRAM `owner` and its bases, in this compile. */
@@ -6812,33 +7153,13 @@ export class CodeGenerator {
     return out;
   }
 
-  /** Whether the callee of `call` writes or reads state other than its parameters (see callEffects). */
+  /** Whether the callee of `call`, not a METHOD, writes or reads state other than its parameters (see callEffects). */
   private calleeEffects(call: FunctionCallExpression | MethodCallExpression): {
     reads: boolean;
     writes: boolean;
   } {
     const any = { reads: true, writes: true };
     const none = { reads: false, writes: false };
-    const method = this.calledMethod(call);
-    if (method !== undefined) {
-      // A method of a block of this compile: its body, its instance's members
-      // counted as its own; one of an interface or library: its instance only
-      const owner = method.owner?.toUpperCase();
-      if (method.decl === undefined || owner === undefined) {
-        return { reads: true, writes: false };
-      }
-      const members = this.memberBlocks(owner);
-      if (members.length === 0) return { reads: true, writes: false };
-      const effects = this.bodyEffects(
-        method.decl.name,
-        `${owner}.${method.decl.name.toUpperCase()}`,
-        method.decl.varBlocks,
-        method.decl.body,
-        members,
-      );
-      // A method reads its instance, which a dotted call names in no argument
-      return { ...effects, reads: true };
-    }
     if (call.kind === "MethodCallExpression") return any;
     const name = call.functionName;
     const upper = name.toUpperCase();
@@ -6858,18 +7179,94 @@ export class CodeGenerator {
       (f) => f.name.toUpperCase() === upper,
     );
     if (func) {
-      return this.bodyEffects(func.name, upper, func.varBlocks, func.body, []);
+      return this.bodyEffects(
+        func.name,
+        upper,
+        func.varBlocks,
+        func.body,
+        [],
+        undefined,
+      );
     }
-    // A library FUNCTION: only its parameters are known
-    if (this.libraryFunctionDeclaration(name) !== undefined) return none;
+    // A library FUNCTION: only its parameters are known; one taking a pointer may write through it
+    const lib = this.libraryFunctionDeclaration(name);
+    if (lib !== undefined) {
+      return this.hasPointerParameter(lib.varBlocks) ? any : none;
+    }
     return any;
   }
 
   /**
-   * Whether a FUNCTION's or METHOD's body writes or reads state other than
-   * its own variables, parameters and (a METHOD) its instance's `members`:
-   * a global, through a pointer or REFERENCE TO, through a call that does.
-   * In-outs and outputs are its callers' bindings.
+   * Run `analyze` with name resolution in the scope of a body being analysed
+   * (bodyEffects): FUNCTION_BLOCK or PROGRAM `pou` (undefined: a FUNCTION)
+   * and the variables of `blocks`, restoring the scope being emitted after.
+   */
+  private inBodyScope<T>(
+    pou: { name: string; program: boolean } | undefined,
+    resultName: string,
+    blocks: readonly VarBlock[],
+    analyze: () => T,
+  ): T {
+    const saved = {
+      fb: this.currentFBName,
+      ext: this.currentFBExtends,
+      program: this.currentProgramName,
+      fn: this.currentFunctionName,
+      types: this.currentScopeVarTypes,
+      refKinds: this.currentScopeVarRefKinds,
+      typeRefs: this.currentScopeVarTypeRefs,
+      inOutNames: this.scopeInOutNames,
+      inOutRefs: this.scopeInOutRefs,
+    };
+    this.currentFBName = pou?.name;
+    this.currentFBExtends =
+      pou === undefined || pou.program
+        ? undefined
+        : this.ast?.functionBlocks.find(
+            (f) => f.name.toUpperCase() === pou.name.toUpperCase(),
+          )?.extends;
+    this.currentProgramName = pou?.program === true ? pou.name : undefined;
+    this.currentFunctionName = resultName;
+    this.currentScopeVarTypes = new Map();
+    this.currentScopeVarRefKinds = new Map();
+    this.currentScopeVarTypeRefs = new Map();
+    this.scopeInOutNames = new Set();
+    this.scopeInOutRefs = new Set();
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        for (const n of decl.names) {
+          const upper = n.toUpperCase();
+          this.currentScopeVarTypes.set(upper, decl.type.name);
+          this.currentScopeVarTypeRefs.set(upper, decl.type);
+          const kind = decl.type.referenceKind ?? "none";
+          if (kind !== "none") this.currentScopeVarRefKinds.set(upper, kind);
+          else this.currentScopeVarRefKinds.delete(upper);
+          if (block.blockType === "VAR_IN_OUT") this.scopeInOutNames.add(upper);
+          else this.scopeInOutNames.delete(upper);
+        }
+      }
+    }
+    try {
+      return analyze();
+    } finally {
+      this.currentFBName = saved.fb;
+      this.currentFBExtends = saved.ext;
+      this.currentProgramName = saved.program;
+      this.currentFunctionName = saved.fn;
+      this.currentScopeVarTypes = saved.types;
+      this.currentScopeVarRefKinds = saved.refKinds;
+      this.currentScopeVarTypeRefs = saved.typeRefs;
+      this.scopeInOutNames = saved.inOutNames;
+      this.scopeInOutRefs = saved.inOutRefs;
+    }
+  }
+
+  /**
+   * Whether a FUNCTION's, METHOD's or getter's body writes or reads state
+   * other than its own variables, parameters and (a METHOD) its instance's
+   * `members`: a global, through a pointer or REFERENCE TO, through a call
+   * that does; and whether it writes one of `members` (`instance`). In-outs
+   * and outputs are its callers' bindings. Names resolve in `pou`'s scope.
    */
   private bodyEffects(
     name: string,
@@ -6877,15 +7274,31 @@ export class CodeGenerator {
     varBlocks: readonly VarBlock[],
     body: readonly Statement[],
     members: readonly VarBlock[],
-  ): {
-    reads: boolean;
-    writes: boolean;
-  } {
-    const key = name.toUpperCase();
+    pou: { name: string; program: boolean } | undefined,
+  ): BodyEffects {
     const cached = this.functionEffectsCache.get(cacheKey);
     if (cached !== undefined) return cached;
     // Recursion: assume the worst while the body is walked
-    this.functionEffectsCache.set(cacheKey, { reads: true, writes: true });
+    this.functionEffectsCache.set(cacheKey, {
+      reads: true,
+      writes: true,
+      instance: true,
+    });
+    const result = this.inBodyScope(pou, name, [...members, ...varBlocks], () =>
+      this.walkBodyEffects(name, varBlocks, body, members),
+    );
+    this.functionEffectsCache.set(cacheKey, result);
+    return result;
+  }
+
+  /** The analysis of bodyEffects, in the body's scope. */
+  private walkBodyEffects(
+    name: string,
+    varBlocks: readonly VarBlock[],
+    body: readonly Statement[],
+    members: readonly VarBlock[],
+  ): BodyEffects {
+    const key = name.toUpperCase();
     const locals = new Map<string, TypeReference>();
     for (const block of [...varBlocks, ...members]) {
       // A block's in-out member refers to its caller's variable
@@ -6896,7 +7309,28 @@ export class CodeGenerator {
         continue;
       }
       for (const decl of block.declarations) {
-        for (const n of decl.names) locals.set(n.toUpperCase(), decl.type);
+        for (const n of decl.names) {
+          if (!locals.has(n.toUpperCase()))
+            locals.set(n.toUpperCase(), decl.type);
+        }
+      }
+    }
+    // The instance's own members, as far as no variable of the body hides them
+    const memberNames = new Set<string>();
+    for (const block of members) {
+      if (
+        block.blockType === "VAR_EXTERNAL" ||
+        block.blockType === "VAR_IN_OUT"
+      ) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (const n of decl.names) memberNames.add(n.toUpperCase());
+      }
+    }
+    for (const block of varBlocks) {
+      for (const decl of block.declarations) {
+        for (const n of decl.names) memberNames.delete(n.toUpperCase());
       }
     }
     const func = { varBlocks, body };
@@ -6970,7 +7404,11 @@ export class CodeGenerator {
         });
       }
     }
-    const result = { reads: false, writes: false };
+    const result: BodyEffects = {
+      reads: false,
+      writes: false,
+      instance: false,
+    };
     const through = (v: VariableExpression): boolean => {
       const upper = v.name.toUpperCase();
       // `pt^` through a pointer to the function's own storage stays local
@@ -6989,6 +7427,10 @@ export class CodeGenerator {
       const upper = v.name.toUpperCase();
       return !locals.has(upper) && upper !== key;
     };
+    // A store into the instance: a member, THIS.x, SUPER.x
+    const intoInstance = (upper: string): boolean =>
+      memberNames.has(upper) ||
+      (members.length > 0 && (upper === "THIS" || upper === "SUPER"));
     for (const stmt of func.body) {
       walkAST(stmt, (n) => {
         if (
@@ -6996,14 +7438,13 @@ export class CodeGenerator {
           n.kind === "RefAssignStatement"
         ) {
           const t = (n as AssignmentStatement | RefAssignStatement).target;
-          if (t.kind !== "VariableExpression" || nonLocal(t) || through(t)) {
+          if (t.kind !== "VariableExpression" || through(t)) {
+            result.writes = true;
+          } else if (intoInstance(t.name.toUpperCase())) {
+            result.instance = true;
+          } else if (nonLocal(t)) {
             result.writes = true;
           }
-        } else if (
-          n.kind === "FunctionCallStatement" &&
-          this.calleeEffects((n as FunctionCallStatement).call).writes
-        ) {
-          result.writes = true;
         } else if (
           n.kind === "FunctionCallExpression" ||
           n.kind === "MethodCallExpression"
@@ -7013,12 +7454,16 @@ export class CodeGenerator {
           );
           if (c.writes) result.writes = true;
           if (c.reads) result.reads = true;
+          for (const bound of c.bound) {
+            if (intoInstance(bound)) result.instance = true;
+            else if (!locals.has(bound) && bound !== key) result.writes = true;
+          }
           for (const arg of (n as FunctionCallExpression).arguments) {
             const v = arg.value;
             if (
               v.kind === "VariableExpression" &&
               c.bound.has(v.name.toUpperCase()) &&
-              (nonLocal(v) || through(v))
+              through(v)
             ) {
               result.writes = true;
             }
@@ -7032,11 +7477,13 @@ export class CodeGenerator {
           ) {
             result.reads = true;
           }
+          const getter = this.propertyReadEffects(v);
+          if (getter?.reads === true) result.reads = true;
+          if (getter?.writes === true) result.writes = true;
         }
         return true;
       });
     }
-    this.functionEffectsCache.set(cacheKey, result);
     return result;
   }
 
@@ -7093,13 +7540,12 @@ export class CodeGenerator {
 
   /**
    * Which arguments of `call` are passed by value (true) and so can be
-   * evaluated ahead into a snapshot; undefined when that is not known, or
-   * the call has EN/ENO.
+   * evaluated ahead into a snapshot (EN and ENO are not); undefined when
+   * that is not known.
    */
   private argumentPassing(
     call: FunctionCallExpression | MethodCallExpression,
   ): Map<Argument, boolean> | undefined {
-    if (this.hasEnEno(call.arguments)) return undefined;
     const out = new Map<Argument, boolean>();
     const params = this.boundParameters(call);
     if (params !== undefined) {
@@ -7161,11 +7607,13 @@ export class CodeGenerator {
   }
 
   /**
-   * A call of sequencedCalls: its by-value arguments but the last evaluated
-   * first, in ST order, into snapshots (iec_snapshot) that the call then
-   * reads, so a later argument's write does not reach an earlier one. A call
-   * copied in place (wrapGlobalInOutCall) snapshots all of them, so its
-   * copy-in follows every argument.
+   * A call of sequencedCalls: its by-value arguments before the last one
+   * whose evaluation reads state (a by-value argument, or an in-out or output
+   * with an index or dereference) are evaluated first, in ST order, into
+   * snapshots (iec_snapshot) that the call then reads, so a later argument's
+   * write does not reach an earlier one. A call copied in place
+   * (wrapGlobalInOutCall) snapshots all of them, so its copy-in follows
+   * every argument.
    */
   private sequenceCallArguments(
     call: FunctionCallExpression | MethodCallExpression,
@@ -7174,13 +7622,20 @@ export class CodeGenerator {
     if (!this.sequencedCalls.has(call)) return generate();
     const passing = this.argumentPassing(call);
     if (passing === undefined) return generate();
-    const values = call.arguments.filter(
-      (a) => passing.get(a) === true && !this.isConstantExpression(a.value),
-    );
+    const isValue = (a: Argument): boolean =>
+      passing.get(a) === true && !this.isConstantExpression(a.value);
+    const values = call.arguments.filter(isValue);
+    // A bound variable named through an index or dereference reads state too
+    let last = -1;
+    call.arguments.forEach((a, i) => {
+      if (isValue(a) || (passing.get(a) === false && this.readsToBind(a))) {
+        last = i;
+      }
+    });
     // A copy-in of its own reads the variable: after every argument
     const early = this.globalInOutCallWraps.has(call)
       ? values
-      : values.slice(0, -1);
+      : values.filter((a) => call.arguments.indexOf(a) < last);
     if (early.length === 0) return generate();
     const n = this.tempVarCounter++;
     const decls = early.map((a, i) => {
@@ -7192,6 +7647,23 @@ export class CodeGenerator {
     const body = generate();
     for (const a of early) this.argumentSnapshots.delete(a.value);
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /** Whether binding argument `a` by reference evaluates an index or dereference that reads state. */
+  private readsToBind(a: Argument): boolean {
+    const name = a.name?.toUpperCase();
+    if ((name === "EN" && !a.isOutput) || (name === "ENO" && a.isOutput)) {
+      return false;
+    }
+    const v = a.value;
+    if (v.kind !== "VariableExpression") return !this.isConstantExpression(v);
+    if (v.isDereference) return true;
+    return this.accessSteps(v).some(
+      (s) =>
+        s.kind === "dereference" ||
+        (s.kind === "subscript" &&
+          s.indices.some((ix) => !this.isConstantExpression(ix))),
+    );
   }
 
   /** Copy-in, call and copy-out as one expression (see registerGlobalInOutCallWraps). */
@@ -12510,6 +12982,18 @@ export class CodeGenerator {
       }
     }
     this.scopeInOutRefs = this.inheritedInOutRefs();
+    this.scopeInOutNames = new Set();
+    for (const block of varBlocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          if (block.blockType === "VAR_IN_OUT") {
+            this.scopeInOutNames.add(name.toUpperCase());
+          } else {
+            this.scopeInOutNames.delete(name.toUpperCase());
+          }
+        }
+      }
+    }
     for (const block of varBlocks) {
       const fbInOut =
         block.blockType === "VAR_IN_OUT" &&
@@ -12579,6 +13063,7 @@ export class CodeGenerator {
   private exitScope(): void {
     this.currentScopeVarTypes.clear();
     this.scopeInOutRefs = new Set();
+    this.scopeInOutNames = new Set();
     this.stackLocals = new Set();
   }
 
@@ -12967,6 +13452,16 @@ export class CodeGenerator {
     }
 
     return { enExpr, enoVar, filteredArgs };
+  }
+
+  /** `call` without its EN/ENO arguments, ordered as `call` is (sequencedCalls). */
+  private strippedCall<T extends FunctionCallExpression | MethodCallExpression>(
+    call: T,
+    filteredArgs: Argument[],
+  ): T {
+    const stripped: T = { ...call, arguments: filteredArgs };
+    if (this.sequencedCalls.has(call)) this.sequencedCalls.add(stripped);
+    return stripped;
   }
 
   /**
