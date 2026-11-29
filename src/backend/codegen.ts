@@ -2611,9 +2611,10 @@ export class CodeGenerator {
         content: resolveLineResets(lines, name).join(eol),
       }),
     );
-    const pouEffects = this.options.emitChunkMarkers
-      ? this.collectPouEffects(ast)
-      : undefined;
+    const pouEffects =
+      this.options.emitChunkMarkers === true
+        ? this.collectPouEffects(ast)
+        : undefined;
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
       cppFiles,
@@ -7022,7 +7023,8 @@ export class CodeGenerator {
     let owner = method.owner?.toUpperCase();
     for (let depth = 0; owner !== undefined && depth < 32; depth++) {
       if (
-        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === owner)
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === owner) ===
+        true
       ) {
         return undefined;
       }
