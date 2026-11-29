@@ -52,6 +52,12 @@ export function applyTypeDefaults(
     subrangeLows?: ReadonlyMap<string, Expression>;
   },
 ): void {
+  if (library !== undefined) {
+    libraryDefaultsOf.set(unit, {
+      defaults: library.defaults,
+      aliasTargets: library.aliasTargets,
+    });
+  }
   const defaults = new Map<string, Expression>(library?.defaults ?? []);
   /** Alias target of each type, for chains like `Celsius : Setpoint;`. */
   const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
@@ -400,8 +406,14 @@ export function typeDefaultOf(
   unit: CompilationUnit,
   typeName: string,
 ): Expression | undefined {
-  const defaults = new Map<string, Expression>();
-  const aliasTargets = new Map<string, string>();
+  // A library type's default, unless this unit declares a type of that name
+  const library = libraryDefaultsOf.get(unit);
+  const defaults = new Map<string, Expression>(library?.defaults ?? []);
+  const aliasTargets = new Map<string, string>(library?.aliasTargets ?? []);
+  for (const td of unit.types) {
+    defaults.delete(td.name.toUpperCase());
+    aliasTargets.delete(td.name.toUpperCase());
+  }
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
     if (td.defaultValue) defaults.set(key, td.defaultValue);
@@ -411,6 +423,15 @@ export function typeDefaultOf(
   }
   return resolveDefault(typeName, defaults, aliasTargets);
 }
+
+/** The library type defaults applyTypeDefaults was given for each unit. */
+const libraryDefaultsOf = new WeakMap<
+  CompilationUnit,
+  {
+    defaults: ReadonlyMap<string, Expression>;
+    aliasTargets: ReadonlyMap<string, string>;
+  }
+>();
 
 /**
  * Find the default for `typeName`, following alias chains until one is found.
