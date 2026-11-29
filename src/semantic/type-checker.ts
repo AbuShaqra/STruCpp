@@ -11819,13 +11819,18 @@ export class TypeChecker {
     | { varBlocks: readonly VarBlock[]; body: readonly Statement[] }
     | undefined {
     if (!this.ast) return undefined;
-    const fbNamed = (name: string | undefined) =>
+    const fbNamed = (
+      name: string | undefined,
+    ): FunctionBlockDeclaration | undefined =>
       name === undefined
         ? undefined
         : this.ast!.functionBlocks.find(
             (f) => f.name.toUpperCase() === name.toUpperCase(),
           );
-    const methodOf = (fbName: string | undefined, method: string) =>
+    const methodOf = (
+      fbName: string | undefined,
+      method: string,
+    ): MethodDeclaration | undefined =>
       fbNamed(fbName)?.methods.find(
         (m) => m.name.toUpperCase() === method.toUpperCase(),
       );
@@ -17118,7 +17123,10 @@ export class TypeChecker {
             this.namedLabelValue(label.end, scope))
           : lo;
         // An enumeration value compared numerically once a range is involved
-        const num = (v: number | string | undefined, e: Expression) =>
+        const num = (
+          v: number | string | undefined,
+          e: Expression,
+        ): number | undefined =>
           typeof v === "string" ? this.namedLabelValue(e, scope) : v;
         let duplicate = false;
         let text = "";
