@@ -247,6 +247,7 @@ edges on `CU` and `CD` leave `CV` unchanged. CODESYS does not document that case
 | Program instances | Supported | `name : programType` with task assignment |
 | VAR_GLOBAL in configuration | Supported | Not of a function block type, nor of a STRUCT or ARRAY holding one (refused at the declaration; declare it in a global variable list or a PROGRAM) |
 | Library namespace | Supported | Set when compiling a library (`--lib-namespace`, `namespace` in the library API); no pragma sets it |
+| Library declarations | Supported | A library's INTERFACEs are exported (manifest `interfaces`, each block's `implements`): a consumer declares variables of them, implements them and assigns the library's implementing blocks to them; an interface reached twice through a library class is refused (`... a library interface reached twice is not supported yet`). A FUNCTION, FUNCTION_BLOCK, INTERFACE, TYPE or global named like a runtime function (`ADD_TIME`, `LT`, `SUB`, `LN`) is emitted as `NAME_` (manifest `cppName`) and used by its name. A TYPE alias of `REFERENCE TO ARRAY[..]` is exported and written inline where a consumer uses it. Archives written before these fields read as before |
 
 ## Language Extensions
 

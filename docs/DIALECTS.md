@@ -163,9 +163,15 @@ A library archive has a namespace, an ST name that qualifies what it declares: i
 blocks, its types, its global variables and, through an enumeration's name, the enumeration's values. With
 `library_namespaces` each may be written qualified: `NS.F(1)`, `fb : NS.FB_A;`, `ARRAY[1..2] OF NS.ST_A`,
 `NS.G := 1;`, `e := NS.E_C.Green;` or `e := NS.E_C#Green;` (the enumeration form `E.M` itself needs `enum_dot_qualify`),
-`NS.G.M()` on a global function block, and the base of `FUNCTION_BLOCK FB_B EXTENDS NS.FB_A`. A
+`NS.G.M()` on a global function block, the base of `FUNCTION_BLOCK FB_B EXTENDS NS.FB_A`, each interface
+of `IMPLEMENTS NS.I_A, I_B` and each base of `INTERFACE I_C EXTENDS NS.I_A`. A
 qualified name is the library's declaration of that name: it is checked and generated as the bare name
 is, which stays valid as well. The namespace is compared in any letter case.
+
+A qualified call names the library's FUNCTION: `NS.ADD(1, 2)` calls the library's ADD, also where the
+standard function of the name would fit the arguments, which the bare `ADD(1, 2)` keeps calling. For an
+archive written before `cppName` was recorded, qualifying a standard function's name is refused as a
+name two libraries declare, as before.
 
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,
 `library.json`'s `stNamespace`, `compileStlib`'s `stNamespace`); without one, and for an archive written
@@ -183,6 +189,7 @@ access), with the feature on or off. Refused (each an error):
 | `NS.X`, X not declared by the library       | `Library L (namespace 'NS') declares no 'X'`                                              |
 | `NS.F`, F also declared by the sources      | `'NS.F' names the 'F' of library L, which a declaration of the same name hides here`     |
 | `NS.F`, F also declared by an earlier library | `'NS.F' names the 'F' of library L, but library K also declares 'F' and its one is used; a name two libraries declare cannot be qualified` |
+| `NS.T(1)`, T a TYPE or FUNCTION_BLOCK of L  | `'NS.T' calls 'T' of library L, which is not a FUNCTION`                                  |
 
 The feature is off with no dialect flag and under `iec-3`.
 
