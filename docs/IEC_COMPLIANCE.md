@@ -191,6 +191,11 @@ feature `trunc_dint` (off by default and under `iec-3`) makes `TRUNC` of an LREA
 at the DINT range); see [DIALECTS.md](DIALECTS.md). Ed. 3 deprecates the untyped `TRUNC`: under `--dialect iec-3`
 each call gets a warning that names the typed form, see [DIALECTS.md](DIALECTS.md#rules-of-the-iec-3-profile-itself).
 
+*Open question (kept as it is):* a REAL or LREAL assigned to an integer without a conversion (`i := r`,
+`p^ := r`; a warning, an error under `--strict`) truncates toward zero, while `REAL_TO_*` rounds. Ed. 3
+(Figure 12) lists no implicit REAL-to-integer conversion, and its conversion functions round a tie to the
+nearest even integer, where `REAL_TO_INT(2.5)` here gives 3. Both are left unchanged.
+
 **Typed truncation** (IEC 61131-3 Ed. 3, Table 22) is supported in every dialect for every ANY_REAL x ANY_INT
 pair: `TRUNC_<int>` (e.g. `TRUNC_INT`) takes a REAL or an LREAL, `REAL_TRUNC_<int>` and `LREAL_TRUNC_<int>`
 (e.g. `REAL_TRUNC_SINT`, `LREAL_TRUNC_ULINT`) take that type; `<int>` is SINT, INT, DINT, LINT, USINT, UINT,
