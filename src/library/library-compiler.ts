@@ -1418,7 +1418,12 @@ function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
 /** Upper-cased names of the POUs, interfaces and types the runtime already declares at namespace scope. */
 function runtimeCollidingNames(ast: CompilationUnit): Set<string> {
   return new Set(
-    [...ast.functions, ...ast.functionBlocks, ...ownInterfaces(ast), ...ast.types]
+    [
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ownInterfaces(ast),
+      ...ast.types,
+    ]
       .map((d) => d.name.toUpperCase())
       .filter((n) => RUNTIME_NAMESPACE_NAMES.has(n)),
   );

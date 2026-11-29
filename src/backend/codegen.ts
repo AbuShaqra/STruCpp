@@ -1012,6 +1012,8 @@ export class CodeGenerator {
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
+  /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
+  private libraryFBImplements: Map<string, string[]> = new Map();
   /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
   private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
     new Map();
@@ -2199,6 +2201,12 @@ export class CodeGenerator {
           this.libraryFBExtends.set(
             fb.name.toUpperCase(),
             fb.extends.toUpperCase(),
+          );
+        }
+        if (fb.implements !== undefined) {
+          this.libraryFBImplements.set(
+            fb.name.toUpperCase(),
+            fb.implements.map((i) => i.toUpperCase()),
           );
         }
       }
@@ -7037,6 +7045,27 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** Library block `fb`, or a library base it extends, records that it implements interface `upper` or one extending it. */
+  private libraryBlockImplements(fb: string, upper: string): boolean {
+    let current: string | undefined = fb.toUpperCase();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      for (const itf of this.libraryFBImplements.get(current) ?? []) {
+        if (this.interfaceReaches(itf, upper)) return true;
+      }
+      current = this.libraryFBExtends.get(current);
+    }
+    return false;
+  }
+
+  /** The library blocks implementing interface `upper`, as their archives record. */
+  private libraryImplementers(upper: string): string[] {
+    return [...this.knownFBTypes].filter(
+      (fb) =>
+        !this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === fb) &&
+        this.libraryBlockImplements(fb, upper),
+    );
+  }
+
   private methodEffects(method: CalledMethod): BodyEffects {
     const aliased =
       !method.own &&
@@ -7045,6 +7074,50 @@ export class CodeGenerator {
         (method.owner !== undefined &&
           this.knownInterfaceTypes.has(method.owner.toUpperCase())));
     const bodies = this.methodBodies(method.owner, method.name, method.exact);
+    // A call through an interface may also run a library block implementing it
+    const libraryOwners =
+      !method.exact &&
+      method.owner !== undefined &&
+      this.isUserInterface(method.owner)
+        ? this.libraryImplementers(method.owner.toUpperCase())
+        : [];
+    // A block of this compile among them whose body is not here: unknown
+    const unknownBody =
+      bodies === undefined &&
+      method.owner !== undefined &&
+      this.implementingPous(method.owner) !== undefined;
+    if (libraryOwners.length > 0 && !unknownBody) {
+      const decl = this.findMethodDeclaration(method.owner, method.name);
+      const pointer =
+        decl === undefined || this.hasPointerParameter(decl.varBlocks);
+      const out: BodyEffects = {
+        reads: true,
+        writes: pointer,
+        instance: false,
+      };
+      for (const owner of libraryOwners) {
+        const recorded = this.libraryMethodEffectsOf({ ...method, owner });
+        if (recorded === undefined) {
+          return { reads: true, writes: aliased || pointer, instance: true };
+        }
+        out.writes ||= recorded.writes === true;
+        out.instance ||= recorded.instance === true;
+      }
+      for (const { decl: body, declaring, program } of bodies ?? []) {
+        const e = this.bodyEffects(
+          body.name,
+          `${declaring.toUpperCase()}.${body.name.toUpperCase()}`,
+          body.varBlocks,
+          body.body,
+          this.memberBlocks(declaring),
+          { name: declaring, program },
+        );
+        out.writes ||= e.writes;
+        out.instance ||= e.instance;
+      }
+      out.writes ||= aliased && out.instance;
+      return out;
+    }
     if (bodies === undefined) {
       const decl = this.findMethodDeclaration(method.owner, method.name);
       const pointer =
@@ -7142,11 +7215,19 @@ export class CodeGenerator {
         return seen;
       };
       if (this.isUserInterface(upper)) {
+        // A block whose library base implements it is one too
+        const libraryBase = (fb: (typeof fbs)[number]): boolean => {
+          const base = chain(fb).at(-1)?.extends;
+          return base !== undefined && this.libraryBlockImplements(base, upper);
+        };
         const found = fbs
-          .filter((fb) =>
-            chain(fb).some((f) =>
-              (f.implements ?? []).some((i) => this.interfaceReaches(i, upper)),
-            ),
+          .filter(
+            (fb) =>
+              chain(fb).some((f) =>
+                (f.implements ?? []).some((i) =>
+                  this.interfaceReaches(i, upper),
+                ),
+              ) || libraryBase(fb),
           )
           .map((fb) => fb.name);
         out = found.length > 0 ? found : undefined;
