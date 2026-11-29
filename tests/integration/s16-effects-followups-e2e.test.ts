@@ -11,7 +11,9 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
@@ -49,10 +51,14 @@ describe.skipIf(!hasGpp)("effects and copy-outs — e2e", () => {
   });
   afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-  const build = (source: string, print: string): string => {
+  const build = (
+    source: string,
+    print: string,
+    libraries: StlibArchive[] = [],
+  ): string => {
     const result = compile(source, {
       headerFileName: "generated.hpp",
-      libraries: BUNDLED,
+      libraries: [...BUNDLED, ...libraries],
       features: ["+property", "+fb_property"],
     });
     expect(result.errors.map((e) => e.message)).toEqual([]);
@@ -163,5 +169,66 @@ END_PROGRAM`,
       members("R1", "R2", "R3"),
     );
     expect(out).toBe("1577836800 36000500 1577836800");
+  });
+  it("a library FUNCTION or METHOD storing a library global is ordered by its recorded effects", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `VAR_GLOBAL lg : INT := 10; END_VAR
+FUNCTION BumpG : INT
+VAR_EXTERNAL lg : INT; END_VAR
+lg := lg + 1; BumpG := 0;
+END_FUNCTION
+FUNCTION_BLOCK LFB
+VAR_OUTPUT c : INT := 10; END_VAR
+METHOD Bump : INT
+c := c + 1; lg := lg + 1; Bump := 0;
+END_METHOD
+END_FUNCTION_BLOCK`,
+          fileName: "lg.st",
+        },
+      ],
+      {
+        name: "lg",
+        version: "1.0.0",
+        namespace: "strucpp",
+        dependencies: BUNDLED,
+      },
+    );
+    expect(lib.errors).toEqual([]);
+    const manifest = lib.archive.manifest;
+    expect(
+      manifest.functions.find((f) => f.name.toUpperCase() === "BUMPG")?.effects,
+    ).toEqual({
+      reads: true,
+      writes: true,
+    });
+    expect(
+      manifest.functionBlocks
+        .find((f) => f.name.toUpperCase() === "LFB")
+        ?.methods?.find((m) => m.name.toUpperCase() === "BUMP")?.effects,
+    ).toEqual({ reads: true, writes: true, instance: true });
+    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    const SOURCE = `PROGRAM MAIN
+VAR f : LFB; V1 : DINT; V2 : DINT; V3 : DINT; V4 : DINT; END_VAR
+V1 := lg + BumpG();
+V2 := ADD(lg, BumpG());
+V3 := ADD(f.c, f.Bump());
+V4 := ADD(lg, f.Bump());
+END_PROGRAM`;
+    expect(build(SOURCE, members("V1", "V2", "V3", "V4"), [archive])).toBe(
+      "10 11 10 13",
+    );
+    // An archive without recorded effects: the calls are taken as before
+    const old = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
+    for (const f of old.manifest.functions) delete f.effects;
+    for (const fb of old.manifest.functionBlocks) {
+      for (const m of fb.methods ?? []) delete m.effects;
+    }
+    const r = compile(SOURCE, {
+      headerFileName: "generated.hpp",
+      libraries: [...BUNDLED, loadStlibArchive(old)],
+    });
+    expect(r.errors).toEqual([]);
   });
 });
