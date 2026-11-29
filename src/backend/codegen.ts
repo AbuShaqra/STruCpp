@@ -5791,8 +5791,23 @@ export class CodeGenerator {
     switch (stmt.kind) {
       case "AssignmentStatement":
         if (this.targetReadsCopiedRoot(stmt.target, hoisted)) {
-          // A bit or element target naming a by-copy argument: its value
-          // first, then the copy-outs, then the store (ST order)
+          // A bit or element target naming a by-copy argument: its indices,
+          // its value, the copy-outs, then the store
+          const indices =
+            stmt.target.kind === "VariableExpression"
+              ? this.accessSteps(stmt.target).flatMap((st) =>
+                  st.kind === "subscript"
+                    ? st.indices.filter((ix) => !this.isConstantExpression(ix))
+                    : [],
+                )
+              : [];
+          for (const ix of indices) {
+            const ixName = `__asi_${this.tempVarCounter++}`;
+            this.emit(
+              `${indent}const auto ${ixName} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+            );
+            this.argumentSnapshots.set(ix, ixName);
+          }
           const name = `__asv_${this.tempVarCounter++}`;
           this.emit(
             `${indent}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(stmt.value)});`,
@@ -5803,6 +5818,7 @@ export class CodeGenerator {
             this.generateAssignmentStatement(stmt, indent);
           } finally {
             this.argumentSnapshots.delete(stmt.value);
+            for (const ix of indices) this.argumentSnapshots.delete(ix);
           }
         } else {
           this.generateAssignmentStatement(stmt, indent);

@@ -124,7 +124,7 @@ END_PROGRAM`,
     expect(out).toBe("70 0");
   });
 
-  it("a bit or element store target naming a by-copy argument is stored after the copy-out", () => {
+  it("a bit or element store target naming a by-copy argument is stored after the copy-out, its index read first", () => {
     const out = build(
       `TYPE WA : WORD; END_TYPE
 FUNCTION FW : BOOL
@@ -147,7 +147,8 @@ R2 := a[1]; R3 := a[2];
 END_PROGRAM`,
       members("R1", "R2", "R3"),
     );
-    expect(out).toBe("25 0 7");
+    // The index is read before the value, as without a by-copy argument
+    expect(out).toBe("25 7 0");
   });
 
   it("an LDATE, LTOD or LDT TYPE default of a short form is converted", () => {
