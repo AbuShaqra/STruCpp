@@ -51,6 +51,8 @@ interface NamespaceInfo {
   enums: Set<string>;
   /** Upper-cased FUNCTION and global names: what a qualified call can name. */
   functions: Set<string>;
+  /** Upper-cased names the archive emits under a `cppName`. */
+  cppNamed: Set<string>;
 }
 
 export interface LibraryNamespaceOptions {
@@ -74,6 +76,8 @@ export function lowerLibraryNamespaces(
   const namespaces = new Map<string, NamespaceInfo>();
   /** Each upper-cased name → the library whose declaration is used (the first). */
   const owner = new Map<string, string>();
+  /** The same, among the libraries other than the standard functions'. */
+  const libraryOwner = new Map<string, string>();
   for (const archive of archives) {
     const ns = libraryStNamespace(archive).toUpperCase();
     const m = archive.manifest;
@@ -83,6 +87,7 @@ export function lowerLibraryNamespaces(
       names: new Set<string>(),
       enums: new Set<string>(),
       functions: new Set<string>(),
+      cppNamed: new Set<string>(),
     };
     for (const d of [...m.functions, ...(m.globals ?? [])]) {
       info.functions.add(d.name.toUpperCase());
@@ -95,10 +100,11 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       info.names.add(upper);
-      // A standard function's name stays another library's to qualify
-      if (!owner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
-        owner.set(upper, m.name);
+      if (!owner.has(upper)) owner.set(upper, m.name);
+      if (!libraryOwner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
+        libraryOwner.set(upper, m.name);
       }
+      if (d.cppName !== undefined) info.cppNamed.add(upper);
     }
     for (const t of m.types) {
       if (t.kind === "enum") info.enums.add(t.name.toUpperCase());
@@ -162,7 +168,12 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const used = owner.get(upper);
-    if (used !== undefined && used !== info.library) {
+    // A declaration emitted under its cppName is qualified past a standard function of its name
+    const pastStandard =
+      used === STD_FUNCTIONS_LIBRARY &&
+      info.cppNamed.has(upper) &&
+      libraryOwner.get(upper) === info.library;
+    if (used !== undefined && used !== info.library && !pastStandard) {
       report(
         `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}' and its one is used; a name two libraries declare cannot be qualified`,
         span,
