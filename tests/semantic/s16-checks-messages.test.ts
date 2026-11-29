@@ -172,3 +172,33 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("overlapping CASE labels of a library enumeration", () => {
+  it("are found by the library's values", async () => {
+    const { compileStlib } = await import("../../src/index.js");
+    const { loadStlibArchive } =
+      await import("../../src/library/library-loader.js");
+    const lib = compileStlib(
+      [
+        {
+          source: "TYPE LXE : (L1 := 1, L2 := 5, L3 := 9); END_TYPE",
+          fileName: "le.st",
+        },
+      ],
+      { name: "le", version: "1.0.0", namespace: "strucpp" },
+    );
+    expect(lib.errors).toEqual([]);
+    const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    const { errors, warnings } = diagnostics(
+      `PROGRAM P
+VAR e : LXE; r : INT; END_VAR
+CASE e OF L1..L3: r := 1; L2: r := 2; END_CASE;
+END_PROGRAM`,
+      { libraries: [...BUNDLED, archive] },
+    );
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([
+      "CASE label L2 overlaps an earlier label; only the first that matches runs",
+    ]);
+  });
+});

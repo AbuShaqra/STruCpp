@@ -11870,7 +11870,9 @@ export class TypeChecker {
       if (this.strict || this.inOutErrors) {
         this.addError(message, span.startLine, span.startCol, span.file);
         if (name === control) {
-          this.forAlterationSites.add(`${span.startLine}:${span.startCol}`);
+          this.forAlterationSites.add(
+            `${span.file ?? ""}:${span.startLine}:${span.startCol}`,
+          );
         }
       } else {
         this.addWarning(
@@ -17352,9 +17354,14 @@ export class TypeChecker {
     const member = (
       e.fieldAccess.length === 1 ? e.fieldAccess[0]! : e.name
     ).toUpperCase();
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
-    )?.definition;
+    // This compile's enumeration, else a library's (its symbol's declaration)
+    const def =
+      this.ast?.types.find(
+        (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
+      )?.definition ??
+      (typeName === undefined
+        ? undefined
+        : this.symbolTables.lookupType(typeName)?.declaration?.definition);
     if (def?.kind !== "EnumDefinition") return undefined;
     let next = 0;
     for (const m of def.members) {

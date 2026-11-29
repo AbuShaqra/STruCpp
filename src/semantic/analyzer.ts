@@ -110,7 +110,6 @@ import {
   typesHoldingFunctionBlocks,
   ELEMENTARY_TYPES,
   enumBehindAlias,
-  evalIntConst,
   isTypeInCategory,
 } from "./type-utils.js";
 import {
@@ -656,7 +655,7 @@ export class SemanticAnalyzer {
         (w) =>
           !w.message.startsWith(
             "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
-          ) || !sites.has(`${w.line}:${w.column}`),
+          ) || !sites.has(`${w.file ?? ""}:${w.line}:${w.column}`),
       );
     }
     this.displayGlobalListNames(this.errors);
