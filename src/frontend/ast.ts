@@ -891,6 +891,8 @@ export interface FunctionCallExpression extends TypedNode {
   globalList?: string;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
+  /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
+  namespaceLibrary?: string;
   /** Set by the type checker: the call is the built-in operator of this name (`__ISVALIDREF`, `XSIZEOF`). */
   vendorOperator?: VendorOperator;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */

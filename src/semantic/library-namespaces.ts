@@ -25,6 +25,7 @@ import type {
 } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { StdFunctionRegistry } from "./std-function-registry.js";
 
 /** The ST namespace of a library archive (manifest `stNamespace`, else from its name). */
 export function libraryStNamespace(archive: StlibArchive): string {
@@ -48,6 +49,8 @@ interface NamespaceInfo {
   names: Set<string>;
   /** Upper-cased enumeration names. */
   enums: Set<string>;
+  /** Upper-cased FUNCTION and global names: what a qualified call can name. */
+  functions: Set<string>;
 }
 
 export interface LibraryNamespaceOptions {
@@ -55,6 +58,8 @@ export interface LibraryNamespaceOptions {
   enabled: boolean;
   /** The message for a qualified name written without the feature. */
   featureMessage: (construct: string) => string;
+  /** A qualified call of a library TYPE or FUNCTION_BLOCK named like a standard function is an error, not a warning (iec-3, --strict). */
+  strict?: boolean;
 }
 
 /**
@@ -79,7 +84,11 @@ export function lowerLibraryNamespaces(
       spelled: libraryStNamespace(archive),
       names: new Set<string>(),
       enums: new Set<string>(),
+      functions: new Set<string>(),
     };
+    for (const d of [...m.functions, ...(m.globals ?? [])]) {
+      info.functions.add(d.name.toUpperCase());
+    }
     for (const d of [
       ...m.functions,
       ...m.functionBlocks,
@@ -162,6 +171,32 @@ export function lowerLibraryNamespaces(
     return name;
   };
 
+  // A qualified call of a TYPE or FUNCTION_BLOCK: a standard function of the
+  // name is called instead, else nothing is
+  const std = new StdFunctionRegistry();
+  const reportTypeCall = (
+    info: NamespaceInfo,
+    ns: string,
+    name: string,
+    span: SourceSpan,
+  ): void => {
+    const isStd = std.lookup(name.toUpperCase()) !== undefined;
+    const message =
+      `'${ns}.${name}' calls '${name}' of library ${info.library}, which is not a FUNCTION` +
+      (isStd ? `; the standard function '${name}' is called` : "");
+    if (!isStd || options.strict === true) {
+      report(message, span);
+    } else {
+      errors.push({
+        message,
+        line: span.startLine,
+        column: span.startCol,
+        ...(span.file !== undefined ? { file: span.file } : {}),
+        severity: "warning",
+      });
+    }
+  };
+
   const none: ReadonlySet<string> = new Set();
   const lowerNode = (node: ASTNode, locals: ReadonlySet<string>): void => {
     walkAST(node, (n) => {
@@ -172,13 +207,21 @@ export function lowerLibraryNamespaces(
           if (dot <= 0 || call.functionName.indexOf(".", dot + 1) !== -1) {
             break;
           }
+          const ns = call.functionName.slice(0, dot);
           const bare = resolve(
-            call.functionName.slice(0, dot),
+            ns,
             call.functionName.slice(dot + 1),
             call.sourceSpan,
             locals,
           );
-          if (bare !== undefined) call.functionName = bare;
+          if (bare !== undefined) {
+            const info = namespaces.get(ns.toUpperCase())!;
+            if (!info.functions.has(bare.toUpperCase())) {
+              reportTypeCall(info, ns, bare, call.sourceSpan);
+            }
+            call.functionName = bare;
+            call.namespaceLibrary = info.library;
+          }
           break;
         }
         case "VariableExpression": {

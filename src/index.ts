@@ -505,6 +505,15 @@ function shakeLibraryChunks(
   return { byLibrary, conflicts, clashes };
 }
 
+/** The errors of `diagnostics`; its warnings are added to `warnings`. */
+function splitWarnings(
+  diagnostics: CompileError[],
+  warnings: CompileError[],
+): CompileError[] {
+  warnings.push(...diagnostics.filter((d) => d.severity === "warning"));
+  return diagnostics.filter((d) => d.severity !== "warning");
+}
+
 /** `message` with each C++ name of a renamed POU shown as declared. */
 function withDeclaredNames(
   message: string,
@@ -1379,16 +1388,20 @@ function runPipeline(
     const locateSuperArgument = sourceNameLocator(sourcesByFile);
     const loweringErrors = [
       // First: a qualified library name is its bare name for every pass after.
-      ...lowerLibraryNamespaces(ast, mergedOptions.libraries ?? [], {
-        enabled: dialect.features.has("library_namespaces"),
-        featureMessage: (construct) => {
-          const message = `${construct} needs the feature library_namespaces`;
-          const profiles = profilesWithFeature(dialect, "library_namespaces");
-          return profiles.length > 0
-            ? `${message} (profiles: ${profiles.join(", ")})`
-            : message;
-        },
-      }),
+      ...splitWarnings(
+        lowerLibraryNamespaces(ast, mergedOptions.libraries ?? [], {
+          enabled: dialect.features.has("library_namespaces"),
+          strict: iec3Rules || mergedOptions.strict === true,
+          featureMessage: (construct) => {
+            const message = `${construct} needs the feature library_namespaces`;
+            const profiles = profilesWithFeature(dialect, "library_namespaces");
+            return profiles.length > 0
+              ? `${message} (profiles: ${profiles.join(", ")})`
+              : message;
+          },
+        }),
+        warnings,
+      ),
       ...(dialect.features.has("vendor_operators")
         ? lowerPouOperators(ast, {
             sources: sourcesByFile,
