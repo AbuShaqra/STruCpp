@@ -198,6 +198,68 @@ public:
 template<typename EnumType>
 using IEC_ENUM = IEC_ENUM_Var<EnumType>;
 
+namespace detail {
+/** The enumeration a value or an enumeration variable holds. */
+template<typename T, typename = void> struct iec_enum_of {};
+template<typename T>
+struct iec_enum_of<T, typename std::enable_if<std::is_enum<T>::value>::type> { using type = T; };
+template<typename E> struct iec_enum_of<IEC_ENUM_Var<E>, void> { using type = E; };
+template<typename E> struct iec_enum_of<IEC_ENUM_Value<E>, void> { using type = E; };
+template<typename A, typename B>
+using iec_same_enum_t = typename std::enable_if<
+    std::is_same<typename iec_enum_of<A>::type, typename iec_enum_of<B>::type>::value,
+    typename iec_enum_of<A>::type>::type;
+}  // namespace detail
+
+/**
+ * MAX, MIN and LIMIT of one enumeration's values of one type (a vendor
+ * form), by their values; a mix of variables and values takes the generic ones.
+ */
+template<typename T, typename E = detail::iec_same_enum_t<T, T>>
+inline E MAX(const T& a, const T& b) noexcept {
+    return static_cast<E>(b) > static_cast<E>(a) ? static_cast<E>(b) : static_cast<E>(a);
+}
+template<typename T, typename E = detail::iec_same_enum_t<T, T>>
+inline E MIN(const T& a, const T& b) noexcept {
+    return static_cast<E>(b) < static_cast<E>(a) ? static_cast<E>(b) : static_cast<E>(a);
+}
+namespace detail {
+/** The enumeration every one of `T...` holds (values or variables), if one. */
+template<typename E, typename... T> struct iec_all_enum { using type = E; };
+template<typename E, typename T, typename... R>
+struct iec_all_enum<E, T, R...>
+    : std::enable_if<std::is_same<E, typename iec_enum_of<T>::type>::value,
+                     iec_all_enum<E, R...>>::type {};
+}  // namespace detail
+
+/** MAX and MIN of three or more values of one enumeration, variables and values mixed. */
+template<typename A, typename B, typename C, typename... R,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B, C, R...>::type>
+inline E MAX(const A& a, const B& b, const C& c, const R&... rest) noexcept {
+    const E values[] = {static_cast<E>(a), static_cast<E>(b), static_cast<E>(c),
+                        static_cast<E>(rest)...};
+    E best = values[0];
+    for (E v : values) if (v > best) best = v;
+    return best;
+}
+template<typename A, typename B, typename C, typename... R,
+         typename E = typename detail::iec_all_enum<
+             typename detail::iec_enum_of<A>::type, B, C, R...>::type>
+inline E MIN(const A& a, const B& b, const C& c, const R&... rest) noexcept {
+    const E values[] = {static_cast<E>(a), static_cast<E>(b), static_cast<E>(c),
+                        static_cast<E>(rest)...};
+    E best = values[0];
+    for (E v : values) if (v < best) best = v;
+    return best;
+}
+
+/** LIMIT of three of one type (mixed forms take the generic LIMIT). */
+template<typename T, typename E = detail::iec_same_enum_t<T, T>>
+inline E LIMIT(const T& mn, const T& in, const T& mx) noexcept {
+    return MIN(MAX(static_cast<E>(in), static_cast<E>(mn)), static_cast<E>(mx));
+}
+
 #ifndef __AVR__
 // Stream output for IEC_ENUM_Var — outputs underlying integer value
 template<typename EnumType>

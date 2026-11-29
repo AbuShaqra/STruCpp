@@ -95,7 +95,7 @@ int main() {
       expect(stdout).toBe(strict ? "300 258 7 0 0" : "300 258 7 2 44");
     });
 
-    it(`refuses an FB output its variable cannot be assigned (${label})`, () => {
+    it(`checks an FB output against its variable: a constant refused, LTIME into TIME converted by default (${label})`, () => {
       const r = compile(
         "FUNCTION_BLOCK FB VAR_OUTPUT lt : LTIME; o : WORD; END_VAR END_FUNCTION_BLOCK\nPROGRAM Main\nVAR CONSTANT k : WORD := 1; END_VAR\nVAR fb : FB; t : TIME; END_VAR\nfb(lt => t);\nfb(o => k);\nEND_PROGRAM\n",
         options,
@@ -166,7 +166,7 @@ int main() {
       expect(stdout).toBe(strict ? "0 0 300 9 9 300 9" : "2 44 300 9 9 300 9");
     });
 
-    it(`refuses a method output its variable cannot be assigned (${label})`, () => {
+    it(`checks a method output against its variable (${label})`, () => {
       const r = compile(
         "FUNCTION_BLOCK FB\nMETHOD M : INT VAR_OUTPUT ml : LTIME; END_VAR M := 0; END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; t : TIME; n : INT; END_VAR\nn := fb.M(ml => t);\nEND_PROGRAM\n",
         options,

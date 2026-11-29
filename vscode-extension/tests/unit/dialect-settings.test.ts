@@ -531,3 +531,34 @@ END_FUNCTION`;
     expect(calls[0]?.features).toBeUndefined();
   });
 });
+
+describe("strict setting", () => {
+  it("is parsed as a boolean; false and absent select nothing", () => {
+    expect(parseDialectSettings(undefined, undefined, undefined, true)).toEqual({
+      ok: true,
+      settings: { strict: true },
+    });
+    expect(parseDialectSettings(undefined, undefined, undefined, false)).toEqual({
+      ok: true,
+      settings: {},
+    });
+    expect(parseDialectSettings(undefined, undefined, undefined, "yes")).toEqual({
+      ok: false,
+      message: "'strict' must be true or false",
+    });
+  });
+
+  it("reaches the analysis options and the diagnostics", () => {
+    const { dm, calls } = recordingManager();
+    dm.setDialect({ strict: true });
+    dm.onDocumentOpen("file:///main.st", PLAIN_PROGRAM);
+    expect(calls[0]).toMatchObject({ strict: true });
+    expect(dialectOptions({ strict: true })).toEqual({ strict: true });
+    const strict = new DocumentManager(analyze, NullWorkspaceFs);
+    strict.setDialect({ strict: true });
+    const source = "PROGRAM P\nVAR i : INT; r : REAL := 2.5; END_VAR\ni := r;\nEND_PROGRAM\n";
+    expect(
+      messages(strict.onDocumentOpen("file:///main.st", source).analysisResult),
+    ).toEqual(["3: Implicit conversion from REAL to INT is not allowed; use REAL_TO_INT"]);
+  });
+});

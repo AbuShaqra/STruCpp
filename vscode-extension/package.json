@@ -251,6 +251,11 @@
           "default": null,
           "markdownDescription": "Feature overrides applied after the dialect profile: `+id`, `-id` or `id`."
         },
+        "strucpp.strict": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Analyse and compile as the command line's `--strict` does: the checks it adds are errors, in diagnostics and builds."
+        },
         "strucpp.pragmaDefines": {
           "type": ["object", "null"],
           "additionalProperties": { "type": "string" },

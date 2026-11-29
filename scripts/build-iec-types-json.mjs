@@ -16,7 +16,7 @@
  * silently mis-parsing.
  */
 
-import { writeFileSync } from "fs";
+import { writeFileAtomic } from "./atomic-write.mjs";
 import { resolve, dirname } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -53,7 +53,7 @@ export async function buildIecTypesJson() {
   };
 
   const target = resolve(projectRoot, "libs/iec-types.json");
-  writeFileSync(target, JSON.stringify(out, null, 2) + "\n", "utf-8");
+  writeFileAtomic(target, JSON.stringify(out, null, 2) + "\n");
   console.log(
     `[build-iec-types-json] Wrote ${out.elementaryTypes.length} elementary types to ${target}`,
   );

@@ -96,16 +96,19 @@ describe("an enumeration value is not an integer", () => {
     );
   });
 
-  it("refuses MAX and MIN of enumerations", () => {
-    expect(errorsFor("en := MAX(E2#A, E2#B);")).toContain(
+  it("refuses MAX and MIN of enumerations under iec-3; one enumeration's values are a vendor form", () => {
+    expect(errorsFor("en := MAX(E2#A, E2#B);", "iec-3")).toContain(
       "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2",
     );
-    expect(errorsFor("en := MIN(E2#A, en);")).toContain(
+    expect(errorsFor("en := MIN(E2#A, en);", "iec-3")).toContain(
       "Argument 'IN1' of 'MIN' expects ANY_ELEMENTARY, got E2",
     );
-    expect(errorsFor("en := MAX(en, en);")).toContain(
+    expect(errorsFor("en := MAX(en, en);", "iec-3")).toContain(
       "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2",
     );
+    expect(errorsFor("en := MAX(E2#A, E2#B);")).toEqual([]);
+    expect(errorsFor("en := MIN(E2#A, en);")).toEqual([]);
+    expect(errorsFor("en := MAX(en, en);")).toEqual([]);
   });
 
   it("keeps enumeration use of a value", () => {

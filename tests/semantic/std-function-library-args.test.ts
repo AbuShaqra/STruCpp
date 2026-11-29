@@ -51,8 +51,13 @@ describe.skipIf(!libsAvailable)(
           ]);
         });
 
-        it("reports an enumeration ordering argument once", () => {
-          expect(errors("e := MAX(e, E#B);", options)).toEqual([
+        it("reports an enumeration ordering argument once (one enumeration's values: a vendor form outside iec-3 and strict)", () => {
+          expect(errors("e := MAX(e, E#B);", options)).toEqual(
+            label === "no dialect"
+              ? []
+              : ["Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E"],
+          );
+          expect(errors("e := MAX(e, 1);", options)).toEqual([
             "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E",
           ]);
         });

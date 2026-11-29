@@ -85,6 +85,7 @@ const DEFAULT_SETTINGS: ExtensionSettings = {
   dialect: null,
   features: null,
   pragmaDefines: null,
+  strict: false,
 };
 
 let currentSettings: ExtensionSettings = { ...DEFAULT_SETTINGS };
@@ -116,6 +117,7 @@ async function fetchSettings(): Promise<void> {
         dialect: currentSettings.dialect,
         features: currentSettings.features,
         pragmaDefines: currentSettings.pragmaDefines,
+        strict: currentSettings.strict,
       };
       analysisDebounceMs = currentSettings.analyzeDelay;
       const section = config as Record<string, unknown>;
@@ -123,6 +125,7 @@ async function fetchSettings(): Promise<void> {
         section["dialect"],
         section["features"],
         section["pragmaDefines"],
+        section["strict"],
       );
     }
   } catch {
@@ -131,7 +134,7 @@ async function fetchSettings(): Promise<void> {
 }
 
 /**
- * Adopt the `dialect` / `features` / `pragmaDefines` settings if the
+ * Adopt the `dialect` / `features` / `pragmaDefines` / `strict` settings if the
  * compiler accepts them. A rejected value keeps the previous selection and
  * is reported to the user.
  */
@@ -139,8 +142,9 @@ function applyDialectSettings(
   dialect: unknown,
   features: unknown,
   pragmaDefines: unknown,
+  strict: unknown,
 ): void {
-  const parsed = parseDialectSettings(dialect, features, pragmaDefines);
+  const parsed = parseDialectSettings(dialect, features, pragmaDefines, strict);
   if (!parsed.ok) {
     const message = `STruC++: dialect profile rejected: ${parsed.message}`;
     connection.console.error(message);
@@ -150,6 +154,7 @@ function applyDialectSettings(
   currentSettings.dialect = parsed.settings.dialect ?? null;
   currentSettings.features = parsed.settings.features ?? null;
   currentSettings.pragmaDefines = parsed.settings.pragmaDefines ?? null;
+  currentSettings.strict = parsed.settings.strict === true;
   docManager.setDialect(parsed.settings);
 }
 
