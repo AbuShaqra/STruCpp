@@ -126,6 +126,7 @@ import {
   fbInitArgumentScope,
   fbInitChain,
   fbInitInput,
+  ownFbInit,
   storedInstance,
 } from "./fb-init.js";
 import {
@@ -8274,6 +8275,7 @@ export class TypeChecker {
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
     if (this.features.has("fb_init")) this.refuseReadsBeforeFbInit(ast, all);
+    this.warnUnboundReferenceReads(ast, all);
     if (!(this.strict || this.inOutErrors)) return;
     const topLevel = orderGlobals(ast);
     for (const [ordered, outer] of [
@@ -8644,6 +8646,153 @@ export class TypeChecker {
         this.addError(message, span.startLine, span.startCol, span.file);
       }
     }
+  }
+
+  /**
+   * A global's initial value reading through a REFERENCE TO member (`gfb.r.v`,
+   * an FB's or a STRUCT's) of a global that start-up code cannot bind: the
+   * global has no initial value, no FB_init on the path, and no FUNCTION, FB,
+   * method or other initial value names it. The read faults when the globals
+   * are created. A warning by default, an error under iec-3 and --strict.
+   */
+  private warnUnboundReferenceReads(
+    ast: CompilationUnit,
+    all: GlobalOrder,
+  ): void {
+    const decls = new Map(all.order.map((i) => [i.name.toUpperCase(), i]));
+    const fbs = fbIndex(ast);
+    // The globals start-up code may reach: named outside PROGRAM bodies, or
+    // their address taken in an initial value
+    const reached = new Set<string>();
+    const outside: ASTNode[] = [
+      ...ast.functions.flatMap((f) => f.body),
+      ...ast.functionBlocks.flatMap((fb) => [
+        ...fb.body,
+        ...fb.methods.flatMap((m) => m.body),
+        ...fb.actions.flatMap((a) => a.body),
+        ...fb.properties.flatMap((pr) => [
+          ...(pr.getter ?? []),
+          ...(pr.setter ?? []),
+        ]),
+      ]),
+      ...ast.programs.flatMap((pg) => [
+        ...pg.methods.flatMap((m) => m.body),
+        ...pg.actions.flatMap((a) => a.body),
+      ]),
+    ];
+    for (const root of outside) {
+      walkAST(root, (node) => {
+        if (node.kind === "VariableExpression") {
+          reached.add((node as VariableExpression).name.toUpperCase());
+        }
+      });
+    }
+    for (const item of all.order) {
+      const value = item.decl.initialValue;
+      if (value === undefined) continue;
+      walkAST(value, (node) => {
+        const operand =
+          node.kind === "RefExpression"
+            ? (node as RefExpression).operand
+            : node.kind === "FunctionCallExpression" &&
+                ["ADR", "REF", "__QUERYINTERFACE", "__QUERYPOINTER"].includes(
+                  (node as FunctionCallExpression).functionName.toUpperCase(),
+                )
+              ? (node as FunctionCallExpression).arguments[0]?.value
+              : undefined;
+        if (operand?.kind === "VariableExpression") {
+          reached.add(operand.name.toUpperCase());
+        }
+      });
+    }
+    for (const item of all.order) {
+      const value = item.decl.initialValue;
+      if (value === undefined || item.decl.names[0] !== item.name) continue;
+      walkAST(value, (node): boolean | void => {
+        if (node.kind === "FunctionCallExpression") {
+          const n = (node as FunctionCallExpression).functionName.toUpperCase();
+          // A validity test reads no referent
+          if (n === "__ISVALIDREF" || n === "ISVALIDREF") return false;
+        }
+        if (node.kind !== "VariableExpression") return;
+        const v = node as VariableExpression;
+        const root = v.name.toUpperCase();
+        const global = decls.get(root);
+        if (global === undefined || reached.has(root)) return;
+        if (global.decl.initialValue !== undefined) return;
+        const path = this.unboundReferencePath(ast, fbs, global, v);
+        if (path === undefined) return;
+        const message = `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`;
+        const span = v.sourceSpan;
+        if (this.strict || this.inOutErrors) {
+          this.addError(message, span.startLine, span.startCol, span.file);
+        } else {
+          this.addWarning(message, span.startLine, span.startCol, span.file);
+        }
+        return false;
+      });
+    }
+  }
+
+  /**
+   * The spelled path (`gfb.r`) of the first REFERENCE TO member `v` reads
+   * through from `global`, by fields of project FBs (no library base, no
+   * FB_init in the chain) and STRUCTs, when that member has no initial value.
+   */
+  private unboundReferencePath(
+    ast: CompilationUnit,
+    fbs: Map<string, FunctionBlockDeclaration>,
+    global: GlobalItem,
+    v: VariableExpression,
+  ): string | undefined {
+    const fields =
+      v.accessChain !== undefined && v.accessChain.length > 0
+        ? v.accessChain
+        : v.subscripts.length === 0 && !v.isDereference
+          ? v.fieldAccess.map((name) => ({ kind: "field" as const, name }))
+          : undefined;
+    if (fields === undefined) return undefined;
+    let type: TypeReference = global.decl.type;
+    let path = global.name;
+    for (const step of fields) {
+      if (step.kind !== "field") return undefined;
+      if (
+        (type.referenceKind ?? "none") !== "none" ||
+        type.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      const upper = type.name.toUpperCase();
+      let members: VarDeclaration[] | undefined;
+      const chain = fbChain(fbs, upper);
+      if (chain.length > 0) {
+        if (chain[0]!.extends !== undefined) return undefined;
+        if (chain.some((fb) => ownFbInit(fb) !== undefined)) return undefined;
+        members = chain.flatMap((fb) =>
+          fb.varBlocks.flatMap((b) => b.declarations),
+        );
+      } else {
+        const def = ast.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition;
+        if (def?.kind !== "StructDefinition") return undefined;
+        members = def.fields;
+      }
+      const field = step.name.toUpperCase();
+      const decl = members.find((d) =>
+        d.names.some((n) => n.toUpperCase() === field),
+      );
+      if (decl === undefined) return undefined;
+      path += `.${decl.names.find((n) => n.toUpperCase() === field)!}`;
+      if (decl.type.referenceKind === "reference_to") {
+        return (decl.type.referenceChain?.length ?? 1) === 1 &&
+          decl.initialValue === undefined
+          ? path
+          : undefined;
+      }
+      if (decl.initialValue !== undefined) return undefined;
+      type = decl.type;
+    }
+    return undefined;
   }
 
   /**
