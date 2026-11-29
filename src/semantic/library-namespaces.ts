@@ -242,6 +242,22 @@ export function lowerLibraryNamespaces(
       }
     }
   }
+  // `TYPE S EXTENDS NS.ST`: the base is a library STRUCT named the same way
+  for (const t of ast.types) {
+    const base = t.extends;
+    const dot = base?.name.indexOf(".") ?? -1;
+    if (base === undefined || dot <= 0) continue;
+    const reported = errors.length;
+    const bare = resolve(
+      base.name.slice(0, dot),
+      base.name.slice(dot + 1),
+      base.sourceSpan,
+      none,
+    );
+    // Reported once: the base then keeps its bare name
+    if (bare !== undefined) base.name = bare;
+    else if (errors.length > reported) base.name = base.name.slice(dot + 1);
+  }
   for (const fb of ast.functionBlocks) {
     lowerNode(fb, blockMemberNames(fb, ast, archives));
   }
