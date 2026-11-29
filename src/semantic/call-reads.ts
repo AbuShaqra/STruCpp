@@ -60,7 +60,7 @@ import {
 export interface CallReads {
   /** The globals read, as `owner` maps them (upper-case). */
   globals: Set<string>;
-  /** The globals stored into by name (an assignment or output capture). */
+  /** The globals stored into: by name, through a pointer or reference, or bound to an in/out. */
   writes?: Set<string>;
   /** The first call met whose code cannot be known, and why. */
   unresolved?: { node: ASTNode; reason: string };
@@ -88,6 +88,10 @@ interface Context {
   pou?: string;
   /** Accesses written to (assignment targets, output captures). */
   writes: ReadonlySet<ASTNode>;
+  /** Accesses rebound (`r REF= x` targets): their referents are not written. */
+  rebinds?: ReadonlySet<ASTNode>;
+  /** Accesses bound to a callee's VAR_IN_OUT (or an unknown callee's): it may store into them. */
+  stores?: ReadonlySet<ASTNode>;
 }
 
 /** A type as far as calls need it: an array, or a name behind references. */
@@ -111,6 +115,8 @@ interface Receiver {
   dynamic: boolean;
   /** The exact instance types, when known otherwise (an interface bound to one). */
   exact?: FunctionBlockDeclaration[];
+  /** A REFERENCE TO reached through a path: the globals it may refer to. */
+  refTargets?: ReadonlySet<string>;
 }
 
 /** Follows what globals' creation reads through the POUs of `ast`. */
@@ -207,7 +213,10 @@ export class CallReadTracer {
     const start = `g:${self}`;
     this.builders.set(start, () => {
       const unit = this.newUnit();
-      const ctx: Context = { blocks: [], writes: new Set() };
+      const ctx = this.withStores({ blocks: [], writes: new Set() }, [
+        ...(decl.initialValue ? [decl.initialValue] : []),
+        ...(decl.fbInitArguments ?? []).map((a) => a.value),
+      ]);
       // An interface bound to an instance (`itf : I := inst`) reads nothing
       if (
         decl.initialValue &&
@@ -233,6 +242,56 @@ export class CallReadTracer {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
       for (const g of reached.writes ?? []) out.writes!.add(g);
+      if (reached.unresolved) out.unresolved ??= reached.unresolved;
+    }
+    return out;
+  }
+
+  /**
+   * What the start-up FB_init work of the global `decl` reads or stores:
+   * the FB_init of each function block held in it by value (members of FB
+   * members, array elements and STRUCT fields included), through the code it
+   * calls. It runs once the global's storage segment is created.
+   */
+  fbInitReads(decl: VarDeclaration): CallReads {
+    const unit = this.newUnit();
+    const seen = new Set<string>();
+    const visit = (ty: Typed): void => {
+      if (ty === undefined || ty === UNKNOWN) return;
+      if ("array" in ty) return visit(ty.array);
+      if (ty.refs.length > 0) return;
+      const base = this.deAlias(ty);
+      if (base !== ty) return visit(base);
+      if (seen.has(ty.name)) return;
+      seen.add(ty.name);
+      const struct = this.structs.get(ty.name);
+      if (struct !== undefined) {
+        for (const field of struct.fields) visit(this.tyOf(field.type));
+        return;
+      }
+      const fb = this.fbs.get(ty.name);
+      if (fb === undefined) return;
+      for (const owner of this.chain(fb)) {
+        const init = owner.methods.find(
+          (m) => m.name.toUpperCase() === "FB_INIT",
+        );
+        if (init !== undefined) this.runMethod(unit, owner, init, fb);
+        for (const block of owner.varBlocks) {
+          if (
+            block.blockType === "VAR_EXTERNAL" ||
+            block.blockType === "VAR_IN_OUT"
+          ) {
+            continue;
+          }
+          for (const d of block.declarations) visit(this.tyOf(d.type));
+        }
+      }
+    };
+    visit(this.tyOf(decl.type));
+    const out: CallReads = { globals: new Set() };
+    for (const key of unit.runs) {
+      const reached = this.closure(key);
+      for (const g of reached.globals) out.globals.add(g);
       if (reached.unresolved) out.unresolved ??= reached.unresolved;
     }
     return out;
@@ -316,12 +375,46 @@ export class CallReadTracer {
     unit.runs.add(upper);
   }
 
+  /** `ctx` with the accesses the calls in `roots` bind to an in/out. */
+  private withStores(ctx: Context, roots: readonly ASTNode[]): Context {
+    const scope = this.scopeOf(ctx);
+    const stores = new Set<ASTNode>();
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const value of this.flow.inOutArguments(call, scope)) {
+            if (value.kind === "VariableExpression") stores.add(value);
+          }
+        }
+      });
+    }
+    return stores.size > 0 ? { ...ctx, stores } : ctx;
+  }
+
   private bodyUnit(
     roots: readonly ASTNode[],
     ctx: Omit<Context, "writes">,
   ): Unit {
     const unit = this.newUnit();
-    const full: Context = { ...ctx, writes: writtenAccesses(roots) };
+    const full = this.withStores(
+      {
+        ...ctx,
+        writes: writtenAccesses(roots),
+        rebinds: reboundAccesses(roots),
+      },
+      [
+        ...roots,
+        ...ctx.blocks.flatMap((b) =>
+          b.declarations.flatMap((d) =>
+            d.initialValue ? [d.initialValue] : [],
+          ),
+        ),
+      ],
+    );
     for (const block of ctx.blocks) {
       for (const decl of block.declarations) {
         if (decl.initialValue) this.walk(decl.initialValue, full, unit);
@@ -562,6 +655,10 @@ export class CallReadTracer {
     const all = stepsOf(v);
     const steps = self && all[0]?.kind === "dereference" ? all.slice(1) : all;
     const written = ctx.writes.has(v);
+    // A store into the place reached (not a rebinding): a store through a
+    // pointer or reference stores into what it may point to
+    const stored =
+      (written && ctx.rebinds?.has(v) !== true) || ctx.stores?.has(v) === true;
     let r: Receiver;
     if (upper === "THIS" && ctx.self) {
       r = this.exactly(ctx.self);
@@ -590,6 +687,12 @@ export class CallReadTracer {
         ) {
           this.readTargets(upper, ctx, unit);
         }
+        if (stored && (steps[0]?.kind === "dereference" || reference)) {
+          for (const g of this.targetsOf(upper, ctx)) unit.writes.add(g);
+        }
+        if (resolved.global !== undefined && ctx.stores?.has(v) === true) {
+          unit.writes.add(resolved.global);
+        }
         r = {
           ty: reference ? this.dereferenced(ty) : ty,
           dynamic: resolved.dynamic,
@@ -616,19 +719,20 @@ export class CallReadTracer {
       const scope = this.scopeOf(ctx);
       for (const g of this.flow.pathTargets(upper, all.slice(0, i), scope)) {
         unit.reads.add(g);
+        if (stored) unit.writes.add(g);
       }
     });
     steps.forEach((step, i) => {
       if (r.ty === undefined || r.ty === UNKNOWN) return;
       if (step.kind === "subscript") {
         const base = "array" in r.ty ? r.ty : this.deAlias(r.ty);
+        const array = base !== undefined && base !== UNKNOWN && "array" in base;
         // A character of a STRING, or an element of a library array
         r = {
-          ty:
-            base !== undefined && base !== UNKNOWN && "array" in base
-              ? base.array
-              : undefined,
+          ty: array ? base.array : undefined,
           dynamic: false,
+          // An element of an all-NULL interface array holds no instance
+          ...(array && r.exact?.length === 0 ? { exact: [] } : {}),
         };
       } else if (step.kind === "dereference") {
         const base = this.deAlias(r.ty);
@@ -650,6 +754,33 @@ export class CallReadTracer {
           v,
           unit,
         );
+        // A REFERENCE TO member: what its cell may hold (pointer-flow.ts)
+        const reached =
+          r.ty === undefined || r.ty === UNKNOWN || "array" in r.ty
+            ? undefined
+            : this.deAlias(r.ty);
+        if (
+          reached !== undefined &&
+          reached !== UNKNOWN &&
+          !("array" in reached) &&
+          reached.refs[0] === "reference_to"
+        ) {
+          const through = all.slice(0, all.length - steps.length + i + 1);
+          r = {
+            ...r,
+            refTargets: this.flow.pathTargets(
+              upper,
+              through,
+              this.scopeOf(ctx),
+            ),
+          };
+          // A store into it, or into a part of it, reaches its referent
+          const rebinding =
+            i === steps.length - 1 && ctx.rebinds?.has(v) === true;
+          if (stored && !rebinding) {
+            for (const g of r.refTargets!) unit.writes.add(g);
+          }
+        }
       }
     });
     return r;
@@ -667,12 +798,15 @@ export class CallReadTracer {
 
   /** A dereference of the variable `upper`: it reads what it may point to. */
   private readTargets(upper: string, ctx: Context, unit: Unit): void {
+    for (const g of this.targetsOf(upper, ctx)) unit.reads.add(g);
+  }
+
+  /** What the pointer or reference variable `upper` may point to. */
+  private targetsOf(upper: string, ctx: Context): ReadonlySet<string> {
     const cell = this.flow.cellOf(upper, this.scopeOf(ctx));
-    const targets =
-      cell === undefined
-        ? this.flow.everyAddressed()
-        : this.flow.pointsTo(cell);
-    for (const g of targets) unit.reads.add(g);
+    return cell === undefined
+      ? this.flow.everyAddressed()
+      : this.flow.pointsTo(cell);
   }
 
   /** A called name's type; a REFERENCE TO is dereferenced, reading its targets. */
@@ -752,7 +886,9 @@ export class CallReadTracer {
       return { ty: UNKNOWN, dynamic: false };
     }
     if (base.refs.length > 0) {
-      for (const g of this.flow.everyAddressed()) unit.reads.add(g);
+      for (const g of r.refTargets ?? this.flow.everyAddressed()) {
+        unit.reads.add(g);
+      }
     }
     const struct = this.structs.get(base.name);
     if (struct !== undefined) {
@@ -789,8 +925,10 @@ export class CallReadTracer {
     let dynamic = r.dynamic;
     let refs = base.refs;
     if (refs[0] === "reference_to") {
-      // A REFERENCE TO reached through a member: what it holds is not known
-      for (const g of this.flow.everyAddressed()) unit.reads.add(g);
+      // A REFERENCE TO reached through a member: what its cell may hold
+      for (const g of r.refTargets ?? this.flow.everyAddressed()) {
+        unit.reads.add(g);
+      }
       refs = refs.slice(1);
       dynamic = true;
     }
@@ -1074,7 +1212,30 @@ export class CallReadTracer {
     ) {
       return { type, dynamic: false, global, exact: [] };
     }
+    // The same for an ARRAY OF an interface every element of which is NULL
+    if (
+      ty !== undefined &&
+      ty !== UNKNOWN &&
+      "array" in ty &&
+      this.isInterfaceTy(ty.array) &&
+      isNullElements(value) &&
+      !this.mayBeSet(global)
+    ) {
+      return { type, dynamic: false, global, exact: [] };
+    }
     return { type, dynamic: false, global };
+  }
+
+  /** `ty` is an interface type (no reference), through aliases. */
+  private isInterfaceTy(ty: Ty): boolean {
+    const base = this.deAlias(ty);
+    return (
+      base !== undefined &&
+      base !== UNKNOWN &&
+      !("array" in base) &&
+      base.refs.length === 0 &&
+      this.interfaces.has(base.name)
+    );
   }
 
   /**
@@ -1222,6 +1383,20 @@ export function programKey(name: string): string {
   return `PROGRAM ${name.toUpperCase()}`;
 }
 
+/** No initial value, or an array literal of NULL or 0 elements only. */
+function isNullElements(value: Expression | undefined): boolean {
+  if (value === undefined) return true;
+  let e = value;
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  if (e.kind !== "ArrayLiteralExpression") return false;
+  return (
+    e.fillRest === undefined &&
+    e.elements.every((x) =>
+      x.kind === "ArrayLiteralExpression" ? isNullElements(x) : isNullValue(x),
+    )
+  );
+}
+
 /** No initial value, NULL, or 0 (an interface holding no instance). */
 function isNullValue(value: Expression | undefined): boolean {
   if (value === undefined) return true;
@@ -1250,6 +1425,19 @@ function writtenAccesses(roots: readonly ASTNode[]): Set<ASTNode> {
         out.add((node as RefAssignStatement).target);
       } else if (node.kind === "Argument" && (node as Argument).isOutput) {
         out.add((node as Argument).value);
+      }
+    });
+  }
+  return out;
+}
+
+/** The targets of `r REF= x` in `roots`. */
+function reboundAccesses(roots: readonly ASTNode[]): Set<ASTNode> {
+  const out = new Set<ASTNode>();
+  for (const root of roots) {
+    walkAST(root, (node) => {
+      if (node.kind === "RefAssignStatement") {
+        out.add((node as RefAssignStatement).target);
       }
     });
   }
