@@ -278,12 +278,35 @@ export interface LibraryFBEntry {
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
   extends?: string;
+  /** The interfaces this one IMPLEMENTS (its own, not its bases'); absent in older archives. */
+  implements?: string[];
   /** Block-level help text shown in editor hover dialogs. Authored in
    *  the library's `library.json` and merged into the manifest at build
    *  time (see scripts/generate-*.mjs). Optional so existing archives
    *  without docs still load. */
   documentation?: string;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
+  category?: string;
+}
+
+/**
+ * An INTERFACE a library declares: its methods and properties, the
+ * signatures its implementers and its callers bind to.
+ */
+export interface LibraryInterfaceEntry {
+  /** Interface name */
+  name: string;
+  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. */
+  cppName?: string;
+  /** The interfaces it EXTENDS. */
+  extends?: string[];
+  /** Its METHOD prototypes. */
+  methods: LibraryMethodEntry[];
+  /** Its PROPERTY prototypes, when it has any. */
+  properties?: LibraryPropertyEntry[];
+  /** Documentation extracted from the source. */
+  documentation?: string;
+  /** Category for organization. */
   category?: string;
 }
 
@@ -430,6 +453,8 @@ export interface LibraryManifest {
    *  Optional for backward compatibility with archives compiled before
    *  globals were exported — consumers treat a missing field as empty. */
   globals?: LibraryGlobalEntry[];
+  /** Exported INTERFACEs; absent in older archives, whose interfaces a consumer does not see. */
+  interfaces?: LibraryInterfaceEntry[];
   /** C++ headers to include */
   headers: string[];
   /** Whether this is a built-in C++ runtime library */

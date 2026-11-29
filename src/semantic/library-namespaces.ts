@@ -96,6 +96,7 @@ export function lowerLibraryNamespaces(
       ...m.functions,
       ...m.functionBlocks,
       ...m.types,
+      ...(m.interfaces ?? []),
       ...(m.globals ?? []),
     ]) {
       const upper = d.name.toUpperCase();

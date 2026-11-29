@@ -84,6 +84,7 @@ import { unionLoweringErrors } from "./semantic/union.js";
 import { fbInitLoweringErrors } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import { registerLibrarySymbols } from "./library/library-loader.js";
+import { libraryInterfaceDeclaration } from "./library/library-methods.js";
 import {
   archivesWithCppNames,
   libraryCppNames,
@@ -258,7 +259,7 @@ function userDeclaredNames(ast: CompilationUnit): Set<string> {
     ...ast.programs,
     ...ast.functions,
     ...ast.functionBlocks,
-    ...ast.interfaces,
+    ...ast.interfaces.filter((i) => i.library === undefined),
     ...ast.types,
   ]) {
     add(pou.name);
@@ -503,6 +504,39 @@ function shakeLibraryChunks(
     .map(([name, libs]) => ({ name, libraries: libs }));
 
   return { byLibrary, conflicts, clashes };
+}
+
+/**
+ * Add each INTERFACE an archive declares to `ast`, marked with its library,
+ * so analysis and code generation see it as declared; a declaration of the
+ * name in the sources, or an earlier library's, is kept instead.
+ */
+function addLibraryInterfaces(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): void {
+  const taken = new Set(
+    [
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+    ].map((d) => d.name.toUpperCase()),
+  );
+  for (const archive of archives) {
+    for (const entry of archive.manifest.interfaces ?? []) {
+      if (taken.has(entry.name.toUpperCase())) continue;
+      const decl = libraryInterfaceDeclaration(
+        entry,
+        archive.manifest.name,
+        archive.manifest.stringDefaultLength,
+      );
+      if (decl === undefined) continue;
+      taken.add(entry.name.toUpperCase());
+      ast.interfaces.push(decl);
+    }
+  }
 }
 
 /** `message` with each C++ name of a renamed POU shown as declared. */
@@ -1569,6 +1603,7 @@ function runPipeline(
   // fs-based discovery lives in `strucpp/node`.
   // The Table 36 FUNCTIONs of the bundled library give way to another library's name.
   allArchives.push(...withYieldedFunctions(mergedOptions.libraries ?? []));
+  addLibraryInterfaces(ast, allArchives);
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.

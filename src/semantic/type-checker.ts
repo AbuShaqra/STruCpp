@@ -12528,6 +12528,23 @@ export class TypeChecker {
     return false;
   }
 
+  /** Library block `fbName`, or a library base it extends, records that it implements `target` or an interface extending it. */
+  private libraryFbImplements(fbName: string, target: string): boolean {
+    let current: string | undefined = fbName;
+    const seen = new Set<string>();
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      seen.add(current.toUpperCase());
+      const decl: FunctionBlockDeclaration | undefined =
+        this.symbolTables.lookupFunctionBlock(current)?.declaration;
+      if (decl === undefined) return false;
+      for (const itf of decl.implements ?? []) {
+        if (this.interfaceExtends(itf, target) === true) return true;
+      }
+      current = decl.extends;
+    }
+    return false;
+  }
+
   /** A function block type, of this compile or a library. */
   private isFbTypeName(name: string): boolean {
     const upper = name.toUpperCase();
@@ -12557,12 +12574,14 @@ export class TypeChecker {
         ? `: ${source} does not implement ${target}`
         : undefined;
     }
-    // A library block cannot implement an interface this compile declares
+    // A library block implements only the interfaces its archive records
     if (
       this.interfaceNamed(target) &&
       this.symbolTables.lookupFunctionBlock(source) !== undefined
     ) {
-      return `: ${source} does not implement ${target}`;
+      return this.libraryFbImplements(source, target)
+        ? undefined
+        : `: ${source} does not implement ${target}`;
     }
     const isStruct =
       (this.ast?.types.some(

@@ -489,6 +489,25 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
+  if (Array.isArray(obj.interfaces)) {
+    const interfaces: NonNullable<LibraryManifest["interfaces"]> = [];
+    for (let i = 0; i < obj.interfaces.length; i++) {
+      const itf = obj.interfaces[i] as Record<string, unknown>;
+      if (
+        typeof itf.name !== "string" ||
+        itf.name.length === 0 ||
+        !Array.isArray(itf.methods)
+      ) {
+        throw new LibraryManifestError(
+          `Invalid library manifest: interfaces[${i}] must have a non-empty name and a methods array`,
+        );
+      }
+      interfaces.push(
+        itf as unknown as NonNullable<LibraryManifest["interfaces"]>[0],
+      );
+    }
+    result.interfaces = interfaces;
+  }
   if (obj.description !== undefined) {
     result.description = String(obj.description);
   }
@@ -780,6 +799,9 @@ export function registerLibrarySymbols(
           isAbstract: false,
           isFinal: false,
           ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+          ...(Array.isArray(fb.implements)
+            ? { implements: [...fb.implements] }
+            : {}),
           varBlocks: [],
           methods: [],
           properties: (fb.properties ?? []).map((p) => ({

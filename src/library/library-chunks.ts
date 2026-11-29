@@ -144,7 +144,8 @@ function buildSymbolOwnership(
   // Own AST: every top-level decl is owned by this library
   for (const t of ast.types)
     ownership.set(t.name.toUpperCase(), ownLibraryName);
-  for (const i of ast.interfaces)
+  // An interface a dependency's archive gave this compile is the dependency's
+  for (const i of ast.interfaces.filter((d) => d.library === undefined))
     ownership.set(i.name.toUpperCase(), ownLibraryName);
   for (const fb of ast.functionBlocks)
     ownership.set(fb.name.toUpperCase(), ownLibraryName);
@@ -179,6 +180,9 @@ function populateManifestSymbols(
   }
   for (const t of manifest.types) {
     ownership.set(t.name.toUpperCase(), libraryName);
+  }
+  for (const i of manifest.interfaces ?? []) {
+    ownership.set(i.name.toUpperCase(), libraryName);
   }
 }
 

@@ -233,6 +233,8 @@ export interface InterfaceDeclaration extends ASTNode {
   methods: MethodDeclaration[];
   /** PROPERTY prototypes (feature property); each accessor present has no body. */
   properties: PropertyDeclaration[];
+  /** Set on the interface of a library archive, added for analysis: that library's name. Its C++ is the library's. */
+  library?: string;
 }
 
 /**

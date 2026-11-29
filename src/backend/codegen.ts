@@ -2851,6 +2851,8 @@ export class CodeGenerator {
 
     // Generate interface declarations (before FBs since FBs may implement interfaces)
     for (const iface of ast.interfaces) {
+      // A library's interface is emitted with its chunk
+      if (iface.library !== undefined) continue;
       this.emitHeaderChunkMarker("begin", "type", iface.name);
       this.generateInterfaceHeaderDeclaration(iface);
       this.emitHeaderChunkMarker("end", "type", iface.name);

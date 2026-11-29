@@ -50,6 +50,7 @@ import type {
 import type {
   ArrayDefinition,
   CompilationUnit,
+  InterfaceDeclaration,
   EnumDefinition,
   Expression,
   FunctionBlockDeclaration,
@@ -1243,6 +1244,9 @@ export function compileLibrary(
               properties: fb.properties.map(serializeProperty),
               ...serializeTemps(fb),
               ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+              ...(fb.implements !== undefined && fb.implements.length > 0
+                ? { implements: [...fb.implements] }
+                : {}),
               locals: fb.varBlocks
                 .filter((b) => b.blockType === "VAR")
                 .flatMap((b) =>
@@ -1333,6 +1337,29 @@ export function compileLibrary(
     // Exported VAR_GLOBAL variables — their storage is emitted as inlineGlobal
     // chunks; this list lets consumers' analyzers resolve the symbols. Every
     // importing program merges all libraries' globals into one global scope.
+    // The library's own INTERFACEs, not those of a dependency
+    ...(ownInterfaces(ast).length > 0
+      ? {
+          interfaces: ownInterfaces(ast).map((itf) =>
+            tagDocumentation(
+              tagCategory(
+                withCppName({
+                  name: itf.name,
+                  ...(itf.extends !== undefined && itf.extends.length > 0
+                    ? { extends: [...itf.extends] }
+                    : {}),
+                  methods: itf.methods.map(serializeMethod),
+                  ...(itf.properties.length > 0
+                    ? { properties: itf.properties.map(serializeProperty) }
+                    : {}),
+                }),
+                catByName,
+              ),
+              docByName,
+            ),
+          ),
+        }
+      : {}),
     globals: ast.globalVarBlocks.flatMap((block) =>
       block.declarations.flatMap((decl) => {
         const { maxLength } = writtenStringLengths(decl.type);
@@ -1383,10 +1410,15 @@ export function compileLibrary(
   };
 }
 
+/** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */
+function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
+  return ast.interfaces.filter((itf) => itf.library === undefined);
+}
+
 /** Upper-cased names of the POUs, interfaces and types the runtime already declares at namespace scope. */
 function runtimeCollidingNames(ast: CompilationUnit): Set<string> {
   return new Set(
-    [...ast.functions, ...ast.functionBlocks, ...ast.interfaces, ...ast.types]
+    [...ast.functions, ...ast.functionBlocks, ...ownInterfaces(ast), ...ast.types]
       .map((d) => d.name.toUpperCase())
       .filter((n) => RUNTIME_NAMESPACE_NAMES.has(n)),
   );
