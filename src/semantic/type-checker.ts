@@ -1049,7 +1049,8 @@ export class TypeChecker {
           ? this.callInputs(call, scope)
           : undefined;
     // A FUNCTION's named arguments name its parameters, as in a POU
-    if (declared === undefined) this.checkFunctionCallArgumentNames(call, scope);
+    if (declared === undefined)
+      this.checkFunctionCallArgumentNames(call, scope);
     if (inputs === undefined) return;
     if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
     // A test variable's type, where the expression typing gives none: its
@@ -8866,8 +8867,9 @@ export class TypeChecker {
           fb.varBlocks.flatMap((b) => b.declarations),
         );
       } else {
-        const def = ast.types.find((t) => t.name.toUpperCase() === upper)
-          ?.definition;
+        const def = ast.types.find(
+          (t) => t.name.toUpperCase() === upper,
+        )?.definition;
         if (def?.kind !== "StructDefinition") return undefined;
         members = def.fields;
       }
@@ -9121,7 +9123,13 @@ export class TypeChecker {
             if (
               !instances.has(name) &&
               !methods.has(name) &&
-              !this.storesNothing(call, variables, new Map(), undefined, methods)
+              !this.storesNothing(
+                call,
+                variables,
+                new Map(),
+                undefined,
+                methods,
+              )
             ) {
               contained = false;
             }
@@ -9207,7 +9215,8 @@ export class TypeChecker {
     for (const fb of chain) {
       for (const block of fb.varBlocks) {
         for (const decl of block.declarations) {
-          for (const n of decl.names) memberTypes.set(n.toUpperCase(), decl.type);
+          for (const n of decl.names)
+            memberTypes.set(n.toUpperCase(), decl.type);
         }
       }
     }
@@ -9227,7 +9236,8 @@ export class TypeChecker {
         local === undefined && methods.has(name)
           ? this.chainRoutine(chain, name)
           : undefined;
-      const instanceType = local ?? (method ? undefined : memberTypes.get(name));
+      const instanceType =
+        local ?? (method ? undefined : memberTypes.get(name));
       if (method === undefined) {
         if (instanceType === undefined) return false;
         if (instanceType.arrayDimensions !== undefined) return false;

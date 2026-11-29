@@ -66,11 +66,7 @@ export function libraryConstantTable(
       if (g.value !== undefined) recorded.add(upper);
     }
     // A FUNCTION of the name (iec-std-functions' NEG) gives way to the constant
-    for (const d of [
-      ...m.functionBlocks,
-      ...m.types,
-      ...(m.globals ?? []),
-    ]) {
+    for (const d of [...m.functionBlocks, ...m.types, ...(m.globals ?? [])]) {
       const upper = d.name.toUpperCase();
       const libraries = declaredBy.get(upper) ?? new Set<string>();
       libraries.add(m.name);

@@ -1551,9 +1551,7 @@ function runPipeline(
           },
         ),
         warnings,
-      ).filter(
-        (e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`),
-      ),
+      ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
       ...lowerAccessorLocals(ast),
