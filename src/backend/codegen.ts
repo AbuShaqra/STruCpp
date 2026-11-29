@@ -11610,6 +11610,61 @@ export class CodeGenerator {
    * deduction succeeds. Casts literals to the dominant variable type, or widens
    * all args to the widest type if variables differ.
    */
+  /**
+   * MUX inputs of integer types of different widths, each passed at the
+   * widest: the runtime takes the first two inputs' type for the result.
+   */
+  private widenMuxInputs(args: string[], expr: FunctionCallExpression): void {
+    const all = expr.arguments;
+    if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
+    // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
+    const types = all.slice(1).map((a) => {
+      const t = this.inferExprType(a.value)?.toUpperCase();
+      return t !== undefined && this.isBareLiteral(a.value)
+        ? this.literalHoldingType(a.value, t)
+        : t;
+    });
+    if (
+      types.length < 2 ||
+      types.some(
+        (t) =>
+          t === undefined ||
+          (getTypeCategory(t) !== "SINT" && getTypeCategory(t) !== "UINT"),
+      ) ||
+      new Set(types).size === 1
+    ) {
+      return;
+    }
+    let widest = types[0]!;
+    for (const t of types) {
+      if ((getTypeBits(t!) ?? 0) > (getTypeBits(widest) ?? 0)) widest = t!;
+    }
+    // Bare literals C++ holds in one int already
+    if (
+      all.slice(1).every((a) => this.isBareLiteral(a.value)) &&
+      (getTypeBits(widest) ?? 0) <= 32
+    ) {
+      return;
+    }
+    // A type the widest does not hold: one of its width, or a signed one beside an unsigned widest
+    if (
+      types.some(
+        (t) =>
+          t !== widest &&
+          (getTypeBits(t!) === getTypeBits(widest) ||
+            (getTypeCategory(t!) === "SINT" &&
+              getTypeCategory(widest) === "UINT")),
+      )
+    ) {
+      return;
+    }
+    for (let i = 1; i < args.length; i++) {
+      if (types[i - 1] !== widest) {
+        args[i] = `static_cast<IEC_${widest}>(${args[i]})`;
+      }
+    }
+  }
+
   private harmonizeStdFuncArgs(
     args: string[],
     argExprs: FunctionCallExpression["arguments"],
@@ -12291,6 +12346,7 @@ export class CodeGenerator {
         const charCall = this.charStdCall(stdFunc, expr, args);
         if (charCall !== undefined) return charCall;
         this.castComputedShiftOperand(args, expr, stdFunc.name);
+        if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
         }
