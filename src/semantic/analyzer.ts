@@ -7507,9 +7507,10 @@ export class SemanticAnalyzer {
 
   /** A base in the enclosing FB's chain (of the unit or a library) declares a member `upper`. */
   private inheritsMember(upper: string, ctx: UndeclaredVarContext): boolean {
-    const own = ctx.fbName
-      ? this.symbolTables.globalScope.lookup(ctx.fbName)
-      : undefined;
+    const own =
+      ctx.fbName !== undefined
+        ? this.symbolTables.globalScope.lookup(ctx.fbName)
+        : undefined;
     if (own?.kind !== "functionBlock") return false;
     const seen = new Set<string>([own.name.toUpperCase()]);
     let name = own.declaration.extends;

@@ -4504,7 +4504,7 @@ export class TypeChecker {
       );
       if (row === undefined) {
         return refuse(
-          `${typeNameUtil(in1!.value.resolvedType!)} and ${typeNameUtil(in2!.value.resolvedType!)}`,
+          `${typeNameUtil(in1.value.resolvedType!)} and ${typeNameUtil(in2.value.resolvedType!)}`,
         );
       }
       const kind = table35ResultKind(row);
