@@ -496,5 +496,21 @@ END_PROGRAM`,
       members("R1", "R2", "R3", "R4"),
     );
     expect(out).toBe("20 5 10 10");
+    // Three or more values, variables and values mixed, and nested
+    const more = build(
+      `TYPE XE : (LA := 10, LB := 20, LC := 30, LD := 40); END_TYPE
+PROGRAM MAIN
+VAR a : XE := XE#LB; b : XE := XE#LC; c : XE := XE#LA; d : XE := XE#LD;
+  R1 : INT; R2 : INT; R3 : INT; R4 : INT; R5 : INT; R6 : INT; END_VAR
+R1 := TO_INT(MAX(a, b, c));
+R2 := TO_INT(MIN(a, b, c, d));
+R3 := TO_INT(MAX(a, XE#LA, c));
+R4 := TO_INT(MIN(MAX(a, b, c), d, XE#LB));
+R5 := TO_INT(MAX(a, b, c, d));
+R6 := TO_INT(LIMIT(c, MAX(a, b, d), b));
+END_PROGRAM`,
+      members("R1", "R2", "R3", "R4", "R5", "R6"),
+    );
+    expect(more).toBe("30 10 20 20 40 30");
   });
 });
