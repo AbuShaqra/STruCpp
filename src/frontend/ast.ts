@@ -958,6 +958,7 @@ export interface Argument extends ASTNode {
    * REFERENCE TO T: codegen binds a reference to the variable itself.
    */
   inOutBindsTarget?: true;
+
   /**
    * Set by the type checker on `o => v` capturing a POINTER TO or REF_TO
    * output into a 64-bit integer that is a TYPE alias or subrange, or a
@@ -998,6 +999,12 @@ export interface VariableExpression extends TypedNode {
   globalList?: string;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
+  /**
+   * Set by the type checker on an argument of a VAR_IN_OUT of this interface
+   * type that is not known to be its variable: codegen binds the variable
+   * itself, or for an instance a temporary interface variable referring to it.
+   */
+  inOutInterfaceHold?: string;
   /** Set by the type checker when a REFERENCE TO is bound to this alias-typed variable, which compile cannot lower yet: the message. */
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */

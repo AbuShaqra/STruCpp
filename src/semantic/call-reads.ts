@@ -71,8 +71,15 @@ interface Unit {
   reads: Set<string>;
   writes: Set<string>;
   runs: Set<string>;
+  /** The body stores into a member of the instance it runs on. */
+  selfWrites?: true;
+  /** Bodies run on an instance reached from a global, or (SELF) from this one. */
+  rootRuns?: Array<{ key: string; root: string }>;
   unresolved?: { node: ASTNode; reason: string };
 }
+
+/** The root of a receiver that is the instance the code runs on. */
+const SELF = "\u0000self";
 
 /** The variables a body sees besides the globals. */
 interface Context {
@@ -117,6 +124,8 @@ interface Receiver {
   exact?: FunctionBlockDeclaration[];
   /** A REFERENCE TO reached through a path: the globals it may refer to. */
   refTargets?: ReadonlySet<string>;
+  /** The global whose storage holds the value (SELF: the running instance's). */
+  root?: string;
 }
 
 /** Follows what globals' creation reads through the POUs of `ast`. */
@@ -139,6 +148,10 @@ export class CallReadTracer {
   private readonly units = new Map<string, Unit>();
   /** Each unit's full reach, computed once by a whole walk. */
   private readonly closures = new Map<string, CallReads>();
+  /** Whether each unit, or one it runs on its own instance, stores into it. */
+  private readonly selfWriters = new Map<string, boolean>();
+  /** The root of the receiver whose bodies the walk is running, if any. */
+  private runRoot: string | undefined;
   /** How each unit key is built, registered when first named. */
   private readonly builders = new Map<string, () => Unit>();
   /** What each pointer may point to. */
@@ -238,6 +251,9 @@ export class CallReadTracer {
       if (g !== self) out.globals.add(g);
     }
     if (unit.unresolved) out.unresolved = unit.unresolved;
+    for (const r of unit.rootRuns ?? []) {
+      if (r.root !== SELF && this.writesSelf(r.key)) out.writes!.add(r.root);
+    }
     for (const key of unit.runs) {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
@@ -343,6 +359,10 @@ export class CallReadTracer {
       const unit = this.unit(queue[i]!);
       for (const g of unit.reads) out.globals.add(g);
       for (const g of unit.writes) out.writes!.add(g);
+      // A method or body run on a global's instance that stores into it
+      for (const r of unit.rootRuns ?? []) {
+        if (r.root !== SELF && this.writesSelf(r.key)) out.writes!.add(r.root);
+      }
       if (unit.unresolved) out.unresolved ??= unit.unresolved;
       for (const next of unit.runs) {
         if (!seen.has(next)) {
@@ -373,6 +393,35 @@ export class CallReadTracer {
     const upper = key.toUpperCase();
     if (!this.builders.has(upper)) this.builders.set(upper, build);
     unit.runs.add(upper);
+    if (this.runRoot !== undefined) {
+      (unit.rootRuns ??= []).push({ key: upper, root: this.runRoot });
+    }
+  }
+
+  /** Run `body` with the bodies it runs recorded as run on `root`'s instance. */
+  private onRoot(root: string | undefined, body: () => void): void {
+    const saved = this.runRoot;
+    this.runRoot = root;
+    try {
+      body();
+    } finally {
+      this.runRoot = saved;
+    }
+  }
+
+  /** Unit `key`, or a body it runs on its own instance, stores into that instance. */
+  private writesSelf(key: string): boolean {
+    const known = this.selfWriters.get(key);
+    if (known !== undefined) return known;
+    this.selfWriters.set(key, false); // a cycle adds nothing
+    const unit = this.unit(key);
+    const result =
+      unit.selfWrites === true ||
+      (unit.rootRuns ?? []).some(
+        (r) => r.root === SELF && this.writesSelf(r.key),
+      );
+    this.selfWriters.set(key, result);
+    return result;
   }
 
   /** `ctx` with the accesses the calls in `roots` bind to an in/out. */
@@ -612,6 +661,78 @@ export class CallReadTracer {
     });
   }
 
+  /** The places `MEMCPY(dest, ...)` may store into: what `dest` points to. */
+  private memcpyStore(
+    c: FunctionCallExpression,
+    ctx: Context,
+    unit: Unit,
+  ): void {
+    const dest =
+      c.arguments.find((a) => a.name?.toUpperCase() === "DEST") ??
+      c.arguments.find((a) => a.name === undefined);
+    if (dest === undefined) return;
+    walkAST(dest.value, (node) => {
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const upper = call.functionName.toUpperCase();
+        const operand = call.arguments[0]?.value;
+        if (
+          (upper === "ADR" || upper === "REF") &&
+          !this.functions.has(upper) &&
+          operand?.kind === "VariableExpression"
+        ) {
+          this.storeAt(operand, ctx, unit);
+          return false;
+        }
+        return undefined;
+      }
+      if (node.kind === "VariableExpression") {
+        // A pointer (or an address held as an integer): what it may point to
+        const v = node as VariableExpression;
+        for (const g of this.targetsOf(v.name.toUpperCase(), ctx)) {
+          unit.writes.add(g);
+        }
+        return false;
+      }
+      return undefined;
+    });
+  }
+
+  /** A raw store into the variable access `v` (the operand of an ADR). */
+  private storeAt(v: VariableExpression, ctx: Context, unit: Unit): void {
+    const steps = stepsOf(v);
+    const upper = v.name.toUpperCase();
+    const deref = steps.findIndex((s) => s.kind === "dereference");
+    if (deref >= 0) {
+      const scope = this.scopeOf(ctx);
+      for (const g of this.flow.pathTargets(
+        upper,
+        steps.slice(0, deref),
+        scope,
+      )) {
+        unit.writes.add(g);
+      }
+      return;
+    }
+    if ((upper === "THIS" || upper === "SUPER") && ctx.self) {
+      unit.selfWrites = true;
+      return;
+    }
+    const resolved = this.resolve(upper, ctx);
+    if (resolved === undefined) return;
+    if (resolved.global !== undefined) unit.writes.add(resolved.global);
+    if (resolved.member === true) unit.selfWrites = true;
+    const ty = this.tyOf(resolved.type);
+    if (
+      ty !== undefined &&
+      ty !== UNKNOWN &&
+      !("array" in ty) &&
+      this.isReference(ty)
+    ) {
+      for (const g of this.targetsOf(upper, ctx)) unit.writes.add(g);
+    }
+  }
+
   /**
    * `ADR(g)` / `REF(g)`: the address of g, not a read of it (a dereference
    * of it reads g, pointer-flow.ts). Its indices are read, and a dereference
@@ -661,10 +782,12 @@ export class CallReadTracer {
       (written && ctx.rebinds?.has(v) !== true) || ctx.stores?.has(v) === true;
     let r: Receiver;
     if (upper === "THIS" && ctx.self) {
-      r = this.exactly(ctx.self);
+      r = { ...this.exactly(ctx.self), root: SELF };
+      if (stored && steps.length > 0) unit.selfWrites = true;
     } else if (upper === "SUPER" && ctx.fb && ctx.self) {
       // SUPER^.x reaches the same instance
-      r = this.exactly(ctx.self);
+      r = { ...this.exactly(ctx.self), root: SELF };
+      if (stored && steps.length > 0) unit.selfWrites = true;
     } else {
       const resolved = this.resolve(upper, ctx);
       if (resolved?.global !== undefined) unit.reads.add(resolved.global);
@@ -693,10 +816,22 @@ export class CallReadTracer {
         if (resolved.global !== undefined && ctx.stores?.has(v) === true) {
           unit.writes.add(resolved.global);
         }
+        // A store into a member of the instance (rebinding a reference one too)
+        if (
+          resolved.member === true &&
+          steps[0]?.kind !== "dereference" &&
+          (reference
+            ? steps.length === 0 && ctx.rebinds?.has(v) === true
+            : written || stored)
+        ) {
+          unit.selfWrites = true;
+        }
+        const root = reference ? undefined : this.rootOf(resolved, ty);
         r = {
           ty: reference ? this.dereferenced(ty) : ty,
           dynamic: resolved.dynamic,
           ...(resolved.exact ? { exact: resolved.exact } : {}),
+          ...(root !== undefined ? { root } : {}),
         };
       } else if (this.programs.has(upper)) {
         // A PROGRAM's instance, through its members and methods
@@ -722,7 +857,10 @@ export class CallReadTracer {
         if (stored) unit.writes.add(g);
       }
     });
+    // The value stays in the root's storage until a dereference or reference
+    let rooted = r.root;
     steps.forEach((step, i) => {
+      if (step.kind === "dereference") rooted = undefined;
       if (r.ty === undefined || r.ty === UNKNOWN) return;
       if (step.kind === "subscript") {
         const base = "array" in r.ty ? r.ty : this.deAlias(r.ty);
@@ -780,10 +918,11 @@ export class CallReadTracer {
           if (stored && !rebinding) {
             for (const g of r.refTargets!) unit.writes.add(g);
           }
+          rooted = undefined;
         }
       }
     });
-    return r;
+    return rooted === undefined ? r : { ...r, root: rooted };
   }
 
   /** Where pointer-flow.ts looks up the names of the body `ctx`. */
@@ -807,6 +946,46 @@ export class CallReadTracer {
     return cell === undefined
       ? this.flow.everyAddressed()
       : this.flow.pointsTo(cell);
+  }
+
+  /**
+   * The global (SELF: the running instance) holding a value resolved as
+   * `resolved`: an interface's is the instance it is bound to, if known.
+   */
+  private rootOf(
+    resolved: { global?: string; bound?: string; member?: true },
+    ty: Typed,
+  ): string | undefined {
+    const base =
+      ty === undefined || ty === UNKNOWN || "array" in ty
+        ? undefined
+        : this.deAlias(ty);
+    if (
+      base !== undefined &&
+      base !== UNKNOWN &&
+      !("array" in base) &&
+      this.interfaces.has(base.name)
+    ) {
+      return resolved.bound;
+    }
+    return resolved.member === true ? SELF : resolved.global;
+  }
+
+  /** A value of `type` lies in its variable's storage (no pointer or reference). */
+  private heldDirectly(type: TypeReference | undefined): boolean {
+    return this.heldTy(this.tyOf(type));
+  }
+
+  /** As heldDirectly, for a walk type (through aliases). */
+  private heldTy(ty: Typed): boolean {
+    if (ty === undefined || ty === UNKNOWN) return false;
+    if ("array" in ty) return true;
+    const base = this.deAlias(ty);
+    return (
+      base !== undefined &&
+      base !== UNKNOWN &&
+      ("array" in base || base.refs.length === 0)
+    );
   }
 
   /** A called name's type; a REFERENCE TO is dereferenced, reading its targets. */
@@ -982,26 +1161,38 @@ export class CallReadTracer {
           name === "THIS"
             ? ctx.self
             : this.fbs.get((ctx.fb.extends ?? "").toUpperCase());
-        for (const owner of from ? this.chain(from) : []) {
-          const self = ctx.self;
-          this.run(unit, `b:${owner.name}@${self.name}`, () =>
-            this.bodyUnit(owner.body, { fb: owner, self, blocks: [] }),
-          );
-        }
+        this.onRoot(SELF, () => {
+          for (const owner of from ? this.chain(from) : []) {
+            const self = ctx.self!;
+            this.run(unit, `b:${owner.name}@${self.name}`, () =>
+              this.bodyUnit(owner.body, { fb: owner, self, blocks: [] }),
+            );
+          }
+        });
         return;
       }
       if (ctx.self && this.findMethodInChain(ctx.self, name)) {
-        return this.memberCall(this.exactly(ctx.self), name, c, unit);
+        return this.memberCall(
+          { ...this.exactly(ctx.self), root: SELF },
+          name,
+          c,
+          unit,
+        );
       }
       const resolved = this.resolve(name, ctx);
       if (resolved !== undefined) {
         if (resolved.global !== undefined) unit.reads.add(resolved.global);
         if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+        const ty = this.headType(name, resolved.type, ctx, unit);
+        const root = this.heldDirectly(resolved.type)
+          ? this.rootOf(resolved, ty)
+          : undefined;
         return this.callInstance(
           {
-            ty: this.headType(name, resolved.type, ctx, unit),
+            ty,
             dynamic: resolved.dynamic,
             ...(resolved.exact ? { exact: resolved.exact } : {}),
+            ...(root !== undefined ? { root } : {}),
           },
           c,
           unit,
@@ -1015,6 +1206,8 @@ export class CallReadTracer {
       }
       const f = this.functions.get(name);
       if (f !== undefined) this.runFunction(unit, f);
+      // MEMCPY stores into what its destination address points to
+      else if (name === "MEMCPY") this.memcpyStore(c, ctx, unit);
       return;
     }
     const head = parts[0]!;
@@ -1027,10 +1220,15 @@ export class CallReadTracer {
           base && parts.length === 2
             ? this.findMethodInChain(base, parts[1]!)
             : undefined;
-        if (found) this.runMethod(unit, found.fb, found.method, ctx.self);
+        const self = ctx.self;
+        if (found) {
+          this.onRoot(SELF, () =>
+            this.runMethod(unit, found.fb, found.method, self),
+          );
+        }
         return;
       }
-      r = this.exactly(ctx.self);
+      r = { ...this.exactly(ctx.self), root: SELF };
     } else {
       const resolved = this.resolve(head, ctx);
       const program = this.programs.get(head);
@@ -1059,15 +1257,22 @@ export class CallReadTracer {
       if (resolved === undefined) return; // a namespace or library call
       if (resolved.global !== undefined) unit.reads.add(resolved.global);
       if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+      const ty = this.headType(head, resolved.type, ctx, unit);
+      const root = this.rootOf(resolved, ty);
       r = {
-        ty: this.headType(head, resolved.type, ctx, unit),
+        ty,
         dynamic: resolved.dynamic,
         ...(resolved.exact ? { exact: resolved.exact } : {}),
+        ...(root !== undefined && this.heldDirectly(resolved.type)
+          ? { root }
+          : {}),
       };
     }
     for (const name of parts.slice(1, -1)) {
       if (r.ty === undefined || r.ty === UNKNOWN) break;
+      const root = r.root;
       r = this.field(r, name, false, c, unit);
+      if (root !== undefined && this.heldTy(r.ty)) r = { ...r, root };
     }
     this.memberCall(r, parts[parts.length - 1]!, c, unit);
   }
@@ -1087,7 +1292,9 @@ export class CallReadTracer {
   private callInstance(r: Receiver, node: ASTNode, unit: Unit): void {
     const targets = this.targets(r, node, unit);
     if (targets === undefined || targets === UNKNOWN) return;
-    for (const fb of targets) this.runBody(unit, fb);
+    this.onRoot(r.root, () => {
+      for (const fb of targets) this.runBody(unit, fb);
+    });
   }
 
   /** `a.M()` with `a` reached as `r`. */
@@ -1102,14 +1309,25 @@ export class CallReadTracer {
     for (const fb of targets) {
       const found = this.findMethodInChain(fb, name);
       if (found !== undefined) {
-        this.runMethod(unit, found.fb, found.method, fb);
+        this.onRoot(r.root, () =>
+          this.runMethod(unit, found.fb, found.method, fb),
+        );
         continue;
       }
       // `a.b()`: a function block member b of a, called
       const member = this.findMember(fb, name);
       if (member !== undefined) {
+        const ty = this.tyOf(member.type);
+        const held =
+          ty !== undefined && ty !== UNKNOWN && !("array" in ty)
+            ? ty.refs.length === 0
+            : false;
         this.callInstance(
-          { ty: this.tyOf(member.type), dynamic: false },
+          {
+            ty,
+            dynamic: false,
+            ...(held && r.root !== undefined ? { root: r.root } : {}),
+          },
           node,
           unit,
         );
@@ -1129,16 +1347,17 @@ export class CallReadTracer {
         exact?: FunctionBlockDeclaration[];
         /** The instance global an interface global is bound to. */
         bound?: string;
+        /** A member held in the instance the code runs on. */
+        member?: true;
       }
     | undefined {
     if (ctx.result?.toUpperCase() === upper) {
       return { type: undefined, dynamic: false };
     }
-    const blocks = [
-      ...ctx.blocks,
-      ...(ctx.fb ? this.chain(ctx.fb).flatMap((f) => f.varBlocks) : []),
-    ];
-    for (const block of blocks) {
+    const memberBlocks = ctx.fb
+      ? this.chain(ctx.fb).flatMap((f) => f.varBlocks)
+      : [];
+    for (const block of [...ctx.blocks, ...memberBlocks]) {
       for (const decl of block.declarations) {
         if (!decl.names.some((n) => n.toUpperCase() === upper)) continue;
         // A VAR_IN_OUT may be bound to an instance of a derived type
@@ -1147,8 +1366,12 @@ export class CallReadTracer {
           block.blockType === "VAR_EXTERNAL"
             ? this.owner.get(upper)
             : undefined;
+        const member =
+          !ctx.blocks.includes(block) &&
+          block.blockType !== "VAR_IN_OUT" &&
+          block.blockType !== "VAR_TEMP";
         return global === undefined
-          ? { type: decl.type, dynamic }
+          ? { type: decl.type, dynamic, ...(member ? { member: true } : {}) }
           : this.globalOf(global, decl.type);
       }
     }

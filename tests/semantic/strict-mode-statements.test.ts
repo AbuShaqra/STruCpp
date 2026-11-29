@@ -221,14 +221,13 @@ describe("strict mode: row j, terminator after END_x", () => {
   const cases: Array<[string, string, string]> = [
     ["END_IF", "b : BOOL;", "IF b THEN b := FALSE; END_IF"],
     ["END_CASE", "k : INT;", "CASE k OF 1: k := 2; END_CASE"],
-    ["END_FOR", "k : INT;", "FOR k := 1 TO 3 DO k := 1; END_FOR"],
+    ["END_FOR", "k : INT; j : INT;", "FOR k := 1 TO 3 DO j := 1; END_FOR"],
     ["END_WHILE", "k : INT;", "WHILE k < 3 DO k := k + 1; END_WHILE"],
     ["END_REPEAT", "k : INT;", "REPEAT k := k + 1; UNTIL k > 3 END_REPEAT"],
   ];
   for (const [end, decls, body] of cases) {
     it(`rejects ${end} without ';' and accepts it with`, () => {
       const missing = prog(decls, body);
-      // END_FOR with k := 1 assigns the control variable; fine for STruC++.
       expect(msgs(missing)).toEqual([`5: Missing ';' after ${end}`]);
       expect(laxMsgs(missing)).toEqual([]);
       const ok = prog(decls, body + ";");
