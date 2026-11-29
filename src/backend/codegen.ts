@@ -13160,19 +13160,57 @@ export class CodeGenerator {
         ...(fb.implements ?? []).map((i) => i.toUpperCase()),
       ]);
     }
+    // A library's classes, whose bases its own compile emitted
+    const library = new Set(
+      ast.interfaces
+        .filter((i) => i.library !== undefined)
+        .map((i) => i.name.toUpperCase()),
+    );
+    for (const fb of [
+      ...this.libraryFBImplements.keys(),
+      ...this.libraryFBExtends.keys(),
+    ]) {
+      if (direct.has(fb)) continue;
+      const base = this.libraryFBExtends.get(fb);
+      direct.set(fb, [
+        ...(base !== undefined ? [base] : []),
+        ...(this.libraryFBImplements.get(fb) ?? []),
+      ]);
+      library.add(fb);
+    }
     const shared = new Set<string>();
     for (const start of direct.keys()) {
       const paths = new Map<string, number>();
+      const throughLibrary = new Set<string>();
       const walk = (name: string, depth: number): void => {
         if (depth >= 32) return;
         for (const base of direct.get(name) ?? []) {
           paths.set(base, (paths.get(base) ?? 0) + 1);
+          if (library.has(name)) throughLibrary.add(base);
           walk(base, depth + 1);
         }
       };
       walk(start, 0);
       for (const [name, count] of paths) {
-        if (count > 1 && this.knownInterfaceTypes.has(name)) shared.add(name);
+        if (count > 1 && this.knownInterfaceTypes.has(name)) {
+          shared.add(name);
+          // A library class derives from it without virtual inheritance
+          const decl =
+            ast.functionBlocks.find((f) => f.name.toUpperCase() === start) ??
+            ast.interfaces.find(
+              (i) => i.name.toUpperCase() === start && i.library === undefined,
+            );
+          if (throughLibrary.has(name) && decl !== undefined) {
+            this.codegenErrors.push({
+              message: `'${decl.name}' reaches interface '${name}' more than once, through a library's declaration: a library interface reached twice is not supported yet`,
+              line: decl.sourceSpan.startLine,
+              column: decl.sourceSpan.startCol,
+              ...(decl.sourceSpan.file !== undefined
+                ? { file: decl.sourceSpan.file }
+                : {}),
+            });
+          }
+        }
       }
     }
     return shared;

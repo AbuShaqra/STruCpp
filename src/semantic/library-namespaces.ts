@@ -266,23 +266,35 @@ export function lowerLibraryNamespaces(
 
   for (const p of ast.programs) lowerNode(p, variableNames(p.varBlocks, p));
   for (const f of ast.functions) lowerNode(f, variableNames(f.varBlocks, f));
+  // `EXTENDS NS.X` / `IMPLEMENTS NS.I`: a library block or interface named
+  // through its namespace. Refused for the feature only, it is still that
+  // one, so its members are not reported again as undeclared.
+  const lowerBase = (written: string, span: SourceSpan): string => {
+    const dot = written.indexOf(".");
+    if (dot <= 0) return written;
+    const reported = errors.length;
+    const bare = resolve(
+      written.slice(0, dot),
+      written.slice(dot + 1),
+      span,
+      none,
+    );
+    if (bare !== undefined) return bare;
+    return !options.enabled && errors.length > reported
+      ? written.slice(dot + 1)
+      : written;
+  };
   for (const fb of ast.functionBlocks) {
-    // `EXTENDS NS.FB`: the base is a library block named through its namespace
-    const dot = fb.extends?.indexOf(".") ?? -1;
-    if (fb.extends !== undefined && dot > 0) {
-      const reported = errors.length;
-      const bare = resolve(
-        fb.extends.slice(0, dot),
-        fb.extends.slice(dot + 1),
-        fb.sourceSpan,
-        none,
-      );
-      if (bare !== undefined) fb.extends = bare;
-      // Refused for the feature only: the base is still that block, so its
-      // members are not reported again as undeclared
-      else if (!options.enabled && errors.length > reported) {
-        fb.extends = fb.extends.slice(dot + 1);
-      }
+    if (fb.extends !== undefined) {
+      fb.extends = lowerBase(fb.extends, fb.sourceSpan);
+    }
+    if (fb.implements !== undefined) {
+      fb.implements = fb.implements.map((i) => lowerBase(i, fb.sourceSpan));
+    }
+  }
+  for (const itf of ast.interfaces) {
+    if (itf.extends !== undefined) {
+      itf.extends = itf.extends.map((i) => lowerBase(i, itf.sourceSpan));
     }
   }
   for (const fb of ast.functionBlocks) {

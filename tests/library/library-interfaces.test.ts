@@ -7,7 +7,7 @@
  * library's chunk, and an archive without them is read as before.
  */
 import { describe, it, expect } from "vitest";
-import { compile, compileStlib } from "../../src/index.js";
+import { compile, compileStlib, parse } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
@@ -170,6 +170,58 @@ END_PROGRAM
       "10: Cannot assign LT1 to I_T",
       "11: Cannot assign LT2 to I_T",
       "11: Cannot assign UT to I_T",
+    ]);
+  });
+
+  it("parses qualified IMPLEMENTS and interface EXTENDS names", () => {
+    const parsed = parse(`INTERFACE I_U EXTENDS NS.I_A, I_B, N2.I_C
+END_INTERFACE
+FUNCTION_BLOCK U1 EXTENDS NS.LB IMPLEMENTS NS.I_A, I_B
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK U2 IMPLEMENTS I_B, NS.I_A
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK U3 EXTENDS LB IMPLEMENTS I_B
+END_FUNCTION_BLOCK
+`);
+    expect(parsed.errors).toEqual([]);
+    const ast = parsed.ast!;
+    expect(ast.interfaces[0]?.extends).toEqual(["NS.I_A", "I_B", "N2.I_C"]);
+    expect(
+      ast.functionBlocks.map((f) => [f.name, f.extends, f.implements]),
+    ).toEqual([
+      ["U1", "NS.LB", ["NS.I_A", "I_B"]],
+      ["U2", undefined, ["I_B", "NS.I_A"]],
+      ["U3", "LB", ["I_B"]],
+    ]);
+  });
+
+  it("refuses a qualified IMPLEMENTS or EXTENDS without the feature library_namespaces", () => {
+    const archive = library(LIB);
+    const r = compile(
+      `INTERFACE I_U EXTENDS li.I_Base
+END_INTERFACE
+FUNCTION_BLOCK U1 IMPLEMENTS li.I_Base
+METHOD Get : INT Get := 2; END_METHOD
+END_FUNCTION_BLOCK
+`,
+      { libraries: [...BUNDLED, archive] },
+    );
+    expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
+      "3: Qualifying 'I_BASE' by the namespace of library li needs the feature library_namespaces",
+      "1: Qualifying 'I_BASE' by the namespace of library li needs the feature library_namespaces",
+    ]);
+  });
+
+  it("refuses a library interface reached twice through a library's declaration", () => {
+    const r = compile(
+      `FUNCTION_BLOCK U1 EXTENDS LT1 IMPLEMENTS I_Base
+METHOD Get : INT Get := 2; END_METHOD
+END_FUNCTION_BLOCK
+`,
+      { libraries: [...BUNDLED, library(LIB)] },
+    );
+    expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
+      "1: 'U1' reaches interface 'I_BASE' more than once, through a library's declaration: a library interface reached twice is not supported yet",
     ]);
   });
 });

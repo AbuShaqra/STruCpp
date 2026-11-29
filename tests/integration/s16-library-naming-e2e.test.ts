@@ -234,6 +234,42 @@ END_PROGRAM
     expect(out).toBe("1 8");
   });
 
+  it("IMPLEMENTS and interface EXTENDS a library interface through the namespace", () => {
+    const out = run(
+      `INTERFACE I_U EXTENDS NSI.I_C
+METHOD K : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK U1 EXTENDS NSI.LC
+METHOD Get : INT Get := 40; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK U3 IMPLEMENTS NSI.I_Base
+METHOD Get : INT Get := 5; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK U2 IMPLEMENTS I_U
+METHOD Get : INT Get := 1; END_METHOD
+METHOD Bump : INT Bump := 2; END_METHOD
+METHOD K : INT K := 30; END_METHOD
+PROPERTY Val : INT
+GET Val := 3; END_GET
+SET END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR a : U1; b : U2; e : U3; j : NSI.I_Base; c : NSI.I_C; u : I_U;
+  o : INT; p : INT; q : INT; r : INT; END_VAR
+j := a; o := j.Get() + a.Bump();
+u := b; p := u.K() + u.Bump();
+c := u; q := c.Val + NSI.Twice(b);
+j := e; r := j.Get();
+END_PROGRAM
+`,
+      ["O", "P", "Q", "R"],
+      [library("ri3", "NSI", INTERFACES)],
+    );
+    expect(out).toBe("41 32 7 5");
+  });
+
   it("a library FUNCTION of a standard function's name: the call that fits only it calls it", () => {
     const out = run(
       `PROGRAM Main VAR o : INT; p : INT; END_VAR
