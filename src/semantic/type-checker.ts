@@ -5893,6 +5893,12 @@ export class TypeChecker {
     const v =
       this.constantIntegerValue(value) ?? this.untypedConstantShift(value);
     if (v === undefined) return;
+    // Into a 64-bit target the constant shift is done in that width
+    if (shifted && WIDE_SHIFT_TARGETS.has(name)) {
+      let call = value;
+      while (call.kind === "ParenthesizedExpression") call = call.expression;
+      if (call.kind === "FunctionCallExpression") call.constantShiftType = name;
+    }
     // A shift into a bit string drops the bits shifted out, as the typed form does
     if (shifted && bitStringRange(name) !== undefined) {
       this.wrapWarned.add(value);
@@ -19209,6 +19215,13 @@ function elementarySize(
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
+/** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width. */
+const WIDE_SHIFT_TARGETS: ReadonlySet<string> = new Set([
+  "LINT",
+  "ULINT",
+  "LWORD",
+]);
+
 /** Elementary values that a POINTER TO alias cannot take: C++ converts none of them. */
 const NO_ADDRESS_VALUES: ReadonlySet<string> = new Set([
   "STRING",

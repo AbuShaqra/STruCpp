@@ -11568,6 +11568,11 @@ export class CodeGenerator {
           );
     const arg = expr.arguments[i];
     if (arg === undefined) return;
+    // An untyped constant shifted into a 64-bit target: in that width
+    if (expr.constantShiftType !== undefined) {
+      args[i] = `static_cast<${expr.constantShiftType}_t>(${args[i]})`;
+      return;
+    }
     const type = this.elementaryAliasBase(this.inferExprType(arg.value));
     // ROL/ROR of a signed integer: rotated as the bit string of its width
     const rotated = type !== undefined ? SIGNED_BIT_STRING[type] : undefined;
