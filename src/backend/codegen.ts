@@ -7154,7 +7154,8 @@ export class CodeGenerator {
         { name: fb.name, program: false },
       );
       out.reads ||= e.reads;
-      out.writes ||= e.writes;
+      // A getter storing into its instance changes what a later read gives
+      out.writes ||= e.writes || e.instance;
     }
     return out;
   }
@@ -7356,7 +7357,11 @@ export class CodeGenerator {
     }
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
-        for (const n of decl.names) memberNames.delete(n.toUpperCase());
+        for (const n of decl.names) {
+          // A METHOD's VAR_INST is stored in the instance
+          if (block.blockType === "VAR_INST") memberNames.add(n.toUpperCase());
+          else memberNames.delete(n.toUpperCase());
+        }
       }
     }
     const func = { varBlocks, body };
@@ -7659,19 +7664,43 @@ export class CodeGenerator {
       }
     });
     // A copy-in of its own reads the variable: after every argument
-    const early = this.globalInOutCallWraps.has(call)
+    const wrapped = this.globalInOutCallWraps.has(call);
+    const early = wrapped
       ? values
       : values.filter((a) => call.arguments.indexOf(a) < last);
-    if (early.length === 0) return generate();
+    // A variable bound through an index or dereference before a later
+    // argument that may change what it names: bound first, in ST order
+    const earlyBound = wrapped
+      ? []
+      : call.arguments.filter(
+          (a, i) =>
+            i < last &&
+            passing.get(a) === false &&
+            a.inOutCopy !== true &&
+            a.value.kind === "VariableExpression" &&
+            a.value.unionMember !== true &&
+            this.readsToBind(a),
+        );
+    if (early.length === 0 && earlyBound.length === 0) return generate();
     const n = this.tempVarCounter++;
-    const decls = early.map((a, i) => {
-      const code = this.generateExpression(a.value);
+    const decls = call.arguments.flatMap((a, i) => {
       const name = `__sqa${n}_${i}`;
-      this.argumentSnapshots.set(a.value, name);
-      return `const auto ${name} = strucpp::iec_snapshot(${code});`;
+      if (early.includes(a)) {
+        const code = this.generateExpression(a.value);
+        this.argumentSnapshots.set(a.value, name);
+        return [`const auto ${name} = strucpp::iec_snapshot(${code});`];
+      }
+      if (earlyBound.includes(a)) {
+        const code = this.generateExpression(a.value);
+        this.argumentSnapshots.set(a.value, name);
+        return [`auto&& ${name} = ${code};`];
+      }
+      return [];
     });
     const body = generate();
-    for (const a of early) this.argumentSnapshots.delete(a.value);
+    for (const a of [...early, ...earlyBound]) {
+      this.argumentSnapshots.delete(a.value);
+    }
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
   }
 
