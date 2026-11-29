@@ -23,9 +23,9 @@ import type {
   LibraryFBEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
-import { StdFunctionRegistry } from "./std-function-registry.js";
 
 /** The ST namespace of a library archive (manifest `stNamespace`, else from its name). */
 export function libraryStNamespace(archive: StlibArchive): string {
@@ -58,8 +58,6 @@ export interface LibraryNamespaceOptions {
   enabled: boolean;
   /** The message for a qualified name written without the feature. */
   featureMessage: (construct: string) => string;
-  /** A qualified call of a library TYPE or FUNCTION_BLOCK named like a standard function is an error, not a warning (iec-3, --strict). */
-  strict?: boolean;
 }
 
 /**
@@ -97,7 +95,10 @@ export function lowerLibraryNamespaces(
     ]) {
       const upper = d.name.toUpperCase();
       info.names.add(upper);
-      if (!owner.has(upper)) owner.set(upper, m.name);
+      // A standard function's name stays another library's to qualify
+      if (!owner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
+        owner.set(upper, m.name);
+      }
     }
     for (const t of m.types) {
       if (t.kind === "enum") info.enums.add(t.name.toUpperCase());
@@ -171,30 +172,17 @@ export function lowerLibraryNamespaces(
     return name;
   };
 
-  // A qualified call of a TYPE or FUNCTION_BLOCK: a standard function of the
-  // name is called instead, else nothing is
-  const std = new StdFunctionRegistry();
+  // A qualified call names a FUNCTION; a TYPE or FUNCTION_BLOCK is refused
   const reportTypeCall = (
     info: NamespaceInfo,
     ns: string,
     name: string,
     span: SourceSpan,
   ): void => {
-    const isStd = std.lookup(name.toUpperCase()) !== undefined;
-    const message =
-      `'${ns}.${name}' calls '${name}' of library ${info.library}, which is not a FUNCTION` +
-      (isStd ? `; the standard function '${name}' is called` : "");
-    if (!isStd || options.strict === true) {
-      report(message, span);
-    } else {
-      errors.push({
-        message,
-        line: span.startLine,
-        column: span.startCol,
-        ...(span.file !== undefined ? { file: span.file } : {}),
-        severity: "warning",
-      });
-    }
+    report(
+      `'${ns}.${name}' calls '${name}' of library ${info.library}, which is not a FUNCTION`,
+      span,
+    );
   };
 
   const none: ReadonlySet<string> = new Set();

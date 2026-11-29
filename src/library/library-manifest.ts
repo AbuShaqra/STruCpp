@@ -367,6 +367,8 @@ export interface LibraryTypeEntry {
 export interface LibraryGlobalEntry {
   /** Global variable name (as declared). */
   name: string;
+  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. Absent in older archives. */
+  cppName?: string;
   /** Declared type name (elementary or a library type, e.g. CONSTANTS_MATH). */
   type: string;
   /** Length of a STRING(n) / WSTRING(n) global; absent in older archives. */

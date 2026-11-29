@@ -15,7 +15,9 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "./library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "./library-manifest.js";
 import type {
+  AnySymbol,
   FunctionSymbol,
   SymbolTables,
   VariableSymbol,
@@ -707,7 +709,7 @@ export function registerLibrarySymbols(
       } as ElementaryType);
 
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, t, {
         name: t.name,
         kind: "type",
         declaration: {
@@ -768,7 +770,7 @@ export function registerLibrarySymbols(
   // interface.
   for (const fb of manifest.functionBlocks) {
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, fb, {
         name: fb.name,
         kind: "functionBlock",
         declaration: {
@@ -859,7 +861,7 @@ export function registerLibrarySymbols(
       sizeBits: 0,
     };
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, g, {
         name: g.name,
         kind: "variable",
         type: varType,
@@ -880,6 +882,29 @@ export function registerLibrarySymbols(
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }
   }
+}
+
+/**
+ * Define a library TYPE, FUNCTION_BLOCK or global. One its archive emits under
+ * a `cppName` takes the global name from the standard function of that name
+ * (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the standard one.
+ * @throws DuplicateSymbolError when the name is otherwise taken
+ */
+function defineLibraryDeclaration(
+  symbolTables: SymbolTables,
+  entry: { cppName?: string },
+  symbol: AnySymbol,
+): void {
+  const existing = symbolTables.globalScope.lookupLocal(symbol.name);
+  if (
+    entry.cppName !== undefined &&
+    existing?.kind === "function" &&
+    existing.libraryName === STD_FUNCTIONS_LIBRARY
+  ) {
+    symbolTables.globalScope.replaceFromLibrary(symbol);
+    return;
+  }
+  symbolTables.globalScope.defineFromLibrary(symbol);
 }
 
 /** The C++ wrappers of a POINTER TO and a REF_TO level, as codegen spells a parameter's type. */

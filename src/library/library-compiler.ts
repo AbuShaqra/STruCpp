@@ -1340,6 +1340,9 @@ export function compileLibrary(
           tagCategory(
             {
               name,
+              ...(RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
+                ? { cppName: `${name}_` }
+                : {}),
               type: decl.type.name,
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
