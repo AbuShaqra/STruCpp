@@ -705,7 +705,11 @@ export class CallReadTracer {
     const deref = steps.findIndex((s) => s.kind === "dereference");
     if (deref >= 0) {
       const scope = this.scopeOf(ctx);
-      for (const g of this.flow.pathTargets(upper, steps.slice(0, deref), scope)) {
+      for (const g of this.flow.pathTargets(
+        upper,
+        steps.slice(0, deref),
+        scope,
+      )) {
         unit.writes.add(g);
       }
       return;
@@ -719,7 +723,12 @@ export class CallReadTracer {
     if (resolved.global !== undefined) unit.writes.add(resolved.global);
     if (resolved.member === true) unit.selfWrites = true;
     const ty = this.tyOf(resolved.type);
-    if (ty !== undefined && ty !== UNKNOWN && !("array" in ty) && this.isReference(ty)) {
+    if (
+      ty !== undefined &&
+      ty !== UNKNOWN &&
+      !("array" in ty) &&
+      this.isReference(ty)
+    ) {
       for (const g of this.targetsOf(upper, ctx)) unit.writes.add(g);
     }
   }
@@ -1174,11 +1183,16 @@ export class CallReadTracer {
       if (resolved !== undefined) {
         if (resolved.global !== undefined) unit.reads.add(resolved.global);
         if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+        const ty = this.headType(name, resolved.type, ctx, unit);
+        const root = this.heldDirectly(resolved.type)
+          ? this.rootOf(resolved, ty)
+          : undefined;
         return this.callInstance(
           {
-            ty: this.headType(name, resolved.type, ctx, unit),
+            ty,
             dynamic: resolved.dynamic,
             ...(resolved.exact ? { exact: resolved.exact } : {}),
+            ...(root !== undefined ? { root } : {}),
           },
           c,
           unit,

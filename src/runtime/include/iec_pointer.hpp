@@ -1008,16 +1008,16 @@ template<typename T,
 inline T& iec_pointee_var(T& obj) noexcept { return obj; }
 
 /** A VAR_IN_OUT of interface type given that interface's variable: bound to it. */
-template<typename P>
-inline P& itf_inout(P& itf) noexcept { return itf; }
+template<typename Itf>
+inline Itf& itf_inout(Itf& itf) noexcept { return itf; }
 
 /**
  * Given an instance or another interface's variable: a temporary interface
  * variable referring to it, alive until the end of the full-expression.
  */
-template<typename P, typename U,
-         typename std::enable_if<!std::is_same<typename std::decay<U>::type, P>::value, int>::type = 0>
-inline P& itf_inout(U& obj, P&& held = P()) noexcept {
+template<typename Itf, typename U,
+         typename std::enable_if<!std::is_same<typename std::decay<U>::type, Itf>::value, int>::type = 0>
+inline Itf& itf_inout(U& obj, Itf&& held = Itf{}) noexcept {
     held = obj;
     return held;
 }

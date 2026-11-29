@@ -7043,7 +7043,12 @@ export class SemanticAnalyzer {
    * size: one error per cycle, at the first of its types declared.
    */
   private validateTypeContainmentCycles(ast: CompilationUnit): void {
-    const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+    // A recovered declaration may carry an elementary name: no TYPE of its own
+    const types = new Map(
+      ast.types
+        .filter((t) => ELEMENTARY_TYPES[t.name.toUpperCase()] === undefined)
+        .map((t) => [t.name.toUpperCase(), t]),
+    );
     const held = (type: {
       name: string;
       referenceKind?: string;
@@ -7108,7 +7113,10 @@ export class SemanticAnalyzer {
                 a.sourceSpan.startCol - b.sourceSpan.startCol,
             )[0]!;
           const steps = [...cycle.slice(1), { type: name, via }]
-            .map((c) => `${c.via === "" ? " -> " : c.via + " -> "}${types.get(c.type)!.name}`)
+            .map(
+              (c) =>
+                `${c.via === "" ? " -> " : c.via + " -> "}${types.get(c.type)!.name}`,
+            )
             .join("");
           this.addError(
             `TYPE '${types.get(cycle[0]!.type)!.name}' holds itself (${types.get(cycle[0]!.type)!.name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,

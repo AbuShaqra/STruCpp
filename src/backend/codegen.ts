@@ -8492,7 +8492,11 @@ export class CodeGenerator {
           const owner = currentType;
           result = this.propertyRead(result, owner, propName);
           // A member of what a REFERENCE TO property refers to
-          if (!isLast && !bitNext && this.isReferenceProperty(owner, propName)) {
+          if (
+            !isLast &&
+            !bitNext &&
+            this.isReferenceProperty(owner, propName)
+          ) {
             result = this.refTarget(result, propName, expr);
           }
           if (!isLast && !bitNext) {
@@ -8627,7 +8631,19 @@ export class CodeGenerator {
                 !bitNext &&
                 this.isReferenceProperty(owner, propName)
               ) {
-                result = this.refTarget(result, propName, site ?? { sourceSpan: { file: "", startLine: 0, startCol: 0, endLine: 0, endCol: 0 } });
+                result = this.refTarget(
+                  result,
+                  propName,
+                  site ?? {
+                    sourceSpan: {
+                      file: "",
+                      startLine: 0,
+                      startCol: 0,
+                      endLine: 0,
+                      endCol: 0,
+                    },
+                  },
+                );
               }
               currentType =
                 owner !== undefined
@@ -9654,8 +9670,12 @@ export class CodeGenerator {
     prop: string,
   ): boolean {
     const t =
-      typeName === undefined ? undefined : this.propertyDeclType(typeName, prop);
-    return t?.referenceKind === "reference_to" && t.arrayDimensions === undefined;
+      typeName === undefined
+        ? undefined
+        : this.propertyDeclType(typeName, prop);
+    return (
+      t?.referenceKind === "reference_to" && t.arrayDimensions === undefined
+    );
   }
 
   private propertyTypeName(typeName: string, prop: string): string | undefined {

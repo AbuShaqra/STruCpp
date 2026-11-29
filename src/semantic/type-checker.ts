@@ -8913,7 +8913,8 @@ export class TypeChecker {
         return undefined;
       }
       if (
-        (def.referenceKind === "reference_to" || def.referenceKind === "ref_to") &&
+        (def.referenceKind === "reference_to" ||
+          def.referenceKind === "ref_to") &&
         (def.referenceChain?.length ?? 1) === 1
       ) {
         return def;
@@ -9384,10 +9385,12 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     // A 64-bit integer referent takes the address (checkAddressStore)
+    // Only into an elementary referent no address fits (a 64-bit integer
+    // or a pointer takes it: checkAddressStore)
     const referent = this.storeTargetDeclaredType(target, scope)?.name;
-    if (referent === undefined || this.addressFitOf(referent) === "wide") {
-      return false;
-    }
+    const fit =
+      referent === undefined ? undefined : this.addressFitOf(referent);
+    if (fit === undefined || fit === "wide") return false;
     const source = addressSource(
       value,
       (name) => this.findUserFunction(name) !== undefined,
@@ -11222,8 +11225,13 @@ export class TypeChecker {
         );
       }
     };
-    const watched = (name: string | undefined): boolean =>
-      name !== undefined && (name === control || boundReads.has(name));
+    // Under iec-3 the Ed. 3 rule reports a store to the control variable in
+    // the body (assigned, captured, bound to an in-out)
+    let inBody = true;
+    const watched = (name: string | undefined, store = true): boolean =>
+      name !== undefined &&
+      ((name === control && !(store && inBody && this.inOutErrors)) ||
+        boundReads.has(name));
     const visit = (root: ASTNode): void =>
       walkAST(root, (node) => {
         if (node.kind === "AssignmentStatement") {
@@ -11233,7 +11241,7 @@ export class TypeChecker {
         } else if (node.kind === "ForStatement") {
           const inner = node as ForStatement;
           const name = inner.controlVariable.toUpperCase();
-          if (watched(name)) report(name, inner);
+          if (watched(name, false)) report(name, inner);
         } else if (node.kind === "Argument") {
           const arg = node as Argument;
           const name = bare(arg.value);
@@ -11247,6 +11255,7 @@ export class TypeChecker {
       });
     for (const s of stmt.body) visit(s);
     // A call of the final value or increment altering what the loop reads
+    inBody = false;
     for (const bound of [stmt.end, stmt.step]) {
       if (bound !== undefined) visit(bound);
     }
