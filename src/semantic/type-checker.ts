@@ -1048,9 +1048,16 @@ export class TypeChecker {
         : this.findUserFunction(call.functionName) !== undefined
           ? this.callInputs(call, scope)
           : undefined;
-    // A FUNCTION's named arguments name its parameters, as in a POU
-    if (declared === undefined)
+    // A FUNCTION's named arguments name its parameters, as in a POU: one of
+    // the sources' AST, or a library's (without the AST no parameter is listed)
+    if (
+      declared === undefined &&
+      (this.findUserFunction(call.functionName) !== undefined ||
+        this.symbolTables.lookupFunction(call.functionName)?.libraryName !==
+          undefined)
+    ) {
       this.checkFunctionCallArgumentNames(call, scope);
+    }
     if (inputs === undefined) return;
     if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
     // A test variable's type, where the expression typing gives none: its
