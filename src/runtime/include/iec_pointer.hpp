@@ -992,6 +992,21 @@ inline bool operator!=(std::nullptr_t, const IEC_ITF<I>& b) noexcept { return !b
  * The instance a method is called on: an interface variable is dereferenced
  * (NULL raises the fault), anything else (a VAR_IN_OUT `I&`) passes through.
  */
+/**
+ * The variable a dereferenced pointer designates (`REF(p^)`, `r REF= p^`):
+ * a value a pointer reaches is the storage of its variable wrapper (IECVar,
+ * an enumeration or string variable), which holds nothing else; a class is
+ * reached as itself.
+ */
+template<typename T,
+         typename std::enable_if<!detail::stored_directly<T>::value, int>::type = 0>
+inline typename detail::value_target<T>::type& iec_pointee_var(T& raw) noexcept {
+    return *reinterpret_cast<typename detail::value_target<T>::type*>(&raw);
+}
+template<typename T,
+         typename std::enable_if<detail::stored_directly<T>::value, int>::type = 0>
+inline T& iec_pointee_var(T& obj) noexcept { return obj; }
+
 /** A VAR_IN_OUT of interface type given that interface's variable: bound to it. */
 template<typename P>
 inline P& itf_inout(P& itf) noexcept { return itf; }

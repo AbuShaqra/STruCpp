@@ -8190,9 +8190,24 @@ export class CodeGenerator {
       }
       return this.renderInOutBound(operand);
     }
-    return what === "ADR"
-      ? this.generateLvalue(operand)
-      : this.generateExpression(operand);
+    if (what === "ADR") return this.generateLvalue(operand);
+    const code = this.generateExpression(operand);
+    // `REF(p^)`, `r REF= p^`: the variable the pointer points to
+    return operand.kind === "VariableExpression" &&
+      this.endsWithDereference(operand)
+      ? `strucpp::iec_pointee_var(${code})`
+      : code;
+  }
+
+  /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
+  private endsWithDereference(v: VariableExpression): boolean {
+    const chain = v.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      return chain[chain.length - 1]!.kind === "dereference";
+    }
+    return (
+      v.isDereference && v.fieldAccess.length === 0 && v.subscripts.length === 0
+    );
   }
 
   /** {@link typeShadowingMemberNames} of the unit, computed once per AST. */
