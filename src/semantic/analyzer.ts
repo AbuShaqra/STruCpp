@@ -11,6 +11,7 @@ import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import type {
   Argument,
   ASTNode,
+  IECType,
   RefAssignStatement,
   VarAccess,
   ArrayLiteralExpression,
@@ -109,6 +110,7 @@ import {
   typesHoldingFunctionBlocks,
   ELEMENTARY_TYPES,
   enumBehindAlias,
+  isTypeInCategory,
 } from "./type-utils.js";
 import {
   isEnArgument,
@@ -653,11 +655,13 @@ export class SemanticAnalyzer {
         (w) =>
           !w.message.startsWith(
             "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
-          ) || !sites.has(`${w.line}:${w.column}`),
+          ) || !sites.has(`${w.file ?? ""}:${w.line}:${w.column}`),
       );
     }
     this.displayGlobalListNames(this.errors);
     this.displayGlobalListNames(this.warnings);
+    displayInternalTypeNames(this.errors);
+    displayInternalTypeNames(this.warnings);
 
     return {
       success: this.errors.length === 0,
@@ -2451,6 +2455,9 @@ export class SemanticAnalyzer {
 
     // A TYPE may not hold itself by value
     this.validateTypeContainmentCycles(ast);
+
+    // An integer division or MOD by the constant 0
+    this.validateConstantZeroDivisors(ast);
 
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
@@ -7119,6 +7126,59 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * An integer `/` by the constant 0 faults when it runs: a warning, an error
+   * under iec-3 and --strict. `MOD 0` gives 0 (Ed. 3 Table 29): a warning.
+   * Only a literal divisor (`5 / 0`, `x MOD (-0)`) of an integer division.
+   */
+  private validateConstantZeroDivisors(ast: CompilationUnit): void {
+    const strict = this.iec3Rules || this.options.strict === true;
+    const zero = (e: Expression): boolean => {
+      while (e.kind === "ParenthesizedExpression") e = e.expression;
+      const literal =
+        e.kind === "UnaryExpression" && e.operator === "-" ? e.operand : e;
+      return (
+        literal.kind === "LiteralExpression" &&
+        literal.literalType === "INT" &&
+        evalIntConst(literal) === 0
+      );
+    };
+    const integer = (t: IECType | undefined): boolean =>
+      t?.typeKind === "elementary" &&
+      (isTypeInCategory(t, "ANY_INT") || isTypeInCategory(t, "ANY_BIT"));
+    walkAST(ast, (node) => {
+      if (node.kind !== "BinaryExpression") return;
+      const e = node as Extract<Expression, { kind: "BinaryExpression" }>;
+      if (e.operator !== "/" && e.operator !== "MOD") return;
+      if (!zero(e.right) || (e.resolvedType && !integer(e.resolvedType))) {
+        return;
+      }
+      const span = e.right.sourceSpan;
+      if (e.operator === "MOD") {
+        this.addWarning(
+          "MOD by the constant 0 always gives 0",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else if (strict) {
+        this.addError(
+          "Division by the constant 0",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else {
+        this.addWarning(
+          "Division by the constant 0; it faults when it runs",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    });
+  }
+
+  /**
    * A TYPE that names itself through aliases, or a STRUCT or ARRAY type that
    * holds itself by value (not through a POINTER TO or REFERENCE TO), has no
    * size: one error per cycle, at the first of its types declared.
@@ -9329,6 +9389,22 @@ export class SemanticAnalyzer {
       severity: "warning",
       ...(file ? { file } : {}),
     });
+  }
+}
+
+/**
+ * Messages name an inline array's type as written (`ARRAY OF ST_POINT`,
+ * `ARRAY[*] OF INT`), not by the name the compiler gives it.
+ */
+function displayInternalTypeNames(diags: CompileError[]): void {
+  for (const d of diags) {
+    d.message = d.message
+      .replace(/\b__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g, "ARRAY OF $1")
+      .replace(
+        /\b__VLA_(\d+)D_([A-Za-z_][A-Za-z0-9_]*)/g,
+        (_, n, e) =>
+          `ARRAY[${Array.from({ length: Number(n) }, () => "*").join(", ")}] OF ${e}`,
+      );
   }
 }
 
