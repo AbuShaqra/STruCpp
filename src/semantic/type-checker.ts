@@ -12350,6 +12350,7 @@ export class TypeChecker {
     delete arg.inOutCopy;
     delete arg.inOutBindsTarget;
     const value = arg.value;
+    if (value.kind === "VariableExpression") delete value.inOutInterfaceHold;
     const fail = (what: string): void =>
       this.addError(
         `VAR_IN_OUT '${input.name}' must be bound to a variable, not ${what}`,
@@ -12414,6 +12415,17 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, value, this.accessLookup)
       : declared.type;
     if (!argType) return;
+    // An interface in-out given an instance (or another interface's variable)
+    // refers to a temporary interface variable
+    if (
+      this.isInterfaceDeclType(input.type) &&
+      !(
+        this.isInterfaceDeclType(argType) &&
+        argType.name.toUpperCase() === input.type.name.toUpperCase()
+      )
+    ) {
+      value.inOutInterfaceHold = input.type.name;
+    }
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
       input.type,

@@ -988,6 +988,21 @@ inline bool operator!=(std::nullptr_t, const IEC_ITF<I>& b) noexcept { return !b
  * The instance a method is called on: an interface variable is dereferenced
  * (NULL raises the fault), anything else (a VAR_IN_OUT `I&`) passes through.
  */
+/** A VAR_IN_OUT of interface type given that interface's variable: bound to it. */
+template<typename P>
+inline P& itf_inout(P& itf) noexcept { return itf; }
+
+/**
+ * Given an instance or another interface's variable: a temporary interface
+ * variable referring to it, alive until the end of the full-expression.
+ */
+template<typename P, typename U,
+         typename std::enable_if<!std::is_same<typename std::decay<U>::type, P>::value, int>::type = 0>
+inline P& itf_inout(U& obj, P&& held = P()) noexcept {
+    held = obj;
+    return held;
+}
+
 template<typename I>
 inline I& itf_ref(IEC_ITF<I>& p) { return p.deref(); }
 template<typename I>

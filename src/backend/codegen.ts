@@ -928,6 +928,8 @@ export class CodeGenerator {
    */
   private loopExitLabelStack: Array<{ name: string; used: boolean }> = [];
   private loopExitLabelCounter = 0;
+  /** Numbers the selector of a CASE emitted as comparisons. */
+  private caseSelectorCounter = 0;
 
   /** Current statement indent level (set by generateStatement before expression generation) */
   private currentStatementIndent = "    ";
@@ -7349,6 +7351,10 @@ export class CodeGenerator {
    * ST: CASE/OF → C++: switch/case with range expansion
    */
   private generateCaseStatement(stmt: CaseStatement, indent: string): void {
+    if (this.caseNeedsComparisons(stmt)) {
+      this.generateCaseAsComparisons(stmt, indent);
+      return;
+    }
     const switchLine = this.currentLine;
     this.emit(`${indent}switch (${this.generateExpression(stmt.selector)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
@@ -7372,11 +7378,6 @@ export class CodeGenerator {
             for (let i = startVal; i <= endVal; i++) {
               this.emit(`${innerIndent}case ${i}:`);
             }
-          } else {
-            // Fallback: emit as comment with expression
-            this.emit(
-              `${innerIndent}case ${this.generateExpression(label.start)}: // range to ${this.generateExpression(label.end)}`,
-            );
           }
         } else {
           this.emit(`${innerIndent}case ${this.caseLabelCpp(label.start)}:`);
@@ -7393,6 +7394,62 @@ export class CodeGenerator {
       this.emit(`${bodyIndent}break;`);
     }
 
+    this.emitLineDirective(stmt.sourceSpan.endLine);
+    const closingLine = this.currentLine;
+    this.emit(`${indent}}`);
+    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /**
+   * Whether a range label of `stmt` has a bound that is no integer or
+   * character literal (an enum value, a constant): `switch` cannot expand it.
+   */
+  private caseNeedsComparisons(stmt: CaseStatement): boolean {
+    return stmt.cases.some((c) =>
+      c.labels.some(
+        (label) =>
+          label.end !== undefined &&
+          this.charLabelRange(label.start, label.end) === undefined &&
+          (this.evaluateLiteralInt(label.start) === undefined ||
+            this.evaluateLiteralInt(label.end) === undefined),
+      ),
+    );
+  }
+
+  /**
+   * A CASE with a range `switch` cannot expand, as an `if` chain over the
+   * selector evaluated once: a range matches every value between its bounds.
+   */
+  private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
+    const sel = `__case_sel_${this.caseSelectorCounter++}`;
+    const innerIndent = indent + this.options.indent;
+    const bodyIndent = innerIndent + this.options.indent;
+    const switchLine = this.currentLine;
+    this.emit(
+      `${indent}{ auto&& ${sel} = ${this.generateExpression(stmt.selector)};`,
+    );
+    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    let first = true;
+    for (const caseElement of stmt.cases) {
+      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      const caseLabelLine = this.currentLine;
+      const tests = caseElement.labels.map((label) =>
+        label.end
+          ? `(${sel} >= ${this.caseLabelCpp(label.start)} && ${sel} <= ${this.caseLabelCpp(label.end)})`
+          : `(${sel} == ${this.caseLabelCpp(label.start)})`,
+      );
+      this.emit(
+        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
+      );
+      first = false;
+      this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
+      this.generateStatements(caseElement.statements, bodyIndent);
+    }
+    if (stmt.elseStatements.length > 0) {
+      this.emit(`${innerIndent}} else {`);
+      this.generateStatements(stmt.elseStatements, bodyIndent);
+    }
+    if (!first) this.emit(`${innerIndent}}`);
     this.emitLineDirective(stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
@@ -7629,6 +7686,11 @@ export class CodeGenerator {
         return this.generateLiteralExpression(expr);
       case "VariableExpression": {
         const code = this.generateVariableExpression(expr);
+        // An instance bound to an interface in-out: a temporary interface variable
+        if (expr.inOutInterfaceHold !== undefined) {
+          const itf = this.mapTypeRefToCpp({ name: expr.inOutInterfaceHold });
+          return `strucpp::itf_inout<${itf}>(${code})`;
+        }
         // A UNION member read yields its value; the proxy stays for writes.
         return expr.unionMember === true && !this.globalInOutTemps.has(expr)
           ? `union_read(${code})`
@@ -11396,23 +11458,15 @@ export class CodeGenerator {
   /**
    * How a function-block VAR_IN_OUT of `type` refers to the caller's variable:
    * `ref` an IEC_INOUT member (bound per call, used as `(*X)`), `view` an
-   * ARRAY[*] view (already a reference), `itf` an interface variable (refers
-   * to the caller's instance).
+   * ARRAY[*] view (already a reference). An interface in-out refers to the
+   * caller's interface variable, as any other type.
    */
   private inOutTypeKind(type: {
     name: string;
     arrayDimensions?: unknown;
     referenceKind?: string;
-  }): "ref" | "view" | "itf" {
-    if (VLA_TYPE_NAME.test(type.name)) return "view";
-    if (
-      type.arrayDimensions === undefined &&
-      (type.referenceKind === undefined || type.referenceKind === "none") &&
-      this.isInterfaceType(type.name)
-    ) {
-      return "itf";
-    }
-    return "ref";
+  }): "ref" | "view" {
+    return VLA_TYPE_NAME.test(type.name) ? "view" : "ref";
   }
 
   /**
@@ -11424,7 +11478,7 @@ export class CodeGenerator {
   private inOutKind(
     fbType: string | undefined,
     name: string,
-  ): "ref" | "view" | "itf" | "legacy" | undefined {
+  ): "ref" | "view" | "legacy" | undefined {
     const upper = name.toUpperCase();
     let current = fbType?.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
@@ -11592,15 +11646,11 @@ export class CodeGenerator {
   }
 
   /**
-   * The C++ type a VAR_IN_OUT binds by reference: the interface class itself
-   * for an interface type (not its variable wrapper), else the declared type.
+   * The C++ type a VAR_IN_OUT binds by reference: the declared type, for an
+   * interface its variable (`IEC_ITF<I>`), so a store reaches the caller's.
    */
   private inOutParamType(type: TypeShape): string {
-    return !type.arrayDimensions &&
-      (type.referenceKind === undefined || type.referenceKind === "none") &&
-      this.isInterfaceType(type.name)
-      ? type.name
-      : this.mapTypeRefToCpp(this.byRefParamTypeRef(type));
+    return this.mapTypeRefToCpp(this.byRefParamTypeRef(type));
   }
 
   /**
@@ -12566,7 +12616,8 @@ export class CodeGenerator {
       (b.arg.inOutCopy === true ||
         b.arg.inOutBindsTarget === true ||
         (b.arg.value.kind === "VariableExpression" &&
-          b.arg.value.unionMember === true));
+          (b.arg.value.unionMember === true ||
+            b.arg.value.inOutInterfaceHold !== undefined)));
     // ARRAY[*] OF STRING given a fixed array: through a ViewArgument, which
     // copies when the element lengths differ
     const viewHeld = (b: { arg: Argument; param: string }): boolean =>
@@ -12653,7 +12704,13 @@ export class CodeGenerator {
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
         this.emit(`${indent}${tmp} = ${copyIn};`);
         this.emit(`${indent}${member}.bind(${tmp});`);
-        copyOuts.push({ target: arg.value, source: tmp });
+        // An interface variable referring to an instance is not copied back
+        if (
+          arg.value.kind !== "VariableExpression" ||
+          arg.value.inOutInterfaceHold === undefined
+        ) {
+          copyOuts.push({ target: arg.value, source: tmp });
+        }
         unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref") {
         this.emit(
