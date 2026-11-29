@@ -53,12 +53,13 @@ describe("functional AND/OR/XOR on a signed integer", () => {
 });
 
 describe("EXPT of a bit string", () => {
-  it("is refused in every mode with the reason and the conversion", () => {
+  it("warns by default and is refused under iec-3 and --strict, with the reason and the conversion", () => {
     const src = body("w : WORD := 3; r : REAL;", "r := EXPT(w + 1, 2);");
-    for (const [, options] of MODES) {
-      expect(diags(src, options).errors).toContain(
-        "3:11: Argument 'IN1' of 'EXPT' expects ANY_REAL, got WORD; a bit string is not a number (the base of EXPT is ANY_REAL, IEC 61131-3 Table 29 note f): convert it with WORD_TO_REAL or WORD_TO_LREAL",
-      );
+    const message =
+      "3:11: Argument 'IN1' of 'EXPT' expects ANY_REAL, got WORD; a bit string is not a number (the base of EXPT is ANY_REAL, IEC 61131-3 Table 29 note f): convert it with WORD_TO_REAL or WORD_TO_LREAL";
+    for (const [label, options] of MODES) {
+      const d = diags(src, options);
+      expect(label === "default" ? d.warnings : d.errors).toContain(message);
     }
   });
 });
@@ -232,12 +233,14 @@ describe("final check: SHL/SHR/ROL/ROR of a signed integer (Table 30)", () => {
     "i : INT; r : INT;",
     "r := ROL(i, 4);\nr := ROR(IN := i, N := 1);\nr := SHL(i, 1);\nr := SHR(i, 1);",
   );
-  it("rotates it as the bit string of its width with a warning; SHL/SHR stay the vendor extension", () => {
+  it("rotates it as the bit string of its width with a warning; SHL/SHR stay the vendor extension, also warned", () => {
     const d = diags(src);
     expect(d.errors).toEqual([]);
     expect(d.warnings).toEqual([
       "3:10: ROL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the INT is rotated as a WORD",
       "4:16: ROR takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the INT is rotated as a WORD",
+      "5:10: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the INT is shifted as a WORD and read back as an INT",
+      "6:10: SHR takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the INT is shifted arithmetically (its sign bit is copied in), not as a WORD",
     ]);
   });
   it("refuses all four under iec-3 and --strict", () => {

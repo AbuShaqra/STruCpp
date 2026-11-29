@@ -1172,11 +1172,47 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
+    this.requireEnumDotQualify(expr, member);
+  }
+
+  /**
+   * The enum_dot_qualify refusal of `E.M`, named as written (`NS.eCol.Green`,
+   * the namespace kept); the hint is the unqualified literal `eCol#Green`.
+   */
+  private requireEnumDotQualify(
+    expr: VariableExpression,
+    member: string,
+  ): void {
+    const span = expr.sourceSpan;
+    const text =
+      this.options.sources?.get(span.file ?? "") ??
+      (this.testFileSource !== undefined &&
+      (span.file ?? this.testFileSource.file) === this.testFileSource.file
+        ? this.testFileSource.text
+        : undefined);
+    let parts = [expr.name, member];
+    if (text !== undefined && span.endLine === span.startLine) {
+      let start = 0;
+      for (let line = 1; line < span.startLine && start >= 0; line++) {
+        start = text.indexOf("\n", start) + 1;
+        if (start === 0) start = -1;
+      }
+      const written =
+        start >= 0
+          ? text.slice(start + span.startCol - 1, start + span.endCol)
+          : "";
+      if (/^[A-Za-z_]\w*(\s*\.\s*[A-Za-z_]\w*)+$/.test(written)) {
+        const names = written.split(".").map((n) => n.trim());
+        if (names[names.length - 1]!.toUpperCase() === member.toUpperCase()) {
+          parts = names;
+        }
+      }
+    }
     this.requireFeature(
       "enum_dot_qualify",
-      `${expr.name}.${member}`,
-      expr.sourceSpan,
-      `; write ${expr.name}#${member}`,
+      parts.join("."),
+      span,
+      `; write ${parts[parts.length - 2]!}#${parts[parts.length - 1]!}`,
     );
   }
 
@@ -5406,6 +5442,9 @@ export class SemanticAnalyzer {
   private isLValue(expr: Expression): boolean {
     return (
       expr.kind === "VariableExpression" ||
+      // `FP()^`, `F().p^.x`: what a returned pointer reaches, not the result
+      (expr.kind === "CallResultAccessExpression" &&
+        expr.accessChain.some((step) => step.kind === "dereference")) ||
       (expr.kind === "ParenthesizedExpression" &&
         this.isLValue(expr.expression))
     );
@@ -8007,12 +8046,7 @@ export class SemanticAnalyzer {
         expr.fieldAccess[0] ??
         expr.accessChain?.find((step) => step.kind === "field")?.name ??
         "";
-      this.requireFeature(
-        "enum_dot_qualify",
-        `${expr.name}.${member}`,
-        expr.sourceSpan,
-        `; write ${expr.name}#${member}`,
-      );
+      this.requireEnumDotQualify(expr, member);
       return;
     }
 
@@ -8379,6 +8413,8 @@ export class SemanticAnalyzer {
    */
   /** The dialect a test file was parsed under, for the profiles a refusal names. */
   private testFileDialect: ResolvedDialect | undefined;
+  /** The test file being analyzed, for names as written in its messages. */
+  private testFileSource: { file: string; text: string } | undefined;
 
   analyzeTestFile(
     testFile: TestFile,
@@ -8388,6 +8424,10 @@ export class SemanticAnalyzer {
     this.errors = [];
     this.warnings = [];
     this.testFileDialect = testFile.dialect;
+    this.testFileSource =
+      testFile.source !== undefined
+        ? { file: testFile.fileName, text: testFile.source }
+        : undefined;
     this.symbolTables = sourceSymbolTables;
 
     // Build enum member map from source symbol tables for bare enum resolution
