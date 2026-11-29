@@ -2992,6 +2992,10 @@ export class ASTBuilder {
     if (enumToken) {
       return this.buildEnumLiteralExpression(enumToken);
     }
+    const qualifiedEnum = getFirstNode(children.qualifiedEnumLiteral);
+    if (qualifiedEnum) {
+      return this.buildQualifiedEnumLiteral(qualifiedEnum);
+    }
 
     // Check for literal
     if (children.literal) {
@@ -3529,6 +3533,34 @@ export class ASTBuilder {
       fieldAccess: [member],
       isDereference: false,
       accessChain: [{ kind: "field", name: member }],
+      typedLiteral: true,
+    };
+  }
+
+  /**
+   * `NS.E#M` as `NS.E.M` marked as a typed literal: the library namespace
+   * lowering takes `NS` off, leaving the `E#M` form.
+   */
+  private buildQualifiedEnumLiteral(node: CstNode): VariableExpression {
+    const children = node.children as CstChildren;
+    const ns = getFirstToken(children.Identifier)!;
+    const token = getFirstToken(children.EnumLiteral)!;
+    const hash = token.image.indexOf("#");
+    const typeName = token.image.substring(0, hash);
+    const member = token.image.substring(hash + 1);
+    const start = tokenToSourceSpan(ns);
+    const end = tokenToSourceSpan(token);
+    return {
+      kind: "VariableExpression",
+      sourceSpan: { ...start, endLine: end.endLine, endCol: end.endCol },
+      name: ns.image,
+      subscripts: [],
+      fieldAccess: [typeName, member],
+      isDereference: false,
+      accessChain: [
+        { kind: "field", name: typeName },
+        { kind: "field", name: member },
+      ],
       typedLiteral: true,
     };
   }

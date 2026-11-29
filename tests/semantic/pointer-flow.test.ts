@@ -70,12 +70,31 @@ ${GLOBALS}`,
     ).toEqual(["GA", "GB"]);
   });
 
+  it("a store through a pointer widens nothing: the cells it reaches had their address taken", () => {
+    for (const [store, expected] of [
+      ["pp^ := ADR(ga);", ["GB"]],
+      ["pi^ := ADR(ga);", ["GB"]],
+      ["pp := ADR(gp); pp^ := ADR(ga);", ["GA", "GB", "GP"]],
+    ] as const) {
+      expect(
+        targetsOf(
+          `FUNCTION_BLOCK FB_A
+VAR pp : POINTER TO POINTER TO INT; pi : POINTER TO INT; END_VAR
+METHOD M : INT
+gp := ADR(gb);
+${store}
+M := 0;
+END_METHOD
+END_FUNCTION_BLOCK
+${GLOBALS}`,
+          "GP",
+        ),
+      ).toEqual(expected);
+    }
+  });
+
   it("takes every pointer as pointing anywhere once a store it cannot place is met", () => {
-    for (const store of [
-      "pp^ := ADR(ga);",
-      "lib.p := ADR(ga);",
-      "pi^ := ADR(ga);",
-    ]) {
+    for (const store of ["lib.p := ADR(ga);"]) {
       expect(
         targetsOf(
           `FUNCTION_BLOCK FB_A

@@ -21,9 +21,10 @@
  * cell (one per declaring type, shared by every instance); a STRUCT field or
  * an array element is no cell, and a value read from it may point anywhere.
  * Taking the address of a place makes the pointer members of the function
- * blocks held there point anywhere (raw access, MEMCPY). Only a store whose
- * place cannot be told (one a dereference ends at, a library type) makes
- * every dereference read every address.
+ * blocks held there point anywhere (raw access, MEMCPY). A store through a
+ * pointer (`pp^ := ADR(g)`) widens nothing: the cells it can reach had their
+ * address taken, so they point anywhere already. Only a store whose place
+ * cannot be told (a library type) makes every dereference read every address.
  */
 
 import type {
@@ -305,7 +306,8 @@ export class PointerFlow {
         } else if (
           cell === undefined &&
           hasPath(s.target) &&
-          this.mayBePointer(s.value, scope)
+          this.mayBePointer(s.value, scope) &&
+          !this.storesThroughPointer(s.target, scope)
         ) {
           this.imprecise = true;
         }
@@ -328,6 +330,36 @@ export class PointerFlow {
         );
       }
     });
+  }
+
+  /**
+   * The arguments of `call` (a body's, `scope`) bound to a VAR_IN_OUT, or to
+   * any parameter when the callee's are not known: the callee may store
+   * into them. Output captures are not included.
+   */
+  inOutArguments(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: PointerScope,
+  ): Expression[] {
+    const params = this.parameters(call, scope);
+    const out: Expression[] = [];
+    let position = 0;
+    for (const arg of call.arguments) {
+      if (arg.isOutput) continue;
+      let bound: boolean;
+      if (params === undefined) {
+        bound = true;
+      } else if (arg.name !== undefined) {
+        const upper = arg.name.toUpperCase();
+        const p = params.find((q) => q.name === upper);
+        bound = p === undefined || p.inOut;
+      } else {
+        bound = params[position]?.inOut !== false;
+      }
+      if (arg.name === undefined) position++;
+      if (bound) out.push(arg.value);
+    }
+    return out;
   }
 
   /**
@@ -401,14 +433,40 @@ export class PointerFlow {
       }
       for (const d of block.declarations) {
         for (const n of d.names) {
+          // A REFERENCE TO input binds the variable given, as an in/out does
           out.push({
             name: n.toUpperCase(),
-            inOut: block.blockType === "VAR_IN_OUT",
+            inOut:
+              block.blockType === "VAR_IN_OUT" || this.isReferenceTo(d.type),
           });
         }
       }
     }
     return out;
+  }
+
+  /**
+   * `pp^ := v` with `pp` a pointer reached by a path that can be told: the
+   * store writes a cell whose address was taken (address() makes it
+   * unknown already) or no cell, so it widens nothing.
+   */
+  private storesThroughPointer(
+    target: Expression,
+    scope: PointerScope,
+  ): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const steps = stepsOf(target);
+    if (steps[steps.length - 1]?.kind !== "dereference") return false;
+    const upper = target.name.toUpperCase();
+    const prefix = steps.slice(0, -1);
+    if (prefix.length === 0) {
+      return (
+        upper !== "THIS" &&
+        upper !== "SUPER" &&
+        this.cellOf(upper, scope) !== undefined
+      );
+    }
+    return this.place(upper, prefix, scope) !== undefined;
   }
 
   /**
@@ -951,6 +1009,20 @@ export class PointerFlow {
     }
     this.solved = out;
     return out;
+  }
+
+  /** `type` is a REFERENCE TO (outermost level), through aliases. */
+  private isReferenceTo(type: TypeReference): boolean {
+    let current: TypeReference | undefined = type;
+    for (let i = 0; i < 64 && current !== undefined; i++) {
+      if (current.arrayDimensions !== undefined) return false;
+      const level = current.referenceChain?.[0] ?? current.referenceKind;
+      if (level !== undefined && level !== "none") {
+        return level === "reference_to";
+      }
+      current = this.aliases.get(current.name.toUpperCase());
+    }
+    return false;
   }
 
   private isPointer(type: TypeReference): boolean {

@@ -162,7 +162,7 @@ expression` and the like).
 A library archive has a namespace, an ST name that qualifies what it declares: its FUNCTIONs and function
 blocks, its types, its global variables and, through an enumeration's name, the enumeration's values. With
 `library_namespaces` each may be written qualified: `NS.F(1)`, `fb : NS.FB_A;`, `ARRAY[1..2] OF NS.ST_A`,
-`NS.G := 1;`, `e := NS.E_C.Green;` (the enumeration form `E.M` itself needs `enum_dot_qualify`),
+`NS.G := 1;`, `e := NS.E_C.Green;` or `e := NS.E_C#Green;` (the enumeration form `E.M` itself needs `enum_dot_qualify`),
 `NS.G.M()` on a global function block, and the base of `FUNCTION_BLOCK FB_B EXTENDS NS.FB_A`. A
 qualified name is the library's declaration of that name: it is checked and generated as the bare name
 is, which stays valid as well. The namespace is compared in any letter case.

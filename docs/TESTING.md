@@ -77,7 +77,7 @@ TEARDOWN
 END_TEARDOWN
 ```
 
-SETUP runs before each test case, its variables starting from their declared initial values. TEARDOWN runs after each test case, also in a file with no SETUP, and also when the test failed, ended with `RETURN` or stopped on a run-time fault (a division by zero, an index out of bounds): the fault is reported as the test's failure after TEARDOWN has run. Variables declared in SETUP are accessible in all TEST blocks within the same file.
+SETUP runs before each test case, its variables starting from their declared initial values. TEARDOWN runs after each test case, also in a file with no SETUP, and also when the test failed, ended with `RETURN` or stopped on a run-time fault (a division by zero, an index out of bounds): the fault is reported as the test's failure after TEARDOWN has run. Variables declared in SETUP are accessible in all TEST blocks within the same file. A TEST variable of the same name hides the SETUP one in that test. With `named_global_lists`, `GVL.x` reaches the list global x also where a SETUP or TEST variable is named x.
 
 ### TEST Blocks
 
@@ -97,7 +97,7 @@ The test name is a string in single or double quotes (`TEST 'name'` or `TEST "na
 level of the body and nested in an `IF`, `CASE` or loop. TEARDOWN still runs, with or without a SETUP. In SETUP or TEARDOWN a
 `RETURN` (or `RETURN (cond);` under the feature `conditional_return`) ends that block.
 
-All TEST blocks of a run share one process, and nothing is reset between them: global variables keep the values the previous test left. So does a PROGRAM reached by name from another POU (feature `program_methods`, see [DIALECTS.md](DIALECTS.md)): it has one instance, a test's variable of its type (`p : PRG_A`) names that instance, and its state carries from one test to the next. Reset what a test depends on in SETUP or at the start of the test. A program nobody reaches by name is still a fresh instance per test variable.
+All TEST blocks of a run share one process, and nothing is reset between them: global variables keep the values the previous test left. So does a PROGRAM reached by name from another POU (feature `program_methods`, see [DIALECTS.md](DIALECTS.md)): it has one instance, a test's variable of its type (`p : PRG_A`) names that instance, and its state carries from one test to the next. Reset what a test depends on in SETUP or at the start of the test. A program nobody reaches by name is still a fresh instance per test variable. Such an instance is bound to the CONFIGURATION globals its VAR_EXTERNALs name, also when it has an initial value (`p : PExt := (k := 2)`).
 
 ## Assertions
 

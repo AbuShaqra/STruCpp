@@ -59,8 +59,9 @@ export interface GlobalOrder {
    */
   reads: Map<string, string[]>;
   /**
-   * Globals (upper-case) created after a PROGRAM instance: their creation
-   * uses one, directly or through the globals it needs.
+   * Globals (upper-case) created after the PROGRAM instances: their creation
+   * uses one, directly or through the globals it needs, or their FB_init
+   * work reads or stores a global created there.
    */
   programUsers: Set<string>;
 }
@@ -95,6 +96,37 @@ function namedGlobals(
     if (target !== undefined && !names.includes(target)) names.push(target);
   });
   return names;
+}
+
+/**
+ * The globals created after the PROGRAM instances: those whose creation uses
+ * one (`uses`), those whose FB_init work reads or stores one of them or a
+ * PROGRAM instance (it runs at the end of their segment, so the segment is
+ * that one), and those created after any of these.
+ */
+function lateUsers(
+  names: readonly string[],
+  dependencies: ReadonlyMap<string, string[]>,
+  initReads: ReadonlyMap<string, string[]>,
+  uses: (name: string) => boolean,
+): Set<string> {
+  const late = new Set(names.filter((n) => uses(n)));
+  const isLate = (g: string): boolean =>
+    g.startsWith("PROGRAM ") || late.has(g);
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const n of names) {
+      if (late.has(n)) continue;
+      if (
+        (initReads.get(n) ?? []).some(isLate) ||
+        (dependencies.get(n) ?? []).some(isLate)
+      ) {
+        late.add(n);
+        changed = true;
+      }
+    }
+  }
+  return late;
 }
 
 /** The file-level globals, each after the globals its initial value names. */
@@ -201,6 +233,7 @@ export function orderGlobalBlocks(
   const unresolved = new Map<string, { node: ASTNode; reason: string }>();
   const programs = new Set<string>();
   const writesOf = new Map<string, ReadonlySet<string>>();
+  const initReadsOf = new Map<string, string[]>();
   for (const item of items) {
     const self = item.name.toUpperCase();
     const named = namedGlobals(item.decl, owner).filter((n) => n !== self);
@@ -214,6 +247,10 @@ export function orderGlobalBlocks(
         if (!named.includes(g)) named.push(g);
       }
       if (reads.unresolved) unresolved.set(self, reads.unresolved);
+      initReadsOf.set(
+        self,
+        [...tracer.fbInitReads(item.decl).globals].filter((g) => g !== self),
+      );
     }
     dependencies.set(self, named);
   }
@@ -309,8 +346,11 @@ export function orderGlobalBlocks(
     duplicates,
     unresolved,
     reads: readsOf,
-    programUsers: new Set(
-      items.map((i) => i.name.toUpperCase()).filter((n) => uses(n)),
+    programUsers: lateUsers(
+      items.map((i) => i.name.toUpperCase()),
+      dependencies,
+      initReadsOf,
+      uses,
     ),
   };
 }
