@@ -1004,14 +1004,78 @@ export class TypeChecker {
             );
           }
         } else if (node.kind === "FunctionCallExpression") {
-          this.refuseNarrowAddressArguments(
-            node as FunctionCallExpression,
-            scope,
-          );
+          const call = node as FunctionCallExpression;
+          this.refuseNarrowAddressArguments(call, scope);
+          this.checkTestCallArguments(call, scope);
         }
       });
     }
     return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /**
+   * A call in a test file, whose statements are not otherwise type-checked:
+   * an FB instance's argument names, and each input argument of an FB or
+   * FUNCTION of the sources checked as `input := value`, as in a POU.
+   */
+  private checkTestCallArguments(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (call.instance !== undefined || call.functionName.includes(".")) return;
+    const sym = scope.lookup(call.functionName);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    const inputs =
+      declared !== undefined
+        ? declared.referenceKind === "none" &&
+          declared.arrayDimensions === undefined
+          ? this.fbInputsOf(declared.name)
+          : undefined
+        : this.findUserFunction(call.functionName) !== undefined
+          ? this.callInputs(call, scope)
+          : undefined;
+    if (inputs === undefined) return;
+    if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
+    // A test variable's type, where the expression typing gives none: its
+    // declared elementary type, for this check only
+    const typed: Expression[] = [];
+    for (const arg of stripEnEno(call.arguments)) {
+      if (arg.isOutput) continue;
+      this.resolveExprType(arg.value, scope);
+      if (arg.value.resolvedType !== undefined) continue;
+      const v = arg.value;
+      const sym =
+        v.kind === "VariableExpression" &&
+        v.fieldAccess.length === 0 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference
+          ? scope.lookup(v.name)
+          : undefined;
+      const declaredType =
+        sym?.kind === "variable" || sym?.kind === "constant"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      const type =
+        declaredType !== undefined &&
+        (declaredType.referenceKind ?? "none") === "none" &&
+        declaredType.arrayDimensions === undefined
+          ? ELEMENTARY_TYPES[
+              canonicalElementaryName(this.aliasBase(declaredType.name))
+            ]
+          : undefined;
+      if (type !== undefined) {
+        arg.value.resolvedType = type;
+        typed.push(arg.value);
+      }
+    }
+    try {
+      this.checkStrictArguments(inputs, call.arguments, scope);
+    } finally {
+      for (const value of typed) delete value.resolvedType;
+    }
   }
 
   /**
