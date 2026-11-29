@@ -12,8 +12,13 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
-import { globalCppName } from "./global-naming.js";
-import { renamePouReferencesInTests } from "./pou-naming.js";
+import { globalCppName, withGlobalCppNames } from "./global-naming.js";
+import {
+  archivesWithCppNames,
+  globalCppNamesOf,
+  libraryCppNames,
+  renamePouReferencesInTests,
+} from "./pou-naming.js";
 import type {
   TestFile,
   TestCase,
@@ -187,6 +192,18 @@ export function generateTestMain(
   testFiles: TestFile[],
   options: TestMainGenOptions,
 ): string {
+  // Globals keep the C++ names the program's code generation gave them.
+  return withGlobalCppNames(
+    options.ast ? globalCppNamesOf(options.ast) : new Map(),
+    () => emitTestMain(testFiles, options),
+  );
+}
+
+/** {@link generateTestMain} under the program's global C++ names. */
+function emitTestMain(
+  testFiles: TestFile[],
+  options: TestMainGenOptions,
+): string {
   const lines: string[] = [];
   // Test code names POUs as the program declares them in ST.
   if (options.ast) renamePouReferencesInTests(options.ast, testFiles);
@@ -204,7 +221,10 @@ export function generateTestMain(
   // Register library metadata (FB types, field mappings, enum/struct types)
   if (options.libraryArchives) {
     testCodegen.registerLibraryArchives(
-      withYieldedFunctions(options.libraryArchives),
+      archivesWithCppNames(
+        withYieldedFunctions(options.libraryArchives),
+        libraryCppNames(options.libraryArchives),
+      ),
     );
   }
 

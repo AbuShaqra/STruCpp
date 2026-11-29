@@ -23,6 +23,7 @@ import type {
   LibraryFBEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 
@@ -48,6 +49,10 @@ interface NamespaceInfo {
   names: Set<string>;
   /** Upper-cased enumeration names. */
   enums: Set<string>;
+  /** Upper-cased FUNCTION and global names: what a qualified call can name. */
+  functions: Set<string>;
+  /** Upper-cased names the archive emits under a `cppName`. */
+  cppNamed: Set<string>;
 }
 
 export interface LibraryNamespaceOptions {
@@ -71,6 +76,8 @@ export function lowerLibraryNamespaces(
   const namespaces = new Map<string, NamespaceInfo>();
   /** Each upper-cased name → the library whose declaration is used (the first). */
   const owner = new Map<string, string>();
+  /** The same, among the libraries other than the standard functions'. */
+  const libraryOwner = new Map<string, string>();
   for (const archive of archives) {
     const ns = libraryStNamespace(archive).toUpperCase();
     const m = archive.manifest;
@@ -79,16 +86,26 @@ export function lowerLibraryNamespaces(
       spelled: libraryStNamespace(archive),
       names: new Set<string>(),
       enums: new Set<string>(),
+      functions: new Set<string>(),
+      cppNamed: new Set<string>(),
     };
+    for (const d of [...m.functions, ...(m.globals ?? [])]) {
+      info.functions.add(d.name.toUpperCase());
+    }
     for (const d of [
       ...m.functions,
       ...m.functionBlocks,
       ...m.types,
+      ...(m.interfaces ?? []),
       ...(m.globals ?? []),
     ]) {
       const upper = d.name.toUpperCase();
       info.names.add(upper);
       if (!owner.has(upper)) owner.set(upper, m.name);
+      if (!libraryOwner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
+        libraryOwner.set(upper, m.name);
+      }
+      if (d.cppName !== undefined) info.cppNamed.add(upper);
     }
     for (const t of m.types) {
       if (t.kind === "enum") info.enums.add(t.name.toUpperCase());
@@ -152,7 +169,12 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     const used = owner.get(upper);
-    if (used !== undefined && used !== info.library) {
+    // A declaration emitted under its cppName is qualified past a standard function of its name
+    const pastStandard =
+      used === STD_FUNCTIONS_LIBRARY &&
+      info.cppNamed.has(upper) &&
+      libraryOwner.get(upper) === info.library;
+    if (used !== undefined && used !== info.library && !pastStandard) {
       report(
         `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}' and its one is used; a name two libraries declare cannot be qualified`,
         span,
@@ -160,6 +182,19 @@ export function lowerLibraryNamespaces(
       return undefined;
     }
     return name;
+  };
+
+  // A qualified call names a FUNCTION; a TYPE or FUNCTION_BLOCK is refused
+  const reportTypeCall = (
+    info: NamespaceInfo,
+    ns: string,
+    name: string,
+    span: SourceSpan,
+  ): void => {
+    report(
+      `'${ns}.${name}' calls '${name}' of library ${info.library}, which is not a FUNCTION`,
+      span,
+    );
   };
 
   const none: ReadonlySet<string> = new Set();
@@ -180,13 +215,23 @@ export function lowerLibraryNamespaces(
           if (dot <= 0 || call.functionName.indexOf(".", dot + 1) !== -1) {
             break;
           }
+          const ns = call.functionName.slice(0, dot);
           const bare = resolve(
-            call.functionName.slice(0, dot),
+            ns,
             call.functionName.slice(dot + 1),
             call.sourceSpan,
             locals,
           );
-          if (bare !== undefined) call.functionName = bare;
+          if (bare !== undefined) {
+            const info = namespaces.get(ns.toUpperCase())!;
+            // A refused call stays qualified: no check of it follows
+            if (!info.functions.has(bare.toUpperCase())) {
+              reportTypeCall(info, ns, bare, call.sourceSpan);
+              break;
+            }
+            call.functionName = bare;
+            call.namespaceLibrary = info.library;
+          }
           break;
         }
         case "VariableExpression": {
@@ -251,23 +296,35 @@ export function lowerLibraryNamespaces(
 
   for (const p of ast.programs) lowerNode(p, variableNames(p.varBlocks, p));
   for (const f of ast.functions) lowerNode(f, variableNames(f.varBlocks, f));
+  // `EXTENDS NS.X` / `IMPLEMENTS NS.I`: a library block or interface named
+  // through its namespace. Refused for the feature only, it is still that
+  // one, so its members are not reported again as undeclared.
+  const lowerBase = (written: string, span: SourceSpan): string => {
+    const dot = written.indexOf(".");
+    if (dot <= 0) return written;
+    const reported = errors.length;
+    const bare = resolve(
+      written.slice(0, dot),
+      written.slice(dot + 1),
+      span,
+      none,
+    );
+    if (bare !== undefined) return bare;
+    return !options.enabled && errors.length > reported
+      ? written.slice(dot + 1)
+      : written;
+  };
   for (const fb of ast.functionBlocks) {
-    // `EXTENDS NS.FB`: the base is a library block named through its namespace
-    const dot = fb.extends?.indexOf(".") ?? -1;
-    if (fb.extends !== undefined && dot > 0) {
-      const reported = errors.length;
-      const bare = resolve(
-        fb.extends.slice(0, dot),
-        fb.extends.slice(dot + 1),
-        fb.sourceSpan,
-        none,
-      );
-      if (bare !== undefined) fb.extends = bare;
-      // Refused for the feature only: the base is still that block, so its
-      // members are not reported again as undeclared
-      else if (!options.enabled && errors.length > reported) {
-        fb.extends = fb.extends.slice(dot + 1);
-      }
+    if (fb.extends !== undefined) {
+      fb.extends = lowerBase(fb.extends, fb.sourceSpan);
+    }
+    if (fb.implements !== undefined) {
+      fb.implements = fb.implements.map((i) => lowerBase(i, fb.sourceSpan));
+    }
+  }
+  for (const itf of ast.interfaces) {
+    if (itf.extends !== undefined) {
+      itf.extends = itf.extends.map((i) => lowerBase(i, itf.sourceSpan));
     }
   }
   // `TYPE S EXTENDS NS.ST`: the base is a library STRUCT named the same way

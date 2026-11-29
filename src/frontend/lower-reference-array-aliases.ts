@@ -100,14 +100,29 @@ function misplacedUse(
 }
 
 /**
- * Replace each use of a `REFERENCE TO ARRAY[..]` alias TYPE in `unit` by the
- * inline form and remove the TYPE. Mutates `unit`; a unit with none is untouched.
+ * Replace each use of a `REFERENCE TO ARRAY[..]` alias TYPE in `unit`, and of
+ * one of `library` (by upper-cased name, a library's), by the inline form and
+ * remove the unit's TYPE, kept in `referenceArrayAliases`. Mutates `unit`; a
+ * unit with none is untouched.
  */
-export function lowerReferenceArrayAliases(unit: CompilationUnit): void {
-  const aliases = referenceArrayAliases(unit);
+export function lowerReferenceArrayAliases(
+  unit: CompilationUnit,
+  library: ReadonlyMap<string, TypeReference> = new Map(),
+): void {
+  const own = referenceArrayAliases(unit);
+  const declared = new Set(
+    [...unit.types, ...unit.functionBlocks, ...unit.interfaces].map((d) =>
+      d.name.toUpperCase(),
+    ),
+  );
+  const aliases = new Map(own);
+  // A library's, unless the unit declares the name
+  for (const [name, def] of library) {
+    if (!declared.has(name)) aliases.set(name, def);
+  }
   if (aliases.size === 0) return;
   const isAlias = (t: TypeDeclaration): boolean =>
-    aliases.get(t.name.toUpperCase()) === t.definition;
+    own.get(t.name.toUpperCase()) === t.definition;
   walkAST(unit, (node: ASTNode) => {
     switch (node.kind) {
       case "VarDeclaration": {
@@ -142,5 +157,12 @@ export function lowerReferenceArrayAliases(unit: CompilationUnit): void {
         return;
     }
   });
+  const removed = unit.types.filter(isAlias);
+  if (removed.length > 0) {
+    unit.referenceArrayAliases = [
+      ...(unit.referenceArrayAliases ?? []),
+      ...removed,
+    ];
+  }
   unit.types = unit.types.filter((t) => !isAlias(t));
 }

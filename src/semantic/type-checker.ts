@@ -901,6 +901,16 @@ const MEMBER_KIND: Partial<Record<VarBlock["blockType"], MemberKind>> = {
   VAR_IN_OUT: "inout",
 };
 
+/** Argument kinds that are values, never a variable a REFERENCE TO input could refer to. */
+const REFERENCE_VALUE_KINDS: ReadonlySet<string> = new Set([
+  "RefExpression",
+  "LiteralExpression",
+  "ArrayLiteralExpression",
+  "BinaryExpression",
+  "UnaryExpression",
+  "NewExpression",
+]);
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
@@ -12102,6 +12112,25 @@ export class TypeChecker {
         targetType = base;
       }
     }
+    // A subrange into a duration, date or string is checked as its base
+    if (
+      valueType.typeKind === "elementary" &&
+      ELEMENTARY_TYPES[(valueType as ElementaryType).name.toUpperCase()] ===
+        undefined &&
+      targetType.typeKind === "elementary" &&
+      (_isTypeInCategory(targetType, "ANY_DATE") ||
+        _isTypeInCategory(targetType, "ANY_STRING"))
+    ) {
+      const base =
+        ELEMENTARY_TYPES[
+          this.subrangeBase(
+            this.aliasBase((valueType as ElementaryType).name),
+          ).toUpperCase()
+        ];
+      if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
+        valueType = base;
+      }
+    }
 
     const related = this.structRelation(
       typeNameUtil(targetType),
@@ -12528,6 +12557,23 @@ export class TypeChecker {
     return false;
   }
 
+  /** Library block `fbName`, or a library base it extends, records that it implements `target` or an interface extending it. */
+  private libraryFbImplements(fbName: string, target: string): boolean {
+    let current: string | undefined = fbName;
+    const seen = new Set<string>();
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      seen.add(current.toUpperCase());
+      const decl: FunctionBlockDeclaration | undefined =
+        this.symbolTables.lookupFunctionBlock(current)?.declaration;
+      if (decl === undefined) return false;
+      for (const itf of decl.implements ?? []) {
+        if (this.interfaceExtends(itf, target) === true) return true;
+      }
+      current = decl.extends;
+    }
+    return false;
+  }
+
   /** A function block type, of this compile or a library. */
   private isFbTypeName(name: string): boolean {
     const upper = name.toUpperCase();
@@ -12557,12 +12603,14 @@ export class TypeChecker {
         ? `: ${source} does not implement ${target}`
         : undefined;
     }
-    // A library block cannot implement an interface this compile declares
+    // A library block implements only the interfaces its archive records
     if (
       this.interfaceNamed(target) &&
       this.symbolTables.lookupFunctionBlock(source) !== undefined
     ) {
-      return `: ${source} does not implement ${target}`;
+      return this.libraryFbImplements(source, target)
+        ? undefined
+        : `: ${source} does not implement ${target}`;
     }
     const isStruct =
       (this.ast?.types.some(
@@ -13039,6 +13087,23 @@ export class TypeChecker {
           ? inputs[i]
           : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
+      // A value, not a variable, for a REFERENCE TO ARRAY: nothing to refer to
+      if (
+        REFERENCE_VALUE_KINDS.has(arg.value.kind) &&
+        input.type.referenceKind === "reference_to" &&
+        (input.type.referenceChain?.length ?? 1) === 1 &&
+        this.ast !== undefined &&
+        resolveArrayShape(input.type, this.ast) !== undefined
+      ) {
+        const span = arg.value.sourceSpan;
+        this.addError(
+          `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
       const array = this.arrayReferenceBinding(input.type, arg.value, scope);
       if (array !== undefined) {
         if (array !== "ok") {
@@ -18147,6 +18212,7 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
+    if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
     const base = canonicalElementaryName(this.aliasBase(typeName));
     const target = ELEMENTARY_TYPES[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
@@ -18178,6 +18244,42 @@ export class TypeChecker {
           !temporalValueDiffers(v, t),
       },
     );
+  }
+
+  /**
+   * A duration, date or string bound to a subrange input, or a subrange to
+   * one of them: C++ converts neither, so it is refused, as in an
+   * assignment. True when refused.
+   */
+  private refuseSubrangeTemporalArgument(
+    typeName: string,
+    value: Expression,
+  ): boolean {
+    const valueType = value.resolvedType;
+    if (valueType?.typeKind !== "elementary") return false;
+    const valueName = (valueType as ElementaryType).name;
+    const targetBase = this.subrangeBase(this.aliasBase(typeName));
+    const valueBase = this.subrangeBase(this.aliasBase(valueName));
+    const intoSubrange = targetBase !== this.aliasBase(typeName);
+    const fromSubrange = valueBase !== this.aliasBase(valueName);
+    if (intoSubrange === fromSubrange) return false;
+    const other = ELEMENTARY_TYPES[intoSubrange ? valueBase : targetBase];
+    if (
+      other === undefined ||
+      !(
+        _isTypeInCategory(other, "ANY_DATE") ||
+        _isTypeInCategory(other, "ANY_STRING")
+      )
+    ) {
+      return false;
+    }
+    this.addError(
+      `Cannot assign ${intoSubrange ? other.name : valueBase} to ${intoSubrange ? targetBase : other.name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /** An address (ADR, REF, their arithmetic), a POINTER TO or REF_TO value or an `__XWORD`. */

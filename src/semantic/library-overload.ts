@@ -3,7 +3,8 @@
 /**
  * A library FUNCTION named like a standard function (OSCAT's `ROUND(IN, N)`)
  * is called instead of the standard one when the call's arguments fit only the
- * library's signature. A call that fits the standard function keeps it.
+ * library's signature. A call that fits the standard function keeps it,
+ * unless it is qualified by the library's namespace (`NS.ROUND(...)`).
  */
 import type { FunctionCallExpression } from "../frontend/ast.js";
 import { stripEnEno } from "../ast-utils.js";
@@ -52,6 +53,13 @@ export function libraryOverloadFor(
     .libraryFunctionsNamed(upper)
     .filter((fn) => fn.libraryName !== STD_FUNCTIONS_LIBRARY);
   if (candidates.length === 0) return undefined;
+  if (expr.namespaceLibrary !== undefined) {
+    const named = expr.namespaceLibrary.toUpperCase();
+    const own = candidates.find(
+      (fn) => fn.libraryName?.toUpperCase() === named,
+    );
+    if (own !== undefined) return own;
+  }
 
   const args = stripEnEno(expr.arguments);
   const names = args

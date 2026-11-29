@@ -254,6 +254,12 @@ export class Scope {
     this.librarySymbols.add(symbol);
   }
 
+  /** Define a library symbol in place of the one of its name. */
+  replaceFromLibrary(symbol: AnySymbol): void {
+    this.symbols.set(symbol.name.toUpperCase(), symbol);
+    this.librarySymbols.add(symbol);
+  }
+
   /**
    * True when `name` is currently bound to a symbol a library registered.
    */

@@ -283,6 +283,7 @@ const NAMED_AT_POSITION = [
   / has no member '/,
   /^Undefined type '/,
   /^Undeclared function '/,
+  /' is a REFERENCE TO: assigning /,
 ];
 
 /** A line of a source and the offsets of each word in it, upper-cased, read once. */

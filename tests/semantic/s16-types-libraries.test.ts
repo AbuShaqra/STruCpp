@@ -77,6 +77,20 @@ END_PROGRAM`,
     ]);
   });
 
+  it("names a member as written, beside a TYPE of the variable's name", () => {
+    const { errors } = diagnostics(
+      `TYPE S : STRUCT r : REFERENCE TO INT; END_STRUCT; END_TYPE
+PROGRAM P
+VAR g : INT := 4; s : S; END_VAR
+s.r := ADR(g);
+END_PROGRAM`,
+      { features: REFS },
+    );
+    expect(errors).toEqual([
+      "'s.r' is a REFERENCE TO: assigning ADR() to it writes the address into what it refers to; rebind it with REF=",
+    ]);
+  });
+
   it("is accepted into a 64-bit integer referent, and REF= rebinds", () => {
     const { errors } = diagnostics(
       `PROGRAM P

@@ -227,6 +227,33 @@ function getAllTokens(items: (CstNode | IToken)[] | undefined): IToken[] {
   return items.filter((item): item is IToken => "image" in item);
 }
 
+/**
+ * `identifiers` as names, in source order: two separated by one of `dots`
+ * are one qualified name (`NS.X`). Each name with the offset of its first token.
+ */
+function qualifiedNames(
+  identifiers: readonly IToken[],
+  dots: readonly IToken[],
+): Array<{ name: string; offset: number }> {
+  const sorted = [...identifiers].sort((a, b) => a.startOffset - b.startOffset);
+  const out: Array<{ name: string; offset: number; end: number }> = [];
+  for (const id of sorted) {
+    const last = out[out.length - 1];
+    const joined =
+      last !== undefined &&
+      dots.some(
+        (d) => d.startOffset > last.end && d.startOffset < id.startOffset,
+      );
+    if (joined) {
+      last.name = `${last.name}.${id.image}`;
+      last.end = id.startOffset;
+    } else {
+      out.push({ name: id.image, offset: id.startOffset, end: id.startOffset });
+    }
+  }
+  return out.map(({ name, offset }) => ({ name, offset }));
+}
+
 /** Span from the start of `first` to the end of `last`. */
 function spanBetween(first: CstNode, last: CstNode): SourceSpan {
   const start = nodeToSourceSpan(first);
@@ -677,22 +704,19 @@ export class ASTBuilder {
     // Remaining Identifier tokens are for EXTENDS and IMPLEMENTS clauses
     const allIdentifiers = getAllTokens(children.Identifier);
 
-    // Check for EXTENDS clause
+    // EXTENDS and IMPLEMENTS names, each qualified one (`NS.X`) joined by its Dot
+    const implementsAt =
+      getAllTokens(children.IMPLEMENTS)[0]?.startOffset ?? Infinity;
+    const names = qualifiedNames(allIdentifiers, getAllTokens(children.Dot));
     let extendsName: string | undefined;
-    // A qualified base (`NS.FB`) takes two identifiers, joined by its Dot
-    const extendsIds = children.EXTENDS ? (children.Dot ? 2 : 1) : 0;
     if (children.EXTENDS) {
-      // The identifier after EXTENDS is the first Identifier token
-      const ids = allIdentifiers.slice(0, extendsIds).map((t) => t.image);
-      if (ids.length > 0) extendsName = ids.join(".");
+      extendsName = names.find((n) => n.offset < implementsAt)?.name;
     }
-
-    // Check for IMPLEMENTS clause (identifiers after IMPLEMENTS keyword)
     let implementsList: string[] | undefined;
     if (children.IMPLEMENTS) {
-      // Skip the EXTENDS identifiers if present
-      const startIdx = extendsIds;
-      const implNames = allIdentifiers.slice(startIdx).map((t) => t.image);
+      const implNames = names
+        .filter((n) => n.offset > implementsAt)
+        .map((n) => n.name);
       if (implNames.length > 0) {
         implementsList = implNames;
       }
@@ -753,10 +777,13 @@ export class ASTBuilder {
     const allIdentifiers = getAllTokens(children.Identifier);
     const name = allIdentifiers[0]?.image ?? "";
 
-    // Check for EXTENDS clause
+    // Check for EXTENDS clause; a qualified base (`NS.I`) is joined by its Dot
     let extendsList: string[] | undefined;
     if (children.EXTENDS) {
-      const extNames = allIdentifiers.slice(1).map((t) => t.image);
+      const extNames = qualifiedNames(
+        allIdentifiers.slice(1),
+        getAllTokens(children.Dot),
+      ).map((n) => n.name);
       if (extNames.length > 0) {
         extendsList = extNames;
       }
