@@ -543,6 +543,15 @@ inline IECVar<T> operator~(const IECVar<T>& a) noexcept {
 // IEC Type Aliases
 // =============================================================================
 
+/**
+ * The value a variable wrapper (IECVar, IECStringVar, IECWStringVar) stores,
+ * as a reference: binds a VAR_IN_OUT of a TYPE alias of T to a variable of T.
+ */
+template<typename V>
+inline auto iec_value_ref(V& v) noexcept -> decltype(*v.raw_ptr()) {
+    return *v.raw_ptr();
+}
+
 // Boolean
 using IEC_BOOL = IECVar<BOOL_t>;
 

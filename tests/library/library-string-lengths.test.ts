@@ -410,9 +410,9 @@ describe("library aliases and members behave as declared in the program", () => 
     expect(diagnostics(USE, "library").errors).toEqual([]);
   });
 
-  it("copies an alias in/out and a library member of another length, with the same warnings", () => {
+  it("binds an alias in-out to its base, copies the rest, with the same warnings", () => {
     expect(diagnostics(USE, "library").warnings).toEqual([
-      "VAR_IN_OUT 'x' of type TS is bound to a variable of type STRING(20); it is passed by copy-in / copy-out, not by reference",
+      "VAR_IN_OUT 'x' of type TS is bound to a variable of type STRING(20); STRING(20) is the base type of TS, so it is bound by reference",
       "VAR_IN_OUT 'x' of type STRING is bound to a variable of type TS; it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'x' of type STRING is bound to a variable of type STRING(5); it is passed by copy-in / copy-out, not by reference",
       "VAR_IN_OUT 'x' of type STRING is bound to a variable of type STRING(6); it is passed by copy-in / copy-out, not by reference",

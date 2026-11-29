@@ -13538,12 +13538,70 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
+    if (this.isAliasOfItsArgument(input.type, argType)) {
+      // A TYPE alias in-out given a variable of its base type: one C++ value type
+      this.inOutDiagnostic(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        `${mismatch.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
+        value,
+      );
+      arg.inOutCopy = true;
+      arg.inOutAliasBase = true;
+      return;
+    }
     this.inOutDiagnostic(
       `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
       "it is passed by copy-in / copy-out, not by reference",
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * An in-out of a TYPE alias (through any chain of aliases) of an elementary
+   * type or STRING / WSTRING given a variable of that base type itself, a
+   * string of the same literal length.
+   */
+  private isAliasOfItsArgument(param: AccessType, arg: AccessType): boolean {
+    const plain = (t: AccessType): boolean =>
+      (t.referenceKind ?? "none") === "none" &&
+      t.referenceChain === undefined &&
+      t.arrayDimensions === undefined;
+    if (!plain(param) || !plain(arg)) return false;
+    const argName = canonicalElementaryName(arg.name.toUpperCase());
+    if (ELEMENTARY_TYPES[argName] === undefined) return false;
+    // The alias chain (this compile's TYPEs, else a library's): base and length
+    let upper = param.name.toUpperCase();
+    let length: number | string | undefined = param.maxLength;
+    let library = false;
+    let steps = 0;
+    for (; steps < 32; steps++) {
+      const current = upper;
+      const own = this.ast?.types.find(
+        (td) => td.name.toUpperCase() === current,
+      )?.definition;
+      const def = own ?? this.libraryAliasDefinition(current);
+      if (def?.kind !== "TypeReference" || !plain(def)) break;
+      if (own === undefined) library = true;
+      length ??= def.maxLength;
+      upper = def.name.toUpperCase();
+    }
+    if (steps === 0 || canonicalElementaryName(upper) !== argName) {
+      return false;
+    }
+    if (argName !== "STRING" && argName !== "WSTRING") {
+      return length === undefined && arg.maxLength === undefined;
+    }
+    // A library's plain STRING may be an unrecorded STRING(n)
+    if (library && length === undefined) return false;
+    const literal = (n: number | string | undefined): number | undefined =>
+      n === undefined
+        ? IEC_DEFAULT_STRING_LENGTH
+        : typeof n === "number"
+          ? n
+          : undefined;
+    const a = literal(length);
+    return a !== undefined && a === literal(arg.maxLength);
   }
 
   /**

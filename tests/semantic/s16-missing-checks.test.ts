@@ -197,12 +197,12 @@ VAR x : INT; k : INT; END_VAR
 k := F(a := x);
 END_PROGRAM
 `;
-  it("keeps the copy-in / copy-out warning (an alias variable is another C++ type)", () => {
+  it("warns that it is bound by reference to the variable", () => {
     for (const mode of [MODES.def, MODES.strict]) {
       expect(diags(src, mode)).toEqual({
         errors: [],
         warnings: [
-          "8:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference",
+          "8:13: VAR_IN_OUT 'a' of type MYINT is bound to a variable of type INT; INT is the base type of MYINT, so it is bound by reference",
         ],
       });
     }
