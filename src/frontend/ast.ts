@@ -127,6 +127,8 @@ export interface CompilationUnit extends ASTNode {
   globalVarBlocks: VarBlock[];
   /** Top-level `ACTION Owner.Name ... END_ACTION` blocks (owner set). */
   actions: ActionDeclaration[];
+  /** The `REFERENCE TO ARRAY[..]` alias TYPEs lowered to the inline form and removed from {@link types}. */
+  referenceArrayAliases?: TypeDeclaration[];
 }
 
 /**
@@ -233,6 +235,8 @@ export interface InterfaceDeclaration extends ASTNode {
   methods: MethodDeclaration[];
   /** PROPERTY prototypes (feature property); each accessor present has no body. */
   properties: PropertyDeclaration[];
+  /** Set on the interface of a library archive, added for analysis: that library's name. Its C++ is the library's. */
+  library?: string;
 }
 
 /**
@@ -891,6 +895,8 @@ export interface FunctionCallExpression extends TypedNode {
   globalList?: string;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
+  /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
+  namespaceLibrary?: string;
   /** Set by the type checker: the call is the built-in operator of this name (`__ISVALIDREF`, `XSIZEOF`). */
   vendorOperator?: VendorOperator;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */

@@ -278,7 +278,38 @@ export const RUNTIME_NAMESPACE_NAMES: ReadonlySet<string> = new Set([
   "XOR",
 ]);
 
+/** The user globals of the unit being emitted that take another C++ name, by upper-cased name. */
+let renamedGlobals: ReadonlyMap<string, string> = new Map();
+
+/**
+ * Run `emit` with `names` (upper-cased global name → C++ name) taking
+ * precedence in {@link globalCppName}: a user global whose C++ name a library
+ * declaration already has.
+ */
+export function withGlobalCppNames<T>(
+  names: ReadonlyMap<string, string>,
+  emit: () => T,
+): T {
+  if (names.size === 0) return emit();
+  const previous = renamedGlobals;
+  renamedGlobals = names;
+  try {
+    return emit();
+  } finally {
+    renamedGlobals = previous;
+  }
+}
+
+/** True when {@link globalCppName} gives `name` another C++ name. */
+export function globalIsRenamed(name: string): boolean {
+  const upper = name.toUpperCase();
+  return renamedGlobals.has(upper) || RUNTIME_NAMESPACE_NAMES.has(upper);
+}
+
 /** `name`, or `name_` when the runtime already declares it at namespace scope. */
 export function globalCppName(name: string): string {
-  return RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : name;
+  const upper = name.toUpperCase();
+  const renamed = renamedGlobals.get(upper);
+  if (renamed !== undefined) return renamed;
+  return RUNTIME_NAMESPACE_NAMES.has(upper) ? `${name}_` : name;
 }

@@ -15,7 +15,9 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "./library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "./library-manifest.js";
 import type {
+  AnySymbol,
   FunctionSymbol,
   SymbolTables,
   VariableSymbol,
@@ -54,7 +56,7 @@ export class LibraryManifestError extends Error {
 /** Build a TypeReference AST node from a manifest variable entry. The
  *  reference preserves the metadata downstream consumers (codegen,
  *  debug-table-gen) need to recurse into nested types. */
-function makeTypeRef(
+export function makeTypeRef(
   v: LibraryVarType,
   stringDefaultLength?: number,
 ): TypeReference {
@@ -487,6 +489,25 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
+  if (Array.isArray(obj.interfaces)) {
+    const interfaces: NonNullable<LibraryManifest["interfaces"]> = [];
+    for (let i = 0; i < obj.interfaces.length; i++) {
+      const itf = obj.interfaces[i] as Record<string, unknown>;
+      if (
+        typeof itf.name !== "string" ||
+        itf.name.length === 0 ||
+        !Array.isArray(itf.methods)
+      ) {
+        throw new LibraryManifestError(
+          `Invalid library manifest: interfaces[${i}] must have a non-empty name and a methods array`,
+        );
+      }
+      interfaces.push(
+        itf as unknown as NonNullable<LibraryManifest["interfaces"]>[0],
+      );
+    }
+    result.interfaces = interfaces;
+  }
   if (obj.description !== undefined) {
     result.description = String(obj.description);
   }
@@ -691,8 +712,9 @@ export function registerLibrarySymbols(
     } as EnumType);
   }
 
-  // Register types
+  // Register types; a REFERENCE TO ARRAY alias is written inline where used
   for (const t of manifest.types) {
+    if (t.referenceArray !== undefined) continue;
     const resolvedType: IECType =
       structTypes.get(t.name.toUpperCase()) ??
       // An alias of one of this library's STRUCTs is that STRUCT.
@@ -710,7 +732,7 @@ export function registerLibrarySymbols(
       } as ElementaryType);
 
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, t, {
         name: t.name,
         kind: "type",
         declaration: {
@@ -771,7 +793,7 @@ export function registerLibrarySymbols(
   // interface.
   for (const fb of manifest.functionBlocks) {
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, fb, {
         name: fb.name,
         kind: "functionBlock",
         declaration: {
@@ -781,6 +803,9 @@ export function registerLibrarySymbols(
           isAbstract: false,
           isFinal: false,
           ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+          ...(Array.isArray(fb.implements)
+            ? { implements: [...fb.implements] }
+            : {}),
           varBlocks: [],
           methods: [],
           properties: (fb.properties ?? []).map((p) => ({
@@ -862,7 +887,7 @@ export function registerLibrarySymbols(
       sizeBits: 0,
     };
     try {
-      symbolTables.globalScope.defineFromLibrary({
+      defineLibraryDeclaration(symbolTables, g, {
         name: g.name,
         kind: "variable",
         type: varType,
@@ -897,6 +922,29 @@ export function registerLibrarySymbols(
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }
   }
+}
+
+/**
+ * Define a library TYPE, FUNCTION_BLOCK or global. One its archive emits under
+ * a `cppName` takes the global name from the standard function of that name
+ * (`LT`, `SUB`, `LN`), as a user declaration does; calls keep the standard one.
+ * @throws DuplicateSymbolError when the name is otherwise taken
+ */
+function defineLibraryDeclaration(
+  symbolTables: SymbolTables,
+  entry: { cppName?: string },
+  symbol: AnySymbol,
+): void {
+  const existing = symbolTables.globalScope.lookupLocal(symbol.name);
+  if (
+    entry.cppName !== undefined &&
+    existing?.kind === "function" &&
+    existing.libraryName === STD_FUNCTIONS_LIBRARY
+  ) {
+    symbolTables.globalScope.replaceFromLibrary(symbol);
+    return;
+  }
+  symbolTables.globalScope.defineFromLibrary(symbol);
 }
 
 /** The C++ wrappers of a POINTER TO and a REF_TO level, as codegen spells a parameter's type. */

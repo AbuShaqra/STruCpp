@@ -192,12 +192,18 @@ export class STParser extends CstParser {
           this.CONSUME4(tokens.Identifier);
         });
       });
-      // Optional IMPLEMENTS clause
+      // Optional IMPLEMENTS clause; each interface may be qualified (`NS.I`)
       this.OPTION3(() => {
         this.CONSUME(tokens.IMPLEMENTS);
         this.AT_LEAST_ONE_SEP({
           SEP: tokens.Comma,
-          DEF: () => this.CONSUME3(tokens.Identifier),
+          DEF: () => {
+            this.CONSUME3(tokens.Identifier);
+            this.OPTION8(() => {
+              this.CONSUME2(tokens.Dot);
+              this.CONSUME5(tokens.Identifier);
+            });
+          },
         });
       });
       // VAR blocks, methods, properties, actions interleaved (before body)
@@ -282,12 +288,18 @@ export class STParser extends CstParser {
   public interfaceDeclaration = this.RULE("interfaceDeclaration", () => {
     this.CONSUME(tokens.INTERFACE);
     this.CONSUME(tokens.Identifier);
-    // Optional EXTENDS clause (interface inheritance)
+    // Optional EXTENDS clause (interface inheritance); a base may be qualified (`NS.I`)
     this.OPTION(() => {
       this.CONSUME(tokens.EXTENDS);
       this.AT_LEAST_ONE_SEP({
         SEP: tokens.Comma,
-        DEF: () => this.CONSUME2(tokens.Identifier),
+        DEF: () => {
+          this.CONSUME2(tokens.Identifier);
+          this.OPTION2(() => {
+            this.CONSUME(tokens.Dot);
+            this.CONSUME3(tokens.Identifier);
+          });
+        },
       });
     });
     // Method prototypes; PROPERTY prototypes (feature property, checked in

@@ -9,11 +9,14 @@
 import type {
   LibraryFBEntry,
   LibraryFunctionEntry,
+  LibraryInterfaceEntry,
+  LibraryMethodEntry,
   LibraryVarType,
 } from "./library-manifest.js";
 import type {
   Expression,
   FunctionDeclaration,
+  InterfaceDeclaration,
   MethodDeclaration,
   TypeReference,
 } from "../frontend/ast.js";
@@ -71,6 +74,74 @@ function applyElementLengths(
   }
 }
 
+const BLOCK_OF = {
+  input: "VAR_INPUT",
+  output: "VAR_OUTPUT",
+  inout: "VAR_IN_OUT",
+} as const;
+
+/** The ST text of a method prototype from its manifest entry. */
+function methodSource(m: LibraryMethodEntry): string {
+  const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
+  const params = m.parameters.map(
+    (p) =>
+      `${BLOCK_OF[p.direction]} ${p.name} : ${typeText(p)}` +
+      `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
+  );
+  return [
+    `METHOD ${m.visibility ?? ""} ${m.name}${ret}`,
+    ...params,
+    "END_METHOD",
+  ].join("\n");
+}
+
+/**
+ * A library INTERFACE as a declaration, marked with its `library`; undefined
+ * when its signatures do not parse. A STRING written without a length gets
+ * `stringDefaultLength`, the library's own.
+ */
+export function libraryInterfaceDeclaration(
+  itf: LibraryInterfaceEntry,
+  library: string,
+  stringDefaultLength?: number,
+): InterfaceDeclaration | undefined {
+  const bases =
+    itf.extends !== undefined && itf.extends.length > 0
+      ? ` EXTENDS ${itf.extends.join(", ")}`
+      : "";
+  const properties = (itf.properties ?? []).map((p) =>
+    [
+      `PROPERTY ${p.name} : ${typeText(p.type)}`,
+      ...(p.get === true ? ["GET", "END_GET"] : []),
+      ...(p.set === true ? ["SET", "END_SET"] : []),
+      "END_PROPERTY",
+    ].join("\n"),
+  );
+  const source = [
+    `INTERFACE ${itf.name}${bases}`,
+    ...itf.methods.map(methodSource),
+    ...properties,
+    "END_INTERFACE",
+    "",
+  ].join("\n");
+  try {
+    const parsed = parse(source);
+    if (parsed.errors.length > 0 || parsed.cst === null) return undefined;
+    const declared = buildAST(parsed.cst).interfaces[0];
+    if (declared === undefined) return undefined;
+    declared.methods.forEach((method, i) =>
+      applyElementLengths(method.varBlocks, itf.methods[i]?.parameters ?? []),
+    );
+    if (stringDefaultLength !== undefined) {
+      lowerDefaultStringLength(declared.methods, stringDefaultLength);
+    }
+    declared.library = library;
+    return declared;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The methods `fb` lists, as declarations without bodies; undefined when the
  * archive predates method lists or the signatures do not parse. A STRING
@@ -82,24 +153,7 @@ export function libraryMethodDeclarations(
 ): MethodDeclaration[] | undefined {
   if (fb.methods === undefined) return undefined;
   if (fb.methods.length === 0) return [];
-  const blockOf = {
-    input: "VAR_INPUT",
-    output: "VAR_OUTPUT",
-    inout: "VAR_IN_OUT",
-  };
-  const methods = fb.methods.map((m) => {
-    const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
-    const params = m.parameters.map(
-      (p) =>
-        `${blockOf[p.direction]} ${p.name} : ${typeText(p)}` +
-        `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
-    );
-    return [
-      `METHOD ${m.visibility ?? ""} ${m.name}${ret}`,
-      ...params,
-      "END_METHOD",
-    ].join("\n");
-  });
+  const methods = fb.methods.map(methodSource);
   const source = `FUNCTION_BLOCK ${fb.name}\n${methods.join("\n")}\nEND_FUNCTION_BLOCK\n`;
   try {
     const parsed = parse(source);

@@ -85,8 +85,21 @@ import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
 import { fbInitLoweringErrors } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
-import { registerLibrarySymbols } from "./library/library-loader.js";
-import { renameRuntimeCollidingPous } from "./backend/pou-naming.js";
+import {
+  makeTypeRef,
+  registerLibrarySymbols,
+} from "./library/library-loader.js";
+import { libraryInterfaceDeclaration } from "./library/library-methods.js";
+import {
+  archivesWithCppNames,
+  globalCppNamesOf,
+  libraryCppNames,
+  libraryDeclaredCppNames,
+  ownCppNames,
+  ownGlobalCppNames,
+  renameRuntimeCollidingPous,
+} from "./backend/pou-naming.js";
+import { withGlobalCppNames } from "./backend/global-naming.js";
 import type { LibraryChunk, StlibArchive } from "./library/library-manifest.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
@@ -209,7 +222,7 @@ function collectUsedSymbols(
   archives: StlibArchive[],
   includeEverything: boolean,
 ): Map<string, Set<string>> {
-  const shadowed = userDeclaredNames(ast);
+  const shadowed = userDeclaredNames(ast, archives);
   // When asked to include everything (test builds), short-circuit, leaving out
   // the library chunks a user declaration shadows and every chunk needing one.
   if (includeEverything) {
@@ -243,7 +256,10 @@ function collectUsedSymbols(
  * the same name is shadowed: it is never emitted, since its C++ declaration
  * would collide with the user's.
  */
-function userDeclaredNames(ast: CompilationUnit): Set<string> {
+function userDeclaredNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): Set<string> {
   const names = new Set<string>();
   const add = (n: string): void => {
     names.add(n.toUpperCase());
@@ -252,7 +268,7 @@ function userDeclaredNames(ast: CompilationUnit): Set<string> {
     ...ast.programs,
     ...ast.functions,
     ...ast.functionBlocks,
-    ...ast.interfaces,
+    ...ast.interfaces.filter((i) => i.library === undefined),
     ...ast.types,
   ]) {
     add(pou.name);
@@ -264,7 +280,20 @@ function userDeclaredNames(ast: CompilationUnit): Set<string> {
   for (const block of blocks) {
     for (const decl of block.declarations) decl.names.forEach(add);
   }
-  return names;
+  // A library declaration emitted under a C++ name of its own is shadowed by
+  // its declared name, and only by it.
+  const cppNames = libraryDeclaredCppNames(archives);
+  const shadowed = new Set<string>();
+  for (const n of names) {
+    const declared = cppNames.get(n);
+    if (declared === undefined || declared === n || names.has(declared)) {
+      shadowed.add(n);
+    }
+  }
+  for (const [cpp, declared] of cppNames) {
+    if (names.has(declared)) shadowed.add(cpp);
+  }
+  return shadowed;
 }
 
 /**
@@ -344,6 +373,23 @@ function shakeLibraryChunks(
         });
       }
       chunkByKey.set(`${libName}:${chunk.name}`, entry);
+    }
+    // A declaration emitted under its `cppName` is also reached by its declared name.
+    const m = archive.manifest;
+    for (const decl of [
+      ...m.functions,
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+    ]) {
+      const upper = decl.name.toUpperCase();
+      const target =
+        decl.cppName !== undefined
+          ? symbolIndex.get(decl.cppName.toUpperCase())
+          : undefined;
+      if (target?.library === libName && !symbolIndex.has(upper)) {
+        symbolIndex.set(upper, target);
+      }
     }
   }
 
@@ -487,6 +533,59 @@ function shakeLibraryChunks(
   return { byLibrary, conflicts, clashes };
 }
 
+/**
+ * Add each INTERFACE an archive declares to `ast`, marked with its library,
+ * so analysis and code generation see it as declared; a declaration of the
+ * name in the sources, or an earlier library's, is kept instead.
+ */
+function addLibraryInterfaces(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): void {
+  const taken = new Set(
+    [
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+    ].map((d) => d.name.toUpperCase()),
+  );
+  for (const archive of archives) {
+    for (const entry of archive.manifest.interfaces ?? []) {
+      if (taken.has(entry.name.toUpperCase())) continue;
+      const decl = libraryInterfaceDeclaration(
+        entry,
+        archive.manifest.name,
+        archive.manifest.stringDefaultLength,
+      );
+      if (decl === undefined) continue;
+      taken.add(entry.name.toUpperCase());
+      ast.interfaces.push(decl);
+    }
+  }
+}
+
+/** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased name: the first one's. */
+function libraryReferenceArrayAliases(
+  archives: readonly StlibArchive[],
+): Map<string, TypeReference> {
+  const aliases = new Map<string, TypeReference>();
+  for (const archive of archives) {
+    for (const t of archive.manifest.types) {
+      const upper = t.name.toUpperCase();
+      if (t.referenceArray === undefined || aliases.has(upper)) continue;
+      const def = makeTypeRef(
+        t.referenceArray,
+        archive.manifest.stringDefaultLength,
+      );
+      def.misplacedReferenceArray = true;
+      aliases.set(upper, def);
+    }
+  }
+  return aliases;
+}
+
 /** `message` with each C++ name of a renamed POU shown as declared. */
 function withDeclaredNames(
   message: string,
@@ -509,7 +608,7 @@ function libraryShadowErrors(
   const clashErrors: CompileError[] = shakeLibraryChunks(
     ast,
     archives,
-    userDeclaredNames(ast),
+    userDeclaredNames(ast, archives),
   ).clashes.map((c) => ({
     message:
       `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
@@ -526,7 +625,7 @@ function libraryShadowErrorsOnly(
   ast: CompilationUnit,
   archives: StlibArchive[],
 ): CompileError[] {
-  const shadowed = userDeclaredNames(ast);
+  const shadowed = userDeclaredNames(ast, archives);
   if (shadowed.size === 0) return [];
   const errors: CompileError[] = [];
   const reported = new Set<string>();
@@ -1468,7 +1567,10 @@ function runPipeline(
       ),
       ...lowerInlineTypes(ast),
     ];
-    lowerReferenceArrayAliases(ast);
+    lowerReferenceArrayAliases(
+      ast,
+      libraryReferenceArrayAliases(mergedOptions.libraries ?? []),
+    );
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
     if (dialect.features.has("program_methods")) lowerProgramSelfMembers(ast);
     if (dialect.features.has("string_default_80")) {
@@ -1579,6 +1681,7 @@ function runPipeline(
   // fs-based discovery lives in `strucpp/node`.
   // The Table 36 FUNCTIONs of the bundled library give way to another library's name.
   allArchives.push(...withYieldedFunctions(mergedOptions.libraries ?? []));
+  addLibraryInterfaces(ast, allArchives);
 
   // Auto-merge library globalConstants into effective constants.
   // Library values provide defaults; user-provided values take priority.
@@ -1924,18 +2027,18 @@ export function compile(
   let debugTableCpp: string | undefined;
   let debugMap: DebugMapV2 | undefined;
   if (pipeline.projectModel && pipeline.symbolTables) {
-    const dbg = generateDebugTable(
-      pipeline.ast,
-      pipeline.projectModel,
-      pipeline.symbolTables,
-      {
+    const ast = pipeline.ast;
+    const projectModel = pipeline.projectModel;
+    const symbolTables = pipeline.symbolTables;
+    const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
+      generateDebugTable(ast, projectModel, symbolTables, {
         md5: pipeline.mergedOptions.md5 ?? "",
         stringDefaultLength: pipeline.stringDefaultLength,
         primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
         ...(pipeline.mergedOptions.globalConstants !== undefined
           ? { globalConstants: pipeline.mergedOptions.globalConstants }
           : {}),
-      },
+      }),
     );
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
@@ -2026,15 +2129,33 @@ function generateCode(
   if (unionErrors.length > 0) return { loweringErrors: unionErrors };
 
   // Phase 6: Generate C++ code
-  // POUs and types named like a runtime function are emitted as NAME_.
-  const pouDisplayNames =
-    pipeline.mergedOptions.cppNamesAsDeclared === true || keepNames
-      ? new Map<string, string>()
-      : renameRuntimeCollidingPous(
-          ast,
-          pipeline.symbolTables,
-          pipeline.projectModel,
-        );
+  // POUs and types named like a runtime function are emitted as NAME_, the
+  // library ones under the C++ name their archive records.
+  const libraryNames = libraryCppNames(pipeline.allArchives);
+  const opts = pipeline.mergedOptions;
+  let own: ReadonlyMap<string, string> = new Map();
+  let globalNames: ReadonlyMap<string, string> = new Map();
+  if (opts.ownCppNames !== undefined) {
+    own = new Map(Object.entries(opts.ownCppNames));
+  } else if (opts.cppNamesAsDeclared !== true && !keepNames) {
+    // A declaration whose C++ name a library declaration of another name has takes another.
+    const library = libraryDeclaredCppNames(pipeline.allArchives);
+    own = ownCppNames(ast, library);
+    globalNames = ownGlobalCppNames(ast, library, own);
+  }
+  const pouDisplayNames = keepNames
+    ? new Map<string, string>()
+    : renameRuntimeCollidingPous(
+        ast,
+        pipeline.symbolTables,
+        pipeline.projectModel,
+        libraryNames,
+        own,
+      );
+  const emittedArchives = archivesWithCppNames(
+    pipeline.allArchives,
+    libraryNames,
+  );
   // Collect library headers for #include directives
   const libraryHeaders: string[] = [];
   for (const archive of pipeline.allArchives) {
@@ -2064,11 +2185,22 @@ function generateCode(
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
+    // A library's declarations emitted under another C++ name fault under their own
+    ...(opts.ownCppNames !== undefined
+      ? {
+          faultSiteNames: new Map(
+            Object.entries(opts.ownCppNames).map(([st, cpp]) => [
+              cpp.toUpperCase(),
+              st,
+            ]),
+          ),
+        }
+      : {}),
   });
   codegen.setProjectModel(pipeline.projectModel!);
 
   // Register all library metadata (FB types, field mappings, enum/struct types)
-  codegen.registerLibraryArchives(pipeline.allArchives);
+  codegen.registerLibraryArchives(emittedArchives);
 
   // Function-level tree-shake: figure out which library chunks the
   // user's AST actually reaches (transitively through chunk dep
@@ -2082,13 +2214,16 @@ function generateCode(
     isTestBuild,
   );
 
-  for (const archive of pipeline.allArchives) {
+  for (const archive of emittedArchives) {
     const reachable = reachableByArchive.get(archive.manifest.name);
     if (!reachable || reachable.size === 0) continue;
     codegen.addLibraryChunks(archive, reachable);
   }
 
-  return { codeResult: codegen.generate(ast), pouDisplayNames };
+  return {
+    codeResult: withGlobalCppNames(globalNames, () => codegen.generate(ast)),
+    pouDisplayNames,
+  };
 }
 
 /** The UNION uses compile refuses as not supported yet (see unionLoweringErrors). */

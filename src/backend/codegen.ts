@@ -123,7 +123,7 @@ import {
   needsMemberMangling,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
-import { globalCppName, RUNTIME_NAMESPACE_NAMES } from "./global-naming.js";
+import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
   getTypeBits,
   getTypeCategory,
@@ -436,6 +436,9 @@ export interface CodeGenOptions {
 
   /** The C++ is built with STRUCPP_THREADED (see CompileOptions.threaded). */
   threaded?: boolean;
+
+  /** POU names a runtime fault shows as declared, by upper-cased C++ name. */
+  faultSiteNames?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -989,6 +992,8 @@ export class CodeGenerator {
    * every edge to one is virtual, so the instance has a single, unambiguous base.
    */
   private sharedInterfaceBases: Set<string> = new Set();
+  /** Per user block (upper case), the interfaces it implements that a library base already implements. */
+  private readonly inheritedImplements = new Map<string, Set<string>>();
 
   /** Set of known struct/UDT type names (upper case) */
   protected knownStructTypes: Set<string> = new Set();
@@ -1012,6 +1017,8 @@ export class CodeGenerator {
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
+  /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
+  private libraryFBImplements: Map<string, string[]> = new Map();
   /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
   private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
     new Map();
@@ -1779,7 +1786,15 @@ export class CodeGenerator {
       this.currentFBName ??
       this.currentProgramName ??
       "?";
-    return `strucpp::iec_site{"${pou}", ${node.sourceSpan.startLine}}`;
+    // `FB.METHOD`: the block's name as declared
+    const dot = pou.indexOf(".");
+    const head = dot < 0 ? pou : pou.slice(0, dot);
+    const declared = this.options.faultSiteNames?.get(head.toUpperCase());
+    const shown =
+      declared === undefined
+        ? pou
+        : `${declared}${dot < 0 ? "" : pou.slice(dot)}`;
+    return `strucpp::iec_site{"${shown}", ${node.sourceSpan.startLine}}`;
   }
 
   /**
@@ -2199,6 +2214,12 @@ export class CodeGenerator {
           this.libraryFBExtends.set(
             fb.name.toUpperCase(),
             fb.extends.toUpperCase(),
+          );
+        }
+        if (fb.implements !== undefined) {
+          this.libraryFBImplements.set(
+            fb.name.toUpperCase(),
+            fb.implements.map((i) => i.toUpperCase()),
           );
         }
       }
@@ -2851,6 +2872,8 @@ export class CodeGenerator {
 
     // Generate interface declarations (before FBs since FBs may implement interfaces)
     for (const iface of ast.interfaces) {
+      // A library's interface is emitted with its chunk
+      if (iface.library !== undefined) continue;
       this.emitHeaderChunkMarker("begin", "type", iface.name);
       this.generateInterfaceHeaderDeclaration(iface);
       this.emitHeaderChunkMarker("end", "type", iface.name);
@@ -3281,7 +3304,9 @@ export class CodeGenerator {
       bases.push(`public ${fb.extends}`);
     }
     if (fb.implements) {
+      const inherited = this.inheritedImplements.get(fb.name.toUpperCase());
       for (const iface of fb.implements) {
+        if (inherited?.has(iface.toUpperCase()) === true) continue;
         bases.push(this.interfaceBaseSpec(iface));
       }
     }
@@ -7035,6 +7060,27 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** Library block `fb`, or a library base it extends, records that it implements interface `upper` or one extending it. */
+  private libraryBlockImplements(fb: string, upper: string): boolean {
+    let current: string | undefined = fb.toUpperCase();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      for (const itf of this.libraryFBImplements.get(current) ?? []) {
+        if (this.interfaceReaches(itf, upper)) return true;
+      }
+      current = this.libraryFBExtends.get(current);
+    }
+    return false;
+  }
+
+  /** The library blocks implementing interface `upper`, as their archives record. */
+  private libraryImplementers(upper: string): string[] {
+    return [...this.knownFBTypes].filter(
+      (fb) =>
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === fb) !==
+          true && this.libraryBlockImplements(fb, upper),
+    );
+  }
+
   private methodEffects(method: CalledMethod): BodyEffects {
     const aliased =
       !method.own &&
@@ -7043,6 +7089,50 @@ export class CodeGenerator {
         (method.owner !== undefined &&
           this.knownInterfaceTypes.has(method.owner.toUpperCase())));
     const bodies = this.methodBodies(method.owner, method.name, method.exact);
+    // A call through an interface may also run a library block implementing it
+    const libraryOwners =
+      !method.exact &&
+      method.owner !== undefined &&
+      this.isUserInterface(method.owner)
+        ? this.libraryImplementers(method.owner.toUpperCase())
+        : [];
+    // A block of this compile among them whose body is not here: unknown
+    const unknownBody =
+      bodies === undefined &&
+      method.owner !== undefined &&
+      this.implementingPous(method.owner) !== undefined;
+    if (libraryOwners.length > 0 && !unknownBody) {
+      const decl = this.findMethodDeclaration(method.owner, method.name);
+      const pointer =
+        decl === undefined || this.hasPointerParameter(decl.varBlocks);
+      const out: BodyEffects = {
+        reads: true,
+        writes: pointer,
+        instance: false,
+      };
+      for (const owner of libraryOwners) {
+        const recorded = this.libraryMethodEffectsOf({ ...method, owner });
+        if (recorded === undefined) {
+          return { reads: true, writes: aliased || pointer, instance: true };
+        }
+        out.writes ||= recorded.writes === true;
+        out.instance ||= recorded.instance === true;
+      }
+      for (const { decl: body, declaring, program } of bodies ?? []) {
+        const e = this.bodyEffects(
+          body.name,
+          `${declaring.toUpperCase()}.${body.name.toUpperCase()}`,
+          body.varBlocks,
+          body.body,
+          this.memberBlocks(declaring),
+          { name: declaring, program },
+        );
+        out.writes ||= e.writes;
+        out.instance ||= e.instance;
+      }
+      out.writes ||= aliased && out.instance;
+      return out;
+    }
     if (bodies === undefined) {
       const decl = this.findMethodDeclaration(method.owner, method.name);
       const pointer =
@@ -7140,11 +7230,19 @@ export class CodeGenerator {
         return seen;
       };
       if (this.isUserInterface(upper)) {
+        // A block whose library base implements it is one too
+        const libraryBase = (fb: (typeof fbs)[number]): boolean => {
+          const base = chain(fb).at(-1)?.extends;
+          return base !== undefined && this.libraryBlockImplements(base, upper);
+        };
         const found = fbs
-          .filter((fb) =>
-            chain(fb).some((f) =>
-              (f.implements ?? []).some((i) => this.interfaceReaches(i, upper)),
-            ),
+          .filter(
+            (fb) =>
+              chain(fb).some((f) =>
+                (f.implements ?? []).some((i) =>
+                  this.interfaceReaches(i, upper),
+                ),
+              ) || libraryBase(fb),
           )
           .map((fb) => fb.name);
         out = found.length > 0 ? found : undefined;
@@ -10885,7 +10983,10 @@ export class CodeGenerator {
    * e.g., fb.method1(args).method2(args) → fb.method1(args).method2(args)
    */
   private generateMethodCallExpression(expr: MethodCallExpression): string {
-    const obj = this.generateExpression(expr.object);
+    const obj = this.referencePropertyTarget(
+      expr.object,
+      this.generateExpression(expr.object),
+    );
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodCallOwnerType(expr.object);
     const resolvedName = ownerType
@@ -11000,6 +11101,35 @@ export class CodeGenerator {
 
   /** The type name of PROPERTY `prop` (a POINTER TO's target name), as resolveMemberType gives a member's. */
   /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
+  /**
+   * `generated` for `object`, or, when `object` reads a REFERENCE TO
+   * property (`o.P`), the object it refers to, as a member access reads it.
+   */
+  private referencePropertyTarget(
+    object: Expression,
+    generated: string,
+  ): string {
+    if (object.kind !== "VariableExpression") return generated;
+    const last = object.fieldAccess[object.fieldAccess.length - 1];
+    const chain = object.accessChain;
+    if (
+      last === undefined ||
+      (chain !== undefined && chain[chain.length - 1]?.kind !== "field")
+    ) {
+      return generated;
+    }
+    const before: VariableExpression = {
+      ...object,
+      fieldAccess: object.fieldAccess.slice(0, -1),
+      ...(chain !== undefined ? { accessChain: chain.slice(0, -1) } : {}),
+    };
+    const owner = this.methodCallOwnerType(before);
+    const prop = this.resolvePropertyName(owner, last);
+    return prop !== undefined && this.isReferenceProperty(owner, prop)
+      ? this.refTarget(generated, prop, object)
+      : generated;
+  }
+
   private isReferenceProperty(
     typeName: string | undefined,
     prop: string,
@@ -11502,6 +11632,61 @@ export class CodeGenerator {
    * deduction succeeds. Casts literals to the dominant variable type, or widens
    * all args to the widest type if variables differ.
    */
+  /**
+   * MUX inputs of integer types of different widths, each passed at the
+   * widest: the runtime takes the first two inputs' type for the result.
+   */
+  private widenMuxInputs(args: string[], expr: FunctionCallExpression): void {
+    const all = expr.arguments;
+    if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
+    // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
+    const types = all.slice(1).map((a) => {
+      const t = this.inferExprType(a.value)?.toUpperCase();
+      return t !== undefined && this.isBareLiteral(a.value)
+        ? this.literalHoldingType(a.value, t)
+        : t;
+    });
+    if (
+      types.length < 2 ||
+      types.some(
+        (t) =>
+          t === undefined ||
+          (getTypeCategory(t) !== "SINT" && getTypeCategory(t) !== "UINT"),
+      ) ||
+      new Set(types).size === 1
+    ) {
+      return;
+    }
+    let widest = types[0]!;
+    for (const t of types) {
+      if ((getTypeBits(t!) ?? 0) > (getTypeBits(widest) ?? 0)) widest = t!;
+    }
+    // Bare literals C++ holds in one int already
+    if (
+      all.slice(1).every((a) => this.isBareLiteral(a.value)) &&
+      (getTypeBits(widest) ?? 0) <= 32
+    ) {
+      return;
+    }
+    // A type the widest does not hold: one of its width, or a signed one beside an unsigned widest
+    if (
+      types.some(
+        (t) =>
+          t !== widest &&
+          (getTypeBits(t!) === getTypeBits(widest) ||
+            (getTypeCategory(t!) === "SINT" &&
+              getTypeCategory(widest) === "UINT")),
+      )
+    ) {
+      return;
+    }
+    for (let i = 1; i < args.length; i++) {
+      if (types[i - 1] !== widest) {
+        args[i] = `static_cast<IEC_${widest}>(${args[i]})`;
+      }
+    }
+  }
+
   private harmonizeStdFuncArgs(
     args: string[],
     argExprs: FunctionCallExpression["arguments"],
@@ -12183,6 +12368,7 @@ export class CodeGenerator {
         const charCall = this.charStdCall(stdFunc, expr, args);
         if (charCall !== undefined) return charCall;
         this.castComputedShiftOperand(args, expr, stdFunc.name);
+        if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
         }
@@ -13084,19 +13270,85 @@ export class CodeGenerator {
         ...(fb.implements ?? []).map((i) => i.toUpperCase()),
       ]);
     }
+    // A library's classes, whose bases its own compile emitted
+    const library = new Set(
+      ast.interfaces
+        .filter((i) => i.library !== undefined)
+        .map((i) => i.name.toUpperCase()),
+    );
+    for (const fb of [
+      ...this.libraryFBImplements.keys(),
+      ...this.libraryFBExtends.keys(),
+    ]) {
+      if (direct.has(fb)) continue;
+      const base = this.libraryFBExtends.get(fb);
+      direct.set(fb, [
+        ...(base !== undefined ? [base] : []),
+        ...(this.libraryFBImplements.get(fb) ?? []),
+      ]);
+      library.add(fb);
+    }
+    // An interface a user block implements that its library base already
+    // implements is not a base of its own: the library class gives it.
+    this.inheritedImplements.clear();
+    for (const fb of ast.functionBlocks) {
+      if (fb.extends === undefined || fb.implements === undefined) continue;
+      const reached = new Set<string>();
+      let viaLibrary = false;
+      const walk = (name: string, depth: number): void => {
+        if (depth >= 32) return;
+        if (library.has(name)) viaLibrary = true;
+        for (const base of direct.get(name) ?? []) {
+          if (library.has(name)) reached.add(base);
+          walk(base, depth + 1);
+        }
+      };
+      walk(fb.extends.toUpperCase(), 0);
+      const inherited = fb.implements
+        .map((i) => i.toUpperCase())
+        .filter((i) => viaLibrary && reached.has(i));
+      if (inherited.length === 0) continue;
+      this.inheritedImplements.set(fb.name.toUpperCase(), new Set(inherited));
+      direct.set(
+        fb.name.toUpperCase(),
+        (direct.get(fb.name.toUpperCase()) ?? []).filter(
+          (n) => !inherited.includes(n),
+        ),
+      );
+    }
     const shared = new Set<string>();
     for (const start of direct.keys()) {
       const paths = new Map<string, number>();
+      const throughLibrary = new Set<string>();
       const walk = (name: string, depth: number): void => {
         if (depth >= 32) return;
         for (const base of direct.get(name) ?? []) {
           paths.set(base, (paths.get(base) ?? 0) + 1);
+          if (library.has(name)) throughLibrary.add(base);
           walk(base, depth + 1);
         }
       };
       walk(start, 0);
       for (const [name, count] of paths) {
-        if (count > 1 && this.knownInterfaceTypes.has(name)) shared.add(name);
+        if (count > 1 && this.knownInterfaceTypes.has(name)) {
+          shared.add(name);
+          // A library class derives from it without virtual inheritance
+          const decl =
+            ast.functionBlocks.find((f) => f.name.toUpperCase() === start) ??
+            ast.interfaces.find(
+              (i) => i.name.toUpperCase() === start && i.library === undefined,
+            );
+          if (throughLibrary.has(name) && decl !== undefined) {
+            this.codegenErrors.push({
+              message: `'${decl.name}' reaches interface '${name}' more than once, through a library's declaration: a library interface reached twice is not supported yet`,
+              line: decl.sourceSpan.startLine,
+              column: decl.sourceSpan.startCol,
+              ...(decl.sourceSpan.file !== undefined
+                ? { file: decl.sourceSpan.file }
+                : {}),
+            });
+          }
+        }
       }
     }
     return shared;
@@ -15136,7 +15388,7 @@ export class CodeGenerator {
       return `::${ns}::${globalCppName(name)}`;
     }
     if (
-      !RUNTIME_NAMESPACE_NAMES.has(upper) ||
+      !globalIsRenamed(upper) ||
       (this.currentScopeVarTypes.has(upper) &&
         !this.scopeExternalNames.has(upper)) ||
       !this.isNamespaceGlobal(upper)
