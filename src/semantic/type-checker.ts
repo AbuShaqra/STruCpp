@@ -27,6 +27,7 @@ import type {
   RefExpression,
   VarAccess,
   AssignmentStatement,
+  ForStatement,
   DeleteStatement,
   Expression,
   BinaryExpression,
@@ -10823,6 +10824,7 @@ export class TypeChecker {
           }
         }
         this.checkLoopBody(stmt.body, scope);
+        this.checkForAlterations(stmt);
         break;
       }
 
@@ -11168,6 +11170,86 @@ export class TypeChecker {
     const bits = (n: string): number => ELEMENTARY_TYPES[n]?.sizeBits ?? 32;
     const wider = bits(own) > bits(target) ? own : target;
     return bits(wider) < 32 ? "DINT" : wider;
+  }
+
+  /** Arguments validateInOutArgument saw bound to a VAR_IN_OUT. */
+  private inOutBoundValues = new WeakSet<Expression>();
+
+  /**
+   * IEC 61131-3 7.3.3.4.2: the repeated statements of a FOR loop do not alter
+   * its control variable, or a variable its final value or increment reads.
+   * Only a store by name is seen: an assignment, a nested FOR, an output
+   * captured into it or a VAR_IN_OUT bound to it, in the body or in a call
+   * of the final value or increment. A warning, an error under iec-3 and
+   * --strict.
+   */
+  private checkForAlterations(stmt: ForStatement): void {
+    const bare = (e: Expression): string | undefined =>
+      e.kind === "VariableExpression" &&
+      e.subscripts.length === 0 &&
+      e.fieldAccess.length === 0 &&
+      !e.isDereference &&
+      (e.accessChain?.length ?? 0) === 0
+        ? e.name.toUpperCase()
+        : undefined;
+    const control = stmt.controlVariable.toUpperCase();
+    const boundReads = new Set<string>();
+    for (const bound of [stmt.end, stmt.step]) {
+      if (bound === undefined) continue;
+      walkAST(bound, (node) => {
+        const name = bare(node as Expression);
+        if (name !== undefined) boundReads.add(name);
+      });
+    }
+    boundReads.delete(control);
+    const reported = new Set<string>();
+    const report = (name: string, node: { sourceSpan: SourceSpan }): void => {
+      if (reported.has(name)) return;
+      reported.add(name);
+      const message =
+        name === control
+          ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
+          : `The FOR loop alters '${name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
+      const span = node.sourceSpan;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      } else {
+        this.addWarning(
+          `${message}; the loop runs as written`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    };
+    const watched = (name: string | undefined): boolean =>
+      name !== undefined && (name === control || boundReads.has(name));
+    const visit = (root: ASTNode): void =>
+      walkAST(root, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          const target = (node as AssignmentStatement).target;
+          const name = bare(target);
+          if (watched(name)) report(name!, target);
+        } else if (node.kind === "ForStatement") {
+          const inner = node as ForStatement;
+          const name = inner.controlVariable.toUpperCase();
+          if (watched(name)) report(name, inner);
+        } else if (node.kind === "Argument") {
+          const arg = node as Argument;
+          const name = bare(arg.value);
+          if (
+            watched(name) &&
+            (arg.isOutput || this.inOutBoundValues.has(arg.value))
+          ) {
+            report(name!, arg.value);
+          }
+        }
+      });
+    for (const s of stmt.body) visit(s);
+    // A call of the final value or increment altering what the loop reads
+    for (const bound of [stmt.end, stmt.step]) {
+      if (bound !== undefined) visit(bound);
+    }
   }
 
   /** The scope of the POU whose initial values are being checked. */
@@ -12454,6 +12536,7 @@ export class TypeChecker {
     delete arg.inOutBindsTarget;
     const value = arg.value;
     if (value.kind === "VariableExpression") delete value.inOutInterfaceHold;
+    this.inOutBoundValues.add(value);
     const fail = (what: string): void =>
       this.addError(
         `VAR_IN_OUT '${input.name}' must be bound to a variable, not ${what}`,
