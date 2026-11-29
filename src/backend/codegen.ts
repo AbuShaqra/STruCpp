@@ -259,14 +259,6 @@ function physicalLineCount(line: string): number {
   return count;
 }
 
-/** A VAR_INPUT declared REFERENCE TO: the call binds it to its argument. */
-function isReferenceInput(block: VarBlock, decl: VarDeclaration): boolean {
-  return (
-    block.blockType === "VAR_INPUT" &&
-    decl.type.referenceKind === "reference_to"
-  );
-}
-
 /**
  * Placeholder for a `#line` reset back to the generated file. Its number and
  * file name depend on the file the line ends up in (each `cppFiles` entry, the
@@ -7230,13 +7222,51 @@ export class CodeGenerator {
       target.fieldAccess.length > 0 ||
       target.isDereference ||
       (target.accessChain !== undefined && target.accessChain.length > 0);
-    if (!hasAccess) return this.currentScopeVarRefKinds.get(nameUpper);
     const base =
       nameUpper === "THIS" && this.currentFBName
         ? { name: this.currentFBName, referenceKind: "none" as const }
         : this.currentScopeVarTypeRefs.get(nameUpper);
-    if (base === undefined) return undefined;
-    return resolveAccessType(base, target, this.accessLookup)?.referenceKind;
+    const reached = !hasAccess
+      ? base
+      : base === undefined
+        ? undefined
+        : resolveAccessType(base, target, this.accessLookup);
+    const own = !hasAccess
+      ? this.currentScopeVarRefKinds.get(nameUpper)
+      : reached?.referenceKind;
+    // A TYPE alias of REF_TO / REFERENCE TO: the kind it names
+    if ((own === undefined || own === "none") && reached !== undefined) {
+      return this.aliasReferenceKind(reached.name) ?? own;
+    }
+    return own;
+  }
+
+  /** A VAR_INPUT declared REFERENCE TO (or a TYPE alias of one): the call binds it to its argument. */
+  private isReferenceInput(block: VarBlock, decl: VarDeclaration): boolean {
+    if (block.blockType !== "VAR_INPUT") return false;
+    const kind = decl.type.referenceKind ?? "none";
+    return (
+      kind === "reference_to" ||
+      (kind === "none" &&
+        decl.type.arrayDimensions === undefined &&
+        this.aliasReferenceKind(decl.type.name) === "reference_to")
+    );
+  }
+
+  /** The reference kind a TYPE alias (through aliases) names, if any. */
+  private aliasReferenceKind(name: string): string | undefined {
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 16; depth++) {
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      if ((def.referenceKind ?? "none") !== "none") return def.referenceKind;
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** Member and element lookups over the AST and the library FBs. */
@@ -11203,7 +11233,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         for (let n = 0; n < decl.names.length; n++, index++) {
-          if (index < args.length && isReferenceInput(block, decl)) {
+          if (index < args.length && this.isReferenceInput(block, decl)) {
             args[index] = `ref_bind(${this.refWrapper(args[index]!)})`;
           }
         }
@@ -11253,7 +11283,7 @@ export class CodeGenerator {
               type: decl.type,
               blockType: block.blockType,
             };
-            if (isReferenceInput(block, decl)) entry.refInput = decl.type;
+            if (this.isReferenceInput(block, decl)) entry.refInput = decl.type;
             if (decl.initialValue) {
               entry.defaultExpr = this.generateInitializer(
                 decl.initialValue,
@@ -13092,7 +13122,10 @@ export class CodeGenerator {
     if (field !== undefined) {
       generated = this.ltimeIntoTimeInput(field.type, value, generated);
     }
-    return field?.type.referenceKind === "reference_to"
+    return field?.type.referenceKind === "reference_to" ||
+      (field !== undefined &&
+        (field.type.referenceKind ?? "none") === "none" &&
+        this.aliasReferenceKind(field.type.name) === "reference_to")
       ? `ref_bind(${this.refWrapper(generated)})`
       : generated;
   }

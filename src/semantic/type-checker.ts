@@ -8901,6 +8901,28 @@ export class TypeChecker {
     return true;
   }
 
+  /** The definition of a TYPE alias (through aliases) of one REF_TO or REFERENCE TO level. */
+  private aliasReferenceDefinition(name: string): TypeReference | undefined {
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 16 && this.ast; depth++) {
+      const def = this.ast.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      if (
+        (def.referenceKind === "reference_to" || def.referenceKind === "ref_to") &&
+        (def.referenceChain?.length ?? 1) === 1
+      ) {
+        return def;
+      }
+      if ((def.referenceKind ?? "none") !== "none") return undefined;
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAlias(type: TypeReference): boolean {
     if ((type.referenceKind ?? "none") !== "none" || !this.ast) return false;
@@ -10493,7 +10515,7 @@ export class TypeChecker {
             sym?.kind === "variable"
               ? (sym.declaration as VarDeclaration | undefined)?.type
               : undefined;
-          const declared = this.isSelfMember(stmt.target)
+          const reached = this.isSelfMember(stmt.target)
             ? resolveAccessType(
                 { name: this.currentFBName!, referenceKind: "none" },
                 stmt.target,
@@ -10503,6 +10525,13 @@ export class TypeChecker {
               ? base
               : (resolveAccessType(base, stmt.target, this.accessLookup) ??
                 base);
+          // A variable of a TYPE alias of REF_TO / REFERENCE TO is that reference
+          const declared =
+            reached !== undefined &&
+            (reached.referenceKind ?? "none") === "none" &&
+            reached.arrayDimensions === undefined
+              ? (this.aliasReferenceDefinition(reached.name) ?? reached)
+              : reached;
           if (stmt.source.kind === "VariableExpression") {
             delete stmt.source.aliasReferenceBinding;
           }
