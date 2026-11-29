@@ -17291,6 +17291,10 @@ export class TypeChecker {
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
     for (const c of stmt.cases) {
       for (const label of c.labels) {
+        this.markLibraryConstantLabel(label.start, scope);
+        if (label.end !== undefined) {
+          this.markLibraryConstantLabel(label.end, scope);
+        }
         let named =
           !this.isLiteralLabel(label.start) ||
           (label.end !== undefined && !this.isLiteralLabel(label.end));
@@ -17347,6 +17351,33 @@ export class TypeChecker {
     }
   }
 
+  /** `e` names `sym`, the global a library registered (no declaration hides it). */
+  private isLibraryGlobal(e: VariableExpression, sym: AnySymbol): boolean {
+    const global = this.symbolTables.globalScope;
+    return (
+      global.definedByLibrary(e.name) && global.lookupLocal(e.name) === sym
+    );
+  }
+
+  /**
+   * Mark a CASE label naming a library constant whose archive records its
+   * value: the C++ `case` cannot name the global, so codegen compares.
+   */
+  private markLibraryConstantLabel(e: Expression, scope: Scope): void {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (
+      e.kind !== "VariableExpression" ||
+      e.subscripts.length > 0 ||
+      e.fieldAccess.length > 0
+    ) {
+      return;
+    }
+    const sym = scope.lookup(e.name);
+    if (sym?.kind !== "variable" || !this.isLibraryGlobal(e, sym)) return;
+    const decl = sym.declaration as VarDeclaration | undefined;
+    if (decl?.initialValue !== undefined) e.caseLibraryConstant = true;
+  }
+
   /** A CASE label written as an integer literal (or a negated one). */
   private isLiteralLabel(e: Expression): boolean {
     while (e.kind === "ParenthesizedExpression") e = e.expression;
@@ -17368,7 +17399,10 @@ export class TypeChecker {
       const sym = scope.lookup(e.name);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        return sym.kind === "constant" && decl?.initialValue !== undefined
+        // A library CONSTANT carries the value its archive records
+        const constant =
+          sym.kind === "constant" || this.isLibraryGlobal(e, sym);
+        return constant && decl?.initialValue !== undefined
           ? evalIntConst(decl.initialValue)
           : undefined;
       }

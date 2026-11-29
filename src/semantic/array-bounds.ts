@@ -19,14 +19,83 @@ import type {
   TypeReference,
   VarBlock,
 } from "../frontend/ast.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { integerTypeRange } from "../literal-utils.js";
 
-/** A value, or the name that is not a constant. */
-type Evaluated = { value: number } | { unknown: string };
+/**
+ * A value, or the name that is not a constant (`shared`: a library constant
+ * the bare name cannot pick, as several libraries declare it).
+ */
+type Evaluated = { value: number } | { unknown: string; shared?: true };
+
+/** A name some library declares as a constant, by upper case. */
+export interface LibraryConstant {
+  /**
+   * The value recorded for the declaration the name reaches, that of the
+   * first library declaring it; undefined when that one is no constant.
+   */
+  value: number | undefined;
+  /** More than one library declares the name: a bare reference takes no value. */
+  shared: boolean;
+  /** Some library records a value for a constant of this name. */
+  recorded: boolean;
+}
+
+/**
+ * The library constants of `archives` by upper-case name. A name reaches the
+ * first declaring library's declaration, as the symbols and a namespace
+ * qualifier take it.
+ */
+export function libraryConstantTable(
+  archives: readonly StlibArchive[],
+): Map<string, LibraryConstant> {
+  const declaredBy = new Map<string, Set<string>>();
+  /** The first declaration's recorded value, or null when it is no constant. */
+  const first = new Map<string, number | undefined | null>();
+  const constantNames = new Set<string>();
+  const recorded = new Set<string>();
+  for (const { manifest: m } of archives) {
+    const constants = new Map<string, number | undefined>();
+    for (const g of m.globals ?? []) {
+      if (g.constant !== true) continue;
+      const upper = g.name.toUpperCase();
+      constants.set(upper, g.value);
+      constantNames.add(upper);
+      if (g.value !== undefined) recorded.add(upper);
+    }
+    for (const d of [
+      ...m.functions,
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.globals ?? []),
+    ]) {
+      const upper = d.name.toUpperCase();
+      const libraries = declaredBy.get(upper) ?? new Set<string>();
+      libraries.add(m.name);
+      declaredBy.set(upper, libraries);
+      if (!first.has(upper)) {
+        first.set(upper, constants.has(upper) ? constants.get(upper) : null);
+      }
+    }
+  }
+  const out = new Map<string, LibraryConstant>();
+  for (const name of constantNames) {
+    out.set(name, {
+      value: first.get(name) ?? undefined,
+      shared: (declaredBy.get(name)?.size ?? 0) > 1,
+      recorded: recorded.has(name),
+    });
+  }
+  return out;
+}
 
 /** Constants by upper-case name; a lazy entry is evaluated on first use. */
-type Constants = Map<string, number | Expression | null>;
+type Constants = Map<string, number | Expression | null | typeof VARIABLE>;
+
+/** A variable's name: it hides the constants of that name, not an enumeration value. */
+const VARIABLE = "variable";
 
 class BoundResolver {
   private readonly globals: Constants = new Map();
@@ -35,6 +104,8 @@ class BoundResolver {
   /** Bare member → value, or null when several enumerations declare it. */
   private readonly bareMembers = new Map<string, number | null>();
   private readonly enumNames = new Set<string>();
+  /** Library constants, under the sources' declarations (enumeration values included). */
+  private readonly library: ReadonlyMap<string, LibraryConstant>;
   private locals: Constants = new Map();
   private readonly evaluating = new Set<string>();
   /** Names of the caller-supplied constants, emitted as C++ constants. */
@@ -43,12 +114,14 @@ class BoundResolver {
   constructor(
     ast: CompilationUnit,
     supplied: Readonly<Record<string, number>>,
+    library: ReadonlyMap<string, LibraryConstant> = new Map(),
   ) {
+    this.library = library;
     for (const [name, value] of Object.entries(supplied)) {
       this.globals.set(name.toUpperCase(), value);
       this.suppliedNames.add(name.toUpperCase());
     }
-    this.addConstants(ast.globalVarBlocks, this.globals);
+    this.addConstants(ast.globalVarBlocks, this.globals, this.suppliedNames);
     for (const type of ast.types) {
       if (type.definition.kind !== "EnumDefinition") continue;
       const typeUpper = type.name.toUpperCase();
@@ -66,40 +139,123 @@ class BoundResolver {
     }
   }
 
-  private addConstants(blocks: readonly VarBlock[], into: Constants): void {
+  /**
+   * Each name `blocks` declare: a constant's initial value (null without
+   * one), else VARIABLE (it hides a constant of the same name). A VAR_EXTERNAL
+   * variable names the global itself; `keep` are names a variable does not
+   * replace.
+   */
+  private addConstants(
+    blocks: readonly VarBlock[],
+    into: Constants,
+    keep: ReadonlySet<string> = new Set(),
+  ): void {
     for (const block of blocks) {
-      if (!block.isConstant) continue;
+      if (block.blockType === "VAR_EXTERNAL" && !block.isConstant) continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          into.set(name.toUpperCase(), decl.initialValue ?? null);
+          const upper = name.toUpperCase();
+          if (block.isConstant) into.set(upper, decl.initialValue ?? null);
+          else if (!keep.has(upper)) into.set(upper, VARIABLE);
         }
       }
     }
   }
 
-  /** Use the VAR CONSTANTs of `blocks` (a POU and its method) until the next call. */
-  enter(blocks: readonly VarBlock[]): void {
+  /**
+   * Use the names of `blocks` (a POU and its method, an EXTENDS base's
+   * first) until the next call; `inherited` are further member names of a
+   * library base.
+   */
+  enter(blocks: readonly VarBlock[], inherited: Iterable<string> = []): void {
     this.locals = new Map();
+    for (const name of inherited) this.locals.set(name, VARIABLE);
     this.addConstants(blocks, this.locals);
   }
 
-  private constant(name: string): Evaluated {
+  /** Constants of the sources a variable hid where they were taken, since the last call. */
+  takeHidden(): string[] {
+    const names = [...this.hidden];
+    this.hidden.clear();
+    return names;
+  }
+
+  private readonly hidden = new Set<string>();
+
+  /**
+   * The value of the constant `name` names. `scope`: "global" (`LIST.K`)
+   * takes the sources' own globals before the POU's names and no library's,
+   * "library" is a namespace-qualified library name.
+   */
+  private constant(
+    name: string,
+    scope: "any" | "global" | "library" = "any",
+  ): Evaluated {
     const upper = name.toUpperCase();
-    for (const table of [this.locals, this.globals]) {
+    if (scope === "library") return this.libraryConstant(upper, true);
+    const tables =
+      scope === "global"
+        ? [this.globals, this.locals]
+        : [this.locals, this.globals];
+    // A variable hides the constants of its name; a constant of the
+    // sources it hides is still taken (as before), and reported
+    let hidden = false;
+    for (const table of tables) {
       const entry = table.get(upper);
       if (entry === undefined) continue;
-      if (typeof entry === "number") return { value: entry };
-      if (entry === null || this.evaluating.has(upper))
+      if (entry === VARIABLE) {
+        hidden = true;
+        continue;
+      }
+      let result: Evaluated;
+      if (typeof entry === "number") result = { value: entry };
+      else if (entry === null || this.evaluating.has(upper)) {
         return { unknown: upper };
-      this.evaluating.add(upper);
-      const result = this.evaluate(entry);
-      this.evaluating.delete(upper);
-      if ("value" in result) table.set(upper, result.value);
-      return "value" in result ? result : { unknown: upper };
+      } else {
+        this.evaluating.add(upper);
+        // A global's initial value names no POU's locals
+        const locals = this.locals;
+        if (table === this.globals) this.locals = new Map();
+        result = this.evaluate(entry);
+        this.locals = locals;
+        this.evaluating.delete(upper);
+        if ("value" in result) table.set(upper, result.value);
+      }
+      if (!("value" in result)) return { unknown: upper };
+      if (hidden) this.hidden.add(upper);
+      return result;
     }
+    // A library constant without a usable value leaves the name as before;
+    // a value of an enumeration of the sources is not a library's name
+    const library =
+      scope === "any" && !hidden && !this.bareMembers.has(upper)
+        ? this.libraryConstant(upper, false)
+        : undefined;
+    if (library !== undefined && "value" in library) return library;
     const member = this.bareMembers.get(upper);
-    return typeof member === "number" ? { value: member } : { unknown: upper };
+    if (typeof member === "number") return { value: member };
+    return library ?? { unknown: upper };
   }
+
+  /**
+   * A library constant's recorded value. A bare name several libraries
+   * declare has none (`shared` when one of them records a value).
+   */
+  private libraryConstant(upper: string, qualified: boolean): Evaluated {
+    const entry = this.library.get(upper);
+    if (entry === undefined) return { unknown: upper };
+    if (entry.shared && !qualified) {
+      return entry.recorded
+        ? { unknown: upper, shared: true }
+        : { unknown: upper };
+    }
+    if (entry.value === undefined) return { unknown: upper };
+    this.usedLibrary = true;
+    return { value: entry.value };
+  }
+
+  /** Set when an evaluation took a library constant's value. */
+  usedLibrary = false;
 
   /**
    * The value of a STRING length written as a constant's name, when it names
@@ -111,7 +267,13 @@ class BoundResolver {
     if (!this.locals.has(upper) && this.suppliedNames.has(upper)) {
       return undefined;
     }
-    if (!this.locals.has(upper) && !this.globals.has(upper)) return undefined;
+    if (
+      !this.locals.has(upper) &&
+      !this.globals.has(upper) &&
+      !this.library.has(upper)
+    ) {
+      return undefined;
+    }
     const result = this.constant(upper);
     return "value" in result ? result.value : undefined;
   }
@@ -159,7 +321,12 @@ class BoundResolver {
         if (expr.subscripts.length > 0 || expr.isDereference) {
           return { unknown: expr.name.toUpperCase() };
         }
-        if (expr.fieldAccess.length === 0) return this.constant(expr.name);
+        if (expr.fieldAccess.length === 0) {
+          return this.constant(
+            expr.name,
+            expr.libraryQualified !== undefined ? "library" : "any",
+          );
+        }
         const head = expr.name.toUpperCase();
         const member = (expr.fieldAccess[0] ?? "").toUpperCase();
         const dotted = `${head}.${member}`;
@@ -169,13 +336,118 @@ class BoundResolver {
           return value === undefined ? { unknown: dotted } : { value };
         }
         // `LIST.K`: a constant of a global variable list
-        const listed = this.constant(member);
+        const listed = this.constant(member, "global");
         return "value" in listed ? listed : { unknown: dotted };
       }
       default:
         return { unknown: "the expression" };
     }
   }
+}
+
+/** Bit-string widths: a constant of one holds an unsigned value. */
+const BIT_STRING_BITS: Readonly<Record<string, number>> = {
+  BYTE: 8,
+  WORD: 16,
+  DWORD: 32,
+  LWORD: 64,
+};
+
+/**
+ * Whether `value` is what a variable of the type `typeName` holds: false when
+ * it is outside the range of the integer or bit-string type the name comes to
+ * (through `unit`'s aliases and subranges), so it would wrap.
+ */
+function holdsValue(
+  unit: CompilationUnit,
+  typeName: string,
+  value: number,
+): boolean {
+  let name = typeName.toUpperCase();
+  for (let depth = 0; depth < 16; depth++) {
+    const def = unit.types.find(
+      (t) => t.name.toUpperCase() === name,
+    )?.definition;
+    if (def?.kind === "TypeReference") name = def.name.toUpperCase();
+    else if (def?.kind === "SubrangeDefinition") {
+      name = def.baseType.name.toUpperCase();
+    } else break;
+  }
+  const bits = BIT_STRING_BITS[name];
+  const range =
+    integerTypeRange(name) ??
+    (bits === undefined
+      ? undefined
+      : { min: 0n, max: (1n << BigInt(bits)) - 1n });
+  if (range === undefined) return true;
+  const v = BigInt(value);
+  return v >= range.min && v <= range.max;
+}
+
+/**
+ * The integer value of each `VAR_GLOBAL CONSTANT` of `unit` whose initial
+ * value folds to a safe integer (constants, enumeration values and
+ * `supplied` included), by upper-case name. A value outside the constant's
+ * integer type (it wraps) is left out.
+ */
+export function globalConstantValues(
+  unit: CompilationUnit,
+  supplied: Readonly<Record<string, number>> = {},
+): Map<string, number> {
+  const resolver = new BoundResolver(unit, supplied);
+  const out = new Map<string, number>();
+  for (const block of unit.globalVarBlocks) {
+    if (!block.isConstant) continue;
+    for (const decl of block.declarations) {
+      if (decl.initialValue === undefined) continue;
+      const result = resolver.evaluate(decl.initialValue);
+      if (!("value" in result) || !Number.isSafeInteger(result.value)) continue;
+      if (!holdsValue(unit, decl.type.name, result.value)) continue;
+      for (const name of decl.names) out.set(name.toUpperCase(), result.value);
+    }
+  }
+  return out;
+}
+
+/** How `resolveArrayBounds` treats what the sources leave to it. */
+export interface BoundOptions {
+  /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
+  hiddenConstantIsError?: boolean;
+  /** A library FUNCTION_BLOCK's member names and base, by upper-case name. */
+  libraryBase?: (
+    upper: string,
+  ) => { members: readonly string[]; extends?: string } | undefined;
+}
+
+/**
+ * The variable blocks of `base` and each further EXTENDS base in the sources (the
+ * furthest first), and the member names of a library base: a member of a
+ * base is in scope in the derived block.
+ */
+function inheritedNames(
+  base: string | undefined,
+  unit: CompilationUnit,
+  libraryBase: BoundOptions["libraryBase"],
+): { blocks: VarBlock[]; names: string[] } {
+  const blocks: VarBlock[][] = [];
+  const names: string[] = [];
+  const seen = new Set<string>();
+  let current = base?.toUpperCase();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const upper: string = current;
+    const own = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    if (own !== undefined) {
+      blocks.unshift(own.varBlocks);
+      current = own.extends?.toUpperCase();
+      continue;
+    }
+    const lib = libraryBase?.(upper);
+    if (lib === undefined) break;
+    for (const m of lib.members) names.push(m.toUpperCase());
+    current = lib.extends?.toUpperCase();
+  }
+  return { blocks: blocks.flat(), names };
 }
 
 /**
@@ -186,15 +458,58 @@ class BoundResolver {
 export function resolveArrayBounds(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
-  libraryConstants: ReadonlySet<string> = new Set(),
+  /** Library constants by upper-case name (`libraryConstantTable`). */
+  libraryConstants: ReadonlyMap<string, LibraryConstant> = new Map(),
+  options: BoundOptions = {},
 ): CompileError[] {
   const errors: CompileError[] = [];
-  const resolver = new BoundResolver(unit, supplied);
-  const bound = (expr: Expression): number | undefined => {
+  const resolver = new BoundResolver(unit, supplied, libraryConstants);
+  const sharedNote = (name: string): string =>
+    `'${name}' is declared by more than one library, so it carries no value here`;
+  const diagnostic = (
+    expr: Expression,
+    message: string,
+    severity: "error" | "warning" = "error",
+  ): CompileError => ({
+    message,
+    line: expr.sourceSpan.startLine,
+    column: expr.sourceSpan.startCol,
+    severity,
+    ...(expr.sourceSpan.file !== undefined
+      ? { file: expr.sourceSpan.file }
+      : {}),
+  });
+  // A constant of the sources hidden by a variable gives the bound as before:
+  // a warning, an error under iec-3 and --strict
+  const evaluate = (expr: Expression, what: string): Evaluated => {
+    resolver.takeHidden();
     const result = resolver.evaluate(expr);
+    if (!("value" in result)) return result;
+    for (const name of resolver.takeHidden()) {
+      errors.push(
+        options.hiddenConstantIsError === true
+          ? diagnostic(
+              expr,
+              `The bounds of ${what} must be integer constants: '${name}' is a variable here, which hides the constant '${name}'`,
+            )
+          : diagnostic(
+              expr,
+              `'${name}' in the bounds of ${what} is a variable here, which hides the constant '${name}'; the constant's value is used`,
+              "warning",
+            ),
+      );
+    }
+    return result;
+  };
+  const bound = (expr: Expression): number | undefined => {
+    const result = evaluate(expr, "an ARRAY");
     if ("value" in result) return result.value;
     errors.push({
-      message: `The bounds of an ARRAY must be integer constants: '${result.unknown}' is not a constant`,
+      message: `The bounds of an ARRAY must be integer constants: ${
+        result.shared === true
+          ? sharedNote(result.unknown)
+          : `'${result.unknown}' is not a constant`
+      }`,
       line: expr.sourceSpan.startLine,
       column: expr.sourceSpan.startCol,
       severity: "error",
@@ -251,7 +566,7 @@ export function resolveArrayBounds(
         if (node.kind === "VariableExpression") named = true;
       });
       if (!named) continue;
-      const result = resolver.evaluate(expr);
+      const result = evaluate(expr, "a subrange");
       if ("value" in result) {
         if (Number.isSafeInteger(result.value)) {
           def[key] = literal(expr, result.value);
@@ -259,10 +574,15 @@ export function resolveArrayBounds(
         continue;
       }
       reported.add(expr);
+      const entry = libraryConstants.get(result.unknown.toUpperCase());
       errors.push({
-        message: libraryConstants.has(result.unknown.toUpperCase())
-          ? `The bounds of a subrange must be integer constants: '${result.unknown}' is a library constant, which carries no value here`
-          : `The bounds of a subrange must be integer constants: '${result.unknown}' is not a constant`,
+        message: `The bounds of a subrange must be integer constants: ${
+          entry !== undefined && !entry.recorded
+            ? `'${result.unknown}' is a library constant, which carries no value here`
+            : result.shared === true
+              ? sharedNote(result.unknown)
+              : `'${result.unknown}' is not a constant`
+        }`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
         severity: "error",
@@ -287,6 +607,22 @@ export function resolveArrayBounds(
   for (const type of unit.types) {
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
+    // An enumeration value naming a library constant: its value, as the C++
+    // enumerator needs a constant expression
+    if (def.kind === "EnumDefinition") {
+      for (const member of def.members) {
+        if (member.value === undefined) continue;
+        resolver.usedLibrary = false;
+        const result = resolver.evaluate(member.value);
+        if (
+          "value" in result &&
+          resolver.usedLibrary &&
+          Number.isSafeInteger(result.value)
+        ) {
+          member.value = literal(member.value, result.value);
+        }
+      }
+    }
     if (def.kind === "ArrayDefinition") {
       for (const dim of def.dimensions) {
         if (dim.isVariableLength || !dim.start || !dim.end) continue;
@@ -304,11 +640,19 @@ export function resolveArrayBounds(
     visit(fn);
   }
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
+    const base = inheritedNames(
+      "extends" in pou ? pou.extends : undefined,
+      unit,
+      options.libraryBase,
+    );
     for (const method of pou.methods) {
-      resolver.enter([...pou.varBlocks, ...method.varBlocks]);
+      resolver.enter(
+        [...base.blocks, ...pou.varBlocks, ...method.varBlocks],
+        base.names,
+      );
       visit(method);
     }
-    resolver.enter(pou.varBlocks);
+    resolver.enter([...base.blocks, ...pou.varBlocks], base.names);
     visit(pou);
   }
   // Interfaces, configurations and anything else: global constants only.

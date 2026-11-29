@@ -785,6 +785,11 @@ export class STParser extends CstParser {
     this.OPTION5(() => {
       this.CONSUME(tokens.EXTENDS);
       this.CONSUME2(tokens.Identifier);
+      // A library STRUCT named through its namespace (`NS.ST`)
+      this.OPTION9(() => {
+        this.CONSUME(tokens.Dot);
+        this.CONSUME3(tokens.Identifier);
+      });
     });
     // `TYPE X STRUCT` without the colon; gated by the feature type_colon_optional in the analyzer.
     if (this.RECORDING_PHASE || this.LA(1).tokenType !== tokens.STRUCT) {

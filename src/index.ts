@@ -55,7 +55,10 @@ import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
-import { resolveArrayBounds } from "./semantic/array-bounds.js";
+import {
+  libraryConstantTable,
+  resolveArrayBounds,
+} from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
@@ -989,6 +992,15 @@ interface PipelineResult {
   ilOrigins?: OperandOrigins;
 }
 
+/** `diagnostics`' errors; each warning among them goes to `warnings`. */
+function withoutWarnings(
+  diagnostics: CompileError[],
+  warnings: CompileError[],
+): CompileError[] {
+  warnings.push(...diagnostics.filter((d) => d.severity === "warning"));
+  return diagnostics.filter((d) => d.severity !== "warning");
+}
+
 /**
  * Run phases 1-5 of the compilation pipeline (parse → AST → project model →
  * library loading → semantic analysis).
@@ -1402,16 +1414,35 @@ function runPipeline(
             },
           })
         : []),
-      ...resolveArrayBounds(
-        ast,
-        mergedOptions.globalConstants ?? {},
-        new Set(
-          (mergedOptions.libraries ?? []).flatMap((a) =>
-            (a.manifest.globals ?? [])
-              .filter((g) => g.constant === true)
-              .map((g) => g.name.toUpperCase()),
-          ),
+      ...withoutWarnings(
+        resolveArrayBounds(
+          ast,
+          mergedOptions.globalConstants ?? {},
+          libraryConstantTable(mergedOptions.libraries ?? []),
+          {
+            hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
+            libraryBase: (upper) => {
+              for (const a of mergedOptions.libraries ?? []) {
+                const fb = a.manifest.functionBlocks.find(
+                  (f) => f.name.toUpperCase() === upper,
+                );
+                if (fb === undefined) continue;
+                const members = [
+                  ...fb.inputs,
+                  ...fb.outputs,
+                  ...fb.inouts,
+                  ...(fb.locals ?? []),
+                  ...(fb.temps ?? []),
+                ].map((m) => m.name);
+                return fb.extends === undefined
+                  ? { members }
+                  : { members, extends: fb.extends };
+              }
+              return undefined;
+            },
+          },
         ),
+        warnings,
       ),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
@@ -1569,8 +1600,13 @@ function runPipeline(
     let tables: SymbolTables | undefined;
     if (allArchives.length > 0) {
       tables = new SymbolTables();
+      const shared = new Set(
+        [...libraryConstantTable(allArchives)]
+          .filter(([, c]) => c.shared)
+          .map(([name]) => name),
+      );
       for (const archive of allArchives) {
-        registerLibrarySymbols(archive.manifest, tables);
+        registerLibrarySymbols(archive.manifest, tables, shared);
       }
     }
     // Register global constants in symbol tables

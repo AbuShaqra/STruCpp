@@ -163,7 +163,15 @@ export function lowerLibraryNamespaces(
   };
 
   const none: ReadonlySet<string> = new Set();
-  const lowerNode = (node: ASTNode, locals: ReadonlySet<string>): void => {
+  /**
+   * `bound`: an inline ARRAY bound, where a `LIST.K` naming a declaration of
+   * the sources stays as written; only a name a library declares is lowered.
+   */
+  const lowerNode = (
+    node: ASTNode,
+    locals: ReadonlySet<string>,
+    bound = false,
+  ): void => {
     walkAST(node, (n) => {
       switch (n.kind) {
         case "FunctionCallExpression": {
@@ -191,9 +199,24 @@ export function lowerLibraryNamespaces(
           ) {
             break;
           }
-          const bare = resolve(v.name, first, v.sourceSpan, locals);
+          const upper = first.toUpperCase();
+          if (
+            bound &&
+            (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
+              declared.has(upper))
+          ) {
+            break;
+          }
+          const reported = errors.length;
+          let bare = resolve(v.name, first, v.sourceSpan, locals);
+          // A bound refused for a POU's variable of the name is reported once
+          if (bare === undefined && bound && errors.length > reported) {
+            bare = locals.has(upper) ? first : undefined;
+          }
           if (bare === undefined) break;
           v.name = bare;
+          const library = owner.get(upper);
+          if (library !== undefined) v.libraryQualified = library;
           v.fieldAccess = v.fieldAccess.slice(1);
           if (v.accessChain !== undefined) {
             const rest = v.accessChain.slice(1);
@@ -214,6 +237,11 @@ export function lowerLibraryNamespaces(
             if (m === null) continue;
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none);
             if (bare !== undefined) t[key] = `${m[1] ?? ""}${bare}`;
+          }
+          // An inline ARRAY's bounds the AST builder left unresolved
+          for (const dim of t.unresolvedArray?.dimensions ?? []) {
+            lowerNode(dim.start, locals, true);
+            lowerNode(dim.end, locals, true);
           }
           break;
         }
@@ -241,6 +269,22 @@ export function lowerLibraryNamespaces(
         fb.extends = fb.extends.slice(dot + 1);
       }
     }
+  }
+  // `TYPE S EXTENDS NS.ST`: the base is a library STRUCT named the same way
+  for (const t of ast.types) {
+    const base = t.extends;
+    const dot = base?.name.indexOf(".") ?? -1;
+    if (base === undefined || dot <= 0) continue;
+    const reported = errors.length;
+    const bare = resolve(
+      base.name.slice(0, dot),
+      base.name.slice(dot + 1),
+      base.sourceSpan,
+      none,
+    );
+    // Reported once: the base then keeps its bare name
+    if (bare !== undefined) base.name = bare;
+    else if (errors.length > reported) base.name = base.name.slice(dot + 1);
   }
   for (const fb of ast.functionBlocks) {
     lowerNode(fb, blockMemberNames(fb, ast, archives));

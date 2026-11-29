@@ -404,11 +404,17 @@ ${program("f : PB; v : ST;", "f.pp := v;")}`;
     expect(errors(source("pp := k;"))).toEqual([]);
   });
 
-  it("a subrange bound naming no integer constant", () => {
+  it("a subrange bound naming a library constant", () => {
     const lib = library(
       "s16b-unit-range",
       "VAR_GLOBAL CONSTANT LNN : INT := 5; END_VAR",
     );
+    // An archive recording the constant's value: the bound is that value
+    expect(
+      compile(program("t : INT(0..LNN);", ""), { libraries: [lib] }).errors,
+    ).toEqual([]);
+    // One without it (an older archive): refused, naming why
+    for (const g of lib.manifest.globals ?? []) delete g.value;
     expect(
       compile(program("t : INT(0..LNN);", ""), { libraries: [lib] }).errors.map(
         (e) => e.message,
