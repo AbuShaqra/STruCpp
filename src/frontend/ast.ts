@@ -948,6 +948,12 @@ export interface Argument extends ASTNode {
    */
   inOutCopy?: true;
   /**
+   * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
+   * type LTIME (a warning by default): copied in with TO_LTIME and copied out
+   * converted, as LTIME_TO_TIME does.
+   */
+  ltimeIntoTime?: true;
+  /**
    * Set by the type checker on a variable of type T bound to a VAR_IN_OUT
    * REFERENCE TO T: codegen binds a reference to the variable itself.
    */

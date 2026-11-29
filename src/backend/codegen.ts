@@ -223,6 +223,8 @@ interface InOutCopyArg {
   narrowOut?: string;
   /** A long temporal variable bound to its 32-bit form (LTIME to TIME): the narrowing applied on copy-in. */
   narrowIn?: string;
+  /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
+  ltimeIntoTime?: true;
 }
 
 /** The parts of a type reference that decide its C++ type. */
@@ -4675,6 +4677,20 @@ export class CodeGenerator {
             isDereference: false,
             sourceSpan: decl.sourceSpan,
           });
+          // A REFERENCE TO is rebound, not written through: unbound, or bound to its initial value
+          const reference =
+            (decl.type.referenceKind ?? "none") === "reference_to" &&
+            decl.type.referenceChain === undefined
+              ? /^strucpp::iec_ref\(([A-Za-z_][A-Za-z0-9_]*), /.exec(target)
+              : null;
+          if (reference !== null) {
+            this.emit(
+              initValue === undefined
+                ? `    ${reference[1]!}.bind(decltype(${reference[1]!})());`
+                : `    { ${cppType} __temp${init}; ${reference[1]!}.bind(__temp); }`,
+            );
+            continue;
+          }
           // The initial value is built in the storage: a temporary copied in
           // would leave a pointer into itself (`p := ADR(x)`) dangling
           this.emit(
@@ -6387,7 +6403,12 @@ export class CodeGenerator {
       };
     }
     const read = this.generateVariableExpression(arg);
-    const copyIn = arg.unionMember === true ? `union_value(${read})` : read;
+    const copyIn =
+      copyArg.ltimeIntoTime === true
+        ? `TO_LTIME(${read})`
+        : arg.unionMember === true
+          ? `union_value(${read})`
+          : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     if (addressInto !== undefined && cppType !== undefined) {
@@ -6404,10 +6425,13 @@ export class CodeGenerator {
       return { declaration: `${cppType} ${tmp};`, copyOut: store };
     }
     // A long temporal temporary copied back into its 32-bit form: narrowed
-    const out =
+    const outOf = (v: string): string =>
       copyArg.narrowOut !== undefined
-        ? `${copyArg.narrowOut}(static_cast<int64_t>(${tmp}))`
-        : tmp;
+        ? `${copyArg.narrowOut}(static_cast<int64_t>(${v}))`
+        : copyArg.ltimeIntoTime === true
+          ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
+          : v;
+    const out = outOf(tmp);
     const bitStore = this.bitStore(arg, out);
     // A dereference, a REFERENCE TO or a bit is no lvalue a reference can hold.
     const plainLvalue =
@@ -6440,13 +6464,11 @@ export class CodeGenerator {
       cppType !== undefined &&
       copyOut === `${read} = ${out};`
     ) {
-      const outRef =
-        copyArg.narrowOut !== undefined
-          ? `${copyArg.narrowOut}(static_cast<int64_t>(${tmp}))`
-          : tmp;
+      const inOf = (v: string): string =>
+        narrowed(copyArg.ltimeIntoTime === true ? `TO_LTIME(${v})` : v);
       return {
-        declaration: `auto& ${tmp}_ref = ${read}; ${cppType} ${tmp}; ${tmp} = ${narrowed(`${tmp}_ref`)};`,
-        copyOut: `${tmp}_ref = ${outRef};`,
+        declaration: `auto& ${tmp}_ref = ${read}; ${cppType} ${tmp}; ${tmp} = ${inOf(`${tmp}_ref`)};`,
+        copyOut: `${tmp}_ref = ${out};`,
       };
     }
     return { declaration, copyOut };
@@ -7934,6 +7956,9 @@ export class CodeGenerator {
           once: true as const,
           ...(arg.addressInto !== undefined
             ? { addressInto: arg.addressInto }
+            : {}),
+          ...(arg.ltimeIntoTime === true
+            ? { ltimeIntoTime: true as const }
             : {}),
         });
       } else if (
@@ -11110,9 +11135,10 @@ export class CodeGenerator {
     const allSame = stdFunc.params.every(
       (p) => p.constraint === firstConstraint,
     );
-    if (!allSame) return;
-    // Only these have runtime overloads taking arguments of different types
+    // EXPT (ANY_REAL, ANY_NUM) is harmonized as one generic: its literals keep their casts
     const name = stdFunc.name.toUpperCase();
+    if (!allSame && name !== "EXPT") return;
+    // Only these have runtime overloads taking arguments of different types
     const mixedOverloads =
       MIXED_TYPE_STD_FUNCTIONS.has(name) ||
       ((name === "MAX" || name === "MIN") &&

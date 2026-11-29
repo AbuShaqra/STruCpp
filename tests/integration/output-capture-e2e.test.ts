@@ -122,7 +122,8 @@ int main() {
         .filter((m) => !m.startsWith("POINTER TO needs the feature"));
       expect(errors).toEqual([
         "Cannot assign to CONSTANT variable 'K'",
-        "Cannot assign LTIME to TIME",
+        // A member FB's LTIME output into a TIME is converted: a warning by default
+        ...(label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"]),
         "Cannot assign to CONSTANT variable 'K'",
         ...(strict
           ? [
@@ -170,9 +171,10 @@ int main() {
         "FUNCTION_BLOCK FB\nMETHOD M : INT VAR_OUTPUT ml : LTIME; END_VAR M := 0; END_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM Main\nVAR fb : FB; t : TIME; n : INT; END_VAR\nn := fb.M(ml => t);\nEND_PROGRAM\n",
         options,
       );
-      expect(r.errors.map((e) => e.message)).toEqual([
-        "Cannot assign LTIME to TIME",
-      ]);
+      // Converted through a copy: a warning by default
+      expect(r.errors.map((e) => e.message)).toEqual(
+        label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"],
+      );
     });
   }
 });

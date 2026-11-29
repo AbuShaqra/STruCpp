@@ -101,7 +101,13 @@ END_PROGRAM
       const typed = label === "default" ? source : source.replace(shl, "");
       expect(diagnostics(typed, options)).toEqual({
         errors: [],
-        warnings: [],
+        // By default it builds, as the vendor extension, with a warning
+        warnings:
+          label === "default"
+            ? [
+                "11: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the SINT is shifted as a BYTE and read back as a SINT",
+              ]
+            : [],
       });
       const r = compile(typed, options);
       const body = r.ast!.programs[0]!.body;
@@ -161,17 +167,8 @@ END_PROGRAM
     it(`warns, with one diagnostic each (${label})`, () => {
       const d = diagnostics(source, options);
       expect(d.errors).toEqual([]);
-      // --strict also keeps its narrowing warning beside the wrap
-      const strictNarrowing =
-        label === "strict"
-          ? [
-              "8: Implicit narrowing conversion from INT to UINT",
-              "10: Implicit narrowing conversion from INT to SINT",
-            ]
-          : [];
-      expect(sorted(d.warnings)).toEqual(
-        sorted([...wraps, ...strictNarrowing]),
-      );
+      // --strict too: the wrap warning, not also a narrowing one
+      expect(sorted(d.warnings)).toEqual(sorted(wraps));
     });
   }
 

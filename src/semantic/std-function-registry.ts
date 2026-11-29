@@ -330,7 +330,7 @@ export class StdFunctionRegistry {
       category: "numeric",
     });
 
-    // EXPT(ANY_REAL, ANY_REAL) -> ANY_REAL
+    // EXPT(ANY_REAL, ANY_NUM) -> ANY_REAL (IEC 61131-3 Table 29)
     this.register({
       name: "EXPT",
       cppName: "EXPT",
@@ -338,7 +338,7 @@ export class StdFunctionRegistry {
       returnMatchesFirstParam: true,
       params: [
         { name: "IN1", constraint: "ANY_REAL", isByRef: false },
-        { name: "IN2", constraint: "ANY_REAL", isByRef: false },
+        { name: "IN2", constraint: "ANY_NUM", isByRef: false },
       ],
       isVariadic: false,
       isConversion: false,
