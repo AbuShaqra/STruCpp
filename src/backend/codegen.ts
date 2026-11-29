@@ -5790,7 +5790,23 @@ export class CodeGenerator {
     let isCompound = false;
     switch (stmt.kind) {
       case "AssignmentStatement":
-        this.generateAssignmentStatement(stmt, indent);
+        if (this.targetReadsCopiedRoot(stmt.target, hoisted)) {
+          // A bit or element target naming a by-copy argument: its value
+          // first, then the copy-outs, then the store (ST order)
+          const name = `__asv_${this.tempVarCounter++}`;
+          this.emit(
+            `${indent}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(stmt.value)});`,
+          );
+          this.flushGlobalCopyOuts(indent);
+          this.argumentSnapshots.set(stmt.value, name);
+          try {
+            this.generateAssignmentStatement(stmt, indent);
+          } finally {
+            this.argumentSnapshots.delete(stmt.value);
+          }
+        } else {
+          this.generateAssignmentStatement(stmt, indent);
+        }
         break;
       case "RefAssignStatement":
         this.generateRefAssignStatement(stmt, indent);
@@ -6863,6 +6879,40 @@ export class CodeGenerator {
     return decl === undefined
       ? undefined
       : { name, owner: current, exact: false, own: true, byValue: true };
+  }
+
+  /**
+   * A bit (`w.3`) or element (`a[i]`) store target whose root or an index
+   * reads a variable passed by copy in the statement (`hoisted`): the store
+   * follows the copy-outs, so it neither loses nor misplaces them.
+   */
+  private targetReadsCopiedRoot(
+    target: Expression,
+    hoisted: readonly VariableExpression[],
+  ): boolean {
+    if (hoisted.length === 0 || target.kind !== "VariableExpression") {
+      return false;
+    }
+    const copied = new Set(hoisted.map((h) => h.name.toUpperCase()));
+    const steps = this.accessSteps(target);
+    const bit = this.lastFieldBitIndex(target) !== undefined;
+    const indexReads = steps.some(
+      (st) =>
+        st.kind === "subscript" &&
+        st.indices.some((ix) => {
+          let reads = false;
+          walkAST(ix, (n) => {
+            if (
+              n.kind === "VariableExpression" &&
+              copied.has((n as VariableExpression).name.toUpperCase())
+            ) {
+              reads = true;
+            }
+          });
+          return reads;
+        }),
+    );
+    return (bit && copied.has(target.name.toUpperCase())) || indexReads;
   }
 
   /** The access steps of `v` after its root, in order. */
