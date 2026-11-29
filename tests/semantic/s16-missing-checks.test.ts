@@ -653,7 +653,7 @@ describe("SHL and SHR of a known non-negative signed constant (review)", () => {
       diags(
         main(
           "i : INT; li : LINT := -3; n : INT := 1;",
-          "i := SHL(INT#16#4000, 1);\ni := SHR(INT#8, n);\nli := SHR(li, 1);",
+          "i := SHL(INT#16#2000, 1);\ni := SHR(INT#8, n);\nli := SHR(li, 1);",
         ),
       ).warnings,
     ).toEqual([
@@ -680,5 +680,72 @@ describe("dereferences whose raw copy builds but runs wrong (review)", () => {
       // TIME into LTIME widens, as for the plain variable
       warnings: [],
     });
+  });
+});
+
+describe("recheck of the review fixes", () => {
+  it("under --strict folds only the bit string into DINT or REAL into the ** base error", () => {
+    const d = diags(
+      main(
+        "w : WORD := 3; b : BYTE := 2; k : DINT; r : REAL; t : TIME; s : STRING; si : SINT; e : INT; dt1 : DATE; li : LINT;",
+        "k := w ** b;\nr := w ** b;\nt := w ** 2;\ns := w ** 2;\nsi := w ** 2;\ne := w ** 2.5;\ndt1 := w ** 2;\nli := w ** b;",
+      ),
+      MODES.strict,
+    );
+    const second = d.errors.filter(
+      (e) => !/The (base|exponent) of \*\*/.test(e),
+    );
+    expect(second).toEqual([
+      "5:6: An integer cannot be used as TIME; write a TIME literal such as T#100ms",
+      "6:6: Cannot assign INT to STRING",
+      "7:7: Implicit conversion from INT to SINT is not allowed; use INT_TO_SINT",
+      "8:6: Implicit conversion from REAL to INT is not allowed; use REAL_TO_INT",
+      "9:8: Cannot assign INT to DATE",
+      "10:7: Implicit conversion from WORD to LINT is not allowed; use WORD_TO_LINT",
+    ]);
+    // Each of the eight stores keeps its base error
+    expect(d.errors.filter((e) => e.includes("The base of **")).length).toBe(8);
+  });
+
+  it("warns on SHL of constants whose folded result is negative, not on a variable N", () => {
+    const src = main(
+      "i : INT; si : SINT; li : LINT; n : INT := 1;",
+      "i := SHL(INT#16#4000, 1);\nsi := SHL(SINT#64, 1);\nli := SHL(LINT#1, 63);\ni := SHL(INT#16#2000, 1);\ni := SHL(INT#2, n);\ni := SHR(INT#8, n);",
+    );
+    expect(diags(src).warnings).toEqual([
+      "3:10: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the INT is shifted as a WORD and read back as an INT",
+      "4:11: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the SINT is shifted as a BYTE and read back as a SINT",
+      "5:11: SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the LINT is shifted as an LWORD and read back as an LINT",
+    ]);
+  });
+
+  it("checks a nested SEL input into UDINT as a direct one", () => {
+    const src = main(
+      "u : UDINT; x : BOOL := TRUE;",
+      "u := SEL(x, 1, SEL(x, -1, 2));",
+    );
+    for (const mode of [MODES.iec3, MODES.strict]) {
+      expect(diags(src, mode).errors).toEqual([
+        "3:23: Cannot assign INT to UDINT",
+      ]);
+    }
+    expect(diags(src)).toEqual({
+      errors: [],
+      warnings: [
+        "3:23: The constant expression is -1, outside UDINT (0..4294967295): it wraps",
+      ],
+    });
+  });
+
+  it("names the conversion of a refused dereference under iec-3 and --strict as the default warning does", () => {
+    const src = main(
+      "pl : POINTER TO LTIME; lt : LTIME; i : INT;",
+      "pl := ADR(lt);\ni := pl^;",
+    );
+    const message =
+      "4:6: Cannot assign LTIME to INT without a conversion; use LTIME_TO_INT";
+    expect(diags(src).warnings).toEqual([message]);
+    expect(diags(src, MODES.strict).errors).toEqual([message]);
+    expect(diags(src, MODES.iec3).errors).toContain(message);
   });
 });

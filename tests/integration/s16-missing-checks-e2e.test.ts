@@ -22,13 +22,14 @@ import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
-/** A PROGRAM Main whose array `v` is printed after `cycles` cycles. */
+/** A PROGRAM Main whose array `v` is printed after `cycles` cycles (one by default). */
 const CASES: Array<{
   title: string;
   source: string;
   count: number;
   expected: string;
   options?: Partial<CompileOptions>;
+  cycles?: number;
 }> = [
   {
     title: "a bit string base or exponent of ** and EXPT",
@@ -211,14 +212,63 @@ END_PROGRAM
 `,
     expected: "2000 5000",
   },
+  {
+    title: "an initialized VAR_TEMP reference of an FB is rebound each call",
+    count: 4,
+    source: `VAR_GLOBAL g : INT := 7; h : INT := 8; END_VAR
+FUNCTION_BLOCK FB
+VAR_INPUT other : BOOL; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+VAR_TEMP r : REFERENCE TO INT := REF(g); END_VAR
+IF other THEN r REF= h; END_IF
+o := r;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; v : ARRAY[0..3] OF INT; END_VAR
+f(other := FALSE); v[0] := f.o;
+f(other := TRUE); v[1] := f.o;
+f(other := FALSE); v[2] := f.o;
+v[3] := g * 10 + h;
+END_PROGRAM
+`,
+    expected: "7 8 7 78",
+  },
+  {
+    title:
+      "an initialized VAR_TEMP reference of a PROGRAM is rebound each cycle",
+    count: 3,
+    cycles: 2,
+    source: `PROGRAM Main
+VAR c : INT; x : INT := 5; y : INT := 6; v : ARRAY[0..2] OF INT; END_VAR
+VAR_TEMP r : REFERENCE TO INT := REF(x); END_VAR
+c := c + 1;
+IF c = 1 THEN r REF= y; END_IF
+v[0] := r; v[1] := x; v[2] := y;
+END_PROGRAM
+`,
+    expected: "5 5 6",
+  },
+  {
+    title: "SHL of constants across the sign bit and a nested SEL into UDINT",
+    count: 4,
+    source: `PROGRAM Main
+VAR i : INT; si : SINT; u : UDINT; x : BOOL := TRUE; y : BOOL; v : ARRAY[0..3] OF LINT; END_VAR
+i := SHL(INT#16#4000, 1); v[0] := i;
+si := SHL(SINT#64, 1); v[1] := si;
+u := SEL(x, 1, SEL(y, -1, 2)); v[2] := u;
+v[3] := SHL(LINT#1, 62);
+END_PROGRAM
+`,
+    expected: "-32768 -128 4294967295 4611686018427387904",
+  },
 ];
 
-/** Print `v[0..count-1]` of Main, space-separated. */
-function mainPrinting(count: number): string {
+/** Print `v[0..count-1]` of Main, space-separated, after `cycles` cycles. */
+function mainPrinting(count: number, cycles = 1): string {
   return `#include <iostream>
 int main() {
   strucpp::Program_MAIN p;
-  p.run();
+  for (int c = 0; c < ${cycles}; ++c) p.run();
   for (int i = 0; i < ${count}; ++i) std::cout << (i ? " " : "") << +p.V[i];
   std::cout << std::endl;
   return 0;
@@ -235,19 +285,25 @@ describe.skipIf(!hasGpp)("missing checks (S16 C) — g++ e2e", () => {
   });
   afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-  it.each(CASES)("$title", ({ title, source, count, expected, options }) => {
-    const r = compile(source, { headerFileName: "generated.hpp", ...options });
-    expect(r.errors).toEqual([]);
-    const out = compileAndRunStandalone({
-      tempDir,
-      pchPath,
-      headerCode: r.headerCode,
-      cppCode: r.cppCode,
-      testName: `s16c_${CASES.findIndex((c) => c.title === title)}`,
-      mainCode: mainPrinting(count),
-    });
-    expect(out.trim()).toBe(expected);
-  });
+  it.each(CASES)(
+    "$title",
+    ({ title, source, count, expected, options, cycles }) => {
+      const r = compile(source, {
+        headerFileName: "generated.hpp",
+        ...options,
+      });
+      expect(r.errors).toEqual([]);
+      const out = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: `s16c_${CASES.findIndex((c) => c.title === title)}`,
+        mainCode: mainPrinting(count, cycles),
+      });
+      expect(out.trim()).toBe(expected);
+    },
+  );
 
   it("SEL and MUX of a user enum value named like a library FB global", () => {
     const lib = compileStlib(
