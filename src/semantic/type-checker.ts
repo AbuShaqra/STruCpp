@@ -27,6 +27,7 @@ import type {
   RefExpression,
   VarAccess,
   AssignmentStatement,
+  ForStatement,
   DeleteStatement,
   Expression,
   BinaryExpression,
@@ -87,6 +88,7 @@ import {
   resolveArrayShapeByName,
   type AccessLookup,
   type AccessType,
+  evalIntConst,
 } from "./type-utils.js";
 import {
   type GlobalItem,
@@ -396,6 +398,50 @@ interface CallInput {
   lengthUnrecorded?: boolean;
   /** Declared by a library, whose archive may not record a STRING's length. */
   fromLibrary?: boolean;
+}
+
+/** Standard functions that measure their argument without reading its value. */
+const MEASURING_FUNCTIONS = new Set([
+  "UPPER_BOUND",
+  "LOWER_BOUND",
+  "SIZEOF",
+  "XSIZEOF",
+]);
+
+/** A bare variable name (no index, member or dereference), upper-cased. */
+function bareName(e: Expression): string | undefined {
+  return e.kind === "VariableExpression" &&
+    e.subscripts.length === 0 &&
+    e.fieldAccess.length === 0 &&
+    !e.isDereference &&
+    (e.accessChain?.length ?? 0) === 0
+    ? e.name.toUpperCase()
+    : undefined;
+}
+
+/** `body` assigns (or captures an output into) `name` or a part of it, not through a dereference. */
+function assignsName(body: readonly Statement[], name: string): boolean {
+  const upper = name.toUpperCase();
+  const hits = (e: Expression): boolean =>
+    e.kind === "VariableExpression" &&
+    e.name.toUpperCase() === upper &&
+    !e.isDereference &&
+    e.accessChain?.some((s) => s.kind === "dereference") !== true;
+  let found = false;
+  for (const stmt of body) {
+    walkAST(stmt, (node) => {
+      if (found) return false;
+      if (node.kind === "AssignmentStatement") {
+        if (hits((node as AssignmentStatement).target)) found = true;
+      } else if (node.kind === "Argument") {
+        const a = node as Argument;
+        if (a.isOutput && hits(a.value)) found = true;
+      }
+      return undefined;
+    });
+    if (found) break;
+  }
+  return found;
 }
 
 /** The VAR_INPUT and VAR_IN_OUT of one POU's blocks, each with its positional place. */
@@ -942,10 +988,13 @@ export class TypeChecker {
             stmt.value,
             scope,
           );
+          const chain =
+            this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
           if (
             this.reachesThroughDereference(stmt.target) ||
-            (this.declaredReferenceShape(stmt.target, scope)?.chain.length ??
-              0) === 0
+            chain.length === 0 ||
+            // A store through a REFERENCE TO lands in what it refers to
+            (chain.length === 1 && chain[0] === "reference_to")
           ) {
             this.checkAddressStore(
               this.storeTargetTypeName(stmt.target, target, scope),
@@ -9254,6 +9303,29 @@ export class TypeChecker {
     return true;
   }
 
+  /** The definition of a TYPE alias (through aliases) of one REF_TO or REFERENCE TO level. */
+  private aliasReferenceDefinition(name: string): TypeReference | undefined {
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 16 && this.ast; depth++) {
+      const def = this.ast.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      if (
+        (def.referenceKind === "reference_to" ||
+          def.referenceKind === "ref_to") &&
+        (def.referenceChain?.length ?? 1) === 1
+      ) {
+        return def;
+      }
+      if ((def.referenceKind ?? "none") !== "none") return undefined;
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAlias(type: TypeReference): boolean {
     if ((type.referenceKind ?? "none") !== "none" || !this.ast) return false;
@@ -9704,13 +9776,73 @@ export class TypeChecker {
   }
 
   /** The type name an assignment stores into: resolved, the result, a variable access or a property. */
+  /**
+   * `r := REF(g)` / `r := ADR(g)` into a REFERENCE TO: the assignment would
+   * write the address into what `r` refers to; REF= rebinds it. True when refused.
+   */
+  private refuseAddressIntoReference(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    // A 64-bit integer referent takes the address (checkAddressStore)
+    // Only into an elementary referent no address fits (a 64-bit integer
+    // or a pointer takes it: checkAddressStore)
+    const referent = this.storeTargetDeclaredType(target, scope)?.name;
+    const fit =
+      referent === undefined ? undefined : this.addressFitOf(referent);
+    if (fit === undefined || fit === "wide") return false;
+    if (target.kind !== "VariableExpression") return false;
+    const source = addressSource(
+      value,
+      (name) => this.findUserFunction(name) !== undefined,
+      this.isPointerRead,
+    );
+    let what = source === undefined ? undefined : `${source.op}()`;
+    if (source?.op === "ADR" && this.userAddressFunction()) return false;
+    // A POINTER TO or REF_TO variable's value: an address as well
+    let v = value;
+    while (v.kind === "ParenthesizedExpression") v = v.expression;
+    if (what === undefined && v.kind === "VariableExpression") {
+      const declared = this.declaredVariableType(v, scope);
+      const type =
+        declared === undefined
+          ? undefined
+          : resolveAccessType(declared, v, this.accessLookup);
+      if (
+        type !== undefined &&
+        (type.referenceKind === "pointer_to" || type.referenceKind === "ref_to")
+      ) {
+        what = `a ${type.referenceKind === "pointer_to" ? "POINTER TO" : "REF_TO"} value`;
+      }
+    }
+    if (what === undefined) return false;
+    const name = [target.name, ...target.fieldAccess].join(".");
+    this.addError(
+      `'${name}' is a REFERENCE TO: assigning ${what} to it writes the address into what it refers to; rebind it with REF=`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
   private storeTargetTypeName(
     target: Expression,
     resolved: IECType | undefined,
     scope: Scope,
   ): string | undefined {
     const declared = this.storeTargetDeclaredType(target, scope);
-    // A POINTER TO, REF_TO or REFERENCE TO takes an address whole.
+    // A store into a REFERENCE TO T lands in the T it refers to
+    if (
+      declared?.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1 &&
+      declared.arrayDimensions === undefined &&
+      !this.reachesThroughDereference(target)
+    ) {
+      return declared.name;
+    }
+    // A POINTER TO or REF_TO takes an address whole.
     if (
       (declared?.referenceKind ?? "none") !== "none" ||
       resolved?.typeKind === "reference"
@@ -10797,10 +10929,21 @@ export class TypeChecker {
         this.validateInOutMemberWrite(stmt.target, scope);
         // An address stored in an integer, also through a dereference (a
         // POINTER TO or reference target takes it whole).
+        const targetChain =
+          this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+        if (
+          targetChain.length === 1 &&
+          targetChain[0] === "reference_to" &&
+          !this.reachesThroughDereference(stmt.target) &&
+          this.refuseAddressIntoReference(stmt.target, stmt.value, scope)
+        ) {
+          break;
+        }
         if (
           (this.reachesThroughDereference(stmt.target) ||
-            (this.declaredReferenceShape(stmt.target, scope)?.chain.length ??
-              0) === 0) &&
+            targetChain.length === 0 ||
+            // A store through a REFERENCE TO lands in what it refers to
+            (targetChain.length === 1 && targetChain[0] === "reference_to")) &&
           this.checkAddressStore(
             this.storeTargetTypeName(stmt.target, targetType, scope),
             stmt.value,
@@ -10895,7 +11038,7 @@ export class TypeChecker {
             sym?.kind === "variable"
               ? (sym.declaration as VarDeclaration | undefined)?.type
               : undefined;
-          const declared = this.isSelfMember(stmt.target)
+          const reached = this.isSelfMember(stmt.target)
             ? resolveAccessType(
                 { name: this.currentFBName!, referenceKind: "none" },
                 stmt.target,
@@ -10905,6 +11048,13 @@ export class TypeChecker {
               ? base
               : (resolveAccessType(base, stmt.target, this.accessLookup) ??
                 base);
+          // A variable of a TYPE alias of REF_TO / REFERENCE TO is that reference
+          const declared =
+            reached !== undefined &&
+            (reached.referenceKind ?? "none") === "none" &&
+            reached.arrayDimensions === undefined
+              ? (this.aliasReferenceDefinition(reached.name) ?? reached)
+              : reached;
           if (stmt.source.kind === "VariableExpression") {
             delete stmt.source.aliasReferenceBinding;
           }
@@ -11033,7 +11183,7 @@ export class TypeChecker {
           }
           this.checkStatements(c.statements, scope);
         }
-        if (this.strict) this.checkStrictDuplicateLabels(stmt, scope);
+        this.checkDuplicateLabels(stmt, scope);
         this.checkStatements(stmt.elseStatements, scope);
         break;
       }
@@ -11196,6 +11346,7 @@ export class TypeChecker {
           }
         }
         this.checkLoopBody(stmt.body, scope);
+        this.checkForAlterations(stmt, scope);
         break;
       }
 
@@ -11581,6 +11732,178 @@ export class TypeChecker {
     return bits(wider) < 32 ? "DINT" : wider;
   }
 
+  /**
+   * IEC 61131-3 7.3.3.4.2: the repeated statements of a FOR loop do not alter
+   * its control variable, or a variable its final value or increment reads
+   * (not as the argument of UPPER_BOUND, LOWER_BOUND or SIZEOF). Only a
+   * provable store by name in the body counts: an assignment, a nested FOR,
+   * an output captured into it, or a VAR_IN_OUT bound to it whose callee
+   * assigns that parameter. A warning, an error under iec-3 and --strict;
+   * under iec-3 it replaces the Ed. 3 warning at the same place.
+   */
+  private checkForAlterations(stmt: ForStatement, scope: Scope): void {
+    const bare = (e: Expression): string | undefined =>
+      e.kind === "VariableExpression" &&
+      e.subscripts.length === 0 &&
+      e.fieldAccess.length === 0 &&
+      !e.isDereference &&
+      (e.accessChain?.length ?? 0) === 0
+        ? e.name.toUpperCase()
+        : undefined;
+    const control = stmt.controlVariable.toUpperCase();
+    const boundReads = new Set<string>();
+    for (const bound of [stmt.end, stmt.step]) {
+      if (bound === undefined) continue;
+      walkAST(bound, (node) => {
+        if (node.kind === "FunctionCallExpression") {
+          const upper = (
+            node as FunctionCallExpression
+          ).functionName.toUpperCase();
+          if (
+            MEASURING_FUNCTIONS.has(upper) &&
+            this.findUserFunction(upper) === undefined
+          ) {
+            return false;
+          }
+        }
+        const name = bare(node as Expression);
+        if (name !== undefined) boundReads.add(name);
+        return undefined;
+      });
+    }
+    boundReads.delete(control);
+    const reported = new Set<string>();
+    const report = (name: string, node: { sourceSpan: SourceSpan }): void => {
+      const site = `${node.sourceSpan.startLine}:${node.sourceSpan.startCol}`;
+      if (reported.has(site)) return;
+      reported.add(site);
+      const message =
+        name === control
+          ? `The FOR loop alters its control variable '${stmt.controlVariable}' (IEC 61131-3 7.3.3.4.2)`
+          : `The FOR loop alters '${name}', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)`;
+      const span = node.sourceSpan;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+        if (name === control) {
+          this.forAlterationSites.add(`${span.startLine}:${span.startCol}`);
+        }
+      } else {
+        this.addWarning(
+          `${message}; the loop runs as written`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    };
+    const watched = (name: string | undefined): name is string =>
+      name !== undefined && (name === control || boundReads.has(name));
+    for (const root of stmt.body) {
+      walkAST(root, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          const target = (node as AssignmentStatement).target;
+          const name = bare(target);
+          if (watched(name)) report(name, target);
+        } else if (node.kind === "ForStatement") {
+          const inner = node as ForStatement;
+          const name = inner.controlVariable.toUpperCase();
+          if (watched(name)) report(name, inner);
+        } else if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          const callee = this.forCalleeOf(call, scope);
+          const params = callee ? callInputsOfBlocks(callee.varBlocks) : [];
+          stripEnEno(call.arguments).forEach((arg, i) => {
+            const name = bare(arg.value);
+            if (!watched(name)) return;
+            if (arg.isOutput) {
+              report(name, arg.value);
+              return;
+            }
+            if (callee === undefined) return;
+            const param =
+              arg.name === undefined
+                ? params.find((p) => p.position === i)
+                : params.find(
+                    (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
+                  );
+            if (param?.inOut === true && assignsName(callee.body, param.name)) {
+              report(name, arg.value);
+            }
+          });
+        }
+      });
+    }
+  }
+
+  /** Control-variable alterations reported as errors (iec-3 drops its Ed. 3 warning there). */
+  readonly forAlterationSites = new Set<string>();
+
+  /** The declaration a call in a FOR body runs, when this compile has it. */
+  private forCalleeOf(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ):
+    | { varBlocks: readonly VarBlock[]; body: readonly Statement[] }
+    | undefined {
+    if (!this.ast) return undefined;
+    const fbNamed = (
+      name: string | undefined,
+    ): FunctionBlockDeclaration | undefined =>
+      name === undefined
+        ? undefined
+        : this.ast!.functionBlocks.find(
+            (f) => f.name.toUpperCase() === name.toUpperCase(),
+          );
+    const methodOf = (
+      fbName: string | undefined,
+      method: string,
+    ): MethodDeclaration | undefined =>
+      fbNamed(fbName)?.methods.find(
+        (m) => m.name.toUpperCase() === method.toUpperCase(),
+      );
+    const typeOfVar = (name: string): string | undefined => {
+      const sym = scope.lookup(name);
+      const t =
+        sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      return t !== undefined &&
+        (t.referenceKind ?? "none") === "none" &&
+        t.arrayDimensions === undefined
+        ? t.name
+        : undefined;
+    };
+    if (call.kind === "MethodCallExpression") {
+      const o = call.object;
+      if (o.kind !== "VariableExpression" || bareName(o) === undefined) {
+        return undefined;
+      }
+      const upper = o.name.toUpperCase();
+      const owner = upper === "THIS" ? this.currentFBName : typeOfVar(o.name);
+      return methodOf(owner, call.methodName);
+    }
+    if (call.instance !== undefined) return undefined;
+    const name = call.functionName;
+    if (name.includes(".")) {
+      const [head, method] = name.split(".");
+      if (head === undefined || method === undefined) return undefined;
+      const owner =
+        head.toUpperCase() === "THIS" ? this.currentFBName : typeOfVar(head);
+      return methodOf(owner, method);
+    }
+    const instanceType = typeOfVar(name);
+    if (instanceType !== undefined) {
+      const fb = fbNamed(instanceType);
+      return fb === undefined
+        ? undefined
+        : { varBlocks: fb.varBlocks, body: fb.body };
+    }
+    return this.ownMethod(name) ?? this.findUserFunction(name);
+  }
+
   /** The scope of the POU whose initial values are being checked. */
   private initializerScope: Scope | undefined;
 
@@ -11644,6 +11967,24 @@ export class TypeChecker {
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
+    // A subrange takes values of its base: a duration, date or string into
+    // one is checked as into that base (C++ has no conversion)
+    if (
+      targetType.typeKind === "elementary" &&
+      ELEMENTARY_TYPES[(targetType as ElementaryType).name.toUpperCase()] ===
+        undefined &&
+      valueType.typeKind === "elementary" &&
+      (_isTypeInCategory(valueType, "ANY_DATE") ||
+        _isTypeInCategory(valueType, "ANY_STRING"))
+    ) {
+      const base =
+        ELEMENTARY_TYPES[
+          this.ordinalBase((targetType as ElementaryType).name).toUpperCase()
+        ];
+      if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
+        targetType = base;
+      }
+    }
 
     const related = this.structRelation(
       typeNameUtil(targetType),
@@ -12877,6 +13218,22 @@ export class TypeChecker {
     delete arg.inOutCopy;
     delete arg.inOutBindsTarget;
     const value = arg.value;
+    if (value.kind === "VariableExpression") {
+      delete value.inOutInterfaceHold;
+      // An interface in-out given anything not known to be that interface's
+      // variable (an instance by any path, THIS^, another interface): the
+      // C++ binds the variable itself, or a temporary referring to the instance
+      if (this.isInterfaceDeclType(input.type)) {
+        const t = value.resolvedType ?? this.resolveExprType(value, scope);
+        if (
+          t === undefined ||
+          this.interfaceTypeOf(t)?.toUpperCase() !==
+            input.type.name.toUpperCase()
+        ) {
+          value.inOutInterfaceHold = input.type.name;
+        }
+      }
+    }
     const fail = (what: string): void =>
       this.addError(
         `VAR_IN_OUT '${input.name}' must be bound to a variable, not ${what}`,
@@ -16772,40 +17129,124 @@ export class TypeChecker {
   private currentProgram: ProgramDeclaration | undefined;
 
   /**
-   * `--strict`: a CASE label value may appear once; ranges are compared by their
-   * bounds. The C++ switch would otherwise fail with "duplicate case value".
-   * Labels that are not integer literals or enum values are not compared.
+   * A CASE label value may appear once; ranges are compared by their bounds.
+   * Under `--strict` an overlap is an error (the C++ switch fails with
+   * "duplicate case value" for literals). One whose bound is a constant or an
+   * enumeration value runs the first label that matches: a warning by default.
    */
-  private checkStrictDuplicateLabels(
+  private checkDuplicateLabels(
     stmt: Extract<Statement, { kind: "CaseStatement" }>,
     scope: Scope,
   ): void {
     const enums = new Set<string>();
-    const ranges: Array<{ lo: number; hi: number }> = [];
+    const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
     for (const c of stmt.cases) {
       for (const label of c.labels) {
-        const lo = this.caseLabelValue(label.start, scope);
-        const hi = label.end ? this.caseLabelValue(label.end, scope) : lo;
+        let named =
+          !this.isLiteralLabel(label.start) ||
+          (label.end !== undefined && !this.isLiteralLabel(label.end));
+        const lo =
+          this.caseLabelValue(label.start, scope) ??
+          this.namedLabelValue(label.start, scope);
+        const hi = label.end
+          ? (this.caseLabelValue(label.end, scope) ??
+            this.namedLabelValue(label.end, scope))
+          : lo;
+        // An enumeration value compared numerically once a range is involved
+        const num = (
+          v: number | string | undefined,
+          e: Expression,
+        ): number | undefined =>
+          typeof v === "string" ? this.namedLabelValue(e, scope) : v;
         let duplicate = false;
         let text = "";
-        if (typeof lo === "string" && lo === hi) {
-          duplicate = enums.has(lo);
+        if (typeof lo === "string" && lo === hi && label.end === undefined) {
+          const value = this.namedLabelValue(label.start, scope);
+          const over = ranges.filter(
+            (r) => value !== undefined && value >= r.lo && value <= r.hi,
+          );
+          duplicate = enums.has(lo) || over.length > 0;
+          named ||= over.some((r) => r.named);
           enums.add(lo);
+          if (value !== undefined) ranges.push({ lo: value, hi: value, named });
           text = lo;
-        } else if (typeof lo === "number" && typeof hi === "number") {
-          if (hi < lo) continue;
-          duplicate = ranges.some((r) => lo <= r.hi && r.lo <= hi);
-          ranges.push({ lo, hi });
-          text = lo === hi ? String(lo) : `${lo}..${hi}`;
+        } else {
+          const l = num(lo, label.start);
+          const h = label.end ? num(hi, label.end) : l;
+          if (typeof l !== "number" || typeof h !== "number" || h < l) continue;
+          const over = ranges.filter((r) => l <= r.hi && r.lo <= h);
+          duplicate = over.length > 0;
+          named ||= over.some((r) => r.named);
+          ranges.push({ lo: l, hi: h, named });
+          text = l === h ? String(l) : `${l}..${h}`;
         }
-        if (duplicate) {
+        if (!duplicate) continue;
+        if (this.strict) {
           this.addStrictErrorAt(
             `Duplicate CASE label ${text}`,
             label.sourceSpan,
           );
+        } else if (named) {
+          this.addWarning(
+            `CASE label ${text} overlaps an earlier label; only the first that matches runs`,
+            label.sourceSpan.startLine,
+            label.sourceSpan.startCol,
+            label.sourceSpan.file,
+          );
         }
       }
     }
+  }
+
+  /** A CASE label written as an integer literal (or a negated one). */
+  private isLiteralLabel(e: Expression): boolean {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.kind === "UnaryExpression") e = e.operand;
+    return e.kind === "LiteralExpression";
+  }
+
+  /**
+   * The value of a CASE label naming a constant of an integer literal value
+   * or a value of an enumeration of this compile (explicit values, else the
+   * one after the previous); undefined otherwise.
+   */
+  private namedLabelValue(e: Expression, scope: Scope): number | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    if (e.kind !== "VariableExpression" || e.subscripts.length > 0) {
+      return undefined;
+    }
+    if (e.fieldAccess.length === 0) {
+      const sym = scope.lookup(e.name);
+      if (sym?.kind === "constant" || sym?.kind === "variable") {
+        const decl = sym.declaration as VarDeclaration | undefined;
+        return sym.kind === "constant" && decl?.initialValue !== undefined
+          ? evalIntConst(decl.initialValue)
+          : undefined;
+      }
+    }
+    const typed =
+      e.resolvedType?.typeKind === "enum" ? e.resolvedType : undefined;
+    const typeName =
+      typed !== undefined
+        ? typeNameUtil(typed)
+        : e.fieldAccess.length === 1
+          ? e.name
+          : undefined;
+    const member = (
+      e.fieldAccess.length === 1 ? e.fieldAccess[0]! : e.name
+    ).toUpperCase();
+    const def = this.ast?.types.find(
+      (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
+    )?.definition;
+    if (def?.kind !== "EnumDefinition") return undefined;
+    let next = 0;
+    for (const m of def.members) {
+      const v = m.value === undefined ? next : evalIntConst(m.value);
+      if (v === undefined) return undefined;
+      if (m.name.toUpperCase() === member) return v;
+      next = v + 1;
+    }
+    return undefined;
   }
 
   /** An integer (number) or an enum value (its upper-case name), else undefined. */

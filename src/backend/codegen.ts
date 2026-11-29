@@ -297,14 +297,6 @@ function physicalLineCount(line: string): number {
   return count;
 }
 
-/** A VAR_INPUT declared REFERENCE TO: the call binds it to its argument. */
-function isReferenceInput(block: VarBlock, decl: VarDeclaration): boolean {
-  return (
-    block.blockType === "VAR_INPUT" &&
-    decl.type.referenceKind === "reference_to"
-  );
-}
-
 /**
  * Placeholder for a `#line` reset back to the generated file. Its number and
  * file name depend on the file the line ends up in (each `cppFiles` entry, the
@@ -980,6 +972,8 @@ export class CodeGenerator {
    */
   private loopExitLabelStack: Array<{ name: string; used: boolean }> = [];
   private loopExitLabelCounter = 0;
+  /** Numbers the selector of a CASE emitted as comparisons. */
+  private caseSelectorCounter = 0;
 
   /** Current statement indent level (set by generateStatement before expression generation) */
   private currentStatementIndent = "    ";
@@ -6073,10 +6067,14 @@ export class CodeGenerator {
     }
 
     const target = this.generateLvalue(stmt.target);
-    const value = this.ltimeIntoTime(
-      this.temporalBase(stmt.target),
-      stmt.value,
-      this.generateExpression(stmt.value),
+    const value = this.shortIntoLongPointee(
+      stmt.target,
+      this.temporalBase(stmt.value),
+      this.ltimeIntoTime(
+        this.temporalBase(stmt.target),
+        stmt.value,
+        this.generateExpression(stmt.value),
+      ),
     );
 
     // An ARRAY[*] parameter stored whole: its elements, not the view
@@ -8547,13 +8545,51 @@ export class CodeGenerator {
       target.fieldAccess.length > 0 ||
       target.isDereference ||
       (target.accessChain !== undefined && target.accessChain.length > 0);
-    if (!hasAccess) return this.currentScopeVarRefKinds.get(nameUpper);
     const base =
       nameUpper === "THIS" && this.currentFBName
         ? { name: this.currentFBName, referenceKind: "none" as const }
         : this.currentScopeVarTypeRefs.get(nameUpper);
-    if (base === undefined) return undefined;
-    return resolveAccessType(base, target, this.accessLookup)?.referenceKind;
+    const reached = !hasAccess
+      ? base
+      : base === undefined
+        ? undefined
+        : resolveAccessType(base, target, this.accessLookup);
+    const own = !hasAccess
+      ? this.currentScopeVarRefKinds.get(nameUpper)
+      : reached?.referenceKind;
+    // A TYPE alias of REF_TO / REFERENCE TO: the kind it names
+    if ((own === undefined || own === "none") && reached !== undefined) {
+      return this.aliasReferenceKind(reached.name) ?? own;
+    }
+    return own;
+  }
+
+  /** A VAR_INPUT declared REFERENCE TO (or a TYPE alias of one): the call binds it to its argument. */
+  private isReferenceInput(block: VarBlock, decl: VarDeclaration): boolean {
+    if (block.blockType !== "VAR_INPUT") return false;
+    const kind = decl.type.referenceKind ?? "none";
+    return (
+      kind === "reference_to" ||
+      (kind === "none" &&
+        decl.type.arrayDimensions === undefined &&
+        this.aliasReferenceKind(decl.type.name) === "reference_to")
+    );
+  }
+
+  /** The reference kind a TYPE alias (through aliases) names, if any. */
+  private aliasReferenceKind(name: string): string | undefined {
+    let upper = name.toUpperCase();
+    for (let depth = 0; depth < 16; depth++) {
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      if ((def.referenceKind ?? "none") !== "none") return def.referenceKind;
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** Member and element lookups over the AST and the library FBs. */
@@ -8668,6 +8704,10 @@ export class CodeGenerator {
    * ST: CASE/OF → C++: switch/case with range expansion
    */
   private generateCaseStatement(stmt: CaseStatement, indent: string): void {
+    if (this.caseNeedsComparisons(stmt)) {
+      this.generateCaseAsComparisons(stmt, indent);
+      return;
+    }
     const switchLine = this.currentLine;
     this.emit(`${indent}switch (${this.generateExpression(stmt.selector)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
@@ -8691,11 +8731,6 @@ export class CodeGenerator {
             for (let i = startVal; i <= endVal; i++) {
               this.emit(`${innerIndent}case ${i}:`);
             }
-          } else {
-            // Fallback: emit as comment with expression
-            this.emit(
-              `${innerIndent}case ${this.generateExpression(label.start)}: // range to ${this.generateExpression(label.end)}`,
-            );
           }
         } else {
           this.emit(`${innerIndent}case ${this.caseLabelCpp(label.start)}:`);
@@ -8712,6 +8747,62 @@ export class CodeGenerator {
       this.emit(`${bodyIndent}break;`);
     }
 
+    this.emitLineDirective(stmt.sourceSpan.endLine);
+    const closingLine = this.currentLine;
+    this.emit(`${indent}}`);
+    this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
+  }
+
+  /**
+   * Whether a range label of `stmt` has a bound that is no integer or
+   * character literal (an enum value, a constant): `switch` cannot expand it.
+   */
+  private caseNeedsComparisons(stmt: CaseStatement): boolean {
+    return stmt.cases.some((c) =>
+      c.labels.some(
+        (label) =>
+          label.end !== undefined &&
+          this.charLabelRange(label.start, label.end) === undefined &&
+          (this.evaluateLiteralInt(label.start) === undefined ||
+            this.evaluateLiteralInt(label.end) === undefined),
+      ),
+    );
+  }
+
+  /**
+   * A CASE with a range `switch` cannot expand, as an `if` chain over the
+   * selector evaluated once: a range matches every value between its bounds.
+   */
+  private generateCaseAsComparisons(stmt: CaseStatement, indent: string): void {
+    const sel = `__case_sel_${this.caseSelectorCounter++}`;
+    const innerIndent = indent + this.options.indent;
+    const bodyIndent = innerIndent + this.options.indent;
+    const switchLine = this.currentLine;
+    this.emit(
+      `${indent}{ auto&& ${sel} = ${this.generateExpression(stmt.selector)};`,
+    );
+    this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
+    let first = true;
+    for (const caseElement of stmt.cases) {
+      this.emitLineDirective(caseElement.sourceSpan.startLine);
+      const caseLabelLine = this.currentLine;
+      const tests = caseElement.labels.map((label) =>
+        label.end
+          ? `(${sel} >= ${this.caseLabelCpp(label.start)} && ${sel} <= ${this.caseLabelCpp(label.end)})`
+          : `(${sel} == ${this.caseLabelCpp(label.start)})`,
+      );
+      this.emit(
+        `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
+      );
+      first = false;
+      this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
+      this.generateStatements(caseElement.statements, bodyIndent);
+    }
+    if (stmt.elseStatements.length > 0) {
+      this.emit(`${innerIndent}} else {`);
+      this.generateStatements(stmt.elseStatements, bodyIndent);
+    }
+    if (!first) this.emit(`${innerIndent}}`);
     this.emitLineDirective(stmt.sourceSpan.endLine);
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
@@ -8950,6 +9041,11 @@ export class CodeGenerator {
         return this.generateLiteralExpression(expr);
       case "VariableExpression": {
         const code = this.generateVariableExpression(expr);
+        // An instance bound to an interface in-out: a temporary interface variable
+        if (expr.inOutInterfaceHold !== undefined) {
+          const itf = this.mapTypeRefToCpp({ name: expr.inOutInterfaceHold });
+          return `strucpp::itf_inout<${itf}>(${code})`;
+        }
         // A UNION member read yields its value; the proxy stays for writes.
         return expr.unionMember === true && !this.globalInOutTemps.has(expr)
           ? `union_read(${code})`
@@ -9261,6 +9357,10 @@ export class CodeGenerator {
             if (i > 0) result += ".";
             result += `get_${propName}()`;
             if (isLast) return result;
+            // A member of what a REFERENCE TO property refers to
+            if (this.isReferenceProperty(currentType, propName)) {
+              result = this.refTarget(result, propName, expr);
+            }
             currentType =
               currentType !== undefined
                 ? this.propertyTypeName(currentType, propName)
@@ -9302,6 +9402,10 @@ export class CodeGenerator {
             if (i > 0) result += ".";
             result += `get_${propName}()`;
             if (isLast) return result;
+            // A member of what a REFERENCE TO property refers to
+            if (this.isReferenceProperty(currentType, propName)) {
+              result = this.refTarget(result, propName, expr);
+            }
             currentType =
               currentType !== undefined
                 ? this.propertyTypeName(currentType, propName)
@@ -9445,9 +9549,24 @@ export class CodeGenerator {
       }
       return this.renderInOutBound(operand);
     }
-    return what === "ADR"
-      ? this.generateLvalue(operand)
-      : this.generateExpression(operand);
+    if (what === "ADR") return this.generateLvalue(operand);
+    const code = this.generateExpression(operand);
+    // `REF(p^)`, `r REF= p^`: the variable the pointer points to
+    return operand.kind === "VariableExpression" &&
+      this.endsWithDereference(operand)
+      ? `strucpp::iec_pointee_var(${code})`
+      : code;
+  }
+
+  /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
+  private endsWithDereference(v: VariableExpression): boolean {
+    const chain = v.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      return chain[chain.length - 1]!.kind === "dereference";
+    }
+    return (
+      v.isDereference && v.fieldAccess.length === 0 && v.subscripts.length === 0
+    );
   }
 
   /** {@link typeShadowingMemberNames} of the unit, computed once per AST. */
@@ -9697,6 +9816,14 @@ export class CodeGenerator {
         if (propName) {
           const owner = currentType;
           result = this.propertyRead(result, owner, propName);
+          // A member of what a REFERENCE TO property refers to
+          if (
+            !isLast &&
+            !bitNext &&
+            this.isReferenceProperty(owner, propName)
+          ) {
+            result = this.refTarget(result, propName, expr);
+          }
           if (!isLast && !bitNext) {
             currentType =
               owner !== undefined
@@ -9824,6 +9951,25 @@ export class CodeGenerator {
               }
               const owner = currentType;
               result = this.propertyRead(result, owner, propName);
+              if (
+                next?.kind === "field" &&
+                !bitNext &&
+                this.isReferenceProperty(owner, propName)
+              ) {
+                result = this.refTarget(
+                  result,
+                  propName,
+                  site ?? {
+                    sourceSpan: {
+                      file: "",
+                      startLine: 0,
+                      startCol: 0,
+                      endLine: 0,
+                      endCol: 0,
+                    },
+                  },
+                );
+              }
               currentType =
                 owner !== undefined
                   ? this.propertyTypeName(owner, propName)
@@ -10170,6 +10316,29 @@ export class CodeGenerator {
    * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
    * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
    */
+  /**
+   * TIME, DATE, TOD or DT stored through a pointer to its long form (`p^ :=
+   * t`, `fb(t => p^)`): the raw 64-bit value in the long form's unit.
+   */
+  private shortIntoLongPointee(
+    target: Expression,
+    from: string | undefined,
+    code: string,
+  ): string {
+    if (
+      target.kind !== "VariableExpression" ||
+      !this.endsWithDereference(target)
+    ) {
+      return code;
+    }
+    const to = this.temporalBase(target);
+    return from !== undefined &&
+      ["TIME", "DATE", "TOD", "DT"].includes(from) &&
+      to === `L${from}`
+      ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
+      : code;
+  }
+
   private ltimeIntoTime(
     targetType: string | undefined,
     value: Expression,
@@ -10823,6 +10992,20 @@ export class CodeGenerator {
   }
 
   /** The type name of PROPERTY `prop` (a POINTER TO's target name), as resolveMemberType gives a member's. */
+  /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
+  private isReferenceProperty(
+    typeName: string | undefined,
+    prop: string,
+  ): boolean {
+    const t =
+      typeName === undefined
+        ? undefined
+        : this.propertyDeclType(typeName, prop);
+    return (
+      t?.referenceKind === "reference_to" && t.arrayDimensions === undefined
+    );
+  }
+
   private propertyTypeName(typeName: string, prop: string): string | undefined {
     return this.propertyDeclType(typeName, prop)?.name;
   }
@@ -12426,7 +12609,7 @@ export class CodeGenerator {
       }
       for (const decl of block.declarations) {
         for (let n = 0; n < decl.names.length; n++, index++) {
-          if (index < args.length && isReferenceInput(block, decl)) {
+          if (index < args.length && this.isReferenceInput(block, decl)) {
             args[index] = `ref_bind(${this.refWrapper(args[index]!)})`;
           }
         }
@@ -12476,7 +12659,7 @@ export class CodeGenerator {
               type: decl.type,
               blockType: block.blockType,
             };
-            if (isReferenceInput(block, decl)) entry.refInput = decl.type;
+            if (this.isReferenceInput(block, decl)) entry.refInput = decl.type;
             if (decl.initialValue) {
               entry.defaultExpr = this.generateInitializer(
                 decl.initialValue,
@@ -12725,23 +12908,15 @@ export class CodeGenerator {
   /**
    * How a function-block VAR_IN_OUT of `type` refers to the caller's variable:
    * `ref` an IEC_INOUT member (bound per call, used as `(*X)`), `view` an
-   * ARRAY[*] view (already a reference), `itf` an interface variable (refers
-   * to the caller's instance).
+   * ARRAY[*] view (already a reference). An interface in-out refers to the
+   * caller's interface variable, as any other type.
    */
   private inOutTypeKind(type: {
     name: string;
     arrayDimensions?: unknown;
     referenceKind?: string;
-  }): "ref" | "view" | "itf" {
-    if (VLA_TYPE_NAME.test(type.name)) return "view";
-    if (
-      type.arrayDimensions === undefined &&
-      (type.referenceKind === undefined || type.referenceKind === "none") &&
-      this.isInterfaceType(type.name)
-    ) {
-      return "itf";
-    }
-    return "ref";
+  }): "ref" | "view" {
+    return VLA_TYPE_NAME.test(type.name) ? "view" : "ref";
   }
 
   /**
@@ -12753,7 +12928,7 @@ export class CodeGenerator {
   private inOutKind(
     fbType: string | undefined,
     name: string,
-  ): "ref" | "view" | "itf" | "legacy" | undefined {
+  ): "ref" | "view" | "legacy" | undefined {
     const upper = name.toUpperCase();
     let current = fbType?.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
@@ -12921,15 +13096,11 @@ export class CodeGenerator {
   }
 
   /**
-   * The C++ type a VAR_IN_OUT binds by reference: the interface class itself
-   * for an interface type (not its variable wrapper), else the declared type.
+   * The C++ type a VAR_IN_OUT binds by reference: the declared type, for an
+   * interface its variable (`IEC_ITF<I>`), so a store reaches the caller's.
    */
   private inOutParamType(type: TypeShape): string {
-    return !type.arrayDimensions &&
-      (type.referenceKind === undefined || type.referenceKind === "none") &&
-      this.isInterfaceType(type.name)
-      ? type.name
-      : this.mapTypeRefToCpp(this.byRefParamTypeRef(type));
+    return this.mapTypeRefToCpp(this.byRefParamTypeRef(type));
   }
 
   /**
@@ -13924,7 +14095,8 @@ export class CodeGenerator {
       (b.arg.inOutCopy === true ||
         b.arg.inOutBindsTarget === true ||
         (b.arg.value.kind === "VariableExpression" &&
-          b.arg.value.unionMember === true));
+          (b.arg.value.unionMember === true ||
+            b.arg.value.inOutInterfaceHold !== undefined)));
     // ARRAY[*] OF STRING given a fixed array: through a ViewArgument, which
     // copies when the element lengths differ
     const viewHeld = (b: { arg: Argument; param: string }): boolean =>
@@ -14000,6 +14172,19 @@ export class CodeGenerator {
         }
         this.emit(`${indent}${member}.bind(${tmp});`);
         unbinds.push(`${member}.unbind();`);
+      } else if (
+        kind === "ref" &&
+        arg.value.kind === "VariableExpression" &&
+        arg.value.inOutInterfaceHold !== undefined
+      ) {
+        // An interface in-out: the interface variable itself, or a temporary
+        // referring to the instance given (chosen by its C++ type)
+        const tmp = `__io_${this.tempVarCounter++}`;
+        this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
+        this.emit(
+          `${indent}${member}.bind(strucpp::itf_bind_target(${this.generateLvalue(arg.value)}, ${tmp}));`,
+        );
+        unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         const read = this.generateLvalue(arg.value);
@@ -14054,6 +14239,14 @@ export class CodeGenerator {
             this.temporalBase(arg.value) === "TIME"
           ) {
             source = `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${source}))`;
+          }
+          // A TIME (or date and time kind) output into a long form's `p^`
+          if (out !== undefined && (out.referenceKind ?? "none") === "none") {
+            source = this.shortIntoLongPointee(
+              arg.value,
+              canonicalElementaryName(this.elementaryThroughAliases(out.name)),
+              source,
+            );
           }
           this.emitCaptureToLvalue(
             arg.value,
@@ -14360,7 +14553,10 @@ export class CodeGenerator {
     if (field !== undefined) {
       generated = this.ltimeIntoTimeInput(field.type, value, generated);
     }
-    return field?.type.referenceKind === "reference_to"
+    return field?.type.referenceKind === "reference_to" ||
+      (field !== undefined &&
+        (field.type.referenceKind ?? "none") === "none" &&
+        this.aliasReferenceKind(field.type.name) === "reference_to")
       ? `ref_bind(${this.refWrapper(generated)})`
       : generated;
   }
