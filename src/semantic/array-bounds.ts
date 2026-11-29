@@ -92,7 +92,10 @@ export function libraryConstantTable(
 }
 
 /** Constants by upper-case name; a lazy entry is evaluated on first use. */
-type Constants = Map<string, number | Expression | null>;
+type Constants = Map<string, number | Expression | null | typeof VARIABLE>;
+
+/** A variable's name: it hides the constants of that name, not an enumeration value. */
+const VARIABLE = "variable";
 
 class BoundResolver {
   private readonly globals: Constants = new Map();
@@ -137,8 +140,8 @@ class BoundResolver {
   }
 
   /**
-   * Each name `blocks` declare: a constant's initial value, else null (a
-   * variable, which hides a constant of the same name). A VAR_EXTERNAL
+   * Each name `blocks` declare: a constant's initial value (null without
+   * one), else VARIABLE (it hides a constant of the same name). A VAR_EXTERNAL
    * variable names the global itself; `keep` are names a variable does not
    * replace.
    */
@@ -153,7 +156,7 @@ class BoundResolver {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
           if (block.isConstant) into.set(upper, decl.initialValue ?? null);
-          else if (!keep.has(upper)) into.set(upper, null);
+          else if (!keep.has(upper)) into.set(upper, VARIABLE);
         }
       }
     }
@@ -180,9 +183,14 @@ class BoundResolver {
       scope === "global"
         ? [this.globals, this.locals]
         : [this.locals, this.globals];
+    let hidden = false;
     for (const table of tables) {
       const entry = table.get(upper);
       if (entry === undefined) continue;
+      if (entry === VARIABLE) {
+        hidden = true;
+        break;
+      }
       if (typeof entry === "number") return { value: entry };
       if (entry === null || this.evaluating.has(upper))
         return { unknown: upper };
@@ -194,7 +202,9 @@ class BoundResolver {
     }
     // A library constant without a usable value leaves the name as before
     const library =
-      scope === "any" ? this.libraryConstant(upper, false) : undefined;
+      scope === "any" && !hidden
+        ? this.libraryConstant(upper, false)
+        : undefined;
     if (library !== undefined && "value" in library) return library;
     const member = this.bareMembers.get(upper);
     if (typeof member === "number") return { value: member };
