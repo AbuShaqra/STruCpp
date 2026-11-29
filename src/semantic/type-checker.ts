@@ -2608,7 +2608,8 @@ export class TypeChecker {
         return;
       }
       if (from === `L${to}` && from !== "LTIME") {
-        // A TYPE default of one built and kept its value: it warns, as it did
+        // A TYPE default of one builds: it warns and is converted, as by the
+        // conversion it names (the raw long value was stored before)
         if (typeDefault && !this.strict && !this.inOutErrors) {
           this.addWarning(
             `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()} without a conversion; use ${from}_TO_${to}`,
@@ -2616,6 +2617,10 @@ export class TypeChecker {
             span.startCol,
             span.file,
           );
+          const narrowing = `${from}_TO_${to}`;
+          if (this.stdRegistry?.resolveConversion(narrowing) !== undefined) {
+            this.convertInPlace(value, narrowing, target);
+          }
           return;
         }
         // Refused where the default warns (a TYPE default): with the conversion the warning names
@@ -4329,7 +4334,7 @@ export class TypeChecker {
         !this.inOutErrors
       ) {
         this.addWarning(
-          `LINT and ULINT have no common integer type: ${expr.operator} of them is a LINT`,
+          `LINT and ULINT have no common integer type: ${expr.operator} of them is ${article("LINT")} LINT`,
           expr.sourceSpan.startLine,
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
@@ -5812,7 +5817,8 @@ export class TypeChecker {
     const name = this.aliasBase(
       (targetType as ElementaryType).name,
     ).toUpperCase();
-    const v = this.constantIntegerValue(value);
+    const v =
+      this.constantIntegerValue(value) ?? this.untypedConstantShift(value);
     if (v === undefined) return;
     const negativeIntoUnsigned32 =
       v < 0n &&
@@ -5962,6 +5968,30 @@ export class TypeChecker {
   }
 
   /** The exact value of an integer constant expression of literals, if it is one. */
+  /** `SHL(16#4000, 1)` / `SHR` of untyped integer constants (the standard ones): its value. */
+  private untypedConstantShift(expr: Expression): bigint | undefined {
+    while (expr.kind === "ParenthesizedExpression") expr = expr.expression;
+    if (expr.kind !== "FunctionCallExpression" || expr.instance !== undefined) {
+      return undefined;
+    }
+    const upper = expr.functionName.toUpperCase();
+    if (upper !== "SHL" && upper !== "SHR") return undefined;
+    if (this.findUserFunction(upper) || this.ownMethod(upper)) return undefined;
+    const args = stripEnEno(expr.arguments);
+    if (args.length !== 2 || args.some((a) => a.isOutput || a.name)) {
+      return undefined;
+    }
+    const [inArg, nArg] = [args[0]!.value, args[1]!.value];
+    if (this.untypedConstantKind(inArg) !== "INT") return undefined;
+    const value = this.constantIntegerValue(inArg);
+    const n = this.constantIntegerValue(nArg);
+    if (value === undefined || n === undefined || value < 0n || n < 0n) {
+      return undefined;
+    }
+    if (n > 64n) return undefined;
+    return upper === "SHL" ? value << n : value >> n;
+  }
+
   private constantIntegerValue(expr: Expression): bigint | undefined {
     switch (expr.kind) {
       case "LiteralExpression": {

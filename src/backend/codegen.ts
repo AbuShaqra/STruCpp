@@ -65,6 +65,7 @@ import type {
 } from "../project-model.js";
 import type {
   LibraryChunk,
+  LibraryEffects,
   LibraryFunctionEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
@@ -184,7 +185,7 @@ interface CallEffects {
 }
 
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
-interface BodyEffects {
+export interface BodyEffects {
   reads: boolean;
   writes: boolean;
   /** Writes a member of its own instance. */
@@ -702,6 +703,12 @@ export interface CodeGenResult {
   /** Line mapping from ST to C++ header lines */
   headerLineMap: Map<number, LineMapEntry>;
 
+  /**
+   * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   */
+  pouEffects?: Map<string, BodyEffects>;
+
   /** Warnings emitted during code generation */
   warnings: Array<{
     message: string;
@@ -1011,6 +1018,8 @@ export class CodeGenerator {
 
   /** Library functions by upper-cased name, and their parsed declarations. */
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
+  /** Recorded effects of library METHODs, by upper-case `FB.M`. */
+  private libraryMethodEffects = new Map<string, LibraryEffects>();
   /** The default STRING length of the library declaring each function, when not 254. */
   private libraryFunctionStringDefaults: Map<LibraryFunctionEntry, number> =
     new Map();
@@ -2167,6 +2176,14 @@ export class CodeGenerator {
             ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
           ),
         );
+        for (const m of fb.methods ?? []) {
+          if (m.effects !== undefined) {
+            this.libraryMethodEffects.set(
+              `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+              m.effects,
+            );
+          }
+        }
         const methods = libraryMethodDeclarations(fb, stringDefault);
         if (methods !== undefined && methods.length > 0) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
@@ -2588,7 +2605,12 @@ export class CodeGenerator {
         content: resolveLineResets(lines, name).join(eol),
       }),
     );
+    const pouEffects =
+      this.options.emitChunkMarkers === true
+        ? this.collectPouEffects(ast)
+        : undefined;
     return {
+      ...(pouEffects !== undefined ? { pouEffects } : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -5784,7 +5806,39 @@ export class CodeGenerator {
     let isCompound = false;
     switch (stmt.kind) {
       case "AssignmentStatement":
-        this.generateAssignmentStatement(stmt, indent);
+        if (this.targetReadsCopiedRoot(stmt.target, hoisted)) {
+          // A bit or element target naming a by-copy argument: its indices,
+          // its value, the copy-outs, then the store
+          const indices =
+            stmt.target.kind === "VariableExpression"
+              ? this.accessSteps(stmt.target).flatMap((st) =>
+                  st.kind === "subscript"
+                    ? st.indices.filter((ix) => !this.isConstantExpression(ix))
+                    : [],
+                )
+              : [];
+          for (const ix of indices) {
+            const ixName = `__asi_${this.tempVarCounter++}`;
+            this.emit(
+              `${indent}const auto ${ixName} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+            );
+            this.argumentSnapshots.set(ix, ixName);
+          }
+          const name = `__asv_${this.tempVarCounter++}`;
+          this.emit(
+            `${indent}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(stmt.value)});`,
+          );
+          this.flushGlobalCopyOuts(indent);
+          this.argumentSnapshots.set(stmt.value, name);
+          try {
+            this.generateAssignmentStatement(stmt, indent);
+          } finally {
+            this.argumentSnapshots.delete(stmt.value);
+            for (const ix of indices) this.argumentSnapshots.delete(ix);
+          }
+        } else {
+          this.generateAssignmentStatement(stmt, indent);
+        }
         break;
       case "RefAssignStatement":
         this.generateRefAssignStatement(stmt, indent);
@@ -6863,6 +6917,40 @@ export class CodeGenerator {
       : { name, owner: current, exact: false, own: true, byValue: true };
   }
 
+  /**
+   * A bit (`w.3`) or element (`a[i]`) store target whose root or an index
+   * reads a variable passed by copy in the statement (`hoisted`): the store
+   * follows the copy-outs, so it neither loses nor misplaces them.
+   */
+  private targetReadsCopiedRoot(
+    target: Expression,
+    hoisted: readonly VariableExpression[],
+  ): boolean {
+    if (hoisted.length === 0 || target.kind !== "VariableExpression") {
+      return false;
+    }
+    const copied = new Set(hoisted.map((h) => h.name.toUpperCase()));
+    const steps = this.accessSteps(target);
+    const bit = this.lastFieldBitIndex(target) !== undefined;
+    const indexReads = steps.some(
+      (st) =>
+        st.kind === "subscript" &&
+        st.indices.some((ix) => {
+          let reads = false;
+          walkAST(ix, (n) => {
+            if (
+              n.kind === "VariableExpression" &&
+              copied.has((n as VariableExpression).name.toUpperCase())
+            ) {
+              reads = true;
+            }
+          });
+          return reads;
+        }),
+    );
+    return (bit && copied.has(target.name.toUpperCase())) || indexReads;
+  }
+
   /** The access steps of `v` after its root, in order. */
   private accessSteps(v: VariableExpression): AccessStep[] {
     return (
@@ -6922,6 +7010,31 @@ export class CodeGenerator {
    * writes its instance, and writes through a pointer parameter; a call on
    * an instance not held by value writes whatever its instance may be.
    */
+  /**
+   * The recorded effects of a library METHOD `method` calls: its block's (or
+   * the nearest library base's declaring it); undefined when not recorded or
+   * an override may run instead (not exact and the block may be extended).
+   */
+  private libraryMethodEffectsOf(
+    method: CalledMethod,
+  ): LibraryEffects | undefined {
+    let owner = method.owner?.toUpperCase();
+    for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+      if (
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === owner) ===
+        true
+      ) {
+        return undefined;
+      }
+      const effects = this.libraryMethodEffects.get(
+        `${owner}.${method.name.toUpperCase()}`,
+      );
+      if (effects !== undefined) return effects;
+      owner = this.libraryFBExtends.get(owner);
+    }
+    return undefined;
+  }
+
   private methodEffects(method: CalledMethod): BodyEffects {
     const aliased =
       !method.own &&
@@ -6934,6 +7047,16 @@ export class CodeGenerator {
       const decl = this.findMethodDeclaration(method.owner, method.name);
       const pointer =
         decl === undefined || this.hasPointerParameter(decl.varBlocks);
+      // A library METHOD whose archive records its effects
+      const recorded = this.libraryMethodEffectsOf(method);
+      if (recorded !== undefined) {
+        const instance = recorded.instance === true;
+        return {
+          reads: true,
+          writes: recorded.writes === true || pointer || (aliased && instance),
+          instance,
+        };
+      }
       return { reads: true, writes: aliased || pointer, instance: true };
     }
     const out: BodyEffects = { reads: true, writes: false, instance: false };
@@ -7152,7 +7275,36 @@ export class CodeGenerator {
         { name: fb.name, program: false },
       );
       out.reads ||= e.reads;
-      out.writes ||= e.writes;
+      // A getter storing into its instance changes what a later read gives
+      out.writes ||= e.writes || e.instance;
+    }
+    return out;
+  }
+
+  /** Each FUNCTION's and FUNCTION_BLOCK METHOD's effects (see CodeGenResult.pouEffects). */
+  private collectPouEffects(ast: CompilationUnit): Map<string, BodyEffects> {
+    const out = new Map<string, BodyEffects>();
+    for (const f of ast.functions) {
+      const upper = f.name.toUpperCase();
+      out.set(
+        upper,
+        this.bodyEffects(f.name, upper, f.varBlocks, f.body, [], undefined),
+      );
+    }
+    for (const fb of ast.functionBlocks) {
+      for (const m of fb.methods) {
+        out.set(
+          `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+          this.bodyEffects(
+            m.name,
+            `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+            m.varBlocks,
+            m.body,
+            this.memberBlocks(fb.name),
+            { name: fb.name, program: false },
+          ),
+        );
+      }
     }
     return out;
   }
@@ -7215,6 +7367,15 @@ export class CodeGenerator {
     // A library FUNCTION: only its parameters are known; one taking a pointer may write through it
     const lib = this.libraryFunctionDeclaration(name);
     if (lib !== undefined) {
+      // An archive recording the FUNCTION's effects
+      const recorded = this.libraryFunctions.get(upper)?.effects;
+      if (recorded !== undefined) {
+        return {
+          reads: recorded.reads === true,
+          writes:
+            recorded.writes === true || this.hasPointerParameter(lib.varBlocks),
+        };
+      }
       return this.hasPointerParameter(lib.varBlocks) ? any : none;
     }
     return any;
@@ -7354,7 +7515,11 @@ export class CodeGenerator {
     }
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
-        for (const n of decl.names) memberNames.delete(n.toUpperCase());
+        for (const n of decl.names) {
+          // A METHOD's VAR_INST is stored in the instance
+          if (block.blockType === "VAR_INST") memberNames.add(n.toUpperCase());
+          else memberNames.delete(n.toUpperCase());
+        }
       }
     }
     const func = { varBlocks, body };
@@ -7657,19 +7822,43 @@ export class CodeGenerator {
       }
     });
     // A copy-in of its own reads the variable: after every argument
-    const early = this.globalInOutCallWraps.has(call)
+    const wrapped = this.globalInOutCallWraps.has(call);
+    const early = wrapped
       ? values
       : values.filter((a) => call.arguments.indexOf(a) < last);
-    if (early.length === 0) return generate();
+    // A variable bound through an index or dereference before a later
+    // argument that may change what it names: bound first, in ST order
+    const earlyBound = wrapped
+      ? []
+      : call.arguments.filter(
+          (a, i) =>
+            i < last &&
+            passing.get(a) === false &&
+            a.inOutCopy !== true &&
+            a.value.kind === "VariableExpression" &&
+            a.value.unionMember !== true &&
+            this.readsToBind(a),
+        );
+    if (early.length === 0 && earlyBound.length === 0) return generate();
     const n = this.tempVarCounter++;
-    const decls = early.map((a, i) => {
-      const code = this.generateExpression(a.value);
+    const decls = call.arguments.flatMap((a, i) => {
       const name = `__sqa${n}_${i}`;
-      this.argumentSnapshots.set(a.value, name);
-      return `const auto ${name} = strucpp::iec_snapshot(${code});`;
+      if (early.includes(a)) {
+        const code = this.generateExpression(a.value);
+        this.argumentSnapshots.set(a.value, name);
+        return [`const auto ${name} = strucpp::iec_snapshot(${code});`];
+      }
+      if (earlyBound.includes(a)) {
+        const code = this.generateExpression(a.value);
+        this.argumentSnapshots.set(a.value, name);
+        return [`auto&& ${name} = ${code};`];
+      }
+      return [];
     });
     const body = generate();
-    for (const a of early) this.argumentSnapshots.delete(a.value);
+    for (const a of [...early, ...earlyBound]) {
+      this.argumentSnapshots.delete(a.value);
+    }
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
   }
 

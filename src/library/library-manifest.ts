@@ -22,9 +22,24 @@ import type { ReferenceKind } from "../frontend/ast.js";
  * uses these directly; library compilers for ordinary .st sources only
  * emit concrete IEC type names.
  */
+/**
+ * What a library POU's body does beyond its parameters, recorded by a
+ * compiler that knows it (present, possibly empty, when known): it reads or
+ * writes other state (a global, through a pointer), or (a METHOD) writes its
+ * own instance. Absent in older archives: a consumer then assumes what it
+ * did before (parameters only, unless a pointer is passed).
+ */
+export interface LibraryEffects {
+  reads?: true;
+  writes?: true;
+  instance?: true;
+}
+
 export interface LibraryFunctionEntry {
   /** Function name */
   name: string;
+  /** Effects beyond the parameters (see LibraryEffects). */
+  effects?: LibraryEffects;
   /** Return type name (concrete IEC type or generic — see above) */
   returnType: string;
   /** Length of a STRING(n) / WSTRING(n) result; absent in older archives. */
@@ -146,6 +161,8 @@ export interface LibraryVarType {
 export interface LibraryMethodEntry {
   /** Method name */
   name: string;
+  /** Effects beyond the parameters (see LibraryEffects). */
+  effects?: LibraryEffects;
   /** Return type (its `name` is the method's); absent for a method without one. */
   returnType?: LibraryVarType;
   /** VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT parameters in declaration order (the C++ parameter order). */
