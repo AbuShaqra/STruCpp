@@ -84,7 +84,7 @@ export class DocumentManager {
   /** Dialect compile options for the current selection; `{}` when none is set. */
   getDialectOptions(): Pick<
     Partial<CompileOptions>,
-    "dialect" | "features" | "pragmaDefines"
+    "dialect" | "features" | "pragmaDefines" | "strict"
   > {
     return dialectOptions(this.dialect);
   }

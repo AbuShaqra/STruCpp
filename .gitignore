@@ -3,6 +3,8 @@ node_modules/
 
 # Build output
 dist/
+# rebuild-libs.mjs emits dist/ here first, then moves it in file by file
+/dist.tmp-*/
 build/
 *.tsbuildinfo
 

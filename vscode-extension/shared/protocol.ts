@@ -83,6 +83,8 @@ export interface ExtensionSettings {
   features: string[] | null;
   /** Conditional-pragma defines (name → value, `''` for a bare name); null = none. */
   pragmaDefines: Record<string, string> | null;
+  /** Analyse and compile as `--strict` does. */
+  strict: boolean;
 }
 
 export const GetSettingsRequest = new RequestType<

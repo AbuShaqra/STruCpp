@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Autonomy®
 /**
  * Dialect selection supplied by the client (`strucpp.dialect`,
- * `strucpp.features` and `strucpp.pragmaDefines` settings).
+ * `strucpp.features`, `strucpp.pragmaDefines` and `strucpp.strict` settings).
  *
  * The client passes a whole profile object, never a file or folder: the
  * server reads no profile files. Validation is delegated to the compiler's
@@ -25,6 +25,8 @@ export interface DialectSettings {
   features?: string[];
   /** Conditional-pragma defines, name → value (`''` for a bare name). */
   pragmaDefines?: Record<string, string>;
+  /** Analyse and compile as `--strict` does. */
+  strict?: true;
 }
 
 export type DialectSettingsResult =
@@ -62,7 +64,11 @@ export function parseDialectSettings(
   dialect: unknown,
   features: unknown,
   pragmaDefines?: unknown,
+  strict?: unknown,
 ): DialectSettingsResult {
+  if (strict !== undefined && strict !== null && typeof strict !== "boolean") {
+    return { ok: false, message: "'strict' must be true or false" };
+  }
   const hasDialect = dialect !== undefined && dialect !== null;
   const hasFeatures = features !== undefined && features !== null;
   if (hasDialect && !isPlainObject(dialect)) {
@@ -100,13 +106,17 @@ export function parseDialectSettings(
   if (profile) settings.dialect = profile;
   if (overrides) settings.features = [...overrides];
   if (defines) settings.pragmaDefines = defines;
+  if (strict === true) settings.strict = true;
   return { ok: true, settings };
 }
 
 /** Compile options for a selection; empty (no `dialect` key) when nothing is set. */
 export function dialectOptions(
   settings: DialectSettings,
-): Pick<Partial<CompileOptions>, "dialect" | "features" | "pragmaDefines"> {
+): Pick<
+  Partial<CompileOptions>,
+  "dialect" | "features" | "pragmaDefines" | "strict"
+> {
   return {
     ...(settings.dialect ? { dialect: settings.dialect } : {}),
     ...(settings.features && settings.features.length > 0
@@ -115,5 +125,6 @@ export function dialectOptions(
     ...(settings.pragmaDefines && Object.keys(settings.pragmaDefines).length > 0
       ? { pragmaDefines: settings.pragmaDefines }
       : {}),
+    ...(settings.strict === true ? { strict: true } : {}),
   };
 }
