@@ -6988,7 +6988,7 @@ export class CodeGenerator {
         let f: (typeof fbs)[number] | undefined = fb;
         while (f !== undefined && !seen.includes(f) && seen.length < 32) {
           seen.push(f);
-          const base = f.extends?.toUpperCase();
+          const base: string | undefined = f.extends?.toUpperCase();
           f = fbs.find((g) => g.name.toUpperCase() === base);
         }
         return seen;
