@@ -47,6 +47,8 @@ describe("library function block methods", () => {
     expect(fb?.methods).toEqual([
       {
         name: "ADD",
+        // It stores into its own instance; nothing else
+        effects: { instance: true },
         returnType: { name: "ADD", type: "INT" },
         parameters: [
           { name: "K", type: "INT", direction: "input", initialValue: "3" },
@@ -55,7 +57,7 @@ describe("library function block methods", () => {
           { name: "ACC", type: "INT", direction: "inout" },
         ],
       },
-      { name: "INNER", parameters: [], visibility: "PROTECTED" },
+      { name: "INNER", effects: {}, parameters: [], visibility: "PROTECTED" },
     ]);
   });
 

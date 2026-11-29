@@ -1947,6 +1947,9 @@ export function compile(
     cppFiles: codeResult.cppFiles,
     cppCode: codeResult.cppCode,
     headerCode: codeResult.headerCode,
+    ...(codeResult.pouEffects !== undefined
+      ? { pouEffects: codeResult.pouEffects }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,

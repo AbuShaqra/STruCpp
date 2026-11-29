@@ -295,6 +295,15 @@ export interface CompileResult {
   /** Generated C++ header code */
   headerCode: string;
 
+  /**
+   * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   */
+  pouEffects?: Map<
+    string,
+    { reads: boolean; writes: boolean; instance: boolean }
+  >;
+
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;
 
