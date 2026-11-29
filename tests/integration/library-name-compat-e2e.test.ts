@@ -7,7 +7,8 @@
  * before; user declarations named like a C++ name a library declaration
  * takes (ROUND_, TRIM_, LT_, LT__L, LN_) build beside it. Also: a user block
  * extending a library block and implementing its interface, and a library
- * block member named like its renamed type. g++ and run.
+ * block member named like its renamed type, and the variables a REFERENCE
+ * TO ARRAY input binds. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -182,6 +183,20 @@ END_PROGRAM
       [lib],
     );
     expect(out).toBe("11 500 512");
+  });
+
+  it("binds a variable, a dereference and a parenthesized variable to a REFERENCE TO ARRAY input", () => {
+    const out = run(
+      `TYPE AR : ARRAY[0..2] OF INT; END_TYPE
+FUNCTION Inl : INT VAR_INPUT r : REFERENCE TO ARRAY[0..2] OF INT; END_VAR Inl := r[0] + r[1] + r[2]; END_FUNCTION
+PROGRAM Main
+VAR a : AR := [1, 2, 3]; p : REF_TO AR; s, s2, s3 : INT; END_VAR
+p := REF(a); s := Inl(a); s2 := Inl(p^); s3 := Inl((a));
+END_PROGRAM
+`,
+      ["S", "S2", "S3"],
+    );
+    expect(out).toBe("6 6 6");
   });
 
   it("names a library block's member like its type renamed in C++", () => {

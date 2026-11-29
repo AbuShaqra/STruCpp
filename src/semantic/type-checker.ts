@@ -901,6 +901,16 @@ const MEMBER_KIND: Partial<Record<VarBlock["blockType"], MemberKind>> = {
   VAR_IN_OUT: "inout",
 };
 
+/** Argument kinds that are values, never a variable a REFERENCE TO input could refer to. */
+const REFERENCE_VALUE_KINDS: ReadonlySet<string> = new Set([
+  "RefExpression",
+  "LiteralExpression",
+  "ArrayLiteralExpression",
+  "BinaryExpression",
+  "UnaryExpression",
+  "NewExpression",
+]);
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
@@ -13077,6 +13087,23 @@ export class TypeChecker {
           ? inputs[i]
           : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
+      // A value, not a variable, for a REFERENCE TO ARRAY: nothing to refer to
+      if (
+        REFERENCE_VALUE_KINDS.has(arg.value.kind) &&
+        input.type.referenceKind === "reference_to" &&
+        (input.type.referenceChain?.length ?? 1) === 1 &&
+        this.ast !== undefined &&
+        resolveArrayShape(input.type, this.ast) !== undefined
+      ) {
+        const span = arg.value.sourceSpan;
+        this.addError(
+          `REFERENCE TO input '${input.name}' needs a variable to refer to, not an expression`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
       const array = this.arrayReferenceBinding(input.type, arg.value, scope);
       if (array !== undefined) {
         if (array !== "ok") {

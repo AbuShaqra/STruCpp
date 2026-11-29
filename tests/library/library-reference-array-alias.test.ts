@@ -80,6 +80,21 @@ END_FUNCTION
     ]);
   });
 
+  it("refuses a value bound to it as an input, as to the inline form; a variable binds", () => {
+    const msg =
+      "REFERENCE TO input 'r' needs a variable to refer to, not an expression";
+    expect(
+      errorsOf(`TYPE AR : ARRAY[0..2] OF INT; END_TYPE
+FUNCTION Inl : INT VAR_INPUT r : REFERENCE TO ARRAY[0..2] OF INT; END_VAR Inl := r[0]; END_FUNCTION
+PROGRAM Main
+VAR a : AR; p : REF_TO AR; o : INT; END_VAR
+o := Sum3(REF(a)) + Inl(REF(a)) + Inl([1, 2, 3]);
+p := REF(a); o := Sum3(a) + Inl(p^) + Sum3((a));
+END_PROGRAM
+`),
+    ).toEqual([`5: ${msg}`, `5: ${msg}`, `5: ${msg}`]);
+  });
+
   it("keeps a consumer's own TYPE of the name", () => {
     expect(
       errorsOf(`TYPE RA : INT; END_TYPE
