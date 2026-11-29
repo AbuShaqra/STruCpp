@@ -748,4 +748,13 @@ describe("recheck of the review fixes", () => {
     expect(diags(src, MODES.strict).errors).toEqual([message]);
     expect(diags(src, MODES.iec3).errors).toContain(message);
   });
+  it("names the conversion of a refused LDATE TYPE default under iec-3 and --strict as the default warning does", () => {
+    const src =
+      "TYPE TD : DATE := LDATE#2020-01-01; END_TYPE\n" + main("t : TD;", "");
+    const message =
+      "1:19: Cannot assign LDATE to TD without a conversion; use LDATE_TO_DATE";
+    expect(diags(src).warnings).toEqual([message]);
+    expect(diags(src, MODES.iec3).errors).toEqual([message]);
+    expect(diags(src, MODES.strict).errors).toEqual([message]);
+  });
 });

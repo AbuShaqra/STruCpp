@@ -2481,9 +2481,9 @@ export class TypeChecker {
           );
           return;
         }
-        const narrowing = `${from}_TO_${to}`;
+        // Refused where the default warns (a TYPE default): with the conversion the warning names
         refuse(
-          `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}${this.stdRegistry?.resolveConversion(narrowing) !== undefined ? ` without a conversion; use ${narrowing}` : ""}`,
+          `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}${typeDefault ? ` without a conversion; use ${from}_TO_${to}` : ""}`,
         );
       }
       return;
