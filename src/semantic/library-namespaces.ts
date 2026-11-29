@@ -163,7 +163,15 @@ export function lowerLibraryNamespaces(
   };
 
   const none: ReadonlySet<string> = new Set();
-  const lowerNode = (node: ASTNode, locals: ReadonlySet<string>): void => {
+  /**
+   * `bound`: an inline ARRAY bound, where a `LIST.K` naming a constant of the
+   * sources stays as written; only a name a library declares is lowered.
+   */
+  const lowerNode = (
+    node: ASTNode,
+    locals: ReadonlySet<string>,
+    bound = false,
+  ): void => {
     walkAST(node, (n) => {
       switch (n.kind) {
         case "FunctionCallExpression": {
@@ -191,9 +199,20 @@ export function lowerLibraryNamespaces(
           ) {
             break;
           }
+          const upper = first.toUpperCase();
+          if (
+            bound &&
+            (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
+              declared.has(upper) ||
+              locals.has(upper))
+          ) {
+            break;
+          }
           const bare = resolve(v.name, first, v.sourceSpan, locals);
           if (bare === undefined) break;
           v.name = bare;
+          const library = owner.get(upper);
+          if (library !== undefined) v.libraryQualified = library;
           v.fieldAccess = v.fieldAccess.slice(1);
           if (v.accessChain !== undefined) {
             const rest = v.accessChain.slice(1);
@@ -214,6 +233,11 @@ export function lowerLibraryNamespaces(
             if (m === null) continue;
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none);
             if (bare !== undefined) t[key] = `${m[1] ?? ""}${bare}`;
+          }
+          // An inline ARRAY's bounds the AST builder left unresolved
+          for (const dim of t.unresolvedArray?.dimensions ?? []) {
+            lowerNode(dim.start, locals, true);
+            lowerNode(dim.end, locals, true);
           }
           break;
         }

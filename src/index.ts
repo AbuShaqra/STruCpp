@@ -55,7 +55,10 @@ import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
-import { resolveArrayBounds } from "./semantic/array-bounds.js";
+import {
+  libraryConstantTable,
+  resolveArrayBounds,
+} from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
@@ -1405,13 +1408,7 @@ function runPipeline(
       ...resolveArrayBounds(
         ast,
         mergedOptions.globalConstants ?? {},
-        new Map(
-          (mergedOptions.libraries ?? []).flatMap((a) =>
-            (a.manifest.globals ?? [])
-              .filter((g) => g.constant === true)
-              .map((g) => [g.name.toUpperCase(), g.value] as const),
-          ),
-        ),
+        libraryConstantTable(mergedOptions.libraries ?? []),
       ),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
@@ -1569,8 +1566,13 @@ function runPipeline(
     let tables: SymbolTables | undefined;
     if (allArchives.length > 0) {
       tables = new SymbolTables();
+      const shared = new Set(
+        [...libraryConstantTable(allArchives)]
+          .filter(([, c]) => c.shared)
+          .map(([name]) => name),
+      );
       for (const archive of allArchives) {
-        registerLibrarySymbols(archive.manifest, tables);
+        registerLibrarySymbols(archive.manifest, tables, shared);
       }
     }
     // Register global constants in symbol tables

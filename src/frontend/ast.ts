@@ -1021,6 +1021,13 @@ export interface VariableExpression extends TypedNode {
    * its context is the global's own enumeration, STRUCT, FB or ARRAY type.
    */
   libraryGlobal?: true;
+  /** Set when written as `NS.name` with a library namespace, which was removed: that library's name. */
+  libraryQualified?: string;
+  /**
+   * Set by the type checker on a CASE label naming a library constant whose
+   * archive records its value: codegen compares the selector with it.
+   */
+  caseLibraryConstant?: true;
 }
 
 /**

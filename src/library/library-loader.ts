@@ -570,10 +570,13 @@ function structAliasOf<T>(
 /**
  * Register a library's symbols into the compiler's symbol tables.
  * This makes library functions, FBs, and types available for semantic analysis.
+ * `sharedNames` (upper-case) are names several loaded libraries declare: a
+ * constant of one is registered without its recorded value.
  */
 export function registerLibrarySymbols(
   manifest: LibraryManifest,
   symbolTables: SymbolTables,
+  sharedNames: ReadonlySet<string> = new Set(),
 ): void {
   // Register functions
   for (const fn of manifest.functions) {
@@ -869,7 +872,9 @@ export function registerLibrarySymbols(
           names: [g.name],
           type: globalType,
           // An integer constant's recorded value
-          ...(g.constant === true && typeof g.value === "number"
+          ...(g.constant === true &&
+          typeof g.value === "number" &&
+          !sharedNames.has(g.name.toUpperCase())
             ? {
                 initialValue: {
                   kind: "LiteralExpression" as const,
