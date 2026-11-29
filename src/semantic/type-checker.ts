@@ -9391,18 +9391,34 @@ export class TypeChecker {
     const fit =
       referent === undefined ? undefined : this.addressFitOf(referent);
     if (fit === undefined || fit === "wide") return false;
+    if (target.kind !== "VariableExpression") return false;
     const source = addressSource(
       value,
       (name) => this.findUserFunction(name) !== undefined,
       this.isPointerRead,
     );
-    if (source === undefined || target.kind !== "VariableExpression") {
-      return false;
+    let what = source === undefined ? undefined : `${source.op}()`;
+    if (source?.op === "ADR" && this.userAddressFunction()) return false;
+    // A POINTER TO or REF_TO variable's value: an address as well
+    let v = value;
+    while (v.kind === "ParenthesizedExpression") v = v.expression;
+    if (what === undefined && v.kind === "VariableExpression") {
+      const declared = this.declaredVariableType(v, scope);
+      const type =
+        declared === undefined
+          ? undefined
+          : resolveAccessType(declared, v, this.accessLookup);
+      if (
+        type !== undefined &&
+        (type.referenceKind === "pointer_to" || type.referenceKind === "ref_to")
+      ) {
+        what = `a ${type.referenceKind === "pointer_to" ? "POINTER TO" : "REF_TO"} value`;
+      }
     }
-    if (source.op === "ADR" && this.userAddressFunction()) return false;
+    if (what === undefined) return false;
     const name = [target.name, ...target.fieldAccess].join(".");
     this.addError(
-      `'${name}' is a REFERENCE TO: assigning ${source.op}() to it writes the address into what it refers to; rebind it with REF=`,
+      `'${name}' is a REFERENCE TO: assigning ${what} to it writes the address into what it refers to; rebind it with REF=`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
