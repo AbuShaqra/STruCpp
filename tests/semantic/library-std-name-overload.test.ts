@@ -42,7 +42,8 @@ describe.skipIf(!libsAvailable)("library FUNCTION of a standard name", () => {
           options,
         );
         expect(r.errors).toEqual([]);
-        expect(r.cppCode).toContain("Y = ROUND(X, 2);");
+        // Emitted as ROUND_: the runtime declares ROUND
+        expect(r.cppCode).toContain("Y = ROUND_(X, 2);");
       });
 
       it("keeps the standard ROUND for one argument", () => {
