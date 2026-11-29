@@ -999,8 +999,15 @@ export class ASTBuilder {
    */
   buildSingleTypeDeclaration(node: CstNode): TypeDeclaration {
     const children = node.children as CstChildren;
-    const [nameToken, baseToken] = getAllTokens(children.Identifier);
+    const [nameToken, baseToken, qualifiedBase] = getAllTokens(
+      children.Identifier,
+    );
     const name = nameToken?.image ?? "";
+    // `EXTENDS NS.ST`: the namespace and the STRUCT
+    const baseName =
+      children.Dot !== undefined && qualifiedBase !== undefined
+        ? `${baseToken?.image ?? ""}.${qualifiedBase.image}`
+        : baseToken?.image;
     const extendsToken = getFirstToken(children.EXTENDS);
     // `TYPE X STRUCT` without the colon (feature type_colon_optional).
     const colonlessStruct = children.Colon
@@ -1033,7 +1040,7 @@ export class ASTBuilder {
             extends: {
               kind: "TypeReference" as const,
               sourceSpan: tokenToSourceSpan(baseToken),
-              name: baseToken.image,
+              name: baseName ?? baseToken.image,
               isReference: false,
               referenceKind: "none" as const,
             },
