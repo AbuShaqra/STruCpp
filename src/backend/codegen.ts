@@ -5950,10 +5950,14 @@ export class CodeGenerator {
     }
 
     const target = this.generateLvalue(stmt.target);
-    const value = this.ltimeIntoTime(
-      this.temporalBase(stmt.target),
-      stmt.value,
-      this.generateExpression(stmt.value),
+    const value = this.shortIntoLongPointee(
+      stmt.target,
+      this.temporalBase(stmt.value),
+      this.ltimeIntoTime(
+        this.temporalBase(stmt.target),
+        stmt.value,
+        this.generateExpression(stmt.value),
+      ),
     );
 
     // An ARRAY[*] parameter stored whole: its elements, not the view
@@ -8968,6 +8972,29 @@ export class CodeGenerator {
    * An LTIME stored in a TIME (a timer's PT takes an LTIME preset): the
    * value truncated to ms and wrapped to 32 bits. Otherwise `code` unchanged.
    */
+  /**
+   * TIME, DATE, TOD or DT stored through a pointer to its long form (`p^ :=
+   * t`, `fb(t => p^)`): the raw 64-bit value in the long form's unit.
+   */
+  private shortIntoLongPointee(
+    target: Expression,
+    from: string | undefined,
+    code: string,
+  ): string {
+    if (
+      target.kind !== "VariableExpression" ||
+      !this.endsWithDereference(target)
+    ) {
+      return code;
+    }
+    const to = this.temporalBase(target);
+    return from !== undefined &&
+      ["TIME", "DATE", "TOD", "DT"].includes(from) &&
+      to === `L${from}`
+      ? `strucpp::iec_long_value(static_cast<strucpp::IecTemporal32<strucpp::IEC_KIND_${from}>>(${code}))`
+      : code;
+  }
+
   private ltimeIntoTime(
     targetType: string | undefined,
     value: Expression,
@@ -12816,6 +12843,14 @@ export class CodeGenerator {
             this.temporalBase(arg.value) === "TIME"
           ) {
             source = `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${source}))`;
+          }
+          // A TIME (or date and time kind) output into a long form's `p^`
+          if (out !== undefined && (out.referenceKind ?? "none") === "none") {
+            source = this.shortIntoLongPointee(
+              arg.value,
+              canonicalElementaryName(this.elementaryThroughAliases(out.name)),
+              source,
+            );
           }
           this.emitCaptureToLvalue(
             arg.value,
