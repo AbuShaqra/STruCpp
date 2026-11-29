@@ -16779,9 +16779,6 @@ export class TypeChecker {
   ): boolean {
     if (targetType.typeKind !== "elementary") return false;
     const bare = unparenthesized(value);
-    if (bare.kind === "BinaryExpression" && this.refusedPowers.has(bare)) {
-      return true;
-    }
     // `v := p^` is typed by what the pointer reaches (dereferencedValueType)
     const valueType =
       this.strictExprType(value) ?? this.dereferencedStores.get(value);
@@ -16792,6 +16789,15 @@ export class TypeChecker {
     if (t === v) return false;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
+    // `k := w ** b`: a bit string into a number repeats the refused base of **
+    if (
+      bare.kind === "BinaryExpression" &&
+      this.refusedPowers.has(bare) &&
+      vKind === "bit" &&
+      (tKind === "int" || tKind === "real")
+    ) {
+      return true;
+    }
 
     // Row f: an integer where a duration is expected.
     if ((t === "TIME" || t === "LTIME") && vKind === "int") {
