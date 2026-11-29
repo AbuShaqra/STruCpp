@@ -25,6 +25,10 @@ import type {
   ArrayLiteralExpression,
   CompilationUnit,
   Expression,
+  FunctionDeclaration,
+  MethodDeclaration,
+  PropertyDeclaration,
+  TypeReference,
   VarBlock,
   VarDeclaration,
 } from "./ast.js";
@@ -60,7 +64,6 @@ export function applyTypeDefaults(
     aliasTargets,
     arrays: new Map(library?.arrays ?? []),
     subrangeLows: new Map(library?.subrangeLows ?? []),
-    libraryArrays: new Set(library?.arrays?.keys() ?? []),
   };
   for (const td of unit.types) {
     const key = td.name.toUpperCase();
@@ -68,7 +71,6 @@ export function applyTypeDefaults(
     aliasTargets.delete(key);
     shapes.arrays.delete(key);
     shapes.subrangeLows.delete(key);
-    shapes.libraryArrays.delete(key);
   }
 
   for (const td of unit.types) {
@@ -125,6 +127,32 @@ export function applyTypeDefaults(
         block.blockType !== "VAR_EXTERNAL" && block.blockType !== "VAR_IN_OUT"
       );
     }
+    // A FUNCTION, METHOD or PROPERTY result of an array type: no declaration holds it
+    if (
+      node.kind === "FunctionDeclaration" ||
+      node.kind === "MethodDeclaration" ||
+      node.kind === "PropertyDeclaration"
+    ) {
+      const pou = node as
+        | FunctionDeclaration
+        | MethodDeclaration
+        | PropertyDeclaration;
+      const type =
+        pou.kind === "PropertyDeclaration" ? pou.type : pou.returnType;
+      if (
+        type !== undefined &&
+        (type.referenceKind ?? "none") === "none" &&
+        pou.resultDefault === undefined
+      ) {
+        const shape = typeArrayShape(type, shapes);
+        const fill =
+          shape === undefined
+            ? undefined
+            : arrayFill(shape, shapes, pou.sourceSpan);
+        if (fill !== undefined) pou.resultDefault = fill;
+      }
+      return true;
+    }
     if (node.kind !== "VarDeclaration") return true;
 
     const decl = node as VarDeclaration;
@@ -161,19 +189,6 @@ interface TypeShapes {
   arrays: Map<string, ArrayShape>;
   /** Lower bound of each subrange TYPE with an integer-literal bound. */
   subrangeLows: Map<string, Expression>;
-  /** The ARRAY types of {@link arrays} a library declares. */
-  libraryArrays: Set<string>;
-}
-
-/** The type `typeName` ends at through aliases, upper-cased. */
-function resolveName(typeName: string, shapes: TypeShapes): string {
-  let current = typeName.toUpperCase();
-  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
-    const target = shapes.aliasTargets.get(current);
-    if (target === undefined || target === current) return current;
-    current = target;
-  }
-  return current;
 }
 
 export interface ArrayShape {
@@ -226,7 +241,14 @@ function declArrayShape(
   decl: VarDeclaration,
   shapes: TypeShapes,
 ): ArrayShape | undefined {
-  const t = decl.type;
+  return typeArrayShape(decl.type, shapes);
+}
+
+/** The array shape of a type: inline `ARRAY[..] OF T` or a named ARRAY type without a default of its own. */
+function typeArrayShape(
+  t: TypeReference,
+  shapes: TypeShapes,
+): ArrayShape | undefined {
   if (t.arrayDimensions !== undefined) {
     if (
       t.elementTypeName === undefined ||
@@ -302,13 +324,6 @@ function arrayFill(
   if (shape.dims.length > 3) return undefined;
   const element = elementDefault(shape.element, shapes, span, depth);
   if (element === undefined) return undefined;
-  // An element of a library ARRAY type: the checker does not know its shape
-  if (
-    element.kind === "ArrayLiteralExpression" &&
-    shapes.libraryArrays.has(resolveName(shape.element, shapes))
-  ) {
-    return undefined;
-  }
   return {
     kind: "ArrayLiteralExpression",
     sourceSpan: span,

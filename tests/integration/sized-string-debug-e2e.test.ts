@@ -5,7 +5,7 @@
  * (g++): program locals, an ARRAY OF STRING(n), list and CONFIGURATION
  * globals are leaves (LEAF_FLAG_SIZED_STRING); a read shows the value, a soft
  * write and a force store at most n characters and leave the neighbouring
- * variable alone; the map carries `maxLength`.
+ * variable alone; the map carries `maxLength`. The same under STRUCPP_THREADED.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -73,8 +73,9 @@ describe.skipIf(!hasGpp)("STRING(n) leaves in the debug table", () => {
     expect(result.debugTableCpp).toContain("uint16_t debug_string_capacity(");
   });
 
-  it("reads, writes and forces within the declared length", () => {
-    const dir = path.join(tempDir, "sized");
+  /** Build the program with its debug table (with `flags`), run it, return what it prints. */
+  const buildAndRun = (name: string, flags: string): string => {
+    const dir = path.join(tempDir, name);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);
     fs.writeFileSync(path.join(dir, "generated.cpp"), result.cppCode);
@@ -133,19 +134,27 @@ int main() {
     );
     const bin = path.join(dir, "sized");
     execSync(
-      `g++ -std=${CXX_STD} -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" -o "${bin}" ` +
+      `g++ -std=${CXX_STD} ${flags} -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" -o "${bin}" ` +
         ["main.cpp", "generated.cpp", "generated_debug.cpp"]
           .map((f) => `"${path.join(dir, f)}"`)
           .join(" "),
       { encoding: "utf-8" },
     );
-    const out = execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
-    expect(out).toBe(
-      [
-        "hello|cd|cfg|list|qq|",
-        "126 10 77 a much lon|xyz|cd|confi|",
-        "126 10 77 forced val|4 88",
-      ].join("\n"),
+    return execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
+  };
+  const expected = [
+    "hello|cd|cfg|list|qq|",
+    "126 10 77 a much lon|xyz|cd|confi|",
+    "126 10 77 forced val|4 88",
+  ].join("\n");
+
+  it("reads, writes and forces within the declared length", () => {
+    expect(buildAndRun("sized", "")).toBe(expected);
+  });
+
+  it("does the same under STRUCPP_THREADED (globals behind their locks)", () => {
+    expect(buildAndRun("sized-threaded", "-DSTRUCPP_THREADED -pthread")).toBe(
+      expected,
     );
   });
 });
