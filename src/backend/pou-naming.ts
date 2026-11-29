@@ -73,7 +73,11 @@ export function libraryCppNames(
         functions.set(upper, m.name.toUpperCase());
       }
     }
-    for (const entry of [...m.functionBlocks, ...m.types]) {
+    for (const entry of [
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+    ]) {
       if (entry.cppName !== undefined) types.add(entry.name.toUpperCase());
     }
     for (const t of m.types) {
@@ -142,6 +146,9 @@ export function archivesWithCppNames(
         types: m.types.map(entry),
         ...(m.globals !== undefined
           ? { globals: m.globals.map((g) => mapTypes(g) as typeof g) }
+          : {}),
+        ...(m.interfaces !== undefined
+          ? { interfaces: m.interfaces.map(entry) }
           : {}),
       },
     };

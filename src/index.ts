@@ -354,7 +354,12 @@ function shakeLibraryChunks(
     }
     // A declaration emitted under its `cppName` is also reached by its declared name.
     const m = archive.manifest;
-    for (const decl of [...m.functions, ...m.functionBlocks, ...m.types]) {
+    for (const decl of [
+      ...m.functions,
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+    ]) {
       const upper = decl.name.toUpperCase();
       const target =
         decl.cppName !== undefined

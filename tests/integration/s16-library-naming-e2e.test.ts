@@ -5,7 +5,9 @@
  * ADD_TIME, TYPEs LT/GT/LE, a FUNCTION_BLOCK SUB, a global LN) emitted as
  * NAME_ and used bare and through the namespace; calls qualified by a
  * library namespace call its FUNCTION of a standard function's name, bare
- * calls keep the standard one. g++ and run.
+ * calls keep the standard one. Library INTERFACEs: implemented by library
+ * and user blocks, extended, with properties, called through, bare and
+ * through the namespace. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -26,6 +28,7 @@ function library(name: string, ns: string, source: string): StlibArchive {
     namespace: "strucpp",
     stNamespace: ns,
     dependencies: BUNDLED,
+    features: ["+property", "+fb_property"],
   });
   expect(lib.errors).toEqual([]);
   return loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
@@ -57,6 +60,52 @@ FUNCTION LIMIT : INT VAR_INPUT mn : INT; v : INT; mx : INT; END_VAR LIMIT := 66;
 FUNCTION MAX : INT VAR_INPUT a : INT; b : INT; END_VAR MAX := 88; END_FUNCTION
 `;
 
+const INTERFACES = `INTERFACE I_Base
+METHOD Get : INT
+END_METHOD
+END_INTERFACE
+INTERFACE I_C EXTENDS I_Base
+METHOD Bump : INT
+END_METHOD
+PROPERTY Val : INT
+GET
+END_GET
+SET
+END_SET
+END_PROPERTY
+END_INTERFACE
+FUNCTION_BLOCK LC IMPLEMENTS I_C
+VAR n : INT; END_VAR
+METHOD Get : INT Get := n * 3; END_METHOD
+METHOD Bump : INT
+n := n + 1;
+Bump := n;
+END_METHOD
+PROPERTY Val : INT
+GET Val := n; END_GET
+SET n := Val; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION Twice : INT
+VAR_INPUT i : I_C; END_VAR
+Twice := i.Bump() + i.Bump();
+END_FUNCTION
+`;
+
+const USER_BLOCKS = `FUNCTION_BLOCK UC IMPLEMENTS I_C
+VAR n : INT := 10; END_VAR
+METHOD Get : INT Get := 1; END_METHOD
+METHOD Bump : INT Bump := n; END_METHOD
+PROPERTY Val : INT
+GET Val := n; END_GET
+SET n := Val; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK UX EXTENDS LC
+METHOD Bump : INT Bump := 500; END_METHOD
+END_FUNCTION_BLOCK
+`;
+
 describe.skipIf(!hasGpp)("library names like runtime functions — e2e", () => {
   let tempDir: string;
   let pchPath: string;
@@ -75,7 +124,7 @@ describe.skipIf(!hasGpp)("library names like runtime functions — e2e", () => {
     const result = compile(source, {
       headerFileName: "generated.hpp",
       libraries: [...BUNDLED, ...libraries],
-      features: ["+library_namespaces"],
+      features: ["+library_namespaces", "+property", "+fb_property"],
     });
     expect(result.errors.map((e) => e.message)).toEqual([]);
     return compileAndRunStandalone({
@@ -148,6 +197,41 @@ END_PROGRAM
       [library("rn3", "NSW", STD)],
     );
     expect(out).toBe("3 103 3 55 12 42 10 66 2 88");
+  });
+
+  it("calls through a library interface: library and user implementers, bases, properties", () => {
+    const out = run(
+      `${USER_BLOCKS}
+PROGRAM Main
+VAR a : LC; u : UC; x : UX; i : I_C; j : I_Base;
+  o : INT; p : INT; q : INT; r : INT; s : INT; t : INT; END_VAR
+i := a;
+o := i.Bump() + i.Bump() * 10;
+i.Val := 7; j := i; p := j.Get();
+i := u; q := i.Bump() + i.Val;
+i := x; r := i.Bump();
+s := Twice(a);
+j := u; t := j.Get();
+END_PROGRAM
+`,
+      ["O", "P", "Q", "R", "S", "T"],
+      [library("ri1", "NSI", INTERFACES)],
+    );
+    expect(out).toBe("21 21 20 500 17 1");
+  });
+
+  it("names a library interface through the namespace", () => {
+    const out = run(
+      `PROGRAM Main
+VAR a : NSI.LC; i : NSI.I_C; j : NSI.I_Base; o : INT; p : INT; END_VAR
+i := a; o := i.Bump();
+j := i; p := j.Get() + NSI.Twice(a);
+END_PROGRAM
+`,
+      ["O", "P"],
+      [library("ri2", "NSI", INTERFACES)],
+    );
+    expect(out).toBe("1 8");
   });
 
   it("a library FUNCTION of a standard function's name: the call that fits only it calls it", () => {
