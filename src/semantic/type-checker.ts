@@ -11188,6 +11188,22 @@ export class TypeChecker {
   /** The scope of the POU whose initial values are being checked. */
   private initializerScope: Scope | undefined;
 
+  /** The inputs SEL or MUX `value` may return as is, through nested SEL and MUX calls too. */
+  private selectedInputs(value: Expression, depth = 0): Expression[] {
+    const selection = unparenthesized(value);
+    if (
+      depth > 32 ||
+      selection.kind !== "FunctionCallExpression" ||
+      !["SEL", "MUX"].includes(selection.functionName.toUpperCase())
+    ) {
+      return [];
+    }
+    return (this.realPowerOperands(selection) ?? []).flatMap((input) => {
+      const inner = this.selectedInputs(input, depth + 1);
+      return inner.length > 0 ? inner : [input];
+    });
+  }
+
   /** Stored values (statements, initial values) an LTIME into TIME converts in. */
   private ltimeStores = new WeakSet<Expression>();
   /** FB outputs captured with `=>`, which codegen converts from LTIME into TIME. */
@@ -11209,15 +11225,9 @@ export class TypeChecker {
     }
     this.warnConstantOverflow(targetType, value);
     // SEL or MUX returns one of its inputs as is: a constant input stored here wraps as itself
-    const selection = unparenthesized(value);
-    if (
-      selection.kind === "FunctionCallExpression" &&
-      ["SEL", "MUX"].includes(selection.functionName.toUpperCase())
-    ) {
-      for (const input of this.realPowerOperands(selection) ?? []) {
-        this.warnConstantOverflow(targetType, input);
-        this.refuseNegativeIntoUnsigned(targetType, input);
-      }
+    for (const input of this.selectedInputs(value)) {
+      this.warnConstantOverflow(targetType, input);
+      this.refuseNegativeIntoUnsigned(targetType, input);
     }
     if (
       targetType !== undefined &&
@@ -16822,12 +16832,12 @@ export class TypeChecker {
     if (t === v) return false;
     const tKind = strictKind(t);
     const vKind = strictKind(v);
-    // `k := w ** b`: a bit string into a number repeats the refused base of **
+    // `k := w ** b`: the bit string into the DINT or REAL the refused base of ** names
     if (
       bare.kind === "BinaryExpression" &&
       this.refusedPowers.has(bare) &&
       vKind === "bit" &&
-      (tKind === "int" || tKind === "real")
+      (t === "DINT" || t === "REAL")
     ) {
       return true;
     }
