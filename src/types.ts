@@ -162,6 +162,13 @@ export interface CompileOptions {
    * it: an archive's chunks and manifest are keyed by the declared names.
    */
   cppNamesAsDeclared?: boolean;
+
+  /**
+   * The C++ names of this unit's own POUs and types that do not keep their
+   * name, by upper-cased name, in place of the rule for user code. The library
+   * compiler sets it to emit the declarations its manifest records a `cppName` for.
+   */
+  ownCppNames?: Readonly<Record<string, string>>;
 }
 
 /**

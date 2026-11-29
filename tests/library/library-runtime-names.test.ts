@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Library declarations named like a runtime function: the archive records
- * their C++ name (`cppName`) and emits them as NAME_, a consumer refers to
- * them by it, and an archive without `cppName` is read as before. A call
+ * Library declarations that cannot keep their name in C++: the archive
+ * records their C++ name (`cppName`) and emits them as NAME__L, a consumer
+ * refers to them by it, and an archive without `cppName` is read as before. A
+ * library FUNCTION that overloads the runtime's keeps its name. A call
  * qualified by a library namespace calls that library's FUNCTION.
  */
 import { describe, it, expect } from "vitest";
@@ -66,24 +67,35 @@ describe("library declarations named like a runtime function", () => {
     const m = library(LIB).manifest;
     const cpp = (list: Array<{ name: string; cppName?: string }>) =>
       Object.fromEntries(list.map((e) => [e.name, e.cppName]));
-    expect(cpp(m.types)).toEqual({ LT: "LT_", GT: "GT_" });
+    expect(cpp(m.types)).toEqual({ LT: "LT__L", GT: "GT__L" });
     expect(cpp(m.functions)).toEqual({
-      ADD_TIME: "ADD_TIME_",
+      ADD_TIME: "ADD_TIME__L",
       PLAIN: undefined,
     });
-    expect(cpp(m.functionBlocks)).toEqual({ SUB: "SUB_" });
+    expect(cpp(m.functionBlocks)).toEqual({ SUB: "SUB__L" });
     // Member and parameter types keep the declared name
     expect(m.functionBlocks[0]!.inputs[0]!.type).toBe("LT");
     expect(m.functions.find((f) => f.name === "PLAIN")!.returnType).toBe("LT");
   });
 
-  it("emits them as NAME_, chunks named by the C++ name", () => {
+  it("emits them as NAME__L, chunks named by the C++ name", () => {
     const a = library(LIB);
     const names = a.chunks.map((c) => c.name).sort();
-    expect(names).toEqual(["ADD_TIME_", "GT_", "LT_", "PLAIN", "SUB_"]);
-    const sub = a.chunks.find((c) => c.name === "SUB_")!;
-    expect(sub.deps).toEqual([{ library: "rn", name: "LT_" }]);
-    expect(sub.header).toMatch(/class SUB_\b/);
+    expect(names).toEqual(["ADD_TIME__L", "GT__L", "LT__L", "PLAIN", "SUB__L"]);
+    const sub = a.chunks.find((c) => c.name === "SUB__L")!;
+    expect(sub.deps).toEqual([{ library: "rn", name: "LT__L" }]);
+    expect(sub.header).toMatch(/class SUB__L\b/);
+  });
+
+  it("takes a C++ name no declaration of the library has", () => {
+    const m = library(
+      `TYPE LT : STRUCT a : INT; END_STRUCT; END_TYPE
+TYPE LT__L : STRUCT b : INT; END_STRUCT; END_TYPE`,
+    ).manifest;
+    expect(m.types.map((t) => [t.name, t.cppName])).toEqual([
+      ["LT", "LT__L_"],
+      ["LT__L", undefined],
+    ]);
   });
 
   it("emits a library without such names as before: no cppName", () => {
@@ -108,9 +120,9 @@ END_PROGRAM
       features: ["+library_namespaces"],
     });
     expect(r.errors).toEqual([]);
-    expect(r.headerCode).toMatch(/\bLT_ S\b/);
-    expect(r.headerCode).toMatch(/\bSUB_ F\b/);
-    expect(r.cppCode).toContain("ADD_TIME_(");
+    expect(r.headerCode).toMatch(/\bLT__L S\b/);
+    expect(r.headerCode).toMatch(/\bSUB__L F\b/);
+    expect(r.cppCode).toContain("ADD_TIME__L(");
     // The standard LT keeps its name
     expect(r.cppCode).toMatch(/\bLT\(/);
   });
@@ -126,22 +138,55 @@ END_PROGRAM
     const archive = library(LIB);
     const [view] = archivesWithCppNames([archive], libraryCppNames([archive]));
     const m = view!.manifest;
-    expect(m.functionBlocks[0]!.name).toBe("SUB_");
-    expect(m.functionBlocks[0]!.inputs[0]!.type).toBe("LT_");
+    expect(m.functionBlocks[0]!.name).toBe("SUB__L");
+    expect(m.functionBlocks[0]!.inputs[0]!.type).toBe("LT__L");
     expect(m.functions.map((f) => f.name).sort()).toEqual([
-      "ADD_TIME_",
+      "ADD_TIME__L",
       "PLAIN",
     ]);
-    expect(m.functions.find((f) => f.name === "PLAIN")!.returnType).toBe("LT_");
+    expect(m.functions.find((f) => f.name === "PLAIN")!.returnType).toBe(
+      "LT__L",
+    );
     // The archive itself is untouched
     expect(archive.manifest.functionBlocks[0]!.name).toBe("SUB");
   });
 
   it("renames a call of a standard function's name only when it resolves to the library's", () => {
     const lib = library(
-      `FUNCTION LIMIT : INT VAR_INPUT a : INT; END_VAR LIMIT := a + 1000; END_FUNCTION`,
+      `FUNCTION ADD_TIME : TIME VAR_INPUT a : TIME; END_VAR ADD_TIME := a; END_FUNCTION
+FUNCTION SUB_TIME : TIME VAR_INPUT a : TIME; b : TIME; END_VAR SUB_TIME := a; END_FUNCTION`,
       "rl",
     );
+    expect(lib.manifest.functions.map((f) => f.cppName)).toEqual([
+      undefined,
+      "SUB_TIME__L",
+    ]);
+    const r = compile(
+      `PROGRAM Main VAR o : TIME; p : TIME; END_VAR
+o := SUB_TIME(T#5s, T#1s); p := ADD_TIME(T#3s);
+END_PROGRAM
+`,
+      { libraries: [...BUNDLED, lib] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toMatch(/\bADD_TIME\(/);
+    expect(r.cppCode).not.toMatch(/\bSUB_TIME\(/);
+  });
+
+  it("keeps the name of a FUNCTION that overloads the runtime's, as the C++ of an older compiler", () => {
+    const lib = library(
+      `FUNCTION LIMIT : INT VAR_INPUT a : INT; END_VAR LIMIT := a + 1000; END_FUNCTION
+FUNCTION TRIM : STRING VAR_INPUT s : STRING; END_VAR TRIM := s; END_FUNCTION
+FUNCTION ADD_TIME : TIME VAR_INPUT a : TIME; b : TIME; c : TIME; END_VAR ADD_TIME := a; END_FUNCTION
+FUNCTION CONCAT_DATE_TOD : DT VAR_INPUT d : DATE; t : TOD; END_VAR CONCAT_DATE_TOD := DT#2000-01-01-00:00:00; END_FUNCTION`,
+      "rk",
+    );
+    expect(lib.manifest.functions.map((f) => [f.name, f.cppName])).toEqual([
+      ["LIMIT", undefined],
+      ["TRIM", undefined],
+      ["ADD_TIME", undefined],
+      ["CONCAT_DATE_TOD", "CONCAT_DATE_TOD__L"],
+    ]);
     const r = compile(
       `PROGRAM Main VAR o : INT; p : INT; END_VAR
 o := LIMIT(0, 50, 10); p := LIMIT(3);
@@ -150,8 +195,7 @@ END_PROGRAM
       { libraries: [...BUNDLED, lib] },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toMatch(/\bLIMIT\(/);
-    expect(r.cppCode).toMatch(/\bLIMIT_\(/);
+    expect(r.cppCode).toContain("P = LIMIT(3);");
   });
 });
 
@@ -160,6 +204,10 @@ describe("calls qualified by a library namespace", () => {
 VAR_INPUT a : INT; b : INT; END_VAR
 ADD := a + b + 100;
 END_FUNCTION
+FUNCTION ADD_TIME : TIME
+VAR_INPUT a : TIME; b : TIME; END_VAR
+ADD_TIME := a + b + T#1ms;
+END_FUNCTION
 TYPE LT : STRUCT a : INT; END_STRUCT; END_TYPE
 FUNCTION_BLOCK FBX
 VAR_OUTPUT y : INT; END_VAR
@@ -167,7 +215,7 @@ END_FUNCTION_BLOCK
 `;
   const run = (body: string, options: Parameters<typeof compile>[1] = {}) =>
     compile(
-      `PROGRAM Main VAR q : INT; r : INT; b : BOOL; END_VAR
+      `PROGRAM Main VAR q : INT; r : INT; b : BOOL; t : TIME; u : TIME; END_VAR
 ${body}
 END_PROGRAM
 `,
@@ -178,10 +226,16 @@ END_PROGRAM
       },
     );
 
-  it("call the library's FUNCTION; the bare name keeps the standard one", () => {
-    const r = run("q := ADD(1, 2); r := NSQ.ADD(1, 2);");
+  it("call the library's FUNCTION under its C++ name", () => {
+    const r = run("u := NSQ.ADD_TIME(T#1s, T#2s);");
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toMatch(/\bADD_\(/);
+    expect(r.cppCode).toContain("U = ADD_TIME__L(");
+  });
+
+  it("refuse, as before, one that keeps the name of the standard function it overloads", () => {
+    expect(run("r := NSQ.ADD(1, 2);").errors.map((e) => e.message)).toEqual([
+      "'NSQ.ADD' names the 'ADD' of library rq, but library iec-std-functions also declares 'ADD' and its one is used; a name two libraries declare cannot be qualified",
+    ]);
   });
 
   it("refuse a TYPE or FUNCTION_BLOCK, named like a standard function or not", () => {

@@ -989,6 +989,8 @@ export class CodeGenerator {
    * every edge to one is virtual, so the instance has a single, unambiguous base.
    */
   private sharedInterfaceBases: Set<string> = new Set();
+  /** Per user block (upper case), the interfaces it implements that a library base already implements. */
+  private readonly inheritedImplements = new Map<string, Set<string>>();
 
   /** Set of known struct/UDT type names (upper case) */
   protected knownStructTypes: Set<string> = new Set();
@@ -3291,7 +3293,9 @@ export class CodeGenerator {
       bases.push(`public ${fb.extends}`);
     }
     if (fb.implements) {
+      const inherited = this.inheritedImplements.get(fb.name.toUpperCase());
       for (const iface of fb.implements) {
+        if (inherited?.has(iface.toUpperCase()) === true) continue;
         bases.push(this.interfaceBaseSpec(iface));
       }
     }
@@ -13265,6 +13269,34 @@ export class CodeGenerator {
         ...(this.libraryFBImplements.get(fb) ?? []),
       ]);
       library.add(fb);
+    }
+    // An interface a user block implements that its library base already
+    // implements is not a base of its own: the library class gives it.
+    this.inheritedImplements.clear();
+    for (const fb of ast.functionBlocks) {
+      if (fb.extends === undefined || fb.implements === undefined) continue;
+      const reached = new Set<string>();
+      let viaLibrary = false;
+      const walk = (name: string, depth: number): void => {
+        if (depth >= 32) return;
+        if (library.has(name)) viaLibrary = true;
+        for (const base of direct.get(name) ?? []) {
+          if (library.has(name)) reached.add(base);
+          walk(base, depth + 1);
+        }
+      };
+      walk(fb.extends.toUpperCase(), 0);
+      const inherited = fb.implements
+        .map((i) => i.toUpperCase())
+        .filter((i) => viaLibrary && reached.has(i));
+      if (inherited.length === 0) continue;
+      this.inheritedImplements.set(fb.name.toUpperCase(), new Set(inherited));
+      direct.set(
+        fb.name.toUpperCase(),
+        (direct.get(fb.name.toUpperCase()) ?? []).filter(
+          (n) => !inherited.includes(n),
+        ),
+      );
     }
     const shared = new Set<string>();
     for (const start of direct.keys()) {

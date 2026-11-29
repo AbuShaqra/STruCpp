@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * E2E: library declarations named like a runtime function (a FUNCTION
- * ADD_TIME, TYPEs LT/GT/LE, a FUNCTION_BLOCK SUB, a global LN) emitted as
- * NAME_ and used bare and through the namespace; calls qualified by a
- * library namespace call its FUNCTION of a standard function's name, bare
- * calls keep the standard one. Library INTERFACEs: implemented by library
+ * E2E: library declarations that cannot keep their name in C++ (a FUNCTION
+ * ADD_TIME, TYPEs LT/GT/LE, a FUNCTION_BLOCK SUB) emitted as NAME__L, a
+ * global LN as LN_, used bare and through the namespace; library FUNCTIONs
+ * that overload a standard one keep their name and their calls resolve as
+ * with an older compiler. Library INTERFACEs: implemented by library
  * and user blocks, extended, with properties, called through, bare and
  * through the namespace. A library REFERENCE TO ARRAY alias. g++ and run.
  */
@@ -188,21 +188,19 @@ END_PROGRAM
     expect(out).toBe("17 2001 1 9");
   });
 
-  it("a qualified call of a standard function's name calls the library's; the bare one the standard", () => {
+  it("library FUNCTIONs overloading a standard one keep their name: calls resolve as with an older compiler", () => {
     const out = run(
       `PROGRAM Main
-VAR a : INT; b : INT; c : INT; d : INT; e : INT; f : INT; g : INT; h : INT; i : INT; j : INT; END_VAR
-a := ADD(1, 2); b := NSW.ADD(1, 2);
-c := SUB(5, 2); d := NSW.SUB(5, 2);
-e := MUL(3, 4); f := NSW.MUL(3, 4);
-g := LIMIT(0, 50, 10); h := NSW.LIMIT(0, 50, 10);
-i := MAX(1, 2); j := NSW.MAX(1, 2);
+VAR a : INT; c : INT; e : INT; g : INT; i : INT; x : INT := 1; y : INT := 2; END_VAR
+a := ADD(1, 2); c := SUB(5, 2); e := MUL(3, 4); g := LIMIT(0, 50, 10); i := MAX(1, 2);
+x := ADD(x, y); y := MAX(x, y);
 END_PROGRAM
 `,
-      ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
+      ["A", "C", "E", "G", "I", "X", "Y"],
       [library("rn3", "NSW", STD)],
     );
-    expect(out).toBe("3 103 3 55 12 42 10 66 2 88");
+    // The values the compiler before C++ names for library declarations gave
+    expect(out).toBe("3 3 12 10 2 103 88");
   });
 
   it("calls through a library interface: library and user implementers, bases, properties", () => {

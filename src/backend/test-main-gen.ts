@@ -12,9 +12,10 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
-import { globalCppName } from "./global-naming.js";
+import { globalCppName, withGlobalCppNames } from "./global-naming.js";
 import {
   archivesWithCppNames,
+  globalCppNamesOf,
   libraryCppNames,
   renamePouReferencesInTests,
 } from "./pou-naming.js";
@@ -188,6 +189,18 @@ function collectTestInlineTypes(testFiles: TestFile[]): TypeDeclaration[] {
  * @returns The generated C++ source code
  */
 export function generateTestMain(
+  testFiles: TestFile[],
+  options: TestMainGenOptions,
+): string {
+  // Globals keep the C++ names the program's code generation gave them.
+  return withGlobalCppNames(
+    options.ast ? globalCppNamesOf(options.ast) : new Map(),
+    () => emitTestMain(testFiles, options),
+  );
+}
+
+/** {@link generateTestMain} under the program's global C++ names. */
+function emitTestMain(
   testFiles: TestFile[],
   options: TestMainGenOptions,
 ): string {

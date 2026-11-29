@@ -88,6 +88,12 @@ export interface MemberManglingContext {
    * ({@link typeShadowingMemberNames}). Omitted where unknown.
    */
   shadowingNames?: ReadonlySet<string> | undefined;
+
+  /**
+   * The C++ name of a member's type, where the unit emits the type under
+   * another name than declared; omitted where the names are already C++ names.
+   */
+  cppTypeName?: ((typeName: string) => string) | undefined;
 }
 
 /**
@@ -217,11 +223,16 @@ export function needsMemberMangling(
   ctx: MemberManglingContext,
 ): boolean {
   const upperMember = memberName.toUpperCase();
+  const cppType =
+    memberTypeName !== undefined && ctx.cppTypeName !== undefined
+      ? ctx.cppTypeName(memberTypeName)
+      : memberTypeName;
 
   if (
     memberTypeName !== undefined &&
+    cppType !== undefined &&
     memberTypeName !== "" &&
-    upperMember === memberTypeName.toUpperCase() &&
+    upperMember === cppType.toUpperCase() &&
     ctx.isUserDefinedType(memberTypeName)
   ) {
     return true;

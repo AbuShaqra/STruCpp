@@ -26,6 +26,15 @@ import { exactIntegerValue } from "../literal-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
+import {
+  conflictsWithRuntime,
+  cppParameterType,
+  splitCppParameters,
+} from "../backend/runtime-signatures.js";
+import {
+  libraryCppName,
+  libraryDeclaredCppNames,
+} from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import {
   mangledMemberName,
@@ -1132,14 +1141,18 @@ export function compileLibrary(
   // Extract manifest entries from the AST
   const ast = result.ast!;
 
-  // POUs and types named like a runtime function are emitted as NAME_: their
-  // C++ comes from a second compile that renames them, the manifest from this one.
-  const renamed = runtimeCollidingNames(ast);
+  // Declarations that cannot keep their name in C++ are emitted under another:
+  // their C++ comes from a second compile that renames them, the manifest from this one.
+  const renamed = runtimeCollidingNames(
+    ast,
+    result.cppCode,
+    options.dependencies ?? [],
+  );
   const emitted =
     renamed.size > 0
       ? compile(primarySource.source, {
           ...compileOpts,
-          cppNamesAsDeclared: false,
+          ownCppNames: Object.fromEntries(renamed),
         })
       : result;
   if (!emitted.success || !emitted.ast) {
@@ -1155,7 +1168,8 @@ export function compileLibrary(
   const withCppName = <T extends { name: string; cppName?: string }>(
     entry: T,
   ): T => {
-    if (renamed.has(entry.name.toUpperCase())) entry.cppName = `${entry.name}_`;
+    const cppName = renamed.get(entry.name.toUpperCase());
+    if (cppName !== undefined) entry.cppName = cppName;
     return entry;
   };
 
@@ -1163,16 +1177,19 @@ export function compileLibrary(
 
   // Mangling inputs, computed once against THIS compilation unit — the only
   // place that knows which of its type names are user-defined and which
-  // member functions each block's class has. See serializeLocal().
+  // member functions each block's class has. See serializeLocal(). The
+  // members are named as emitted: against the C++ names of renamed types.
   const userTypes = userDefinedTypeNames(ast);
-  const shadowingNames = typeShadowingMemberNames(ast);
-  const memberFunctions = memberFunctionNamesByFB(ast);
+  const shadowingNames = typeShadowingMemberNames(emitted.ast);
+  const memberFunctions = memberFunctionNamesByFB(emitted.ast);
+  const cppTypeName = (n: string): string => renamed.get(n.toUpperCase()) ?? n;
   const manglingCtx = (
     fb: FunctionBlockDeclaration,
   ): MemberManglingContext => ({
     isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
-    memberFunctions: memberFunctions.get(fb.name.toUpperCase()),
+    memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
     shadowingNames,
+    ...(renamed.size > 0 ? { cppTypeName } : {}),
   });
 
   // Slice emitted code into per-symbol chunks via the boundary
@@ -1435,17 +1452,71 @@ function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
   return ast.interfaces.filter((itf) => itf.library === undefined);
 }
 
-/** Upper-cased names of the POUs, interfaces and types the runtime already declares at namespace scope. */
-function runtimeCollidingNames(ast: CompilationUnit): Set<string> {
-  return new Set(
-    [
+/**
+ * The C++ names of the declarations of `ast` that cannot keep their name, by
+ * upper-cased name: each FUNCTION_BLOCK, INTERFACE and TYPE named like a
+ * runtime function (the function hides it), and each FUNCTION whose
+ * declaration in `cppCode` (emitted under the declared names) does not build
+ * beside the runtime's of its name. A FUNCTION that overloads the runtime's
+ * keeps its name, and C++ overload resolution picks at each call.
+ */
+function runtimeCollidingNames(
+  ast: CompilationUnit,
+  cppCode: string,
+  dependencies: readonly StlibArchive[],
+): Map<string, string> {
+  const colliding = [
+    ...ast.functions.filter((fn) => {
+      if (!RUNTIME_NAMESPACE_NAMES.has(fn.name.toUpperCase())) return false;
+      const params = emittedParameterTypes(cppCode, fn.name.toUpperCase());
+      return params !== undefined && conflictsWithRuntime(fn.name, params);
+    }),
+    ...ast.functionBlocks,
+    ...ownInterfaces(ast),
+    ...ast.types,
+  ].filter((d) => RUNTIME_NAMESPACE_NAMES.has(d.name.toUpperCase()));
+  const names = new Map<string, string>();
+  if (colliding.length === 0) return names;
+  const taken = new Set<string>([
+    ...RUNTIME_NAMESPACE_NAMES,
+    ...[
       ...ast.functions,
       ...ast.functionBlocks,
-      ...ownInterfaces(ast),
+      ...ast.interfaces,
       ...ast.types,
-    ]
-      .map((d) => d.name.toUpperCase())
-      .filter((n) => RUNTIME_NAMESPACE_NAMES.has(n)),
+    ].map((d) => d.name.toUpperCase()),
+    ...ast.globalVarBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
+    ...libraryDeclaredCppNames(dependencies).keys(),
+  ]);
+  for (const d of colliding) {
+    const upper = d.name.toUpperCase();
+    if (names.has(upper)) continue;
+    const cpp = libraryCppName(d.name, taken);
+    taken.add(cpp.toUpperCase());
+    names.set(upper, cpp);
+  }
+  return names;
+}
+
+/**
+ * The C++ parameter types of the namespace-scope function `upperName` that
+ * `cppCode` defines, spelled by {@link cppParameterType}; undefined when it
+ * defines none.
+ */
+function emittedParameterTypes(
+  cppCode: string,
+  upperName: string,
+): string[] | undefined {
+  const def = new RegExp(
+    `^[A-Za-z_][^\\n(]*\\s${upperName}\\((.*)\\) \\{$`,
+    "m",
+  );
+  const m = def.exec(cppCode);
+  if (m === null) return undefined;
+  return splitCppParameters(m[1]!).map((p) =>
+    cppParameterType(p.trim().replace(/\s*\b\w+$/, "")),
   );
 }
 

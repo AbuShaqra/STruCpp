@@ -36,7 +36,6 @@ import {
   type DebugMapV2,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
-import { RUNTIME_NAMESPACE_NAMES } from "./backend/global-naming.js";
 import type {
   CompilationUnit,
   FunctionCallExpression,
@@ -90,9 +89,14 @@ import {
 import { libraryInterfaceDeclaration } from "./library/library-methods.js";
 import {
   archivesWithCppNames,
+  globalCppNamesOf,
   libraryCppNames,
+  libraryDeclaredCppNames,
+  ownCppNames,
+  ownGlobalCppNames,
   renameRuntimeCollidingPous,
 } from "./backend/pou-naming.js";
+import { withGlobalCppNames } from "./backend/global-naming.js";
 import type { LibraryChunk, StlibArchive } from "./library/library-manifest.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
@@ -215,7 +219,7 @@ function collectUsedSymbols(
   archives: StlibArchive[],
   includeEverything: boolean,
 ): Map<string, Set<string>> {
-  const shadowed = userDeclaredNames(ast);
+  const shadowed = userDeclaredNames(ast, archives);
   // When asked to include everything (test builds), short-circuit, leaving out
   // the library chunks a user declaration shadows and every chunk needing one.
   if (includeEverything) {
@@ -249,14 +253,13 @@ function collectUsedSymbols(
  * the same name is shadowed: it is never emitted, since its C++ declaration
  * would collide with the user's.
  */
-function userDeclaredNames(ast: CompilationUnit): Set<string> {
+function userDeclaredNames(
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): Set<string> {
   const names = new Set<string>();
   const add = (n: string): void => {
     names.add(n.toUpperCase());
-    // Its C++ name, when it is emitted as NAME_
-    if (RUNTIME_NAMESPACE_NAMES.has(n.toUpperCase())) {
-      names.add(`${n.toUpperCase()}_`);
-    }
   };
   for (const pou of [
     ...ast.programs,
@@ -274,7 +277,20 @@ function userDeclaredNames(ast: CompilationUnit): Set<string> {
   for (const block of blocks) {
     for (const decl of block.declarations) decl.names.forEach(add);
   }
-  return names;
+  // A library declaration emitted under a C++ name of its own is shadowed by
+  // its declared name, and only by it.
+  const cppNames = libraryDeclaredCppNames(archives);
+  const shadowed = new Set<string>();
+  for (const n of names) {
+    const declared = cppNames.get(n);
+    if (declared === undefined || declared === n || names.has(declared)) {
+      shadowed.add(n);
+    }
+  }
+  for (const [cpp, declared] of cppNames) {
+    if (names.has(declared)) shadowed.add(cpp);
+  }
+  return shadowed;
 }
 
 /**
@@ -589,7 +605,7 @@ function libraryShadowErrors(
   const clashErrors: CompileError[] = shakeLibraryChunks(
     ast,
     archives,
-    userDeclaredNames(ast),
+    userDeclaredNames(ast, archives),
   ).clashes.map((c) => ({
     message:
       `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
@@ -606,7 +622,7 @@ function libraryShadowErrorsOnly(
   ast: CompilationUnit,
   archives: StlibArchive[],
 ): CompileError[] {
-  const shadowed = userDeclaredNames(ast);
+  const shadowed = userDeclaredNames(ast, archives);
   if (shadowed.size === 0) return [];
   const errors: CompileError[] = [];
   const reported = new Set<string>();
@@ -1975,18 +1991,18 @@ export function compile(
   let debugTableCpp: string | undefined;
   let debugMap: DebugMapV2 | undefined;
   if (pipeline.projectModel && pipeline.symbolTables) {
-    const dbg = generateDebugTable(
-      pipeline.ast,
-      pipeline.projectModel,
-      pipeline.symbolTables,
-      {
+    const ast = pipeline.ast;
+    const projectModel = pipeline.projectModel;
+    const symbolTables = pipeline.symbolTables;
+    const dbg = withGlobalCppNames(globalCppNamesOf(ast), () =>
+      generateDebugTable(ast, projectModel, symbolTables, {
         md5: pipeline.mergedOptions.md5 ?? "",
         stringDefaultLength: pipeline.stringDefaultLength,
         primaryFile: pipeline.mergedOptions.fileName ?? "main.st",
         ...(pipeline.mergedOptions.globalConstants !== undefined
           ? { globalConstants: pipeline.mergedOptions.globalConstants }
           : {}),
-      },
+      }),
     );
     debugTableCpp = dbg.debugTableCpp;
     debugMap = dbg.debugMap;
@@ -2080,6 +2096,17 @@ function generateCode(
   // POUs and types named like a runtime function are emitted as NAME_, and
   // so are the library ones whose archive records it.
   const libraryNames = libraryCppNames(pipeline.allArchives);
+  const opts = pipeline.mergedOptions;
+  let own: ReadonlyMap<string, string> = new Map();
+  let globalNames: ReadonlyMap<string, string> = new Map();
+  if (opts.ownCppNames !== undefined) {
+    own = new Map(Object.entries(opts.ownCppNames));
+  } else if (opts.cppNamesAsDeclared !== true && !keepNames) {
+    // A declaration whose C++ name a library declaration of another name has takes another.
+    const library = libraryDeclaredCppNames(pipeline.allArchives);
+    own = ownCppNames(ast, library);
+    globalNames = ownGlobalCppNames(ast, library, own);
+  }
   const pouDisplayNames = keepNames
     ? new Map<string, string>()
     : renameRuntimeCollidingPous(
@@ -2087,7 +2114,7 @@ function generateCode(
         pipeline.symbolTables,
         pipeline.projectModel,
         libraryNames,
-        pipeline.mergedOptions.cppNamesAsDeclared === true,
+        own,
       );
   const emittedArchives = archivesWithCppNames(
     pipeline.allArchives,
@@ -2146,7 +2173,10 @@ function generateCode(
     codegen.addLibraryChunks(archive, reachable);
   }
 
-  return { codeResult: codegen.generate(ast), pouDisplayNames };
+  return {
+    codeResult: withGlobalCppNames(globalNames, () => codegen.generate(ast)),
+    pouDisplayNames,
+  };
 }
 
 /** The UNION uses compile refuses as not supported yet (see unionLoweringErrors). */

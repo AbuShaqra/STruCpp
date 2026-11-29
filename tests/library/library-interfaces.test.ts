@@ -212,16 +212,64 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("refuses a library interface reached twice through a library's declaration", () => {
+  it("takes an interface a library base implements from that base", () => {
     const r = compile(
       `FUNCTION_BLOCK U1 EXTENDS LT1 IMPLEMENTS I_Base
 METHOD Get : INT Get := 2; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK U2 EXTENDS LT2 IMPLEMENTS I_T
+END_FUNCTION_BLOCK
+`,
+      { libraries: [...BUNDLED, library(LIB)] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/class U1 : public LT1 \{/);
+    expect(r.headerCode).toMatch(/class U2 : public LT2 \{/);
+  });
+
+  it("counts the methods a library base declares toward IMPLEMENTS, and still names a missing one", () => {
+    const lib = library(LIB);
+    const ok = compile(
+      `FUNCTION_BLOCK UX EXTENDS LT1 IMPLEMENTS I_T
+END_FUNCTION_BLOCK
+`,
+      { libraries: [...BUNDLED, lib] },
+    );
+    expect(ok.errors).toEqual([]);
+    const missing = compile(
+      `INTERFACE I_W
+METHOD W : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK UX EXTENDS LT1 IMPLEMENTS I_W
+END_FUNCTION_BLOCK
+`,
+      { libraries: [...BUNDLED, lib] },
+    );
+    expect(missing.errors.map((e) => e.message)).toEqual([
+      "FUNCTION_BLOCK 'UX' implements 'I_W' but does not provide method 'W'.",
+    ]);
+  });
+
+  it("refuses a library interface reached twice through a library's declaration", () => {
+    const r = compile(
+      `INTERFACE I_V EXTENDS I_Base
+METHOD Q : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK UV IMPLEMENTS I_T, I_V
+METHOD Get : INT Get := 1; END_METHOD
+METHOD M : INT
+VAR_INPUT k : INT; END_VAR
+M := k;
+END_METHOD
+METHOD Q : INT Q := 2; END_METHOD
 END_FUNCTION_BLOCK
 `,
       { libraries: [...BUNDLED, library(LIB)] },
     );
     expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
-      "1: 'U1' reaches interface 'I_BASE' more than once, through a library's declaration: a library interface reached twice is not supported yet",
+      "5: 'UV' reaches interface 'I_BASE' more than once, through a library's declaration: a library interface reached twice is not supported yet",
     ]);
   });
 });

@@ -4566,6 +4566,9 @@ export class SemanticAnalyzer {
         for (const [name, m] of parentMethods) {
           if (m.fromAction !== true) fbMethodNames.add(name);
         }
+        // And those of a library base, which the AST does not hold
+        const libraryInherited = this.libraryBaseMethodNames(fb, fbMap);
+        for (const name of libraryInherited ?? []) fbMethodNames.add(name);
 
         for (const ifaceName of fb.implements) {
           // The interface's own methods and those of its EXTENDS bases
@@ -4591,7 +4594,11 @@ export class SemanticAnalyzer {
           );
           for (const reqMethod of requiredMethods) {
             // An unnamed method prototype is refused by the parser already.
-            if (reqMethod !== "" && !fbMethodNames.has(reqMethod)) {
+            if (
+              reqMethod !== "" &&
+              !fbMethodNames.has(reqMethod) &&
+              libraryInherited !== undefined
+            ) {
               this.addError(
                 `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'.`,
                 fb.sourceSpan.startLine,
@@ -4684,6 +4691,35 @@ export class SemanticAnalyzer {
    * Collect all methods from the parent chain of a function block.
    * Returns a map of uppercase method name → nearest parent MethodDeclaration.
    */
+  /**
+   * Upper-cased names of the methods `fb` inherits from library blocks in its
+   * EXTENDS chain; undefined when an archive does not list a library base's
+   * methods.
+   */
+  private libraryBaseMethodNames(
+    fb: FunctionBlockDeclaration,
+    fbMap: Map<string, FunctionBlockDeclaration>,
+  ): string[] | undefined {
+    const names: string[] = [];
+    const visited = new Set<string>();
+    let current = fb.extends;
+    while (current !== undefined && !visited.has(current.toUpperCase())) {
+      visited.add(current.toUpperCase());
+      const user = fbMap.get(current.toUpperCase());
+      if (user !== undefined) {
+        current = user.extends;
+        continue;
+      }
+      const lib = this.symbolTables.lookupFunctionBlock(current);
+      if (lib?.libraryName === undefined) break;
+      const methods = lib.libraryMethods?.();
+      if (methods === undefined) return undefined;
+      for (const m of methods) names.push(m.name.toUpperCase());
+      current = lib.declaration.extends;
+    }
+    return names;
+  }
+
   private collectParentMethods(
     fb: FunctionBlockDeclaration,
     fbMap: Map<string, FunctionBlockDeclaration>,

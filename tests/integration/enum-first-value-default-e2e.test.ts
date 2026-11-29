@@ -81,8 +81,8 @@ describe("enumeration first-member default — codegen", () => {
       .chunks.map((c) => c.header ?? "")
       .join("\n");
     expect(headers).toContain(
-      // LE is emitted as LE_: the runtime declares LE
-      "constexpr LE_ iec_enum_first(const LE_*) noexcept { return LE_::L1; }",
+      // LE is emitted as LE__L: the runtime declares LE
+      "constexpr LE__L iec_enum_first(const LE__L*) noexcept { return LE__L::L1; }",
     );
   });
 });
