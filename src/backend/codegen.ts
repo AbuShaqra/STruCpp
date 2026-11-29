@@ -4629,16 +4629,17 @@ export class CodeGenerator {
             isDereference: false,
             sourceSpan: decl.sourceSpan,
           });
-          // A REFERENCE TO is unbound, not written through: it refers to nothing yet
+          // A REFERENCE TO is rebound, not written through: unbound, or bound to its initial value
           const reference =
             (decl.type.referenceKind ?? "none") === "reference_to" &&
-            decl.type.referenceChain === undefined &&
-            initValue === undefined
+            decl.type.referenceChain === undefined
               ? /^strucpp::iec_ref\(([A-Za-z_][A-Za-z0-9_]*), /.exec(target)
               : null;
           if (reference !== null) {
             this.emit(
-              `    ${reference[1]!}.bind(decltype(${reference[1]!})());`,
+              initValue === undefined
+                ? `    ${reference[1]!}.bind(decltype(${reference[1]!})());`
+                : `    { ${cppType} __temp${init}; ${reference[1]!}.bind(__temp); }`,
             );
             continue;
           }
