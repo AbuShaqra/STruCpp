@@ -661,6 +661,8 @@ export class SemanticAnalyzer {
     }
     this.displayGlobalListNames(this.errors);
     this.displayGlobalListNames(this.warnings);
+    displayInternalTypeNames(this.errors);
+    displayInternalTypeNames(this.warnings);
 
     return {
       success: this.errors.length === 0,
@@ -9388,6 +9390,22 @@ export class SemanticAnalyzer {
       severity: "warning",
       ...(file ? { file } : {}),
     });
+  }
+}
+
+/**
+ * Messages name an inline array's type as written (`ARRAY OF ST_POINT`,
+ * `ARRAY[*] OF INT`), not by the name the compiler gives it.
+ */
+function displayInternalTypeNames(diags: CompileError[]): void {
+  for (const d of diags) {
+    d.message = d.message
+      .replace(/\b__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g, "ARRAY OF $1")
+      .replace(
+        /\b__VLA_(\d+)D_([A-Za-z_][A-Za-z0-9_]*)/g,
+        (_, n, e) =>
+          `ARRAY[${Array.from({ length: Number(n) }, () => "*").join(", ")}] OF ${e}`,
+      );
   }
 }
 
