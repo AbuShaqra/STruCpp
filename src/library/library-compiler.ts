@@ -16,6 +16,7 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import { compile } from "../index.js";
+import { globalConstantValues } from "../semantic/array-bounds.js";
 import type { CompileError, CompileResult } from "../types.js";
 import { resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
@@ -1204,6 +1205,11 @@ export function compileLibrary(
     options.dependencies ?? [],
   );
 
+  // An integer constant's value, for consumers' bounds and labels
+  const constantValues = globalConstantValues(
+    ast,
+    options.globalConstants ?? {},
+  );
   const builtManifest: LibraryManifest = {
     name: options.name,
     version: options.version,
@@ -1400,8 +1406,11 @@ export function compileLibrary(
     globals: ast.globalVarBlocks.flatMap((block) =>
       block.declarations.flatMap((decl) => {
         const { maxLength } = writtenStringLengths(decl.type);
-        return decl.names.map((name) =>
-          tagCategory(
+        return decl.names.map((name) => {
+          const value = block.isConstant
+            ? constantValues.get(name.toUpperCase())
+            : undefined;
+          return tagCategory(
             {
               name,
               ...(RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
@@ -1410,10 +1419,11 @@ export function compileLibrary(
               type: decl.type.name,
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
+              ...(value !== undefined ? { value } : {}),
             },
             catByName,
-          ),
-        );
+          );
+        });
       }),
     ),
     headers: [headerFileName],

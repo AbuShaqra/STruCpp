@@ -400,6 +400,12 @@ export interface LibraryGlobalEntry {
   maxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
+  /**
+   * An integer CONSTANT's value, when its initial value folds to one (a
+   * consumer's ARRAY bounds, subranges and CASE labels may name it); absent
+   * in older archives and for any other global.
+   */
+  value?: number;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }
