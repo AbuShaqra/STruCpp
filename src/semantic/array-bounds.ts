@@ -138,8 +138,9 @@ class BoundResolver {
 
   /**
    * Each name `blocks` declare: a constant's initial value, else null (a
-   * variable, which hides a constant of the same name). VAR_EXTERNAL names
-   * the global itself; `keep` are names a variable does not replace.
+   * variable, which hides a constant of the same name). A VAR_EXTERNAL
+   * variable names the global itself; `keep` are names a variable does not
+   * replace.
    */
   private addConstants(
     blocks: readonly VarBlock[],
@@ -147,7 +148,7 @@ class BoundResolver {
     keep: ReadonlySet<string> = new Set(),
   ): void {
     for (const block of blocks) {
-      if (block.blockType === "VAR_EXTERNAL") continue;
+      if (block.blockType === "VAR_EXTERNAL" && !block.isConstant) continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
