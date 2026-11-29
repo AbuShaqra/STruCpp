@@ -5889,9 +5889,15 @@ export class TypeChecker {
     const name = this.aliasBase(
       (targetType as ElementaryType).name,
     ).toUpperCase();
+    const shifted = this.constantIntegerValue(value) === undefined;
     const v =
       this.constantIntegerValue(value) ?? this.untypedConstantShift(value);
     if (v === undefined) return;
+    // A shift into a bit string drops the bits shifted out, as the typed form does
+    if (shifted && bitStringRange(name) !== undefined) {
+      this.wrapWarned.add(value);
+      return;
+    }
     const negativeIntoUnsigned32 =
       v < 0n &&
       (name === "UDINT" || name === "ULINT") &&
@@ -5932,7 +5938,10 @@ export class TypeChecker {
     );
   }
 
-  /** Values given the default-mode wrap warning: no narrowing warning repeats it. */
+  /**
+   * Values given the default-mode wrap warning, and untyped constant shifts
+   * into a bit string (silent, as the typed form): no narrowing warning.
+   */
   private wrapWarned = new WeakSet<Expression>();
 
   /** `16#FFFF` into an INT: a based literal whose bit pattern fits the target's width. */
@@ -12648,7 +12657,10 @@ export class TypeChecker {
       }
 
       // `1 + 1`, `4294967295 + 1` into a UDINT: a non-negative untyped integer constant expression adapts as a literal does
-      const constant = untypedIntegerConstant(value);
+      const shift = this.untypedConstantShift(value);
+      const constant =
+        untypedIntegerConstant(value) ??
+        (shift !== undefined ? { value: shift, pastDint: false } : undefined);
       // `-1` into a UDINT or ULINT wraps (the warning says so); refused under iec-3 and --strict
       if (
         constant !== undefined &&
