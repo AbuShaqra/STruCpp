@@ -2093,8 +2093,8 @@ function generateCode(
   if (unionErrors.length > 0) return { loweringErrors: unionErrors };
 
   // Phase 6: Generate C++ code
-  // POUs and types named like a runtime function are emitted as NAME_, and
-  // so are the library ones whose archive records it.
+  // POUs and types named like a runtime function are emitted as NAME_, the
+  // library ones under the C++ name their archive records.
   const libraryNames = libraryCppNames(pipeline.allArchives);
   const opts = pipeline.mergedOptions;
   let own: ReadonlyMap<string, string> = new Map();
@@ -2149,6 +2149,17 @@ function generateCode(
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
+    // A library's declarations emitted under another C++ name fault under their own
+    ...(opts.ownCppNames !== undefined
+      ? {
+          faultSiteNames: new Map(
+            Object.entries(opts.ownCppNames).map(([st, cpp]) => [
+              cpp.toUpperCase(),
+              st,
+            ]),
+          ),
+        }
+      : {}),
   });
   codegen.setProjectModel(pipeline.projectModel!);
 

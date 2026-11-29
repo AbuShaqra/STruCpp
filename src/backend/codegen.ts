@@ -123,7 +123,7 @@ import {
   needsMemberMangling,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
-import { globalCppName, RUNTIME_NAMESPACE_NAMES } from "./global-naming.js";
+import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
   getTypeBits,
   getTypeCategory,
@@ -436,6 +436,9 @@ export interface CodeGenOptions {
 
   /** The C++ is built with STRUCPP_THREADED (see CompileOptions.threaded). */
   threaded?: boolean;
+
+  /** POU names a runtime fault shows as declared, by upper-cased C++ name. */
+  faultSiteNames?: ReadonlyMap<string, string>;
 }
 
 /**
@@ -1783,7 +1786,15 @@ export class CodeGenerator {
       this.currentFBName ??
       this.currentProgramName ??
       "?";
-    return `strucpp::iec_site{"${pou}", ${node.sourceSpan.startLine}}`;
+    // `FB.METHOD`: the block's name as declared
+    const dot = pou.indexOf(".");
+    const head = dot < 0 ? pou : pou.slice(0, dot);
+    const declared = this.options.faultSiteNames?.get(head.toUpperCase());
+    const shown =
+      declared === undefined
+        ? pou
+        : `${declared}${dot < 0 ? "" : pou.slice(dot)}`;
+    return `strucpp::iec_site{"${shown}", ${node.sourceSpan.startLine}}`;
   }
 
   /**
@@ -15370,7 +15381,7 @@ export class CodeGenerator {
       return `::${ns}::${globalCppName(name)}`;
     }
     if (
-      !RUNTIME_NAMESPACE_NAMES.has(upper) ||
+      !globalIsRenamed(upper) ||
       (this.currentScopeVarTypes.has(upper) &&
         !this.scopeExternalNames.has(upper)) ||
       !this.isNamespaceGlobal(upper)

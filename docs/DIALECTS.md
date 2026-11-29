@@ -168,10 +168,12 @@ of `IMPLEMENTS NS.I_A, I_B` and each base of `INTERFACE I_C EXTENDS NS.I_A`. A
 qualified name is the library's declaration of that name: it is checked and generated as the bare name
 is, which stays valid as well. The namespace is compared in any letter case.
 
-A qualified call names the library's FUNCTION: `NS.ADD(1, 2)` calls the library's ADD, also where the
-standard function of the name would fit the arguments, which the bare `ADD(1, 2)` keeps calling. For an
-archive written before `cppName` was recorded, qualifying a standard function's name is refused as a
-name two libraries declare, as before.
+A qualified call names the library's FUNCTION. Qualifying a standard function's name works where the
+library's FUNCTION has a C++ name of its own (manifest `cppName`, given when its declaration could not
+build beside the runtime's, as `ADD_TIME(TIME, TIME)`): `NS.ADD_TIME(a, b)` calls the library's. A library
+FUNCTION that overloads the runtime's (`ADD(INT, INT)`, OSCAT's `TRIM`) keeps its name, its calls
+resolve as before, and qualifying it is refused as a name two libraries declare; so is it for an archive
+written before `cppName` was recorded.
 
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,
 `library.json`'s `stNamespace`, `compileStlib`'s `stNamespace`); without one, and for an archive written

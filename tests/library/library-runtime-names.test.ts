@@ -127,6 +127,26 @@ END_PROGRAM
     expect(r.cppCode).toMatch(/\bLT\(/);
   });
 
+  it("gives a user declaration the C++ name of a library declaration another one", () => {
+    const r = compile(
+      `TYPE LT__L : STRUCT z : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL ADD_TIME__L : INT; END_VAR
+TYPE SUB : STRUCT w : INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR s : LT; q : LT__L; x : SUB; i : INT; END_VAR
+i := s.a + q.z + ADD_TIME__L + x.w;
+END_PROGRAM
+`,
+      { libraries: [...BUNDLED, library(LIB)] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/\bLT__L S\b/);
+    expect(r.headerCode).toMatch(/\bLT__L_ Q\b/);
+    expect(r.headerCode).toMatch(/\bSUB_ X\b/);
+    expect(r.headerCode).toContain("ADD_TIME__L_");
+    expect(r.cppCode).toContain("ADD_TIME__L_");
+  });
+
   it("reads an archive without cppName as before", () => {
     const archive = withoutCppNames(library(LIB));
     expect(libraryCppNames([archive]).types.size).toBe(0);

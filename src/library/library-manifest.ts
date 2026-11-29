@@ -38,7 +38,7 @@ export interface LibraryEffects {
 export interface LibraryFunctionEntry {
   /** Function name */
   name: string;
-  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. Absent in older archives. */
+  /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
@@ -202,7 +202,7 @@ export interface LibraryPropertyEntry {
 export interface LibraryFBEntry {
   /** Function block name */
   name: string;
-  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. Absent in older archives. */
+  /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /**
    * Body language, when the block is NOT compiled by STruC++.
@@ -296,7 +296,7 @@ export interface LibraryFBEntry {
 export interface LibraryInterfaceEntry {
   /** Interface name */
   name: string;
-  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. */
+  /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). */
   cppName?: string;
   /** The interfaces it EXTENDS. */
   extends?: string[];
@@ -318,7 +318,7 @@ export interface LibraryTypeEntry {
   name: string;
   /** For an alias of `REFERENCE TO ARRAY[..] OF T`: that type. Such an alias has no C++ of its own: a consumer writes the inline form for it. */
   referenceArray?: LibraryVarType;
-  /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. Absent in older archives. */
+  /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";

@@ -216,8 +216,10 @@ export function lowerLibraryNamespaces(
           );
           if (bare !== undefined) {
             const info = namespaces.get(ns.toUpperCase())!;
+            // A refused call stays qualified: no check of it follows
             if (!info.functions.has(bare.toUpperCase())) {
               reportTypeCall(info, ns, bare, call.sourceSpan);
+              break;
             }
             call.functionName = bare;
             call.namespaceLibrary = info.library;

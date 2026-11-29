@@ -14,9 +14,11 @@
  * diagnostics and the analysis results keep the ST name. Variable names are
  * never touched, so the debug table and the REPL show the names as written.
  *
- * A library declaration its archive records with a `cppName` was emitted the
- * same way, and references to it are renamed too. A call of a standard
+ * A library declaration its archive records with a `cppName` was emitted
+ * under it, and references to it are renamed too. A call of a standard
  * function's name is renamed only when it resolved to the library FUNCTION.
+ * A user declaration whose C++ name a library declaration of another name, or
+ * a library global, already has takes one with more trailing underscores.
  */
 
 import type {

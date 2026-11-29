@@ -300,6 +300,12 @@ export function withGlobalCppNames<T>(
   }
 }
 
+/** True when {@link globalCppName} gives `name` another C++ name. */
+export function globalIsRenamed(name: string): boolean {
+  const upper = name.toUpperCase();
+  return renamedGlobals.has(upper) || RUNTIME_NAMESPACE_NAMES.has(upper);
+}
+
 /** `name`, or `name_` when the runtime already declares it at namespace scope. */
 export function globalCppName(name: string): string {
   const upper = name.toUpperCase();
