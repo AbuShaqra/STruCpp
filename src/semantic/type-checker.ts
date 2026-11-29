@@ -4466,15 +4466,46 @@ export class TypeChecker {
     const n2 = nameOf(in2);
     if (typed === undefined) {
       // Overloaded ADD / SUB: a row by the operands' short kinds
-      if (!shape || n1 === undefined || n2 === undefined) return undefined;
+      const operator = nameUpper === "ADD" ? "+" : "-";
+      // A date or time with no row: the rows the name has
+      const refuse = (given: string): undefined => {
+        if (this.table35Refused.has(expr)) return undefined;
+        this.table35Refused.add(expr);
+        const rows = TABLE35_OVERLOADED_ROWS.filter(
+          (r) => r.operator === operator,
+        ).map((r) => `${r.in1} ${operator} ${r.in2}`);
+        const list = `${rows.slice(0, -1).join(", ")} or ${rows[rows.length - 1]!}`;
+        this.addError(
+          `'${nameUpper}' has no IEC 61131-3 Table 35 row for ${given}; with a date or time it takes ${list} (or their long forms)`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+        return undefined;
+      };
+      if (!shape) {
+        const kinds = args.map((a) => nameOf(a));
+        if (
+          args.length > 2 &&
+          !args.some((a) => a.isOutput) &&
+          kinds.some((k) => k !== undefined && SHORT_TEMPORAL_KIND[k])
+        ) {
+          return refuse(`${args.length} inputs`);
+        }
+        return undefined;
+      }
+      if (n1 === undefined || n2 === undefined) return undefined;
       const k1 = SHORT_TEMPORAL_KIND[n1];
       const k2 = SHORT_TEMPORAL_KIND[n2];
       if (k1 === undefined && k2 === undefined) return undefined;
-      const operator = nameUpper === "ADD" ? "+" : "-";
       const row = TABLE35_OVERLOADED_ROWS.find(
         (r) => r.operator === operator && r.in1 === k1 && r.in2 === k2,
       );
-      if (row === undefined) return undefined;
+      if (row === undefined) {
+        return refuse(
+          `${typeNameUtil(in1!.value.resolvedType!)} and ${typeNameUtil(in2!.value.resolvedType!)}`,
+        );
+      }
       const kind = table35ResultKind(row);
       const long = LONG_TYPES.has(n1) || LONG_TYPES.has(n2);
       expr.durationOperator = operator;
@@ -4554,7 +4585,24 @@ export class TypeChecker {
     }
     const base = (t: IECType): string =>
       canonicalElementaryName(this.aliasBase((t as ElementaryType).name));
-    if (base(t1) !== "TIME" && base(t1) !== "LTIME") return undefined;
+    if (base(t1) !== "TIME" && base(t1) !== "LTIME") {
+      // A date or time elsewhere: the rows MUL and DIV have
+      if (
+        SHORT_TEMPORAL_KIND[base(t1)] !== undefined ||
+        SHORT_TEMPORAL_KIND[base(t2)] !== undefined
+      ) {
+        if (!this.table35Refused.has(expr)) {
+          this.table35Refused.add(expr);
+          this.addError(
+            `'${nameUpper}' has no IEC 61131-3 Table 35 row for ${typeNameUtil(t1)} and ${typeNameUtil(t2)}; with a date or time it takes IN1 : TIME or LTIME and IN2 : a number`,
+            expr.sourceSpan.startLine,
+            expr.sourceSpan.startCol,
+            expr.sourceSpan.file,
+          );
+        }
+      }
+      return undefined;
+    }
     if (!TABLE35_NUMBERS.has(base(t2))) {
       // The duration is right: the factor or divisor is the wrong argument
       if (!this.durationArgumentRefused.has(expr)) {
@@ -6705,13 +6753,21 @@ export class TypeChecker {
       expr.resolvedType = temporal;
       return temporal;
     }
-    if (TABLE35_FUNCTIONS.has(nameUpper) && this.table35Refused.has(expr)) {
-      return undefined;
-    }
     const duration = this.durationByNumberCall(expr, nameUpper);
     if (duration !== undefined) {
       expr.resolvedType = duration;
       return duration;
+    }
+    // A Table 35 refusal says what the name takes: no generic one besides
+    if (
+      (TABLE35_FUNCTIONS.has(nameUpper) ||
+        nameUpper === "ADD" ||
+        nameUpper === "SUB" ||
+        nameUpper === "MUL" ||
+        nameUpper === "DIV") &&
+      this.table35Refused.has(expr)
+    ) {
+      return undefined;
     }
 
     // Check user-defined functions in symbol tables
