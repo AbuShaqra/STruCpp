@@ -164,8 +164,8 @@ export function lowerLibraryNamespaces(
 
   const none: ReadonlySet<string> = new Set();
   /**
-   * `bound`: an inline ARRAY bound, where a `LIST.K` naming a constant of the
-   * sources stays as written; only a name a library declares is lowered.
+   * `bound`: an inline ARRAY bound, where a `LIST.K` naming a declaration of
+   * the sources stays as written; only a name a library declares is lowered.
    */
   const lowerNode = (
     node: ASTNode,
@@ -203,12 +203,16 @@ export function lowerLibraryNamespaces(
           if (
             bound &&
             (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
-              declared.has(upper) ||
-              locals.has(upper))
+              declared.has(upper))
           ) {
             break;
           }
-          const bare = resolve(v.name, first, v.sourceSpan, locals);
+          const reported = errors.length;
+          let bare = resolve(v.name, first, v.sourceSpan, locals);
+          // A bound refused for a POU's variable of the name is reported once
+          if (bare === undefined && bound && errors.length > reported) {
+            bare = locals.has(upper) ? first : undefined;
+          }
           if (bare === undefined) break;
           v.name = bare;
           const library = owner.get(upper);

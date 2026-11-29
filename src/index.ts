@@ -992,6 +992,15 @@ interface PipelineResult {
   ilOrigins?: OperandOrigins;
 }
 
+/** `diagnostics`' errors; each warning among them goes to `warnings`. */
+function withoutWarnings(
+  diagnostics: CompileError[],
+  warnings: CompileError[],
+): CompileError[] {
+  warnings.push(...diagnostics.filter((d) => d.severity === "warning"));
+  return diagnostics.filter((d) => d.severity !== "warning");
+}
+
 /**
  * Run phases 1-5 of the compilation pipeline (parse → AST → project model →
  * library loading → semantic analysis).
@@ -1405,10 +1414,35 @@ function runPipeline(
             },
           })
         : []),
-      ...resolveArrayBounds(
-        ast,
-        mergedOptions.globalConstants ?? {},
-        libraryConstantTable(mergedOptions.libraries ?? []),
+      ...withoutWarnings(
+        resolveArrayBounds(
+          ast,
+          mergedOptions.globalConstants ?? {},
+          libraryConstantTable(mergedOptions.libraries ?? []),
+          {
+            hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
+            libraryBase: (upper) => {
+              for (const a of mergedOptions.libraries ?? []) {
+                const fb = a.manifest.functionBlocks.find(
+                  (f) => f.name.toUpperCase() === upper,
+                );
+                if (fb === undefined) continue;
+                const members = [
+                  ...fb.inputs,
+                  ...fb.outputs,
+                  ...fb.inouts,
+                  ...(fb.locals ?? []),
+                  ...(fb.temps ?? []),
+                ].map((m) => m.name);
+                return fb.extends === undefined
+                  ? { members }
+                  : { members, extends: fb.extends };
+              }
+              return undefined;
+            },
+          },
+        ),
+        warnings,
       ),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),

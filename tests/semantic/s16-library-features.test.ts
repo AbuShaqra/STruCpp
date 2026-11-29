@@ -152,13 +152,6 @@ END_FUNCTION_BLOCK`,
     ).toEqual([
       "The bounds of a subrange must be integer constants: 'N' is not a constant",
     ]);
-    // The sources' own constant, hidden the same way
-    expect(
-      run(
-        `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR\n${program("N : INT := 7; a : ARRAY[0..N] OF INT;")}`,
-        [],
-      ).errors,
-    ).toEqual([notConstant]);
     // `LIST.K` names the global constant, not the variable
     expect(
       run(
@@ -167,6 +160,78 @@ ${program("K : INT := 9; a : ARRAY[0..X.K] OF INT;")}`,
         [],
       ).errors,
     ).toEqual([]);
+  });
+
+  it("a variable hiding a constant of the sources: its value as before, a warning; an error under iec-3 and --strict", () => {
+    const warning =
+      "'N' in the bounds of an ARRAY is a variable here, which hides the constant 'N'; the constant's value is used";
+    const error =
+      "The bounds of an ARRAY must be integer constants: 'N' is a variable here, which hides the constant 'N'";
+    const sources = [
+      `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR\n${program("N : INT := 7; a : ARRAY[0..N] OF INT;")}`,
+      `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR
+FUNCTION_BLOCK FB1
+VAR_INPUT N : INT; END_VAR
+VAR a : ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK`,
+      `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR
+FUNCTION F : INT
+VAR_INPUT N : INT; END_VAR
+VAR a : ARRAY[0..N] OF INT; END_VAR
+F := 0;
+END_FUNCTION`,
+      // A member inherited through EXTENDS
+      `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR
+FUNCTION_BLOCK B
+VAR N : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR a : ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK`,
+    ];
+    for (const source of sources) {
+      expect(run(source, [])).toEqual({ errors: [], warnings: [warning] });
+      expect(run(source, [], { strict: true }).errors).toEqual([error]);
+      expect(
+        compile(source, { dialect: "iec-3" }).errors.map((e) => e.message),
+      ).toContain(error);
+    }
+    expect(
+      run(
+        `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR\n${program("N : INT := 7; s : INT(0..N) := 3;")}`,
+        [],
+      ).warnings,
+    ).toEqual([
+      "'N' in the bounds of a subrange is a variable here, which hides the constant 'N'; the constant's value is used",
+    ]);
+  });
+
+  it("a member inherited through EXTENDS hides a library constant", () => {
+    expect(
+      run(
+        `FUNCTION_BLOCK B
+VAR N : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR a : ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK`,
+        [lib("lc", LC)],
+      ).errors,
+    ).toEqual([
+      "The bounds of an ARRAY must be integer constants: 'N' is not a constant",
+    ]);
+  });
+
+  it("NS.N in a bound hidden by a variable is named once, as in an expression", () => {
+    expect(
+      run(
+        program("N : INT := 7; a : ARRAY[0..LC.N] OF INT;"),
+        [lib("lc", LC)],
+        ns,
+      ).errors,
+    ).toEqual([
+      "'lc.N' names the 'N' of library lc, which a declaration of the same name hides here",
+    ]);
   });
 
   it("a CASE label naming a variable that hides a library constant is no constant", () => {

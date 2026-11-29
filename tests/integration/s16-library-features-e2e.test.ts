@@ -240,6 +240,37 @@ END_PROGRAM`,
       expect(r).toEqual({ out: "1", warnings: [] });
     });
 
+    it("a constant of the sources hidden by a variable bounds as before, with a warning", () => {
+      const r = run(
+        `VAR_GLOBAL CONSTANT N : INT := 4; END_VAR
+FUNCTION_BLOCK B
+VAR N : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR arr : ARRAY[0..N] OF INT; END_VAR
+VAR_OUTPUT u : DINT; END_VAR
+u := UPPER_BOUND(arr, 1);
+END_FUNCTION_BLOCK
+FUNCTION F : DINT
+VAR_INPUT N : INT; END_VAR
+VAR arr : ARRAY[0..N] OF INT; END_VAR
+F := UPPER_BOUND(arr, 1);
+END_FUNCTION
+PROGRAM MAIN
+VAR d : D; U1 : DINT; U2 : DINT; END_VAR
+d(); U1 := d.u; U2 := F(9);
+END_PROGRAM`,
+        [],
+        ["U1", "U2"],
+        "s16g4_hidden_unit",
+      );
+      expect(r.out).toBe("4 4");
+      expect(r.warnings).toEqual([
+        "'N' in the bounds of an ARRAY is a variable here, which hides the constant 'N'; the constant's value is used",
+        "'N' in the bounds of an ARRAY is a variable here, which hides the constant 'N'; the constant's value is used",
+      ]);
+    });
+
     it("a CASE range bound by a variable hiding a library constant", () => {
       const r = run(
         `PROGRAM MAIN
