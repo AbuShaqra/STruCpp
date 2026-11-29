@@ -7998,6 +7998,10 @@ export class CodeGenerator {
             if (i > 0) result += ".";
             result += `get_${propName}()`;
             if (isLast) return result;
+            // A member of what a REFERENCE TO property refers to
+            if (this.isReferenceProperty(currentType, propName)) {
+              result = this.refTarget(result, propName, expr);
+            }
             currentType =
               currentType !== undefined
                 ? this.propertyTypeName(currentType, propName)
@@ -8039,6 +8043,10 @@ export class CodeGenerator {
             if (i > 0) result += ".";
             result += `get_${propName}()`;
             if (isLast) return result;
+            // A member of what a REFERENCE TO property refers to
+            if (this.isReferenceProperty(currentType, propName)) {
+              result = this.refTarget(result, propName, expr);
+            }
             currentType =
               currentType !== undefined
                 ? this.propertyTypeName(currentType, propName)
@@ -8434,6 +8442,10 @@ export class CodeGenerator {
         if (propName) {
           const owner = currentType;
           result = this.propertyRead(result, owner, propName);
+          // A member of what a REFERENCE TO property refers to
+          if (!isLast && !bitNext && this.isReferenceProperty(owner, propName)) {
+            result = this.refTarget(result, propName, expr);
+          }
           if (!isLast && !bitNext) {
             currentType =
               owner !== undefined
@@ -8561,6 +8573,13 @@ export class CodeGenerator {
               }
               const owner = currentType;
               result = this.propertyRead(result, owner, propName);
+              if (
+                next?.kind === "field" &&
+                !bitNext &&
+                this.isReferenceProperty(owner, propName)
+              ) {
+                result = this.refTarget(result, propName, site ?? { sourceSpan: { file: "", startLine: 0, startCol: 0, endLine: 0, endCol: 0 } });
+              }
               currentType =
                 owner !== undefined
                   ? this.propertyTypeName(owner, propName)
@@ -9557,6 +9576,16 @@ export class CodeGenerator {
   }
 
   /** The type name of PROPERTY `prop` (a POINTER TO's target name), as resolveMemberType gives a member's. */
+  /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
+  private isReferenceProperty(
+    typeName: string | undefined,
+    prop: string,
+  ): boolean {
+    const t =
+      typeName === undefined ? undefined : this.propertyDeclType(typeName, prop);
+    return t?.referenceKind === "reference_to" && t.arrayDimensions === undefined;
+  }
+
   private propertyTypeName(typeName: string, prop: string): string | undefined {
     return this.propertyDeclType(typeName, prop)?.name;
   }

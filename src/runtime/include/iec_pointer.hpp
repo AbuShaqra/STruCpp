@@ -469,6 +469,10 @@ public:
      * Bind to a new variable (REF= operator)
      */
     void bind(target_type& var) noexcept { ptr_ = &var; }
+    /** Bind to a member inside a property getter, which C++ sees as const. */
+    void bind(const target_type& var) noexcept {
+        ptr_ = const_cast<target_type*>(&var);
+    }
 
     /**
      * Bind to what another reference is bound to (REF= from a reference).
