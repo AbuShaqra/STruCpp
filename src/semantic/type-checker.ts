@@ -1025,7 +1025,7 @@ export class TypeChecker {
 
   /**
    * A call in a test file, whose statements are not otherwise type-checked:
-   * an FB instance's argument names, and each input argument of an FB or
+   * an FB instance's or FUNCTION's argument names, and each input argument of an FB or
    * FUNCTION of the sources checked as `input := value`, as in a POU.
    */
   private checkTestCallArguments(
@@ -1047,6 +1047,8 @@ export class TypeChecker {
         : this.findUserFunction(call.functionName) !== undefined
           ? this.callInputs(call, scope)
           : undefined;
+    // A FUNCTION's named arguments name its parameters, as in a POU
+    if (declared === undefined) this.checkFunctionCallArgumentNames(call, scope);
     if (inputs === undefined) return;
     if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
     // A test variable's type, where the expression typing gives none: its
@@ -3735,6 +3737,17 @@ export class TypeChecker {
             if (currentType.typeKind === "elementary") {
               currentTypeName = (currentType as ElementaryType).name;
             }
+          } else if (
+            index === 0 &&
+            this.pointerAliasTarget(this.pointerToAliasName(symbol)) !==
+              undefined
+          ) {
+            // `pp^` with `pp : POINTER TO PI` and `TYPE PI : POINTER TO INT`: a PI
+            currentTypeName = this.pointerToAliasName(symbol);
+            currentType =
+              currentTypeName !== undefined
+                ? this.resolveNamedType(currentTypeName)
+                : undefined;
           } else {
             // `q^` with `q : PI` and `TYPE PI : POINTER TO INT`: the target type,
             // as the last step only (a member reached past it keeps no reference shape).
@@ -8753,6 +8766,142 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * The METHOD or ACTION `upper` of `chain` that runs on an instance of its
+   * last block: the most derived declaration. An ACTION has no VAR blocks.
+   */
+  private chainRoutine(
+    chain: readonly FunctionBlockDeclaration[],
+    upper: string,
+  ): { varBlocks: VarBlock[]; body: Statement[] } | undefined {
+    for (const fb of [...chain].reverse()) {
+      const method = fb.methods.find((m) => m.name.toUpperCase() === upper);
+      if (method !== undefined) return method;
+      const action = fb.actions.find((a) => a.name.toUpperCase() === upper);
+      if (action !== undefined) return { varBlocks: [], body: action.body };
+    }
+    return undefined;
+  }
+
+  /**
+   * An FB of the project whose calls change nothing outside its instance: no
+   * library base, VAR_EXTERNAL, VAR_IN_OUT, pointer, reference or interface
+   * (in members, methods or accessors), no dereference or address in its code,
+   * calling only its own methods, its FB variables (also self-contained) and
+   * functions that store nothing (storesNothing).
+   */
+  private selfContainedFb(
+    fbs: Map<string, FunctionBlockDeclaration>,
+    type: TypeReference,
+    seen: Set<string>,
+  ): boolean {
+    const upper = type.name.toUpperCase();
+    if (seen.has(upper)) return true;
+    seen.add(upper);
+    const chain = fbChain(fbs, upper);
+    const methods = this.chainMethodNames(chain);
+    if (chain.length === 0 || methods === undefined) return false;
+    const variables = new Set<string>();
+    const instances = new Set<string>();
+    for (const fb of chain) {
+      const blocks = [
+        ...fb.varBlocks,
+        ...fb.methods.flatMap((m) => m.varBlocks),
+        ...fb.properties.flatMap((p) => [
+          ...(p.getterVarBlocks ?? []),
+          ...(p.setterVarBlocks ?? []),
+        ]),
+      ];
+      for (const block of blocks) {
+        if (
+          block.blockType === "VAR_EXTERNAL" ||
+          block.blockType === "VAR_IN_OUT"
+        ) {
+          return false;
+        }
+        for (const decl of block.declarations) {
+          const t = decl.type;
+          if (
+            this.declaresReference(t) ||
+            this.ast?.interfaces.some(
+              (i) => i.name.toUpperCase() === t.name.toUpperCase(),
+            ) === true
+          ) {
+            return false;
+          }
+          const stored = storedInstance(this.ast!, t);
+          if (stored === undefined) return false;
+          if (fbs.has(stored.name.toUpperCase())) {
+            if (!this.selfContainedFb(fbs, { ...t, name: stored.name }, seen)) {
+              return false;
+            }
+            for (const n of decl.names) instances.add(n.toUpperCase());
+          } else if (
+            this.symbolTables.lookupFunctionBlock(stored.name) !== undefined
+          ) {
+            return false;
+          }
+          for (const n of decl.names) variables.add(n.toUpperCase());
+        }
+      }
+    }
+    let contained = true;
+    for (const fb of chain) {
+      const roots: ASTNode[] = [
+        ...fb.body,
+        ...fb.methods.flatMap((m) => m.body),
+        ...fb.actions.flatMap((a) => a.body),
+        ...fb.properties.flatMap((p) => [
+          ...(p.getter ?? []),
+          ...(p.setter ?? []),
+        ]),
+      ];
+      for (const root of roots) {
+        walkAST(root, (node): boolean | void => {
+          if (!contained) return false;
+          if (
+            node.kind === "RefAssignStatement" ||
+            node.kind === "RefExpression"
+          ) {
+            contained = false;
+          } else if (node.kind === "VariableExpression") {
+            const v = node as VariableExpression;
+            if (
+              v.isDereference ||
+              v.accessChain?.some((st) => st.kind === "dereference") === true
+            ) {
+              contained = false;
+            }
+          } else if (node.kind === "FunctionCallExpression") {
+            const call = node as FunctionCallExpression;
+            const name = call.functionName.toUpperCase();
+            if (
+              !instances.has(name) &&
+              !methods.has(name) &&
+              !this.storesNothing(call, variables, new Map(), undefined, methods)
+            ) {
+              contained = false;
+            }
+          } else if (node.kind === "MethodCallExpression") {
+            const object = unparenthesized(
+              (node as MethodCallExpression).object,
+            );
+            if (
+              object.kind !== "VariableExpression" ||
+              object.fieldAccess.length > 0 ||
+              object.subscripts.length > 0 ||
+              (object.accessChain?.length ?? 0) > 0 ||
+              !instances.has(object.name.toUpperCase())
+            ) {
+              contained = false;
+            }
+          }
+        });
+      }
+    }
+    return contained;
+  }
+
   /** `type` is a REFERENCE TO or a pointer, directly or through TYPE aliases. */
   private declaresReference(type: TypeReference): boolean {
     const seen = new Set<string>();
@@ -8811,20 +8960,72 @@ export class TypeChecker {
     let everything = false;
     // Methods of the chain; undefined (any name may be one) under a library base
     const methods = this.chainMethodNames(chain);
-    for (const { method } of fbInitChain(fbs, upper)) {
-      const locals = new Set(
-        method.varBlocks.flatMap((b) =>
-          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
-        ),
-      );
+    const memberTypes = new Map<string, TypeReference>();
+    for (const fb of chain) {
+      for (const block of fb.varBlocks) {
+        for (const decl of block.declarations) {
+          for (const n of decl.names) memberTypes.set(n.toUpperCase(), decl.type);
+        }
+      }
+    }
+    const scanned = new Set<string>();
+    // A call storing what can be followed: an own METHOD or ACTION (its body
+    // is scanned) or a self-contained FB instance (it changes as a whole)
+    const follow = (
+      call: FunctionCallExpression,
+      localTypes: ReadonlyMap<string, TypeReference>,
+    ): boolean => {
+      const name = call.functionName.toUpperCase();
+      if (methods === undefined || call.instance !== undefined) return false;
+      if (name.includes(".")) return false;
+      if (call.arguments.some((a) => takesAddress(a.value))) return false;
+      const local = localTypes.get(name);
+      const method =
+        local === undefined && methods.has(name)
+          ? this.chainRoutine(chain, name)
+          : undefined;
+      const instanceType = local ?? (method ? undefined : memberTypes.get(name));
+      if (method === undefined) {
+        if (instanceType === undefined) return false;
+        if (instanceType.arrayDimensions !== undefined) return false;
+        if (!this.selfContainedFb(fbs, instanceType, new Set())) return false;
+      }
+      const inOut =
+        method?.varBlocks.some((b) => b.blockType === "VAR_IN_OUT") === true;
+      for (const arg of call.arguments) {
+        if (arg.isOutput !== true && !inOut) continue;
+        const value = unparenthesized(arg.value);
+        if (value.kind !== "VariableExpression") return false;
+        const root = value.name.toUpperCase();
+        if (root === "THIS" || root === "SUPER") return false;
+        if (!localTypes.has(root) && members.has(root)) written.add(root);
+      }
+      if (local === undefined && method === undefined) written.add(name);
+      if (method !== undefined && !scanned.has(name)) {
+        scanned.add(name);
+        scan(method.varBlocks, method.body);
+      }
+      return true;
+    };
+    const scan = (
+      varBlocks: readonly VarBlock[],
+      body: readonly Statement[],
+    ): void => {
+      const localTypes = new Map<string, TypeReference>();
+      for (const b of varBlocks) {
+        for (const d of b.declarations) {
+          for (const n of d.names) localTypes.set(n.toUpperCase(), d.type);
+        }
+      }
+      const locals = new Set(localTypes.keys());
       const referenceLocals = new Set(
-        method.varBlocks.flatMap((b) =>
+        varBlocks.flatMap((b) =>
           b.declarations
             .filter((d) => this.declaresReference(d.type))
             .flatMap((d) => d.names.map((n) => n.toUpperCase())),
         ),
       );
-      for (const statement of method.body) {
+      for (const statement of body) {
         walkAST(statement, (node) => {
           if (
             (node.kind === "FunctionCallExpression" &&
@@ -8834,7 +9035,8 @@ export class TypeChecker {
                 members,
                 undefined,
                 methods,
-              )) ||
+              ) &&
+              !follow(node as FunctionCallExpression, localTypes)) ||
             node.kind === "MethodCallExpression"
           ) {
             everything = true;
@@ -8882,6 +9084,9 @@ export class TypeChecker {
           }
         });
       }
+    };
+    for (const { method } of fbInitChain(fbs, upper)) {
+      scan(method.varBlocks, method.body);
     }
     // FB members with FB_init work of their own change as a whole
     for (const fb of chain) {
@@ -11079,6 +11284,9 @@ export class TypeChecker {
           break;
         }
         if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
+        if (this.refuseValueIntoPointerAlias(stmt.target, stmt.value, scope)) {
+          break;
+        }
         if (this.refuseIntegerIntoReference(stmt.target, stmt.value, scope)) {
           break;
         }
@@ -15565,6 +15773,35 @@ export class TypeChecker {
   }
 
   /**
+   * `p := s` or `pp^ := t` into a POINTER TO alias (`TYPE PI : POINTER TO
+   * INT`): a STRING, WSTRING or 32-bit date/time value is no address and
+   * fails in C++.
+   * True when reported.
+   */
+  private refuseValueIntoPointerAlias(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (!this.isPointerAliasTarget(target, scope)) return false;
+    const t = value.resolvedType ?? this.resolveExprType(value, scope);
+    if (t?.typeKind !== "elementary") return false;
+    const base = canonicalElementaryName(
+      this.aliasBase((t as ElementaryType).name),
+    );
+    if (!NO_ADDRESS_VALUES.has(base)) return false;
+    const alias = this.storeTargetDeclaredType(target, scope)?.name ?? "";
+    const span = value.sourceSpan;
+    this.addError(
+      `Cannot assign ${base} to ${alias.toUpperCase()}`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    return true;
+  }
+
+  /**
    * The canonical integer type of a value that is an integer, not an address:
    * a literal, an integer variable, member, dereference, function result or
    * arithmetic of them. Undefined otherwise.
@@ -15606,6 +15843,20 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, target, this.accessLookup)
       : declared.type;
     return type !== undefined && this.isPointerAlias(type);
+  }
+
+  /** `X` of a variable declared `POINTER TO X` (one level, no array); else undefined. */
+  private pointerToAliasName(symbol: AnySymbol): string | undefined {
+    if (symbol.kind !== "variable") return undefined;
+    const declared = (symbol.declaration as VarDeclaration | undefined)?.type;
+    if (
+      declared?.referenceKind !== "pointer_to" ||
+      (declared.referenceChain?.length ?? 1) !== 1 ||
+      declared.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    return declared.name;
   }
 
   /**
@@ -18718,6 +18969,29 @@ function elementarySize(
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
+/** Elementary values that a POINTER TO alias cannot take: C++ converts none of them. */
+const NO_ADDRESS_VALUES: ReadonlySet<string> = new Set([
+  "STRING",
+  "WSTRING",
+  "TIME",
+  "DATE",
+  "TOD",
+  "DT",
+]);
+
+/** ADR(...) or REF(...) of something, or a REF expression, anywhere in `expr`. */
+function takesAddress(expr: Expression): boolean {
+  let found = false;
+  walkAST(expr, (node) => {
+    if (node.kind === "RefExpression") found = true;
+    if (node.kind === "FunctionCallExpression") {
+      const n = (node as FunctionCallExpression).functionName.toUpperCase();
+      if (n === "ADR" || n === "REF") found = true;
+    }
+  });
+  return found;
+}
+
 function unparenthesized(expr: Expression): Expression {
   let inner = expr;
   while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
