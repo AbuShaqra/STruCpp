@@ -8601,20 +8601,43 @@ export class TypeChecker {
     this.unboundViewChecked.add(expr);
     const fn = this.findUserFunction(expr.functionName);
     if (fn === undefined) return;
+    // Positional arguments bind the parameters in declaration order
+    const parameters = fn.varBlocks
+      .filter(
+        (b) =>
+          b.blockType === "VAR_INPUT" ||
+          b.blockType === "VAR_IN_OUT" ||
+          b.blockType === "VAR_OUTPUT",
+      )
+      .flatMap((b) => b.declarations.flatMap((d) => d.names))
+      .map((n) => n.toUpperCase());
+    const positional = stripEnEno(expr.arguments).filter(
+      (a) => a.name === undefined,
+    ).length;
+    // An EN input other than the literal TRUE may keep the call from running
+    const enabled = expr.arguments.every((a) => {
+      if (a.name?.toUpperCase() !== "EN" || a.isOutput) return true;
+      const v = unparenthesized(a.value);
+      return (
+        v.kind === "LiteralExpression" &&
+        v.literalType === "BOOL" &&
+        String(v.value).toUpperCase() === "TRUE"
+      );
+    });
     for (const block of fn.varBlocks) {
       if (block.blockType !== "VAR_OUTPUT") continue;
       for (const decl of block.declarations) {
         if (!this.isVariableLengthType(decl.type)) continue;
         for (const n of decl.names) {
           const upper = n.toUpperCase();
-          // Unproven: an output capture of it, a positional argument (it may
-          // bind it) or an EN input (the call may not run)
-          const unproven = expr.arguments.some(
-            (a) =>
-              (a.isOutput && a.name?.toUpperCase() === upper) ||
-              a.name === undefined ||
-              a.name.toUpperCase() === "EN",
-          );
+          // Unproven: an output capture of it, a positional argument that
+          // reaches it, or an EN input that may be FALSE
+          const unproven =
+            !enabled ||
+            positional > parameters.indexOf(upper) ||
+            expr.arguments.some(
+              (a) => a.isOutput && a.name?.toUpperCase() === upper,
+            );
           if (unproven || !this.alwaysStoresInto(fn.body, upper)) continue;
           const message = `'${fn.name}' always stores into its VAR_OUTPUT ARRAY[*] '${n}', which this call leaves unbound: the store faults at run time; bind it to an array with an output capture`;
           const span = expr.sourceSpan;
