@@ -100,6 +100,7 @@ import {
   describeType,
   resolveArrayShape,
   resolveArrayShapeByName,
+  evalIntConst,
   arrayDimSize,
   arrayTotalSize,
   type ArrayShape,
@@ -3223,6 +3224,33 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** The shape of a library ARRAY type (through library aliases); undefined for any other. */
+  private libraryArrayShape(typeName: string): ArrayShape | undefined {
+    let name = typeName;
+    for (let depth = 0; depth < 32; depth++) {
+      const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def?.kind === "ArrayDefinition") {
+        const dims = def.dimensions.map((d) => {
+          const start = d.isVariableLength ? undefined : evalIntConst(d.start);
+          const end = d.isVariableLength ? undefined : evalIntConst(d.end);
+          return start === undefined || end === undefined
+            ? null
+            : { start, end };
+        });
+        return { dims, elementTypeName: def.elementType.name };
+      }
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      name = def.name;
+    }
+    return undefined;
+  }
+
   /**
    * Recursively check an array literal against the dimensions it initialises.
    *
@@ -3307,7 +3335,9 @@ export class SemanticAnalyzer {
         elementTypeName: shape.elementTypeName,
       };
     } else {
-      const elementShape = resolveArrayShapeByName(shape.elementTypeName, ast);
+      const elementShape =
+        resolveArrayShapeByName(shape.elementTypeName, ast) ??
+        this.libraryArrayShape(shape.elementTypeName);
       if (!elementShape) {
         this.addError(
           `Initializer for '${declName}' is nested ${depth + 2} levels deep, but ` +
