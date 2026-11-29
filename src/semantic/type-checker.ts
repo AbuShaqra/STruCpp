@@ -11212,6 +11212,24 @@ export class TypeChecker {
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
     targetType = this.elementaryAliasBase(targetType);
+    // A subrange takes values of its base: a duration, date or string into
+    // one is checked as into that base (C++ has no conversion)
+    if (
+      targetType.typeKind === "elementary" &&
+      ELEMENTARY_TYPES[(targetType as ElementaryType).name.toUpperCase()] ===
+        undefined &&
+      valueType.typeKind === "elementary" &&
+      (_isTypeInCategory(valueType, "ANY_DATE") ||
+        _isTypeInCategory(valueType, "ANY_STRING"))
+    ) {
+      const base =
+        ELEMENTARY_TYPES[
+          this.ordinalBase((targetType as ElementaryType).name).toUpperCase()
+        ];
+      if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
+        targetType = base;
+      }
+    }
 
     const related = this.structRelation(
       typeNameUtil(targetType),
