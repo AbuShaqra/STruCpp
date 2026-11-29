@@ -65,6 +65,7 @@ import type {
 } from "../project-model.js";
 import type {
   LibraryChunk,
+  LibraryEffects,
   LibraryFunctionEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
@@ -184,7 +185,7 @@ interface CallEffects {
 }
 
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
-interface BodyEffects {
+export interface BodyEffects {
   reads: boolean;
   writes: boolean;
   /** Writes a member of its own instance. */
@@ -710,6 +711,12 @@ export interface CodeGenResult {
   /** Line mapping from ST to C++ header lines */
   headerLineMap: Map<number, LineMapEntry>;
 
+  /**
+   * With emitChunkMarkers (a library compile): each FUNCTION's and METHOD's
+   * effects beyond its parameters, by upper-case name (`F`, `FB.M`).
+   */
+  pouEffects?: Map<string, BodyEffects>;
+
   /** Warnings emitted during code generation */
   warnings: Array<{
     message: string;
@@ -1017,6 +1024,8 @@ export class CodeGenerator {
 
   /** Library functions by upper-cased name, and their parsed declarations. */
   private libraryFunctions: Map<string, LibraryFunctionEntry> = new Map();
+  /** Recorded effects of library METHODs, by upper-case `FB.M`. */
+  private libraryMethodEffects = new Map<string, LibraryEffects>();
   /** The default STRING length of the library declaring each function, when not 254. */
   private libraryFunctionStringDefaults: Map<LibraryFunctionEntry, number> =
     new Map();
@@ -2173,6 +2182,14 @@ export class CodeGenerator {
             ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
           ),
         );
+        for (const m of fb.methods ?? []) {
+          if (m.effects !== undefined) {
+            this.libraryMethodEffects.set(
+              `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+              m.effects,
+            );
+          }
+        }
         const methods = libraryMethodDeclarations(fb, stringDefault);
         if (methods !== undefined && methods.length > 0) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
@@ -2594,7 +2611,11 @@ export class CodeGenerator {
         content: resolveLineResets(lines, name).join(eol),
       }),
     );
+    const pouEffects = this.options.emitChunkMarkers
+      ? this.collectPouEffects(ast)
+      : undefined;
     return {
+      ...(pouEffects !== undefined ? { pouEffects } : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -6990,6 +7011,30 @@ export class CodeGenerator {
    * writes its instance, and writes through a pointer parameter; a call on
    * an instance not held by value writes whatever its instance may be.
    */
+  /**
+   * The recorded effects of a library METHOD `method` calls: its block's (or
+   * the nearest library base's declaring it); undefined when not recorded or
+   * an override may run instead (not exact and the block may be extended).
+   */
+  private libraryMethodEffectsOf(
+    method: CalledMethod,
+  ): LibraryEffects | undefined {
+    let owner = method.owner?.toUpperCase();
+    for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+      if (
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === owner)
+      ) {
+        return undefined;
+      }
+      const effects = this.libraryMethodEffects.get(
+        `${owner}.${method.name.toUpperCase()}`,
+      );
+      if (effects !== undefined) return effects;
+      owner = this.libraryFBExtends.get(owner);
+    }
+    return undefined;
+  }
+
   private methodEffects(method: CalledMethod): BodyEffects {
     const aliased =
       !method.own &&
@@ -7002,6 +7047,16 @@ export class CodeGenerator {
       const decl = this.findMethodDeclaration(method.owner, method.name);
       const pointer =
         decl === undefined || this.hasPointerParameter(decl.varBlocks);
+      // A library METHOD whose archive records its effects
+      const recorded = this.libraryMethodEffectsOf(method);
+      if (recorded !== undefined) {
+        const instance = recorded.instance === true;
+        return {
+          reads: true,
+          writes: recorded.writes === true || pointer || (aliased && instance),
+          instance,
+        };
+      }
       return { reads: true, writes: aliased || pointer, instance: true };
     }
     const out: BodyEffects = { reads: true, writes: false, instance: false };
@@ -7226,6 +7281,34 @@ export class CodeGenerator {
     return out;
   }
 
+  /** Each FUNCTION's and FUNCTION_BLOCK METHOD's effects (see CodeGenResult.pouEffects). */
+  private collectPouEffects(ast: CompilationUnit): Map<string, BodyEffects> {
+    const out = new Map<string, BodyEffects>();
+    for (const f of ast.functions) {
+      const upper = f.name.toUpperCase();
+      out.set(
+        upper,
+        this.bodyEffects(f.name, upper, f.varBlocks, f.body, [], undefined),
+      );
+    }
+    for (const fb of ast.functionBlocks) {
+      for (const m of fb.methods) {
+        out.set(
+          `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+          this.bodyEffects(
+            m.name,
+            `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+            m.varBlocks,
+            m.body,
+            this.memberBlocks(fb.name),
+            { name: fb.name, program: false },
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
   /** The VAR blocks of FUNCTION_BLOCK or PROGRAM `owner` and its bases, in this compile. */
   private memberBlocks(owner: string | undefined): VarBlock[] {
     const out: VarBlock[] = [];
@@ -7284,6 +7367,15 @@ export class CodeGenerator {
     // A library FUNCTION: only its parameters are known; one taking a pointer may write through it
     const lib = this.libraryFunctionDeclaration(name);
     if (lib !== undefined) {
+      // An archive recording the FUNCTION's effects
+      const recorded = this.libraryFunctions.get(upper)?.effects;
+      if (recorded !== undefined) {
+        return {
+          reads: recorded.reads === true,
+          writes:
+            recorded.writes === true || this.hasPointerParameter(lib.varBlocks),
+        };
+      }
       return this.hasPointerParameter(lib.varBlocks) ? any : none;
     }
     return any;
