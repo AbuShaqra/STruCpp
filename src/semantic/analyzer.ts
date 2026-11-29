@@ -645,6 +645,17 @@ export class SemanticAnalyzer {
     this.literalsReported.clear();
 
     this.dropRepeatedErrors();
+    // A FOR control variable alteration the type check reports as an error
+    // has no Ed. 3 warning beside it
+    const sites = this.typeChecker.forAlterationSites;
+    if (sites.size > 0) {
+      this.warnings = this.warnings.filter(
+        (w) =>
+          !w.message.startsWith(
+            "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
+          ) || !sites.has(`${w.line}:${w.column}`),
+      );
+    }
     this.displayGlobalListNames(this.errors);
     this.displayGlobalListNames(this.warnings);
 
@@ -752,6 +763,7 @@ export class SemanticAnalyzer {
       this.options.sources !== undefined
         ? sourceNameLocator(this.options.sources)
         : undefined;
+    this.typeChecker.forAlterationSites.clear();
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
@@ -2436,6 +2448,9 @@ export class SemanticAnalyzer {
         ? reaches.flatMap((r) => (r.kind === "member" ? [r.node] : []))
         : [],
     );
+
+    // A TYPE may not hold itself by value
+    this.validateTypeContainmentCycles(ast);
 
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
@@ -7101,6 +7116,107 @@ export class SemanticAnalyzer {
     }
     this.validateStructDefaultSizeofs(ast);
     this.validateGlobalSizeofs(ast);
+  }
+
+  /**
+   * A TYPE that names itself through aliases, or a STRUCT or ARRAY type that
+   * holds itself by value (not through a POINTER TO or REFERENCE TO), has no
+   * size: one error per cycle, at the first of its types declared.
+   */
+  private validateTypeContainmentCycles(ast: CompilationUnit): void {
+    // A recovered declaration may carry an elementary name: no TYPE of its own
+    const types = new Map(
+      ast.types
+        .filter((t) => ELEMENTARY_TYPES[t.name.toUpperCase()] === undefined)
+        .map((t) => [t.name.toUpperCase(), t]),
+    );
+    const held = (type: {
+      name: string;
+      referenceKind?: string;
+      elementTypeName?: string;
+      elementReferenceChain?: readonly string[];
+      arrayDimensions?: unknown;
+    }): string | undefined => {
+      if ((type.referenceKind ?? "none") !== "none") return undefined;
+      if (type.arrayDimensions !== undefined) {
+        return type.elementTypeName !== undefined &&
+          (type.elementReferenceChain?.length ?? 0) === 0
+          ? type.elementTypeName.toUpperCase()
+          : undefined;
+      }
+      return type.name.toUpperCase();
+    };
+    /** The types a TYPE holds by value, with the field leading to each. */
+    const holds = (name: string): Array<{ type: string; via: string }> => {
+      const def = types.get(name)?.definition;
+      if (def === undefined) return [];
+      switch (def.kind) {
+        case "TypeReference": {
+          const t = held(def);
+          return t === undefined ? [] : [{ type: t, via: "" }];
+        }
+        case "ArrayDefinition": {
+          const e = def.elementType;
+          return (e.referenceKind ?? "none") === "none"
+            ? [{ type: e.name.toUpperCase(), via: "[]" }]
+            : [];
+        }
+        case "StructDefinition":
+          return def.fields.flatMap((f) => {
+            const t = held(f.type);
+            return t === undefined
+              ? []
+              : f.names.map((n) => ({ type: t, via: `.${n}` }));
+          });
+        default:
+          return [];
+      }
+    };
+    const reported = new Set<string>();
+    const done = new Set<string>();
+    for (const start of types.keys()) {
+      if (done.has(start)) continue;
+      // Depth-first: a type met again on the current path closes a cycle
+      const path: Array<{ type: string; via: string }> = [];
+      const onPath = new Set<string>();
+      const visit = (name: string, via: string): void => {
+        if (onPath.has(name)) {
+          const from = path.findIndex((p) => p.type === name);
+          const cycle = path.slice(from);
+          const key = [...cycle.map((c) => c.type)].sort().join(",");
+          if (reported.has(key)) return;
+          reported.add(key);
+          const first = cycle
+            .map((c) => types.get(c.type)!)
+            .sort(
+              (a, b) =>
+                a.sourceSpan.startLine - b.sourceSpan.startLine ||
+                a.sourceSpan.startCol - b.sourceSpan.startCol,
+            )[0]!;
+          const steps = [...cycle.slice(1), { type: name, via }]
+            .map(
+              (c) =>
+                `${c.via === "" ? " -> " : c.via + " -> "}${types.get(c.type)!.name}`,
+            )
+            .join("");
+          this.addError(
+            `TYPE '${types.get(cycle[0]!.type)!.name}' holds itself (${types.get(cycle[0]!.type)!.name}${steps}); a STRUCT or alias may refer to itself only through POINTER TO or REFERENCE TO`,
+            first.sourceSpan.startLine,
+            first.sourceSpan.startCol,
+            first.sourceSpan.file,
+          );
+          return;
+        }
+        if (done.has(name) || !types.has(name)) return;
+        onPath.add(name);
+        path.push({ type: name, via });
+        for (const next of holds(name)) visit(next.type, next.via);
+        path.pop();
+        onPath.delete(name);
+        done.add(name);
+      };
+      visit(start, "");
+    }
   }
 
   /**

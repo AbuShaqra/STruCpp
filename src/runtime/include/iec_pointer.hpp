@@ -469,6 +469,10 @@ public:
      * Bind to a new variable (REF= operator)
      */
     void bind(target_type& var) noexcept { ptr_ = &var; }
+    /** Bind to a member inside a property getter, which C++ sees as const. */
+    void bind(const target_type& var) noexcept {
+        ptr_ = const_cast<target_type*>(&var);
+    }
 
     /**
      * Bind to what another reference is bound to (REF= from a reference).
@@ -988,6 +992,48 @@ inline bool operator!=(std::nullptr_t, const IEC_ITF<I>& b) noexcept { return !b
  * The instance a method is called on: an interface variable is dereferenced
  * (NULL raises the fault), anything else (a VAR_IN_OUT `I&`) passes through.
  */
+/**
+ * The variable a dereferenced pointer designates (`REF(p^)`, `r REF= p^`):
+ * a value a pointer reaches is the storage of its variable wrapper (IECVar,
+ * an enumeration or string variable), which holds nothing else; a class is
+ * reached as itself.
+ */
+template<typename T,
+         typename std::enable_if<!detail::stored_directly<T>::value, int>::type = 0>
+inline typename detail::value_target<T>::type& iec_pointee_var(T& raw) noexcept {
+    return *reinterpret_cast<typename detail::value_target<T>::type*>(&raw);
+}
+template<typename T,
+         typename std::enable_if<detail::stored_directly<T>::value, int>::type = 0>
+inline T& iec_pointee_var(T& obj) noexcept { return obj; }
+
+/** A VAR_IN_OUT of interface type given that interface's variable: bound to it. */
+template<typename Itf>
+inline Itf& itf_inout(Itf& itf) noexcept { return itf; }
+
+/**
+ * Given an instance or another interface's variable: a temporary interface
+ * variable referring to it, alive until the end of the full-expression.
+ */
+template<typename Itf, typename U,
+         typename std::enable_if<!std::is_same<typename std::decay<U>::type, Itf>::value, int>::type = 0>
+inline Itf& itf_inout(U& obj, Itf&& held = Itf{}) noexcept {
+    held = obj;
+    return held;
+}
+
+/** An FB's interface in-out given that interface's variable: bound to it. */
+template<typename Itf>
+inline Itf& itf_bind_target(Itf& itf, Itf&) noexcept { return itf; }
+
+/** Given an instance or another interface's variable: `held`, referring to it. */
+template<typename Itf, typename U,
+         typename std::enable_if<!std::is_same<typename std::decay<U>::type, Itf>::value, int>::type = 0>
+inline Itf& itf_bind_target(U& obj, Itf& held) noexcept {
+    held = obj;
+    return held;
+}
+
 template<typename I>
 inline I& itf_ref(IEC_ITF<I>& p) { return p.deref(); }
 template<typename I>

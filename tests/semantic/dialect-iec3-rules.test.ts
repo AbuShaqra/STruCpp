@@ -29,14 +29,25 @@ function errorsOf(source: string, opts: Partial<CompileOptions>): string[] {
   return compile(source, opts).errors.map(at);
 }
 
-/** The warnings that cite Ed. 3 (this file's rules). */
+/**
+ * The warnings that cite Ed. 3 (this file's rules), and the FOR alteration
+ * errors (7.3.3.4.2) that replace that rule's warning where a store is provable.
+ */
 function ed3WarningsOf(
   source: string,
   opts: Partial<CompileOptions>,
 ): string[] {
   const result = compile(source, opts);
-  expect(result.errors).toEqual([]);
-  return result.warnings.filter((w) => w.message.includes("Ed. 3")).map(at);
+  const forErrors = result.errors.filter((e) =>
+    e.message.includes("7.3.3.4.2"),
+  );
+  expect(result.errors.filter((e) => !forErrors.includes(e))).toEqual([]);
+  return [
+    ...result.warnings.filter((w) => w.message.includes("Ed. 3")),
+    ...forErrors,
+  ]
+    .sort((a, b) => a.line - b.line || a.column - b.column)
+    .map(at);
 }
 
 const trailing = (name: string): string =>
@@ -324,9 +335,10 @@ END_FOR;
 i := 5;
 END_PROGRAM
 `,
+      // Provable stores: the FOR alteration error (7.3.3.4.2) instead
       warnings: [
-        "4:3: IEC 61131-3 Ed. 3 does not allow the FOR control variable 'i' to be changed in the loop body; use a WHILE or REPEAT loop to step it yourself",
-        "6:19: IEC 61131-3 Ed. 3 does not allow the FOR control variable 'i' to be changed in the loop body; use a WHILE or REPEAT loop to step it yourself",
+        "4:3: The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
+        "6:19: The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
       ],
     },
     {
@@ -702,6 +714,8 @@ END_TEST
 describe("iec-3: FOR control variable changed in the loop", () => {
   const msg = (name: string, how = ""): string =>
     `IEC 61131-3 Ed. 3 does not allow the FOR control variable '${name}' to be changed in the loop body${how}; use a WHILE or REPEAT loop to step it yourself`;
+  const alters = (name: string): string =>
+    `The FOR loop alters its control variable '${name}' (IEC 61131-3 7.3.3.4.2)`;
 
   it("warns at an output capture, a VAR_IN_OUT argument and a store through a reference", () => {
     const src = `FUNCTION_BLOCK FbQ
@@ -728,10 +742,11 @@ END_FOR;
 END_PROGRAM
 `;
     expect(ed3WarningsOf(src, IEC3)).toEqual([
-      `16:10: ${msg("Idx", " (here by an output)")}`,
+      // A provable store is the FOR alteration error (7.3.3.4.2) instead
+      `16:10: ${alters("Idx")}`,
       `17:3: ${msg("Idx", " (here through a reference to it)")}`,
-      `18:16: ${msg("Idx", " (here as a VAR_IN_OUT argument)")}`,
-      `19:18: ${msg("Idx", " (here as a VAR_IN_OUT argument)")}`,
+      `18:16: ${alters("Idx")}`,
+      `19:18: ${alters("Idx")}`,
       `20:11: ${msg("Idx", " (here as a VAR_IN_OUT argument)")}`,
     ]);
     expect(ed3WarningsOf(src, {})).toEqual([]);
@@ -775,7 +790,7 @@ END_FOR;
 END_PROGRAM
 `;
     expect(ed3WarningsOf(src, IEC3)).toEqual([
-      `10:16: ${msg("i", " (here as a VAR_IN_OUT argument)")}`,
+      `10:16: ${alters("i")}`,
       `13:13: ${msg("k", " (here by an output)")}`,
     ]);
   });
@@ -788,7 +803,7 @@ FOR LoopIdx := 0 TO 3 DO
 END_FOR;
 END_PROGRAM
 `;
-    expect(ed3WarningsOf(src, IEC3)).toEqual([`4:3: ${msg("LoopIdx")}`]);
+    expect(ed3WarningsOf(src, IEC3)).toEqual([`4:3: ${alters("LoopIdx")}`]);
   });
 });
 

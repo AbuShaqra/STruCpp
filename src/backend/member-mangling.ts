@@ -118,6 +118,8 @@ export function memberFunctionNamesByFB(
   const result = new Map<string, Set<string>>();
   for (const fb of ast.functionBlocks) {
     const names = new Set(fb.methods.map((m) => m.name.toUpperCase()));
+    // A member named like the block itself would name its constructor
+    names.add(fb.name.toUpperCase());
     const seen = new Set<string>();
     for (const i of fb.implements ?? []) {
       addInterface(names, i.toUpperCase(), seen);
