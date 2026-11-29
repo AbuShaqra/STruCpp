@@ -16711,6 +16711,18 @@ export class TypeChecker {
     expr: FunctionCallExpression,
   ): IECType | "refused" | undefined {
     const upper = expr.functionName.toUpperCase();
+    // MAX, MIN or LIMIT of one enumeration's values (outside iec-3 and --strict)
+    if (
+      (upper === "MAX" || upper === "MIN" || upper === "LIMIT") &&
+      !expr.instance &&
+      !this.findUserFunction(upper) &&
+      !this.ownMethod(upper) &&
+      !this.strict &&
+      !this.inOutErrors &&
+      this.sameEnumOrdering(expr)
+    ) {
+      return stripEnEno([...expr.arguments])[0]!.value.resolvedType;
+    }
     if (upper !== "SEL" && upper !== "MUX") return undefined;
     if (expr.instance || this.findUserFunction(upper)) return undefined;
     if (this.ownMethod(upper)) return undefined;
@@ -16837,12 +16849,32 @@ export class TypeChecker {
    * MAX, MIN and LIMIT order numbers, strings and times, not enumerations.
    * True when an enumeration argument was refused.
    */
+  /** MAX, MIN or LIMIT whose every input is a value of one enumeration. */
+  private sameEnumOrdering(expr: FunctionCallExpression): boolean {
+    const upper = expr.functionName.toUpperCase();
+    if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") return false;
+    const args = stripEnEno(expr.arguments);
+    if (args.length < 2 || args.some((a) => a.isOutput)) return false;
+    const names = args.map((a) =>
+      a.value.resolvedType?.typeKind === "enum"
+        ? typeNameUtil(a.value.resolvedType).toUpperCase()
+        : undefined,
+    );
+    return names[0] !== undefined && names.every((n) => n === names[0]);
+  }
+
   private refuseEnumOrderingArguments(
     expr: FunctionCallExpression,
     params: ReadonlyArray<{ name: string; constraint: string }>,
   ): boolean {
     const known = this.enumOrderingChecked.get(expr);
     if (known !== undefined) return known;
+    // Outside iec-3 and --strict a vendor form: values of one enumeration,
+    // ordered by their values
+    if (!this.strict && !this.inOutErrors && this.sameEnumOrdering(expr)) {
+      this.enumOrderingChecked.set(expr, false);
+      return false;
+    }
     let refused = false;
     stripEnEno(expr.arguments).forEach((arg, i) => {
       const param = params[i];
