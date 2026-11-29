@@ -7,7 +7,7 @@
  * library namespace call its FUNCTION of a standard function's name, bare
  * calls keep the standard one. Library INTERFACEs: implemented by library
  * and user blocks, extended, with properties, called through, bare and
- * through the namespace. g++ and run.
+ * through the namespace. A library REFERENCE TO ARRAY alias. g++ and run.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -28,7 +28,7 @@ function library(name: string, ns: string, source: string): StlibArchive {
     namespace: "strucpp",
     stNamespace: ns,
     dependencies: BUNDLED,
-    features: ["+property", "+fb_property"],
+    features: ["+property", "+fb_property", "+reference_to", "+ref_assign"],
   });
   expect(lib.errors).toEqual([]);
   return loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
@@ -124,7 +124,13 @@ describe.skipIf(!hasGpp)("library names like runtime functions — e2e", () => {
     const result = compile(source, {
       headerFileName: "generated.hpp",
       libraries: [...BUNDLED, ...libraries],
-      features: ["+library_namespaces", "+property", "+fb_property"],
+      features: [
+        "+library_namespaces",
+        "+property",
+        "+fb_property",
+        "+reference_to",
+        "+ref_assign",
+      ],
     });
     expect(result.errors.map((e) => e.message)).toEqual([]);
     return compileAndRunStandalone({
@@ -268,6 +274,39 @@ END_PROGRAM
       [library("ri3", "NSI", INTERFACES)],
     );
     expect(out).toBe("41 32 7 5");
+  });
+
+  it("declares a library REFERENCE TO ARRAY alias, bare and through the namespace", () => {
+    const out = run(
+      `PROGRAM Main
+VAR arr : ARRAY[0..2] OF INT := [1, 2, 3]; ra : RA; rb : NSA.RA; f : Summer;
+  o : INT; p : INT; q : INT; END_VAR
+ra REF= arr; rb REF= arr;
+o := ra[1] + rb[2];
+f(r := ra); p := f.s;
+arr[0] := 10; q := Sum3(rb);
+END_PROGRAM
+`,
+      ["O", "P", "Q"],
+      [
+        library(
+          "rr1",
+          "NSA",
+          `TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
+FUNCTION_BLOCK Summer
+VAR_INPUT r : RA; END_VAR
+VAR_OUTPUT s : INT; END_VAR
+s := r[0] + r[1] + r[2];
+END_FUNCTION_BLOCK
+FUNCTION Sum3 : INT
+VAR_INPUT r : RA; END_VAR
+Sum3 := r[0] + r[1] + r[2];
+END_FUNCTION
+`,
+        ),
+      ],
+    );
+    expect(out).toBe("5 6 15");
   });
 
   it("a library FUNCTION of a standard function's name: the call that fits only it calls it", () => {

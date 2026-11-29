@@ -56,7 +56,7 @@ export class LibraryManifestError extends Error {
 /** Build a TypeReference AST node from a manifest variable entry. The
  *  reference preserves the metadata downstream consumers (codegen,
  *  debug-table-gen) need to recurse into nested types. */
-function makeTypeRef(
+export function makeTypeRef(
   v: LibraryVarType,
   stringDefaultLength?: number,
 ): TypeReference {
@@ -709,8 +709,9 @@ export function registerLibrarySymbols(
     } as EnumType);
   }
 
-  // Register types
+  // Register types; a REFERENCE TO ARRAY alias is written inline where used
   for (const t of manifest.types) {
+    if (t.referenceArray !== undefined) continue;
     const resolvedType: IECType =
       structTypes.get(t.name.toUpperCase()) ??
       // An alias of one of this library's STRUCTs is that STRUCT.

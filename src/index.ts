@@ -83,7 +83,10 @@ import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
 import { fbInitLoweringErrors } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
-import { registerLibrarySymbols } from "./library/library-loader.js";
+import {
+  makeTypeRef,
+  registerLibrarySymbols,
+} from "./library/library-loader.js";
 import { libraryInterfaceDeclaration } from "./library/library-methods.js";
 import {
   archivesWithCppNames,
@@ -542,6 +545,26 @@ function addLibraryInterfaces(
       ast.interfaces.push(decl);
     }
   }
+}
+
+/** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased name: the first one's. */
+function libraryReferenceArrayAliases(
+  archives: readonly StlibArchive[],
+): Map<string, TypeReference> {
+  const aliases = new Map<string, TypeReference>();
+  for (const archive of archives) {
+    for (const t of archive.manifest.types) {
+      const upper = t.name.toUpperCase();
+      if (t.referenceArray === undefined || aliases.has(upper)) continue;
+      const def = makeTypeRef(
+        t.referenceArray,
+        archive.manifest.stringDefaultLength,
+      );
+      def.misplacedReferenceArray = true;
+      aliases.set(upper, def);
+    }
+  }
+  return aliases;
 }
 
 /** `message` with each C++ name of a renamed POU shown as declared. */
@@ -1497,7 +1520,10 @@ function runPipeline(
       ),
       ...lowerInlineTypes(ast),
     ];
-    lowerReferenceArrayAliases(ast);
+    lowerReferenceArrayAliases(
+      ast,
+      libraryReferenceArrayAliases(mergedOptions.libraries ?? []),
+    );
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
     if (dialect.features.has("program_methods")) lowerProgramSelfMembers(ast);
     if (dialect.features.has("string_default_80")) {

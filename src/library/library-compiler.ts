@@ -1264,76 +1264,96 @@ export function compileLibrary(
       ),
       ...nativeEntries.functionBlocks,
     ],
-    types: ast.types.map((t) => {
-      const kind: "struct" | "union" | "enum" | "alias" =
-        t.definition.kind === "StructDefinition"
-          ? t.definition.isUnion === true
-            ? "union"
-            : "struct"
-          : t.definition.kind === "EnumDefinition"
-            ? "enum"
-            : "alias";
-      const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
-      // Export struct (and UNION) member fields so consumers can type
-      // `x.field` access on a dependency struct.
-      if (t.definition.kind === "StructDefinition") {
-        // Each field with its ARRAY and reference shape, as an FB member's
-        entry.fields = t.definition.fields.flatMap((decl) =>
-          decl.names.map((name) => serializeVarType(name, decl.type)),
-        );
-      }
-      if (t.definition.kind === "EnumDefinition") {
-        const members = enumMembers(t.definition);
-        if (members !== undefined) entry.members = members;
-        const defaultMember = enumDefaultName(t);
-        if (defaultMember !== undefined) entry.defaultMember = defaultMember;
-        if (t.definition.baseType !== undefined) {
-          entry.baseType = t.definition.baseType.name;
+    types: [
+      ...ast.types.map((t) => {
+        const kind: "struct" | "union" | "enum" | "alias" =
+          t.definition.kind === "StructDefinition"
+            ? t.definition.isUnion === true
+              ? "union"
+              : "struct"
+            : t.definition.kind === "EnumDefinition"
+              ? "enum"
+              : "alias";
+        const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+        // Export struct (and UNION) member fields so consumers can type
+        // `x.field` access on a dependency struct.
+        if (t.definition.kind === "StructDefinition") {
+          // Each field with its ARRAY and reference shape, as an FB member's
+          entry.fields = t.definition.fields.flatMap((decl) =>
+            decl.names.map((name) => serializeVarType(name, decl.type)),
+          );
         }
-      }
-      if (t.definition.kind === "ArrayDefinition") {
-        Object.assign(entry, arrayAliasShape(t.definition, ast));
-      }
-      Object.assign(entry, aliasBase(t.definition));
-      if (t.definition.kind === "SubrangeDefinition") {
-        const low = exactIntegerValue(t.definition.lowerBound);
-        if (low !== undefined) entry.subrangeLow = low.toString();
-        // A subrange's own default (`INT(4..8) := 6`), where its variables start
-        const text =
-          t.defaultValue !== undefined
-            ? serializeInitialValue(t.defaultValue, (name) =>
-                libraryConstantText(name, ast, 0),
-              )
-            : undefined;
-        if (text !== undefined) entry.defaultValue = text;
-      }
-      // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
-      if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
-        const text = serializeArrayDefault(t.defaultValue, (name) =>
-          libraryConstantText(name, ast, 0),
-        );
-        if (text !== undefined) entry.defaultValue = text;
-      }
-      // An alias TYPE's own default, so a consumer's variables start at it
-      if (t.definition.kind === "TypeReference" && t.defaultValue) {
-        let text =
-          enumAliasDefault(t.definition.name, t.defaultValue, ast) ??
-          serializeInitialValue(t.defaultValue, (name) =>
+        if (t.definition.kind === "EnumDefinition") {
+          const members = enumMembers(t.definition);
+          if (members !== undefined) entry.members = members;
+          const defaultMember = enumDefaultName(t);
+          if (defaultMember !== undefined) entry.defaultMember = defaultMember;
+          if (t.definition.baseType !== undefined) {
+            entry.baseType = t.definition.baseType.name;
+          }
+        }
+        if (t.definition.kind === "ArrayDefinition") {
+          Object.assign(entry, arrayAliasShape(t.definition, ast));
+        }
+        Object.assign(entry, aliasBase(t.definition));
+        if (t.definition.kind === "SubrangeDefinition") {
+          const low = exactIntegerValue(t.definition.lowerBound);
+          if (low !== undefined) entry.subrangeLow = low.toString();
+          // A subrange's own default (`INT(4..8) := 6`), where its variables start
+          const text =
+            t.defaultValue !== undefined
+              ? serializeInitialValue(t.defaultValue, (name) =>
+                  libraryConstantText(name, ast, 0),
+                )
+              : undefined;
+          if (text !== undefined) entry.defaultValue = text;
+        }
+        // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
+        if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
+          const text = serializeArrayDefault(t.defaultValue, (name) =>
             libraryConstantText(name, ast, 0),
           );
-        // An LTIME default of a TIME alias is converted, as the library's own
-        // variables are
-        if (
-          text !== undefined &&
-          isLtimeDefault(t.defaultValue, ast) &&
-          aliasElementary(t.definition.name, ast) === "TIME"
-        ) {
-          text = `LTIME_TO_TIME(${text})`;
+          if (text !== undefined) entry.defaultValue = text;
         }
-        if (text !== undefined) entry.defaultValue = text;
-      }
-      return tagDocumentation(tagCategory(entry, catByName), docByName);
-    }),
+        // An alias TYPE's own default, so a consumer's variables start at it
+        if (t.definition.kind === "TypeReference" && t.defaultValue) {
+          let text =
+            enumAliasDefault(t.definition.name, t.defaultValue, ast) ??
+            serializeInitialValue(t.defaultValue, (name) =>
+              libraryConstantText(name, ast, 0),
+            );
+          // An LTIME default of a TIME alias is converted, as the library's own
+          // variables are
+          if (
+            text !== undefined &&
+            isLtimeDefault(t.defaultValue, ast) &&
+            aliasElementary(t.definition.name, ast) === "TIME"
+          ) {
+            text = `LTIME_TO_TIME(${text})`;
+          }
+          if (text !== undefined) entry.defaultValue = text;
+        }
+        return tagDocumentation(tagCategory(entry, catByName), docByName);
+      }),
+      // REFERENCE TO ARRAY aliases, lowered to the inline form where used
+      ...(ast.referenceArrayAliases ?? []).flatMap((t) =>
+        t.definition.kind === "TypeReference"
+          ? [
+              tagDocumentation(
+                tagCategory(
+                  {
+                    name: t.name,
+                    kind: "alias" as const,
+                    referenceArray: serializeVarType(t.name, t.definition),
+                  },
+                  catByName,
+                ),
+                docByName,
+              ),
+            ]
+          : [],
+      ),
+    ],
     // Exported VAR_GLOBAL variables — their storage is emitted as inlineGlobal
     // chunks; this list lets consumers' analyzers resolve the symbols. Every
     // importing program merges all libraries' globals into one global scope.

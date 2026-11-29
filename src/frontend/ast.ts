@@ -127,6 +127,8 @@ export interface CompilationUnit extends ASTNode {
   globalVarBlocks: VarBlock[];
   /** Top-level `ACTION Owner.Name ... END_ACTION` blocks (owner set). */
   actions: ActionDeclaration[];
+  /** The `REFERENCE TO ARRAY[..]` alias TYPEs lowered to the inline form and removed from {@link types}. */
+  referenceArrayAliases?: TypeDeclaration[];
 }
 
 /**

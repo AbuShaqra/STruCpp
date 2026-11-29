@@ -316,6 +316,8 @@ export interface LibraryInterfaceEntry {
 export interface LibraryTypeEntry {
   /** Type name */
   name: string;
+  /** For an alias of `REFERENCE TO ARRAY[..] OF T`: that type. Such an alias has no C++ of its own: a consumer writes the inline form for it. */
+  referenceArray?: LibraryVarType;
   /** The C++ name, when it is not `name`: a name the runtime declares, emitted as `NAME_`. Absent in older archives. */
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
