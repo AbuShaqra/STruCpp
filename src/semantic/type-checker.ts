@@ -17338,7 +17338,11 @@ export class TypeChecker {
       const sym = scope.lookup(e.name);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        return sym.kind === "constant" && decl?.initialValue !== undefined
+        // A library CONSTANT carries the value its archive records
+        const constant =
+          sym.kind === "constant" ||
+          this.symbolTables.globalScope.definedByLibrary(e.name);
+        return constant && decl?.initialValue !== undefined
           ? evalIntConst(decl.initialValue)
           : undefined;
       }

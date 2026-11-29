@@ -868,6 +868,18 @@ export function registerLibrarySymbols(
           sourceSpan: createDefaultSourceSpan(),
           names: [g.name],
           type: globalType,
+          // An integer constant's recorded value
+          ...(g.constant === true && typeof g.value === "number"
+            ? {
+                initialValue: {
+                  kind: "LiteralExpression" as const,
+                  sourceSpan: createDefaultSourceSpan(),
+                  literalType: "INT" as const,
+                  value: g.value,
+                  rawValue: String(g.value),
+                },
+              }
+            : {}),
         },
         isInput: false,
         isOutput: false,

@@ -43,7 +43,12 @@ class BoundResolver {
   constructor(
     ast: CompilationUnit,
     supplied: Readonly<Record<string, number>>,
+    library: ReadonlyMap<string, number | undefined> = new Map(),
   ) {
+    // A library constant's recorded value, under this unit's own constants
+    for (const [name, value] of library) {
+      if (value !== undefined) this.globals.set(name, value);
+    }
     for (const [name, value] of Object.entries(supplied)) {
       this.globals.set(name.toUpperCase(), value);
       this.suppliedNames.add(name.toUpperCase());
@@ -179,6 +184,29 @@ class BoundResolver {
 }
 
 /**
+ * The integer value of each `VAR_GLOBAL CONSTANT` of `unit` whose initial
+ * value folds to a safe integer (constants, enumeration values and
+ * `supplied` included), by upper-case name.
+ */
+export function globalConstantValues(
+  unit: CompilationUnit,
+  supplied: Readonly<Record<string, number>> = {},
+): Map<string, number> {
+  const resolver = new BoundResolver(unit, supplied);
+  const out = new Map<string, number>();
+  for (const block of unit.globalVarBlocks) {
+    if (!block.isConstant) continue;
+    for (const decl of block.declarations) {
+      if (decl.initialValue === undefined) continue;
+      const result = resolver.evaluate(decl.initialValue);
+      if (!("value" in result) || !Number.isSafeInteger(result.value)) continue;
+      for (const name of decl.names) out.set(name.toUpperCase(), result.value);
+    }
+  }
+  return out;
+}
+
+/**
  * Give every ARRAY of `unit` integer bounds. Mutates `unit`. `supplied` are
  * the caller's global constants. Returns one error per bound that is not a
  * constant.
@@ -186,10 +214,11 @@ class BoundResolver {
 export function resolveArrayBounds(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
-  libraryConstants: ReadonlySet<string> = new Set(),
+  /** Library constants by upper-case name: the value an archive records, if any. */
+  libraryConstants: ReadonlyMap<string, number | undefined> = new Map(),
 ): CompileError[] {
   const errors: CompileError[] = [];
-  const resolver = new BoundResolver(unit, supplied);
+  const resolver = new BoundResolver(unit, supplied, libraryConstants);
   const bound = (expr: Expression): number | undefined => {
     const result = resolver.evaluate(expr);
     if ("value" in result) return result.value;

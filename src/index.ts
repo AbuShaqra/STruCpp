@@ -1405,11 +1405,11 @@ function runPipeline(
       ...resolveArrayBounds(
         ast,
         mergedOptions.globalConstants ?? {},
-        new Set(
+        new Map(
           (mergedOptions.libraries ?? []).flatMap((a) =>
             (a.manifest.globals ?? [])
               .filter((g) => g.constant === true)
-              .map((g) => g.name.toUpperCase()),
+              .map((g) => [g.name.toUpperCase(), g.value] as const),
           ),
         ),
       ),
