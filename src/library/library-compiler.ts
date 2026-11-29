@@ -10,13 +10,14 @@
 import type {
   LibraryCompileError,
   LibraryCompileResult,
+  LibraryEffects,
   LibraryFunctionEntry,
   StlibCompileResult,
   StlibArchive,
 } from "./library-manifest.js";
 import { compile } from "../index.js";
 import { globalConstantValues } from "../semantic/array-bounds.js";
-import type { CompileError } from "../types.js";
+import type { CompileError, CompileResult } from "../types.js";
 import { resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
@@ -1177,6 +1178,7 @@ export function compileLibrary(
             name: fn.name,
             returnType: fn.returnType.name,
             ...returnShape(fn.returnType),
+            ...recordedEffects(result.pouEffects, fn.name.toUpperCase()),
             parameters: fn.varBlocks.flatMap((block) => {
               const direction = parameterDirection(block.blockType);
               // VAR / VAR_TEMP are the function's locals, not parameters.
@@ -1205,7 +1207,13 @@ export function compileLibrary(
               // Not the methods that hold an accessor's body: they are not callable.
               methods: fb.methods
                 .filter((m) => m.fromAccessor !== true)
-                .map(serializeMethod),
+                .map((m) => ({
+                  ...serializeMethod(m),
+                  ...recordedEffects(
+                    result.pouEffects,
+                    `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+                  ),
+                })),
               // The block's own VAR members, declared the same way the
               // interface arrays above are. A RETAINed instance retains these
               // too; without them a retained TON keeps Q and ET and loses the
@@ -1375,6 +1383,22 @@ function toLibraryError(e: CompileError): LibraryCompileError {
  * @param options - Library metadata and compilation options
  * @returns The compiled `.stlib` archive result
  */
+/** The `effects` of a manifest entry from the compile's analysis of `key`. */
+function recordedEffects(
+  effects: CompileResult["pouEffects"],
+  key: string,
+): { effects?: LibraryEffects } {
+  const e = effects?.get(key);
+  if (e === undefined) return {};
+  return {
+    effects: {
+      ...(e.reads ? { reads: true as const } : {}),
+      ...(e.writes ? { writes: true as const } : {}),
+      ...(e.instance ? { instance: true as const } : {}),
+    },
+  };
+}
+
 export function compileStlib(
   sources: Array<{
     source: string;

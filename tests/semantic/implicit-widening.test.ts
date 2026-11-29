@@ -436,7 +436,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
       expect(r.warnings.map((w) => w.message)).toEqual(
         label === "no dialect"
           ? [
-              "LINT and ULINT have no common integer type: AND of them is a LINT",
+              "LINT and ULINT have no common integer type: AND of them is an LINT",
             ]
           : [],
       );
