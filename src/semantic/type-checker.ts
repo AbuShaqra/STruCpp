@@ -1004,14 +1004,78 @@ export class TypeChecker {
             );
           }
         } else if (node.kind === "FunctionCallExpression") {
-          this.refuseNarrowAddressArguments(
-            node as FunctionCallExpression,
-            scope,
-          );
+          const call = node as FunctionCallExpression;
+          this.refuseNarrowAddressArguments(call, scope);
+          this.checkTestCallArguments(call, scope);
         }
       });
     }
     return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /**
+   * A call in a test file, whose statements are not otherwise type-checked:
+   * an FB instance's argument names, and each input argument of an FB or
+   * FUNCTION of the sources checked as `input := value`, as in a POU.
+   */
+  private checkTestCallArguments(
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (call.instance !== undefined || call.functionName.includes(".")) return;
+    const sym = scope.lookup(call.functionName);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    const inputs =
+      declared !== undefined
+        ? declared.referenceKind === "none" &&
+          declared.arrayDimensions === undefined
+          ? this.fbInputsOf(declared.name)
+          : undefined
+        : this.findUserFunction(call.functionName) !== undefined
+          ? this.callInputs(call, scope)
+          : undefined;
+    if (inputs === undefined) return;
+    if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
+    // A test variable's type, where the expression typing gives none: its
+    // declared elementary type, for this check only
+    const typed: Expression[] = [];
+    for (const arg of stripEnEno(call.arguments)) {
+      if (arg.isOutput) continue;
+      this.resolveExprType(arg.value, scope);
+      if (arg.value.resolvedType !== undefined) continue;
+      const v = arg.value;
+      const sym =
+        v.kind === "VariableExpression" &&
+        v.fieldAccess.length === 0 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference
+          ? scope.lookup(v.name)
+          : undefined;
+      const declaredType =
+        sym?.kind === "variable" || sym?.kind === "constant"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      const type =
+        declaredType !== undefined &&
+        (declaredType.referenceKind ?? "none") === "none" &&
+        declaredType.arrayDimensions === undefined
+          ? ELEMENTARY_TYPES[
+              canonicalElementaryName(this.aliasBase(declaredType.name))
+            ]
+          : undefined;
+      if (type !== undefined) {
+        arg.value.resolvedType = type;
+        typed.push(arg.value);
+      }
+    }
+    try {
+      this.checkStrictArguments(inputs, call.arguments, scope);
+    } finally {
+      for (const value of typed) delete value.resolvedType;
+    }
   }
 
   /**
@@ -1991,6 +2055,7 @@ export class TypeChecker {
     expr: { sourceSpan: SourceSpan },
     context: string | undefined = this.currentFBName,
     initializer = false,
+    throughPointer = false,
   ): void {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return;
@@ -2035,7 +2100,24 @@ export class TypeChecker {
       output: `'${member}' is a VAR_OUTPUT of ${fb}; from outside it can be read, not written`,
       inout: `'${member}' is a VAR_IN_OUT of ${fb}; from outside it is bound in the call, not accessed through the instance`,
     }[owner.kind];
+    // Through a POINTER TO (`p^.x`) it compiled before: a warning by default
+    if (throughPointer && !this.strict && !this.inOutErrors) {
+      this.addWarning(
+        `${message} (here through a pointer, which reaches it as it is)`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
     this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** `name` is a function block of this unit or a library. */
+  private knownFunctionBlockName(name: string): boolean {
+    return (
+      this.symbolTables.lookupFunctionBlock(name.toUpperCase()) !== undefined
+    );
   }
 
   /**
@@ -3546,8 +3628,41 @@ export class TypeChecker {
 
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
-      for (const step of expr.accessChain) {
-        if (!currentTypeName) break;
+      // `p^.x` with `p : POINTER TO FB`: the block x is checked a member of
+      let pointee: string | undefined;
+      for (const [index, step] of expr.accessChain.entries()) {
+        if (pointee !== undefined && step.kind === "field") {
+          this.refuseInternalMember(
+            pointee,
+            step.name,
+            expr,
+            this.currentFBName,
+            false,
+            true,
+          );
+        }
+        pointee = undefined;
+        if (
+          index === 0 &&
+          step.kind === "dereference" &&
+          symbol.kind === "variable" &&
+          currentType?.typeKind !== "reference"
+        ) {
+          const declared = (symbol.declaration as VarDeclaration | undefined)
+            ?.type;
+          if (
+            declared?.referenceKind === "pointer_to" &&
+            (declared.referenceChain?.length ?? 1) === 1 &&
+            declared.arrayDimensions === undefined &&
+            this.knownFunctionBlockName(declared.name)
+          ) {
+            pointee = declared.name;
+          }
+        }
+        if (!currentTypeName) {
+          if (pointee !== undefined) continue;
+          break;
+        }
 
         if (step.kind === "field") {
           if (this.isUnionStorageType(currentTypeName)) inUnion = true;
@@ -11785,7 +11900,9 @@ export class TypeChecker {
       if (this.strict || this.inOutErrors) {
         this.addError(message, span.startLine, span.startCol, span.file);
         if (name === control) {
-          this.forAlterationSites.add(`${span.startLine}:${span.startCol}`);
+          this.forAlterationSites.add(
+            `${span.file ?? ""}:${span.startLine}:${span.startCol}`,
+          );
         }
       } else {
         this.addWarning(
@@ -16741,6 +16858,18 @@ export class TypeChecker {
     expr: FunctionCallExpression,
   ): IECType | "refused" | undefined {
     const upper = expr.functionName.toUpperCase();
+    // MAX, MIN or LIMIT of one enumeration's values (outside iec-3 and --strict)
+    if (
+      (upper === "MAX" || upper === "MIN" || upper === "LIMIT") &&
+      !expr.instance &&
+      !this.findUserFunction(upper) &&
+      !this.ownMethod(upper) &&
+      !this.strict &&
+      !this.inOutErrors &&
+      this.sameEnumOrdering(expr)
+    ) {
+      return stripEnEno([...expr.arguments])[0]!.value.resolvedType;
+    }
     if (upper !== "SEL" && upper !== "MUX") return undefined;
     if (expr.instance || this.findUserFunction(upper)) return undefined;
     if (this.ownMethod(upper)) return undefined;
@@ -16867,12 +16996,32 @@ export class TypeChecker {
    * MAX, MIN and LIMIT order numbers, strings and times, not enumerations.
    * True when an enumeration argument was refused.
    */
+  /** MAX, MIN or LIMIT whose every input is a value of one enumeration. */
+  private sameEnumOrdering(expr: FunctionCallExpression): boolean {
+    const upper = expr.functionName.toUpperCase();
+    if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") return false;
+    const args = stripEnEno(expr.arguments);
+    if (args.length < 2 || args.some((a) => a.isOutput)) return false;
+    const names = args.map((a) =>
+      a.value.resolvedType?.typeKind === "enum"
+        ? typeNameUtil(a.value.resolvedType).toUpperCase()
+        : undefined,
+    );
+    return names[0] !== undefined && names.every((n) => n === names[0]);
+  }
+
   private refuseEnumOrderingArguments(
     expr: FunctionCallExpression,
     params: ReadonlyArray<{ name: string; constraint: string }>,
   ): boolean {
     const known = this.enumOrderingChecked.get(expr);
     if (known !== undefined) return known;
+    // Outside iec-3 and --strict a vendor form: values of one enumeration,
+    // ordered by their values
+    if (!this.strict && !this.inOutErrors && this.sameEnumOrdering(expr)) {
+      this.enumOrderingChecked.set(expr, false);
+      return false;
+    }
     let refused = false;
     stripEnEno(expr.arguments).forEach((arg, i) => {
       const param = params[i];
@@ -17235,9 +17384,14 @@ export class TypeChecker {
     const member = (
       e.fieldAccess.length === 1 ? e.fieldAccess[0]! : e.name
     ).toUpperCase();
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
-    )?.definition;
+    // This compile's enumeration, else a library's (its symbol's declaration)
+    const def =
+      this.ast?.types.find(
+        (t) => t.name.toUpperCase() === typeName?.toUpperCase(),
+      )?.definition ??
+      (typeName === undefined
+        ? undefined
+        : this.symbolTables.lookupType(typeName)?.declaration?.definition);
     if (def?.kind !== "EnumDefinition") return undefined;
     let next = 0;
     for (const m of def.members) {
