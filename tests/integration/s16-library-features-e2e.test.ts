@@ -226,6 +226,20 @@ END_PROGRAM`,
       expect(r.out).toBe("-1 10");
     });
 
+    it("a value of an enumeration of the sources wins over a library constant of its name", () => {
+      const r = run(
+        `TYPE E : (EA, EB, EC); END_TYPE
+PROGRAM MAIN
+VAR a : ARRAY[0..EB] OF INT; s : INT (0..EB) := 1; U : DINT; END_VAR
+U := UPPER_BOUND(a, 1);
+END_PROGRAM`,
+        [named("lv", "VAR_GLOBAL CONSTANT EB : INT := 7; END_VAR")],
+        ["U"],
+        "s16g4_enum_wins",
+      );
+      expect(r).toEqual({ out: "1", warnings: [] });
+    });
+
     it("a CASE range bound by a variable hiding a library constant", () => {
       const r = run(
         `PROGRAM MAIN

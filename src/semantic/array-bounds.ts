@@ -104,7 +104,7 @@ class BoundResolver {
   /** Bare member → value, or null when several enumerations declare it. */
   private readonly bareMembers = new Map<string, number | null>();
   private readonly enumNames = new Set<string>();
-  /** Library constants, under the sources' globals. */
+  /** Library constants, under the sources' declarations (enumeration values included). */
   private readonly library: ReadonlyMap<string, LibraryConstant>;
   private locals: Constants = new Map();
   private readonly evaluating = new Set<string>();
@@ -200,9 +200,10 @@ class BoundResolver {
       if ("value" in result) table.set(upper, result.value);
       return "value" in result ? result : { unknown: upper };
     }
-    // A library constant without a usable value leaves the name as before
+    // A library constant without a usable value leaves the name as before;
+    // a value of an enumeration of the sources is not a library's name
     const library =
-      scope === "any" && !hidden
+      scope === "any" && !hidden && !this.bareMembers.has(upper)
         ? this.libraryConstant(upper, false)
         : undefined;
     if (library !== undefined && "value" in library) return library;
