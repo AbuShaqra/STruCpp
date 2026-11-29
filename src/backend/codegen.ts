@@ -7061,8 +7061,8 @@ export class CodeGenerator {
   private libraryImplementers(upper: string): string[] {
     return [...this.knownFBTypes].filter(
       (fb) =>
-        !this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === fb) &&
-        this.libraryBlockImplements(fb, upper),
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === fb) !==
+          true && this.libraryBlockImplements(fb, upper),
     );
   }
 
