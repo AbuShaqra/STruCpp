@@ -194,4 +194,21 @@ END_PROGRAM
 `;
     expect(build(src, members("R1", "R2", "R3"), [archive])).toBe("4 5 3");
   });
+
+  it("compares an L form with a number by its raw value (a warning), and a POINTER TO an ARRAY type with a default", () => {
+    const src = `TYPE LA : ARRAY[0..1] OF INT := [1, 2]; END_TYPE
+TYPE LI : INT := 7; END_TYPE
+TYPE PA : POINTER TO LA; END_TYPE
+TYPE PI : POINTER TO LI; END_TYPE
+PROGRAM Main
+VAR lt : LTIME := LTIME#5ns; x : INT := 3; a : LA; i : LI; pa : PA; pi : PI;
+  R1, R2, R3 : INT; END_VAR
+IF lt > x THEN R1 := 1; END_IF;
+pa := ADR(a); pi := ADR(i);
+R2 := pa^[1];
+R3 := pi^;
+END_PROGRAM
+`;
+    expect(build(src, members("R1", "R2", "R3"))).toBe("1 2 7");
+  });
 });

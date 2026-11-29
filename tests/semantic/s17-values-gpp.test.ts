@@ -94,3 +94,66 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("a date or time compared with a number or another kind of date or time", () => {
+  const src = `PROGRAM Main
+VAR x : INT; t : TIME; d : DATE; w : WORD; b : BOOL; lt : LTIME; ld : LDATE; r : REAL; END_VAR
+b := x > t;
+b := t = 5;
+b := w <> t;
+b := r < d;
+b := t > d;
+b := lt > x;
+b := lt = ld;
+b := t > lt;
+b := t > T#1s;
+END_PROGRAM
+`;
+  const errors = [
+    "3:6: Cannot compare INT with TIME",
+    "4:6: Cannot compare TIME with INT",
+    "5:6: Cannot compare WORD with TIME",
+    "6:6: Cannot compare REAL with DATE",
+    "7:6: Cannot compare TIME with DATE",
+  ];
+  it("is an error with a 32-bit form (no C++ operator), a warning with L forms alone", () => {
+    expect(diags(src)).toEqual({
+      errors,
+      warnings: [
+        "8:6: Cannot compare LTIME with INT; it compares the raw values (in their units); refused under iec-3 and --strict",
+        "9:6: Cannot compare LTIME with LDATE; it compares the raw values (in their units); refused under iec-3 and --strict",
+      ],
+    });
+  });
+
+  it("refuses the L forms too under iec-3 and --strict", () => {
+    for (const mode of [MODES.iec3, MODES.strict]) {
+      expect(diags(src, mode)).toEqual({
+        errors: [
+          ...errors,
+          "8:6: Cannot compare LTIME with INT",
+          "9:6: Cannot compare LTIME with LDATE",
+        ],
+        warnings: [],
+      });
+    }
+  });
+});
+
+describe("a POINTER TO alias of a TYPE with a default", () => {
+  it("does not take its target's default", () => {
+    const src = `TYPE LA : ARRAY[0..1] OF INT := [1, 2]; END_TYPE
+TYPE LI : INT := 7; END_TYPE
+TYPE PA : POINTER TO LA; END_TYPE
+TYPE PI : POINTER TO LI; END_TYPE
+TYPE RA : REFERENCE TO LI; END_TYPE
+PROGRAM Main
+VAR pa : PA; pi : PI; a : LA; i : LI; END_VAR
+pa := ADR(a); pi := ADR(i);
+END_PROGRAM
+`;
+    const r = compile(src, { features: ["+reference_to"] });
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain(": A({1, 2}), I(7)");
+  });
+});

@@ -4136,6 +4136,7 @@ export class TypeChecker {
 
     if (this.refuseTemporalOperands(expr, scope)) return undefined;
     if (this.refuseTable35Operands(expr, scope)) return undefined;
+    this.checkTemporalComparison(expr, scope);
     this.requireStructCompare(expr, leftType, rightType, scope);
 
     if (leftType === undefined || rightType === undefined) {
@@ -6441,6 +6442,51 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
     return true;
+  }
+
+  /**
+   * A date or time compared with a number, a bit string, BOOL or another
+   * kind of date or time (an L form counts as its short one). With a 32-bit
+   * TIME, DATE, TOD or DT there is no C++ operator: an error in every mode.
+   * L forms alone compare their raw count: a warning, refused under iec-3
+   * and --strict.
+   */
+  private checkTemporalComparison(expr: BinaryExpression, scope: Scope): void {
+    if (!COMPARISON_OPS.has(expr.operator)) return;
+    if (this.refusedTemporalOperands.has(expr)) return;
+    if (expr.comparesReferences === true) return;
+    const l = this.operandElementaryName(expr.left, scope);
+    const r = this.operandElementaryName(expr.right, scope);
+    if (l === undefined || r === undefined) return;
+    const kindOf = (k: string): string | undefined =>
+      TEMPORAL_ANY_NAMES.has(k) ? SHORT_TEMPORAL_KIND[k] : undefined;
+    const lk = kindOf(l);
+    const rk = kindOf(r);
+    if (lk === undefined && rk === undefined) return;
+    if (lk === rk) return;
+    const other = lk === undefined ? l : rk === undefined ? r : undefined;
+    if (
+      other !== undefined &&
+      !TABLE35_NUMBERS.has(other) &&
+      other !== "BOOL"
+    ) {
+      return;
+    }
+    const message = `Cannot compare ${l} with ${r}`;
+    const span = expr.sourceSpan;
+    this.refusedTemporalOperands.add(expr);
+    if (TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(
+        `${message}; it compares the raw values (in their units); refused under iec-3 and --strict`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
   }
 
   /**
