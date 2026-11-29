@@ -2481,8 +2481,9 @@ export class TypeChecker {
           );
           return;
         }
+        const narrowing = `${from}_TO_${to}`;
         refuse(
-          `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}`,
+          `Cannot assign ${valueName.toUpperCase()} to ${targetName.toUpperCase()}${this.stdRegistry?.resolveConversion(narrowing) !== undefined ? ` without a conversion; use ${narrowing}` : ""}`,
         );
       }
       return;
@@ -4456,8 +4457,11 @@ export class TypeChecker {
         startCol,
         file,
       );
-    } else if (!this.knownNonNegative(arg.value)) {
-      // A shift of a non-negative constant is that of its bit string: no warning
+    } else if (
+      !this.knownNonNegative(arg.value) ||
+      (nameUpper === "SHL" && this.constantShlNegative(args, bits))
+    ) {
+      // A shift of a non-negative constant is that of its bit string, unless SHL sets the sign bit
       this.addWarning(
         nameUpper === "SHL"
           ? `SHL takes a bit string (ANY_BIT, IEC 61131-3 Table 30): the ${base} is shifted as ${article(bits)} ${bits} and read back as ${article(base)} ${base}`
@@ -4471,9 +4475,15 @@ export class TypeChecker {
 
   /** `e` is an integer constant (a named one too) of a value of zero or more. */
   private knownNonNegative(e: Expression): boolean {
+    const v = this.knownIntegerValue(e);
+    return v !== undefined && v >= 0n;
+  }
+
+  /** The value of integer constant `e` (a named one too), if known. */
+  private knownIntegerValue(e: Expression): bigint | undefined {
     const bare = unparenthesized(e);
     const scope = this.lastResolvedScope;
-    const v =
+    return (
       this.constantIntegerValue(bare) ??
       (bare.kind === "LiteralExpression" &&
       typeof bare.value === "number" &&
@@ -4482,8 +4492,30 @@ export class TypeChecker {
         : undefined) ??
       (bare.kind === "VariableExpression" && scope !== undefined
         ? this.foldIntegerConstant(bare, scope, 0)
-        : undefined);
-    return v !== undefined && v >= 0n;
+        : undefined)
+    );
+  }
+
+  /**
+   * SHL(IN, N) with both constant: true when the result, shifted as bit string
+   * `bits` and read back signed, is negative (`SHL(INT#16#4000, 1)` = -32768).
+   */
+  private constantShlNegative(args: Argument[], bits: string): boolean {
+    const inArg =
+      args.find((a) => a.name?.toUpperCase() === "IN") ??
+      (args[0]?.name === undefined ? args[0] : undefined);
+    const nArg =
+      args.find((a) => a.name?.toUpperCase() === "N") ??
+      (args[1]?.name === undefined ? args[1] : undefined);
+    const width = BIT_STRING_BITS[bits];
+    if (inArg === undefined || nArg === undefined || width === undefined) {
+      return false;
+    }
+    const value = this.knownIntegerValue(inArg.value);
+    const n = this.knownIntegerValue(nArg.value);
+    if (value === undefined || n === undefined || n < 0n) return false;
+    if (n >= BigInt(width)) return false;
+    return BigInt.asIntN(width, value << n) < 0n;
   }
 
   /** SHL/SHR/ROL/ROR calls checkSignedShiftOperand reported. */
@@ -9400,9 +9432,7 @@ export class TypeChecker {
     targetType: IECType | undefined,
     reached: IECType,
   ): void {
-    if (this.strict || this.inOutErrors || this.errors.length === before) {
-      return;
-    }
+    if (this.errors.length === before) return;
     if (targetType?.typeKind !== "elementary") return;
     const name = (t: IECType): string =>
       canonicalElementaryName(
@@ -9421,8 +9451,11 @@ export class TypeChecker {
       ELEMENTARY_TYPES[to] !== undefined &&
       ELEMENTARY_TYPES[from] !== undefined;
     if (!builds || dereferenceCopyRunsWrong(to, from)) return;
-    for (const e of this.errors.splice(before)) {
-      // `Cannot assign LTIME to INT`, softened: with the conversion that says what is meant
+    const refused = this.strict || this.inOutErrors;
+    for (const e of refused
+      ? this.errors.slice(before)
+      : this.errors.splice(before)) {
+      // `Cannot assign LTIME to INT`: with the conversion that says what is meant
       const plain = /^Cannot assign ([A-Z_]+) to ([A-Z_]+)$/.exec(e.message);
       if (plain !== null) {
         const conversion = `${plain[1]!}_TO_${plain[2]!}`;
@@ -9430,7 +9463,7 @@ export class TypeChecker {
           e.message = `${e.message} without a conversion; use ${conversion}`;
         }
       }
-      this.warnings.push(e);
+      if (!refused) this.warnings.push(e);
     }
   }
 
@@ -17565,9 +17598,12 @@ function bitStringRange(
     : { min: 0n, max: (1n << BigInt(bits)) - 1n };
 }
 
-/** The indefinite article of an integer or bit-string type name (`an INT`, `a WORD`, `an LWORD`). */
+/** The indefinite article of an elementary type name (`an INT`, `a WORD`, `an LWORD`, `a UINT`). */
 function article(name: string): string {
-  return /^(A|E|I|O|LW)/.test(name) ? "an" : "a";
+  // A vowel, or the letter L of the long forms (LINT, LREAL, LTIME, LWORD, LDT...)
+  return /^(A|E|I|O|L(INT|REAL|WORD|TIME|DATE|TOD|DT)(_|$))/i.test(name)
+    ? "an"
+    : "a";
 }
 
 /**
