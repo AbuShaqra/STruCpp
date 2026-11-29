@@ -1022,6 +1022,18 @@ inline Itf& itf_inout(U& obj, Itf&& held = Itf{}) noexcept {
     return held;
 }
 
+/** An FB's interface in-out given that interface's variable: bound to it. */
+template<typename Itf>
+inline Itf& itf_bind_target(Itf& itf, Itf&) noexcept { return itf; }
+
+/** Given an instance or another interface's variable: `held`, referring to it. */
+template<typename Itf, typename U,
+         typename std::enable_if<!std::is_same<typename std::decay<U>::type, Itf>::value, int>::type = 0>
+inline Itf& itf_bind_target(U& obj, Itf& held) noexcept {
+    held = obj;
+    return held;
+}
+
 template<typename I>
 inline I& itf_ref(IEC_ITF<I>& p) { return p.deref(); }
 template<typename I>

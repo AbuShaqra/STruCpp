@@ -13983,6 +13983,19 @@ export class CodeGenerator {
         }
         this.emit(`${indent}${member}.bind(${tmp});`);
         unbinds.push(`${member}.unbind();`);
+      } else if (
+        kind === "ref" &&
+        arg.value.kind === "VariableExpression" &&
+        arg.value.inOutInterfaceHold !== undefined
+      ) {
+        // An interface in-out: the interface variable itself, or a temporary
+        // referring to the instance given (chosen by its C++ type)
+        const tmp = `__io_${this.tempVarCounter++}`;
+        this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
+        this.emit(
+          `${indent}${member}.bind(strucpp::itf_bind_target(${this.generateLvalue(arg.value)}, ${tmp}));`,
+        );
+        unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         const read = this.generateLvalue(arg.value);
@@ -14002,16 +14015,10 @@ export class CodeGenerator {
         this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
         this.emit(`${indent}${tmp} = ${narrow(narrowing.narrowIn, copyIn)};`);
         this.emit(`${indent}${member}.bind(${tmp});`);
-        // An interface variable referring to an instance is not copied back
-        if (
-          arg.value.kind !== "VariableExpression" ||
-          arg.value.inOutInterfaceHold === undefined
-        ) {
-          copyOuts.push({
-            target: arg.value,
-            source: narrow(narrowing.narrowOut, tmp),
-          });
-        }
+        copyOuts.push({
+          target: arg.value,
+          source: narrow(narrowing.narrowOut, tmp),
+        });
         unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref") {
         this.emit(

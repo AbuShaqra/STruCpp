@@ -1000,9 +1000,9 @@ export interface VariableExpression extends TypedNode {
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**
-   * Set by the type checker on an FB instance or another interface's variable
-   * bound to a VAR_IN_OUT of this interface type: codegen binds a temporary
-   * interface variable referring to it, which is not copied back.
+   * Set by the type checker on an argument of a VAR_IN_OUT of this interface
+   * type that is not known to be its variable: codegen binds the variable
+   * itself, or for an instance a temporary interface variable referring to it.
    */
   inOutInterfaceHold?: string;
   /** Set by the type checker when a REFERENCE TO is bound to this alias-typed variable, which compile cannot lower yet: the message. */

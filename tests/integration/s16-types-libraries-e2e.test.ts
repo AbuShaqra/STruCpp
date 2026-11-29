@@ -386,4 +386,99 @@ END_PROGRAM`,
       "2000000000 5000000000 1577836800000000000 2000000000 3000000000",
     );
   });
+  it("an interface in-out given an instance through THIS^, a member, an inherited member or SUPER^", () => {
+    const COMMON = `INTERFACE I_X
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FX IMPLEMENTS I_X
+VAR n : INT; END_VAR
+METHOD M : INT
+n := n + 1; M := n;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK USER
+VAR_IN_OUT A : I_X; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := A.M();
+END_FUNCTION_BLOCK
+FUNCTION Call1 : INT
+VAR_IN_OUT C : I_X; END_VAR
+Call1 := C.M();
+END_FUNCTION
+`;
+    const run = (pous: string, main: string): string =>
+      build(
+        `${COMMON}${pous}
+PROGRAM MAIN
+VAR h : HOLDER; R1 : INT; END_VAR
+${main}
+END_PROGRAM`,
+        members("R1"),
+      );
+    // THIS^.member to an FB's in-out, and to a FUNCTION's
+    expect(
+      run(
+        `FUNCTION_BLOCK HOLDER
+VAR fx : FX; u : USER; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+u(A := THIS^.fx, o => o);
+END_FUNCTION_BLOCK`,
+        "h(); h(); R1 := h.o;",
+      ),
+    ).toBe("2");
+    expect(
+      run(
+        `FUNCTION_BLOCK HOLDER
+VAR fx : FX; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := Call1(THIS^.fx);
+END_FUNCTION_BLOCK`,
+        "h(); h(); R1 := h.o;",
+      ),
+    ).toBe("2");
+    // THIS^ itself, positional and named
+    expect(
+      run(
+        `FUNCTION_BLOCK HOLDER IMPLEMENTS I_X
+VAR n : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+n := n + 1; M := n;
+END_METHOD
+o := Call1(THIS^) + 10 * Call1(C := THIS^);
+END_FUNCTION_BLOCK`,
+        "h(); R1 := h.o;",
+      ),
+    ).toBe("21");
+    // An inherited member, to a FUNCTION and to an FB
+    expect(
+      run(
+        `FUNCTION_BLOCK BASEH
+VAR fx : FX; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK HOLDER EXTENDS BASEH
+VAR_OUTPUT o : INT; END_VAR
+VAR u : USER; END_VAR
+o := Call1(fx);
+u(A := fx);
+o := o + 10 * u.o;
+END_FUNCTION_BLOCK`,
+        "h(); R1 := h.o;",
+      ),
+    ).toBe("21");
+    // SUPER^.member
+    expect(
+      run(
+        `FUNCTION_BLOCK BASEH
+VAR fx : FX; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK HOLDER EXTENDS BASEH
+VAR_OUTPUT o : INT; END_VAR
+o := Call1(SUPER^.fx);
+END_FUNCTION_BLOCK`,
+        "h(); R1 := h.o;",
+      ),
+    ).toBe("1");
+  });
 });

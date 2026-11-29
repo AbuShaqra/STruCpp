@@ -645,6 +645,17 @@ export class SemanticAnalyzer {
     this.literalsReported.clear();
 
     this.dropRepeatedErrors();
+    // A FOR control variable alteration the type check reports as an error
+    // has no Ed. 3 warning beside it
+    const sites = this.typeChecker.forAlterationSites;
+    if (sites.size > 0) {
+      this.warnings = this.warnings.filter(
+        (w) =>
+          !w.message.startsWith(
+            "IEC 61131-3 Ed. 3 does not allow the FOR control variable",
+          ) || !sites.has(`${w.line}:${w.column}`),
+      );
+    }
     this.displayGlobalListNames(this.errors);
     this.displayGlobalListNames(this.warnings);
 
@@ -752,6 +763,7 @@ export class SemanticAnalyzer {
       this.options.sources !== undefined
         ? sourceNameLocator(this.options.sources)
         : undefined;
+    this.typeChecker.forAlterationSites.clear();
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);

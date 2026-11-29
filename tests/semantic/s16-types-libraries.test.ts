@@ -113,34 +113,45 @@ END_PROGRAM`,
 });
 
 describe("a FOR loop altering what it was given (7.3.3.4.2)", () => {
-  const SOURCE = `FUNCTION Cnt : INT
+  const SOURCE = `FUNCTION Bump : INT
 VAR_IN_OUT c : INT; END_VAR
 c := c + 1;
-Cnt := 3;
+Bump := 3;
+END_FUNCTION
+FUNCTION Peek : INT
+VAR_IN_OUT c : INT; END_VAR
+Peek := c;
 END_FUNCTION
 FUNCTION_BLOCK FB
 VAR_OUTPUT o : INT := 2; END_VAR
+VAR_IN_OUT io : INT; END_VAR
+io := io + 1;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK SumArr
+VAR_IN_OUT data : ARRAY[*] OF INT; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM P
-VAR i : INT; j : INT; n : INT := 5; k : INT; calls : INT; s : INT := 1; fb : FB; END_VAR
+VAR i : INT; j : INT; n : INT := 5; k : INT; m : INT := 4; s : INT := 1; fb : FB;
+  a : ARRAY[0..3] OF INT; sa : SumArr; END_VAR
 FOR i := 1 TO n DO n := n - 1; END_FOR;
-FOR i := 1 TO Cnt(calls) DO k := k + 1; END_FOR;
 FOR i := 1 TO 10 DO i := i + 1; END_FOR;
-FOR i := 1 TO 10 BY s DO fb(o => s); END_FOR;
+FOR i := 1 TO 10 BY s DO fb(o => s, io := k); END_FOR;
 FOR i := 1 TO 10 DO FOR i := 1 TO 2 DO k := 1; END_FOR; END_FOR;
-FOR i := 1 TO ADD(i, Cnt(i)) DO k := 1; END_FOR;
+FOR i := 1 TO m DO k := Bump(m); END_FOR;
+FOR i := 1 TO m DO k := Peek(m) + Peek(i); END_FOR;
+FOR i := 1 TO Bump(k) DO j := Peek(k); END_FOR;
+FOR i := LOWER_BOUND(a, 1) TO UPPER_BOUND(a, 1) DO sa(data := a); END_FOR;
 FOR i := 1 TO n DO k := n; j := j + 1; END_FOR;
 END_PROGRAM`;
   const EXPECTED = [
     "The FOR loop alters 'n', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)",
-    "The FOR loop alters 'calls', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)",
     "The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
     "The FOR loop alters 's', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)",
     "The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
-    "The FOR loop alters its control variable 'i' (IEC 61131-3 7.3.3.4.2)",
+    "The FOR loop alters 'm', which its final value or increment reads (IEC 61131-3 7.3.3.4.2)",
   ];
 
-  it("warns in default mode; the loop runs as written", () => {
+  it("warns by default where the store is provable; the loop runs as written", () => {
     const { errors, warnings } = diagnostics(SOURCE);
     expect(errors).toEqual([]);
     expect(warnings.filter((w) => w.includes("7.3.3.4.2"))).toEqual(
@@ -148,18 +159,14 @@ END_PROGRAM`;
     );
   });
 
-  it("is an error under --strict", () => {
-    const { errors } = diagnostics(SOURCE, { strict: true });
+  it.each(MODES.slice(1))("is an error under %s", (_, mode) => {
+    const { errors } = diagnostics(SOURCE, mode);
     expect(errors.filter((e) => e.includes("7.3.3.4.2"))).toEqual(EXPECTED);
   });
 
-  it("under iec-3 the Ed. 3 rule reports a store to the control variable", () => {
-    const { errors, warnings } = diagnostics(SOURCE, { dialect: "iec-3" });
-    // The assignment in the body is the Ed. 3 warning's; the nested FOR and
-    // the final value's in-out argument are this check's
-    expect(errors.filter((e) => e.includes("7.3.3.4.2"))).toEqual(
-      EXPECTED.filter((_, i) => i !== 2),
-    );
+  it("under iec-3 the error replaces the Ed. 3 warning at the same place", () => {
+    const { warnings } = diagnostics(SOURCE, { dialect: "iec-3" });
+    // Only the read-only in-out Peek(i) keeps the Ed. 3 warning
     expect(
       warnings.filter((w) => w.includes("FOR control variable 'i'")),
     ).toHaveLength(1);
@@ -328,5 +335,39 @@ PROGRAM P
 END_PROGRAM
 `),
     ).toEqual(["GF", "GR", "GQ", "GW"]);
+  });
+});
+
+describe("overlapping CASE labels with a constant or enumeration bound", () => {
+  const SOURCE = `TYPE XE : (LA := 10, LB := 20, LC := 30, LD := 40); END_TYPE
+PROGRAM P
+VAR CONSTANT N : INT := 5; END_VAR
+VAR e : XE; i : INT; r : INT; END_VAR
+CASE e OF LA..LC: r := 1; LB..LD: r := 3; END_CASE;
+CASE e OF XE#LA..XE#LD: r := 1; XE#LC: r := 3; END_CASE;
+CASE i OF 1..N: r := 1; 3: r := 3; END_CASE;
+CASE i OF 1..N: r := 1; 6..9: r := 3; END_CASE;
+END_PROGRAM`;
+
+  it("warns by default (the first label that matches runs)", () => {
+    const { errors, warnings } = diagnostics(SOURCE);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([
+      "CASE label 20..40 overlaps an earlier label; only the first that matches runs",
+      "CASE label LC overlaps an earlier label; only the first that matches runs",
+      "CASE label 3 overlaps an earlier label; only the first that matches runs",
+    ]);
+  });
+
+  it("is a duplicate label under --strict", () => {
+    expect(
+      diagnostics(SOURCE, { strict: true }).errors.filter((e) =>
+        e.startsWith("Duplicate CASE label"),
+      ),
+    ).toEqual([
+      "Duplicate CASE label 20..40",
+      "Duplicate CASE label LC",
+      "Duplicate CASE label 3",
+    ]);
   });
 });
