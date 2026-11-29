@@ -4219,7 +4219,7 @@ export class TypeChecker {
         !this.inOutErrors
       ) {
         this.addWarning(
-          `LINT and ULINT have no common integer type: ${expr.operator} of them is a LINT`,
+          `LINT and ULINT have no common integer type: ${expr.operator} of them is ${article("LINT")} LINT`,
           expr.sourceSpan.startLine,
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
