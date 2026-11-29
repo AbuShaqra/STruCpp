@@ -11,6 +11,7 @@ import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import type {
   Argument,
   ASTNode,
+  IECType,
   RefAssignStatement,
   VarAccess,
   ArrayLiteralExpression,
@@ -109,6 +110,8 @@ import {
   typesHoldingFunctionBlocks,
   ELEMENTARY_TYPES,
   enumBehindAlias,
+  evalIntConst,
+  isTypeInCategory,
 } from "./type-utils.js";
 import {
   isEnArgument,
@@ -2451,6 +2454,9 @@ export class SemanticAnalyzer {
 
     // A TYPE may not hold itself by value
     this.validateTypeContainmentCycles(ast);
+
+    // An integer division or MOD by the constant 0
+    this.validateConstantZeroDivisors(ast);
 
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
@@ -7116,6 +7122,59 @@ export class SemanticAnalyzer {
     }
     this.validateStructDefaultSizeofs(ast);
     this.validateGlobalSizeofs(ast);
+  }
+
+  /**
+   * An integer `/` by the constant 0 faults when it runs: a warning, an error
+   * under iec-3 and --strict. `MOD 0` gives 0 (Ed. 3 Table 29): a warning.
+   * Only a literal divisor (`5 / 0`, `x MOD (-0)`) of an integer division.
+   */
+  private validateConstantZeroDivisors(ast: CompilationUnit): void {
+    const strict = this.iec3Rules || this.options.strict === true;
+    const zero = (e: Expression): boolean => {
+      while (e.kind === "ParenthesizedExpression") e = e.expression;
+      const literal =
+        e.kind === "UnaryExpression" && e.operator === "-" ? e.operand : e;
+      return (
+        literal.kind === "LiteralExpression" &&
+        literal.literalType === "INT" &&
+        evalIntConst(literal) === 0
+      );
+    };
+    const integer = (t: IECType | undefined): boolean =>
+      t?.typeKind === "elementary" &&
+      (isTypeInCategory(t, "ANY_INT") || isTypeInCategory(t, "ANY_BIT"));
+    walkAST(ast, (node) => {
+      if (node.kind !== "BinaryExpression") return;
+      const e = node as Extract<Expression, { kind: "BinaryExpression" }>;
+      if (e.operator !== "/" && e.operator !== "MOD") return;
+      if (!zero(e.right) || (e.resolvedType && !integer(e.resolvedType))) {
+        return;
+      }
+      const span = e.right.sourceSpan;
+      if (e.operator === "MOD") {
+        this.addWarning(
+          "MOD by the constant 0 always gives 0",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else if (strict) {
+        this.addError(
+          "Division by the constant 0",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else {
+        this.addWarning(
+          "Division by the constant 0; it faults when it runs",
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+    });
   }
 
   /**
