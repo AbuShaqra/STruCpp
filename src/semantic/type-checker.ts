@@ -1991,6 +1991,7 @@ export class TypeChecker {
     expr: { sourceSpan: SourceSpan },
     context: string | undefined = this.currentFBName,
     initializer = false,
+    throughPointer = false,
   ): void {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return;
@@ -2035,7 +2036,24 @@ export class TypeChecker {
       output: `'${member}' is a VAR_OUTPUT of ${fb}; from outside it can be read, not written`,
       inout: `'${member}' is a VAR_IN_OUT of ${fb}; from outside it is bound in the call, not accessed through the instance`,
     }[owner.kind];
+    // Through a POINTER TO (`p^.x`) it compiled before: a warning by default
+    if (throughPointer && !this.strict && !this.inOutErrors) {
+      this.addWarning(
+        `${message} (here through a pointer, which reaches it as it is)`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
     this.addError(message, span.startLine, span.startCol, span.file);
+  }
+
+  /** `name` is a function block of this unit or a library. */
+  private knownFunctionBlockName(name: string): boolean {
+    return (
+      this.symbolTables.lookupFunctionBlock(name.toUpperCase()) !== undefined
+    );
   }
 
   /**
@@ -3541,8 +3559,41 @@ export class TypeChecker {
 
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
-      for (const step of expr.accessChain) {
-        if (!currentTypeName) break;
+      // `p^.x` with `p : POINTER TO FB`: the block x is checked a member of
+      let pointee: string | undefined;
+      for (const [index, step] of expr.accessChain.entries()) {
+        if (pointee !== undefined && step.kind === "field") {
+          this.refuseInternalMember(
+            pointee,
+            step.name,
+            expr,
+            this.currentFBName,
+            false,
+            true,
+          );
+        }
+        pointee = undefined;
+        if (
+          index === 0 &&
+          step.kind === "dereference" &&
+          symbol.kind === "variable" &&
+          currentType?.typeKind !== "reference"
+        ) {
+          const declared = (symbol.declaration as VarDeclaration | undefined)
+            ?.type;
+          if (
+            declared?.referenceKind === "pointer_to" &&
+            (declared.referenceChain?.length ?? 1) === 1 &&
+            declared.arrayDimensions === undefined &&
+            this.knownFunctionBlockName(declared.name)
+          ) {
+            pointee = declared.name;
+          }
+        }
+        if (!currentTypeName) {
+          if (pointee !== undefined) continue;
+          break;
+        }
 
         if (step.kind === "field") {
           if (this.isUnionStorageType(currentTypeName)) inUnion = true;
