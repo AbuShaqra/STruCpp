@@ -942,10 +942,13 @@ export class TypeChecker {
             stmt.value,
             scope,
           );
+          const chain =
+            this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
           if (
             this.reachesThroughDereference(stmt.target) ||
-            (this.declaredReferenceShape(stmt.target, scope)?.chain.length ??
-              0) === 0
+            chain.length === 0 ||
+            // A store through a REFERENCE TO lands in what it refers to
+            (chain.length === 1 && chain[0] === "reference_to")
           ) {
             this.checkAddressStore(
               this.storeTargetTypeName(stmt.target, target, scope),
@@ -9348,13 +9351,55 @@ export class TypeChecker {
   }
 
   /** The type name an assignment stores into: resolved, the result, a variable access or a property. */
+  /**
+   * `r := REF(g)` / `r := ADR(g)` into a REFERENCE TO: the assignment would
+   * write the address into what `r` refers to; REF= rebinds it. True when refused.
+   */
+  private refuseAddressIntoReference(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    // A 64-bit integer referent takes the address (checkAddressStore)
+    const referent = this.storeTargetDeclaredType(target, scope)?.name;
+    if (referent === undefined || this.addressFitOf(referent) === "wide") {
+      return false;
+    }
+    const source = addressSource(
+      value,
+      (name) => this.findUserFunction(name) !== undefined,
+      this.isPointerRead,
+    );
+    if (source === undefined || target.kind !== "VariableExpression") {
+      return false;
+    }
+    if (source.op === "ADR" && this.userAddressFunction()) return false;
+    const name = [target.name, ...target.fieldAccess].join(".");
+    this.addError(
+      `'${name}' is a REFERENCE TO: assigning ${source.op}() to it writes the address into what it refers to; rebind it with REF=`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
   private storeTargetTypeName(
     target: Expression,
     resolved: IECType | undefined,
     scope: Scope,
   ): string | undefined {
     const declared = this.storeTargetDeclaredType(target, scope);
-    // A POINTER TO, REF_TO or REFERENCE TO takes an address whole.
+    // A store into a REFERENCE TO T lands in the T it refers to
+    if (
+      declared?.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1 &&
+      declared.arrayDimensions === undefined &&
+      !this.reachesThroughDereference(target)
+    ) {
+      return declared.name;
+    }
+    // A POINTER TO or REF_TO takes an address whole.
     if (
       (declared?.referenceKind ?? "none") !== "none" ||
       resolved?.typeKind === "reference"
@@ -10355,10 +10400,21 @@ export class TypeChecker {
         this.validateInOutMemberWrite(stmt.target, scope);
         // An address stored in an integer, also through a dereference (a
         // POINTER TO or reference target takes it whole).
+        const targetChain =
+          this.declaredReferenceShape(stmt.target, scope)?.chain ?? [];
+        if (
+          targetChain.length === 1 &&
+          targetChain[0] === "reference_to" &&
+          !this.reachesThroughDereference(stmt.target) &&
+          this.refuseAddressIntoReference(stmt.target, stmt.value, scope)
+        ) {
+          break;
+        }
         if (
           (this.reachesThroughDereference(stmt.target) ||
-            (this.declaredReferenceShape(stmt.target, scope)?.chain.length ??
-              0) === 0) &&
+            targetChain.length === 0 ||
+            // A store through a REFERENCE TO lands in what it refers to
+            (targetChain.length === 1 && targetChain[0] === "reference_to")) &&
           this.checkAddressStore(
             this.storeTargetTypeName(stmt.target, targetType, scope),
             stmt.value,
