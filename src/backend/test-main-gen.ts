@@ -13,7 +13,11 @@
  */
 
 import { globalCppName } from "./global-naming.js";
-import { renamePouReferencesInTests } from "./pou-naming.js";
+import {
+  archivesWithCppNames,
+  libraryCppNames,
+  renamePouReferencesInTests,
+} from "./pou-naming.js";
 import type {
   TestFile,
   TestCase,
@@ -204,7 +208,10 @@ export function generateTestMain(
   // Register library metadata (FB types, field mappings, enum/struct types)
   if (options.libraryArchives) {
     testCodegen.registerLibraryArchives(
-      withYieldedFunctions(options.libraryArchives),
+      archivesWithCppNames(
+        withYieldedFunctions(options.libraryArchives),
+        libraryCppNames(options.libraryArchives),
+      ),
     );
   }
 

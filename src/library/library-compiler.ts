@@ -25,6 +25,7 @@ import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue } from "../literal-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import {
   mangledMemberName,
@@ -1130,6 +1131,33 @@ export function compileLibrary(
   // Extract manifest entries from the AST
   const ast = result.ast!;
 
+  // POUs and types named like a runtime function are emitted as NAME_: their
+  // C++ comes from a second compile that renames them, the manifest from this one.
+  const renamed = runtimeCollidingNames(ast);
+  const emitted =
+    renamed.size > 0
+      ? compile(primarySource.source, {
+          ...compileOpts,
+          cppNamesAsDeclared: false,
+        })
+      : result;
+  if (!emitted.success || !emitted.ast) {
+    return {
+      success: false,
+      manifest: emptyManifest(options),
+      headerCode: "",
+      cppCode: "",
+      errors: emitted.errors.map(toLibraryError),
+      warnings,
+    };
+  }
+  const withCppName = <T extends { name: string; cppName?: string }>(
+    entry: T,
+  ): T => {
+    if (renamed.has(entry.name.toUpperCase())) entry.cppName = `${entry.name}_`;
+    return entry;
+  };
+
   const headerFileName = `${options.name}.hpp`;
 
   // Mangling inputs, computed once against THIS compilation unit — the only
@@ -1150,10 +1178,10 @@ export function compileLibrary(
   // markers; the cleaned (marker-stripped) text replaces the original
   // `headerCode`/`cppCode` so downstream consumers see no markers.
   const { chunks, cleanHeader, cleanCpp } = buildChunks(
-    result.headerCode,
-    result.cppCode,
+    emitted.headerCode,
+    emitted.cppCode,
     "\n",
-    ast,
+    emitted.ast,
     options.name,
     options.dependencies ?? [],
   );
@@ -1168,7 +1196,7 @@ export function compileLibrary(
     functions: ast.functions.map((fn) =>
       tagDocumentation(
         tagCategory(
-          {
+          withCppName({
             name: fn.name,
             returnType: fn.returnType.name,
             ...returnShape(fn.returnType),
@@ -1183,7 +1211,7 @@ export function compileLibrary(
                 ),
               );
             }),
-          },
+          }),
           catByName,
         ),
         docByName,
@@ -1193,7 +1221,7 @@ export function compileLibrary(
       ...ast.functionBlocks.map((fb) =>
         tagDocumentation(
           tagCategory(
-            {
+            withCppName({
               ...buildFBEntry(fb, manglingCtx(fb)),
               ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                 ? { inoutByReference: true as const }
@@ -1224,7 +1252,7 @@ export function compileLibrary(
                     ),
                   ),
                 ),
-            },
+            }),
             catByName,
           ),
           docByName,
@@ -1241,7 +1269,7 @@ export function compileLibrary(
           : t.definition.kind === "EnumDefinition"
             ? "enum"
             : "alias";
-      const entry: LibraryTypeEntry = { name: t.name, kind };
+      const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
       // Export struct (and UNION) member fields so consumers can type
       // `x.field` access on a dependency struct.
       if (t.definition.kind === "StructDefinition") {
@@ -1350,6 +1378,15 @@ export function compileLibrary(
     errors: [],
     warnings,
   };
+}
+
+/** Upper-cased names of the POUs, interfaces and types the runtime already declares at namespace scope. */
+function runtimeCollidingNames(ast: CompilationUnit): Set<string> {
+  return new Set(
+    [...ast.functions, ...ast.functionBlocks, ...ast.interfaces, ...ast.types]
+      .map((d) => d.name.toUpperCase())
+      .filter((n) => RUNTIME_NAMESPACE_NAMES.has(n)),
+  );
 }
 
 /** A compile diagnostic as a library diagnostic: message and location. */

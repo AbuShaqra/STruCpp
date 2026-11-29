@@ -36,6 +36,7 @@ import {
   type DebugMapV2,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
+import { RUNTIME_NAMESPACE_NAMES } from "./backend/global-naming.js";
 import type {
   CompilationUnit,
   FunctionCallExpression,
@@ -83,7 +84,11 @@ import { unionLoweringErrors } from "./semantic/union.js";
 import { fbInitLoweringErrors } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import { registerLibrarySymbols } from "./library/library-loader.js";
-import { renameRuntimeCollidingPous } from "./backend/pou-naming.js";
+import {
+  archivesWithCppNames,
+  libraryCppNames,
+  renameRuntimeCollidingPous,
+} from "./backend/pou-naming.js";
 import type { LibraryChunk, StlibArchive } from "./library/library-manifest.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
@@ -244,6 +249,10 @@ function userDeclaredNames(ast: CompilationUnit): Set<string> {
   const names = new Set<string>();
   const add = (n: string): void => {
     names.add(n.toUpperCase());
+    // Its C++ name, when it is emitted as NAME_
+    if (RUNTIME_NAMESPACE_NAMES.has(n.toUpperCase())) {
+      names.add(`${n.toUpperCase()}_`);
+    }
   };
   for (const pou of [
     ...ast.programs,
@@ -341,6 +350,18 @@ function shakeLibraryChunks(
         });
       }
       chunkByKey.set(`${libName}:${chunk.name}`, entry);
+    }
+    // A declaration emitted under its `cppName` is also reached by its declared name.
+    const m = archive.manifest;
+    for (const decl of [...m.functions, ...m.functionBlocks, ...m.types]) {
+      const upper = decl.name.toUpperCase();
+      const target =
+        decl.cppName !== undefined
+          ? symbolIndex.get(decl.cppName.toUpperCase())
+          : undefined;
+      if (target?.library === libName && !symbolIndex.has(upper)) {
+        symbolIndex.set(upper, target);
+      }
     }
   }
 
@@ -1990,15 +2011,22 @@ function generateCode(
   if (unionErrors.length > 0) return { loweringErrors: unionErrors };
 
   // Phase 6: Generate C++ code
-  // POUs and types named like a runtime function are emitted as NAME_.
-  const pouDisplayNames =
-    pipeline.mergedOptions.cppNamesAsDeclared === true || keepNames
-      ? new Map<string, string>()
-      : renameRuntimeCollidingPous(
-          ast,
-          pipeline.symbolTables,
-          pipeline.projectModel,
-        );
+  // POUs and types named like a runtime function are emitted as NAME_, and
+  // so are the library ones whose archive records it.
+  const libraryNames = libraryCppNames(pipeline.allArchives);
+  const pouDisplayNames = keepNames
+    ? new Map<string, string>()
+    : renameRuntimeCollidingPous(
+        ast,
+        pipeline.symbolTables,
+        pipeline.projectModel,
+        libraryNames,
+        pipeline.mergedOptions.cppNamesAsDeclared === true,
+      );
+  const emittedArchives = archivesWithCppNames(
+    pipeline.allArchives,
+    libraryNames,
+  );
   // Collect library headers for #include directives
   const libraryHeaders: string[] = [];
   for (const archive of pipeline.allArchives) {
@@ -2032,7 +2060,7 @@ function generateCode(
   codegen.setProjectModel(pipeline.projectModel!);
 
   // Register all library metadata (FB types, field mappings, enum/struct types)
-  codegen.registerLibraryArchives(pipeline.allArchives);
+  codegen.registerLibraryArchives(emittedArchives);
 
   // Function-level tree-shake: figure out which library chunks the
   // user's AST actually reaches (transitively through chunk dep
@@ -2046,7 +2074,7 @@ function generateCode(
     isTestBuild,
   );
 
-  for (const archive of pipeline.allArchives) {
+  for (const archive of emittedArchives) {
     const reachable = reachableByArchive.get(archive.manifest.name);
     if (!reachable || reachable.size === 0) continue;
     codegen.addLibraryChunks(archive, reachable);

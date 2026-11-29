@@ -13,6 +13,10 @@
  * The renaming is applied to the analysed AST, right before code generation:
  * diagnostics and the analysis results keep the ST name. Variable names are
  * never touched, so the debug table and the REPL show the names as written.
+ *
+ * A library declaration its archive records with a `cppName` was emitted the
+ * same way, and references to it are renamed too. A call of a standard
+ * function's name is renamed only when it resolved to the library FUNCTION.
  */
 
 import type {
@@ -27,6 +31,8 @@ import type {
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
+import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import type {
   ProjectModel,
   ProjectVarDeclaration,
@@ -42,9 +48,116 @@ function renamed(name: string): string {
 /** Synthesised type names that embed an element type: inline and open arrays. */
 const EMBEDDED_TYPE_NAME = /^(__INLINE_ARRAY_|__VLA_\d+D_)(.+)$/i;
 
+/** The library declarations emitted under a C++ name of their own (manifest `cppName`). */
+export interface LibraryCppNames {
+  /** Upper-cased FUNCTION_BLOCK, INTERFACE and TYPE names. */
+  types: ReadonlySet<string>;
+  /** The enumeration types among {@link types}. */
+  enums: ReadonlySet<string>;
+  /** Upper-cased FUNCTION name → upper-cased name of the library declaring it. */
+  functions: ReadonlyMap<string, string>;
+}
+
+/** The declarations of `archives` whose manifest entry records a `cppName`. */
+export function libraryCppNames(
+  archives: readonly StlibArchive[],
+): LibraryCppNames {
+  const types = new Set<string>();
+  const enums = new Set<string>();
+  const functions = new Map<string, string>();
+  for (const archive of archives) {
+    const m = archive.manifest;
+    for (const fn of m.functions) {
+      const upper = fn.name.toUpperCase();
+      if (fn.cppName !== undefined && !functions.has(upper)) {
+        functions.set(upper, m.name.toUpperCase());
+      }
+    }
+    for (const entry of [...m.functionBlocks, ...m.types]) {
+      if (entry.cppName !== undefined) types.add(entry.name.toUpperCase());
+    }
+    for (const t of m.types) {
+      if (t.cppName !== undefined && t.kind === "enum") {
+        enums.add(t.name.toUpperCase());
+      }
+    }
+  }
+  return { types, enums, functions };
+}
+
+/** Manifest keys whose string value names a type. */
+const MANIFEST_TYPE_KEYS: ReadonlySet<string> = new Set([
+  "type",
+  "returnType",
+  "baseType",
+  "elementTypeName",
+  "extends",
+  "pointerTarget",
+  "refTarget",
+]);
+
+/**
+ * `archives` as code generation reads them: each declaration with a `cppName`
+ * under that name, and every type its entries name under its C++ name. With
+ * no such declaration the archives are returned as they are.
+ */
+export function archivesWithCppNames(
+  archives: readonly StlibArchive[],
+  names: LibraryCppNames,
+): StlibArchive[] {
+  if (names.types.size === 0 && names.functions.size === 0) {
+    return [...archives];
+  }
+  const renamer = new PouRenamer(
+    names.types,
+    new Set(),
+    names.enums,
+    new Map(),
+  );
+  const mapTypes = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(mapTypes);
+    if (value === null || typeof value !== "object") return value;
+    const out: Record<string, unknown> = {};
+    for (const [key, v] of Object.entries(value)) {
+      out[key] =
+        typeof v === "string" && MANIFEST_TYPE_KEYS.has(key)
+          ? renamer.typeName(v)
+          : mapTypes(v);
+    }
+    return out;
+  };
+  const entry = <T extends { name: string; cppName?: string }>(e: T): T => {
+    const mapped = mapTypes(e) as T;
+    if (e.cppName !== undefined) mapped.name = e.cppName;
+    return mapped;
+  };
+  return archives.map((archive) => {
+    const m = archive.manifest;
+    return {
+      ...archive,
+      manifest: {
+        ...m,
+        functions: m.functions.map(entry),
+        functionBlocks: m.functionBlocks.map(entry),
+        types: m.types.map(entry),
+        ...(m.globals !== undefined
+          ? { globals: m.globals.map((g) => mapTypes(g) as typeof g) }
+          : {}),
+      },
+    };
+  });
+}
+
+const NO_LIBRARY_NAMES: LibraryCppNames = {
+  types: new Set(),
+  enums: new Set(),
+  functions: new Map(),
+};
+
 /** The renamed declarations of one compilation unit and how to rewrite references to them. */
 class PouRenamer {
   private readonly renamedTypes = new WeakSet<IECType>();
+  private readonly std = new StdFunctionRegistry();
 
   constructor(
     /** Upper-cased FUNCTION_BLOCK, INTERFACE and TYPE names to rename. */
@@ -53,7 +166,20 @@ class PouRenamer {
     readonly functions: ReadonlySet<string>,
     /** The enumeration types among {@link types}. */
     private readonly enumTypes: ReadonlySet<string>,
+    /** Library FUNCTIONs emitted as NAME_, by upper-cased name → library. */
+    private readonly libraryFunctions: ReadonlyMap<string, string>,
   ) {}
+
+  /** True when `call` calls a library FUNCTION emitted as NAME_. */
+  private callsRenamedLibraryFunction(call: FunctionCallExpression): boolean {
+    const upper = call.functionName.toUpperCase();
+    const library = this.libraryFunctions.get(upper);
+    if (library === undefined) return false;
+    // A call of a standard function's name keeps it unless it resolved to the library's.
+    return call.libraryFunction !== undefined
+      ? call.libraryFunction.toUpperCase() === library
+      : this.std.lookup(upper) === undefined;
+  }
 
   /** `name`, or its C++ name when it names a renamed type. */
   typeName(name: string): string {
@@ -84,7 +210,10 @@ class PouRenamer {
         case "FunctionCallExpression":
         case "MockFunctionStatement": {
           const call = n as FunctionCallExpression;
-          if (this.functions.has(call.functionName.toUpperCase())) {
+          if (
+            this.functions.has(call.functionName.toUpperCase()) ||
+            this.callsRenamedLibraryFunction(call)
+          ) {
             call.functionName = renamed(call.functionName);
           }
           break;
@@ -154,18 +283,21 @@ const renamersByUnit = new WeakMap<CompilationUnit, PouRenamer>();
  * Rename, in place, every user FUNCTION, FUNCTION_BLOCK, INTERFACE and TYPE
  * whose name the runtime declares at namespace scope, with all references to
  * it, and register each new name in the global scope beside the old one.
- * Returns the upper-cased new name → declared name, empty when nothing
- * collides.
+ * References to the `library` declarations are renamed the same way; with
+ * `keepOwnNames` the unit's own declarations are not. Returns the upper-cased
+ * new name → declared name, empty when nothing collides.
  */
 export function renameRuntimeCollidingPous(
   ast: CompilationUnit,
   symbolTables: SymbolTables | undefined,
   projectModel?: ProjectModel,
+  library: LibraryCppNames = NO_LIBRARY_NAMES,
+  keepOwnNames = false,
 ): Map<string, string> {
   const collides = (name: string): boolean =>
-    RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase());
+    !keepOwnNames && RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase());
   const typeDecls = [...ast.functionBlocks, ...ast.interfaces, ...ast.types];
-  const types = new Set(
+  const ownTypes = new Set(
     typeDecls.filter((d) => collides(d.name)).map((d) => d.name.toUpperCase()),
   );
   const functions = new Set(
@@ -174,17 +306,31 @@ export function renameRuntimeCollidingPous(
       .map((f) => f.name.toUpperCase()),
   );
   const display = new Map<string, string>();
-  if (types.size === 0 && functions.size === 0) return display;
-  const enumTypes = new Set(
-    ast.types
+  if (
+    ownTypes.size === 0 &&
+    functions.size === 0 &&
+    library.types.size === 0 &&
+    library.functions.size === 0
+  ) {
+    return display;
+  }
+  const types = new Set([...ownTypes, ...library.types]);
+  const enumTypes = new Set([
+    ...ast.types
       .filter(
         (t) =>
           t.definition.kind === "EnumDefinition" &&
-          types.has(t.name.toUpperCase()),
+          ownTypes.has(t.name.toUpperCase()),
       )
       .map((t) => t.name.toUpperCase()),
+    ...library.enums,
+  ]);
+  const renamer = new PouRenamer(
+    types,
+    functions,
+    enumTypes,
+    library.functions,
   );
-  const renamer = new PouRenamer(types, functions, enumTypes);
   renamersByUnit.set(ast, renamer);
 
   // Symbols stay reachable under the declared name, and gain the new one.
@@ -196,6 +342,19 @@ export function renameRuntimeCollidingPous(
           ...sym,
           name: renamed(sym.name),
         });
+      }
+    }
+    // A library FUNCTION's own symbol, not the standard function a call may keep
+    for (const [upper, lib] of library.functions) {
+      const sym = symbolTables
+        .libraryFunctionsNamed(upper)
+        .find((fn) => fn.libraryName?.toUpperCase() === lib);
+      if (sym) {
+        const copy = { ...sym, name: renamed(sym.name) };
+        symbolTables.addLibraryFunction(copy);
+        if (symbolTables.globalScope.lookupLocal(copy.name) === undefined) {
+          symbolTables.globalScope.defineOrReplace(copy);
+        }
       }
     }
   }
@@ -235,6 +394,9 @@ export function renameRuntimeCollidingPous(
       display.set(renamed(d.name).toUpperCase(), d.name);
       d.name = renamed(d.name);
     }
+  }
+  for (const upper of [...library.types, ...library.functions.keys()]) {
+    if (!display.has(renamed(upper))) display.set(renamed(upper), upper);
   }
   return display;
 }
