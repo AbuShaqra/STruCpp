@@ -484,7 +484,7 @@ END_TEST
 });
 
 describe("a list-qualified global in a test file", () => {
-  it("reports an unknown member once, and a test variable hiding the global", () => {
+  it("reports an unknown member once; a test variable hiding the global gets an alias", () => {
     const options: Partial<CompileOptions> = {
       features: ["+named_global_lists"],
       additionalSources: [
@@ -501,9 +501,11 @@ describe("a list-qualified global in a test file", () => {
     expect(parsed.errors).toEqual([]);
     const r = analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast);
     expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
-      "2:16: 'GVL.x' is hidden by a test variable named X; rename it",
       "3:6: 'Y' is not a variable of global variable list 'GVL'",
-      "4:6: 'GVL.x' is hidden by a test variable named X; rename it",
+    ]);
+    // Reached through its list-qualified name, which test_main.cpp declares
+    expect(parsed.testFile!.globalListAliases).toEqual([
+      { name: "X", alias: "GVL__X" },
     ]);
   });
 });

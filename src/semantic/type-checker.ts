@@ -10,6 +10,12 @@
  * Sub-Phase C: Validates type rules (assignment compatibility, conditions, FOR vars, function args).
  */
 
+import {
+  TABLE35_FUNCTIONS,
+  TABLE35_LONG,
+  TABLE35_OVERLOADED_ROWS,
+  table35ResultKind,
+} from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
@@ -4109,6 +4115,112 @@ export class TypeChecker {
   }
 
   /**
+   * ADD or SUB of a date or time, and the typed names of IEC 61131-3 Table 35
+   * with no runtime helper (`ADD_TOD_TIME`, `SUB_LDT_LDT`, ...): a call of a
+   * row is built as `+` / `-` and has the operator's type. The result type
+   * when the call is one; a typed name given other arguments is refused.
+   */
+  private temporalArithmeticCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): IECType | undefined {
+    delete expr.temporalWidenLeft;
+    const typed = TABLE35_FUNCTIONS.get(nameUpper);
+    if (typed === undefined && nameUpper !== "ADD" && nameUpper !== "SUB") {
+      return undefined;
+    }
+    if (expr.instance || this.findUserFunction(nameUpper)) return undefined;
+    // A library FUNCTION of the name is that FUNCTION
+    const declared = this.symbolTables.lookupFunction(nameUpper);
+    if (
+      declared !== undefined &&
+      declared.libraryName !== STD_FUNCTIONS_LIBRARY
+    ) {
+      return undefined;
+    }
+    if (this.ownMethod(nameUpper)) return undefined;
+    const args = stripEnEno(expr.arguments);
+    const named = (n: string): Argument | undefined =>
+      args.find((a) => a.name?.toUpperCase() === n);
+    const [in1, in2] = args.every((a) => a.name === undefined)
+      ? [args[0], args[1]]
+      : [named("IN1"), named("IN2")];
+    const shape =
+      args.length === 2 &&
+      !args.some((a) => a.isOutput) &&
+      in1 !== undefined &&
+      in2 !== undefined;
+    const nameOf = (a: Argument | undefined): string | undefined => {
+      const t = a?.value.resolvedType;
+      return t?.typeKind === "elementary"
+        ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+        : undefined;
+    };
+    const n1 = nameOf(in1);
+    const n2 = nameOf(in2);
+    if (typed === undefined) {
+      // Overloaded ADD / SUB: a row by the operands' short kinds
+      if (!shape || n1 === undefined || n2 === undefined) return undefined;
+      const k1 = SHORT_TEMPORAL_KIND[n1];
+      const k2 = SHORT_TEMPORAL_KIND[n2];
+      if (k1 === undefined && k2 === undefined) return undefined;
+      const operator = nameUpper === "ADD" ? "+" : "-";
+      const row = TABLE35_OVERLOADED_ROWS.find(
+        (r) => r.operator === operator && r.in1 === k1 && r.in2 === k2,
+      );
+      if (row === undefined) return undefined;
+      const kind = table35ResultKind(row);
+      const long = LONG_TYPES.has(n1) || LONG_TYPES.has(n2);
+      expr.durationOperator = operator;
+      return ELEMENTARY_TYPES[long ? TABLE35_LONG[kind]! : kind];
+    }
+    // A typed name: each argument is its row's type (a long name also takes the short form)
+    const accepts = (n: string | undefined, kind: string): boolean =>
+      n === kind || (typed.long && n === TABLE35_LONG[kind]);
+    const expected = (kind: string): string =>
+      typed.long ? TABLE35_LONG[kind]! : kind;
+    if (!shape) {
+      if (!this.table35Refused.has(expr)) {
+        this.table35Refused.add(expr);
+        this.addError(
+          `'${nameUpper}' takes two inputs, IN1 : ${expected(typed.in1)} and IN2 : ${expected(typed.in2)} (IEC 61131-3 Table 35)`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
+      return undefined;
+    }
+    const wrong = [
+      { arg: in1, n: n1, kind: typed.in1, param: "IN1" },
+      { arg: in2, n: n2, kind: typed.in2, param: "IN2" },
+    ].filter((a) => !accepts(a.n, a.kind));
+    if (wrong.length > 0) {
+      if (!this.table35Refused.has(expr)) {
+        this.table35Refused.add(expr);
+        for (const w of wrong) {
+          const t = w.arg.value.resolvedType;
+          const at = w.arg.value.sourceSpan;
+          this.addError(
+            `Argument '${w.param}' of '${nameUpper}' expects ${expected(w.kind)}, got ${t === undefined ? "a value of no known type" : typeNameUtil(t)}`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+      }
+      return undefined;
+    }
+    const kind = table35ResultKind(typed);
+    expr.durationOperator = typed.operator;
+    // Both arguments short under a long name: IN1 is converted first
+    if (typed.long && !LONG_TYPES.has(n1!) && !LONG_TYPES.has(n2!)) {
+      expr.temporalWidenLeft = `${n1}_TO_${TABLE35_LONG[n1!]}`;
+    }
+    return ELEMENTARY_TYPES[typed.long ? TABLE35_LONG[kind]! : kind];
+  }
+
+  /**
    * MUL or DIV of a TIME or LTIME by a number (IEC 61131-3 Table 35, rows 10a
    * and 11a): the duration, built as `*` / `/` (a zero divisor faults). The
    * duration type when the call is one; marks it for code generation.
@@ -6150,6 +6262,7 @@ export class TypeChecker {
     }
     this.refuseNarrowAddressArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
+    this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
@@ -6256,6 +6369,14 @@ export class TypeChecker {
     }
     this.refuseRealModCall(expr, scope);
 
+    const temporal = this.temporalArithmeticCall(expr, nameUpper);
+    if (temporal !== undefined) {
+      expr.resolvedType = temporal;
+      return temporal;
+    }
+    if (TABLE35_FUNCTIONS.has(nameUpper) && this.table35Refused.has(expr)) {
+      return undefined;
+    }
     const duration = this.durationByNumberCall(expr, nameUpper);
     if (duration !== undefined) {
       expr.resolvedType = duration;
@@ -8071,6 +8192,70 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * A FUNCTION call leaving a VAR_OUTPUT ARRAY[*] unbound, where the
+   * function stores into it in a statement of its body that always runs (at
+   * its top level, before any RETURN): the store faults at run time. A
+   * warning by default, an error under iec-3 and --strict.
+   */
+  private warnUnboundOutputView(expr: FunctionCallExpression): void {
+    if (expr.instance !== undefined || expr.functionName.includes(".")) return;
+    if (this.unboundViewChecked.has(expr)) return;
+    this.unboundViewChecked.add(expr);
+    const fn = this.findUserFunction(expr.functionName);
+    if (fn === undefined) return;
+    for (const block of fn.varBlocks) {
+      if (block.blockType !== "VAR_OUTPUT") continue;
+      for (const decl of block.declarations) {
+        if (!this.isVariableLengthType(decl.type)) continue;
+        for (const n of decl.names) {
+          const upper = n.toUpperCase();
+          // Unproven: an output capture of it, a positional argument (it may
+          // bind it) or an EN input (the call may not run)
+          const unproven = expr.arguments.some(
+            (a) =>
+              (a.isOutput && a.name?.toUpperCase() === upper) ||
+              a.name === undefined ||
+              a.name.toUpperCase() === "EN",
+          );
+          if (unproven || !this.alwaysStoresInto(fn.body, upper)) continue;
+          const message = `'${fn.name}' always stores into its VAR_OUTPUT ARRAY[*] '${n}', which this call leaves unbound: the store faults at run time; bind it to an array with an output capture`;
+          const span = expr.sourceSpan;
+          if (this.strict || this.inOutErrors) {
+            this.addError(message, span.startLine, span.startCol, span.file);
+          } else {
+            this.addWarning(message, span.startLine, span.startCol, span.file);
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * A top-level statement of `body` assigns `upper` (whole or a part) with no
+   * RETURN before it, also none nested in an earlier statement.
+   */
+  private alwaysStoresInto(body: readonly Statement[], upper: string): boolean {
+    for (const statement of body) {
+      let returns = false;
+      walkAST(statement, (node) => {
+        if (node.kind === "ReturnStatement") returns = true;
+      });
+      if (returns) return false;
+      if (statement.kind !== "AssignmentStatement") continue;
+      const target = statement.target;
+      if (
+        target.kind === "VariableExpression" &&
+        target.name.toUpperCase() === upper &&
+        !target.isDereference &&
+        target.accessChain?.some((st) => st.kind === "dereference") !== true
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** An inline `ARRAY[*]` or a TYPE of one. */
   private isVariableLengthType(type: Pick<TypeReference, "name">): boolean {
     if (type.name.toUpperCase().startsWith("__VLA_")) return true;
@@ -8143,11 +8328,14 @@ export class TypeChecker {
     locals: ReadonlySet<string>,
     members: ReadonlyMap<string, string>,
     seen = new Set<string>(),
+    methods?: ReadonlySet<string>,
   ): boolean {
     const upper = call.functionName.toUpperCase();
     if (call.instance !== undefined || upper.includes(".")) return false;
     // An FB instance called by name (a local or member) runs its body
     if (locals.has(upper) || members.has(upper)) return false;
+    // A METHOD or ACTION of the block (own, inherited, or of a library base)
+    if (methods === undefined || methods.has(upper)) return false;
     if (call.arguments.some((a) => a.isOutput)) return false;
     let addressed = false;
     for (const a of call.arguments) {
@@ -8162,7 +8350,22 @@ export class TypeChecker {
     if (addressed) return false;
     const fn = this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
     if (fn === undefined) {
-      return /^[A-Z0-9]+_TO_[A-Z0-9]+$|^TO_[A-Z0-9]+$/.test(upper);
+      // A library FUNCTION is not followed
+      const declared = this.symbolTables.lookupFunction(upper);
+      if (
+        declared !== undefined &&
+        declared.libraryName !== STD_FUNCTIONS_LIBRARY
+      ) {
+        return false;
+      }
+      if (/^[A-Z0-9]+_TO_[A-Z0-9]+$|^TO_[A-Z0-9]+$/.test(upper)) return true;
+      // A standard function of values only (not ADR, SIZEOF, MEMCPY and the like)
+      const std = this.stdRegistry?.lookup(upper);
+      return (
+        std !== undefined &&
+        std.category !== "system" &&
+        std.params.every((p) => !p.isByRef)
+      );
     }
     if (seen.has(upper)) return true;
     seen.add(upper);
@@ -8203,6 +8406,7 @@ export class TypeChecker {
               new Set(),
               new Map(),
               seen,
+              new Set(),
             )
           ) {
             pure = false;
@@ -8213,6 +8417,47 @@ export class TypeChecker {
       });
     }
     return pure;
+  }
+
+  /**
+   * The upper-case METHOD and ACTION names of `chain` (base first, project blocks);
+   * undefined when its base extends a block outside the project, whose
+   * methods are not listed here.
+   */
+  private chainMethodNames(
+    chain: readonly FunctionBlockDeclaration[],
+  ): Set<string> | undefined {
+    const root = chain[0];
+    if (root?.extends !== undefined) return undefined;
+    return new Set(
+      chain.flatMap((fb) =>
+        [...fb.methods, ...fb.actions].map((m) => m.name.toUpperCase()),
+      ),
+    );
+  }
+
+  /** `type` is a REFERENCE TO or a pointer, directly or through TYPE aliases. */
+  private declaresReference(type: TypeReference): boolean {
+    const seen = new Set<string>();
+    let t: TypeReference | undefined = type;
+    while (t !== undefined) {
+      if (
+        (t.referenceKind ?? "none") !== "none" ||
+        t.referenceChain !== undefined
+      ) {
+        return true;
+      }
+      const upper: string = t.name.toUpperCase();
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      const def:
+        | NonNullable<CompilationUnit["types"][number]>["definition"]
+        | undefined = this.ast?.types.find(
+        (d) => d.name.toUpperCase() === upper,
+      )?.definition;
+      t = def?.kind === "TypeReference" ? def : undefined;
+    }
+    return false;
   }
 
   /**
@@ -8247,6 +8492,8 @@ export class TypeChecker {
     }
     const written = new Set<string>();
     let everything = false;
+    // Methods of the chain; undefined (any name may be one) under a library base
+    const methods = this.chainMethodNames(chain);
     for (const { method } of fbInitChain(fbs, upper)) {
       const locals = new Set(
         method.varBlocks.flatMap((b) =>
@@ -8256,11 +8503,7 @@ export class TypeChecker {
       const referenceLocals = new Set(
         method.varBlocks.flatMap((b) =>
           b.declarations
-            .filter(
-              (d) =>
-                (d.type.referenceKind ?? "none") !== "none" ||
-                d.type.referenceChain !== undefined,
-            )
+            .filter((d) => this.declaresReference(d.type))
             .flatMap((d) => d.names.map((n) => n.toUpperCase())),
         ),
       );
@@ -8272,6 +8515,8 @@ export class TypeChecker {
                 node as FunctionCallExpression,
                 locals,
                 members,
+                undefined,
+                methods,
               )) ||
             node.kind === "MethodCallExpression"
           ) {
@@ -15935,6 +16180,10 @@ export class TypeChecker {
 
   /** MUL/DIV calls of a duration whose second argument was refused. */
   private durationArgumentRefused = new WeakSet<FunctionCallExpression>();
+  /** Calls checked for an unbound VAR_OUTPUT ARRAY[*] (reported once). */
+  private unboundViewChecked = new WeakSet<FunctionCallExpression>();
+  /** Table 35 typed-name calls refused already (reported once). */
+  private table35Refused = new WeakSet<FunctionCallExpression>();
 
   /** MUL/DIV duration calls whose bit-string factor --strict refused. */
   private strictDurationRefused = new WeakSet<FunctionCallExpression>();
@@ -16774,7 +17023,9 @@ export class TypeChecker {
       case "FunctionCallExpression": {
         // MAX(-1, s) takes its type from s, not from the literal. A still-generic
         // result (LIMIT, SEL, MUX) stays unchecked: this wave adds no rejections.
+        // Table 35 arithmetic (SUB(tod, tod) is a TIME) has its own result type.
         if (
+          expr.durationOperator !== undefined ||
           expr.resolvedType?.typeKind !== "elementary" ||
           isGenericGroupType(expr.resolvedType)
         ) {

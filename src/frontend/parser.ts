@@ -2440,6 +2440,13 @@ export class STParser extends CstParser {
     });
   });
 
+  /** `NS.E_State#Idle`: a typed enumeration value qualified by a namespace. */
+  public qualifiedEnumLiteral = this.RULE("qualifiedEnumLiteral", () => {
+    this.CONSUME(tokens.Identifier);
+    this.CONSUME(tokens.Dot);
+    this.CONSUME(tokens.EnumLiteral);
+  });
+
   /**
    * Unary expression
    */
@@ -2469,6 +2476,14 @@ export class STParser extends CstParser {
       DEF: [
         // Typed enumeration value `E_State#Idle`; built as `E_State.Idle`.
         { ALT: (): IToken => this.CONSUME(tokens.EnumLiteral) },
+        // `NS.E_State#Idle`: the same, qualified by a library namespace
+        {
+          ALT: (): CstNode => this.SUBRULE(this.qualifiedEnumLiteral),
+          GATE: (): boolean =>
+            this.LA(1).tokenType === tokens.Identifier &&
+            this.LA(2).tokenType === tokens.Dot &&
+            this.LA(3).tokenType === tokens.EnumLiteral,
+        },
         { ALT: () => this.SUBRULE(this.literal) },
         {
           ALT: () => this.SUBRULE(this.refExpression),

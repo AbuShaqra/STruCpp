@@ -12,6 +12,7 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
+import { globalCppName } from "./global-naming.js";
 import { renamePouReferencesInTests } from "./pou-naming.js";
 import type {
   TestFile,
@@ -214,6 +215,20 @@ export function generateTestMain(
   lines.push("");
   lines.push("using namespace strucpp;");
   lines.push("");
+
+  // List-qualified names of globals a test variable hides (`GVL.x` beside x)
+  const aliases = new Map<string, string>();
+  for (const tf of testFiles) {
+    for (const a of tf.globalListAliases ?? []) aliases.set(a.alias, a.name);
+  }
+  if (aliases.size > 0) {
+    lines.push("namespace strucpp {");
+    for (const [alias, name] of aliases) {
+      lines.push(`inline auto& ${alias} = ${globalCppName(name)};`);
+    }
+    lines.push("} // namespace strucpp");
+    lines.push("");
+  }
 
   if (inlineTypes.length > 0) {
     lines.push("namespace strucpp {");
@@ -481,17 +496,16 @@ class TestFunctionGenerator {
                 decl.type.name,
               )}`
             : "";
-        const ctorArgs =
-          init === ""
-            ? this.testCodegen.programInstanceArgs(decl.type.name)
-            : undefined;
+        const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
         for (const name of decl.names) {
           lines.push(
             shared !== undefined
               ? `    ${cppType}& ${name} = ${shared};`
-              : ctorArgs !== undefined
-                ? `    ${cppType} ${name}{${ctorArgs}};`
-                : `    ${cppType} ${name}${init};`,
+              : ctorArgs !== undefined && decl.initialValue !== undefined
+                ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
+                : ctorArgs !== undefined
+                  ? `    ${cppType} ${name}{${ctorArgs}};`
+                  : `    ${cppType} ${name}${init};`,
           );
         }
       }
@@ -591,11 +605,17 @@ class TestFunctionGenerator {
       );
       // Track setup var names so we prefix accesses with s.
       this.setupVarNames = new Set<string>();
+      // A TEST variable named like a SETUP variable hides it in the test
+      const own = new Set(
+        tc.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      );
       if (setup) {
         for (const varBlock of setup.varBlocks) {
           for (const decl of varBlock.declarations) {
             for (const name of decl.names) {
-              this.setupVarNames.add(name);
+              if (!own.has(name.toUpperCase())) this.setupVarNames.add(name);
             }
           }
         }
@@ -643,6 +663,26 @@ class TestFunctionGenerator {
     return lines.join("\n");
   }
 
+  /**
+   * The initial value of an instance of a PROGRAM whose constructor binds its
+   * CONFIGURATION globals: built with those, then given the initializer.
+   */
+  private programInstanceInit(
+    decl: VarDeclaration,
+    cppType: string,
+    ctorArgs: string,
+  ): string {
+    const init = this.testCodegen.emitInitializer(
+      decl.initialValue!,
+      cppType,
+      decl.type.name,
+    );
+    const head = `strucpp::iec_struct_init<${cppType}>(`;
+    return init.startsWith(head)
+      ? `strucpp::iec_struct_init_from<${cppType}>(${cppType}(${ctorArgs}), ${init.slice(head.length)}`
+      : init;
+  }
+
   private generateVarBlock(lines: string[], varBlock: VarBlock): void {
     for (const decl of varBlock.declarations) {
       this.generateVarDeclaration(lines, decl);
@@ -660,6 +700,10 @@ class TestFunctionGenerator {
         lines.push(`${this.indent}${cppType}& ${name} = ${shared};`);
       } else if (ctorArgs !== undefined && !decl.initialValue) {
         lines.push(`${this.indent}${cppType} ${name}(${ctorArgs});`);
+      } else if (ctorArgs !== undefined && decl.initialValue) {
+        lines.push(
+          `${this.indent}${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
+        );
       } else if (decl.initialValue) {
         // A SETUP/TEST var is a declaration, so `p : Point := (x := 1.0)` is the
         // legal form and must go through the initializer lowering — the plain
