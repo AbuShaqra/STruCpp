@@ -4,7 +4,10 @@
  * Evaluation order and values (S16 batch F), at the compiler level:
  * - only an argument list or operator where a call's write meets another
  *   part of the statement is emitted in order; side-effect-free lists keep
- *   their C++;
+ *   their C++, METHOD calls that write nothing included; calls through an
+ *   interface or pointer, FB call statements, EN/ENO calls, in-out and
+ *   output indices, effectful getters and pointer-taking library FUNCTIONs
+ *   are ordered;
  * - MEMCPY into a value holding a FUNCTION_BLOCK warns (error under
  *   --strict / iec-3) through aliases, REF_TO, arrays and STRUCTs;
  * - ADR of an interface variable inside a STRUCT or array initializer is
@@ -56,6 +59,138 @@ END_PROGRAM
       expect(cpp, stmt).not.toContain("__sqa");
       expect(cpp, stmt).not.toContain("iec_snapshot");
     }
+  });
+});
+
+describe("ST order around METHOD, FB, EN/ENO and PROPERTY calls", () => {
+  const DECLS = `FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+FUNCTION F2 : INT VAR_INPUT a : INT; END_VAR VAR_IN_OUT io : INT; END_VAR F2 := io * 100 + a; END_FUNCTION
+FUNCTION G2 : INT VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : INT; END_VAR o := a; G2 := 0; END_FUNCTION
+FUNCTION AB : INT VAR_INPUT a, b : INT; END_VAR AB := a * 100 + b; END_FUNCTION
+INTERFACE I_B METHOD Bump : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK CNT IMPLEMENTS I_B
+VAR_EXTERNAL g : INT; END_VAR
+VAR_INPUT a, b : INT; END_VAR
+VAR_OUTPUT n : INT := 3; r : INT; END_VAR
+METHOD GET : INT GET := n; END_METHOD
+METHOD TWICE : INT TWICE := GET() * 2 + n; END_METHOD
+METHOD Bump : INT n := n + 1; Bump := 0; END_METHOD
+METHOD BumpG : INT g := g + 1; BumpG := 0; END_METHOD
+METHOD ViaOwn : INT ViaOwn := BumpG(); END_METHOD
+PROPERTY PG : INT GET g := g + 1; PG := 0; END_GET END_PROPERTY
+PROPERTY PN : INT GET PN := n; END_GET END_PROPERTY
+r := ADD(n, GET()) + LIMIT(0, GET(), n);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK OTHER
+VAR c : CNT; END_VAR
+VAR_OUTPUT r : DINT; END_VAR
+METHOD BumpG : INT BumpG := 0; END_METHOD
+r := ADD(r, c.ViaOwn());
+END_FUNCTION_BLOCK
+VAR_GLOBAL g : INT; END_VAR
+`;
+  const cppOf = (stmts: string, options: Record<string, unknown> = {}) =>
+    build(
+      `${DECLS}PROGRAM Main
+VAR_EXTERNAL g : INT; END_VAR
+VAR c : CNT; arr : ARRAY[0..5] OF CNT; xs : ARRAY[0..5] OF INT; itf : I_B; p : POINTER TO CNT;
+  i, v : INT; ok : BOOL; END_VAR
+${stmts}
+END_PROGRAM
+`,
+      options,
+    ).cppCode;
+  const bodyOf = (cpp: string, header: string): string => {
+    const start = cpp.substring(cpp.indexOf(header));
+    return start.substring(0, start.indexOf("\n}\n"));
+  };
+  const mainOf = (cpp: string): string => bodyOf(cpp, "Program_MAIN::run()");
+
+  it("keeps the C++ of METHOD calls that write nothing", () => {
+    for (const stmt of [
+      "v := ADD(c.n, c.GET());",
+      "v := ADD(c.GET(), c.TWICE());",
+      "v := MAX(arr[i].GET(), arr[i].n, c.GET());",
+      "v := ADD(c.n, c.PN);",
+    ]) {
+      expect(mainOf(cppOf(stmt)), stmt).not.toContain("iec_snapshot");
+    }
+    // In the block's own body
+    expect(bodyOf(cppOf("v := 0;"), "void CNT::operator()")).not.toContain(
+      "iec_snapshot",
+    );
+  });
+
+  it("orders a METHOD writing its instance or a global", () => {
+    expect(mainOf(cppOf("v := ADD(c.n, c.Bump());"))).toContain("iec_snapshot");
+    expect(mainOf(cppOf("v := ADD(g, c.BumpG());"))).toContain("iec_snapshot");
+  });
+
+  it("resolves a bare METHOD call in its own block, not the caller's", () => {
+    expect(bodyOf(cppOf("v := 0;"), "void OTHER::operator()")).toContain(
+      "iec_snapshot",
+    );
+  });
+
+  it("orders a call through an interface or a pointer as writing anything", () => {
+    expect(mainOf(cppOf("itf := c; v := ADD(g, itf.Bump());"))).toContain(
+      "iec_snapshot",
+    );
+    expect(mainOf(cppOf("p := ADR(c); v := ADD(c.n, p^.Bump());"))).toContain(
+      "iec_snapshot",
+    );
+  });
+
+  it("orders the arguments of an FB call statement and of EN/ENO calls", () => {
+    expect(mainOf(cppOf("c(a := ADD(i, Inc(i)), b := 0);"))).toContain(
+      "iec_snapshot",
+    );
+    expect(
+      mainOf(cppOf("v := AB(EN := TRUE, a := i, b := Inc(i), ENO => ok);")),
+    ).toContain("iec_snapshot");
+    expect(
+      mainOf(cppOf("AB(EN := TRUE, a := i, b := Inc(i), ENO => ok);")),
+    ).toContain("iec_snapshot");
+  });
+
+  it("evaluates an earlier argument before an in-out or output index", () => {
+    expect(mainOf(cppOf("v := F2(a := Inc(i), io := xs[i]);"))).toContain(
+      "iec_snapshot",
+    );
+    expect(mainOf(cppOf("v := G2(a := Inc(i), o => xs[i]);"))).toContain(
+      "iec_snapshot",
+    );
+    expect(mainOf(cppOf("v := F2(a := Inc(i), io := xs[2]);"))).not.toContain(
+      "iec_snapshot",
+    );
+  });
+
+  it("orders a PROPERTY getter writing a global as a call", () => {
+    expect(mainOf(cppOf("v := ADD(g, c.PG);"))).toContain("iec_snapshot");
+  });
+
+  it("orders a library FUNCTION taking a pointer, not one taking values", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION SetP : INT VAR_INPUT p : POINTER TO INT; END_VAR p^ := p^ + 1; SetP := 0; END_FUNCTION
+FUNCTION PlusL : INT VAR_INPUT a : INT; END_VAR PlusL := a + 1; END_FUNCTION
+`,
+          fileName: "lp.st",
+        },
+      ],
+      { name: "LP", version: "1.0.0", namespace: "LP", globalConstants: {} },
+    );
+    expect(lib.errors).toEqual([]);
+    const libraries = [
+      loadStlibArchive(JSON.parse(JSON.stringify(lib.archive))),
+    ];
+    expect(
+      mainOf(cppOf("v := ADD(i, SetP(ADR(i)));", { libraries })),
+    ).toContain("iec_snapshot");
+    expect(
+      mainOf(cppOf("v := ADD(i, PlusL(i));", { libraries })),
+    ).not.toContain("iec_snapshot");
   });
 });
 

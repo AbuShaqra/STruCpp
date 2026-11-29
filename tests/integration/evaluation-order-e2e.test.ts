@@ -5,7 +5,9 @@
  * give the value the ST source defines:
  * - operands and arguments evaluated left to right (IEC 61131-3 7.3.2): a
  *   call argument that writes an in-out, a global or an instance no longer
- *   reaches an earlier argument;
+ *   reaches an earlier argument, also through an interface, a pointer, a
+ *   METHOD calling its own block's METHOD, a getter, in an FB call
+ *   statement or an EN/ENO call, and before an in-out or output index;
  * - a by-copy in-out copied back before the assignment that stores into the
  *   same variable, and nested by-copy calls of one variable;
  * - TIME / DATE bound to an LTIME / LDATE in-out, and the reverse;
@@ -85,6 +87,61 @@ END_PROGRAM
 `,
     // s = ['x', '1']; inner a = 'x' gives 1, outer a = 'xx' gives 2 + 10
     expected: "11 12 2 2",
+  },
+  {
+    title:
+      "METHODs by their bodies, interfaces, FB call statements, EN/ENO, bound indices and getters",
+    count: 15,
+    asan: true,
+    source: `VAR_GLOBAL g : INT := 10; END_VAR
+FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+FUNCTION F2 : INT VAR_INPUT a : INT; END_VAR VAR_IN_OUT io : INT; END_VAR F2 := io * 100 + a; END_FUNCTION
+FUNCTION G2 : INT VAR_INPUT a : INT; END_VAR VAR_OUTPUT o : INT; END_VAR o := a; G2 := 0; END_FUNCTION
+FUNCTION AB : INT VAR_INPUT a, b : INT; END_VAR AB := a * 100 + b; END_FUNCTION
+INTERFACE I_B METHOD Bump : INT END_METHOD END_INTERFACE
+FUNCTION_BLOCK CNT IMPLEMENTS I_B
+VAR_EXTERNAL g : INT; END_VAR
+VAR_INPUT a, b : INT; END_VAR
+VAR_OUTPUT n : INT := 3; q : INT; END_VAR
+METHOD GET : INT GET := n; END_METHOD
+METHOD Bump : INT n := n + 1; Bump := 0; END_METHOD
+METHOD BumpG : INT g := g + 1; BumpG := 0; END_METHOD
+METHOD ViaOwn : INT ViaOwn := BumpG(); END_METHOD
+PROPERTY PG : INT GET g := g + 1; PG := 0; END_GET END_PROPERTY
+q := a * 100 + b;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK OTHER
+VAR_EXTERNAL g : INT; END_VAR
+VAR c : CNT; END_VAR
+VAR_OUTPUT r : INT; END_VAR
+METHOD BumpG : INT BumpG := 0; END_METHOD
+r := ADD(g, c.ViaOwn());
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : INT; END_VAR
+VAR c, d : CNT; o : OTHER; itf : I_B; p : POINTER TO CNT; i : INT; ok : BOOL;
+  xs : ARRAY[0..5] OF INT := [0, 1, 2, 3, 4, 5]; v : ARRAY[0..14] OF INT; END_VAR
+v[0] := ADD(c.n, c.GET());
+v[1] := ADD(c.n, c.Bump());
+o(); v[2] := o.r;
+v[3] := g;
+itf := d; v[4] := ADD(d.n, itf.Bump());
+p := ADR(d); v[5] := ADD(d.n, p^.Bump());
+i := 0; c(a := ADD(i, Inc(i)), b := 0); v[6] := c.q;
+i := 0; v[7] := F2(a := Inc(i), io := xs[i]);
+i := 0; v[8] := G2(a := Inc(i), o => xs[i]); v[9] := xs[0] * 10 + xs[1];
+i := 0; v[10] := AB(EN := TRUE, a := i, b := Inc(i), ENO => ok);
+i := 0; AB(EN := TRUE, a := Inc(i), b := i, ENO => ok);
+v[11] := ADD(g, c.PG);
+v[12] := g;
+i := 0; v[13] := ADD(i, Inc(i)) * 10 + ADD(i, Inc(i));
+v[14] := ADD(g, c.BumpG());
+END_PROGRAM
+`,
+    // 3+3; 3+0; g 10 read before ViaOwn: 10, g = 11; d.n 3 then 4;
+    // a = 0+1; io = xs[1]; o => xs[1]; 0+1; g 11 before the getter, g = 12;
+    // 1*10 + (1+2); g 12 before BumpG
+    expected: "6 3 10 11 3 4 100 101 0 1 1 11 12 13 12",
   },
   {
     title: "TIME and DATE bound to LTIME and LDATE in-outs, and the reverse",

@@ -7062,6 +7062,7 @@ export class CodeGenerator {
     else if (
       this.currentFBName !== undefined &&
       !this.currentScopeVarTypes.has(root) &&
+      !this.isCurrentFunctionResult(root) &&
       this.resolvePropertyName(this.currentFBName, v.name) !== undefined
     ) {
       reads.push({ owner: this.currentFBName, prop: v.name });
