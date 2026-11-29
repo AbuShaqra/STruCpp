@@ -111,12 +111,12 @@ END_PROGRAM
     name: "an enumeration value written E.M",
     feature: "enum_dot_qualify",
     refusals: [
-      "1:31: E_S.RUNNING needs the feature enum_dot_qualify; write E_S#RUNNING",
-      "2:31: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
-      "4:16: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
-      "5:8: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
-      "5:27: E_S.RUNNING needs the feature enum_dot_qualify; write E_S#RUNNING",
-      "6:11: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
+      "1:31: E_S.Running needs the feature enum_dot_qualify; write E_S#Running",
+      "2:31: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
+      "4:16: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
+      "5:8: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
+      "5:27: E_S.Running needs the feature enum_dot_qualify; write E_S#Running",
+      "6:11: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
     ],
     source: `TYPE E_S : (Idle, Running) := E_S.Running; END_TYPE
 TYPE ST_A : STRUCT s : E_S := E_S.Idle; END_STRUCT END_TYPE
@@ -468,9 +468,9 @@ ASSERT_TRUE(s = E_S.Idle);
 END_TEST
 `,
       refusals: [
-        "2:16: E_S.RUNNING needs the feature enum_dot_qualify; write E_S#RUNNING",
-        "3:6: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
-        "4:17: E_S.IDLE needs the feature enum_dot_qualify; write E_S#IDLE",
+        "2:16: E_S.Running needs the feature enum_dot_qualify; write E_S#Running",
+        "3:6: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
+        "4:17: E_S.Idle needs the feature enum_dot_qualify; write E_S#Idle",
       ],
     },
     {

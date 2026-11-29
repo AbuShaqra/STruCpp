@@ -357,7 +357,7 @@ describe("REFERENCE TO ARRAY forms that are not supported", () => {
   const misplaced = (where: string): string =>
     `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE in ${where}`;
 
-  it("refuses one as a result, a TYPE, an array element and REFERENCE TO elements", () => {
+  it("refuses one as a result, an array element and REFERENCE TO elements (a TYPE of it is an alias of the inline form)", () => {
     expect(
       messages(`FUNCTION F : REFERENCE TO ARRAY[0..1] OF INT
 END_FUNCTION
@@ -371,7 +371,6 @@ END_PROGRAM
       `6: ${misplaced("PROGRAM 'Main'")}`,
       "6: REFERENCE TO cannot be combined with other reference levels in PROGRAM 'Main'",
       `1: ${misplaced("FUNCTION 'F' return type")}`,
-      `3: ${misplaced("type alias 'RA'")}`,
       `4: ${misplaced("ARRAY type 'AA'")}`,
     ]);
   });

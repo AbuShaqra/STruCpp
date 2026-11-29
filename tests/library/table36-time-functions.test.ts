@@ -174,9 +174,13 @@ END_PROGRAM
 `,
         { ...options, libraries: noOscat },
       );
-      expect(r.errors.map((e) => e.message)).toEqual([
-        "Cannot assign LTIME to TIME",
-      ]);
+      // An LTIME output into a TIME is converted: a warning by default
+      expect(r.errors.map((e) => e.message)).toEqual(
+        label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"],
+      );
+      if (label === "no dialect") {
+        expect(r.warnings.map((w) => w.message)).toContain("Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME");
+      }
     });
   }
 
