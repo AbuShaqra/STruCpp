@@ -10961,7 +10961,10 @@ export class CodeGenerator {
    * e.g., fb.method1(args).method2(args) → fb.method1(args).method2(args)
    */
   private generateMethodCallExpression(expr: MethodCallExpression): string {
-    const obj = this.generateExpression(expr.object);
+    const obj = this.referencePropertyTarget(
+      expr.object,
+      this.generateExpression(expr.object),
+    );
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodCallOwnerType(expr.object);
     const resolvedName = ownerType
@@ -11076,6 +11079,35 @@ export class CodeGenerator {
 
   /** The type name of PROPERTY `prop` (a POINTER TO's target name), as resolveMemberType gives a member's. */
   /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
+  /**
+   * `generated` for `object`, or, when `object` reads a REFERENCE TO
+   * property (`o.P`), the object it refers to, as a member access reads it.
+   */
+  private referencePropertyTarget(
+    object: Expression,
+    generated: string,
+  ): string {
+    if (object.kind !== "VariableExpression") return generated;
+    const last = object.fieldAccess[object.fieldAccess.length - 1];
+    const chain = object.accessChain;
+    if (
+      last === undefined ||
+      (chain !== undefined && chain[chain.length - 1]?.kind !== "field")
+    ) {
+      return generated;
+    }
+    const before: VariableExpression = {
+      ...object,
+      fieldAccess: object.fieldAccess.slice(0, -1),
+      ...(chain !== undefined ? { accessChain: chain.slice(0, -1) } : {}),
+    };
+    const owner = this.methodCallOwnerType(before);
+    const prop = this.resolvePropertyName(owner, last);
+    return prop !== undefined && this.isReferenceProperty(owner, prop)
+      ? this.refTarget(generated, prop, object)
+      : generated;
+  }
+
   private isReferenceProperty(
     typeName: string | undefined,
     prop: string,

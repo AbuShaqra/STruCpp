@@ -12102,6 +12102,25 @@ export class TypeChecker {
         targetType = base;
       }
     }
+    // A subrange into a duration, date or string is checked as its base
+    if (
+      valueType.typeKind === "elementary" &&
+      ELEMENTARY_TYPES[(valueType as ElementaryType).name.toUpperCase()] ===
+        undefined &&
+      targetType.typeKind === "elementary" &&
+      (_isTypeInCategory(targetType, "ANY_DATE") ||
+        _isTypeInCategory(targetType, "ANY_STRING"))
+    ) {
+      const base =
+        ELEMENTARY_TYPES[
+          this.subrangeBase(
+            this.aliasBase((valueType as ElementaryType).name),
+          ).toUpperCase()
+        ];
+      if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
+        valueType = base;
+      }
+    }
 
     const related = this.structRelation(
       typeNameUtil(targetType),
@@ -18132,6 +18151,7 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
+    if (this.refuseSubrangeTemporalArgument(typeName, value)) return;
     const base = canonicalElementaryName(this.aliasBase(typeName));
     const target = ELEMENTARY_TYPES[base];
     if (target === undefined || this.isUserTypeOfEd3Name(base)) return;
@@ -18163,6 +18183,42 @@ export class TypeChecker {
           !temporalValueDiffers(v, t),
       },
     );
+  }
+
+  /**
+   * A duration, date or string bound to a subrange input, or a subrange to
+   * one of them: C++ converts neither, so it is refused, as in an
+   * assignment. True when refused.
+   */
+  private refuseSubrangeTemporalArgument(
+    typeName: string,
+    value: Expression,
+  ): boolean {
+    const valueType = value.resolvedType;
+    if (valueType?.typeKind !== "elementary") return false;
+    const valueName = (valueType as ElementaryType).name;
+    const targetBase = this.subrangeBase(this.aliasBase(typeName));
+    const valueBase = this.subrangeBase(this.aliasBase(valueName));
+    const intoSubrange = targetBase !== this.aliasBase(typeName);
+    const fromSubrange = valueBase !== this.aliasBase(valueName);
+    if (intoSubrange === fromSubrange) return false;
+    const other = ELEMENTARY_TYPES[intoSubrange ? valueBase : targetBase];
+    if (
+      other === undefined ||
+      !(
+        _isTypeInCategory(other, "ANY_DATE") ||
+        _isTypeInCategory(other, "ANY_STRING")
+      )
+    ) {
+      return false;
+    }
+    this.addError(
+      `Cannot assign ${intoSubrange ? other.name : valueBase} to ${intoSubrange ? targetBase : other.name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /** An address (ADR, REF, their arithmetic), a POINTER TO or REF_TO value or an `__XWORD`. */
