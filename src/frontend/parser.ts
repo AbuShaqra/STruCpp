@@ -2478,8 +2478,8 @@ export class STParser extends CstParser {
         { ALT: (): IToken => this.CONSUME(tokens.EnumLiteral) },
         // `NS.E_State#Idle`: the same, qualified by a library namespace
         {
-          ALT: () => this.SUBRULE(this.qualifiedEnumLiteral),
-          GATE: () =>
+          ALT: (): CstNode => this.SUBRULE(this.qualifiedEnumLiteral),
+          GATE: (): boolean =>
             this.LA(1).tokenType === tokens.Identifier &&
             this.LA(2).tokenType === tokens.Dot &&
             this.LA(3).tokenType === tokens.EnumLiteral,
