@@ -6446,10 +6446,11 @@ export class TypeChecker {
 
   /**
    * A date or time compared with a number, a bit string, BOOL or another
-   * kind of date or time (an L form counts as its short one). With a 32-bit
-   * TIME, DATE, TOD or DT there is no C++ operator: an error in every mode.
-   * L forms alone compare their raw count: a warning, refused under iec-3
-   * and --strict.
+   * kind of date or time (an L form counts as its short one). A 32-bit TIME,
+   * DATE, TOD or DT beside a number, a bit string, BOOL or another 32-bit
+   * kind has no C++ operator: an error in every mode. The other forms (an L
+   * form beside a number or another kind) compare their raw values: a
+   * warning, refused under iec-3 and --strict.
    */
   private checkTemporalComparison(expr: BinaryExpression, scope: Scope): void {
     if (!COMPARISON_OPS.has(expr.operator)) return;
@@ -6475,7 +6476,13 @@ export class TypeChecker {
     const message = `Cannot compare ${l} with ${r}`;
     const span = expr.sourceSpan;
     this.refusedTemporalOperands.add(expr);
-    if (TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)) {
+    // No C++ operator: a 32-bit form beside a number, a bit string, BOOL or
+    // another 32-bit kind (beside an L form it compares the raw values)
+    const noOperator =
+      other !== undefined
+        ? TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)
+        : TEMPORAL32_NAMES.has(l) && TEMPORAL32_NAMES.has(r);
+    if (noOperator) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else if (this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
@@ -13584,7 +13591,10 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
-    if (this.isAliasOfItsArgument(input.type, argType)) {
+    if (
+      this.isAliasOfItsArgument(input.type, argType) &&
+      this.bindsAliasValue(value, sym.isExternal, declared)
+    ) {
       // A TYPE alias in-out given a variable of its base type: one C++ value type
       this.inOutDiagnostic(
         `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
@@ -13601,6 +13611,37 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * `value` can be referred to by an alias in-out of its type (codegen
+   * bindAliasValue binds it, else it is copied): no UNION member, no bit, no
+   * member of a composite VAR_EXTERNAL (read under the global's lock).
+   */
+  private bindsAliasValue(
+    value: VariableExpression,
+    external: boolean,
+    declared: VarDeclaration,
+  ): boolean {
+    if (value.unionMember === true) return false;
+    const last =
+      value.accessChain !== undefined && value.accessChain.length > 0
+        ? value.accessChain[value.accessChain.length - 1]
+        : undefined;
+    const lastField =
+      last !== undefined
+        ? last.kind === "field"
+          ? last.name
+          : undefined
+        : value.fieldAccess[value.fieldAccess.length - 1];
+    if (lastField !== undefined && /^\d+$/.test(lastField)) return false;
+    if (!external) return true;
+    const type = declared.type;
+    return (
+      type.arrayDimensions === undefined &&
+      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(type.name))] !==
+        undefined
+    );
   }
 
   /**

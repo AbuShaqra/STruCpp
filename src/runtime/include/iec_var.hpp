@@ -543,13 +543,26 @@ inline IECVar<T> operator~(const IECVar<T>& a) noexcept {
 // IEC Type Aliases
 // =============================================================================
 
+namespace detail {
+template<typename V>
+inline auto iec_value_ref_of(V& v, int) noexcept -> decltype(*v.raw_ptr()) {
+    return *v.raw_ptr();
+}
+template<typename V>
+inline V& iec_value_ref_of(V& v, long) noexcept {
+    return v;
+}
+}  // namespace detail
+
 /**
  * The value a variable wrapper (IECVar, IECStringVar, IECWStringVar) stores,
- * as a reference: binds a VAR_IN_OUT of a TYPE alias of T to a variable of T.
+ * as a reference; a plain value (a pointer's target) is returned as it is.
+ * Binds a VAR_IN_OUT of a TYPE alias of T to a variable of T.
  */
 template<typename V>
-inline auto iec_value_ref(V& v) noexcept -> decltype(*v.raw_ptr()) {
-    return *v.raw_ptr();
+inline auto iec_value_ref(V& v) noexcept
+    -> decltype(detail::iec_value_ref_of(v, 0)) {
+    return detail::iec_value_ref_of(v, 0);
 }
 
 // Boolean

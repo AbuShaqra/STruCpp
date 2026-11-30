@@ -211,4 +211,37 @@ END_PROGRAM
 `;
     expect(build(src, members("R1", "R2", "R3"))).toBe("1 2 7");
   });
+
+  it("binds an alias in-out to a pointer's target, and compares a 32-bit date or time with another L kind", () => {
+    const src = `TYPE AI : INT; END_TYPE
+TYPE AS : STRING(10); END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT io : AI; END_VAR
+io := io + 1; F := io;
+END_FUNCTION
+FUNCTION FS : INT
+VAR_IN_OUT io : AS; END_VAR
+io := 'xy'; FS := LEN(io);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_IN_OUT io : AI; END_VAR
+io := io + 10;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : INT := 4; s : STRING(10); p : POINTER TO INT; ps : POINTER TO STRING(10);
+  a : ARRAY[0..1] OF INT; pa : POINTER TO ARRAY[0..1] OF INT; fb : FB;
+  t : TIME := T#1s; ld : LDATE; R1, R2, R3, R4, R5 : INT; END_VAR
+p := ADR(x); ps := ADR(s); pa := ADR(a);
+R1 := F(io := p^);
+R2 := FS(io := ps^) * 10 + LEN(s);
+fb(io := p^);
+R3 := x;
+R4 := F(io := pa^[1]) + a[1];
+IF t > ld THEN R5 := 1; END_IF;
+END_PROGRAM
+`;
+    expect(build(src, members("R1", "R2", "R3", "R4", "R5"))).toBe(
+      "5 22 15 2 1",
+    );
+  });
 });

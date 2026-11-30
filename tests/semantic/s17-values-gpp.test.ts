@@ -107,6 +107,8 @@ b := lt > x;
 b := lt = ld;
 b := t > lt;
 b := t > T#1s;
+b := t < ld;
+b := D#2020-01-01 <> LTIME#1s;
 END_PROGRAM
 `;
   const errors = [
@@ -116,12 +118,16 @@ END_PROGRAM
     "6:6: Cannot compare REAL with DATE",
     "7:6: Cannot compare TIME with DATE",
   ];
-  it("is an error with a 32-bit form (no C++ operator), a warning with L forms alone", () => {
+  const raw =
+    "; it compares the raw values (in their units); refused under iec-3 and --strict";
+  it("is an error with a 32-bit form beside a number or a 32-bit kind (no C++ operator), else a warning", () => {
     expect(diags(src)).toEqual({
       errors,
       warnings: [
-        "8:6: Cannot compare LTIME with INT; it compares the raw values (in their units); refused under iec-3 and --strict",
-        "9:6: Cannot compare LTIME with LDATE; it compares the raw values (in their units); refused under iec-3 and --strict",
+        `8:6: Cannot compare LTIME with INT${raw}`,
+        `9:6: Cannot compare LTIME with LDATE${raw}`,
+        `12:6: Cannot compare TIME with LDATE${raw}`,
+        `13:6: Cannot compare DATE with LTIME${raw}`,
       ],
     });
   });
@@ -133,6 +139,8 @@ END_PROGRAM
           ...errors,
           "8:6: Cannot compare LTIME with INT",
           "9:6: Cannot compare LTIME with LDATE",
+          "12:6: Cannot compare TIME with LDATE",
+          "13:6: Cannot compare DATE with LTIME",
         ],
         warnings: [],
       });
@@ -155,5 +163,33 @@ END_PROGRAM
     const r = compile(src, { features: ["+reference_to"] });
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain(": A({1, 2}), I(7)");
+  });
+});
+
+describe("an alias in-out given a value codegen cannot refer to", () => {
+  it("says it is copied: a UNION member, a member of a composite VAR_EXTERNAL", () => {
+    const src = `TYPE AI : INT; END_TYPE
+TYPE U : UNION i : INT; w : WORD; END_UNION END_TYPE
+TYPE ST : STRUCT f : INT; END_STRUCT END_TYPE
+VAR_GLOBAL gs : ST; END_VAR
+FUNCTION F : INT
+VAR_IN_OUT io : AI; END_VAR
+F := io;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL gs : ST; END_VAR
+VAR u : U; k : INT; END_VAR
+k := F(io := u.i);
+k := F(io := gs.f);
+END_PROGRAM
+`;
+    const copied =
+      "VAR_IN_OUT 'io' of type AI is bound to a variable of type INT; it is passed by copy-in / copy-out, not by reference";
+    const r = compile(src, { features: ["+union"] });
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => `${w.line}: ${w.message}`)).toEqual([
+      `12: ${copied}`,
+      `13: ${copied}`,
+    ]);
   });
 });
