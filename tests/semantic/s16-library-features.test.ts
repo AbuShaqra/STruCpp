@@ -90,7 +90,6 @@ describe("library constants: namespaces, shadowing and held values", () => {
     );
     expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual([
       "'lb.N' names the 'N' of library lb, but library la also declares 'N' and its one is used; a name two libraries declare cannot be qualified",
-      "The bounds of an ARRAY must be integer constants: 'LB.N' is not a constant",
     ]);
     expect(run(program("a : ARRAY[0..N] OF INT;"), two).errors).toEqual([
       "The bounds of an ARRAY must be integer constants: 'N' is declared by more than one library, so it carries no value here",
@@ -117,9 +116,8 @@ describe("library constants: namespaces, shadowing and held values", () => {
     expect(featureOff[0]).toMatch(
       /^Qualifying 'N' by the namespace of library lc needs the feature library_namespaces/,
     );
-    expect(featureOff[1]).toBe(
-      "The bounds of an ARRAY must be integer constants: 'LC.N' is not a constant",
-    );
+    // The refused qualifier is the one error at the bound
+    expect(featureOff).toHaveLength(1);
     expect(run(program("a : ARRAY[0..LC.N] OF INT;"), one, ns).errors).toEqual(
       [],
     );

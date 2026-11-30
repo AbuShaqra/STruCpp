@@ -396,6 +396,11 @@ export interface LibraryGlobalEntry {
   cppName?: string;
   /** Declared type name (elementary or a library type, e.g. CONSTANTS_MATH). */
   type: string;
+  /** The outermost reference level of a POINTER TO, REF_TO or REFERENCE TO
+   *  global (`type` is its target); absent for a value and in older archives. */
+  referenceKind?: ReferenceKind;
+  /** Every reference level, outermost first, when there is more than one. */
+  referenceChain?: ReferenceKind[];
   /** Length of a STRING(n) / WSTRING(n) global; absent in older archives. */
   maxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */

@@ -872,12 +872,17 @@ export function registerLibrarySymbols(
   // are skipped, first-wins), a program importing several libraries can see all
   // of their globals together at the same place — globals are additive.
   for (const g of manifest.globals ?? []) {
+    // A pointer or reference global's levels (archives that record them)
+    const referenceKind = g.referenceKind ?? "none";
     const globalType: TypeReference = {
       kind: "TypeReference",
       sourceSpan: createDefaultSourceSpan(),
       name: g.type,
-      isReference: false,
-      referenceKind: "none",
+      isReference: referenceKind !== "none",
+      referenceKind,
+      ...(g.referenceChain !== undefined && g.referenceChain.length > 1
+        ? { referenceChain: [...g.referenceChain] }
+        : {}),
     };
     applyStringLengths(globalType, g);
     applyStringDefaultLength(globalType, manifest.stringDefaultLength);

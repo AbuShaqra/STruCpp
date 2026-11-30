@@ -1417,6 +1417,13 @@ export function compileLibrary(
                 ? { cppName: `${name}_` }
                 : {}),
               type: decl.type.name,
+              ...((decl.type.referenceKind ?? "none") !== "none"
+                ? { referenceKind: decl.type.referenceKind }
+                : {}),
+              ...(decl.type.referenceChain !== undefined &&
+              decl.type.referenceChain.length > 1
+                ? { referenceChain: [...decl.type.referenceChain] }
+                : {}),
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
               ...(value !== undefined ? { value } : {}),
