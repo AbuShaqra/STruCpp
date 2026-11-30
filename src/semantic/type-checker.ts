@@ -4158,6 +4158,7 @@ export class TypeChecker {
 
     if (this.refuseTemporalOperands(expr, scope)) return undefined;
     if (this.refuseTable35Operands(expr, scope)) return undefined;
+    this.checkTemporalComparison(expr, scope);
     this.requireStructCompare(expr, leftType, rightType, scope);
 
     if (leftType === undefined || rightType === undefined) {
@@ -6529,6 +6530,58 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
     return true;
+  }
+
+  /**
+   * A date or time compared with a number, a bit string, BOOL or another
+   * kind of date or time (an L form counts as its short one). A 32-bit TIME,
+   * DATE, TOD or DT beside a number, a bit string, BOOL or another 32-bit
+   * kind has no C++ operator: an error in every mode. The other forms (an L
+   * form beside a number or another kind) compare their raw values: a
+   * warning, refused under iec-3 and --strict.
+   */
+  private checkTemporalComparison(expr: BinaryExpression, scope: Scope): void {
+    if (!COMPARISON_OPS.has(expr.operator)) return;
+    if (this.refusedTemporalOperands.has(expr)) return;
+    if (expr.comparesReferences === true) return;
+    const l = this.operandElementaryName(expr.left, scope);
+    const r = this.operandElementaryName(expr.right, scope);
+    if (l === undefined || r === undefined) return;
+    const kindOf = (k: string): string | undefined =>
+      TEMPORAL_ANY_NAMES.has(k) ? SHORT_TEMPORAL_KIND[k] : undefined;
+    const lk = kindOf(l);
+    const rk = kindOf(r);
+    if (lk === undefined && rk === undefined) return;
+    if (lk === rk) return;
+    const other = lk === undefined ? l : rk === undefined ? r : undefined;
+    if (
+      other !== undefined &&
+      !TABLE35_NUMBERS.has(other) &&
+      other !== "BOOL"
+    ) {
+      return;
+    }
+    const message = `Cannot compare ${l} with ${r}`;
+    const span = expr.sourceSpan;
+    this.refusedTemporalOperands.add(expr);
+    // No C++ operator: a 32-bit form beside a number, a bit string, BOOL or
+    // another 32-bit kind (beside an L form it compares the raw values)
+    const noOperator =
+      other !== undefined
+        ? TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)
+        : TEMPORAL32_NAMES.has(l) && TEMPORAL32_NAMES.has(r);
+    if (noOperator) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(
+        `${message}; it compares the raw values (in their units); refused under iec-3 and --strict`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
   }
 
   /**
@@ -14069,12 +14122,104 @@ export class TypeChecker {
       arg.inOutCopy = true;
       return;
     }
+    if (
+      this.isAliasOfItsArgument(input.type, argType) &&
+      this.bindsAliasValue(value, sym.isExternal, declared)
+    ) {
+      // A TYPE alias in-out given a variable of its base type: one C++ value type
+      this.inOutDiagnostic(
+        `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
+        `${mismatch.arg} is the base type of ${mismatch.param}, so it is bound by reference`,
+        value,
+      );
+      arg.inOutCopy = true;
+      arg.inOutAliasBase = true;
+      return;
+    }
     this.inOutDiagnostic(
       `VAR_IN_OUT '${input.name}' of type ${mismatch.param} is bound to a variable of type ${mismatch.arg}`,
       "it is passed by copy-in / copy-out, not by reference",
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * `value` can be referred to by an alias in-out of its type (codegen
+   * bindAliasValue binds it, else it is copied): no UNION member, no bit, no
+   * member of a composite VAR_EXTERNAL (read under the global's lock).
+   */
+  private bindsAliasValue(
+    value: VariableExpression,
+    external: boolean,
+    declared: VarDeclaration,
+  ): boolean {
+    if (value.unionMember === true) return false;
+    const last =
+      value.accessChain !== undefined && value.accessChain.length > 0
+        ? value.accessChain[value.accessChain.length - 1]
+        : undefined;
+    const lastField =
+      last !== undefined
+        ? last.kind === "field"
+          ? last.name
+          : undefined
+        : value.fieldAccess[value.fieldAccess.length - 1];
+    if (lastField !== undefined && /^\d+$/.test(lastField)) return false;
+    if (!external) return true;
+    const type = declared.type;
+    return (
+      type.arrayDimensions === undefined &&
+      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(type.name))] !==
+        undefined
+    );
+  }
+
+  /**
+   * An in-out of a TYPE alias (through any chain of aliases) of an elementary
+   * type or STRING / WSTRING given a variable of that base type itself, a
+   * string of the same literal length.
+   */
+  private isAliasOfItsArgument(param: AccessType, arg: AccessType): boolean {
+    const plain = (t: AccessType): boolean =>
+      (t.referenceKind ?? "none") === "none" &&
+      t.referenceChain === undefined &&
+      t.arrayDimensions === undefined;
+    if (!plain(param) || !plain(arg)) return false;
+    const argName = canonicalElementaryName(arg.name.toUpperCase());
+    if (ELEMENTARY_TYPES[argName] === undefined) return false;
+    // The alias chain (this compile's TYPEs, else a library's): base and length
+    let upper = param.name.toUpperCase();
+    let length: number | string | undefined = param.maxLength;
+    let library = false;
+    let steps = 0;
+    for (; steps < 32; steps++) {
+      const current = upper;
+      const own = this.ast?.types.find(
+        (td) => td.name.toUpperCase() === current,
+      )?.definition;
+      const def = own ?? this.libraryAliasDefinition(current);
+      if (def?.kind !== "TypeReference" || !plain(def)) break;
+      if (own === undefined) library = true;
+      length ??= def.maxLength;
+      upper = def.name.toUpperCase();
+    }
+    if (steps === 0 || canonicalElementaryName(upper) !== argName) {
+      return false;
+    }
+    if (argName !== "STRING" && argName !== "WSTRING") {
+      return length === undefined && arg.maxLength === undefined;
+    }
+    // A library's plain STRING may be an unrecorded STRING(n)
+    if (library && length === undefined) return false;
+    const literal = (n: number | string | undefined): number | undefined =>
+      n === undefined
+        ? IEC_DEFAULT_STRING_LENGTH
+        : typeof n === "number"
+          ? n
+          : undefined;
+    const a = literal(length);
+    return a !== undefined && a === literal(arg.maxLength);
   }
 
   /**

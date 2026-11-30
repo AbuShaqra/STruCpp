@@ -226,6 +226,8 @@ interface InOutCopyArg {
   narrowIn?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
   ltimeIntoTime?: true;
+  /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
+  valueRef?: true;
 }
 
 /** The parts of a type reference that decide its C++ type. */
@@ -5862,7 +5864,27 @@ export class CodeGenerator {
             for (const ix of indices) this.argumentSnapshots.delete(ix);
           }
         } else {
-          this.generateAssignmentStatement(stmt, indent);
+          const indices = this.indicesReadByBoundArguments(stmt);
+          if (indices.length > 0) {
+            // ST reads the target's indices before the value's calls run
+            this.emit(`${indent}{`);
+            const inner = indent + this.options.indent;
+            for (const ix of indices) {
+              const ixName = `__asi_${this.tempVarCounter++}`;
+              this.emit(
+                `${inner}const auto ${ixName} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+              );
+              this.argumentSnapshots.set(ix, ixName);
+            }
+            try {
+              this.generateAssignmentStatement(stmt, inner);
+            } finally {
+              for (const ix of indices) this.argumentSnapshots.delete(ix);
+            }
+            this.emit(`${indent}}`);
+          } else {
+            this.generateAssignmentStatement(stmt, indent);
+          }
         }
         break;
       case "RefAssignStatement":
@@ -6446,6 +6468,12 @@ export class CodeGenerator {
     tmp: string,
   ): { declaration: string; copyOut: string } {
     const { value: arg, cppType, once, addressInto, property } = copyArg;
+    if (copyArg.valueRef === true) {
+      return {
+        declaration: `auto& ${tmp} = strucpp::iec_value_ref(${this.renderInOutBound(arg)});`,
+        copyOut: "",
+      };
+    }
     // A REFERENCE TO in-out: bound to the variable itself when it is a plain
     // lvalue of the target type, else to a copy of the target type
     if (copyArg.referenceParam === true && cppType !== undefined) {
@@ -6821,14 +6849,12 @@ export class CodeGenerator {
   }
 
   /**
-   * What a call may change or read beyond its arguments' values: the root
-   * names it binds by reference (in-outs, outputs, REFERENCE TO inputs, ENO,
-   * the instance a METHOD writes), and whether its callee writes or reads
-   * other state (a global, through a pointer).
+   * The root names `call` binds through its arguments by reference or copy:
+   * in-outs, outputs and REFERENCE TO inputs.
    */
-  private callEffects(
+  private argumentBoundRoots(
     call: FunctionCallExpression | MethodCallExpression,
-  ): CallEffects {
+  ): Set<string> {
     const bound = new Set<string>();
     const params = this.boundParameters(call);
     for (const arg of call.arguments) {
@@ -6844,6 +6870,19 @@ export class CodeGenerator {
         bound.add(arg.value.name.toUpperCase());
       }
     }
+    return bound;
+  }
+
+  /**
+   * What a call may change or read beyond its arguments' values: the root
+   * names it binds by reference (in-outs, outputs, REFERENCE TO inputs, ENO,
+   * the instance a METHOD writes), and whether its callee writes or reads
+   * other state (a global, through a pointer).
+   */
+  private callEffects(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): CallEffects {
+    const bound = this.argumentBoundRoots(call);
     const method = this.calledMethod(call);
     if (method === undefined) return { bound, ...this.calleeEffects(call) };
     const effects = this.methodEffects(method);
@@ -6974,6 +7013,49 @@ export class CodeGenerator {
         }),
     );
     return (bit && copied.has(target.name.toUpperCase())) || indexReads;
+  }
+
+  /**
+   * The non-constant indices of an element store target that read a root a
+   * call in the assigned value binds through an argument (`a[i] := FR(io :=
+   * i)`): read before the call, as by-copy arguments are (targetReadsCopiedRoot).
+   */
+  private indicesReadByBoundArguments(stmt: AssignmentStatement): Expression[] {
+    const target = stmt.target;
+    if (target.kind !== "VariableExpression") return [];
+    const indices = this.accessSteps(target).flatMap((st) =>
+      st.kind === "subscript"
+        ? st.indices.filter((ix) => !this.isConstantExpression(ix))
+        : [],
+    );
+    if (indices.length === 0) return [];
+    const bound = new Set<string>();
+    walkAST(stmt.value, (n) => {
+      if (
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
+      ) {
+        for (const root of this.argumentBoundRoots(
+          n as FunctionCallExpression | MethodCallExpression,
+        )) {
+          bound.add(root);
+        }
+      }
+    });
+    if (bound.size === 0) return [];
+    const readsBound = (ix: Expression): boolean => {
+      let reads = false;
+      walkAST(ix, (n) => {
+        if (
+          n.kind === "VariableExpression" &&
+          bound.has((n as VariableExpression).name.toUpperCase())
+        ) {
+          reads = true;
+        }
+      });
+      return reads;
+    };
+    return indices.some(readsBound) ? indices : [];
   }
 
   /** The access steps of `v` after its root, in order. */
@@ -8162,6 +8244,12 @@ export class CodeGenerator {
               ? { bindsTarget: true as const }
               : {}),
           });
+        } else if (arg.inOutAliasBase === true && this.bindsAliasValue(value)) {
+          // A TYPE alias in-out given its base type: the variable's value itself
+          result.push({ value, valueRef: true });
+          if (this.programExternals.has(value.name.toUpperCase())) {
+            this.warnSharedGlobalInOut(value.name, param.name, call);
+          }
         } else if (
           arg.inOutCopy === true ||
           otherLength ||
@@ -14449,6 +14537,17 @@ export class CodeGenerator {
           `${indent}${member}.bind(strucpp::itf_bind_target(${this.generateLvalue(arg.value)}, ${tmp}));`,
         );
         unbinds.push(`${member}.unbind();`);
+      } else if (
+        kind === "ref" &&
+        arg.inOutAliasBase === true &&
+        arg.value.kind === "VariableExpression" &&
+        this.bindsAliasValue(arg.value)
+      ) {
+        // A TYPE alias in-out given its base type: the variable's value itself
+        this.emit(
+          `${indent}${member}.bind(strucpp::iec_value_ref(${this.inOutBindTarget(arg.value, param, call)}));`,
+        );
+        if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else if (kind === "ref" && byCopy(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         const read = this.generateLvalue(arg.value);
@@ -14700,6 +14799,20 @@ export class CodeGenerator {
       this.warnSharedGlobalInOut(value.name, param, call);
     }
     return this.renderInOutBound(value);
+  }
+
+  /**
+   * `value` can be bound by reference to an in-out of a TYPE alias of its own
+   * type (Argument.inOutAliasBase): no UNION member, bit, or composite global
+   * held under its lock.
+   */
+  private bindsAliasValue(value: VariableExpression): boolean {
+    return (
+      value.unionMember !== true &&
+      value.inOutInterfaceHold === undefined &&
+      !this.compositeExternals.has(value.name.toUpperCase()) &&
+      this.lastFieldBitIndex(value) === undefined
+    );
   }
 
   /**

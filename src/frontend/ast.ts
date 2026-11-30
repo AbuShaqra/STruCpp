@@ -956,6 +956,11 @@ export interface Argument extends ASTNode {
    */
   inOutCopy?: true;
   /**
+   * With inOutCopy: a TYPE alias in-out given a variable of its base type;
+   * codegen binds the variable's value by reference where it can.
+   */
+  inOutAliasBase?: true;
+  /**
    * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
    * type LTIME (a warning by default): copied in with TO_LTIME and copied out
    * converted, as LTIME_TO_TIME does.
