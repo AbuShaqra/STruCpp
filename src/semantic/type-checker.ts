@@ -8813,8 +8813,15 @@ export class TypeChecker {
       walkAST(value, (node): boolean | void => {
         if (node.kind === "FunctionCallExpression") {
           const n = (node as FunctionCallExpression).functionName.toUpperCase();
-          // A validity test reads no referent
-          if (n === "__ISVALIDREF" || n === "ISVALIDREF") return false;
+          // A validity test or a size reads no referent
+          if (
+            n === "__ISVALIDREF" ||
+            n === "ISVALIDREF" ||
+            n === "SIZEOF" ||
+            n === "XSIZEOF"
+          ) {
+            return false;
+          }
         }
         if (node.kind !== "VariableExpression") return;
         const v = node as VariableExpression;
@@ -9097,6 +9104,9 @@ export class TypeChecker {
         }
       }
     }
+    const properties = new Set(
+      chain.flatMap((fb) => fb.properties.map((p) => p.name.toUpperCase())),
+    );
     let contained = true;
     for (const fb of chain) {
       const roots: ASTNode[] = [
@@ -9118,9 +9128,17 @@ export class TypeChecker {
             contained = false;
           } else if (node.kind === "VariableExpression") {
             const v = node as VariableExpression;
+            const root = v.name.toUpperCase();
             if (
               v.isDereference ||
-              v.accessChain?.some((st) => st.kind === "dereference") === true
+              v.accessChain?.some((st) => st.kind === "dereference") === true ||
+              // Only its own names: no global, enumeration value or other POU
+              (v.typedLiteral !== true &&
+                !variables.has(root) &&
+                !methods.has(root) &&
+                !properties.has(root) &&
+                root !== "THIS" &&
+                root !== "SUPER")
             ) {
               contained = false;
             }
@@ -9233,6 +9251,8 @@ export class TypeChecker {
     const follow = (
       call: FunctionCallExpression,
       localTypes: ReadonlyMap<string, TypeReference>,
+      externals: ReadonlySet<string>,
+      followed: boolean,
     ): boolean => {
       const name = call.functionName.toUpperCase();
       if (methods === undefined || call.instance !== undefined) return false;
@@ -9258,18 +9278,29 @@ export class TypeChecker {
         if (value.kind !== "VariableExpression") return false;
         const root = value.name.toUpperCase();
         if (root === "THIS" || root === "SUPER") return false;
+        // In a followed routine only its own variables and members are known
+        if (
+          followed &&
+          (externals.has(root) || (!localTypes.has(root) && !members.has(root)))
+        ) {
+          return false;
+        }
         if (!localTypes.has(root) && members.has(root)) written.add(root);
       }
       if (local === undefined && method === undefined) written.add(name);
       if (method !== undefined && !scanned.has(name)) {
         scanned.add(name);
-        scan(method.varBlocks, method.body);
+        scan(method.varBlocks, method.body, true);
       }
       return true;
     };
+    // `followed`: a METHOD or ACTION FB_init calls, where a store into
+    // anything but its own variables and the members (a global, a
+    // VAR_EXTERNAL, a PROPERTY) counts as storing every member
     const scan = (
       varBlocks: readonly VarBlock[],
       body: readonly Statement[],
+      followed = false,
     ): void => {
       const localTypes = new Map<string, TypeReference>();
       for (const b of varBlocks) {
@@ -9278,6 +9309,13 @@ export class TypeChecker {
         }
       }
       const locals = new Set(localTypes.keys());
+      const externals = new Set(
+        varBlocks
+          .filter((b) => b.blockType === "VAR_EXTERNAL")
+          .flatMap((b) =>
+            b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+          ),
+      );
       const referenceLocals = new Set(
         varBlocks.flatMap((b) =>
           b.declarations
@@ -9296,7 +9334,12 @@ export class TypeChecker {
                 undefined,
                 methods,
               ) &&
-              !follow(node as FunctionCallExpression, localTypes)) ||
+              !follow(
+                node as FunctionCallExpression,
+                localTypes,
+                externals,
+                followed,
+              )) ||
             node.kind === "MethodCallExpression"
           ) {
             everything = true;
@@ -9337,8 +9380,19 @@ export class TypeChecker {
               (target.fieldAccess[0] !== undefined
                 ? { kind: "field" as const, name: target.fieldAccess[0] }
                 : undefined);
-            if (first?.kind === "field") written.add(first.name.toUpperCase());
-            else everything = true;
+            if (
+              first?.kind !== "field" ||
+              (followed && !members.has(first.name.toUpperCase()))
+            ) {
+              everything = true;
+            } else {
+              written.add(first.name.toUpperCase());
+            }
+          } else if (
+            followed &&
+            (externals.has(name) || (!locals.has(name) && !members.has(name)))
+          ) {
+            everything = true;
           } else if (!locals.has(name) && members.has(name)) {
             written.add(name);
           }

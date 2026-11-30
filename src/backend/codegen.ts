@@ -11568,9 +11568,9 @@ export class CodeGenerator {
           );
     const arg = expr.arguments[i];
     if (arg === undefined) return;
-    // An untyped constant shifted into a 64-bit target: in that width
+    // An untyped constant shifted into a 64-bit target: as an LWORD (zero fill), then stored
     if (expr.constantShiftType !== undefined) {
-      args[i] = `static_cast<${expr.constantShiftType}_t>(${args[i]})`;
+      args[i] = `static_cast<LWORD_t>(${args[i]})`;
       return;
     }
     const type = this.elementaryAliasBase(this.inferExprType(arg.value));

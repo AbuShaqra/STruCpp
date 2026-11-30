@@ -903,7 +903,7 @@ export interface FunctionCallExpression extends TypedNode {
   durationOperator?: "*" | "/" | "+" | "-";
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
   temporalWidenLeft?: string;
-  /** Set by the type checker: an untyped constant SHL/SHR stored into this 64-bit type, which IN is passed as. */
+  /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
   constantShiftType?: string;
 }
 
