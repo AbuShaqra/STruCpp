@@ -152,6 +152,20 @@ END_PROGRAM
     );
   });
 
+  it("shifts an untyped constant SHR into a LINT with zero fill", () => {
+    const out = run(
+      `PROGRAM Main
+VAR A : LINT; B : LINT; C : LINT; D : UDINT := SHL(1, 100); END_VAR
+A := SHR(16#8000000000000000, 63);
+B := SHR(16#FFFFFFFFFFFFFFFF, 60);
+C := SHR(16#F000000000000000, 4);
+END_PROGRAM
+`,
+      ["A", "B", "C", "D"],
+    );
+    expect(out).toBe("1 15 1080863910568919040 0");
+  });
+
   it("stores through a library POINTER TO and REFERENCE TO global", () => {
     const lib = library(
       "VAR_GLOBAL LP : POINTER TO INT; LV : INT := 9; LR : REFERENCE TO INT; END_VAR",

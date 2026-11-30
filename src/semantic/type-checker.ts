@@ -4493,7 +4493,9 @@ export class TypeChecker {
       };
       if (!shape) {
         const kinds = args.map((a) => nameOf(a));
+        // SUB takes two inputs: its argument count is refused on its own
         if (
+          nameUpper === "ADD" &&
           args.length > 2 &&
           !args.some((a) => a.isOutput) &&
           kinds.some((k) => k !== undefined && SHORT_TEMPORAL_KIND[k])
@@ -6083,7 +6085,8 @@ export class TypeChecker {
     if (value === undefined || n === undefined || value < 0n || n < 0n) {
       return undefined;
     }
-    if (n > 64n) return undefined;
+    // Past every width: all bits shifted out
+    if (n > 64n) return 0n;
     return upper === "SHL" ? value << n : value >> n;
   }
 
@@ -9290,7 +9293,7 @@ export class TypeChecker {
       if (local === undefined && method === undefined) written.add(name);
       if (method !== undefined && !scanned.has(name)) {
         scanned.add(name);
-        scan(method.varBlocks, method.body, true);
+        scan(method.varBlocks, method.body, true, name);
       }
       return true;
     };
@@ -9301,6 +9304,8 @@ export class TypeChecker {
       varBlocks: readonly VarBlock[],
       body: readonly Statement[],
       followed = false,
+      /** A followed METHOD's own name: its result. */
+      result?: string,
     ): void => {
       const localTypes = new Map<string, TypeReference>();
       for (const b of varBlocks) {
@@ -9309,6 +9314,7 @@ export class TypeChecker {
         }
       }
       const locals = new Set(localTypes.keys());
+      if (result !== undefined) locals.add(result);
       const externals = new Set(
         varBlocks
           .filter((b) => b.blockType === "VAR_EXTERNAL")
@@ -16106,8 +16112,19 @@ export class TypeChecker {
     const base = canonicalElementaryName(
       this.aliasBase((t as ElementaryType).name),
     );
-    if (!NO_ADDRESS_VALUES.has(base)) return false;
     const alias = this.storeTargetDeclaredType(target, scope)?.name ?? "";
+    // `pp^ := lt` (a POINTER TO the alias): checked against the alias's
+    // target type, as before the dereference was typed as the alias
+    if (
+      DEREFERENCED_ALIAS_CHECKS.has(base) &&
+      this.reachesThroughDereference(target)
+    ) {
+      const pointee = this.pointerAliasTarget(alias);
+      if (pointee === undefined) return false;
+      this.validateAssignment(this.resolveNamedType(pointee), t, target, value);
+      return true;
+    }
+    if (!NO_ADDRESS_VALUES.has(base)) return false;
     const span = value.sourceSpan;
     this.addError(
       `Cannot assign ${base} to ${alias.toUpperCase()}`,
@@ -19285,7 +19302,17 @@ function elementarySize(
   };
 }
 
-/** `expr` without its enclosing parentheses, at any depth. */
+/** Values stored into a dereference typed as a POINTER TO alias that are checked against its target type. */
+const DEREFERENCED_ALIAS_CHECKS: ReadonlySet<string> = new Set([
+  "LTIME",
+  "LDATE",
+  "LTOD",
+  "LDT",
+  "REAL",
+  "LREAL",
+  "BOOL",
+]);
+
 /** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width. */
 const WIDE_SHIFT_TARGETS: ReadonlySet<string> = new Set([
   "LINT",
@@ -19316,6 +19343,7 @@ function takesAddress(expr: Expression): boolean {
   return found;
 }
 
+/** `expr` without its enclosing parentheses, at any depth. */
 function unparenthesized(expr: Expression): Expression {
   let inner = expr;
   while (inner.kind === "ParenthesizedExpression") inner = inner.expression;

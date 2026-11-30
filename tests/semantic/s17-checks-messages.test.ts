@@ -446,3 +446,123 @@ END_PROGRAM
     ]);
   });
 });
+
+describe("review follow-ups", () => {
+  const FBINIT = (fb: string): string => `${fb}
+VAR_GLOBAL
+  ga : FB_A;
+  gv : INT := ga.m;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL gv : INT; ga : FB_A; END_VAR
+END_PROGRAM
+`;
+  const refusal =
+    "The initial value of global 'gv' reads 'ga' before its FB_init runs (right after the globals created with it); assign 'gv' in a program instead";
+  const fbInit = { features: [...FEATURES, "+fb_init"] };
+
+  it("refuses a followed METHOD storing a PROPERTY or a global", () => {
+    for (const store of ["P := 9;", "ga.m := 12;"]) {
+      expect(
+        diagnostics(
+          FBINIT(`FUNCTION_BLOCK FB_A
+VAR_OUTPUT m : INT := 1; END_VAR
+PROPERTY P : INT
+SET
+m := P;
+END_SET
+END_PROPERTY
+METHOD Set : INT
+${store}
+END_METHOD
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Set();
+END_METHOD
+END_FUNCTION_BLOCK`),
+          { features: [...FEATURES, "+fb_init", "+property"] },
+        ).errors,
+      ).toEqual([refusal]);
+    }
+  });
+
+  it("refuses a member FB naming anything but its own variables", () => {
+    expect(
+      diagnostics(
+        FBINIT(`FUNCTION_BLOCK FB_C
+VAR_OUTPUT q : INT; END_VAR
+ga.m := 9;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_A
+VAR_OUTPUT m : INT := 1; END_VAR
+VAR c : FB_C; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+c();
+END_METHOD
+END_FUNCTION_BLOCK`),
+        fbInit,
+      ).errors,
+    ).toContain(refusal);
+  });
+
+  it("reads no referent in SIZEOF", () => {
+    expect(
+      diagnostics(`FUNCTION_BLOCK FB_R
+VAR_OUTPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL gfb : FB_R; gv : UDINT := SIZEOF(gfb.r); END_VAR
+PROGRAM Main
+VAR_EXTERNAL gv : UDINT; END_VAR
+END_PROGRAM
+`),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("checks a long date or time, a REAL or a BOOL into `pp^` against the alias's target", () => {
+    const source = (v: string): string => `TYPE PI : POINTER TO INT; END_TYPE
+PROGRAM Main
+VAR p : PI; v : ${v}; pp : POINTER TO PI; END_VAR
+pp := ADR(p);
+pp^ := v;
+END_PROGRAM
+`;
+    expect(diagnostics(source("LTIME")).errors).toEqual([
+      "Cannot assign LTIME to INT",
+    ]);
+    expect(diagnostics(source("LDT")).errors).toEqual([
+      "Cannot assign LDT to INT",
+    ]);
+    expect(diagnostics(source("REAL")).warnings).toEqual([
+      "Implicit narrowing conversion from REAL to INT",
+    ]);
+    expect(
+      diagnostics(source("BOOL"), { strict: true, features: FEATURES }).errors,
+    ).toEqual([
+      "Implicit conversion from BOOL to INT is not allowed; use BOOL_TO_INT",
+    ]);
+  });
+
+  it("gives SUB of three TIMEs the errors it had, one Table 35 message none", () => {
+    expect(
+      diagnostics(`PROGRAM Main
+VAR t : TIME; END_VAR
+t := SUB(t, t, t);
+END_PROGRAM
+`).errors,
+    ).toEqual([
+      "Argument 'IN1' of 'SUB' expects ANY_NUM, got TIME",
+      "Argument 'IN2' of 'SUB' expects ANY_NUM, got TIME",
+      "'SUB' requires 2 argument(s), got 3",
+    ]);
+  });
+
+  it("takes a constant shifted past every width as 0", () => {
+    expect(
+      diagnostics(`PROGRAM Main
+VAR u : UDINT := SHL(1, 100); END_VAR
+END_PROGRAM
+`),
+    ).toEqual({ errors: [], warnings: [] });
+  });
+});
