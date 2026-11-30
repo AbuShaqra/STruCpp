@@ -412,6 +412,9 @@ public:
         return value_;
     }
 
+    /** The stored string itself, for a reference to the value (see iec_value_ref). */
+    value_type* raw_ptr() noexcept { return &value_; }
+
     void set(const value_type& v) noexcept {
         value_ = v;
     }

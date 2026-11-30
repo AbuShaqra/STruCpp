@@ -212,6 +212,7 @@ describe("no echo of an earlier error", () => {
       "4:6 Cannot assign TIME to DATE",
       `5:14 ${MOD_ERROR}`,
       "6:6 Operator '+' does not apply to STRING; join strings with CONCAT",
+      "7:19 Cannot compare DATE with TIME",
       `8:15 ${MOD_ERROR}`,
       "3:10 Undeclared variable 'zz'",
     ]);
