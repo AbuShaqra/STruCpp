@@ -3764,7 +3764,7 @@ export class TypeChecker {
             currentTypeName = last
               ? (this.pointerAliasTarget(currentTypeName) ??
                 (index === 0
-                  ? this.declaredPointee(symbol.declaration)
+                  ? this.typedPointee(symbol.declaration)
                   : undefined))
               : undefined;
             currentType =
@@ -3837,7 +3837,7 @@ export class TypeChecker {
         // `q^` with `q : PI` and `TYPE PI : POINTER TO INT`: the target type
         const target =
           this.pointerAliasTarget(currentTypeName) ??
-          this.declaredPointee(symbol.declaration);
+          this.typedPointee(symbol.declaration);
         if (target !== undefined) currentType = this.resolveNamedType(target);
       }
     }
@@ -6551,33 +6551,12 @@ export class TypeChecker {
     if (expr.comparesReferences === true) return;
     const l = this.operandElementaryName(expr.left, scope);
     const r = this.operandElementaryName(expr.right, scope);
-    if (l === undefined || r === undefined) return;
-    const kindOf = (k: string): string | undefined =>
-      TEMPORAL_ANY_NAMES.has(k) ? SHORT_TEMPORAL_KIND[k] : undefined;
-    const lk = kindOf(l);
-    const rk = kindOf(r);
-    if (lk === undefined && rk === undefined) return;
-    if (lk === rk) return;
-    const other = lk === undefined ? l : rk === undefined ? r : undefined;
-    if (
-      other !== undefined &&
-      !TABLE35_NUMBERS.has(other) &&
-      other !== "BOOL"
-    ) {
-      return;
-    }
-    const message = `Cannot compare ${l} with ${r}`;
+    const verdict = temporalPairVerdict(l, r);
+    if (verdict === undefined) return;
+    const message = `Cannot compare ${l!} with ${r!}`;
     const span = expr.sourceSpan;
     this.refusedTemporalOperands.add(expr);
-    // No C++ operator: a 32-bit form beside a number, a bit string, BOOL or
-    // another 32-bit kind (beside an L form it compares the raw values)
-    const noOperator =
-      other !== undefined
-        ? TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)
-        : TEMPORAL32_NAMES.has(l) && TEMPORAL32_NAMES.has(r);
-    if (noOperator) {
-      this.addError(message, span.startLine, span.startCol, span.file);
-    } else if (this.strict || this.inOutErrors) {
+    if (verdict === "error" || this.strict || this.inOutErrors) {
       this.addError(message, span.startLine, span.startCol, span.file);
     } else {
       this.addWarning(
@@ -6587,6 +6566,76 @@ export class TypeChecker {
         span.file,
       );
     }
+  }
+
+  /** Calls checkTemporalFunction has seen: true where it refused them. */
+  private temporalCallVerdicts = new WeakMap<FunctionCallExpression, boolean>();
+
+  /**
+   * GT, GE, EQ, NE, LT, LE, MAX, MIN, LIMIT, SEL and MUX (the standard
+   * functions) of a date or time beside a number, a bit string, BOOL or
+   * another kind of date or time, as the comparison operators: an error
+   * where a 32-bit form takes part (no C++ overload), else a warning (an
+   * error under iec-3 and --strict). True when refused.
+   */
+  private checkTemporalFunction(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    const name = expr.functionName.toUpperCase();
+    const skip = CHAR_COMPARE_FUNCTIONS.get(name);
+    if (
+      skip === undefined ||
+      expr.instance !== undefined ||
+      this.findUserFunction(name) ||
+      this.ownMethod(name)
+    ) {
+      return false;
+    }
+    const seen = this.temporalCallVerdicts.get(expr);
+    if (seen !== undefined) return seen;
+    this.temporalCallVerdicts.set(expr, false);
+    const kinds = stripEnEno([...expr.arguments])
+      .filter((a, i) =>
+        a.name !== undefined
+          ? !["G", "K"].includes(a.name.toUpperCase())
+          : i >= skip,
+      )
+      .map((a) => this.operandElementaryName(a.value, scope));
+    const selects =
+      CHAR_SELECTION_FUNCTIONS.has(name) &&
+      name !== "MAX" &&
+      name !== "MIN" &&
+      name !== "LIMIT";
+    for (const [i, l] of kinds.entries()) {
+      for (const r of kinds.slice(i + 1)) {
+        // Unlike the operators, a 32-bit form beside an L form has no C++ overload either
+        const verdict =
+          temporalPairVerdict(l, r) === undefined
+            ? undefined
+            : TEMPORAL32_NAMES.has(l!) || TEMPORAL32_NAMES.has(r!)
+              ? "error"
+              : "warning";
+        if (verdict === undefined) continue;
+        const message = selects
+          ? `${name} cannot select between ${l!} and ${r!}`
+          : `${name} cannot compare ${l!} with ${r!}`;
+        const span = expr.sourceSpan;
+        if (verdict === "error" || this.strict || this.inOutErrors) {
+          this.addError(message, span.startLine, span.startCol, span.file);
+          this.temporalCallVerdicts.set(expr, true);
+          return true;
+        }
+        this.addWarning(
+          `${message}; it ${selects ? "returns" : "compares"} the raw values (in their units); refused under iec-3 and --strict`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return false;
+      }
+    }
+    return false;
   }
 
   /**
@@ -6694,6 +6743,7 @@ export class TypeChecker {
   ): IECType | undefined {
     const type = this.inferCallType(expr, scope);
     if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
+    if (this.checkTemporalFunction(expr, scope)) return undefined;
     const charType = this.charSelectionType(expr);
     if (charType === undefined) return type;
     expr.resolvedType = ELEMENTARY_TYPES[charType]!;
@@ -11548,7 +11598,104 @@ export class TypeChecker {
     }
   }
 
+  /** Per statement being checked: how many `p^` its own expressions typed by their pointee. */
+  private dereferenceFrames: { typed: number }[] = [];
+
+  /** Errors a statement nested in the one being checked already settled. */
+  private settledStatementErrors = new WeakSet<CompileError>();
+
   private checkStatement(stmt: Statement, scope: Scope): void {
+    const frame = { typed: 0 };
+    const before = this.errors.length;
+    this.dereferenceFrames.push(frame);
+    try {
+      this.checkStatementKind(stmt, scope);
+    } finally {
+      this.dereferenceFrames.pop();
+    }
+    if (frame.typed > 0) this.softenTypedDereferences(before, stmt, scope);
+    for (const e of this.errors.slice(before)) {
+      this.settledStatementErrors.add(e);
+    }
+  }
+
+  /**
+   * A statement whose `p^` (a POINTER TO or REF_TO variable declared inline)
+   * is typed by its pointee: its new type errors are warnings by default
+   * where the C++ built while `p^` was untyped (refused under iec-3 and
+   * --strict): a store between numbers, BOOL, bit strings and 64-bit date and
+   * time kinds, such a condition, a CASE selector or ANY_NUM/ANY_BIT argument
+   * of a 64-bit date and time kind, and a TIME result its C++ gives raw (a
+   * MOD, or beside a 64-bit date and time kind) stored in a number.
+   */
+  private softenTypedDereferences(
+    before: number,
+    stmt: Statement,
+    scope: Scope,
+  ): void {
+    if (this.strict || this.inOutErrors) return;
+    const base = (name: string): string =>
+      canonicalElementaryName(this.aliasBase(name));
+    const long = (name: string): boolean =>
+      ["LTIME", "LDATE", "LTOD", "LDT"].includes(base(name));
+    const raw = (name: string): boolean => {
+      const b = base(name);
+      return (
+        ELEMENTARY_TYPES[b] !== undefined &&
+        !TEMPORAL32_NAMES.has(b) &&
+        this.stringKindOf(ELEMENTARY_TYPES[b]) === undefined &&
+        b !== "CHAR" &&
+        b !== "WCHAR"
+      );
+    };
+    const value =
+      stmt.kind === "AssignmentStatement"
+        ? unparenthesized(stmt.value)
+        : undefined;
+    // `OUT := pt^ MOD 3`, `OUTR := MAX(pt^, lt)`: C++ gives the raw value
+    const rawDuration =
+      value !== undefined &&
+      ((value.kind === "BinaryExpression" && value.operator === "MOD") ||
+        ((value.kind === "BinaryExpression" ||
+          value.kind === "FunctionCallExpression") &&
+          (value.kind === "BinaryExpression"
+            ? [value.left, value.right]
+            : stripEnEno([...value.arguments]).map((a) => a.value)
+          ).some((o) => long(this.operandElementaryName(o, scope) ?? ""))));
+    const builds = (message: string): boolean => {
+      let m = /^Cannot assign (\w+) to (\w+)$/.exec(message);
+      if (m !== null) {
+        return (
+          raw(m[2]!) && (raw(m[1]!) || (rawDuration && base(m[1]!) === "TIME"))
+        );
+      }
+      m = /^Condition must be a boolean or bit type, got (\w+)$/.exec(message);
+      if (m !== null) return raw(m[1]!);
+      m =
+        /^CASE selector must be an integer, bit, or enum type, got (\w+)$/.exec(
+          message,
+        );
+      if (m !== null) return long(m[1]!);
+      m = /^Argument '\w+' of '\w+' expects ANY_(NUM|BIT|INT), got (\w+)$/.exec(
+        message,
+      );
+      return m !== null && long(m[2]!);
+    };
+    for (let i = before; i < this.errors.length; ) {
+      const e = this.errors[i]!;
+      if (this.settledStatementErrors.has(e) || !builds(e.message)) {
+        i++;
+        continue;
+      }
+      this.errors.splice(i, 1);
+      this.warnings.push({
+        ...e,
+        message: `${e.message} (through a pointer dereference; refused under iec-3 and --strict)`,
+      });
+    }
+  }
+
+  private checkStatementKind(stmt: Statement, scope: Scope): void {
     switch (stmt.kind) {
       case "AssignmentStatement": {
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
@@ -11696,7 +11843,8 @@ export class TypeChecker {
         this.ltimeStores.add(stmt.value);
         // `v := p^`: typed by what the pointer reaches (no type of its own here)
         const reached =
-          valueType === undefined
+          valueType === undefined ||
+          this.reachesThroughDereference(unparenthesized(stmt.value))
             ? this.dereferencedValueType(stmt.value, scope)
             : undefined;
         if (reached !== undefined) {
@@ -11710,6 +11858,10 @@ export class TypeChecker {
         );
         if (reached !== undefined) {
           this.softenDereferencedStore(errorsBefore, targetType, reached);
+          // What it keeps an error stays one (softenTypedDereferences)
+          for (const e of this.errors.slice(errorsBefore)) {
+            this.settledStatementErrors.add(e);
+          }
         }
         this.softenResultStore(
           errorsBefore,
@@ -16365,9 +16517,18 @@ export class TypeChecker {
     return def.name;
   }
 
+  /** declaredPointee, counted for the statement being checked (softenTypedDereferences). */
+  private typedPointee(declaration: unknown): string | undefined {
+    const pointee = this.declaredPointee(declaration);
+    const frame = this.dereferenceFrames[this.dereferenceFrames.length - 1];
+    if (pointee !== undefined && frame !== undefined) frame.typed++;
+    return pointee;
+  }
+
   /**
    * `p^` with `p : POINTER TO T` or `REF_TO T` declared inline (one level,
-   * no ARRAY): T when it is an elementary type or a TYPE alias of one.
+   * no ARRAY): T when it is an elementary type, the base of a TYPE alias of
+   * one (alias arithmetic keeps the alias, which `p^` never did).
    */
   private declaredPointee(declaration: unknown): string | undefined {
     const type = (declaration as VarDeclaration | undefined)?.type;
@@ -16381,7 +16542,7 @@ export class TypeChecker {
       return undefined;
     }
     const base = canonicalElementaryName(this.aliasBase(type.name));
-    return ELEMENTARY_TYPES[base] !== undefined ? type.name : undefined;
+    return ELEMENTARY_TYPES[base] !== undefined ? base : undefined;
   }
 
   /** A library type's definition when it records a reference level; undefined otherwise. */
@@ -19542,6 +19703,34 @@ function article(name: string): string {
   return /^(A|E|I|O|L(INT|REAL|WORD|TIME|DATE|TOD|DT)(_|$))/i.test(name)
     ? "an"
     : "a";
+}
+
+/**
+ * A date or time beside a number, a bit string, BOOL or another kind of date
+ * or time (an L form counts as its short one): "error" where a 32-bit form
+ * has no C++ operator (beside a number, a bit string, BOOL or another 32-bit
+ * kind), "warning" where the raw values meet; undefined otherwise.
+ */
+function temporalPairVerdict(
+  l: string | undefined,
+  r: string | undefined,
+): "error" | "warning" | undefined {
+  if (l === undefined || r === undefined) return undefined;
+  const kindOf = (k: string): string | undefined =>
+    TEMPORAL_ANY_NAMES.has(k) ? SHORT_TEMPORAL_KIND[k] : undefined;
+  const lk = kindOf(l);
+  const rk = kindOf(r);
+  if (lk === undefined && rk === undefined) return undefined;
+  if (lk === rk) return undefined;
+  const other = lk === undefined ? l : rk === undefined ? r : undefined;
+  if (other !== undefined && !TABLE35_NUMBERS.has(other) && other !== "BOOL") {
+    return undefined;
+  }
+  const noOperator =
+    other !== undefined
+      ? TEMPORAL32_NAMES.has(l) || TEMPORAL32_NAMES.has(r)
+      : TEMPORAL32_NAMES.has(l) && TEMPORAL32_NAMES.has(r);
+  return noOperator ? "error" : "warning";
 }
 
 /**
