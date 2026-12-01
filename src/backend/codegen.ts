@@ -5896,7 +5896,7 @@ export class CodeGenerator {
         } else {
           const indices = this.indicesReadByBoundArguments(stmt);
           if (indices === "value first") {
-            // A call in the index runs after the value (as C++17 orders it): the value into a copy first
+            // The value runs before the index (as C++17 orders it): into a copy first
             this.emit(`${indent}{`);
             const inner = indent + this.options.indent;
             const name = `__asv_${this.tempVarCounter++}`;
@@ -7061,12 +7061,12 @@ export class CodeGenerator {
   }
 
   /**
-   * The non-constant indices of an element store target to read before the
-   * assigned value's calls: all of them when one reads a root a call there
-   * binds through an argument (`a[i] := FR(io := i)`); else, when the value's
-   * calls or getters may change what an index reads, all of them if no index
-   * holds a call (`b[fb.k] := fb.M()`, `a[g] := FG()`), and "value first" if
-   * one does (`a[FH()] := FG()`: the value, then the index, as before).
+   * How an element store target's non-constant indices are ordered against
+   * the assigned value's calls: all read first when one reads a root a call
+   * there binds through an argument (`a[i] := FR(io := i)`); else, when the
+   * value's calls or getters may change what an index reads (`a[g] :=
+   * FG()`, `b[fb.k] := fb.M()`, `a[FH()] := FG()`), "value first": the
+   * value into a copy, then the indices; else none.
    */
   private indicesReadByBoundArguments(
     stmt: AssignmentStatement,
@@ -7097,21 +7097,8 @@ export class CodeGenerator {
     }
     const { bound, writes } = this.valueEffects(stmt.value);
     if (bound.size === 0 && !writes) return [];
-    const holdsCall = indices.some((ix) => {
-      let call = false;
-      walkAST(ix, (n) => {
-        if (
-          n.kind === "FunctionCallExpression" ||
-          n.kind === "MethodCallExpression"
-        ) {
-          call = true;
-        }
-      });
-      return call;
-    });
-    if (holdsCall) return "value first";
     return indices.some((ix) => this.indexMayChange(ix, bound, writes))
-      ? indices
+      ? "value first"
       : [];
   }
 

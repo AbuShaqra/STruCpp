@@ -102,7 +102,7 @@ END_PROGRAM
   });
 });
 
-describe("a store target's index a call changes otherwise than by an argument", () => {
+describe("a store target's index the value's call changes otherwise than by an argument", () => {
   const src = `VAR_GLOBAL g : INT := 1; END_VAR
 FUNCTION FG : INT
 VAR_EXTERNAL g : INT; END_VAR
@@ -125,17 +125,17 @@ a[fb.k] := fb.M();
 a[i] := FP(2);
 END_PROGRAM
 `;
-  it("snapshots an index read through a global or the METHOD's instance, not one no call changes", () => {
+  it("evaluates the value into a copy before an index a global or the METHOD's instance changes, not before one no call changes", () => {
     const r = compile(src, {});
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain(
-      "const auto __asi_0 = strucpp::iec_snapshot(G);",
+      "const auto __asv_0 = strucpp::iec_snapshot(FG());",
     );
-    expect(r.cppCode).toContain("__asi_0) = FG();");
+    expect(r.cppCode).toMatch(/iec_at\(A, [^;]*, G\) = __asv_0;/);
     expect(r.cppCode).toContain(
-      "const auto __asi_1 = strucpp::iec_snapshot(FB.K);",
+      "const auto __asv_1 = strucpp::iec_snapshot(FB.M());",
     );
-    expect(r.cppCode).toContain("__asi_1) = FB.M();");
+    expect(r.cppCode).toMatch(/iec_at\(A, [^;]*, FB\.K\) = __asv_1;/);
     expect(r.cppCode).toMatch(/iec_at\(A, [^;]*, I\) = FP\(2\);/);
   });
 });
