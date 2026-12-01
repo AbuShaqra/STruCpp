@@ -75,11 +75,9 @@ export class MethodRenaming {
 
   /**
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
-   * read only when some METHOD is renamed.
-   */
-  /**
-   * `classCppName` gives a block's C++ class name where the AST does not yet
-   * carry it (a block named like a runtime function, before codegen renames it).
+   * read only when some METHOD is renamed. `classCppName` gives a block's C++
+   * class name where the AST does not yet carry it (a block named like a
+   * runtime function, before codegen renames it).
    */
   constructor(
     locals: readonly MethodOwner[],
