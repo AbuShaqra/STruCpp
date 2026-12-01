@@ -99,6 +99,8 @@ a := 1; M := 2;
 END_METHOD`),
         ).toEqual([
           `${WHERE}: parameter 1 'a' is VAR_OUTPUT, the interface's 'a' is VAR_INPUT`,
+          // The call's positional 2 lands on that output
+          "Positional argument 1 of 'f.M' lands on its VAR_OUTPUT 'a', which needs a variable to store into, not a literal",
         ]);
       });
 
