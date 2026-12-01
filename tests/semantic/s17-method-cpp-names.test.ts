@@ -55,12 +55,12 @@ describe("MethodRenaming", () => {
     bases,
   });
 
-  it("renames a METHOD of a block's own name, everywhere and only that name", () => {
+  it("renames a METHOD a block declares under its own name, along its slot only", () => {
     const r = new MethodRenaming(
       [
         owner("FB_X", ["FB_X", "Go"]),
         owner("FB_Y", ["FB_X"], ["FB_X"]),
-        owner("FB_A", ["FB_B"]),
+        owner("FB_A", ["FB_B", "FB_X"]),
         owner("FB_B", []),
       ],
       () => undefined,
@@ -70,17 +70,41 @@ describe("MethodRenaming", () => {
     expect(r.cppName("FB_Y", "FB_X", "FB_X")).toBe("FB_X_");
     expect(r.cppName(undefined, "FB_X", "FB_X")).toBe("FB_X_");
     expect(r.cppName("FB_X", "Go", "Go")).toBe("Go");
-    // Named like a base or an unrelated block: C++ builds it as it is
+    // Another slot of the name, and a METHOD named like a base or another block
+    expect(r.cppName("FB_A", "FB_X", "FB_X")).toBe("FB_X");
     expect(r.cppName("FB_A", "FB_B", "FB_B")).toBe("FB_B");
     expect(r.conflicts()).toEqual([]);
   });
 
-  it("an inherited METHOD named like the derived block is renamed", () => {
+  it("takes a name no declaration has", () => {
+    const r = new MethodRenaming(
+      [owner("FB_X", ["FB_X"])],
+      () => undefined,
+      () => new Set(["FB_X_", "FB_X__"]),
+    );
+    expect(r.cppName("FB_X", "FB_X", "FB_X")).toBe("FB_X___");
+  });
+
+  it("an inherited METHOD named like the derived block keeps its name", () => {
     const r = new MethodRenaming(
       [owner("FB_Z", ["FB_Y"]), owner("FB_Y", [], ["FB_Z"])],
       () => undefined,
     );
-    expect(r.cppName("FB_Z", "FB_Y", "FB_Y")).toBe("FB_Y_");
+    expect([...r.renamed]).toEqual([]);
+    expect(r.cppName("FB_Y", "FB_Y", "FB_Y")).toBe("FB_Y");
+  });
+
+  it("an interface slot is renamed for every implementer", () => {
+    const r = new MethodRenaming(
+      [
+        owner("I_X", ["FB_X"]),
+        owner("FB_X", ["FB_X"], ["I_X"]),
+        owner("FB_W", ["FB_X"], ["I_X"]),
+      ],
+      () => undefined,
+    );
+    expect(r.cppName("I_X", "FB_X", "FB_X")).toBe("FB_X_");
+    expect(r.cppName("FB_W", "FB_X", "FB_X")).toBe("FB_X_");
   });
 
   it("a library METHOD keeps the name its archive records, and so do its overrides", () => {
@@ -93,7 +117,6 @@ describe("MethodRenaming", () => {
     const r = new MethodRenaming(
       [owner("FB_Q", ["FB_L", "M"], ["LA.FB_L"]), owner("M", ["M"])],
       (upper) => (upper === "FB_L" ? lib : undefined),
-      ["FB_L"],
     );
     expect(r.cppName("FB_Q", "FB_L", "FB_L")).toBe("FB_L_");
     expect(r.cppName("FB_L", "FB_L", "FB_L")).toBe("FB_L_");
@@ -208,34 +231,31 @@ METHOD FB_C : INT
 END_METHOD
 END_FUNCTION_BLOCK`),
         ).toEqual([
-          "'FB_C' cannot have METHOD 'FB_C' of library 'I_M': a METHOD named like its block is renamed in C++, and the library's keeps its name",
+          "METHOD 'FB_C' of 'FB_C' is named like its block, which C++ cannot build, and cannot be renamed: library 'I_M' declares it under that name",
         ]);
       });
 
-      it("a block inheriting a library METHOD of its own name", () => {
+      it("a block overriding a library METHOD of its own name", () => {
         expect(
           errs(`FUNCTION_BLOCK FB_D EXTENDS FB_P
+METHOD FB_D : INT
+  FB_D := 3;
+END_METHOD
 END_FUNCTION_BLOCK`),
         ).toEqual([
-          "'FB_D' cannot have METHOD 'FB_D' of library 'FB_P': a METHOD named like its block is renamed in C++, and the library's keeps its name",
+          "METHOD 'FB_D' of 'FB_D' is named like its block, which C++ cannot build, and cannot be renamed: library 'FB_P' declares it under that name",
         ]);
       });
 
-      it("a block whose METHOD would get the library's name and this compilation's", () => {
+      it("a block only inheriting a library METHOD of its own name stays accepted", () => {
         expect(
-          errs(`INTERFACE I_D
-METHOD FB_D : INT END_METHOD
-END_INTERFACE
-FUNCTION_BLOCK FB_D IMPLEMENTS I_D
-METHOD FB_D : INT
-  FB_D := 2;
-END_METHOD
+          errs(`FUNCTION_BLOCK FB_D EXTENDS FB_P
 END_FUNCTION_BLOCK
-FUNCTION_BLOCK FB_E EXTENDS FB_P IMPLEMENTS I_D
-END_FUNCTION_BLOCK`),
-        ).toEqual([
-          "METHOD 'FB_D' of 'FB_E' cannot keep the C++ name of library 'FB_P': a block named 'FB_D' has a METHOD of its name, so this compilation renames it",
-        ]);
+PROGRAM MAIN
+VAR d : FB_D; a : INT; END_VAR
+a := d.FB_D();
+END_PROGRAM`),
+        ).toEqual([]);
       });
 
       it("a library METHOD named like another block of this compilation stays accepted", () => {

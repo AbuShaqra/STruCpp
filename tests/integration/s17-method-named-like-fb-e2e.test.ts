@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * E2E: a METHOD named like a block or interface that has it is renamed in
- * C++ (`FB_X_`) along its chain: its own block, a derived override and
- * SUPER^ call, interfaces and their implementers, a test file, and a library
- * block consumed by name and through its namespace. An archive without the
- * recorded C++ name behaves as before.
+ * E2E: a METHOD a block declares under its own name is renamed in C++
+ * (`FB_X_`) along its slot: its own block, a derived override and SUPER^
+ * call, interfaces and their implementers, a test file, and a library block
+ * consumed by name and through its namespace. A METHOD a block only inherits
+ * under its name is called through its base; programs that built before keep
+ * their values. An archive without the recorded C++ name behaves as before.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -70,6 +71,149 @@ o := FB_L(1);
 END_FUNCTION_BLOCK
 `;
 
+// Forms that ran on development keep their values; the others build (review probes)
+const KEPT: Array<{
+  name: string;
+  expected: string;
+  libs: Array<[string, string]>;
+  source: string;
+}> = [
+  {
+    name: "p01_inh_unused",
+    expected: "7",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p02_collide_var",
+    expected: "706",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Q\nVAR FB_Y_ : INT := 5; END_VAR\nMETHOD FB_Y : INT\n  FB_Y := FB_Y_ + 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; q : FB_Q; r : INT; END_VAR\nr := z.FB_Y() * 100 + q.FB_Y();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p03_collide_method",
+    expected: "703",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD FB_Y_ : INT\n  FB_Y_ := 3;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y() * 100 + z.FB_Y_();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p04_collide_type",
+    expected: "704",
+    libs: [],
+    source:
+      "TYPE FB_Y_ : STRUCT a : INT; END_STRUCT END_TYPE\nFUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD Use : INT\nVAR s : FB_Y_; END_VAR\n  s.a := 4; Use := s.a;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y() * 100 + z.Use();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p05_collide_func",
+    expected: "703",
+    libs: [],
+    source:
+      "FUNCTION FB_Y_ : INT\n  FB_Y_ := 3;\nEND_FUNCTION\nFUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD Use : INT\n  Use := FB_Y_();\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y() * 100 + z.Use();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p06_collide_fb",
+    expected: "706",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK FB_Y_\nVAR_OUTPUT o : INT := 3; END_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Z\nVAR k : FB_Y_; END_VAR\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD Use : INT\nVAR t : FB_Y_; END_VAR\n  t(); Use := t.o + k.o;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y() * 100 + z.Use();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p07_collide_enum",
+    expected: "703",
+    libs: [],
+    source:
+      "TYPE E : (FB_Y_, Other) := FB_Y_; END_TYPE\nFUNCTION_BLOCK FB_Z\nVAR e : E := Other; END_VAR\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD Use : INT\n  IF e = Other THEN Use := 2; END_IF\n  e := FB_Y_;\n  IF e = FB_Y_ THEN Use := Use + 1; END_IF\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; r : INT; END_VAR\nr := z.FB_Y() * 100 + z.Use();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p08_runtime_name",
+    expected: "72",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK LIMIT\nMETHOD LIMIT : INT\n  LIMIT := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK B\nMETHOD LIMIT : INT\n  LIMIT := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR l : LIMIT; b : B; r : INT; END_VAR\nr := l.LIMIT() * 10 + b.LIMIT();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p09_case",
+    expected: "7",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK Fb_X\nMETHOD FB_X : INT\n  FB_X := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR f : Fb_X; r : INT; END_VAR\nr := f.fb_x();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p11_inh_called",
+    expected: "7",
+    libs: [],
+    source:
+      "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; r : INT; END_VAR\nr := y.FB_Y();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p12_inh_unused_itf",
+    expected: "71",
+    libs: [],
+    source:
+      "INTERFACE I_A\nMETHOD FB_Y : INT\nEND_METHOD\nEND_INTERFACE\nFUNCTION_BLOCK FB_Z IMPLEMENTS I_A\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nVAR_OUTPUT o : INT; END_VAR\no := 1;\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; i : I_A; r : INT; END_VAR\ni := y;\ny();\nr := i.FB_Y() * 10 + y.o;\nEND_PROGRAM\n",
+  },
+  {
+    name: "p13_global_var",
+    expected: "703",
+    libs: [],
+    source:
+      "VAR_GLOBAL FB_Y_ : INT := 3; END_VAR\nFUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nMETHOD Use : INT\n  Use := FB_Y_;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : FB_Z; R : INT; END_VAR\nR := z.FB_Y() * 100 + z.Use();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p21_err2",
+    expected: "75",
+    libs: [
+      [
+        "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+        "L21",
+      ],
+    ],
+    source:
+      "FUNCTION_BLOCK FB_Y EXTENDS L21.FB_Z\nVAR_OUTPUT o : INT; END_VAR\no := 5;\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; z : L21.FB_Z; R : INT; END_VAR\ny();\nR := z.FB_Y() * 10 + y.o;\nEND_PROGRAM\n",
+  },
+  {
+    name: "p22_err1",
+    expected: "75",
+    libs: [
+      ["INTERFACE I_L\nMETHOD FB_Y : INT\nEND_METHOD\nEND_INTERFACE\n", "L22"],
+    ],
+    source:
+      "FUNCTION_BLOCK FB_Z IMPLEMENTS L22.I_L\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nVAR_OUTPUT o : INT; END_VAR\no := 5;\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR y : FB_Y; i : L22.I_L; R : INT; END_VAR\ny(); i := y;\nR := i.FB_Y() * 10 + y.o;\nEND_PROGRAM\n",
+  },
+  {
+    name: "p23_err3",
+    expected: "71",
+    libs: [
+      ["INTERFACE I_L\nMETHOD FB_Y : INT\nEND_METHOD\nEND_INTERFACE\n", "L22"],
+    ],
+    source:
+      "INTERFACE J\nMETHOD FB_Y : INT\nEND_METHOD\nEND_INTERFACE\nFUNCTION_BLOCK B\nMETHOD FB_Y : INT\n  FB_Y := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS B\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK C IMPLEMENTS J, L22.I_L\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR c : C; j : J; b : B; R : INT; END_VAR\nj := c;\nR := j.FB_Y() * 10 + b.FB_Y();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p41_twolib",
+    expected: "52",
+    libs: [
+      [
+        "FUNCTION_BLOCK FB_Z\nMETHOD FB_Y : INT\n  FB_Y := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Y EXTENDS FB_Z\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK C\nMETHOD FB_Y : INT\n  FB_Y := 2;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+        "L40",
+      ],
+      ["INTERFACE I_B\nMETHOD FB_Y : INT\nEND_METHOD\nEND_INTERFACE\n", "L41"],
+    ],
+    source:
+      "FUNCTION_BLOCK E EXTENDS L40.C IMPLEMENTS L41.I_B\nMETHOD FB_Y : INT\n  FB_Y := 5;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR e : E; i : L41.I_B; c : L40.C; R : INT; END_VAR\ni := e;\nR := i.FB_Y() * 10 + c.FB_Y();\nEND_PROGRAM\n",
+  },
+  {
+    name: "p50_own_collide",
+    expected: "73",
+    libs: [],
+    source:
+      "FUNCTION FB_X_ : INT\n  FB_X_ := 3;\nEND_FUNCTION\nFUNCTION_BLOCK FB_X\nMETHOD FB_X : INT\n  FB_X := 7;\nEND_METHOD\nMETHOD Use : INT\n  Use := FB_X_();\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR x : FB_X; R : INT; END_VAR\nR := x.FB_X() * 10 + x.Use();\nEND_PROGRAM\n",
+  },
+];
+
 describe.skipIf(!hasGpp)("a METHOD named like its block — e2e", () => {
   let tempDir: string;
   let pchPath: string;
@@ -100,6 +244,13 @@ describe.skipIf(!hasGpp)("a METHOD named like its block — e2e", () => {
       mainCode,
     });
   };
+
+  it.each(KEPT)("$name", ({ expected, libs, source }) => {
+    const archives = libs.map(([text, ns]) =>
+      library(ns.toLowerCase(), text, ns),
+    );
+    expect(build(source, PROGRAM_MAIN("p.R"), archives)).toBe(expected);
+  });
 
   it("its own block: called unqualified, through THIS^, on an instance and recursively", () => {
     const out = build(

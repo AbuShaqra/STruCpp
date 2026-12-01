@@ -15476,9 +15476,9 @@ export class CodeGenerator {
 
   /**
    * The base declaring METHOD `method` when, seen from `ownerType`, a class
-   * below it declares a variable of its name (which hides the METHOD in C++);
-   * undefined otherwise. The call goes through a cast to that base, which
-   * keeps it virtual: `static_cast<Base&>(recv).M()`.
+   * below it declares a variable of its name or is named like it (either
+   * hides the METHOD in C++); undefined otherwise. The call goes through a
+   * cast to that base, which keeps it virtual: `static_cast<Base&>(recv).M()`.
    */
   protected hiddenMethodOwner(
     ownerType: string | undefined,
@@ -15498,9 +15498,10 @@ export class CodeGenerator {
         (f) => f.name.toUpperCase() === current,
       );
       if (
-        fb !== undefined
+        current === upper ||
+        (fb !== undefined
           ? declaresMember(fb.varBlocks, upper)
-          : this.libraryMemberCppNames.get(current)?.has(upper) === true
+          : this.libraryMemberCppNames.get(current)?.has(upper) === true)
       ) {
         hiddenBy = true;
       }

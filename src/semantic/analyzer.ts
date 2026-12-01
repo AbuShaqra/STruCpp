@@ -788,17 +788,10 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A variable of a FUNCTION_BLOCK named like one it inherits (from any base,
-   * user or library) hides the inherited one: a warning, an error under iec-3
-   * and --strict. A VAR_TEMP is a member of the block's class too, so it hides
-   * one as well. A VAR_EXTERNAL names a global, not a member, and EN/ENO are
-   * the block's own pins (see validateDeclaredEno): both are left alone.
-   */
-  /**
-   * A METHOD named like a block or interface that has it is renamed in C++
-   * (method-mangling.ts); a library's METHOD keeps the C++ name its archive
-   * records. Refused: a block of this compilation that keeps a library METHOD
-   * of its own name, or whose METHOD would get both names.
+   * A METHOD a block or interface declares under its own name is renamed in
+   * C++ (method-mangling.ts), and so is its slot; a library's METHOD keeps the
+   * C++ name its archive records. Refused: such a METHOD in a slot a library
+   * declares, since neither name builds.
    */
   private validateMethodCppNames(ast: CompilationUnit): void {
     const { locals, libraryInterfaces } = astMethodOwners(ast);
@@ -824,19 +817,27 @@ export class SemanticAnalyzer {
       const decl =
         ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerUpper) ??
         ast.interfaces.find((i) => i.name.toUpperCase() === ownerUpper);
-      if (decl === undefined) continue;
-      const own = decl.methods.find(
+      const own = decl?.methods.find(
         (m) => m.name.toUpperCase() === methodUpper,
       );
-      const at = own?.nameSpan ?? own?.sourceSpan ?? decl.sourceSpan;
-      const message =
-        methodUpper === ownerUpper
-          ? `'${decl.name}' cannot have METHOD '${conflict.method}' of library '${conflict.libraryOwner}': a METHOD named like its block is renamed in C++, and the library's keeps its name`
-          : `METHOD '${conflict.method}' of '${decl.name}' cannot keep the C++ name of library '${conflict.libraryOwner}': a block named '${conflict.method}' has a METHOD of its name, so this compilation renames it`;
-      this.addError(message, at.startLine, at.startCol, at.file);
+      if (decl === undefined || own === undefined) continue;
+      const at = own.nameSpan ?? own.sourceSpan;
+      this.addError(
+        `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
     }
   }
 
+  /**
+   * A variable of a FUNCTION_BLOCK named like one it inherits (from any base,
+   * user or library) hides the inherited one: a warning, an error under iec-3
+   * and --strict. A VAR_TEMP is a member of the block's class too, so it hides
+   * one as well. A VAR_EXTERNAL names a global, not a member, and EN/ENO are
+   * the block's own pins (see validateDeclaredEno): both are left alone.
+   */
   private validateInheritedRedeclarations(ast: CompilationUnit): void {
     const strict = this.iec3Rules || this.options.strict === true;
     for (const fb of ast.functionBlocks) {
