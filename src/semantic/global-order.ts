@@ -64,6 +64,12 @@ export interface GlobalOrder {
    * work reads or stores a global created there.
    */
   programUsers: Set<string>;
+  /**
+   * Globals (upper-case) whose initial value reads a global the start-up
+   * FB_init work of another stores into, where they cannot be created after
+   * it: the global read and the instance storing it (feature fb_init).
+   */
+  fbInitStoreReads: Map<string, { read: string; writer: string }>;
 }
 
 /** Every global of a unit as one graph: a CONFIGURATION's are marked. */
@@ -141,7 +147,11 @@ export function orderGlobals(ast: CompilationUnit): GlobalOrder {
  * global named like a file-level one (an error of its own), or like one of
  * an earlier CONFIGURATION (the same storage), is left out.
  */
-export function orderAllGlobals(ast: CompilationUnit): AllGlobalsOrder {
+export function orderAllGlobals(
+  ast: CompilationUnit,
+  /** Feature fb_init: a global reading what an FB_init stores is created after it (fbInitStoreReads). */
+  fbInit = false,
+): AllGlobalsOrder {
   const taken = new Set<string>();
   const configurationOf = new Map<string, ConfigurationDeclaration>();
   for (const block of ast.globalVarBlocks) {
@@ -164,7 +174,14 @@ export function orderAllGlobals(ast: CompilationUnit): AllGlobalsOrder {
       blocks.push({ ...block, declarations });
     }
   }
-  return { ...orderGlobalBlocks(blocks, ast), configurationOf };
+  return {
+    ...orderGlobalBlocks(
+      blocks,
+      ast,
+      fbInit ? new Set(configurationOf.keys()) : undefined,
+    ),
+    configurationOf,
+  };
 }
 
 /** A CONFIGURATION's VAR_GLOBAL blocks, its RESOURCEs' included. */
@@ -187,6 +204,11 @@ export function orderGlobalBlocks(
   blocks: readonly VarBlock[],
   /** The unit whose POUs the initial values' calls are followed into. */
   pous?: CompilationUnit,
+  /**
+   * Feature fb_init, with the CONFIGURATION globals: a global reading what
+   * the FB_init work of a file-level global stores is created after it.
+   */
+  configured?: ReadonlySet<string>,
 ): GlobalOrder {
   const items: GlobalItem[] = [];
   // Every name a global is reached by (its own, its list aliases) → the global.
@@ -234,6 +256,7 @@ export function orderGlobalBlocks(
   const programs = new Set<string>();
   const writesOf = new Map<string, ReadonlySet<string>>();
   const initReadsOf = new Map<string, string[]>();
+  const initWritesOf = new Map<string, ReadonlySet<string>>();
   for (const item of items) {
     const self = item.name.toUpperCase();
     const named = namedGlobals(item.decl, owner).filter((n) => n !== self);
@@ -247,10 +270,16 @@ export function orderGlobalBlocks(
         if (!named.includes(g)) named.push(g);
       }
       if (reads.unresolved) unresolved.set(self, reads.unresolved);
+      const init = tracer.fbInitReads(item.decl);
       initReadsOf.set(
         self,
-        [...tracer.fbInitReads(item.decl).globals].filter((g) => g !== self),
+        [...init.globals].filter((g) => g !== self),
       );
+      // Its FB_init runs with the file-level globals' segments only
+      const stored = [...(init.writes ?? [])].filter((g) => g !== self);
+      if (configured !== undefined && !configured.has(self) && stored.length) {
+        initWritesOf.set(self, new Set(stored));
+      }
     }
     dependencies.set(self, named);
   }
@@ -318,6 +347,19 @@ export function orderGlobalBlocks(
     });
   }
 
+  const names = items.map((i) => i.name.toUpperCase());
+  const { late, fbInitStoreReads } = placeFbInitReaders(
+    names,
+    dependencies,
+    initReadsOf,
+    uses,
+    readsOf,
+    initWritesOf,
+    tracer === undefined || initWritesOf.size === 0
+      ? new Set()
+      : programNeeds(pous!, tracer, dependencies),
+  );
+
   const order: GlobalItem[] = [];
   const cycles: string[][] = [];
   const done = new Set<string>();
@@ -346,11 +388,87 @@ export function orderGlobalBlocks(
     duplicates,
     unresolved,
     reads: readsOf,
-    programUsers: lateUsers(
-      items.map((i) => i.name.toUpperCase()),
-      dependencies,
-      initReadsOf,
-      uses,
-    ),
+    programUsers: late,
+    fbInitStoreReads,
   };
+}
+
+/**
+ * The globals every PROGRAM instance's creation needs, through the globals
+ * they need in turn: none of them can be created after the instances.
+ */
+function programNeeds(
+  pous: CompilationUnit,
+  tracer: CallReadTracer,
+  dependencies: ReadonlyMap<string, string[]>,
+): Set<string> {
+  const needed = new Set<string>();
+  const stack = pous.programs.flatMap((p) => [
+    ...tracer.programReads(p.name.toUpperCase()).globals,
+  ]);
+  while (stack.length > 0) {
+    const name = stack.pop()!;
+    if (needed.has(name)) continue;
+    needed.add(name);
+    stack.push(...(dependencies.get(name) ?? []));
+  }
+  return needed;
+}
+
+/**
+ * The globals created after the PROGRAM instances (lateUsers), a global
+ * reading what the FB_init of a file-level global stores among them where
+ * that puts it after that FB_init (the instance itself not late, and no
+ * PROGRAM instance needing the reader); the readers it cannot so place.
+ */
+function placeFbInitReaders(
+  names: readonly string[],
+  dependencies: ReadonlyMap<string, string[]>,
+  initReads: ReadonlyMap<string, string[]>,
+  uses: (name: string) => boolean,
+  readsOf: ReadonlyMap<string, string[]>,
+  initWritesOf: ReadonlyMap<string, ReadonlySet<string>>,
+  needed: ReadonlySet<string>,
+): {
+  late: Set<string>;
+  fbInitStoreReads: Map<string, { read: string; writer: string }>;
+} {
+  // Each reader: the globals it reads that an FB_init stores, with the storer
+  const readers = new Map<string, Array<{ read: string; writer: string }>>();
+  for (const reader of names) {
+    for (const read of readsOf.get(reader) ?? []) {
+      for (const [writer, stored] of initWritesOf) {
+        if (writer === reader || !stored.has(read)) continue;
+        readers.set(reader, [
+          ...(readers.get(reader) ?? []),
+          { read, writer },
+        ]);
+      }
+    }
+  }
+  const placed = new Set(
+    [...readers.keys()].filter((r) => !needed.has(r)),
+  );
+  let late = lateUsers(names, dependencies, initReads, uses);
+  for (let changed = placed.size > 0; changed; ) {
+    late = lateUsers(
+      names,
+      dependencies,
+      initReads,
+      (n) => uses(n) || placed.has(n),
+    );
+    changed = false;
+    for (const r of [...placed]) {
+      if (readers.get(r)!.some((h) => late.has(h.writer))) {
+        placed.delete(r);
+        changed = true;
+      }
+    }
+  }
+  const fbInitStoreReads = new Map<string, { read: string; writer: string }>();
+  for (const [reader, hits] of readers) {
+    const stale = hits.find((h) => !late.has(reader) || late.has(h.writer));
+    if (stale !== undefined) fbInitStoreReads.set(reader, stale);
+  }
+  return { late, fbInitStoreReads };
 }

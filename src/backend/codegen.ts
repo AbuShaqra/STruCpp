@@ -3122,7 +3122,7 @@ export class CodeGenerator {
         );
       });
     const { order, dependencies, configurationOf, programUsers } =
-      orderAllGlobals(ast);
+      orderAllGlobals(ast, this.fbInitPlan !== undefined);
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();

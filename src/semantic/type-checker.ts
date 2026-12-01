@@ -8483,7 +8483,7 @@ export class TypeChecker {
    */
   private checkGlobalInitialCycles(ast: CompilationUnit): void {
     // File-level and CONFIGURATION globals are created as one graph
-    const all = orderAllGlobals(ast);
+    const all = orderAllGlobals(ast, this.features.has("fb_init"));
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
     if (this.features.has("fb_init")) this.refuseReadsBeforeFbInit(ast, all);
@@ -8876,6 +8876,11 @@ export class TypeChecker {
       let message: string | undefined;
       if (read !== undefined) {
         message = `The initial value of global '${item.name}' reads '${decls.get(read)!.name}' before its FB_init runs (right after the globals created with it); assign '${item.name}' in a program instead`;
+      }
+      // A global another instance's FB_init stores into, read before that runs
+      const stored = all.fbInitStoreReads.get(item.name.toUpperCase());
+      if (message === undefined && stored !== undefined) {
+        message = `The initial value of global '${item.name}' reads '${decls.get(stored.read)?.name ?? stored.read}' before the FB_init of '${decls.get(stored.writer)?.name ?? stored.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`;
       }
       if (message !== undefined) {
         this.addError(message, span.startLine, span.startCol, span.file);
@@ -9427,6 +9432,29 @@ export class TypeChecker {
       }
       return true;
     };
+    // A store into an own PROPERTY (`P := 9`): its setter's body is scanned
+    // as a followed routine; false when no setter of the chain is known
+    const followSetter = (prop: string): boolean => {
+      if (methods === undefined) return false;
+      const declared = [...chain]
+        .reverse()
+        .flatMap((fb) => fb.properties)
+        .find((p) => p.name.toUpperCase() === prop);
+      if (declared === undefined) return false;
+      const lowered =
+        declared.setterMethod === undefined
+          ? undefined
+          : this.chainRoutine(chain, declared.setterMethod.toUpperCase());
+      const key = `SET ${prop}`;
+      if (scanned.has(key)) return true;
+      scanned.add(key);
+      if (lowered !== undefined) {
+        scan(lowered.varBlocks, lowered.body, true, prop);
+      } else {
+        scan(declared.setterVarBlocks ?? [], declared.setter ?? [], true, prop);
+      }
+      return true;
+    };
     // `followed`: a METHOD or ACTION FB_init calls, where a store into
     // anything but its own variables and the members (a global, a
     // VAR_EXTERNAL, a PROPERTY) counts as storing every member
@@ -9517,6 +9545,13 @@ export class TypeChecker {
                 ? { kind: "field" as const, name: target.fieldAccess[0] }
                 : undefined);
             if (
+              first?.kind === "field" &&
+              !members.has(first.name.toUpperCase()) &&
+              followSetter(first.name.toUpperCase())
+            ) {
+              return;
+            }
+            if (
               first?.kind !== "field" ||
               (followed && !members.has(first.name.toUpperCase()))
             ) {
@@ -9524,6 +9559,13 @@ export class TypeChecker {
             } else {
               written.add(first.name.toUpperCase());
             }
+          } else if (
+            !locals.has(name) &&
+            !members.has(name) &&
+            !externals.has(name) &&
+            followSetter(name)
+          ) {
+            return;
           } else if (
             followed &&
             (externals.has(name) || (!locals.has(name) && !members.has(name)))
