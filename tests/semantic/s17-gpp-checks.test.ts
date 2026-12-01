@@ -246,7 +246,7 @@ END_PROGRAM
 
 describe("a STRING(N) length in a TYPE or a VAR_GLOBAL", () => {
   const message =
-    "The length of STRING(N) must be an integer constant: 'N' is no global constant, and only a global constant is in scope here";
+    "The length of STRING(N) must be an integer constant: 'N' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name";
   it("refuses a name that is no global constant (a POU's own constant)", () => {
     for (const [, options] of MODES) {
       expect(
@@ -263,6 +263,57 @@ END_PROGRAM
         ).errors,
       ).toEqual([message, message]);
     }
+  });
+
+  it("names the element type of an ARRAY and a CONFIGURATION's constant as such", () => {
+    expect(
+      diagnostics(`VAR_GLOBAL ga : ARRAY[0..1] OF STRING(NN); END_VAR
+TYPE ASN : STRING(NC); END_TYPE
+PROGRAM Main
+VAR s : ASN; END_VAR
+s := '';
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL CONSTANT NC : INT := 7; END_VAR
+RESOURCE R ON PLC
+TASK t(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH t : Main;
+END_RESOURCE
+END_CONFIGURATION
+`).errors,
+    ).toEqual([
+      "The length of STRING(NC) must be an integer constant: 'NC' is a constant of CONFIGURATION 'Cfg', which a TYPE or file-level VAR_GLOBAL cannot name",
+      "The length of STRING(NN) must be an integer constant: 'NN' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name",
+    ]);
+  });
+
+  it("keeps a library's C++ constants (OSCAT STRING_LENGTH, LIST_LENGTH) in a TYPE, a STRUCT field and a VAR_GLOBAL", () => {
+    expect(
+      diagnostics(`TYPE ASN : STRING(STRING_LENGTH); END_TYPE
+TYPE MSG : STRUCT txt : STRING(STRING_LENGTH); n : INT; END_STRUCT END_TYPE
+VAR_GLOBAL gs : STRING(STRING_LENGTH); gl : ARRAY[0..1] OF STRING(LIST_LENGTH); END_VAR
+PROGRAM Main
+VAR s : ASN; m : MSG; END_VAR
+s := gs; m.txt := gl[0];
+END_PROGRAM
+`).errors,
+    ).toEqual([]);
+    const r = compileStlib(
+      [
+        {
+          source:
+            "TYPE LMSG : STRUCT txt : STRING(STRING_LENGTH); END_STRUCT END_TYPE\n",
+          fileName: "lstr.st",
+        },
+      ],
+      {
+        name: "lstr",
+        version: "1.0.0",
+        namespace: "strucpp",
+        dependencies: BUNDLED,
+      },
+    );
+    expect(r.errors).toEqual([]);
   });
 
   it("keeps a global constant there, and a POU's constant in the POU", () => {

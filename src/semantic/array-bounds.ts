@@ -420,6 +420,8 @@ export function globalConstantValues(
 export interface BoundOptions {
   /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
   hiddenConstantIsError?: boolean;
+  /** Upper-cased names of the libraries' C++ constants (an archive's `globalConstants`). */
+  libraryConstantNames?: ReadonlySet<string>;
   /** A library FUNCTION_BLOCK's member names and base, by upper-case name. */
   libraryBase?: (
     upper: string,
@@ -551,25 +553,50 @@ export function resolveArrayBounds(
   // type needs as a constant expression.
   // In a TYPE or a VAR_GLOBAL only a global constant is in scope.
   let globalScope = false;
+  /** The CONFIGURATION declaring a constant `name`, if any. */
+  const configurationOf = (name: string): string | undefined => {
+    const upper = name.toUpperCase();
+    return unit.configurations.find((c) =>
+      c.varBlocks.some(
+        (b) =>
+          b.isConstant &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ),
+    )?.name;
+  };
   const stringLength = (type: TypeReference): void => {
-    const length = (name: string): number | string => {
+    const length = (name: string, written: string): number | string => {
       const value = resolver.stringLength(name);
       if (value !== undefined) return value;
-      if (globalScope && !resolver.namesGlobalConstant(name)) {
+      if (
+        globalScope &&
+        !resolver.namesGlobalConstant(name) &&
+        options.libraryConstantNames?.has(name.toUpperCase()) !== true
+      ) {
+        const config = configurationOf(name);
         errors.push(
           diagnostic(
             type,
-            `The length of ${type.name.toUpperCase()}(${name}) must be an integer constant: '${name}' is no global constant, and only a global constant is in scope here`,
+            `The length of ${written}(${name}) must be an integer constant: ${
+              config !== undefined
+                ? `'${name}' is a constant of CONFIGURATION '${config}', which a TYPE or file-level VAR_GLOBAL cannot name`
+                : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
+            }`,
           ),
         );
       }
       return name;
     };
     if (typeof type.maxLength === "string") {
-      type.maxLength = length(type.maxLength);
+      type.maxLength = length(type.maxLength, type.name.toUpperCase());
     }
     if (typeof type.elementMaxLength === "string") {
-      type.elementMaxLength = length(type.elementMaxLength);
+      type.elementMaxLength = length(
+        type.elementMaxLength,
+        (type.elementTypeName ?? "STRING").toUpperCase(),
+      );
     }
   };
   // A subrange's bounds naming constants: their values, which the C++
