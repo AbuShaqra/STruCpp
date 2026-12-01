@@ -571,3 +571,73 @@ END_PROGRAM
     expect(r.headerCode).toContain("LIMIT__L_");
   });
 });
+
+describe("initial values and a REFERENCE TO only an FB_init binds", () => {
+  const PROG = `TYPE ST : STRUCT v : INT := 3; END_STRUCT; END_TYPE
+VAR_GLOBAL g : ST; END_VAR
+FUNCTION_BLOCK FB2
+VAR_OUTPUT r : REFERENCE TO ST; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+r REF= g;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f2 : FB2; R2 : INT := f2.r.v; END_VAR
+R2 := R2 + 1;
+END_PROGRAM
+`;
+  it("warns that FB_init runs after them, with the feature fb_init (error under --strict)", () => {
+    const message =
+      "The initial value of 'R2' reads through the REFERENCE TO 'f2.r', which only an FB_init binds, and FB_init runs after PROGRAM 'Main' is created: it faults at start-up; assign 'R2' in the program's body instead";
+    const on = { features: [...FEATURES, "+fb_init"] };
+    expect(diagnostics(PROG, on).warnings).toEqual([message]);
+    expect(diagnostics(PROG, { ...on, strict: true }).errors).toEqual([
+      message,
+    ]);
+  });
+
+  it("gives the never-bound warning without the feature (FB_init does not run)", () => {
+    expect(diagnostics(PROG).warnings).toContain(
+      "The initial value of 'R2' reads through the REFERENCE TO 'f2.r', which nothing binds before PROGRAM 'Main' is created: it faults at start-up; assign 'R2' in the program's body instead",
+    );
+  });
+
+  it("names a global REFERENCE TO an FB_init binds through VAR_EXTERNAL", () => {
+    const d = diagnostics(
+      `FUNCTION_BLOCK Binder
+VAR_EXTERNAL y : INT; r : REFERENCE TO INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+r REF= y;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT; b : Binder; gx : INT := r; END_VAR
+PROGRAM Main
+VAR V : INT; END_VAR
+V := gx;
+END_PROGRAM
+`,
+      { features: [...FEATURES, "+fb_init"] },
+    );
+    expect(d.warnings).toEqual([
+      "The initial value of global 'gx' reads through the REFERENCE TO 'r', which only an FB_init binds, and FB_init runs after the globals are created: it faults at start-up; assign 'gx' in a program instead",
+    ]);
+  });
+});
+
+describe("ADR or REF of a never-bound REFERENCE TO in a PROGRAM initial value", () => {
+  it("keeps the reference's own storage and warns nothing", () => {
+    const r = compiled(`FUNCTION_BLOCK FB
+VAR_OUTPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; lr : REFERENCE TO INT; p : POINTER TO INT := ADR(f.r); q : POINTER TO INT := ADR(lr); END_VAR
+p := q;
+END_PROGRAM
+`);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    expect(r.cppCode).not.toContain("iec_ref(");
+  });
+});

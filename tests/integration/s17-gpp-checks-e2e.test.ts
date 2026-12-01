@@ -482,4 +482,36 @@ END_PROGRAM
     );
     expect(out).toBe("2 7");
   });
+  it("runs ADR of never-bound and bound REFERENCE TO members in PROGRAM initial values", () => {
+    const out = run(
+      `VAR_GLOBAL g : INT := 5; END_VAR
+FUNCTION_BLOCK FB
+VAR_OUTPUT r : REFERENCE TO INT := REF(g); END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBN
+VAR_OUTPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; fn : FBN; lr : REFERENCE TO INT; p : POINTER TO INT := ADR(f.r);
+  q : POINTER TO INT := ADR(fn.r); w : POINTER TO INT := ADR(lr); R1 : INT; R2 : INT; R3 : INT; END_VAR
+R1 := p^; IF q = 0 THEN R2 := 1; ELSE R2 := 2; END_IF; IF w = 0 THEN R3 := 1; ELSE R3 := 2; END_IF;
+END_PROGRAM
+`,
+      ["R1", "R2", "R3"],
+    );
+    expect(out).toBe("5 2 2");
+  });
+
+  it("binds a REFERENCE TO ARRAY element of a structure initializer", () => {
+    const out = run(
+      `TYPE SA : STRUCT r : REFERENCE TO ARRAY[0..2] OF INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR arr : ARRAY[0..2] OF INT := [1, 2, 3]; a : SA := (r := REF(arr)); R1 : INT; END_VAR
+a.r[1] := 9; R1 := a.r[2] + arr[1];
+END_PROGRAM
+`,
+      ["R1"],
+    );
+    expect(out).toBe("12");
+  });
 });
