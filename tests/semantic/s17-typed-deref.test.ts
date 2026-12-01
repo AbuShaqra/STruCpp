@@ -6,7 +6,9 @@
  * selection functions of a date or time beside a number.
  */
 import { describe, it, expect } from "vitest";
-import { compile, type CompileOptions } from "../../src/index.js";
+import * as path from "path";
+import { compile, compileStlib, type CompileOptions } from "../../src/index.js";
+import { discoverStlibs } from "../../src/node/library-loader.js";
 
 type Diags = { errors: string[]; warnings: string[] };
 
@@ -154,6 +156,62 @@ END_PROGRAM
   });
 });
 
+describe("an error the statement had with p^ untyped", () => {
+  const program = (stmt: string): string => `FUNCTION_BLOCK FI
+VAR_INPUT a : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := a;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR x : INT := 1; w : WORD; k : INT; lt : LTIME := LTIME#2ms; r : REAL; OUTR : LREAL;
+  arr : ARRAY[0..3] OF INT; pi : POINTER TO INT; plt : POINTER TO LTIME; fi : FI; END_VAR
+pi := ADR(x); plt := ADR(lt);
+${stmt}
+END_PROGRAM
+`;
+  const cases: [string, string[]][] = [
+    ["arr[pi^] := lt;", ["10:13: Cannot assign LTIME to INT"]],
+    ["x := MAX(lt, pi^);", ["10:6: Cannot assign LTIME to INT"]],
+    ["w := SEL(pi^ > 0, lt, lt);", ["10:6: Cannot assign LTIME to WORD"]],
+    [
+      "IF SEL(pi^ > 0, r, r) THEN k := 1; END_IF;",
+      ["10:4: Condition must be a boolean or bit type, got REAL"],
+    ],
+    [
+      "CASE SEL(pi^ > 0, lt, lt) OF 1: k := 1; END_CASE;",
+      ["10:6: CASE selector must be an integer, bit, or enum type, got LTIME"],
+    ],
+    [
+      "OUTR := ABS(lt) + pi^;",
+      ["10:13: Argument 'IN' of 'ABS' expects ANY_NUM, got LTIME"],
+    ],
+    [
+      "OUTR := SHL(lt, pi^);",
+      [
+        "10:13: Argument 'IN' of 'SHL' expects ANY_BIT, got LTIME",
+        "10:9: Cannot assign LTIME to LREAL",
+      ],
+    ],
+    ["fi(a := 7, o => plt^);", ["10:17: Cannot assign INT to LTIME"]],
+  ];
+
+  for (const [stmt, errors] of cases) {
+    it(`stays an error in every mode: ${stmt}`, () => {
+      expect(diags(program(stmt), MODES.def).errors).toEqual(errors);
+      for (const mode of [MODES.iec3, MODES.strict]) {
+        expect(diags(program(stmt), mode).errors).not.toEqual([]);
+      }
+    });
+  }
+
+  it("still softens what only the typed p^ refuses", () => {
+    expect(diags(program("pi^ := lt;"), MODES.def)).toEqual({
+      errors: [],
+      warnings: [`10:8: Cannot assign LTIME to INT${SOFT}`],
+    });
+  });
+});
+
 describe("comparison and selection functions of a date or time beside a number", () => {
   const src = `PROGRAM Main
 VAR x : INT := 3; li : LINT := 6; lt : LTIME; t : TIME; d : DATE; b : BOOL; r : LREAL;
@@ -218,5 +276,58 @@ END_PROGRAM
     expect(r.errors.map((e) => e.message)).not.toContain(
       "GT cannot compare INT with TIME",
     );
+  });
+
+  it("leaves a library FUNCTION named like one alone", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION GT : BOOL
+VAR_INPUT a : TIME; b : INT; END_VAR
+GT := TIME_TO_INT(a) > b;
+END_FUNCTION
+FUNCTION MUX : INT
+VAR_INPUT k : INT; a : TIME; b : INT; END_VAR
+MUX := b;
+END_FUNCTION
+`,
+          fileName: "l.st",
+        },
+      ],
+      { name: "mylib", version: "1.0.0", namespace: "mylib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const src = `PROGRAM Main
+VAR t : TIME := T#3ms; x : INT := 2; b1 : BOOL; k : INT; END_VAR
+b1 := GT(t, x);
+k := MUX(0, t, x);
+END_PROGRAM
+`;
+    const bundled = discoverStlibs(path.resolve(__dirname, "../../libs"));
+    for (const libraries of [[lib.archive], [...bundled, lib.archive]]) {
+      for (const mode of Object.values(MODES)) {
+        const r = compile(src, { ...mode, libraries });
+        expect(r.errors).toEqual([]);
+        expect(r.warnings).toEqual([]);
+      }
+    }
+  });
+
+  it("leaves an FB instance named like one alone", () => {
+    const src = `FUNCTION_BLOCK FBX
+VAR_INPUT a : TIME; b : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := TIME_TO_INT(a) + b;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR t : TIME := T#3ms; x : INT := 2; MAX : FBX; k : INT; END_VAR
+MAX(a := t, b := x);
+MAX(t, x);
+k := MAX.o;
+END_PROGRAM
+`;
+    for (const mode of Object.values(MODES)) {
+      expect(diags(src, mode)).toEqual({ errors: [], warnings: [] });
+    }
   });
 });
