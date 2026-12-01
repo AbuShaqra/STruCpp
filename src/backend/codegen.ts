@@ -3252,6 +3252,7 @@ export class CodeGenerator {
         for (const d of b.declarations) {
           if (d.type.referenceKind !== "reference_to") continue;
           for (const n of d.names) {
+            if (this.enumMemberToType.has(n.toUpperCase())) continue;
             this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");
             this.currentScopeVarTypeRefs.set(n.toUpperCase(), d.type);
           }
@@ -5198,6 +5199,42 @@ export class CodeGenerator {
   }
 
   /**
+   * Type a PROGRAM's members for its initial values, as its body sees them
+   * (a REFERENCE TO member read through), all but one named like an
+   * enumeration value, which a bare name there keeps meaning. Returns the undo.
+   */
+  private withProgramMemberTypes(
+    prog: CompilationUnit["programs"][0] | undefined,
+  ): () => void {
+    const saved = {
+      types: this.currentScopeVarTypes,
+      refKinds: this.currentScopeVarRefKinds,
+      typeRefs: this.currentScopeVarTypeRefs,
+    };
+    this.currentScopeVarTypes = new Map();
+    this.currentScopeVarRefKinds = new Map();
+    this.currentScopeVarTypeRefs = new Map();
+    for (const block of prog?.varBlocks ?? []) {
+      if (block.blockType === "VAR_EXTERNAL") continue;
+      for (const decl of block.declarations) {
+        for (const n of decl.names) {
+          const upper = n.toUpperCase();
+          if (this.enumMemberToType.has(upper)) continue;
+          this.currentScopeVarTypes.set(upper, decl.type.name);
+          this.currentScopeVarTypeRefs.set(upper, decl.type);
+          const kind = decl.type.referenceKind ?? "none";
+          if (kind !== "none") this.currentScopeVarRefKinds.set(upper, kind);
+        }
+      }
+    }
+    return () => {
+      this.currentScopeVarTypes = saved.types;
+      this.currentScopeVarRefKinds = saved.refKinds;
+      this.currentScopeVarTypeRefs = saved.typeRefs;
+    };
+  }
+
+  /**
    * Generate implementation for a program from the project model.
    */
   private generateProgramImplementationFromModel(prog: ProgramDecl): void {
@@ -5239,7 +5276,7 @@ export class CodeGenerator {
       );
       this.externalPointerSuffix = "_ref";
       // Members typed as the body sees them (a REFERENCE TO member read through)
-      if (astProg) this.enterScope(astProg.varBlocks);
+      const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5252,7 +5289,7 @@ export class CodeGenerator {
           );
         }
       }
-      if (astProg) this.exitScope();
+      restore();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
       this.compositeExternals = new Set();
@@ -5276,7 +5313,7 @@ export class CodeGenerator {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
       const inits: string[] = [];
-      if (astProg) this.enterScope(astProg.varBlocks);
+      const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5289,7 +5326,7 @@ export class CodeGenerator {
           );
         }
       }
-      if (astProg) this.exitScope();
+      restore();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
       }
