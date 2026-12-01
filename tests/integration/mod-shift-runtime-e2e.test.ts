@@ -150,6 +150,12 @@ int main() {
         mod("REAL"),
         mod("REAL"),
         mod("LREAL"),
+        // `pl^` is an LREAL, as a variable: stored in a REAL it narrows
+        ...(label === "strict"
+          ? [
+              "Implicit conversion from LREAL to REAL is not allowed; use LREAL_TO_REAL",
+            ]
+          : []),
       ]);
     });
 

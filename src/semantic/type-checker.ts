@@ -10607,6 +10607,13 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    // `pm^` with `pm : POINTER TO MyL`: the alias, which `p^`'s type gives as its base
+    if (
+      declared !== undefined &&
+      this.dereferencedType(target, scope) !== undefined
+    ) {
+      return declared.name;
+    }
     return resolved !== undefined ? typeNameUtil(resolved) : declared?.name;
   }
 
@@ -16542,7 +16549,12 @@ export class TypeChecker {
       return undefined;
     }
     const base = canonicalElementaryName(this.aliasBase(type.name));
-    return ELEMENTARY_TYPES[base] !== undefined ? base : undefined;
+    // A CHAR pointee keeps its own store rules (adaptDereferencedCharStore)
+    return ELEMENTARY_TYPES[base] !== undefined &&
+      base !== "CHAR" &&
+      base !== "WCHAR"
+      ? base
+      : undefined;
   }
 
   /** A library type's definition when it records a reference level; undefined otherwise. */
