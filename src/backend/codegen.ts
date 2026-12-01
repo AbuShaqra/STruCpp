@@ -1954,6 +1954,22 @@ export class CodeGenerator {
   }
 
   protected mapTypeRefToCpp(typeRef: TypeShape): string {
+    const cpp = this.mapTypeRefToCppUnqualified(typeRef);
+    if (this.hiddenTypeNames.size === 0) return cpp;
+    // A name an inherited member hides in the class scope: namespace-qualified
+    return cpp.replace(
+      /(^|[^\w:])([A-Za-z_]\w*)/g,
+      (whole: string, before: string, name: string) =>
+        this.hiddenTypeNames.has(name.toUpperCase())
+          ? `${before}${before === "<" ? " " : ""}::strucpp::${name}`
+          : whole,
+    );
+  }
+
+  /** Upper-cased names an inherited member hides in the class being generated. */
+  private hiddenTypeNames: Set<string> = new Set();
+
+  private mapTypeRefToCppUnqualified(typeRef: TypeShape): string {
     let baseType: string;
 
     // Handle inline array types with dimension info
@@ -3296,6 +3312,69 @@ export class CodeGenerator {
   private generateFBHeaderDeclaration(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
+    this.withHiddenTypeNames(fb, () =>
+      this.generateFBHeaderDeclarationBody(fb),
+    );
+  }
+
+  /**
+   * Run `emit` with the member names `fb` inherits as the type names its
+   * class scope hides: a type of such a name is spelled `::strucpp::NAME`.
+   */
+  private withHiddenTypeNames(
+    fb: CompilationUnit["functionBlocks"][0],
+    emit: () => void,
+  ): void {
+    const saved = this.hiddenTypeNames;
+    this.hiddenTypeNames = this.inheritedMemberNames(fb);
+    try {
+      emit();
+    } finally {
+      this.hiddenTypeNames = saved;
+    }
+  }
+
+  /** Upper-cased member names of each base `fb` extends, a library base's included. */
+  private inheritedMemberNames(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): Set<string> {
+    const names = new Set<string>();
+    const seen = new Set<string>([fb.name.toUpperCase()]);
+    let current = fb.extends;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      const upper = current.toUpperCase();
+      seen.add(upper);
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === upper,
+      );
+      if (own !== undefined) {
+        for (const block of own.varBlocks) {
+          for (const d of block.declarations) {
+            for (const n of d.names) names.add(n.toUpperCase());
+          }
+        }
+        current = own.extends;
+        continue;
+      }
+      const sym = this._symbolTables?.globalScope.lookup(upper);
+      if (sym?.kind !== "functionBlock") break;
+      for (const m of [
+        ...sym.inputs,
+        ...sym.outputs,
+        ...sym.inouts,
+        ...sym.locals,
+        ...(sym.temps ?? []),
+      ]) {
+        names.add(m.name.toUpperCase());
+      }
+      current = sym.declaration.extends;
+    }
+    return names;
+  }
+
+  private generateFBHeaderDeclarationBody(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): void {
     // Populate interface method names for variable/method collision detection
     this.currentFBInterfaceMethods = this.memberFunctionNamesOf(fb.name);
     this.currentFBImplementedMethods = this.getInterfaceMethodNames(fb);
@@ -4485,8 +4564,10 @@ export class CodeGenerator {
   private generateFBImplementation(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
-    this.withFaultPou(fb.name, fb.name, () =>
-      this.generateFBImplementationBody(fb),
+    this.withHiddenTypeNames(fb, () =>
+      this.withFaultPou(fb.name, fb.name, () =>
+        this.generateFBImplementationBody(fb),
+      ),
     );
   }
 
