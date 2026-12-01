@@ -405,10 +405,7 @@ export class TypeCodeGenerator {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const def = this.typesByName.get(upper)?.definition;
-      if (
-        def?.kind === "TypeReference" &&
-        def.referenceKind !== "none"
-      ) {
+      if (def?.kind === "TypeReference" && def.referenceKind !== "none") {
         return upper;
       }
       const next = this.aliasTargets.get(upper);

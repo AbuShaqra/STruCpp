@@ -3243,11 +3243,31 @@ export class CodeGenerator {
     this.emitHeaderChunkMarker("begin", "inlineGlobal", name);
     const cppName = globalCppName(name);
     if (decl.initialValue) {
-      const initExpr = this.generateInitializer(
-        decl.initialValue,
-        cppType,
-        decl.type.name,
-      );
+      // A global REFERENCE TO read in the value: its target, as in a body
+      const savedRefKinds = this.currentScopeVarRefKinds;
+      const savedTypeRefs = this.currentScopeVarTypeRefs;
+      this.currentScopeVarRefKinds = new Map();
+      this.currentScopeVarTypeRefs = new Map();
+      for (const b of this.ast?.globalVarBlocks ?? []) {
+        for (const d of b.declarations) {
+          if (d.type.referenceKind !== "reference_to") continue;
+          for (const n of d.names) {
+            this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");
+            this.currentScopeVarTypeRefs.set(n.toUpperCase(), d.type);
+          }
+        }
+      }
+      let initExpr: string;
+      try {
+        initExpr = this.generateInitializer(
+          decl.initialValue,
+          cppType,
+          decl.type.name,
+        );
+      } finally {
+        this.currentScopeVarRefKinds = savedRefKinds;
+        this.currentScopeVarTypeRefs = savedTypeRefs;
+      }
       this.emitHeader(
         `${constQualifier}inline ${cppType} ${cppName} = ${initExpr};`,
       );
@@ -5218,6 +5238,8 @@ export class CodeGenerator {
           .map((ext) => ext.name.toUpperCase()),
       );
       this.externalPointerSuffix = "_ref";
+      // Members typed as the body sees them (a REFERENCE TO member read through)
+      if (astProg) this.enterScope(astProg.varBlocks);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5230,6 +5252,7 @@ export class CodeGenerator {
           );
         }
       }
+      if (astProg) this.exitScope();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
       this.compositeExternals = new Set();
@@ -5253,6 +5276,7 @@ export class CodeGenerator {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
       const inits: string[] = [];
+      if (astProg) this.enterScope(astProg.varBlocks);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5265,6 +5289,7 @@ export class CodeGenerator {
           );
         }
       }
+      if (astProg) this.exitScope();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
       }

@@ -8848,20 +8848,34 @@ export class TypeChecker {
         }
       });
     }
+    // The operand of an ADR or REF of an initial value
+    const addressed = (node: ASTNode): Expression | undefined =>
+      node.kind === "RefExpression"
+        ? (node as RefExpression).operand
+        : node.kind === "FunctionCallExpression" &&
+            ["ADR", "REF", "__QUERYINTERFACE", "__QUERYPOINTER"].includes(
+              (node as FunctionCallExpression).functionName.toUpperCase(),
+            )
+          ? (node as FunctionCallExpression).arguments[0]?.value
+          : undefined;
+    // The never-bound REFERENCE TO whose referent `v` names, if any
+    const unboundPath = (v: VariableExpression): string | undefined => {
+      const global = decls.get(v.name.toUpperCase());
+      if (global === undefined || global.decl.initialValue !== undefined) {
+        return undefined;
+      }
+      return this.unboundReferencePath(ast, fbs, global, v);
+    };
     for (const item of all.order) {
       const value = item.decl.initialValue;
       if (value === undefined) continue;
       walkAST(value, (node) => {
-        const operand =
-          node.kind === "RefExpression"
-            ? (node as RefExpression).operand
-            : node.kind === "FunctionCallExpression" &&
-                ["ADR", "REF", "__QUERYINTERFACE", "__QUERYPOINTER"].includes(
-                  (node as FunctionCallExpression).functionName.toUpperCase(),
-                )
-              ? (node as FunctionCallExpression).arguments[0]?.value
-              : undefined;
-        if (operand?.kind === "VariableExpression") {
+        const operand = addressed(node);
+        // The address of a reference's referent cannot bind the reference
+        if (
+          operand?.kind === "VariableExpression" &&
+          unboundPath(operand) === undefined
+        ) {
           reached.add(operand.name.toUpperCase());
         }
       });
@@ -8882,15 +8896,24 @@ export class TypeChecker {
             return false;
           }
         }
-        if (node.kind !== "VariableExpression") return;
-        const v = node as VariableExpression;
+        const operand = addressed(node);
+        const v =
+          operand?.kind === "VariableExpression"
+            ? operand
+            : node.kind === "VariableExpression"
+              ? (node as VariableExpression)
+              : undefined;
+        if (v === undefined) return;
         const root = v.name.toUpperCase();
-        const global = decls.get(root);
-        if (global === undefined || reached.has(root)) return;
-        if (global.decl.initialValue !== undefined) return;
-        const path = this.unboundReferencePath(ast, fbs, global, v);
+        if (reached.has(root)) return;
+        const path = unboundPath(v);
         if (path === undefined) return;
-        const message = `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`;
+        const message =
+          v === operand &&
+          path.split(".").length ===
+            1 + (v.accessChain?.length ?? v.fieldAccess.length)
+            ? `The initial value of global '${item.name}' takes the address of what the REFERENCE TO '${path}' refers to, which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`
+            : `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -8905,7 +8928,8 @@ export class TypeChecker {
   /**
    * The spelled path (`gfb.r`) of the first REFERENCE TO member `v` reads
    * through from `global`, by fields of project FBs (no library base, no
-   * FB_init in the chain) and STRUCTs, when that member has no initial value.
+   * FB_init in the chain) and STRUCTs, when that member has no initial value;
+   * `global` itself when it is a REFERENCE TO with no initial value.
    */
   private unboundReferencePath(
     ast: CompilationUnit,
@@ -8922,6 +8946,14 @@ export class TypeChecker {
     if (fields === undefined) return undefined;
     let type: TypeReference = global.decl.type;
     let path = global.name;
+    // The global is itself a REFERENCE TO (`gx : INT := r`)
+    if (type.referenceKind === "reference_to") {
+      return (type.referenceChain?.length ?? 1) === 1 &&
+        type.arrayDimensions === undefined &&
+        global.decl.initialValue === undefined
+        ? path
+        : undefined;
+    }
     for (const step of fields) {
       if (step.kind !== "field") return undefined;
       if (
