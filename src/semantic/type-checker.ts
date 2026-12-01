@@ -8831,7 +8831,7 @@ export class TypeChecker {
       ...ast.functions.flatMap((f) => f.body),
       ...ast.functionBlocks.flatMap((fb) => [
         ...fb.body,
-        ...fb.methods.flatMap((m) => m.body),
+        ...fb.methods.filter((m) => m !== ownFbInit(fb)).flatMap((m) => m.body),
         ...fb.actions.flatMap((a) => a.body),
         ...fb.properties.flatMap((pr) => [
           ...(pr.getter ?? []),
@@ -8849,6 +8849,17 @@ export class TypeChecker {
           reached.add((node as VariableExpression).name.toUpperCase());
         }
       });
+    }
+    // Named by an FB_init only: it runs once every global exists
+    const inFbInit = new Set<string>();
+    for (const fb of ast.functionBlocks) {
+      for (const stmt of ownFbInit(fb)?.body ?? []) {
+        walkAST(stmt, (node) => {
+          if (node.kind === "VariableExpression") {
+            inFbInit.add((node as VariableExpression).name.toUpperCase());
+          }
+        });
+      }
     }
     // The operand of an ADR or REF of an initial value
     const addressed = (node: ASTNode): Expression | undefined =>
@@ -8910,15 +8921,29 @@ export class TypeChecker {
         if (reached.has(root)) return;
         const path = unboundPath(v);
         if (path === undefined) return;
+        if (inFbInit.has(root)) this.unboundViaFbInit = true;
+        // Already refused as a read before the instance's FB_init runs
+        const at = v.sourceSpan;
+        if (
+          this.errors.some(
+            (e) =>
+              e.line === at.startLine &&
+              e.column === at.startCol &&
+              e.message.includes("before its FB_init runs"),
+          )
+        ) {
+          return false;
+        }
         // ADR(r) of a global REFERENCE TO itself takes the reference's own
         // storage in the C++, which reads no referent
         if (v === operand && !path.includes(".")) return false;
+        const why = this.unboundReason("the globals are created");
         const message =
           v === operand &&
           path.split(".").length ===
             1 + (v.accessChain?.length ?? v.fieldAccess.length)
-            ? `The initial value of global '${item.name}' takes the address of what the REFERENCE TO '${path}' refers to, which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`
-            : `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`;
+            ? `The initial value of global '${item.name}' takes the address of what the REFERENCE TO '${path}' refers to, ${why}: it faults at start-up; assign '${item.name}' in a program instead`
+            : `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', ${why}: it faults at start-up; assign '${item.name}' in a program instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -8954,6 +8979,7 @@ export class TypeChecker {
         item: GlobalItem;
         v: VariableExpression;
         path: string;
+        viaFbInit: boolean;
       }> = [];
       const named = new Set<string>();
       for (const item of locals.values()) {
@@ -8997,6 +9023,7 @@ export class TypeChecker {
             root.decl.initialValue === undefined
               ? this.unboundReferencePath(ast, fbs, root, v)
               : undefined;
+          const viaFbInit = this.unboundViaFbInit;
           if (path === undefined) named.add(v.name.toUpperCase());
           else if (
             v === operand &&
@@ -9004,13 +9031,14 @@ export class TypeChecker {
               1 + (v.accessChain?.length ?? v.fieldAccess.length)
           ) {
             v.keepsReference = true;
-          } else reads.push({ item, v, path });
+          } else reads.push({ item, v, path, viaFbInit });
           return false;
         });
       }
-      for (const { item, v, path } of reads) {
+      for (const { item, v, path, viaFbInit } of reads) {
         if (named.has(v.name.toUpperCase())) continue;
-        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before PROGRAM '${prog.name}' is created: it faults at start-up; assign '${item.name}' in the program's body instead`;
+        this.unboundViaFbInit = viaFbInit;
+        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', ${this.unboundReason(`PROGRAM '${prog.name}' is created`)}: it faults at start-up; assign '${item.name}' in the program's body instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -9019,6 +9047,22 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /**
+   * Set by {@link unboundReferencePath}: the path passes an instance with an
+   * FB_init, or (set by the caller) only an FB_init names the global.
+   */
+  private unboundViaFbInit = false;
+
+  /**
+   * Why a never-bound REFERENCE TO read in an initial value faults: nothing
+   * binds it before `created`, or only an FB_init does, which runs after.
+   */
+  private unboundReason(created: string): string {
+    return this.unboundViaFbInit && this.features.has("fb_init")
+      ? `which only an FB_init binds, and FB_init runs after ${created}`
+      : `which nothing binds before ${created}`;
   }
 
   /**
@@ -9033,6 +9077,7 @@ export class TypeChecker {
     global: GlobalItem,
     v: VariableExpression,
   ): string | undefined {
+    this.unboundViaFbInit = false;
     const fields =
       v.accessChain !== undefined && v.accessChain.length > 0
         ? v.accessChain
@@ -9063,7 +9108,10 @@ export class TypeChecker {
       const chain = fbChain(fbs, upper);
       if (chain.length > 0) {
         if (chain[0]!.extends !== undefined) return undefined;
-        if (chain.some((fb) => ownFbInit(fb) !== undefined)) return undefined;
+        // Its FB_init runs after the initial values: it binds nothing before them
+        if (chain.some((fb) => ownFbInit(fb) !== undefined)) {
+          this.unboundViaFbInit = true;
+        }
         members = chain.flatMap((fb) =>
           fb.varBlocks.flatMap((b) => b.declarations),
         );
