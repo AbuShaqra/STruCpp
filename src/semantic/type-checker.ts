@@ -10497,14 +10497,44 @@ export class TypeChecker {
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
     if (v.kind !== "BinaryExpression" || v.operator !== "-") return false;
+    return (
+      this.isAddressOperandOfDifference(v.left) &&
+      this.isAddressOperandOfDifference(v.right)
+    );
+  }
+
+  /** An ADR, REF, pointer read or __XWORD value. */
+  private isAddressOperandOfDifference(e: Expression): boolean {
     const user = (name: string): boolean =>
       this.findUserFunction(name) !== undefined;
-    const isAddress = (e: Expression): boolean =>
+    return (
       addressSource(e, user, this.isPointerRead) !== undefined ||
       this.isPointerRead(e) ||
       (e.resolvedType !== undefined &&
-        typeNameUtil(e.resolvedType).toUpperCase() === "__XWORD");
-    return isAddress(v.left) && isAddress(v.right);
+        typeNameUtil(e.resolvedType).toUpperCase() === "__XWORD")
+    );
+  }
+
+  /**
+   * An address difference, alone or plus or minus a typed value that is no
+   * address (`ADR(x) - ADR(y) + 0 * plt^`): an offset, not an address.
+   */
+  private isAddressOffset(value: Expression): boolean {
+    const v = unparenthesized(value);
+    if (this.isAddressDifference(v)) return true;
+    if (
+      v.kind !== "BinaryExpression" ||
+      (v.operator !== "+" && v.operator !== "-")
+    ) {
+      return false;
+    }
+    const plain = (e: Expression): boolean =>
+      e.resolvedType?.typeKind === "elementary" &&
+      !this.isAddressOperandOfDifference(e);
+    return (
+      (this.isAddressDifference(v.left) && plain(v.right)) ||
+      (v.operator === "+" && this.isAddressDifference(v.right) && plain(v.left))
+    );
   }
 
   /**
@@ -11654,7 +11684,8 @@ export class TypeChecker {
    * time kinds, such a condition, a CASE selector or ANY_NUM/ANY_BIT argument
    * of a 64-bit date and time kind, and a TIME result its C++ gives raw (a
    * MOD, or beside a 64-bit date and time kind) stored in a number, and an
-   * __XWORD such a pointee gives stored in a narrow integer. Only
+   * address offset such a pointee makes an __XWORD stored in a narrow
+   * integer. Only
    * errors the statement does not get with `p^` untyped are softened, and a
    * statement refused with `p^` untyped stays refused.
    */
@@ -11708,11 +11739,11 @@ export class TypeChecker {
           message,
         );
       if (m !== null) return long(m[1]!);
-      // `k := ADR(x) - ADR(x) + 0 * plt^`: the 64-bit pointee makes it an __XWORD
+      // `k := ADR(x) - ADR(x) + 0 * plt^`: the 64-bit pointee makes it an __XWORD; an address plus an offset stays refused
       if (
         /^__XWORD gives a 64-bit address, which \w+ cannot hold;/.test(message)
       ) {
-        return true;
+        return value !== undefined && this.isAddressOffset(value);
       }
       m = /^Argument '\w+' of '\w+' expects ANY_(NUM|BIT|INT), got (\w+)$/.exec(
         message,
@@ -11781,6 +11812,11 @@ export class TypeChecker {
       }
       return out;
     };
+    // Reported once per position: the real check's reports must not hide the re-check's
+    this.unknownMemberReported = new Set();
+    this.misalignedReported = new Set();
+    this.addressStoresReported = new Set();
+    this.strictReported = new Set();
     this.writeTargets = withCopies(this.writeTargets);
     this.referenceSources = withCopies(this.referenceSources);
     this.typeDefaults = withCopies(this.typeDefaults);

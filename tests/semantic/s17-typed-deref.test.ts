@@ -237,6 +237,68 @@ END_PROGRAM
   });
 });
 
+describe("an __XWORD store beside a typed p^: an offset warns, an address stays refused", () => {
+  const program = (stmt: string): string => `PROGRAM Main
+VAR x : INT := 3; y : INT := 4; lt : LTIME := LTIME#2ms; lw : LWORD := 5;
+  k : INT; w : WORD; d : DINT; si : SINT; ud : UDINT; b : BYTE; dw : DWORD;
+  pi : POINTER TO INT; plt : POINTER TO LTIME; plw : POINTER TO LWORD; END_VAR
+pi := ADR(x); plt := ADR(lt); plw := ADR(lw);
+${stmt}
+END_PROGRAM
+`;
+  const xword = (narrow: string): string =>
+    `6:1: __XWORD gives a 64-bit address, which ${narrow} cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT`;
+  const at = (col: number, narrow: string): string =>
+    xword(narrow).replace("6:1:", `6:${col}:`);
+
+  // An address difference plus a typed value: it ran with p^ untyped
+  const offsets: [string, string][] = [
+    ["k := ADR(x) - ADR(x) + 0 * plt^;", at(6, "INT")],
+    ["d := ADR(x) - ADR(x) + 0 * plt^;", at(6, "DINT")],
+    ["si := ADR(y) - ADR(x) + 0 * plt^;", at(7, "SINT")],
+    ["k := ADR(x) - ADR(y) + plt^;", at(6, "INT")],
+    ["k := ADR(x) - ADR(y) - plt^;", at(6, "INT")],
+    ["w := ADR(x) - ADR(y) + 0 * plt^;", at(6, "WORD")],
+    ["ud := ADR(x) - ADR(x) + 0 * plt^;", at(7, "UDINT")],
+    ["b := ADR(x) - ADR(x) + 0 * plt^;", at(6, "BYTE")],
+    ["dw := ADR(x) - ADR(x) + 0 * plt^;", at(7, "DWORD")],
+  ];
+  for (const [stmt, message] of offsets) {
+    it(`warns by default, refuses under iec-3 and --strict: ${stmt}`, () => {
+      expect(diags(program(stmt), MODES.def)).toEqual({
+        errors: [],
+        warnings: [`${message}${SOFT}`],
+      });
+      for (const mode of [MODES.iec3, MODES.strict]) {
+        expect(diags(program(stmt), mode)).toEqual({
+          errors: [message],
+          warnings: [],
+        });
+      }
+    });
+  }
+
+  // An address (a pointer plus an offset), or what development refused
+  const refused: [string, string][] = [
+    ["k := plt + 0 * pi^;", at(6, "INT")],
+    ["k := plt + pi^;", at(6, "INT")],
+    ["k := pi + 0 * pi^;", at(6, "INT")],
+    ["w := plt + 0 * pi^;", at(6, "WORD")],
+    ["k := SEL(pi^ > 0, plt + 1, plt + 1);", at(6, "INT")],
+    ["k := SEL(pi^ > 0, ADR(x) - ADR(y) + 0 * lt, 1);", at(6, "INT")],
+    ["k := ADR(x) - ADR(y) + plt;", at(6, "INT")],
+  ];
+  for (const [stmt, message] of refused) {
+    it(`stays an error in every mode: ${stmt}`, () => {
+      for (const mode of Object.values(MODES)) {
+        const r = diags(program(stmt), mode);
+        expect(r.errors).toEqual([message]);
+        expect(r.warnings).toEqual([]);
+      }
+    });
+  }
+});
+
 describe("comparison and selection functions of a date or time beside a number", () => {
   const src = `PROGRAM Main
 VAR x : INT := 3; li : LINT := 6; lt : LTIME; t : TIME; d : DATE; b : BOOL; r : LREAL;
