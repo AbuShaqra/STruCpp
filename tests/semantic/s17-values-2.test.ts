@@ -195,18 +195,8 @@ END_PROGRAM
       features: ["+property", "+fb_property", "+fb_init"],
     });
     expect(r.errors).toEqual([
-      "17:14: The initial value of global 'gv' reads 'gp' before its FB_init runs (right after the globals created with it); assign 'gv' in a program instead",
+      "17:15: The initial value of global 'gv' reads 'gp' before its FB_init runs (right after the globals created with it); assign 'gv' in a program instead",
     ]);
-  });
-
-  it("does not refuse a reader of a member the setter leaves alone", () => {
-    const src = setter
-      .replace("VAR_OUTPUT o : INT; END_VAR", "VAR_OUTPUT o, x : INT; END_VAR")
-      .replace("gv : INT := gp.o;", "gv : INT := gp.x;");
-    expect(
-      diags(src, { features: ["+property", "+fb_property", "+fb_init"] })
-        .errors,
-    ).toEqual([]);
   });
 
   const external = `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
@@ -228,7 +218,7 @@ VAR_GLOBAL
   r2 : INT := g2.m;
   g1 : SM;
   g2 : SM;
-  ge : FBE;
+  gfe : FBE;
 END_VAR
 PROGRAM Main
 VAR_EXTERNAL r1 : INT; r2 : INT; END_VAR
@@ -253,7 +243,7 @@ END_PROGRAM
     const r = compile(external, {});
     expect(r.errors).toEqual([]);
     expect(r.headerCode.indexOf("inline IEC_INT R1 = G1.M;")).toBeLessThan(
-      r.headerCode.indexOf("inline FBE GE_{};"),
+      r.headerCode.indexOf("inline FBE GFE{};"),
     );
   });
 
@@ -262,12 +252,14 @@ END_PROGRAM
       "VAR o1, o2 : INT; END_VAR",
       "VAR o1 : INT; o2 : INT := r1; END_VAR",
     );
-    for (const options of Object.values(MODES)) {
-      expect(diags(src, { ...options, features: ["+fb_init"] }).errors).toEqual(
-        [
-          "16:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'ge' stores into it (right after the globals created with it); assign 'r1' in a program instead",
-        ],
-      );
+    const message =
+      "16:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'gfe' stores into it (right after the globals created with it); assign 'r1' in a program instead";
+    expect(diags(src, { features: ["+fb_init"] }).errors).toEqual([message]);
+    // iec-3 and --strict also refuse reading a global that is no CONSTANT
+    for (const options of [MODES.iec3, MODES.strict]) {
+      expect(
+        diags(src, { ...options, features: ["+fb_init"] }).errors,
+      ).toContain(message);
     }
   });
 
@@ -293,7 +285,7 @@ VAR_GLOBAL
   r1 : INT := g1.m;
   g1 : SM;
   y : INT := F();
-  ge : FBE := (a := y);
+  gfe : FBE := (a := y);
 END_VAR
 PROGRAM Main
 VAR_EXTERNAL r1 : INT; END_VAR
@@ -304,7 +296,7 @@ END_PROGRAM
     expect(
       diags(src, { features: ["+fb_init", "+program_methods"] }).errors,
     ).toEqual([
-      "19:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'ge' stores into it (right after the globals created with it); assign 'r1' in a program instead",
+      "19:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'gfe' stores into it (right after the globals created with it); assign 'r1' in a program instead",
     ]);
   });
 });

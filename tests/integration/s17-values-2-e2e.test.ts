@@ -93,16 +93,17 @@ END_PROGRAM
 
   it("computes an untyped constant shift past DINT in 64-bit arithmetic in 64 bits", () => {
     const src = `PROGRAM Main
-VAR Y : LINT := SHL(1, 40) + 1; Z, A, B : LINT; V : LINT := 5; DI : DINT := 5; LW : LWORD; E : DINT; END_VAR
+VAR Y : LINT := SHL(1, 40) + 1; Z, A, B, N : LINT; V : LINT := 5; DI : DINT := 5; LW : LWORD; E : DINT; END_VAR
 Z := SHL(1, 40) * 2 + 1;
 A := SHL(1, 40) + V;
 B := SHL(1, 40) + DI;
 LW := SHL(1, 40) OR 1;
 E := SHL(1, 20) + DI;
+N := -SHL(1, 40) + V;
 END_PROGRAM
 `;
-    expect(build(src, members("Y", "Z", "A", "B", "LW", "E"))).toBe(
-      "1099511627777 2199023255553 1099511627781 1099511627781 1099511627777 1048581",
+    expect(build(src, members("Y", "Z", "A", "B", "LW", "E", "N"))).toBe(
+      "1099511627777 2199023255553 1099511627781 1099511627781 1099511627777 1048581 -1099511627771",
     );
   });
 
@@ -181,7 +182,7 @@ VAR_GLOBAL
   g1 : SM;
   g2 : SM;
   g3 : SM;
-  ge : FBE;
+  gfe : FBE;
 END_VAR
 PROGRAM Main
 VAR_EXTERNAL r1 : INT; r2 : INT; r3 : INT; END_VAR

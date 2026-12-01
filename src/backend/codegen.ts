@@ -1606,6 +1606,8 @@ export class CodeGenerator {
       name === undefined ? undefined : WRAPPING_COMPUTE_TYPE[name];
     if (computed !== "DINT") return computed;
     if (expr.kind !== "BinaryExpression") {
+      // `-SHL(1, 40)` in a 64-bit target (markWideConstantShifts)
+      if (this.holdsWideConstantShift(expr)) return "LINT";
       return this.fitsDint(expr) ? computed : undefined;
     }
     const operands = [expr.left, expr.right];
@@ -1745,13 +1747,8 @@ export class CodeGenerator {
   private isPastDintLiteral(expr: Expression): boolean {
     // A folded untyped constant subexpression past DINT (`2147483647 + 1`)
     if (untypedIntegerConstant(expr, true)?.pastDint === true) return true;
-    // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts)
-    if (
-      expr.kind === "FunctionCallExpression" &&
-      expr.constantShiftType !== undefined
-    ) {
-      return true;
-    }
+    // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts), or arithmetic on one
+    if (this.holdsWideConstantShift(expr)) return true;
     if (expr.kind === "ParenthesizedExpression") {
       return this.isPastDintLiteral(expr.expression);
     }
@@ -1767,6 +1764,32 @@ export class CodeGenerator {
     }
     const v = exactIntegerLiteralValue(expr.rawValue);
     return v !== undefined && (v > 2147483647n || v < -2147483648n);
+  }
+
+  /**
+   * `expr` is, or computes by + - * / MOD from, an untyped constant shift the
+   * type checker marked as shifted in 64 bits (markWideConstantShifts).
+   */
+  private holdsWideConstantShift(expr: Expression): boolean {
+    switch (expr.kind) {
+      case "FunctionCallExpression":
+        return expr.constantShiftType !== undefined;
+      case "ParenthesizedExpression":
+        return this.holdsWideConstantShift(expr.expression);
+      case "UnaryExpression":
+        return (
+          (expr.operator === "-" || expr.operator === "+") &&
+          this.holdsWideConstantShift(expr.operand)
+        );
+      case "BinaryExpression":
+        return (
+          ["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
+          (this.holdsWideConstantShift(expr.left) ||
+            this.holdsWideConstantShift(expr.right))
+        );
+      default:
+        return false;
+    }
   }
 
   /** Runs `emit` with `pou` (and `owner`, for its methods) as the POU a fault site names. */
