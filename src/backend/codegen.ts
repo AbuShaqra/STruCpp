@@ -5895,7 +5895,22 @@ export class CodeGenerator {
           }
         } else {
           const indices = this.indicesReadByBoundArguments(stmt);
-          if (indices.length > 0) {
+          if (indices === "value first") {
+            // A call in the index runs after the value (as C++17 orders it): the value into a copy first
+            this.emit(`${indent}{`);
+            const inner = indent + this.options.indent;
+            const name = `__asv_${this.tempVarCounter++}`;
+            this.emit(
+              `${inner}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(stmt.value)});`,
+            );
+            this.argumentSnapshots.set(stmt.value, name);
+            try {
+              this.generateAssignmentStatement(stmt, inner);
+            } finally {
+              this.argumentSnapshots.delete(stmt.value);
+            }
+            this.emit(`${indent}}`);
+          } else if (indices.length > 0) {
             // ST reads the target's indices before the value's calls run
             this.emit(`${indent}{`);
             const inner = indent + this.options.indent;
@@ -7046,14 +7061,16 @@ export class CodeGenerator {
   }
 
   /**
-   * The non-constant indices of an element store target that read a root a
-   * call in the assigned value binds through an argument (`a[i] := FR(io :=
-   * i)`) or whose instance its METHOD writes (`b[fb.k] := fb.M()`), or that
-   * read anything when a call or getter there writes other state (a global:
-   * `a[g] := FG()`): read before the call, as by-copy arguments are
-   * (targetReadsCopiedRoot).
+   * The non-constant indices of an element store target to read before the
+   * assigned value's calls: all of them when one reads a root a call there
+   * binds through an argument (`a[i] := FR(io := i)`); else, when the value's
+   * calls or getters may change what an index reads, all of them if no index
+   * holds a call (`b[fb.k] := fb.M()`, `a[g] := FG()`), and "value first" if
+   * one does (`a[FH()] := FG()`: the value, then the index, as before).
    */
-  private indicesReadByBoundArguments(stmt: AssignmentStatement): Expression[] {
+  private indicesReadByBoundArguments(
+    stmt: AssignmentStatement,
+  ): Expression[] | "value first" {
     const target = stmt.target;
     if (target.kind !== "VariableExpression") return [];
     const indices = this.accessSteps(target).flatMap((st) =>
@@ -7062,8 +7079,37 @@ export class CodeGenerator {
         : [],
     );
     if (indices.length === 0) return [];
+    const argumentBound = new Set<string>();
+    walkAST(stmt.value, (n) => {
+      if (
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
+      ) {
+        for (const root of this.argumentBoundRoots(
+          n as FunctionCallExpression | MethodCallExpression,
+        )) {
+          argumentBound.add(root);
+        }
+      }
+    });
+    if (indices.some((ix) => this.indexMayChange(ix, argumentBound, false))) {
+      return indices;
+    }
     const { bound, writes } = this.valueEffects(stmt.value);
     if (bound.size === 0 && !writes) return [];
+    const holdsCall = indices.some((ix) => {
+      let call = false;
+      walkAST(ix, (n) => {
+        if (
+          n.kind === "FunctionCallExpression" ||
+          n.kind === "MethodCallExpression"
+        ) {
+          call = true;
+        }
+      });
+      return call;
+    });
+    if (holdsCall) return "value first";
     return indices.some((ix) => this.indexMayChange(ix, bound, writes))
       ? indices
       : [];

@@ -140,6 +140,39 @@ END_PROGRAM
   });
 });
 
+describe("a call in a store target's index", () => {
+  const src = `VAR_GLOBAL g : INT := 0; h : INT := 0; END_VAR
+FUNCTION FG : INT
+VAR_EXTERNAL g : INT; END_VAR
+g := g + 1; FG := 7;
+END_FUNCTION
+FUNCTION FH : INT
+VAR_EXTERNAL h : INT; g : INT; END_VAR
+h := g * 10; FH := 1;
+END_FUNCTION
+FUNCTION FR : INT
+VAR_IN_OUT io : INT; END_VAR
+io := io + 1; FR := 5;
+END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..3] OF INT; i : INT := 1; END_VAR
+a[FH()] := FG();
+a[FH() + i] := FR(io := i);
+END_PROGRAM
+`;
+  it("runs after the value, which is copied first; an index the value binds is still read first", () => {
+    const r = compile(src, {});
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain(
+      "const auto __asv_0 = strucpp::iec_snapshot(FG());",
+    );
+    expect(r.cppCode).toMatch(/iec_at\(A, [^;]*, FH\(\)\) = __asv_0;/);
+    expect(r.cppCode).toMatch(
+      /const auto __asi_1 = strucpp::iec_snapshot\(strucpp::iec_add<DINT_t>\(\{FH\(\), I\}\)\);/,
+    );
+  });
+});
+
 describe("an FB call's output into an indexed target", () => {
   const src = `FUNCTION_BLOCK FBX
 VAR_IN_OUT io : INT; END_VAR

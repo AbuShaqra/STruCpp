@@ -422,4 +422,34 @@ END_PROGRAM
 `;
     expect(build(src, members("B1", "B2"))).toBe("254 3");
   });
+
+  it("evaluates a call in a store target's index after the value, and an index the value binds before it", () => {
+    const src = `VAR_GLOBAL g : INT := 0; h : INT := 0; END_VAR
+FUNCTION FG : INT
+VAR_EXTERNAL g : INT; END_VAR
+g := g + 1; FG := 7;
+END_FUNCTION
+FUNCTION FH : INT
+VAR_EXTERNAL h : INT; g : INT; END_VAR
+h := g * 10; FH := 1;
+END_FUNCTION
+FUNCTION FR : INT
+VAR_IN_OUT io : INT; END_VAR
+io := io + 1; FR := 5;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL h : INT; END_VAR
+VAR A : ARRAY[0..3] OF INT; B : ARRAY[0..3] OF INT; i : INT := 1; H1 : INT; END_VAR
+A[FH()] := FG();
+H1 := h;
+B[i] := FR(io := i);
+END_PROGRAM
+`;
+    const print = [0, 1, 2]
+      .map((k) => `(long long)p.A[${k}] << " " << (long long)p.B[${k}]`)
+      .join(` << " " << `);
+    expect(
+      build(src, `${print} << " " << ${members("H1")}`, [], SANITIZE),
+    ).toBe("0 0 7 5 0 0 10");
+  });
 });
