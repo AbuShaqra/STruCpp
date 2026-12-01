@@ -146,14 +146,14 @@ END_PROGRAM
   const indexPrint = ["A", "B", "C", "D", "E"]
     .map((x) => `(long long)p.${x}[1] << " " << (long long)p.${x}[2]`)
     .join(` << " " << `);
-  // The value first, then the index (development's values); FB output indices before the call
-  const indexExpected = "0 7 0 9 0 8 5 0 5 0";
+  // The value first, then the index; an FB output's index after the call (development's values)
+  const indexExpected = "0 7 0 9 0 8 0 5 5 0";
 
-  it("evaluates the value before the index it changes, and an FB output's index before the call", () => {
+  it("evaluates the value before the index it changes, and an FB output's index after the call", () => {
     expect(build(indexSource, indexPrint)).toBe(indexExpected);
   });
 
-  it("evaluates the value before the index it changes, and an FB output's index before the call, under ASan and UBSan", () => {
+  it("evaluates the value before the index it changes, and an FB output's index after the call, under ASan and UBSan", () => {
     expect(build(indexSource, indexPrint, [], SANITIZE)).toBe(indexExpected);
   });
 

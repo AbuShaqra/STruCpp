@@ -189,13 +189,11 @@ fb(io := i, q => a[i]);
 fq(q => a[i]);
 END_PROGRAM
 `;
-  it("reads the index before the call when the call may change it, as the FUNCTION form does", () => {
+  it("reads the index after the call, as a statement of its own", () => {
     const r = compile(src, {});
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain(
-      "const auto __asi_0 = strucpp::iec_snapshot(I);",
-    );
-    expect(r.cppCode).toContain("__asi_0) = FB.Q;");
+    expect(r.cppCode).not.toContain("__asi_");
+    expect(r.cppCode).toMatch(/FB\(\);[\s\S]*iec_at\(A, [^;]*, I\) = FB\.Q;/);
     expect(r.cppCode).toMatch(/iec_at\(A, [^;]*, I\) = FQ\.Q;/);
   });
 });
