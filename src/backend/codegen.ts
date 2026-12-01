@@ -13460,6 +13460,15 @@ export class CodeGenerator {
       const def = this.ast.types.find(
         (t) => t.name.toUpperCase() === owner,
       )?.definition;
+      // An alias of a STRUCT (`TYPE S2 : S := ...`) has its fields
+      if (
+        def?.kind === "TypeReference" &&
+        def.referenceKind === "none" &&
+        def.arrayDimensions === undefined
+      ) {
+        current = def.name.toUpperCase();
+        continue;
+      }
       return def?.kind === "StructDefinition"
         ? (declares(def.fields) ?? false)
         : false;
