@@ -8910,6 +8910,9 @@ export class TypeChecker {
         if (reached.has(root)) return;
         const path = unboundPath(v);
         if (path === undefined) return;
+        // ADR(r) of a global REFERENCE TO itself takes the reference's own
+        // storage in the C++, which reads no referent
+        if (v === operand && !path.includes(".")) return false;
         const message =
           v === operand &&
           path.split(".").length ===

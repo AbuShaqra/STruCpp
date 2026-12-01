@@ -514,6 +514,17 @@ END_PROGRAM
     ]);
   });
 
+  it("stays silent for ADR of a never-bound global REFERENCE TO itself (its own storage)", () => {
+    expect(
+      diagnostics(`VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT; gp : POINTER TO INT := ADR(r); END_VAR
+PROGRAM Main
+VAR V : INT; END_VAR
+r REF= y; V := r;
+END_PROGRAM
+`).warnings,
+    ).toEqual([]);
+  });
+
   it("stays silent for a SIZEOF and for a reference a program binds first", () => {
     expect(
       diagnostics(`FUNCTION_BLOCK FB_R

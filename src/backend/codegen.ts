@@ -3254,14 +3254,29 @@ export class CodeGenerator {
     this.emitHeaderChunkMarker("begin", "inlineGlobal", name);
     const cppName = globalCppName(name);
     if (decl.initialValue) {
-      // A global REFERENCE TO read in the value: its target, as in a body
+      // A global REFERENCE TO read in the value: its target, checked. A
+      // never-bound one in a value taking an address or a size keeps the
+      // reference, as before (ADR(r) of it is its own storage)
       const savedRefKinds = this.currentScopeVarRefKinds;
       const savedTypeRefs = this.currentScopeVarTypeRefs;
       this.currentScopeVarRefKinds = new Map();
       this.currentScopeVarTypeRefs = new Map();
+      let addresses = false;
+      walkAST(decl.initialValue, (node) => {
+        if (node.kind === "RefExpression") addresses = true;
+        if (
+          node.kind === "FunctionCallExpression" &&
+          /^(ADR|REF|SIZEOF|XSIZEOF|__ISVALIDREF|ISVALIDREF)$/i.test(
+            (node as FunctionCallExpression).functionName,
+          )
+        ) {
+          addresses = true;
+        }
+      });
       for (const b of this.ast?.globalVarBlocks ?? []) {
         for (const d of b.declarations) {
           if (d.type.referenceKind !== "reference_to") continue;
+          if (addresses && d.initialValue === undefined) continue;
           for (const n of d.names) {
             if (this.enumMemberToType.has(n.toUpperCase())) continue;
             this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");

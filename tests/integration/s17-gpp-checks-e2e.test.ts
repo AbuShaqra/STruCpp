@@ -456,4 +456,30 @@ END_PROGRAM
     expect(run(src, ["R1", "R2"], [lib])).toBe("8 5");
     expect(debugTable(src, [lib])).toBe("");
   });
+  it("reads and addresses a bound global REFERENCE TO's referent in global initial values", () => {
+    const out = run(
+      `VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT := REF(y); gx : INT := r;
+  r2 : REFERENCE TO INT := REF(r); gp : POINTER TO INT := ADR(r); gq : REF_TO INT := REF(r); END_VAR
+PROGRAM Main
+VAR V : INT; W : INT; X : INT; Z : INT; END_VAR
+y := 9; V := r2; W := gp^; X := gq^; Z := gx;
+END_PROGRAM
+`,
+      ["V", "W", "X", "Z"],
+    );
+    expect(out).toBe("9 9 9 7");
+  });
+
+  it("keeps ADR of a never-bound global REFERENCE TO as before (no start-up fault)", () => {
+    const out = run(
+      `VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT; gp : POINTER TO INT := ADR(r); END_VAR
+PROGRAM Main
+VAR V : INT; W : INT; END_VAR
+r REF= y; IF gp = 0 THEN V := 1; ELSE V := 2; END_IF; W := r;
+END_PROGRAM
+`,
+      ["V", "W"],
+    );
+    expect(out).toBe("2 7");
+  });
 });
