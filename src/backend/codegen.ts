@@ -13454,6 +13454,8 @@ export class CodeGenerator {
   private isReferenceMember(
     typeName: string | undefined,
     field: string,
+    /** A REFERENCE TO ARRAY member counts too. */
+    arrays = false,
   ): boolean {
     if (typeName === undefined || this.ast === undefined) return false;
     const upper = field.toUpperCase();
@@ -13466,7 +13468,7 @@ export class CodeGenerator {
       return d === undefined
         ? undefined
         : d.type.referenceKind === "reference_to" &&
-            d.type.arrayDimensions === undefined;
+            (arrays || d.type.arrayDimensions === undefined);
     };
     let current: string | undefined = typeName.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
@@ -16045,7 +16047,7 @@ export class CodeGenerator {
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,
-      ): boolean => this.isReferenceMember(ownerTypeName, fieldName),
+      ): boolean => this.isReferenceMember(ownerTypeName, fieldName, true),
     };
     return this.structInitEmitter;
   }
