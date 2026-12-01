@@ -8415,6 +8415,7 @@ export class TypeChecker {
     this.refuseUnorderedGlobalCalls(all);
     if (this.features.has("fb_init")) this.refuseReadsBeforeFbInit(ast, all);
     this.warnUnboundReferenceReads(ast, all);
+    this.warnUnboundProgramReferenceReads(ast);
     if (!(this.strict || this.inOutErrors)) return;
     const topLevel = orderGlobals(ast);
     for (const [ordered, outer] of [
@@ -8923,6 +8924,75 @@ export class TypeChecker {
         }
         return false;
       });
+    }
+  }
+
+  /**
+   * A PROGRAM's initial value reading through a REFERENCE TO member of one of
+   * its own variables (`R1 : INT := f.r.v`) that nothing binds before the
+   * program is created: the variable has no initial value and no other initial
+   * value of the program names it. A warning by default, an error under iec-3
+   * and --strict, as for a global.
+   */
+  private warnUnboundProgramReferenceReads(ast: CompilationUnit): void {
+    const fbs = fbIndex(ast);
+    for (const prog of ast.programs) {
+      const locals = new Map<string, GlobalItem>();
+      for (const block of prog.varBlocks) {
+        if (block.blockType === "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            locals.set(name.toUpperCase(), { block, decl, name });
+          }
+        }
+      }
+      // The references each initial value reads through, and the variables it names otherwise
+      const reads: Array<{
+        item: GlobalItem;
+        v: VariableExpression;
+        path: string;
+      }> = [];
+      const named = new Set<string>();
+      for (const item of locals.values()) {
+        const value = item.decl.initialValue;
+        if (value === undefined || item.decl.names[0] !== item.name) continue;
+        walkAST(value, (node): boolean | void => {
+          if (node.kind === "FunctionCallExpression") {
+            const n = (
+              node as FunctionCallExpression
+            ).functionName.toUpperCase();
+            if (
+              n === "__ISVALIDREF" ||
+              n === "ISVALIDREF" ||
+              n === "SIZEOF" ||
+              n === "XSIZEOF"
+            ) {
+              return false;
+            }
+          }
+          if (node.kind !== "VariableExpression") return;
+          const v = node as VariableExpression;
+          const root = locals.get(v.name.toUpperCase());
+          if (root === undefined) return;
+          const path =
+            root.decl.initialValue === undefined
+              ? this.unboundReferencePath(ast, fbs, root, v)
+              : undefined;
+          if (path === undefined) named.add(v.name.toUpperCase());
+          else reads.push({ item, v, path });
+          return false;
+        });
+      }
+      for (const { item, v, path } of reads) {
+        if (named.has(v.name.toUpperCase())) continue;
+        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before PROGRAM '${prog.name}' is created: it faults at start-up; assign '${item.name}' in the program's body instead`;
+        const span = v.sourceSpan;
+        if (this.strict || this.inOutErrors) {
+          this.addError(message, span.startLine, span.startCol, span.file);
+        } else {
+          this.addWarning(message, span.startLine, span.startCol, span.file);
+        }
+      }
     }
   }
 
