@@ -2416,6 +2416,7 @@ export class TypeChecker {
       const field = resolveFieldDeclaration(upper, el.name, this.ast);
       this.refuseInternalMember(upper, el.name, el, context, true);
       if (field) {
+        if (this.refuseReferenceToElement(upper, field, el)) continue;
         this.checkInitializerElements(field.type, el.value, context, true);
         el.value = this.ltimeElementIntoTime(field.type, el.value);
         continue;
@@ -9984,6 +9985,33 @@ export class TypeChecker {
         );
       }
     }
+  }
+
+  /**
+   * A structure initializer element for a REFERENCE TO member other than
+   * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
+   * bind it. True when refused.
+   */
+  private refuseReferenceToElement(
+    owner: string,
+    field: VarDeclaration,
+    el: { name: string; value: Expression },
+  ): boolean {
+    const value = el.value;
+    if (
+      field.type.referenceKind !== "reference_to" ||
+      value.kind === "RefExpression" ||
+      (value.kind === "LiteralExpression" && value.literalType === "NULL")
+    ) {
+      return false;
+    }
+    this.addError(
+      `Element '${el.name}' of ${owner} is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /**

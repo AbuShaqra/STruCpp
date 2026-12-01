@@ -15958,6 +15958,10 @@ export class CodeGenerator {
         typeName !== undefined && typeName !== "" && this.ast
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
+      fieldIsReference: (
+        fieldName: string,
+        ownerTypeName: string | undefined,
+      ): boolean => this.isReferenceMember(ownerTypeName, fieldName),
     };
     return this.structInitEmitter;
   }

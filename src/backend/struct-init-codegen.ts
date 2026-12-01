@@ -48,6 +48,11 @@ export interface StructInitEmitter {
   ): string | undefined;
   /** ST element type of the array type `typeName`, when resolvable. */
   arrayElementTypeName(typeName: string | undefined): string | undefined;
+  /** True when `fieldName` of `ownerTypeName` is a REFERENCE TO; absent, none is. */
+  fieldIsReference?(
+    fieldName: string,
+    ownerTypeName: string | undefined,
+  ): boolean;
 }
 
 /**
@@ -211,6 +216,16 @@ function generateStructInitializer(
   const target = `v${depth}`;
   const assignments = expr.elements.map((element) => {
     const member = `${target}.${emitter.memberName(element.name, stTypeName)}`;
+    // A REFERENCE TO element given REF(x) is bound to x (NULL leaves it unbound)
+    if (emitter.fieldIsReference?.(element.name, stTypeName) === true) {
+      const value = element.value;
+      if (value.kind === "RefExpression") {
+        return `${member}.bind(${emitter.emitValue(value.operand)});`;
+      }
+      if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
+        return `(void)${member};`;
+      }
+    }
     const memberStType = emitter.fieldTypeName(element.name, stTypeName);
     const rhs = generateInitializerValue(
       element.value,
