@@ -7025,7 +7025,10 @@ export class CodeGenerator {
   /**
    * The non-constant indices of an element store target that read a root a
    * call in the assigned value binds through an argument (`a[i] := FR(io :=
-   * i)`): read before the call, as by-copy arguments are (targetReadsCopiedRoot).
+   * i)`) or whose instance its METHOD writes (`b[fb.k] := fb.M()`), or that
+   * read anything when a call or getter there writes other state (a global:
+   * `a[g] := FG()`): read before the call, as by-copy arguments are
+   * (targetReadsCopiedRoot).
    */
   private indicesReadByBoundArguments(stmt: AssignmentStatement): Expression[] {
     const target = stmt.target;
@@ -7036,33 +7039,64 @@ export class CodeGenerator {
         : [],
     );
     if (indices.length === 0) return [];
+    const { bound, writes } = this.valueEffects(stmt.value);
+    if (bound.size === 0 && !writes) return [];
+    return indices.some((ix) => this.indexMayChange(ix, bound, writes))
+      ? indices
+      : [];
+  }
+
+  /**
+   * What the calls and PROPERTY getters in `value` may change: the roots
+   * they bind or whose instance a METHOD writes (callEffects), and whether
+   * any writes other state.
+   */
+  private valueEffects(value: Expression): {
+    bound: Set<string>;
+    writes: boolean;
+  } {
     const bound = new Set<string>();
-    walkAST(stmt.value, (n) => {
+    let writes = false;
+    walkAST(value, (n) => {
       if (
         n.kind === "FunctionCallExpression" ||
         n.kind === "MethodCallExpression"
       ) {
-        for (const root of this.argumentBoundRoots(
+        const e = this.callEffects(
           n as FunctionCallExpression | MethodCallExpression,
-        )) {
-          bound.add(root);
+        );
+        for (const root of e.bound) bound.add(root);
+        if (e.writes) writes = true;
+      } else if (n.kind === "VariableExpression") {
+        if (this.propertyReadEffects(n as VariableExpression)?.writes) {
+          writes = true;
         }
       }
     });
-    if (bound.size === 0) return [];
-    const readsBound = (ix: Expression): boolean => {
-      let reads = false;
-      walkAST(ix, (n) => {
-        if (
-          n.kind === "VariableExpression" &&
-          bound.has((n as VariableExpression).name.toUpperCase())
-        ) {
+    return { bound, writes };
+  }
+
+  /** Index `ix` reads a root in `bound`, or anything (a variable or call) when `writes`. */
+  private indexMayChange(
+    ix: Expression,
+    bound: ReadonlySet<string>,
+    writes: boolean,
+  ): boolean {
+    let reads = false;
+    walkAST(ix, (n) => {
+      if (n.kind === "VariableExpression") {
+        if (writes || bound.has((n as VariableExpression).name.toUpperCase())) {
           reads = true;
         }
-      });
-      return reads;
-    };
-    return indices.some(readsBound) ? indices : [];
+      } else if (
+        writes &&
+        (n.kind === "FunctionCallExpression" ||
+          n.kind === "MethodCallExpression")
+      ) {
+        reads = true;
+      }
+    });
+    return reads;
   }
 
   /** The access steps of `v` after its root, in order. */
@@ -14369,6 +14403,89 @@ export class CodeGenerator {
   }
 
   private generateFBInvocation(
+    call: FunctionCallExpression,
+    indent: string,
+    program?: string,
+  ): void {
+    const indices = this.captureIndicesChangedByCall(call, program);
+    if (indices.length === 0) {
+      this.generateFBInvocationBody(call, indent, program);
+      return;
+    }
+    // ST reads the output targets' indices before the call, as the FUNCTION form does
+    this.emit(`${indent}{`);
+    const inner = indent + this.options.indent;
+    for (const ix of indices) {
+      const ixName = `__asi_${this.tempVarCounter++}`;
+      this.emit(
+        `${inner}const auto ${ixName} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+      );
+      this.argumentSnapshots.set(ix, ixName);
+    }
+    try {
+      this.generateFBInvocationBody(call, inner, program);
+    } finally {
+      for (const ix of indices) this.argumentSnapshots.delete(ix);
+    }
+    this.emit(`${indent}}`);
+  }
+
+  /**
+   * The non-constant indices of an FB call's output capture targets (`q =>
+   * a[i]`) that the call may change: reading a root it binds or its instance,
+   * or anything when its body writes other state.
+   */
+  private captureIndicesChangedByCall(
+    call: FunctionCallExpression,
+    program: string | undefined,
+  ): Expression[] {
+    const indices = call.arguments.flatMap((a) =>
+      a.isOutput && a.name !== undefined && a.value.kind === "VariableExpression"
+        ? this.accessSteps(a.value).flatMap((st) =>
+            st.kind === "subscript"
+              ? st.indices.filter((ix) => !this.isConstantExpression(ix))
+              : [],
+          )
+        : [],
+    );
+    if (indices.length === 0) return [];
+    const bound = this.argumentBoundRoots(call);
+    bound.add(call.functionName.split(".")[0]!.toUpperCase());
+    if (call.instance !== undefined) {
+      walkAST(call.instance, (n) => {
+        if (n.kind === "VariableExpression") {
+          bound.add((n as VariableExpression).name.toUpperCase());
+        }
+      });
+    }
+    const fbType =
+      program === undefined
+        ? this.getFBInvocationType(call.functionName, call.instance)
+        : undefined;
+    const fb =
+      fbType === undefined
+        ? undefined
+        : this.ast?.functionBlocks.find(
+            (f) => f.name.toUpperCase() === fbType.toUpperCase(),
+          );
+    // A block of this unit with no base: its body's effects; else anything
+    const writes =
+      fb === undefined || fb.extends !== undefined
+        ? true
+        : this.bodyEffects(
+            fb.name,
+            `${fb.name.toUpperCase()}.__BODY`,
+            [],
+            fb.body,
+            this.memberBlocks(fb.name),
+            { name: fb.name, program: false },
+          ).writes;
+    return indices.some((ix) => this.indexMayChange(ix, bound, writes))
+      ? indices
+      : [];
+  }
+
+  private generateFBInvocationBody(
     call: FunctionCallExpression,
     indent: string,
     program?: string,
