@@ -5887,6 +5887,8 @@ export class TypeChecker {
     if (targetType?.typeKind !== "elementary") return;
     if (this.overflowChecked.has(value)) return;
     this.overflowChecked.add(value);
+    this.markConstantRotate(targetType as ElementaryType, value);
+    this.markWideConstantShifts(targetType as ElementaryType, value);
     // A typed literal has its own range check
     if (value.kind === "LiteralExpression" && (value.typePrefix ?? "") !== "") {
       return;
@@ -5928,6 +5930,81 @@ export class TypeChecker {
     if (negativeIntoUnsigned32 && this.inOutErrors) return;
     if (this.basedLiteralFitsWidth(value, v, name)) return;
     if (this.warnOverflowAt(value, v, name)) this.wrapWarned.add(value);
+  }
+
+  /**
+   * `ROL(16#1, 40)` / `ROR` of a non-negative untyped integer constant stored
+   * in an integer or bit string other than 16 bits wide rotates in the
+   * target's width (a 16-bit one already does); a typed IN keeps its type.
+   * Into a bit string it is silent, as the typed form.
+   */
+  private markConstantRotate(target: ElementaryType, value: Expression): void {
+    let call = value;
+    while (call.kind === "ParenthesizedExpression") call = call.expression;
+    if (call.kind !== "FunctionCallExpression" || call.instance !== undefined) {
+      return;
+    }
+    const upper = call.functionName.toUpperCase();
+    if (upper !== "ROL" && upper !== "ROR") return;
+    if (this.findUserFunction(upper) || this.ownMethod(upper)) return;
+    const args = stripEnEno(call.arguments);
+    if (args.length !== 2 || args.some((a) => a.isOutput)) return;
+    const inArg =
+      args.find((a) => a.name?.toUpperCase() === "IN") ??
+      args.find((a) => a.name === undefined);
+    if (inArg === undefined) return;
+    if (this.untypedConstantKind(inArg.value) !== "INT") return;
+    const v = this.constantIntegerValue(inArg.value);
+    if (v === undefined || v < 0n) return;
+    const name = this.aliasBase(target.name).toUpperCase();
+    const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
+    if (
+      bits === undefined ||
+      bits === 16 ||
+      (BIT_STRING_BITS[name] === undefined && integerTypeRange(name) === undefined)
+    ) {
+      return;
+    }
+    const width = WIDTH_BIT_STRING[bits];
+    if (width === undefined) return;
+    call.rotateWidth = width;
+    if (BIT_STRING_BITS[name] !== undefined) this.wrapWarned.add(value);
+  }
+
+  /**
+   * An untyped constant SHL/SHR past DINT (`SHL(1, 40)`) in the operands of
+   * arithmetic or logic stored in a 64-bit target: shifted as an LWORD, and
+   * the arithmetic around it computed as for a literal past DINT.
+   */
+  private markWideConstantShifts(
+    target: ElementaryType,
+    value: Expression,
+  ): void {
+    const name = this.aliasBase(target.name).toUpperCase();
+    if (!WIDE_SHIFT_TARGETS.has(name)) return;
+    const visit = (e: Expression, top: boolean): void => {
+      switch (e.kind) {
+        case "ParenthesizedExpression":
+          return visit(e.expression, top);
+        case "UnaryExpression":
+          if (e.operator === "-" || e.operator === "+") visit(e.operand, false);
+          return;
+        case "BinaryExpression":
+          if (!WIDE_SHIFT_OPERATORS.has(e.operator)) return;
+          visit(e.left, false);
+          visit(e.right, false);
+          return;
+        case "FunctionCallExpression": {
+          if (top) return;
+          const v = this.untypedConstantShift(e);
+          if (v !== undefined && v > 2147483647n) e.constantShiftType = name;
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    visit(value, true);
   }
 
   /**
@@ -19457,6 +19534,26 @@ const DEREFERENCED_ALIAS_CHECKS: ReadonlySet<string> = new Set([
   "LREAL",
   "BOOL",
 ]);
+
+/** The operators markWideConstantShifts looks through. */
+const WIDE_SHIFT_OPERATORS: ReadonlySet<string> = new Set([
+  "+",
+  "-",
+  "*",
+  "/",
+  "MOD",
+  "AND",
+  "OR",
+  "XOR",
+]);
+
+/** The bit string of each width (markConstantRotate). */
+const WIDTH_BIT_STRING: Readonly<Record<number, string>> = {
+  8: "BYTE",
+  16: "WORD",
+  32: "DWORD",
+  64: "LWORD",
+};
 
 /** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width. */
 const WIDE_SHIFT_TARGETS: ReadonlySet<string> = new Set([

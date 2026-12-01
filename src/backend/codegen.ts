@@ -1745,6 +1745,13 @@ export class CodeGenerator {
   private isPastDintLiteral(expr: Expression): boolean {
     // A folded untyped constant subexpression past DINT (`2147483647 + 1`)
     if (untypedIntegerConstant(expr, true)?.pastDint === true) return true;
+    // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts)
+    if (
+      expr.kind === "FunctionCallExpression" &&
+      expr.constantShiftType !== undefined
+    ) {
+      return true;
+    }
     if (expr.kind === "ParenthesizedExpression") {
       return this.isPastDintLiteral(expr.expression);
     }
@@ -11659,6 +11666,12 @@ export class CodeGenerator {
     // An untyped constant shifted into a 64-bit target: as an LWORD (zero fill), then stored
     if (expr.constantShiftType !== undefined) {
       args[i] = `static_cast<LWORD_t>(${args[i]})`;
+      return;
+    }
+    // An untyped constant rotated in its target's width
+    if (expr.rotateWidth !== undefined) {
+      args[i] =
+        `static_cast<IEC_${expr.rotateWidth}>(static_cast<${expr.rotateWidth}_t>(${args[i]}))`;
       return;
     }
     const type = this.elementaryAliasBase(this.inferExprType(arg.value));
