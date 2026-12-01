@@ -514,4 +514,17 @@ END_PROGRAM
     );
     expect(out).toBe("12");
   });
+  it("binds a REFERENCE TO element of a structure initializer to what a pointer points to", () => {
+    const out = run(
+      `TYPE S : STRUCT r : REFERENCE TO INT; END_STRUCT; END_TYPE
+VAR_GLOBAL g : INT := 6; p : POINTER TO INT := ADR(g); END_VAR
+PROGRAM Main
+VAR s : S := (r := REF(p^)); R1 : INT; R2 : INT; END_VAR
+R1 := s.r; g := 8; R2 := s.r;
+END_PROGRAM
+`,
+      ["R1", "R2"],
+    );
+    expect(out).toBe("6 8");
+  });
 });

@@ -461,6 +461,17 @@ END_PROGRAM
     ]);
   });
 
+  it("checks REF(p^) by the pointer's target type", () => {
+    expect(
+      diagnostics(`${S}VAR_GLOBAL gd : DINT := 7; pd : POINTER TO DINT := ADR(gd); END_VAR
+PROGRAM Main
+VAR s : S := (r := REF(pd^)); END_VAR
+gd := s.k;
+END_PROGRAM
+`).errors,
+    ).toEqual(["REFERENCE TO INT cannot refer to a DINT variable"]);
+  });
+
   it("binds it in a TYPE default of a STRUCT alias", () => {
     const r = compiled(`VAR_GLOBAL gx : INT := 6; END_VAR
 ${S}TYPE S2 : S := (r := REF(gx)); END_TYPE

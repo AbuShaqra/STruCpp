@@ -48,6 +48,8 @@ export interface StructInitEmitter {
   ): string | undefined;
   /** ST element type of the array type `typeName`, when resolvable. */
   arrayElementTypeName(typeName: string | undefined): string | undefined;
+  /** The variable `REF(x)` binds a reference to (`REF(p^)`: what p points to); absent, emitValue. */
+  emitBindTarget?(operand: Expression): string;
   /** True when `fieldName` of `ownerTypeName` is a REFERENCE TO; absent, none is. */
   fieldIsReference?(
     fieldName: string,
@@ -221,7 +223,10 @@ function generateStructInitializer(
       const value = element.value;
       // The exact target type: never a converted temporary or a constant
       if (value.kind === "RefExpression") {
-        return `${member}.bind(static_cast<typename decltype(${member})::target_type&>(${emitter.emitValue(value.operand)}));`;
+        const target =
+          emitter.emitBindTarget?.(value.operand) ??
+          emitter.emitValue(value.operand);
+        return `${member}.bind(static_cast<typename decltype(${member})::target_type&>(${target}));`;
       }
       if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
         return `(void)${member};`;

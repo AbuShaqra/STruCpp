@@ -16044,6 +16044,11 @@ export class CodeGenerator {
         typeName !== undefined && typeName !== "" && this.ast
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
+      emitBindTarget: (operand: Expression): string =>
+        operand.kind === "VariableExpression" &&
+        this.endsWithDereference(operand)
+          ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
+          : this.generateExpression(operand),
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,
