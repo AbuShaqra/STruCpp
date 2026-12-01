@@ -43,9 +43,8 @@ END_PROGRAM
         "3: Argument 'IN1' of 'ADD_TOD_TIME' expects TOD, got TIME",
         "4: Argument 'IN1' of 'ADD_TOD_TIME' expects TOD, got LTOD",
         "5: 'SUB_DT_DT' takes two inputs, IN1 : DT and IN2 : DT (IEC 61131-3 Table 35)",
-        "6: Argument 'IN1' of 'ADD' expects ANY_NUM, got DATE",
-        "6: Argument 'IN2' of 'ADD' expects ANY_NUM, got TIME",
-        "7: Argument 'IN1' of 'SUB' expects ANY_NUM, got TIME",
+        "6: 'ADD' has no IEC 61131-3 Table 35 row for DATE and TIME; with a date or time it takes TIME + TIME, TOD + TIME or DT + TIME (or their long forms)",
+        "7: 'SUB' has no IEC 61131-3 Table 35 row for TIME and INT; with a date or time it takes TIME - TIME, DATE - DATE, TOD - TIME, TOD - TOD, DT - TIME or DT - DT (or their long forms)",
         "8: 'ADD_TOD_TIME' takes two inputs, IN1 : TOD and IN2 : TIME (IEC 61131-3 Table 35)",
       ]);
     });

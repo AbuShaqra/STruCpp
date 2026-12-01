@@ -7505,6 +7505,37 @@ export class SemanticAnalyzer {
     );
   }
 
+  /** A base in the enclosing FB's chain (of the unit or a library) declares a member `upper`. */
+  private inheritsMember(upper: string, ctx: UndeclaredVarContext): boolean {
+    const own =
+      ctx.fbName !== undefined
+        ? this.symbolTables.globalScope.lookup(ctx.fbName)
+        : undefined;
+    if (own?.kind !== "functionBlock") return false;
+    const seen = new Set<string>([own.name.toUpperCase()]);
+    let name = own.declaration.extends;
+    while (name !== undefined && !seen.has(name.toUpperCase())) {
+      seen.add(name.toUpperCase());
+      const fb = this.symbolTables.globalScope.lookup(name);
+      if (fb?.kind !== "functionBlock") return false;
+      const members =
+        fb.libraryName !== undefined
+          ? [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...fb.locals,
+              ...(fb.temps ?? []),
+            ].map((m) => m.name)
+          : fb.declaration.varBlocks.flatMap((b) =>
+              b.declarations.flatMap((d) => d.names),
+            );
+      if (members.some((m) => m.toUpperCase() === upper)) return true;
+      name = fb.declaration.extends;
+    }
+    return false;
+  }
+
   /**
    * A library FB in the enclosing FB's base chain has a member of this name,
    * or may have one: its archive does not list all of its members.
@@ -8203,6 +8234,14 @@ export class SemanticAnalyzer {
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
       );
+      return;
+    }
+
+    // An inherited member of the type's name: the member, not the type
+    if (
+      (sym.kind === "type" || sym.kind === "functionBlock") &&
+      this.inheritsMember(expr.name.toUpperCase(), ctx)
+    ) {
       return;
     }
 

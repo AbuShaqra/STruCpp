@@ -83,7 +83,11 @@ export function applyTypeDefaults(
     const key = td.name.toUpperCase();
     if (td.defaultValue) defaults.set(key, td.defaultValue);
     const def = td.definition;
-    if (def.kind === "TypeReference") {
+    // A POINTER TO / REFERENCE TO alias holds an address: not its target's default
+    if (
+      def.kind === "TypeReference" &&
+      (def.referenceKind === undefined || def.referenceKind === "none")
+    ) {
       aliasTargets.set(key, def.name.toUpperCase());
     } else if (
       def.kind === "ArrayDefinition" &&

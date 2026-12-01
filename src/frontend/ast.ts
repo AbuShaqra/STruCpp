@@ -903,6 +903,8 @@ export interface FunctionCallExpression extends TypedNode {
   durationOperator?: "*" | "/" | "+" | "-";
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
   temporalWidenLeft?: string;
+  /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
+  constantShiftType?: string;
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */
@@ -953,6 +955,11 @@ export interface Argument extends ASTNode {
    * copy-out instead of by reference.
    */
   inOutCopy?: true;
+  /**
+   * With inOutCopy: a TYPE alias in-out given a variable of its base type;
+   * codegen binds the variable's value by reference where it can.
+   */
+  inOutAliasBase?: true;
   /**
    * Set by the type checker on a TIME bound to a FUNCTION or METHOD output of
    * type LTIME (a warning by default): copied in with TO_LTIME and copied out
