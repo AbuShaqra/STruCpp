@@ -109,6 +109,33 @@ END_PROGRAM
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain('R1(strucpp::iec_ref(F.R, "R"');
   });
+
+  it("warns that a never-bound one faults at start-up (error under iec-3 and --strict)", () => {
+    const SRC = `FUNCTION_BLOCK FB
+VAR_OUTPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; R1 : INT := f.r; END_VAR
+R1 := R1 + 1;
+END_PROGRAM
+`;
+    const message =
+      "The initial value of 'R1' reads through the REFERENCE TO 'f.r', which nothing binds before PROGRAM 'Main' is created: it faults at start-up; assign 'R1' in the program's body instead";
+    expect(diagnostics(SRC).warnings).toEqual([message]);
+    expect(diagnostics(SRC, MODES[2]![1]).errors).toEqual([message]);
+    // One its own initial value binds is not reported
+    expect(
+      diagnostics(`FUNCTION_BLOCK FB
+VAR_OUTPUT r : REFERENCE TO INT := REF(g); END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL g : INT; END_VAR
+PROGRAM Main
+VAR f : FB; R1 : INT := f.r; END_VAR
+R1 := R1 + 1;
+END_PROGRAM
+`).warnings,
+    ).toEqual([]);
+  });
 });
 
 describe("a positional argument landing on a FUNCTION's VAR_OUTPUT", () => {
@@ -389,9 +416,61 @@ y := s.r + n.k;
 END_PROGRAM
 `);
     expect(r.errors).toEqual([]);
-    expect(r.headerCode).toContain("v0.R.bind(G); v0.K = 2;");
-    expect(r.cppCode).toContain("v0.R.bind(Y);");
+    // Only a variable of the exact target type binds: no converted temporary
+    expect(r.headerCode).toContain(
+      "v0.R.bind(static_cast<typename decltype(v0.R)::target_type&>(G)); v0.K = 2;",
+    );
+    expect(r.cppCode).toContain(
+      "v0.R.bind(static_cast<typename decltype(v0.R)::target_type&>(Y));",
+    );
     expect(r.cppCode).toContain("(void)v0.R;");
+  });
+
+  it("checks REF(x) as a REF(x) initial value: the type, an alias, a constant", () => {
+    const d = diagnostics(`TYPE MyInt : INT; END_TYPE
+${S}FUNCTION_BLOCK FB
+VAR_INPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL gd : DINT := 70000; gs : S := (r := REF(gd)); END_VAR
+PROGRAM Main
+VAR CONSTANT c : INT := 4; END_VAR
+VAR d : DINT; w : WORD; ma : MyInt; s1 : S := (r := REF(d)); s2 : S := (r := REF(w));
+  s3 : S := (r := REF(ma)); s4 : S := (r := REF(c)); f : FB := (r := REF(d)); END_VAR
+d := s1.k;
+END_PROGRAM
+`);
+    expect(d.errors).toEqual([
+      "REFERENCE TO INT cannot refer to a DINT variable",
+      "REFERENCE TO INT cannot refer to a WORD variable",
+      "REFERENCE TO 'r' cannot be bound to the constant 'c'",
+      "REFERENCE TO INT cannot refer to a DINT variable",
+      "REFERENCE TO INT cannot refer to a DINT variable",
+    ]);
+  });
+
+  it("refuses REF(x) of a variable of an alias type, as a REF(x) initial value", () => {
+    expect(
+      diagnostics(`TYPE MyInt : INT; END_TYPE
+${S}PROGRAM Main
+VAR ma : MyInt := 5; s1 : S := (r := REF(ma)); END_VAR
+ma := s1.k;
+END_PROGRAM
+`).errors,
+    ).toEqual([
+      "binding a REFERENCE TO INT to a variable of alias type 'MyInt' is not supported yet",
+    ]);
+  });
+
+  it("binds it in a TYPE default of a STRUCT alias", () => {
+    const r = compiled(`VAR_GLOBAL gx : INT := 6; END_VAR
+${S}TYPE S2 : S := (r := REF(gx)); END_TYPE
+PROGRAM Main
+VAR a : S2; R1 : INT; END_VAR
+R1 := a.r;
+END_PROGRAM
+`);
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("v0.R.bind(");
   });
 });
 

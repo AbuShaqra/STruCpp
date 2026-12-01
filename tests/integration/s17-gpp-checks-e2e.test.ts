@@ -406,4 +406,54 @@ END_PROGRAM
     expect(run(src, ["R1"], [lib])).toBe("17");
     expect(debugTable(src, [lib])).toBe("");
   });
+  it("sizes STRINGs by a library's C++ constants in a TYPE, a STRUCT field and a VAR_GLOBAL", () => {
+    const out = run(
+      `TYPE ASN : STRING(STRING_LENGTH); END_TYPE
+TYPE MSG : STRUCT txt : STRING(STRING_LENGTH); n : INT; END_STRUCT END_TYPE
+VAR_GLOBAL gs : STRING(STRING_LENGTH); gl : ARRAY[0..1] OF STRING(LIST_LENGTH); END_VAR
+PROGRAM Main
+VAR s : ASN; m : MSG; R1 : DINT; R2 : DINT; END_VAR
+s := 'abcdefghijkl'; m.txt := 'hello'; gl[0] := m.txt; gs := s;
+R1 := LEN(gs); R2 := LEN(gl[0]);
+END_PROGRAM
+`,
+      ["R1", "R2"],
+    );
+    expect(out).toBe("12 5");
+  });
+
+  it("binds a REFERENCE TO element in a TYPE default of a STRUCT alias", () => {
+    const out = run(
+      `VAR_GLOBAL gx : INT := 6; END_VAR
+TYPE S : STRUCT r : REFERENCE TO INT; END_STRUCT; END_TYPE
+TYPE S2 : S := (r := REF(gx)); END_TYPE
+PROGRAM Main
+VAR a : S2; R1 : INT; R2 : INT; END_VAR
+R1 := a.r; a.r := 9; R2 := gx;
+END_PROGRAM
+`,
+      ["R1", "R2"],
+    );
+    expect(out).toBe("6 9");
+  });
+
+  it("reaches a library STRUCT field its archive renamed, with the debug table", () => {
+    const lib = library(
+      `FUNCTION_BLOCK LT2
+VAR_OUTPUT TON : INT := 7; t : TON; END_VAR
+TON := TON + 1;
+END_FUNCTION_BLOCK
+TYPE LS : STRUCT TON : INT := 9; t : TON; END_STRUCT; END_TYPE
+`,
+      "libton",
+      "LTN",
+    );
+    const src = `PROGRAM Main
+VAR f : LT2; s : LS := (TON := 4); R1 : INT; R2 : INT; END_VAR
+f(); R1 := f.TON; s.TON := s.TON + 1; R2 := s.TON;
+END_PROGRAM
+`;
+    expect(run(src, ["R1", "R2"], [lib])).toBe("8 5");
+    expect(debugTable(src, [lib])).toBe("");
+  });
 });
