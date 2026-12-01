@@ -304,10 +304,11 @@ export class CallReadTracer {
       }
     };
     visit(this.tyOf(decl.type));
-    const out: CallReads = { globals: new Set() };
+    const out: CallReads = { globals: new Set(), writes: new Set() };
     for (const key of unit.runs) {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
+      for (const g of reached.writes ?? []) out.writes!.add(g);
       if (reached.unresolved) out.unresolved ??= reached.unresolved;
     }
     return out;
