@@ -202,4 +202,224 @@ END_PROGRAM
       build(initSource, members("O1", "O2", "O3"), ["+fb_init"], SANITIZE),
     ).toBe("10 11 13");
   });
+
+  it("creates an FB instance reading what another FB_init stores after it, when nothing else reads what its own FB_init stores", () => {
+    const src = `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FR
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_INPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Y := 42;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+GR : FR := (v := X.m);
+X : SM;
+Y : INT;
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL Y : INT; END_VAR
+VAR Y1 : INT := Y; R1 : INT; END_VAR
+R1 := Y;
+END_PROGRAM
+`;
+    expect(
+      build(
+        src,
+        `${members("Y1", "R1")} << " " << (long long)strucpp::GR.V << " " << (long long)strucpp::Y`,
+        ["+fb_init"],
+      ),
+    ).toBe("42 42 10 42");
+  });
+
+  it.each([
+    [
+      "another FB_init reads what its own FB_init stores",
+      `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FR
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_INPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Y := 42;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FY
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_OUTPUT seen : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+seen := Y;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : SM;
+Y : INT;
+W : FW;
+GR : FR := (v := X.m);
+GY : FY;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL GY : FY; END_VAR
+VAR V1 : INT; V2 : INT; END_VAR
+V1 := GY.seen;
+END_PROGRAM
+`,
+      ["+fb_init"],
+    ],
+    [
+      "a shared PROGRAM instance reads what its own FB_init stores",
+      `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FR
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_INPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Y := 42;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Setup
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_OUTPUT o : INT := Y; END_VAR
+END_PROGRAM
+FUNCTION F : INT
+F := Setup.o;
+END_FUNCTION
+VAR_GLOBAL
+GR : FR := (v := X.m);
+X : SM;
+Y : INT;
+W : FW;
+GQ : INT := F();
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL GQ : INT; END_VAR
+VAR V1 : INT; V2 : INT; END_VAR
+V1 := GQ; V2 := Setup.o;
+END_PROGRAM
+`,
+      ["+fb_init", "+program_methods"],
+    ],
+  ])("refuses a reader it cannot move, where %s", (_t, source, features) => {
+    const r = compile(source, {
+      headerFileName: "generated.hpp",
+      libraries: BUNDLED,
+      features,
+    });
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "The initial value of global 'GR' reads 'X' before the FB_init of 'W' stores into it (right after the globals created with it); assign 'GR' in a program instead",
+    ]);
+  });
+
+  it.each([
+    [
+      "another field",
+      `TYPE SM : STRUCT m : INT; n : INT := 7; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : SM;
+R : INT := X.n;
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; END_VAR
+VAR V1 : INT := R; END_VAR
+END_PROGRAM
+`,
+      "V1",
+      "7",
+    ],
+    [
+      "another constant element",
+      `FUNCTION_BLOCK FW
+VAR_EXTERNAL X : ARRAY[0..2] OF INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X[1] := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : ARRAY[0..2] OF INT := [1, 2, 3];
+R : INT := X[2];
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; X : ARRAY[0..2] OF INT; END_VAR
+VAR V1 : INT := R; V2 : INT; END_VAR
+V2 := X[1];
+END_PROGRAM
+`,
+      "V1 V2",
+      "3 10",
+    ],
+    [
+      "a conditional store",
+      `FUNCTION_BLOCK FW
+VAR_EXTERNAL X : INT; END_VAR
+VAR_INPUT en : BOOL; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+IF bInCopyCode THEN X := 10; END_IF;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : INT := 5;
+R : INT := X;
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; END_VAR
+VAR V1 : INT := R; END_VAR
+END_PROGRAM
+`,
+      "V1",
+      "5",
+    ],
+  ])(
+    "runs a reader of %s as development does",
+    (_t, source, vars, expected) => {
+      expect(build(source, members(...vars.split(" ")), ["+fb_init"])).toBe(
+        expected,
+      );
+    },
+  );
+
+  it("rotates a constant wider than its target as before", () => {
+    const src = `PROGRAM Main
+VAR B1 : BYTE; B2 : BYTE; END_VAR
+B1 := ROL(16#1FF, 1);
+B2 := ROL(16#81, 1);
+END_PROGRAM
+`;
+    expect(build(src, members("B1", "B2"))).toBe("254 3");
+  });
 });

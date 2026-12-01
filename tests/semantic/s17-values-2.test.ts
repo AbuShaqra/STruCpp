@@ -247,19 +247,37 @@ END_PROGRAM
     );
   });
 
-  it("refuses the reader a PROGRAM instance needs", () => {
+  it("moves a reader a PROGRAM instance created after the globals reads", () => {
     const src = external.replace(
       "VAR o1, o2 : INT; END_VAR",
       "VAR o1 : INT; o2 : INT := r1; END_VAR",
     );
+    expect(diags(src, { features: ["+fb_init"] }).errors).toEqual([]);
+  });
+
+  it("refuses the reader a shared PROGRAM instance needs", () => {
+    const src = external.replace(
+      "PROGRAM Main",
+      `PROGRAM Setup
+VAR_EXTERNAL r1 : INT; END_VAR
+VAR_OUTPUT o : INT := r1; END_VAR
+END_PROGRAM
+FUNCTION FU : INT
+FU := Setup.o;
+END_FUNCTION
+PROGRAM Main`,
+    );
     const message =
       "16:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'gfe' stores into it (right after the globals created with it); assign 'r1' in a program instead";
-    expect(diags(src, { features: ["+fb_init"] }).errors).toEqual([message]);
-    // iec-3 and --strict also refuse reading a global that is no CONSTANT
+    expect(
+      diags(src, { features: ["+fb_init", "+program_methods"] }).errors,
+    ).toEqual([message]);
+    // iec-3 and --strict refuse it as no constant expression, once
     for (const options of [MODES.iec3, MODES.strict]) {
       expect(
-        diags(src, { ...options, features: ["+fb_init"] }).errors,
-      ).toContain(message);
+        diags(src, { ...options, features: ["+fb_init", "+program_methods"] })
+          .errors,
+      ).not.toContain(message);
     }
   });
 
@@ -298,5 +316,200 @@ END_PROGRAM
     ).toEqual([
       "19:15: The initial value of global 'r1' reads 'g1' before the FB_init of 'gfe' stores into it (right after the globals created with it); assign 'r1' in a program instead",
     ]);
+  });
+
+  const F12 = `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FR
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_INPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Y := 42;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FY
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_OUTPUT seen : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+seen := Y;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : SM;
+Y : INT;
+W : FW;
+GR : FR := (v := X.m);
+GY : FY;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL GY : FY; END_VAR
+VAR V1 : INT; V2 : INT; END_VAR
+V1 := GY.seen;
+END_PROGRAM
+`;
+  const F09 = `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FR
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_INPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+Y := 42;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Setup
+VAR_EXTERNAL Y : INT; END_VAR
+VAR_OUTPUT o : INT := Y; END_VAR
+END_PROGRAM
+FUNCTION F : INT
+F := Setup.o;
+END_FUNCTION
+VAR_GLOBAL
+GR : FR := (v := X.m);
+X : SM;
+Y : INT;
+W : FW;
+GQ : INT := F();
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL GQ : INT; END_VAR
+VAR V1 : INT; V2 : INT; END_VAR
+V1 := GQ; V2 := Setup.o;
+END_PROGRAM
+`;
+
+  it("refuses a reader whose move would make another FB_init read a stale value", () => {
+    expect(diags(F12, { features: ["+fb_init"] }).errors).toEqual([
+      "29:12: The initial value of global 'GR' reads 'X' before the FB_init of 'W' stores into it (right after the globals created with it); assign 'GR' in a program instead",
+    ]);
+  });
+
+  it("refuses a reader whose move would make a shared PROGRAM instance read a stale value", () => {
+    expect(
+      diags(F09, { features: ["+fb_init", "+program_methods"] }).errors,
+    ).toEqual([
+      "25:12: The initial value of global 'GR' reads 'X' before the FB_init of 'W' stores into it (right after the globals created with it); assign 'GR' in a program instead",
+    ]);
+  });
+
+  it.each([
+    [
+      "another field",
+      `TYPE SM : STRUCT m : INT; n : INT := 7; END_STRUCT END_TYPE
+FUNCTION_BLOCK FW
+VAR_EXTERNAL X : SM; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : SM;
+R : INT := X.n;
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; END_VAR
+VAR V1 : INT := R; END_VAR
+END_PROGRAM
+`,
+    ],
+    [
+      "another constant element",
+      `FUNCTION_BLOCK FW
+VAR_EXTERNAL X : ARRAY[0..2] OF INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+X[1] := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : ARRAY[0..2] OF INT := [1, 2, 3];
+R : INT := X[2];
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; X : ARRAY[0..2] OF INT; END_VAR
+VAR V1 : INT := R; V2 : INT; END_VAR
+V2 := X[1];
+END_PROGRAM
+`,
+    ],
+    [
+      "a conditional store",
+      `FUNCTION_BLOCK FW
+VAR_EXTERNAL X : INT; END_VAR
+VAR_INPUT en : BOOL; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+IF bInCopyCode THEN X := 10; END_IF;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+X : INT := 5;
+R : INT := X;
+W : FW;
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL R : INT; END_VAR
+VAR V1 : INT := R; END_VAR
+END_PROGRAM
+`,
+    ],
+  ])("leaves a reader of %s as development does", (_t, source) => {
+    for (const options of Object.values(MODES)) {
+      const r = diags(source, { ...options, features: ["+fb_init"] });
+      expect(r.errors.filter((e) => e.includes("FB_init"))).toEqual([]);
+    }
+  });
+});
+
+describe("constant shift arithmetic that wraps, and ROL of a constant wider than its target", () => {
+  it.each(Object.entries(MODES))(
+    "warns as the bare shift does (%s)",
+    (_m, options) => {
+      const src = `PROGRAM Main
+VAR a1 : LINT := SHL(1, 62) * 4; a2 : LINT := SHL(1, 63) + 1; a3 : LINT := -SHL(1, 63); a4 : LINT := SHL(1, 40) + 1; END_VAR
+END_PROGRAM
+`;
+      expect(diags(src, options)).toEqual({
+        errors: [],
+        warnings: [
+          "2:18: The constant expression is 18446744073709551616, outside LINT (-9223372036854775808..9223372036854775807): it wraps",
+          "2:47: The constant expression is 9223372036854775809, outside LINT (-9223372036854775808..9223372036854775807): it wraps",
+        ],
+      });
+    },
+  );
+
+  it("keeps the rotation and the narrowing warning of a constant wider than the target", () => {
+    const r = compile(
+      `PROGRAM Main
+VAR b : BYTE; END_VAR
+b := ROL(16#1FF, 1);
+END_PROGRAM
+`,
+      {},
+    );
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      "Implicit narrowing conversion from INT to BYTE",
+    ]);
+    expect(r.cppCode).toContain(
+      "B = ROL(static_cast<IEC_WORD>(static_cast<WORD_t>(0x1FF)), 1);",
+    );
   });
 });

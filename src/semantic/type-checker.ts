@@ -5902,6 +5902,17 @@ export class TypeChecker {
     const name = this.aliasBase(
       (targetType as ElementaryType).name,
     ).toUpperCase();
+    // Arithmetic on a constant shift in a 64-bit integer: wraps as the bare shift does
+    const wide = this.wideShiftArithmeticValue(value);
+    if (wide !== undefined) {
+      if (
+        integerTypeRange(name) !== undefined &&
+        this.warnOverflowAt(value, wide, name)
+      ) {
+        this.wrapWarned.add(value);
+      }
+      return;
+    }
     const shifted = this.constantIntegerValue(value) === undefined;
     const v =
       this.constantIntegerValue(value) ?? this.untypedConstantShift(value);
@@ -5936,7 +5947,8 @@ export class TypeChecker {
    * `ROL(16#1, 40)` / `ROR` of a non-negative untyped integer constant stored
    * in an integer or bit string other than 16 bits wide rotates in the
    * target's width (a 16-bit one already does); a typed IN keeps its type.
-   * Into a bit string it is silent, as the typed form.
+   * Into a bit string it is silent, as the typed form. A constant wider
+   * than the target is rotated as before (as a WORD).
    */
   private markConstantRotate(target: ElementaryType, value: Expression): void {
     let call = value;
@@ -5967,7 +5979,8 @@ export class TypeChecker {
       return;
     }
     const width = WIDTH_BIT_STRING[bits];
-    if (width === undefined) return;
+    // A constant wider than the target keeps the rotation it had
+    if (width === undefined || v >= 1n << BigInt(bits)) return;
     call.rotateWidth = width;
     if (BIT_STRING_BITS[name] !== undefined) this.wrapWarned.add(value);
   }
@@ -6006,6 +6019,61 @@ export class TypeChecker {
       }
     };
     visit(value, true);
+  }
+
+  /**
+   * The exact value of + - * / and unary +/- over untyped integer literals
+   * and the constant shifts markWideConstantShifts marked, at least one of
+   * them; undefined for anything else (a bare shift included).
+   */
+  private wideShiftArithmeticValue(expr: Expression): bigint | undefined {
+    let top = expr;
+    while (top.kind === "ParenthesizedExpression") top = top.expression;
+    if (top.kind !== "BinaryExpression" && top.kind !== "UnaryExpression") {
+      return undefined;
+    }
+    let shifts = 0;
+    const value = (e: Expression): bigint | undefined => {
+      switch (e.kind) {
+        case "LiteralExpression":
+          return (e.typePrefix ?? "") === ""
+            ? this.constantIntegerValue(e)
+            : undefined;
+        case "ParenthesizedExpression":
+          return value(e.expression);
+        case "UnaryExpression": {
+          const v = value(e.operand);
+          if (v === undefined) return undefined;
+          return e.operator === "-" ? -v : e.operator === "+" ? v : undefined;
+        }
+        case "BinaryExpression": {
+          const l = value(e.left);
+          const r = value(e.right);
+          if (l === undefined || r === undefined) return undefined;
+          switch (e.operator) {
+            case "+":
+              return l + r;
+            case "-":
+              return l - r;
+            case "*":
+              return l * r;
+            case "/":
+              return r === 0n ? undefined : l / r;
+            default:
+              return undefined;
+          }
+        }
+        case "FunctionCallExpression": {
+          if (e.constantShiftType === undefined) return undefined;
+          shifts++;
+          return this.untypedConstantShift(e);
+        }
+        default:
+          return undefined;
+      }
+    };
+    const v = value(top);
+    return shifts > 0 ? v : undefined;
   }
 
   /**
@@ -8487,18 +8555,36 @@ export class TypeChecker {
     const all = orderAllGlobals(ast, this.features.has("fb_init"));
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
-    if (this.features.has("fb_init")) this.refuseReadsBeforeFbInit(ast, all);
+    const later: Array<{ message: string; span: SourceSpan }> = [];
+    if (this.features.has("fb_init")) {
+      this.refuseReadsBeforeFbInit(ast, all, later);
+    }
     this.warnUnboundReferenceReads(ast, all);
-    if (!(this.strict || this.inOutErrors)) return;
-    const topLevel = orderGlobals(ast);
-    for (const [ordered, outer] of [
-      [topLevel, []] as const,
-      // A CONFIGURATION global also sees the top-level globals
-      ...ast.configurations.map(
-        (c) => [orderConfigurationGlobals(c), topLevel.order] as const,
-      ),
-    ]) {
-      this.refuseDependentGlobalInitials(ordered, outer);
+    if (this.strict || this.inOutErrors) {
+      const topLevel = orderGlobals(ast);
+      for (const [ordered, outer] of [
+        [topLevel, []] as const,
+        // A CONFIGURATION global also sees the top-level globals
+        ...ast.configurations.map(
+          (c) => [orderConfigurationGlobals(c), topLevel.order] as const,
+        ),
+      ]) {
+        this.refuseDependentGlobalInitials(ordered, outer);
+      }
+    }
+    // Not where an error inside the same initial value already refuses it (iec-3, --strict)
+    for (const { message, span } of later) {
+      const refused = this.errors.some(
+        (e) =>
+          e.file === span.file &&
+          (e.line > span.startLine ||
+            (e.line === span.startLine && e.column >= span.startCol)) &&
+          (e.line < span.endLine ||
+            (e.line === span.endLine && e.column <= span.endCol)),
+      );
+      if (!refused) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      }
     }
   }
 
@@ -8846,6 +8932,8 @@ export class TypeChecker {
   private refuseReadsBeforeFbInit(
     ast: CompilationUnit,
     all: GlobalOrder,
+    /** Receives the refusals of reads another instance's FB_init stores, reported last. */
+    later: Array<{ message: string; span: SourceSpan }>,
   ): void {
     const plan = new FbInitPlan(ast);
     const fbs = fbIndex(ast);
@@ -8881,7 +8969,10 @@ export class TypeChecker {
       // A global another instance's FB_init stores into, read before that runs
       const stored = all.fbInitStoreReads.get(item.name.toUpperCase());
       if (message === undefined && stored !== undefined) {
-        message = `The initial value of global '${item.name}' reads '${decls.get(stored.read)?.name ?? stored.read}' before the FB_init of '${decls.get(stored.writer)?.name ?? stored.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`;
+        later.push({
+          message: `The initial value of global '${item.name}' reads '${decls.get(stored.read)?.name ?? stored.read}' before the FB_init of '${decls.get(stored.writer)?.name ?? stored.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
+          span,
+        });
       }
       if (message !== undefined) {
         this.addError(message, span.startLine, span.startCol, span.file);
