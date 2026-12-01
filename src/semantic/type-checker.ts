@@ -9998,11 +9998,18 @@ export class TypeChecker {
     el: { name: string; value: Expression },
   ): boolean {
     const value = el.value;
-    if (
-      field.type.referenceKind !== "reference_to" ||
-      value.kind === "RefExpression" ||
-      (value.kind === "LiteralExpression" && value.literalType === "NULL")
-    ) {
+    if (field.type.referenceKind !== "reference_to") return false;
+    // REF(x) binds as a declaration's REF(x) initial value does, checked so
+    if (value.kind === "RefExpression") {
+      const errors = this.errors.length;
+      this.checkReferenceToInitializer(
+        field,
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+      return this.errors.length > errors;
+    }
+    if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
       return false;
     }
     this.addError(

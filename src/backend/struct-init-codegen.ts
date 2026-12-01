@@ -219,8 +219,9 @@ function generateStructInitializer(
     // A REFERENCE TO element given REF(x) is bound to x (NULL leaves it unbound)
     if (emitter.fieldIsReference?.(element.name, stTypeName) === true) {
       const value = element.value;
+      // The exact target type: never a converted temporary or a constant
       if (value.kind === "RefExpression") {
-        return `${member}.bind(${emitter.emitValue(value.operand)});`;
+        return `${member}.bind(static_cast<typename decltype(${member})::target_type&>(${emitter.emitValue(value.operand)}));`;
       }
       if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
         return `(void)${member};`;
