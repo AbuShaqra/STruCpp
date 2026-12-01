@@ -272,3 +272,47 @@ END_FUNCTION_BLOCK`),
     },
   );
 });
+
+describe.each(MODES)(
+  "a block named like a runtime function keeps a library METHOD of its name (%s)",
+  (_m, mode) => {
+    // Its class is emitted as LIMIT_, so LIMIT() is no constructor
+    const lib = library(
+      "lib13",
+      `INTERFACE I_L
+METHOD LIMIT : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_P
+METHOD LIMIT : INT
+  LIMIT := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+    );
+    const errs = (source: string): string[] =>
+      compile(source, { ...mode, libraries: [lib] }).errors.map(
+        (e) => e.message,
+      );
+
+    it("implementing a library interface METHOD", () => {
+      expect(
+        errs(`FUNCTION_BLOCK LIMIT IMPLEMENTS I_L
+METHOD LIMIT : INT
+  LIMIT := 7;
+END_METHOD
+END_FUNCTION_BLOCK`),
+      ).toEqual([]);
+    });
+
+    it("overriding a library METHOD", () => {
+      expect(
+        errs(`FUNCTION_BLOCK LIMIT EXTENDS FB_P
+METHOD LIMIT : INT
+  LIMIT := 7;
+END_METHOD
+END_FUNCTION_BLOCK`),
+      ).toEqual([]);
+    });
+  },
+);

@@ -47,6 +47,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
@@ -795,22 +796,30 @@ export class SemanticAnalyzer {
    */
   private validateMethodCppNames(ast: CompilationUnit): void {
     const { locals, libraryInterfaces } = astMethodOwners(ast);
-    const renaming = new MethodRenaming(locals, (upper) => {
-      const itf = libraryInterfaces.get(upper);
-      if (itf !== undefined) return itf;
-      const sym = this.symbolTables.lookupFunctionBlock(upper);
-      if (sym?.libraryName === undefined) return undefined;
-      const decl = sym.declaration;
-      return {
-        name: decl.name,
-        library: true,
-        methods: sym.libraryMethods?.() ?? [],
-        bases: [
-          ...(decl.extends !== undefined ? [decl.extends] : []),
-          ...(decl.implements ?? []),
-        ],
-      };
-    });
+    // A block named like a runtime function is emitted as NAME_ (pou-naming.ts)
+    const classCppName = (name: string): string =>
+      RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : name;
+    const renaming = new MethodRenaming(
+      locals,
+      (upper) => {
+        const itf = libraryInterfaces.get(upper);
+        if (itf !== undefined) return itf;
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        if (sym?.libraryName === undefined) return undefined;
+        const decl = sym.declaration;
+        return {
+          name: decl.name,
+          library: true,
+          methods: sym.libraryMethods?.() ?? [],
+          bases: [
+            ...(decl.extends !== undefined ? [decl.extends] : []),
+            ...(decl.implements ?? []),
+          ],
+        };
+      },
+      undefined,
+      classCppName,
+    );
     for (const conflict of renaming.conflicts()) {
       const ownerUpper = conflict.owner.name.toUpperCase();
       const methodUpper = conflict.method.toUpperCase();

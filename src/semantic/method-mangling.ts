@@ -77,14 +77,20 @@ export class MethodRenaming {
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
    * read only when some METHOD is renamed.
    */
+  /**
+   * `classCppName` gives a block's C++ class name where the AST does not yet
+   * carry it (a block named like a runtime function, before codegen renames it).
+   */
   constructor(
     locals: readonly MethodOwner[],
     private readonly lookup: MethodOwnerLookup,
     taken: () => ReadonlySet<string> = () => new Set(),
+    classCppName: (name: string) => string = (name) => name,
   ) {
     for (const owner of locals) this.local.set(bare(owner.name), owner);
     for (const owner of locals) {
       const upper = bare(owner.name);
+      if (classCppName(owner.name).toUpperCase() !== upper) continue;
       if (
         !owner.methods.some((m) => m.name.toUpperCase() === upper) &&
         !this.forwardsOwnName(owner)

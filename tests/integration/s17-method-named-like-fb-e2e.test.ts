@@ -212,6 +212,30 @@ const KEPT: Array<{
     source:
       "FUNCTION FB_X_ : INT\n  FB_X_ := 3;\nEND_FUNCTION\nFUNCTION_BLOCK FB_X\nMETHOD FB_X : INT\n  FB_X := 7;\nEND_METHOD\nMETHOD Use : INT\n  Use := FB_X_();\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR x : FB_X; R : INT; END_VAR\nR := x.FB_X() * 10 + x.Use();\nEND_PROGRAM\n",
   },
+  {
+    name: "n13_runtime_libslot",
+    expected: "77",
+    libs: [
+      [
+        "INTERFACE I_L\nMETHOD LIMIT : INT\nEND_METHOD\nEND_INTERFACE\nFUNCTION_BLOCK FB_P\nMETHOD LIMIT : INT\n  LIMIT := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+        "L13",
+      ],
+    ],
+    source:
+      "FUNCTION_BLOCK LIMIT IMPLEMENTS L13.I_L\nMETHOD LIMIT : INT\n  LIMIT := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR l : LIMIT; i : L13.I_L; R : INT; END_VAR\ni := l;\nR := i.LIMIT() * 10 + l.LIMIT();\nEND_PROGRAM\n",
+  },
+  {
+    name: "n14_runtime_libext",
+    expected: "17",
+    libs: [
+      [
+        "INTERFACE I_L\nMETHOD LIMIT : INT\nEND_METHOD\nEND_INTERFACE\nFUNCTION_BLOCK FB_P\nMETHOD LIMIT : INT\n  LIMIT := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
+        "L13",
+      ],
+    ],
+    source:
+      "FUNCTION_BLOCK LIMIT EXTENDS L13.FB_P\nMETHOD LIMIT : INT\n  LIMIT := 7;\nEND_METHOD\nEND_FUNCTION_BLOCK\nPROGRAM MAIN\nVAR l : LIMIT; p : L13.FB_P; R : INT; END_VAR\nR := p.LIMIT() * 10 + l.LIMIT();\nEND_PROGRAM\n",
+  },
 ];
 
 describe.skipIf(!hasGpp)("a METHOD named like its block — e2e", () => {
