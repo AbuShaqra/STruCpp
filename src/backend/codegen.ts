@@ -1615,6 +1615,8 @@ export class CodeGenerator {
       name === undefined ? undefined : WRAPPING_COMPUTE_TYPE[name];
     if (computed !== "DINT") return computed;
     if (expr.kind !== "BinaryExpression") {
+      // `-SHL(1, 40)` in a 64-bit target (markWideConstantShifts)
+      if (this.holdsWideConstantShift(expr)) return "LINT";
       return this.fitsDint(expr) ? computed : undefined;
     }
     const operands = [expr.left, expr.right];
@@ -1754,6 +1756,8 @@ export class CodeGenerator {
   private isPastDintLiteral(expr: Expression): boolean {
     // A folded untyped constant subexpression past DINT (`2147483647 + 1`)
     if (untypedIntegerConstant(expr, true)?.pastDint === true) return true;
+    // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts), or arithmetic on one
+    if (this.holdsWideConstantShift(expr)) return true;
     if (expr.kind === "ParenthesizedExpression") {
       return this.isPastDintLiteral(expr.expression);
     }
@@ -1769,6 +1773,32 @@ export class CodeGenerator {
     }
     const v = exactIntegerLiteralValue(expr.rawValue);
     return v !== undefined && (v > 2147483647n || v < -2147483648n);
+  }
+
+  /**
+   * `expr` is, or computes by + - * / MOD from, an untyped constant shift the
+   * type checker marked as shifted in 64 bits (markWideConstantShifts).
+   */
+  private holdsWideConstantShift(expr: Expression): boolean {
+    switch (expr.kind) {
+      case "FunctionCallExpression":
+        return expr.constantShiftType !== undefined;
+      case "ParenthesizedExpression":
+        return this.holdsWideConstantShift(expr.expression);
+      case "UnaryExpression":
+        return (
+          (expr.operator === "-" || expr.operator === "+") &&
+          this.holdsWideConstantShift(expr.operand)
+        );
+      case "BinaryExpression":
+        return (
+          ["+", "-", "*", "/", "MOD"].includes(expr.operator) &&
+          (this.holdsWideConstantShift(expr.left) ||
+            this.holdsWideConstantShift(expr.right))
+        );
+      default:
+        return false;
+    }
   }
 
   /** Runs `emit` with `pou` (and `owner`, for its methods) as the POU a fault site names. */
@@ -3127,7 +3157,7 @@ export class CodeGenerator {
         );
       });
     const { order, dependencies, configurationOf, programUsers } =
-      orderAllGlobals(ast);
+      orderAllGlobals(ast, this.fbInitPlan !== undefined);
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
@@ -5885,7 +5915,22 @@ export class CodeGenerator {
           }
         } else {
           const indices = this.indicesReadByBoundArguments(stmt);
-          if (indices.length > 0) {
+          if (indices === "value first") {
+            // The value runs before the index (as C++17 orders it): into a copy first
+            this.emit(`${indent}{`);
+            const inner = indent + this.options.indent;
+            const name = `__asv_${this.tempVarCounter++}`;
+            this.emit(
+              `${inner}const auto ${name} = strucpp::iec_snapshot(${this.generateExpression(stmt.value)});`,
+            );
+            this.argumentSnapshots.set(stmt.value, name);
+            try {
+              this.generateAssignmentStatement(stmt, inner);
+            } finally {
+              this.argumentSnapshots.delete(stmt.value);
+            }
+            this.emit(`${indent}}`);
+          } else if (indices.length > 0) {
             // ST reads the target's indices before the value's calls run
             this.emit(`${indent}{`);
             const inner = indent + this.options.indent;
@@ -7036,11 +7081,16 @@ export class CodeGenerator {
   }
 
   /**
-   * The non-constant indices of an element store target that read a root a
-   * call in the assigned value binds through an argument (`a[i] := FR(io :=
-   * i)`): read before the call, as by-copy arguments are (targetReadsCopiedRoot).
+   * How an element store target's non-constant indices are ordered against
+   * the assigned value's calls: all read first when one reads a root a call
+   * there binds through an argument (`a[i] := FR(io := i)`); else, when the
+   * value's calls or getters may change what an index reads (`a[g] :=
+   * FG()`, `b[fb.k] := fb.M()`, `a[FH()] := FG()`), "value first": the
+   * value into a copy, then the indices; else none.
    */
-  private indicesReadByBoundArguments(stmt: AssignmentStatement): Expression[] {
+  private indicesReadByBoundArguments(
+    stmt: AssignmentStatement,
+  ): Expression[] | "value first" {
     const target = stmt.target;
     if (target.kind !== "VariableExpression") return [];
     const indices = this.accessSteps(target).flatMap((st) =>
@@ -7049,7 +7099,7 @@ export class CodeGenerator {
         : [],
     );
     if (indices.length === 0) return [];
-    const bound = new Set<string>();
+    const argumentBound = new Set<string>();
     walkAST(stmt.value, (n) => {
       if (
         n.kind === "FunctionCallExpression" ||
@@ -7058,24 +7108,73 @@ export class CodeGenerator {
         for (const root of this.argumentBoundRoots(
           n as FunctionCallExpression | MethodCallExpression,
         )) {
-          bound.add(root);
+          argumentBound.add(root);
         }
       }
     });
-    if (bound.size === 0) return [];
-    const readsBound = (ix: Expression): boolean => {
-      let reads = false;
-      walkAST(ix, (n) => {
+    if (indices.some((ix) => this.indexMayChange(ix, argumentBound, false))) {
+      return indices;
+    }
+    const { bound, writes } = this.valueEffects(stmt.value);
+    if (bound.size === 0 && !writes) return [];
+    return indices.some((ix) => this.indexMayChange(ix, bound, writes))
+      ? "value first"
+      : [];
+  }
+
+  /**
+   * What the calls and PROPERTY getters in `value` may change: the roots
+   * they bind or whose instance a METHOD writes (callEffects), and whether
+   * any writes other state.
+   */
+  private valueEffects(value: Expression): {
+    bound: Set<string>;
+    writes: boolean;
+  } {
+    const bound = new Set<string>();
+    let writes = false;
+    walkAST(value, (n) => {
+      if (
+        n.kind === "FunctionCallExpression" ||
+        n.kind === "MethodCallExpression"
+      ) {
+        const e = this.callEffects(
+          n as FunctionCallExpression | MethodCallExpression,
+        );
+        for (const root of e.bound) bound.add(root);
+        if (e.writes) writes = true;
+      } else if (n.kind === "VariableExpression") {
         if (
-          n.kind === "VariableExpression" &&
-          bound.has((n as VariableExpression).name.toUpperCase())
+          this.propertyReadEffects(n as VariableExpression)?.writes === true
         ) {
+          writes = true;
+        }
+      }
+    });
+    return { bound, writes };
+  }
+
+  /** Index `ix` reads a root in `bound`, or anything (a variable or call) when `writes`. */
+  private indexMayChange(
+    ix: Expression,
+    bound: ReadonlySet<string>,
+    writes: boolean,
+  ): boolean {
+    let reads = false;
+    walkAST(ix, (n) => {
+      if (n.kind === "VariableExpression") {
+        if (writes || bound.has((n as VariableExpression).name.toUpperCase())) {
           reads = true;
         }
-      });
-      return reads;
-    };
-    return indices.some(readsBound) ? indices : [];
+      } else if (
+        writes &&
+        (n.kind === "FunctionCallExpression" ||
+          n.kind === "MethodCallExpression")
+      ) {
+        reads = true;
+      }
+    });
+    return reads;
   }
 
   /** The access steps of `v` after its root, in order. */
@@ -11683,6 +11782,12 @@ export class CodeGenerator {
     // An untyped constant shifted into a 64-bit target: as an LWORD (zero fill), then stored
     if (expr.constantShiftType !== undefined) {
       args[i] = `static_cast<LWORD_t>(${args[i]})`;
+      return;
+    }
+    // An untyped constant rotated in its target's width
+    if (expr.rotateWidth !== undefined) {
+      args[i] =
+        `static_cast<IEC_${expr.rotateWidth}>(static_cast<${expr.rotateWidth}_t>(${args[i]}))`;
       return;
     }
     const type = this.elementaryAliasBase(this.inferExprType(arg.value));

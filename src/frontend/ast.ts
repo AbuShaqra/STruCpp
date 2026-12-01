@@ -907,6 +907,8 @@ export interface FunctionCallExpression extends TypedNode {
   temporalWidenLeft?: string;
   /** Set by the type checker: the 64-bit type an untyped constant SHL/SHR is stored into; IN is shifted as an LWORD. */
   constantShiftType?: string;
+  /** Set by the type checker: the bit string an untyped constant ROL/ROR rotates in (its target's width). */
+  rotateWidth?: string;
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */
