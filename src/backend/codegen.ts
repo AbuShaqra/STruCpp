@@ -7068,7 +7068,9 @@ export class CodeGenerator {
         for (const root of e.bound) bound.add(root);
         if (e.writes) writes = true;
       } else if (n.kind === "VariableExpression") {
-        if (this.propertyReadEffects(n as VariableExpression)?.writes) {
+        if (
+          this.propertyReadEffects(n as VariableExpression)?.writes === true
+        ) {
           writes = true;
         }
       }
@@ -14440,7 +14442,9 @@ export class CodeGenerator {
     program: string | undefined,
   ): Expression[] {
     const indices = call.arguments.flatMap((a) =>
-      a.isOutput && a.name !== undefined && a.value.kind === "VariableExpression"
+      a.isOutput &&
+      a.name !== undefined &&
+      a.value.kind === "VariableExpression"
         ? this.accessSteps(a.value).flatMap((st) =>
             st.kind === "subscript"
               ? st.indices.filter((ix) => !this.isConstantExpression(ix))

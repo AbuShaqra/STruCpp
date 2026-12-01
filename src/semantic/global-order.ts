@@ -439,16 +439,11 @@ function placeFbInitReaders(
     for (const read of readsOf.get(reader) ?? []) {
       for (const [writer, stored] of initWritesOf) {
         if (writer === reader || !stored.has(read)) continue;
-        readers.set(reader, [
-          ...(readers.get(reader) ?? []),
-          { read, writer },
-        ]);
+        readers.set(reader, [...(readers.get(reader) ?? []), { read, writer }]);
       }
     }
   }
-  const placed = new Set(
-    [...readers.keys()].filter((r) => !needed.has(r)),
-  );
+  const placed = new Set([...readers.keys()].filter((r) => !needed.has(r)));
   let late = lateUsers(names, dependencies, initReads, uses);
   for (let changed = placed.size > 0; changed; ) {
     late = lateUsers(

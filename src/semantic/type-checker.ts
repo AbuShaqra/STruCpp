@@ -5961,7 +5961,8 @@ export class TypeChecker {
     if (
       bits === undefined ||
       bits === 16 ||
-      (BIT_STRING_BITS[name] === undefined && integerTypeRange(name) === undefined)
+      (BIT_STRING_BITS[name] === undefined &&
+        integerTypeRange(name) === undefined)
     ) {
       return;
     }
