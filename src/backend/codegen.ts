@@ -10265,6 +10265,26 @@ export class CodeGenerator {
     return upper;
   }
 
+  /** {@link stringAliasBase}, stopping at a POINTER TO or REFERENCE TO alias (no text). */
+  private comparedAliasBase(name: string): string {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        def.referenceKind !== "none"
+      ) {
+        return upper;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return upper;
+  }
+
   /**
    * Generate C++ for a binary expression.
    */
@@ -10372,7 +10392,7 @@ export class CodeGenerator {
               left,
               right,
               cppOp,
-              (name) => this.stringAliasBase(name),
+              (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;

@@ -6544,9 +6544,12 @@ export class TypeChecker {
     if (!COMPARISON_OPS.has(expr.operator)) return;
     if (this.refusedTemporalOperands.has(expr)) return;
     if (expr.comparesReferences === true) return;
-    const l = this.operandElementaryName(expr.left, scope);
-    const r = this.operandElementaryName(expr.right, scope);
-    if (l === undefined || r === undefined) return;
+    // A subrange compares as its base type
+    const ln = this.operandElementaryName(expr.left, scope);
+    const rn = this.operandElementaryName(expr.right, scope);
+    if (ln === undefined || rn === undefined) return;
+    const l = canonicalElementaryName(this.ordinalBase(ln));
+    const r = canonicalElementaryName(this.ordinalBase(rn));
     const kindOf = (k: string): string | undefined =>
       TEMPORAL_ANY_NAMES.has(k) ? SHORT_TEMPORAL_KIND[k] : undefined;
     const lk = kindOf(l);
@@ -10854,7 +10857,43 @@ export class TypeChecker {
         : (this.calledFunctionParameters(expr.functionName) ??
           methodParams ??
           this.libraryMethodParameters(expr, scope));
+    this.refusePositionalOutputValues(args, params, expr.functionName);
     this.capturePointerOutputs(args, params, fbType, scope);
+  }
+
+  /**
+   * A positional argument of a FUNCTION or METHOD call that lands on a
+   * VAR_OUTPUT (`F(5)` where the first parameter is an output) binds the
+   * output by reference: it needs a variable, not a literal or an expression.
+   */
+  private refusePositionalOutputValues(
+    args: readonly Argument[],
+    params: OutputParams | undefined,
+    callee: string,
+  ): void {
+    if (params === undefined || !args.some((a) => a.name === undefined)) {
+      return;
+    }
+    const claimed = new Set(
+      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
+    );
+    const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
+    let index = 0;
+    for (const arg of args) {
+      if (arg.name !== undefined) continue;
+      const param = free[index++];
+      if (param?.output !== true) continue;
+      const value = unparenthesized(arg.value);
+      if (value.kind === "VariableExpression") continue;
+      const what =
+        value.kind === "LiteralExpression" ? "a literal" : "an expression";
+      this.addError(
+        `Positional argument ${index} of '${callee}' lands on its VAR_OUTPUT '${param.name}', which needs a variable to store into, not ${what}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    }
   }
 
   /**
