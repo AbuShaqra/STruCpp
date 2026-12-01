@@ -212,6 +212,31 @@ END_PROGRAM
   });
 });
 
+describe("an address offset beside a typed 64-bit pointee", () => {
+  const src = `PROGRAM Main
+VAR x : INT := 3; lt : LTIME := LTIME#2ms; plt : POINTER TO LTIME; pi : POINTER TO INT; k : INT; k2 : INT; END_VAR
+plt := ADR(lt); pi := ADR(x);
+k := ADR(x) - ADR(x) + 0 * plt^;
+k2 := ADR(x) - ADR(x) + 0 * pi^;
+END_PROGRAM
+`;
+  const message =
+    "4:6: __XWORD gives a 64-bit address, which INT cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT";
+
+  it("warns by default (its C++ ran with p^ untyped)", () => {
+    expect(diags(src, MODES.def)).toEqual({
+      errors: [],
+      warnings: [`${message}${SOFT}`],
+    });
+  });
+
+  it("refuses it under iec-3 and --strict", () => {
+    for (const mode of [MODES.iec3, MODES.strict]) {
+      expect(diags(src, mode)).toEqual({ errors: [message], warnings: [] });
+    }
+  });
+});
+
 describe("comparison and selection functions of a date or time beside a number", () => {
   const src = `PROGRAM Main
 VAR x : INT := 3; li : LINT := 6; lt : LTIME; t : TIME; d : DATE; b : BOOL; r : LREAL;

@@ -11653,7 +11653,8 @@ export class TypeChecker {
    * --strict): a store between numbers, BOOL, bit strings and 64-bit date and
    * time kinds, such a condition, a CASE selector or ANY_NUM/ANY_BIT argument
    * of a 64-bit date and time kind, and a TIME result its C++ gives raw (a
-   * MOD, or beside a 64-bit date and time kind) stored in a number. Only
+   * MOD, or beside a 64-bit date and time kind) stored in a number, and an
+   * __XWORD such a pointee gives stored in a narrow integer. Only
    * errors the statement does not get with `p^` untyped are softened, and a
    * statement refused with `p^` untyped stays refused.
    */
@@ -11707,6 +11708,12 @@ export class TypeChecker {
           message,
         );
       if (m !== null) return long(m[1]!);
+      // `k := ADR(x) - ADR(x) + 0 * plt^`: the 64-bit pointee makes it an __XWORD
+      if (
+        /^__XWORD gives a 64-bit address, which \w+ cannot hold;/.test(message)
+      ) {
+        return true;
+      }
       m = /^Argument '\w+' of '\w+' expects ANY_(NUM|BIT|INT), got (\w+)$/.exec(
         message,
       );
