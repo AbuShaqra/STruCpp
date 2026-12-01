@@ -338,6 +338,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** A library STRUCT field's C++ name, where its archive records it renamed. */
+  libraryCppName?: string;
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
   address?: string;
   /**

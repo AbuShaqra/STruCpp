@@ -1022,6 +1022,8 @@ export class CodeGenerator {
   /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
   private libraryFBImplements: Map<string, string[]> = new Map();
   /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
+  /** `STRUCT.FIELD` (upper case) → the C++ name of a library STRUCT field its archive records renamed. */
+  private libraryFieldCppNames: Map<string, string> = new Map();
   private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
     new Map();
 
@@ -2133,7 +2135,7 @@ export class CodeGenerator {
     types: Array<{
       name: string;
       kind: string;
-      fields?: Array<{ name: string; type: string }>;
+      fields?: Array<{ name: string; type: string; cppName?: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
       subrangeLow?: string;
@@ -2149,6 +2151,15 @@ export class CodeGenerator {
           `${nameUpper}.${f.name.toUpperCase()}`,
           f.type,
         );
+      }
+      // A field its STRUCT renamed (a member named like a type): its C++ name
+      for (const f of t.fields ?? []) {
+        if (f.cppName !== undefined) {
+          this.libraryFieldCppNames.set(
+            `${nameUpper}.${f.name.toUpperCase()}`,
+            f.cppName,
+          );
+        }
       }
       if (t.kind === "alias" && typeof t.baseType === "string") {
         this.libraryAliasBases.set(nameUpper, t.baseType.toUpperCase());
@@ -15496,6 +15507,10 @@ export class CodeGenerator {
       .get(owner?.toUpperCase() ?? "")
       ?.get(fieldName.toUpperCase());
     if (recorded !== undefined) return recorded !== fieldName;
+    const field = this.libraryFieldCppNames.get(
+      `${(parentTypeName ?? "").toUpperCase()}.${fieldName.toUpperCase()}`,
+    );
+    if (field !== undefined) return field !== fieldName;
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
