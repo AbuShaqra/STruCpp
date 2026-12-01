@@ -8973,8 +8973,24 @@ export class TypeChecker {
               return false;
             }
           }
-          if (node.kind !== "VariableExpression") return;
-          const v = node as VariableExpression;
+          // ADR / REF of the reference itself: its own storage, as before
+          const operand =
+            node.kind === "RefExpression"
+              ? (node as RefExpression).operand
+              : node.kind === "FunctionCallExpression" &&
+                  ["ADR", "REF"].includes(
+                    (node as FunctionCallExpression).functionName.toUpperCase(),
+                  )
+                ? (node as FunctionCallExpression).arguments[0]?.value
+                : undefined;
+          const v =
+            operand?.kind === "VariableExpression"
+              ? operand
+              : node.kind === "VariableExpression"
+                ? (node as VariableExpression)
+                : undefined;
+          if (v === undefined) return;
+          delete v.keepsReference;
           const root = locals.get(v.name.toUpperCase());
           if (root === undefined) return;
           const path =
@@ -8982,7 +8998,13 @@ export class TypeChecker {
               ? this.unboundReferencePath(ast, fbs, root, v)
               : undefined;
           if (path === undefined) named.add(v.name.toUpperCase());
-          else reads.push({ item, v, path });
+          else if (
+            v === operand &&
+            path.split(".").length ===
+              1 + (v.accessChain?.length ?? v.fieldAccess.length)
+          ) {
+            v.keepsReference = true;
+          } else reads.push({ item, v, path });
           return false;
         });
       }

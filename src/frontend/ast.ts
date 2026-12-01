@@ -1043,6 +1043,12 @@ export interface VariableExpression extends TypedNode {
    * archive records its value: codegen compares the selector with it.
    */
   caseLibraryConstant?: true;
+  /**
+   * Set by the type checker on `x` of ADR(x) / REF(x) in a PROGRAM initial
+   * value when x is a never-bound REFERENCE TO: the reference's own storage
+   * is taken, as before.
+   */
+  keepsReference?: true;
 }
 
 /**

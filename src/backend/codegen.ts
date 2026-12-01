@@ -9591,6 +9591,14 @@ export class CodeGenerator {
    * Generate C++ for a variable expression.
    */
   private generateVariableExpression(expr: VariableExpression): string {
+    if (expr.keepsReference === true && !this.keepReferenceWrapper) {
+      this.keepReferenceWrapper = true;
+      try {
+        return this.generateVariableExpression(expr);
+      } finally {
+        this.keepReferenceWrapper = false;
+      }
+    }
     // A composite global bound by copy-in/copy-out to a VAR_IN_OUT or
     // VAR_OUTPUT: the call binds the temporary (hoistGlobalInOutCopies).
     const copyInTemp = this.globalInOutTemps.get(expr);
