@@ -124,7 +124,10 @@ import {
   typeShadowingMemberNames,
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
-import { MethodRenaming, methodRenamingOf } from "./method-mangling.js";
+import {
+  MethodRenaming,
+  methodRenamingOf,
+} from "../semantic/method-mangling.js";
 import {
   getTypeBits,
   getTypeCategory,

@@ -64,6 +64,11 @@ export class MethodRenaming {
   /** Upper-cased METHOD names a library records under another C++ name. */
   private readonly libraryRenamed = new Set<string>();
   private readonly local = new Map<string, MethodOwner>();
+  /** `OWNER.METHOD` → the library declaration it reaches and its recorded C++ name; null when none. */
+  private readonly libraryDeclarer = new Map<
+    string,
+    { cppName?: string | undefined } | null
+  >();
 
   constructor(
     locals: readonly MethodOwner[],
@@ -120,16 +125,21 @@ export class MethodRenaming {
    */
   cppName(owner: string | undefined, method: string, emitted: string): string {
     const upper = method.toUpperCase();
-    if (!this.renamed.has(upper) && !this.libraryRenamed.has(upper)) {
-      return emitted;
+    const known = owner !== undefined && this.ownerOf(owner) !== undefined;
+    if (known) {
+      const key = `${bare(owner)}.${upper}`;
+      let fromLibrary = this.libraryDeclarer.get(key);
+      if (fromLibrary === undefined) {
+        const found = this.declarers(owner, upper).find((d) => d.owner.library);
+        fromLibrary = found === undefined ? null : { cppName: found.cppName };
+        this.libraryDeclarer.set(key, fromLibrary);
+      }
+      if (fromLibrary !== null) return fromLibrary.cppName ?? emitted;
+      return this.renamed.has(upper) ? `${emitted}_` : emitted;
     }
-    if (owner !== undefined) {
-      const fromLibrary = this.declarers(owner, upper).find(
-        (d) => d.owner.library,
-      );
-      if (fromLibrary !== undefined) return fromLibrary.cppName ?? emitted;
-    }
-    return this.renamed.has(upper) ? `${emitted}_` : emitted;
+    return this.renamed.has(upper) || this.libraryRenamed.has(upper)
+      ? `${emitted}_`
+      : emitted;
   }
 
   /**
@@ -150,12 +160,15 @@ export class MethodRenaming {
         const library = found.find((d) => d.owner.library);
         if (library === undefined) continue;
         const fixed = (library.cppName ?? library.name).toUpperCase();
+        // Each declaration named as on its own chain
         const clash =
           fixed === bare(owner.name) ||
-          found.some((d) =>
-            d.owner.library
-              ? (d.cppName ?? d.name).toUpperCase() !== fixed
-              : (this.renamed.has(upper) ? `${upper}_` : upper) !== fixed,
+          found.some(
+            (d) =>
+              (d.owner.library
+                ? (d.cppName ?? d.name)
+                : this.cppName(d.owner.name, d.name, d.name)
+              ).toUpperCase() !== fixed,
           );
         if (clash) {
           out.push({
@@ -182,7 +195,10 @@ export function astMethodOwners(ast: CompilationUnit): {
     name: fb.name,
     library: false,
     methods: fb.methods,
-    bases: [...(fb.extends !== undefined ? [fb.extends] : []), ...(fb.implements ?? [])],
+    bases: [
+      ...(fb.extends !== undefined ? [fb.extends] : []),
+      ...(fb.implements ?? []),
+    ],
   }));
   const libraryInterfaces = new Map<string, MethodOwner>();
   for (const itf of ast.interfaces) {
