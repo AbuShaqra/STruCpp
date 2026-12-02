@@ -90,6 +90,24 @@ export function addressSource(
   }
 }
 
+/**
+ * The arguments of `call` that can be its result when it is SEL, MUX, MOVE,
+ * MIN, MAX or LIMIT (not a user FUNCTION of that name); undefined otherwise.
+ */
+export function passThroughArguments(
+  call: FunctionCallExpression,
+  userFunction: (name: string) => boolean = () => false,
+): Expression[] | undefined {
+  if (call.instance !== undefined) return undefined;
+  const name = call.functionName.toUpperCase();
+  const first = PASS_THROUGH[name];
+  if (first === undefined || userFunction(name)) return undefined;
+  return stripEnEno(call.arguments)
+    .slice(first)
+    .filter((a) => !a.isOutput)
+    .map((a) => a.value);
+}
+
 /** Comparisons: an address compared stays a valid operand. */
 const COMPARISONS = new Set(["=", "<>", "<", ">", "<=", ">="]);
 

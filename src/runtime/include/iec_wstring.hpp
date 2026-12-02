@@ -476,6 +476,18 @@ private:
     value_type value_;
 };
 
+/** A pointer's IECWString target as the IECWStringVar a VAR_IN_OUT binds (see iec_var_at in iec_var.hpp). */
+template<size_t MaxLen>
+inline IECWStringVar<MaxLen>& iec_var_at(IECWString<MaxLen>& target) noexcept {
+    static_assert(sizeof(IECWStringVar<MaxLen>) == sizeof(IECWString<MaxLen>), "IECWStringVar must have the layout of IECWString");
+    return reinterpret_cast<IECWStringVar<MaxLen>&>(target);
+}
+template<size_t MaxLen>
+inline IECWStringVar<MaxLen>& iec_var_at(IECWStringVar<MaxLen>& target) noexcept {
+    return target;
+}
+
+
 using WSTRING_VAR = IECWStringVar<254>;
 
 // Non-template alias for codegen: IEC_WSTRING = IECWStringVar<254>

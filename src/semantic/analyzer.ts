@@ -862,24 +862,37 @@ export class SemanticAnalyzer {
         this.symbolTables.lookupFunctionBlock(upper) !== undefined
       );
     };
-    const collisions = memberNameCollisions(ast, isUserDefinedType, (upper) => {
-      const sym = this.symbolTables.lookupFunctionBlock(upper);
-      if (sym?.libraryName === undefined) return undefined;
-      return {
-        members: [
-          ...sym.inputs,
-          ...sym.outputs,
-          ...sym.inouts,
-          ...sym.locals,
-          ...(sym.temps ?? []),
-        ].map((v) => ({ name: v.name, cppName: v.cppName })),
-        methods: (sym.libraryMethods?.() ?? []).map((m) => ({
-          name: m.name,
-          cppName: m.cppName,
-        })),
-        extends: sym.declaration.extends,
-      };
-    });
+    const renamedMethods = new Map<string, Set<string>>();
+    const collisions = memberNameCollisions(
+      ast,
+      isUserDefinedType,
+      (upper) => {
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        if (sym?.libraryName === undefined) return undefined;
+        return {
+          members: [
+            ...sym.inputs,
+            ...sym.outputs,
+            ...sym.inouts,
+            ...sym.locals,
+            ...(sym.temps ?? []),
+          ].map((v) => ({ name: v.name, cppName: v.cppName })),
+          methods: (sym.libraryMethods?.() ?? []).map((m) => ({
+            name: m.name,
+            cppName: m.cppName,
+          })),
+          extends: sym.declaration.extends,
+        };
+      },
+      renamedMethods,
+    );
+    if (renamedMethods.size > 0) {
+      ast.methodNameCollisions = Object.fromEntries(
+        [...renamedMethods].map(([owner, names]) => [owner, [...names]]),
+      );
+    } else {
+      delete ast.methodNameCollisions;
+    }
     if (collisions.size > 0) {
       ast.memberNameCollisions = Object.fromEntries(
         [...collisions].map(([scope, names]) => [scope, [...names]]),

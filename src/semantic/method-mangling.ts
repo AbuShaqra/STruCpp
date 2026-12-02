@@ -23,6 +23,10 @@
  * library declares cannot be renamed: {@link MethodRenaming.conflicts} reports
  * a block that would need it.
  *
+ * A METHOD whose written name a renamed member of its class takes (see
+ * member-mangling.ts, `memberNameCollisions`) is renamed the same way, with
+ * its slot.
+ *
  * Only the C++ name changes: diagnostics, debugger paths, fault messages and
  * manifests keep the name as written.
  */
@@ -77,13 +81,16 @@ export class MethodRenaming {
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
    * read only when some METHOD is renamed. `classCppName` gives a block's C++
    * class name where the AST does not yet carry it (a block named like a
-   * runtime function, before codegen renames it).
+   * runtime function, before codegen renames it). `forced` gives, per
+   * upper-cased block, METHODs renamed because a renamed member takes their
+   * name.
    */
   constructor(
     locals: readonly MethodOwner[],
     private readonly lookup: MethodOwnerLookup,
     taken: () => ReadonlySet<string> = () => new Set(),
     classCppName: (name: string) => string = (name) => name,
+    forced: Readonly<Record<string, readonly string[]>> = {},
   ) {
     for (const owner of locals) this.local.set(bare(owner.name), owner);
     for (const owner of locals) {
@@ -101,6 +108,19 @@ export class MethodRenaming {
         this.renamedRoots.set(upper, roots);
       }
       for (const r of this.roots(upper, upper)) roots.add(bare(r.name));
+    }
+    for (const [owner, methods] of Object.entries(forced)) {
+      for (const method of methods) {
+        const upper = method.toUpperCase();
+        const found = this.roots(owner, upper);
+        if (found.length === 0) continue;
+        let roots = this.renamedRoots.get(upper);
+        if (roots === undefined) {
+          roots = new Set();
+          this.renamedRoots.set(upper, roots);
+        }
+        for (const r of found) roots.add(bare(r.name));
+      }
     }
     // Every block or interface reaching a renamed root shares its slot
     for (const [method, roots] of this.renamedRoots) {
@@ -324,6 +344,8 @@ export function methodRenamingOf(
     locals,
     (upper) => libraryInterfaces.get(upper) ?? blocks.get(upper),
     () => takenNames(ast, archives),
+    undefined,
+    ast.methodNameCollisions,
   );
 }
 
