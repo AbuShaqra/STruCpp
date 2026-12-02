@@ -223,6 +223,8 @@ export interface MethodDeclaration extends ASTNode {
   renamedLocals?: Array<{ internal: string; name: string }>;
   /** Span of the method's name. */
   nameSpan?: SourceSpan;
+  /** A library's METHOD: the C++ name its manifest records, when not `name`. */
+  cppName?: string;
 }
 
 /**

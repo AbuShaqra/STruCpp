@@ -37,6 +37,7 @@ import {
   libraryDeclaredCppNames,
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
+import { methodRenamingOf } from "../semantic/method-mangling.js";
 import {
   mangledMemberName,
   memberFunctionNamesByFB,
@@ -589,8 +590,11 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
   return temps.length > 0 ? { temps } : {};
 }
 
-/** A method of a library FB for the manifest: its signature, no body. */
-function serializeMethod(method: MethodDeclaration): LibraryMethodEntry {
+/** A method of a library FB for the manifest: its signature, no body, and its C++ name when another. */
+function serializeMethod(
+  method: MethodDeclaration,
+  cppName?: string,
+): LibraryMethodEntry {
   const parameters = method.varBlocks.flatMap((block) => {
     const direction = parameterDirection(block.blockType);
     if (direction === undefined) return [];
@@ -610,6 +614,7 @@ function serializeMethod(method: MethodDeclaration): LibraryMethodEntry {
   });
   return {
     name: method.name,
+    ...(cppName !== undefined && cppName !== method.name ? { cppName } : {}),
     ...(method.returnType
       ? { returnType: serializeVarType(method.name, method.returnType) }
       : {}),
@@ -1176,6 +1181,15 @@ export function compileLibrary(
 
   const headerFileName = `${options.name}.hpp`;
 
+  // METHOD C++ names, as codegen gave them in the emitted compile
+  const methodNames = methodRenamingOf(emitted.ast, options.dependencies ?? []);
+  const methodCppName = (owner: string, method: string): string =>
+    methodNames.cppName(
+      renamed.get(owner.toUpperCase()) ?? owner,
+      method,
+      method,
+    );
+
   // Mangling inputs, computed once against THIS compilation unit — the only
   // place that knows which of its type names are user-defined and which
   // member functions each block's class has. See serializeLocal(). The
@@ -1254,7 +1268,7 @@ export function compileLibrary(
               methods: fb.methods
                 .filter((m) => m.fromAccessor !== true)
                 .map((m) => ({
-                  ...serializeMethod(m),
+                  ...serializeMethod(m, methodCppName(fb.name, m.name)),
                   ...recordedEffects(
                     result.pouEffects,
                     `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
@@ -1391,7 +1405,9 @@ export function compileLibrary(
                   ...(itf.extends !== undefined && itf.extends.length > 0
                     ? { extends: [...itf.extends] }
                     : {}),
-                  methods: itf.methods.map(serializeMethod),
+                  methods: itf.methods.map((m) =>
+                    serializeMethod(m, methodCppName(itf.name, m.name)),
+                  ),
                   ...(itf.properties.length > 0
                     ? { properties: itf.properties.map(serializeProperty) }
                     : {}),

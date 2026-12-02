@@ -71,6 +71,7 @@ export class TestCodeGenerator extends CodeGenerator {
    */
   initFromAST(ast: CompilationUnit): void {
     this.ast = ast;
+    this.methodRenaming = undefined;
     // Interfaces first — needed for FB interface method name resolution
     for (const iface of ast.interfaces) {
       this.knownInterfaceTypes.add(iface.name.toUpperCase());

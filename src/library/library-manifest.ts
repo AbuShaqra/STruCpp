@@ -163,6 +163,8 @@ export interface LibraryVarType {
 export interface LibraryMethodEntry {
   /** Method name */
   name: string;
+  /** The C++ name, when it is not `name`: a METHOD named like a block or interface that has it (`NAME_`, see method-mangling.ts). Absent in older archives. */
+  cppName?: string;
   /** Effects beyond the parameters (see LibraryEffects). */
   effects?: LibraryEffects;
   /** Return type (its `name` is the method's); absent for a method without one. */
