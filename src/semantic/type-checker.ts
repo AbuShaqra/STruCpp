@@ -6981,7 +6981,11 @@ export class TypeChecker {
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
     this.markPointerZeroArguments(pointerInputs, expr.arguments);
     this.refuseIntegerPointerArguments(pointerInputs, expr.arguments, scope);
-    this.validateStructArguments(inputs, expr.arguments);
+    // A library FUNCTION's STRUCT inputs too
+    this.validateStructArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+    );
     this.validateEnumArguments(inputs, expr.arguments);
     this.validateReferenceToArguments(inputs, expr.arguments, scope);
     this.validateInOutArguments(
@@ -14351,6 +14355,16 @@ export class TypeChecker {
   }
 
   /** A STRUCT (or UNION) TYPE of this unit. */
+  /** A library STRUCT (not a UNION) whose archive records its fields, no TYPE here hiding it. */
+  private isLibraryStructType(name: string): boolean {
+    const upper = name.toUpperCase();
+    if (this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true) {
+      return false;
+    }
+    const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+    return def?.kind === "StructDefinition" && def.isUnion !== true;
+  }
+
   private isStructType(name: string): boolean {
     const upper = name.toUpperCase();
     return (
@@ -14449,9 +14463,12 @@ export class TypeChecker {
       ) {
         return;
       }
+      // A STRUCT this compile declares, or a library's whose archive records its fields
+      const isStruct = (name: string): boolean =>
+        this.isStructType(name) || this.isLibraryStructType(name);
       if (
-        !this.isStructType(this.aliasTarget(source)) ||
-        !this.isStructType(this.aliasTarget(target))
+        !isStruct(this.aliasTarget(source)) ||
+        !isStruct(this.aliasTarget(target))
       ) {
         return;
       }

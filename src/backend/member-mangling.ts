@@ -315,8 +315,9 @@ export function collisionsIn(
  * renamed in turn (`START__`) in the scope declaring it, so the search
  * repeats until nothing new is found. A scope is a block with what it
  * inherits (a library's recorded C++ names), its METHODs and VAR_EXTERNALs; a
- * METHOD's or FUNCTION's own variables beside those; a STRUCT's fields. A
- * library's names, METHODs, globals and parameters are never renamed here, and
+ * METHOD's or FUNCTION's own variables and parameters beside those (a
+ * parameter is renamed in the signature only: calls bind it by position); a
+ * STRUCT's fields. A library's names, METHODs and globals are never renamed here, and
  * two variables of one written name are a redeclaration, left alone. The
  * analyzer records the result on the unit; every emitter reads it for the
  * scope it emits ({@link collisionsIn}).
@@ -361,6 +362,23 @@ export function memberNameCollisions(
           cpp: cppOf(scope, n, d.type.name, functions),
           scope,
         })),
+      );
+  const isParameter = (t: string): boolean =>
+    t === "VAR_INPUT" || t === "VAR_OUTPUT" || t === "VAR_IN_OUT";
+  // A parameter keeps its name but for one named like its user type
+  const parameters = (scope: string, varBlocks: readonly VarBlock[]): Entry[] =>
+    varBlocks
+      .filter((b) => isParameter(b.blockType))
+      .flatMap((b) => b.declarations)
+      .flatMap((d) =>
+        d.names.map((n) => {
+          const upper = n.toUpperCase();
+          const renamed =
+            (isUserDefinedType(d.type.name) &&
+              upper === d.type.name.toUpperCase()) ||
+            collisions.get(scope)?.has(upper) === true;
+          return { written: upper, cpp: renamed ? `${upper}_` : upper, scope };
+        }),
       );
   const fixed = (names: readonly string[]): Entry[] =>
     names.map((n) => ({ written: n.toUpperCase(), cpp: n.toUpperCase() }));
@@ -446,7 +464,10 @@ export function memberNameCollisions(
     let grew = false;
     for (const m of methods) {
       const scope = collisionScope(owner, m.name);
-      const own = declared(scope, m.varBlocks, isLocal, undefined);
+      const own = [
+        ...declared(scope, m.varBlocks, isLocal, undefined),
+        ...parameters(scope, m.varBlocks),
+      ];
       if (scan(own, [...members, ...externals(m.varBlocks)])) grew = true;
     }
     return grew;
@@ -482,7 +503,10 @@ export function memberNameCollisions(
     }
     for (const fn of ast.functions) {
       const upper = fn.name.toUpperCase();
-      const own = declared(upper, fn.varBlocks, isLocal, undefined);
+      const own = [
+        ...declared(upper, fn.varBlocks, isLocal, undefined),
+        ...parameters(upper, fn.varBlocks),
+      ];
       if (scan(own, externals(fn.varBlocks))) grew = true;
     }
     for (const t of ast.types) {

@@ -615,4 +615,54 @@ END_PROGRAM`,
     );
     expect(out).toBe("1 12 4");
   });
+
+  it("a METHOD or FUNCTION parameter written as a renamed member's or local's name: named, positional, through an interface and a derived block", () => {
+    const out = build(
+      `TYPE S3 : STRUCT v : INT := 1; END_STRUCT; END_TYPE
+INTERFACE I
+METHOD MA : INT
+VAR_INPUT start__ : INT; k : INT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK A IMPLEMENTS I
+VAR start : INT := 1; start_ : INT := 2; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+METHOD MA : INT
+VAR_INPUT start__ : INT; k : INT; END_VAR
+MA := start_ * 100 + start__ + k * 1000;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B EXTENDS A
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK P
+VAR start : INT := 1; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+METHOD MP : INT
+VAR_INPUT start_ : INT; END_VAR
+MP := start * 100 + start_;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : DINT
+VAR_INPUT s3_ : INT; END_VAR
+VAR a : S3; s3 : INT := 2; END_VAR
+F := a.v * 100 + s3 * 10 + s3_;
+END_FUNCTION
+PROGRAM MAIN
+VAR R1, R2, R3, R4, R5, R6, R7 : DINT; a : A; b : B; i : I; p : P; END_VAR
+R1 := a.MA(start__ := 7, k := 0);
+R2 := a.MA(8, 1);
+i := a; R3 := i.MA(k := 2, start__ := 9);
+R4 := i.MA(3, 0);
+R5 := F(s3_ := 5) * 10 + F(6);
+i := b; R6 := i.MA(start__ := 1, k := 0) + b.MA(2, 0);
+R7 := p.MP(start_ := 7);
+END_PROGRAM`,
+      members("R1", "R2", "R3", "R4", "R5", "R6", "R7"),
+    );
+    expect(out).toBe("207 1208 2209 203 1376 403 107");
+  });
 });

@@ -3757,11 +3757,17 @@ export class CodeGenerator {
       )
       .flatMap((b) =>
         b.declarations.flatMap((d) =>
-          d.names.map((n) => this.paramCppName(n, d.type.name)),
+          d.names.map((n) =>
+            this.paramCppName(
+              n,
+              d.type.name,
+              collisionScope(owner, method.name),
+            ),
+          ),
         ),
       );
     const name = this.methodCppName(owner, method.name);
-    return `    ${returnType} ${name}(${this.generateMethodParamList(method)}) override { return ${owner}::${name}(${args.join(", ")}); }`;
+    return `    ${returnType} ${name}(${this.generateMethodParamList(method, owner)}) override { return ${owner}::${name}(${args.join(", ")}); }`;
   }
 
   /**
@@ -3901,9 +3907,15 @@ export class CodeGenerator {
    * A parameter's C++ name: `MyS_` when it is named like its user type (`MyS : MyS`),
    * as enterScope renames it in the body; else its name.
    */
-  private paramCppName(name: string, typeName: string): string {
-    return this.isUserDefinedType(typeName) &&
-      name.toUpperCase() === typeName.toUpperCase()
+  private paramCppName(
+    name: string,
+    typeName: string,
+    /** The METHOD's or FUNCTION's collision scope (collisionScope, member-mangling.ts). */
+    scope?: string,
+  ): string {
+    return (this.isUserDefinedType(typeName) &&
+      name.toUpperCase() === typeName.toUpperCase()) ||
+      collisionsIn(this.ast, scope)?.has(name.toUpperCase()) === true
       ? `${name}_`
       : name;
   }
@@ -3922,7 +3934,7 @@ export class CodeGenerator {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
             params.push(
-              `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`,
+              `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, func.name)}`,
             );
           }
         }
@@ -3932,12 +3944,12 @@ export class CodeGenerator {
             // VLA types (ArrayView) are already reference-like; others need &
             if (decl.type.name.startsWith("__VLA_")) {
               params.push(
-                `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`,
+                `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, func.name)}`,
               );
             } else {
               // A STRING(n) keeps its length: the argument binds when it has it.
               params.push(
-                `${this.inOutParamType(decl.type)}& ${this.paramCppName(name, decl.type.name)}`,
+                `${this.inOutParamType(decl.type)}& ${this.paramCppName(name, decl.type.name, func.name)}`,
               );
             }
           }
@@ -3949,8 +3961,8 @@ export class CodeGenerator {
             // An ARRAY[*] is a view of the bound array, passed by value.
             params.push(
               VLA_TYPE_NAME.test(decl.type.name)
-                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`
-                : `${this.mapTypeRefToCpp(this.byRefParamTypeRef(decl.type))}& ${this.paramCppName(name, decl.type.name)}`,
+                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, func.name)}`
+                : `${this.mapTypeRefToCpp(this.byRefParamTypeRef(decl.type))}& ${this.paramCppName(name, decl.type.name, func.name)}`,
             );
           }
         }
@@ -4277,7 +4289,10 @@ export class CodeGenerator {
         const returnType = method.returnType
           ? this.mapTypeRefToCpp(method.returnType)
           : "void";
-        const params = this.generateMethodParamList(method);
+        const params = this.generateMethodParamList(
+          method,
+          owner ?? this.memberScope,
+        );
 
         // Build declaration with appropriate specifiers
         let prefix: string;
@@ -4317,14 +4332,20 @@ export class CodeGenerator {
    * Generate parameter list string for a method declaration.
    * VAR_INPUT, VAR_OUTPUT (by ref), VAR_IN_OUT (by ref) become C++ params.
    */
-  private generateMethodParamList(method: MethodDeclaration): string {
+  private generateMethodParamList(
+    method: MethodDeclaration,
+    /** The block or PROGRAM declaring it, for its parameters' C++ names. */
+    owner?: string,
+  ): string {
+    const scope =
+      owner === undefined ? undefined : collisionScope(owner, method.name);
     const params: string[] = [];
     for (const block of method.varBlocks) {
       if (block.blockType === "VAR_INPUT") {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
             params.push(
-              `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`,
+              `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, scope)}`,
             );
           }
         }
@@ -4335,8 +4356,8 @@ export class CodeGenerator {
             // STRING(n) keeps its length: the argument binds when it has it.
             params.push(
               VLA_TYPE_NAME.test(decl.type.name)
-                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`
-                : `${this.inOutParamType(decl.type)}& ${this.paramCppName(name, decl.type.name)}`,
+                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, scope)}`
+                : `${this.inOutParamType(decl.type)}& ${this.paramCppName(name, decl.type.name, scope)}`,
             );
           }
         }
@@ -4346,8 +4367,8 @@ export class CodeGenerator {
             // An ARRAY[*] is a view of the bound array, passed by value
             params.push(
               VLA_TYPE_NAME.test(decl.type.name)
-                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name)}`
-                : `${this.mapTypeRefToCpp(this.byRefParamTypeRef(decl.type))}& ${this.paramCppName(name, decl.type.name)}`,
+                ? `${this.mapTypeRefToCpp(decl.type)} ${this.paramCppName(name, decl.type.name, scope)}`
+                : `${this.mapTypeRefToCpp(this.byRefParamTypeRef(decl.type))}& ${this.paramCppName(name, decl.type.name, scope)}`,
             );
           }
         }
@@ -4404,7 +4425,10 @@ export class CodeGenerator {
     const returnType = method.returnType
       ? this.mapTypeRefToCpp(method.returnType)
       : "void";
-    const params = this.generateMethodParamList(method);
+    const params = this.generateMethodParamList(
+      method,
+      owner ?? this.currentProgramName ?? className,
+    );
 
     this.emitLineDirective(method.sourceSpan.startLine);
     const implLine = this.currentLine;
@@ -14255,7 +14279,8 @@ export class CodeGenerator {
             (this.isUserDefinedType(decl.type.name) &&
               name.toUpperCase() === cppType.toUpperCase()) ||
             (isParameter
-              ? this.currentFBImplementedMethods.has(name.toUpperCase())
+              ? this.currentFBImplementedMethods.has(name.toUpperCase()) ||
+                stackCollisions?.has(name.toUpperCase()) === true
               : needsMemberMangling(name, decl.type.name, {
                   isUserDefinedType: (t) => this.isUserDefinedType(t),
                   shadowingNames: this.shadowingNames(),

@@ -641,3 +641,98 @@ END_FUNCTION_BLOCK`,
     },
   );
 });
+
+describe("a METHOD or FUNCTION parameter written as a renamed member's name", () => {
+  it.each([MODES[0]!, MODES[2]!])(
+    "is renamed in the signature and body only (%s)",
+    (_mode, options) => {
+      const r = run(
+        `FUNCTION_BLOCK A
+VAR start : INT := 1; start_ : INT := 2; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+METHOD MA : INT
+VAR_INPUT start__ : INT; END_VAR
+MA := start_ * 100 + start__;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR r : INT; a : A; END_VAR
+r := a.MA(start__ := 7) + a.MA(8);
+END_PROGRAM`,
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.cpp).toContain("MA(IEC_INT START___)");
+      expect(r.cpp).toContain("A_.MA(7)");
+      expect(r.cpp).toContain("A_.MA(8)");
+    },
+  );
+
+  it("iec-3 refuses the names themselves, as before", () => {
+    const r = run(
+      `FUNCTION_BLOCK P
+VAR start : INT := 1; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+METHOD MP : INT
+VAR_INPUT start_ : INT; END_VAR
+MP := start + start_;
+END_METHOD
+END_FUNCTION_BLOCK`,
+      MODES[1]![1],
+    );
+    expect(r.errors).toEqual([
+      "Identifier 'start_' is not allowed in IEC 61131-3 Ed. 3: an identifier may not end with an underscore; rename it",
+    ]);
+  });
+});
+
+describe("a STRUCT argument for a library STRUCT parameter", () => {
+  const LIB = `TYPE LB : STRUCT z : DINT := 11; END_STRUCT; END_TYPE
+TYPE LS EXTENDS LB : STRUCT a : INT := 3; END_STRUCT; END_TYPE
+FUNCTION LF : DINT
+VAR_INPUT p : LS; END_VAR
+LF := p.a * 100 + p.z;
+END_FUNCTION`;
+  const SOURCE = (types: string, args: string): string => `${types}
+FUNCTION UF : DINT
+VAR_INPUT p : L1.LS; END_VAR
+UF := p.a;
+END_FUNCTION
+PROGRAM MAIN
+VAR r : DINT; m : MS; lb : L1.LB; ls : L1.LS; END_VAR
+${args}
+END_PROGRAM`;
+  it.each(MODES)(
+    "a STRUCT derived from it, or another STRUCT, is refused as with a user base (%s)",
+    (_mode, options) => {
+      const lib = library(LIB, "l1");
+      const derived = run(
+        SOURCE(
+          "TYPE MS EXTENDS L1.LS : STRUCT c : INT := 7; END_STRUCT; END_TYPE",
+          "r := UF(m) + L1.LF(p := m);",
+        ),
+        options,
+        [lib],
+      );
+      const why =
+        "Cannot assign MS to parameter 'p' of type LS: a structured variable is assignment-compatible only with the same type (MS EXTENDS LS)";
+      expect(derived.errors).toEqual([why, why]);
+      const other = run(
+        SOURCE(
+          "TYPE MS : STRUCT c : INT := 7; END_STRUCT; END_TYPE",
+          "r := UF(m) + L1.LF(lb) + L1.LF(ls) + UF(p := ls);",
+        ),
+        options,
+        [lib],
+      );
+      expect(other.errors).toEqual([
+        "Cannot assign MS to parameter 'p' of type LS",
+        "Cannot assign LB to parameter 'p' of type LS",
+      ]);
+    },
+  );
+});
