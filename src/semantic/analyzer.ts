@@ -880,8 +880,13 @@ export class SemanticAnalyzer {
         extends: sym.declaration.extends,
       };
     });
-    if (collisions.size > 0) ast.memberNameCollisions = [...collisions];
-    else delete ast.memberNameCollisions;
+    if (collisions.size > 0) {
+      ast.memberNameCollisions = Object.fromEntries(
+        [...collisions].map(([scope, names]) => [scope, [...names]]),
+      );
+    } else {
+      delete ast.memberNameCollisions;
+    }
   }
 
   /**

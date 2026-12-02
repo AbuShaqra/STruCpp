@@ -95,6 +95,12 @@ export interface MemberManglingContext {
   shadowingNames?: ReadonlySet<string> | undefined;
 
   /**
+   * Upper-cased names of the declaring scope written as another variable's
+   * renamed C++ name ({@link memberNameCollisions}); omitted where none.
+   */
+  collisions?: ReadonlySet<string> | undefined;
+
+  /**
    * The C++ name of a member's type, where the unit emits the type under
    * another name than declared; omitted where the names are already C++ names.
    */
@@ -204,7 +210,6 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     for (const decl of type.definition.fields) addDecl(scope, decl);
     scopes.push(scope);
   }
-  for (const name of ast.memberNameCollisions ?? []) result.add(name);
   for (const scope of scopes) {
     for (const entry of scope) {
       const name = entry.name;
@@ -255,6 +260,9 @@ export function needsMemberMangling(
   // declaration: the member would hide the type there.
   if (ctx.shadowingNames?.has(upperMember) === true) return true;
 
+  // Written as another variable's renamed name in its scope
+  if (ctx.collisions?.has(upperMember) === true) return true;
+
   return ctx.memberFunctions?.has(upperMember) === true;
 }
 
@@ -279,69 +287,117 @@ export interface LibraryMemberNames {
 }
 
 /**
- * Upper-cased member names written exactly as the C++ name another member or
- * METHOD of the same class gets by renaming (`start_` beside `start` renamed
- * `START_`, own or inherited, a library's member or METHOD included): C++
- * would declare one name twice or hide the other. Each is renamed in turn
- * (`START__`), so the search repeats until no new name is found. Two members
- * of one written name are a redeclaration, reported elsewhere, and are left
- * alone. The analyzer records the result on the unit, and
- * {@link typeShadowingMemberNames} adds it, so every emitter agrees.
+ * The key {@link memberNameCollisions} files a scope's renamed names under: a
+ * FUNCTION_BLOCK, PROGRAM, STRUCT or FUNCTION by its name, a METHOD's own
+ * variables by `OWNER.METHOD` (upper-cased).
+ */
+export function collisionScope(owner: string, method?: string): string {
+  return method === undefined
+    ? owner.toUpperCase()
+    : `${owner.toUpperCase()}.${method.toUpperCase()}`;
+}
+
+/** The names {@link memberNameCollisions} renamed in `scope` (see {@link collisionScope}). */
+export function collisionsIn(
+  ast: CompilationUnit | undefined,
+  scope: string | undefined,
+): ReadonlySet<string> | undefined {
+  if (ast === undefined || scope === undefined) return undefined;
+  const names = ast.memberNameCollisions?.[scope.toUpperCase()];
+  return names === undefined ? undefined : new Set(names);
+}
+
+/**
+ * Per scope, the upper-cased variables written exactly as the C++ name another
+ * variable or METHOD there gets by renaming (`start_` beside an input `start`
+ * emitted `START_` because of a METHOD `start`): C++ would declare one name
+ * twice, or one would hide the other. The one keeping its written name is
+ * renamed in turn (`START__`) in the scope declaring it, so the search
+ * repeats until nothing new is found. A scope is a block with what it
+ * inherits (a library's recorded C++ names), its METHODs and VAR_EXTERNALs; a
+ * METHOD's or FUNCTION's own variables beside those; a STRUCT's fields. A
+ * library's names, METHODs, globals and parameters are never renamed here, and
+ * two variables of one written name are a redeclaration, left alone. The
+ * analyzer records the result on the unit; every emitter reads it for the
+ * scope it emits ({@link collisionsIn}).
  */
 export function memberNameCollisions(
   ast: CompilationUnit,
   isUserDefinedType: (typeName: string) => boolean,
   libraryBlock: (upper: string) => LibraryMemberNames | undefined,
-): Set<string> {
-  const collisions = new Set<string>();
-  const base = typeShadowingMemberNames({ ...ast, memberNameCollisions: [] });
+): Map<string, Set<string>> {
+  const collisions = new Map<string, Set<string>>();
+  const shadowingNames = typeShadowingMemberNames(ast);
   const memberFunctions = memberFunctionNamesByFB(ast);
   const blocks = new Map(
     ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
   );
-  /** A member or METHOD: as written, its C++ name, and whether that name is fixed here. */
-  type Entry = { written: string; cpp: string; fixed?: true };
-  const ownMembers = (
-    owner: string,
+  /** A name as written, its C++ name, and the scope that may rename it (none: fixed). */
+  type Entry = { written: string; cpp: string; scope?: string };
+  const cppOf = (
+    scope: string,
+    name: string,
+    typeName: string,
+    functions: ReadonlySet<string> | undefined,
+  ): string =>
+    mangledMemberName(name, typeName, {
+      isUserDefinedType,
+      shadowingNames,
+      memberFunctions: functions,
+      collisions: collisions.get(scope),
+    }).toUpperCase();
+  const declared = (
+    scope: string,
     varBlocks: readonly VarBlock[],
-    shadowingNames: ReadonlySet<string>,
+    keep: (blockType: string) => boolean,
+    functions: ReadonlySet<string> | undefined,
   ): Entry[] =>
     varBlocks
-      .filter((b) => b.blockType !== "VAR_EXTERNAL")
+      .filter((b) => keep(b.blockType))
       .flatMap((b) => b.declarations)
       .flatMap((d) =>
         d.names.map((n) => ({
           written: n.toUpperCase(),
-          cpp: mangledMemberName(n, d.type.name, {
-            isUserDefinedType,
-            shadowingNames,
-            memberFunctions: memberFunctions.get(owner.toUpperCase()),
-          }).toUpperCase(),
+          cpp: cppOf(scope, n, d.type.name, functions),
+          scope,
         })),
       );
-  // A METHOD of this unit renamed in C++ takes a name no member has (method-mangling.ts)
-  const ownMethods = (methods: readonly MethodDeclaration[]): Entry[] =>
-    methods.map((m) => ({
-      written: m.name.toUpperCase(),
-      cpp: m.name.toUpperCase(),
-      fixed: true,
-    }));
-  /** The members and METHODs of `owner`'s bases, nearest first. */
-  const inherited = (
-    first: string | undefined,
-    shadowingNames: ReadonlySet<string>,
-  ): Entry[] => {
+  const fixed = (names: readonly string[]): Entry[] =>
+    names.map((n) => ({ written: n.toUpperCase(), cpp: n.toUpperCase() }));
+  const externals = (varBlocks: readonly VarBlock[]): Entry[] =>
+    fixed(
+      varBlocks
+        .filter((b) => b.blockType === "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names)),
+    );
+  const isMember = (t: string): boolean => t !== "VAR_EXTERNAL";
+  const isLocal = (t: string): boolean =>
+    t !== "VAR_EXTERNAL" &&
+    t !== "VAR_INST" &&
+    t !== "VAR_INPUT" &&
+    t !== "VAR_OUTPUT" &&
+    t !== "VAR_IN_OUT";
+  /** What a block holds as members: its own, its bases' (nearest first), its METHODs and VAR_EXTERNALs. */
+  const classEntries = (name: string): Entry[] => {
     const out: Entry[] = [];
     const seen = new Set<string>();
-    let name = first;
-    while (name !== undefined && !seen.has(name.toUpperCase())) {
-      const upper = name.toUpperCase();
+    let current: string | undefined = name;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      const upper = current.toUpperCase();
       seen.add(upper);
       const user = blocks.get(upper);
       if (user !== undefined) {
-        out.push(...ownMembers(user.name, user.varBlocks, shadowingNames));
-        out.push(...ownMethods(user.methods));
-        name = user.extends;
+        out.push(
+          ...declared(
+            upper,
+            user.varBlocks,
+            isMember,
+            memberFunctions.get(upper),
+          ),
+          ...fixed(user.methods.map((m) => m.name)),
+          ...externals(user.varBlocks),
+        );
+        current = user.extends;
         continue;
       }
       const library = libraryBlock(upper);
@@ -350,10 +406,9 @@ export function memberNameCollisions(
         out.push({
           written: m.name.toUpperCase(),
           cpp: (m.cppName ?? m.name).toUpperCase(),
-          fixed: true,
         });
       }
-      name = library.extends;
+      current = library.extends;
     }
     return out;
   };
@@ -365,44 +420,82 @@ export function memberNameCollisions(
       for (const o of all) {
         if (o === e || o.cpp !== e.cpp || o.written === e.written) continue;
         const plain =
-          e.cpp === e.written && e.fixed !== true
+          e.cpp === e.written && e.scope !== undefined
             ? e
-            : o.cpp === o.written && o.fixed !== true
+            : o.cpp === o.written && o.scope !== undefined
               ? o
               : undefined;
-        if (plain === undefined || collisions.has(plain.written)) continue;
-        collisions.add(plain.written);
+        if (plain?.scope === undefined) continue;
+        let names = collisions.get(plain.scope);
+        if (names === undefined) {
+          names = new Set();
+          collisions.set(plain.scope, names);
+        }
+        if (names.has(plain.written)) continue;
+        names.add(plain.written);
         grew = true;
       }
     }
     return grew;
   };
+  const methodLocals = (
+    owner: string,
+    methods: readonly MethodDeclaration[],
+    members: Entry[],
+  ): boolean => {
+    let grew = false;
+    for (const m of methods) {
+      const scope = collisionScope(owner, m.name);
+      const own = declared(scope, m.varBlocks, isLocal, undefined);
+      if (scan(own, [...members, ...externals(m.varBlocks)])) grew = true;
+    }
+    return grew;
+  };
   for (let round = 0; round < 8; round++) {
-    const shadowingNames = new Set([...base, ...collisions]);
     let grew = false;
     for (const fb of ast.functionBlocks) {
-      const own = ownMembers(fb.name, fb.varBlocks, shadowingNames);
-      const others = [
-        ...ownMethods(fb.methods),
-        ...inherited(fb.extends, shadowingNames),
-      ];
-      if (scan(own, others)) {
+      const all = classEntries(fb.name);
+      const upper = fb.name.toUpperCase();
+      const own = all.filter((e) => e.scope === upper);
+      if (
+        scan(
+          own,
+          all.filter((e) => e.scope !== upper),
+        )
+      )
         grew = true;
-      }
+      if (methodLocals(fb.name, fb.methods, classEntries(fb.name))) grew = true;
     }
     for (const prog of ast.programs) {
-      const own = ownMembers(prog.name, prog.varBlocks, shadowingNames);
-      if (scan(own, [])) grew = true;
+      const upper = prog.name.toUpperCase();
+      const own = declared(upper, prog.varBlocks, isMember, undefined);
+      const others = [
+        ...fixed(prog.methods.map((m) => m.name)),
+        ...externals(prog.varBlocks),
+      ];
+      if (scan(own, others)) grew = true;
+      const members = [
+        ...declared(upper, prog.varBlocks, isMember, undefined),
+        ...others,
+      ];
+      if (methodLocals(prog.name, prog.methods, members)) grew = true;
+    }
+    for (const fn of ast.functions) {
+      const upper = fn.name.toUpperCase();
+      const own = declared(upper, fn.varBlocks, isLocal, undefined);
+      if (scan(own, externals(fn.varBlocks))) grew = true;
     }
     for (const t of ast.types) {
-      if (t.definition.kind !== "StructDefinition") continue;
+      // A UNION's members share their storage; not scanned
+      if (t.definition.kind !== "StructDefinition" || t.definition.isUnion) {
+        continue;
+      }
+      const upper = t.name.toUpperCase();
       const own = t.definition.fields.flatMap((d) =>
         d.names.map((n) => ({
           written: n.toUpperCase(),
-          cpp: mangledMemberName(n, d.type.name, {
-            isUserDefinedType,
-            shadowingNames,
-          }).toUpperCase(),
+          cpp: cppOf(upper, n, d.type.name, undefined),
+          scope: upper,
         })),
       );
       if (scan(own, [])) grew = true;

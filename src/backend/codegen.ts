@@ -120,6 +120,8 @@ import {
 import {
   mangledMemberName,
   memberFunctionNamesByFB,
+  collisionScope,
+  collisionsIn,
   needsMemberMangling,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
@@ -1105,6 +1107,8 @@ export class CodeGenerator {
   /** Mapping of member names (upper case) that collide with their type name
    *  or interface method names to mangled names (e.g., SENSOR → SENSOR_) */
   private memberMangledNames: Map<string, string> = new Map();
+  /** The block or PROGRAM whose members are being declared (renamed variables, member-mangling.ts). */
+  private memberScope: string | undefined;
 
   /** Member function names of the current FB's class (UPPER case), used for variable/method collision detection */
   private currentFBInterfaceMethods: Set<string> = new Set();
@@ -2877,6 +2881,8 @@ export class CodeGenerator {
       // names them, and only codegen knows the FB / program type names.
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
+      collisionsOf: (name): ReadonlySet<string> | undefined =>
+        collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       callToCpp: (call): string => this.generateExpression(call),
       libraryEnumNames: new Set(
@@ -3467,6 +3473,7 @@ export class CodeGenerator {
     // Populate interface method names for variable/method collision detection
     this.currentFBInterfaceMethods = this.memberFunctionNamesOf(fb.name);
     this.currentFBImplementedMethods = this.getInterfaceMethodNames(fb);
+    this.memberScope = fb.name;
 
     // Build inheritance clause
     const bases: string[] = [];
@@ -3765,6 +3772,7 @@ export class CodeGenerator {
   ): void {
     this.emitHeaderLineDirective(prog.sourceSpan.startLine);
     const classLine = this.currentHeaderLine;
+    this.memberScope = prog.name;
     this.emitHeader(`class Program_${prog.name} : public ProgramBase {`);
     this.emitHeader("public:");
     this.recordHeaderLineMapping(prog.sourceSpan.startLine, classLine);
@@ -4132,7 +4140,9 @@ export class CodeGenerator {
           }
         }
         for (const name of decl.names) {
-          pointers.push(this.mangleMemberIfNeeded(name, decl.type.name));
+          pointers.push(
+            this.mangleMemberIfNeeded(name, decl.type.name, fb.name),
+          );
         }
       }
     }
@@ -4151,7 +4161,9 @@ export class CodeGenerator {
       if (block.blockType === "VAR_EXTERNAL") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          members.push(this.mangleMemberIfNeeded(name, decl.type.name));
+          members.push(
+            this.mangleMemberIfNeeded(name, decl.type.name, fb.name),
+          );
         }
       }
     }
@@ -4429,6 +4441,10 @@ export class CodeGenerator {
     this.enterScope(
       [...this.currentFBVarBlocks, ...method.varBlocks],
       method.varBlocks,
+      collisionScope(
+        owner ?? this.currentProgramName ?? className,
+        method.name,
+      ),
     );
 
     // Declare local variables (VAR, VAR_TEMP)
@@ -4672,6 +4688,7 @@ export class CodeGenerator {
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
     this.currentFBName = fb.name;
+    this.memberScope = fb.name;
     this.currentFBExtends = fb.extends;
     this.currentFBVarBlocks = fb.varBlocks;
     this.currentFBInterfaceMethods = this.memberFunctionNamesOf(fb.name);
@@ -4950,7 +4967,7 @@ export class CodeGenerator {
       );
       this.currentFunctionName = func.name;
       this.currentFunctionResultType = func.returnType.name;
-      this.enterScope(func.varBlocks, func.varBlocks);
+      this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
       // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
       const externalDecls = this.collectFBExternals(func);
@@ -5074,6 +5091,7 @@ export class CodeGenerator {
    */
   private generateProgramHeaderFromModel(prog: ProgramDecl): void {
     const className = `Program_${prog.name}`;
+    this.memberScope = prog.name;
 
     // Look up AST program for source spans
     const astProg = this.ast?.programs.find(
@@ -5320,6 +5338,7 @@ export class CodeGenerator {
   }
 
   private generateProgramImplementationFromModelBody(prog: ProgramDecl): void {
+    this.memberScope = prog.name;
     // Look up AST program for source span
     const astProg = this.ast?.programs.find(
       (p) => p.name.toUpperCase() === prog.name.toUpperCase(),
@@ -5610,6 +5629,7 @@ export class CodeGenerator {
     if (!this.fbInitPlan) return;
     if (!astProg) return;
     this.currentProgramName = prog.name;
+    this.memberScope = prog.name;
     this.enterScope(astProg.varBlocks);
     for (const block of astProg.varBlocks) {
       if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
@@ -8214,7 +8234,7 @@ export class CodeGenerator {
             p !== undefined &&
             p.blockType === "VAR_INPUT" &&
             p.type.referenceKind !== "reference_to" &&
-            !VLA_TYPE_NAME.test(p.type.name),
+            (!VLA_TYPE_NAME.test(p.type.name) || this.isViewedResult(arg)),
         );
       }
       return out;
@@ -8241,6 +8261,15 @@ export class CodeGenerator {
       out.set(arg, !arg.isOutput && p !== undefined && !p.isByRef);
     }
     return out;
+  }
+
+  /** An argument that is an ARRAY result a VAR_INPUT ARRAY[*] views (set by the type checker). */
+  private isViewedResult(arg: Argument): boolean {
+    let value = arg.value;
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    return (
+      value.kind === "FunctionCallExpression" && value.viewedResult === true
+    );
   }
 
   /** Whether `expr` reads no variable and calls nothing (a literal, an operator over literals). */
@@ -8314,7 +8343,10 @@ export class CodeGenerator {
       if (early.includes(a)) {
         const code = this.generateExpression(a.value);
         this.argumentSnapshots.set(a.value, name);
-        return [`const auto ${name} = strucpp::iec_snapshot(${code});`];
+        // An ARRAY result an ARRAY[*] input views: a writable copy it refers to
+        return this.isViewedResult(a)
+          ? [`auto ${name} = ${code};`]
+          : [`const auto ${name} = strucpp::iec_snapshot(${code});`];
       }
       if (earlyBound.includes(a)) {
         const code = this.generateExpression(a.value);
@@ -14132,7 +14164,14 @@ export class CodeGenerator {
   private enterScope(
     varBlocks: CompilationUnit["programs"][0]["varBlocks"],
     stackBlocks: readonly VarBlock[] = [],
+    /** The collision scope of `stackBlocks` (collisionScope, member-mangling.ts). */
+    stackScope?: string,
   ): void {
+    const memberCollisions = collisionsIn(
+      this.ast,
+      this.currentFBName ?? this.currentProgramName,
+    );
+    const stackCollisions = collisionsIn(this.ast, stackScope);
     this.stackLocals = new Set(
       stackBlocks
         .filter(
@@ -14220,6 +14259,12 @@ export class CodeGenerator {
               : needsMemberMangling(name, decl.type.name, {
                   isUserDefinedType: (t) => this.isUserDefinedType(t),
                   shadowingNames: this.shadowingNames(),
+                  collisions:
+                    block.blockType === "VAR_EXTERNAL"
+                      ? undefined
+                      : stackBlocks.includes(block)
+                        ? stackCollisions
+                        : memberCollisions,
                   // A method's local keeps the interface rule (C++ lets it hide a method)
                   memberFunctions:
                     block.blockType === "VAR_EXTERNAL"
@@ -15393,6 +15438,7 @@ export class CodeGenerator {
           isUserDefinedType: (t: string): boolean => this.isUserDefinedType(t),
           shadowingNames: this.shadowingNames(),
           memberFunctions: this.memberFunctionNamesOf(fb.name),
+          collisions: collisionsIn(this.ast, fb.name),
         };
         for (const block of fb.varBlocks) {
           if (
@@ -15474,13 +15520,25 @@ export class CodeGenerator {
    * method name (case-insensitive), append '_' to avoid C++ errors.
    * Populates memberMangledNames map and returns the (possibly mangled) name.
    */
-  private mangleMemberIfNeeded(name: string, stTypeName: string): string {
+  private mangleMemberIfNeeded(
+    name: string,
+    stTypeName: string,
+    /** The block declaring the member, where it is not the one being generated. */
+    scope?: string,
+  ): string {
     // Declaring a member of the FB currently being generated, so the interface
     // methods in scope are that FB's.
     const mangled = mangledMemberName(name, stTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
       memberFunctions: this.currentFBInterfaceMethods,
+      collisions: collisionsIn(
+        this.ast,
+        scope ??
+          this.memberScope ??
+          this.currentFBName ??
+          this.currentProgramName,
+      ),
     });
     if (mangled !== name) {
       this.memberMangledNames.set(name.toUpperCase(), mangled);
@@ -15529,7 +15587,7 @@ export class CodeGenerator {
     );
     const name = decl?.names.find((n) => n.toUpperCase() === upper) ?? field;
     // Mangled as the bitfield is declared (a member named like a type).
-    const member = this.needsFieldMangling(name, decl?.type.name)
+    const member = this.needsFieldMangling(name, decl?.type.name, ownerType)
       ? `${name}_`
       : name;
     return `${bitRunMemberName(place.run)}.${member}`;
@@ -15699,22 +15757,36 @@ export class CodeGenerator {
         ? (this.declaringFBOf(parentTypeName, fieldName) ?? parentTypeName)
         : undefined;
     // A library block's member: the C++ name its archive records, if any
-    const recorded = this.libraryMemberCppNames
-      .get(owner?.toUpperCase() ?? "")
-      ?.get(fieldName.toUpperCase());
+    const libraryMembers = this.libraryMemberCppNames.get(
+      owner?.toUpperCase() ?? "",
+    );
+    const recorded = libraryMembers?.get(fieldName.toUpperCase());
     if (recorded !== undefined) return recorded !== fieldName;
     const field = this.libraryFieldCppNames.get(
       `${(parentTypeName ?? "").toUpperCase()}.${fieldName.toUpperCase()}`,
     );
     if (field !== undefined) return field !== fieldName;
+    // A library's member or STRUCT field: this unit's scopes do not rename it
+    const ofLibrary =
+      libraryMembers?.has(fieldName.toUpperCase()) === true ||
+      (parentTypeName !== undefined &&
+        this.libraryTypeNames.has(parentTypeName.toUpperCase()) &&
+        !this.isOwnStructType(parentTypeName));
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
-      shadowingNames: this.shadowingNames(),
+      shadowingNames: ofLibrary ? undefined : this.shadowingNames(),
       memberFunctions:
         owner !== undefined
           ? this.fbInterfaceMethodNames.get(owner.toUpperCase())
           : undefined,
+      collisions: ofLibrary ? undefined : collisionsIn(this.ast, owner),
     });
+  }
+
+  /** A TYPE this unit declares, of `name` (it hides a library one of the name). */
+  private isOwnStructType(name: string): boolean {
+    const upper = name.toUpperCase();
+    return this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true;
   }
 
   /**

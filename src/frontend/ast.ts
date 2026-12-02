@@ -129,8 +129,8 @@ export interface CompilationUnit extends ASTNode {
   actions: ActionDeclaration[];
   /** The `REFERENCE TO ARRAY[..]` alias TYPEs lowered to the inline form and removed from {@link types}. */
   referenceArrayAliases?: TypeDeclaration[];
-  /** Set by the analyzer: upper-cased member names another member's C++ name takes (see member-mangling.ts). */
-  memberNameCollisions?: string[];
+  /** Set by the analyzer: per scope, the upper-cased variables another one's C++ name takes (member-mangling.ts). */
+  memberNameCollisions?: Record<string, string[]>;
 }
 
 /**

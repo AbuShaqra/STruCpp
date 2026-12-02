@@ -66,6 +66,30 @@ function library(
 }
 
 describe("STRUCT EXTENDS a library STRUCT", () => {
+  it.each(MODES)(
+    "a base holding TIME, LTIME, a library FB or other library types builds after it (%s)",
+    (_mode, options) => {
+      const lib = library(
+        `TYPE LE : (RED, GREEN := 5, BLUE); END_TYPE
+TYPE LS : STRUCT a : INT := 3; t : TIME := T#2s; lt : LTIME := LTIME#3ms; e : LE := GREEN; tn : TON; END_STRUCT; END_TYPE`,
+        "ltm",
+      );
+      const r = run(
+        `TYPE MS EXTENDS LS : STRUCT c : INT := 7; END_STRUCT; END_TYPE
+PROGRAM MAIN
+VAR m : MS; END_VAR
+END_PROGRAM`,
+        options,
+        [lib],
+      );
+      expect(r.errors).toEqual([]);
+      // MS waits for the library STRUCT it starts from
+      expect(r.cpp.indexOf("struct STRUCPP_MAY_ALIAS LS")).toBeLessThan(
+        r.cpp.indexOf("struct STRUCPP_MAY_ALIAS MS"),
+      );
+    },
+  );
+
   const LIB = `TYPE LIN : STRUCT v : INT := 9; END_STRUCT; END_TYPE
 TYPE LB : STRUCT z : DINT := 11; END_STRUCT; END_TYPE
 TYPE LS EXTENDS LB : STRUCT a : INT := 3; n : LIN; END_STRUCT; END_TYPE
@@ -184,6 +208,57 @@ END_PROGRAM`,
     },
   );
 
+  it.each(MODES)(
+    "an element of an alias of an elementary type is another C++ element: refused unless the view names it (%s)",
+    (_mode, options) => {
+      const source = (view: string): string => `TYPE MI : INT; END_TYPE
+TYPE AM : ARRAY[0..1] OF MI; END_TYPE
+FUNCTION GN : AM
+GN[0] := 4;
+END_FUNCTION
+FUNCTION S : DINT
+VAR_INPUT a : ARRAY[*] OF ${view}; END_VAR
+S := a[0];
+END_FUNCTION
+PROGRAM MAIN
+VAR r : DINT; END_VAR
+r := S(GN());
+END_PROGRAM`;
+      expect(run(source("INT"), options).errors).toEqual([
+        REFUSED("a call result"),
+      ]);
+      expect(run(source("MI"), options).errors).toEqual([]);
+    },
+  );
+
+  it.each(MODES)(
+    "a viewed result is evaluated in ST order with the other arguments (%s)",
+    (_mode, options) => {
+      const r = run(
+        `TYPE AT3 : ARRAY[0..2] OF INT; END_TYPE
+VAR_GLOBAL gv : INT := 1; END_VAR
+FUNCTION G : AT3
+VAR_EXTERNAL gv : INT; END_VAR
+gv := gv * 10; G[1] := gv;
+END_FUNCTION
+FUNCTION S3 : INT
+VAR_INPUT a : ARRAY[*] OF INT; k : INT; END_VAR
+S3 := a[1] + k;
+END_FUNCTION
+PROGRAM MAIN
+VAR r : INT; END_VAR
+VAR_EXTERNAL gv : INT; END_VAR
+r := S3(G(), gv);
+END_PROGRAM`,
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.cpp).toMatch(
+        /auto (__sqa\w+) = strucpp::iec_viewed_result\(G\(\)\); return S3\(\1, GV\)/,
+      );
+    },
+  );
+
   it("a library FUNCTION's ARRAY[*] input is checked as a user one", () => {
     const lib = library(
       `FUNCTION LF : INT
@@ -210,7 +285,7 @@ END_PROGRAM`;
     expect(viewed.errors).toEqual([]);
     expect(viewed.cpp).toContain("LF(strucpp::iec_viewed_result(G()))");
     expect(run(source("LF(a := GD())"), {}, [lib]).errors).toEqual([
-      REFUSED("a call result").replace("'a'", "'A'"),
+      REFUSED("a call result"),
     ]);
   });
 });
@@ -397,4 +472,73 @@ VAR start : INT; END_VAR
 END_FUNCTION_BLOCK`);
     expect(r.cpp).not.toContain("START_");
   });
+
+  it.each([MODES[0]!, MODES[2]!])(
+    "only in the scope of the collision: another scope's, a library's member and field keep their names (%s)",
+    (_mode, options) => {
+      const lib = library(
+        `FUNCTION_BLOCK X
+VAR_INPUT start_ : INT := 3; END_VAR
+VAR_OUTPUT o : INT; start__ : INT; END_VAR
+o := start_ * 2; start__ := start_ + 1;
+END_FUNCTION_BLOCK
+TYPE LS : STRUCT start_ : INT := 8; start : INT := 9; END_STRUCT; END_TYPE`,
+        "lx",
+      );
+      const r = run(
+        `VAR_GLOBAL start__ : INT := 50; END_VAR
+FUNCTION_BLOCK B
+VAR start : INT := 1; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR start_ : INT := 2; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR x : X; s : LS; d : D; start_ : INT := 3; r : DINT; END_VAR
+VAR_EXTERNAL start__ : INT; END_VAR
+x(start_ := 7); r := x.start__ + s.start_ + start_ + start__;
+END_PROGRAM`,
+        options,
+        [lib],
+      );
+      expect(r.errors).toEqual([]);
+      // D's own member moves; MAIN's, the library's and the global do not
+      expect(r.cpp).toContain("IEC_INT START__;");
+      expect(r.cpp).toContain("X_.START_ = 7");
+      expect(r.cpp).toContain("X_.START__");
+      expect(r.cpp).toContain("S.START_");
+      expect(r.cpp).not.toContain("S.START__");
+    },
+  );
+
+  it.each([MODES[0]!, MODES[2]!])(
+    "a METHOD's or FUNCTION's own variable written as a member's or another variable's renamed name (%s)",
+    (_mode, options) => {
+      const r = run(
+        `TYPE S3 : STRUCT v : INT := 1; END_STRUCT; END_TYPE
+FUNCTION F : DINT
+VAR a : S3; s3 : INT := 2; s3_ : INT := 3; END_VAR
+F := a.v * 100 + s3 * 10 + s3_;
+END_FUNCTION
+FUNCTION_BLOCK C
+VAR run : INT := 1; END_VAR
+METHOD Run : INT
+Run := 9;
+END_METHOD
+METHOD M : INT
+VAR run_ : INT := 5; END_VAR
+M := run * 10 + run_;
+END_METHOD
+END_FUNCTION_BLOCK`,
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.cpp).toContain("S3__");
+      expect(r.cpp).toContain("RUN__");
+      expect(r.cpp).toContain("IEC_INT RUN_;");
+    },
+  );
 });

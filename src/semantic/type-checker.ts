@@ -8909,8 +8909,17 @@ export class TypeChecker {
         value.viewedResult = true;
         continue;
       }
+      // A library's archive keeps no spelling: as the call writes the name
+      const callee = scope.lookup(expr.functionName);
+      const shown =
+        callee?.kind === "function" &&
+        callee.libraryName !== undefined &&
+        arg.name !== undefined
+          ? (this.nameLocator?.(arg.name, arg.sourceSpan).spelling ??
+            input.name)
+          : input.name;
       this.addError(
-        `'${input.name}' is a VAR_INPUT ARRAY[*], a view of the caller's array: it cannot take ${what}; store it in an array variable first`,
+        `'${shown}' is a VAR_INPUT ARRAY[*], a view of the caller's array: it cannot take ${what}; store it in an array variable first`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -16204,9 +16213,41 @@ export class TypeChecker {
     if (want?.kind !== "array" || have?.kind !== "array") return false;
     if (have.dims === undefined || want.rank !== have.rank) return false;
     if (want.base === "STRING" || want.base === "WSTRING") return false;
+    // One C++ element: the element as written (an alias of INT is no INT there)
+    const element = (t: AccessType): string | undefined => {
+      const name = this.writtenElementName(t);
+      return name === undefined ? undefined : canonicalElementaryName(name);
+    };
     return (
-      want.base === have.base && want.chain.join(" ") === have.chain.join(" ")
+      want.base === have.base &&
+      want.chain.join(" ") === have.chain.join(" ") &&
+      element(view) !== undefined &&
+      element(view) === element(result)
     );
+  }
+
+  /** The element type an ARRAY (inline, ARRAY[*] or an ARRAY TYPE through aliases) names, upper-cased. */
+  private writtenElementName(t: AccessType): string | undefined {
+    const vla = VLA_PARAM_NAME.exec(t.name);
+    if (vla !== null) return vla[2]!.toUpperCase();
+    if (t.arrayDimensions !== undefined)
+      return t.elementTypeName?.toUpperCase();
+    let name = t.name.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      const current = name;
+      const def =
+        this.ast?.types.find((td) => td.name.toUpperCase() === current)
+          ?.definition ??
+        this.symbolTables.lookupType(current)?.declaration?.definition;
+      if (def?.kind === "ArrayDefinition") {
+        return def.elementType.name.toUpperCase();
+      }
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      name = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** The elementary type a subrange TYPE (through aliases) restricts; `name` otherwise. */

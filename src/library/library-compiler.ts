@@ -40,6 +40,7 @@ import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
 import {
   mangledMemberName,
+  collisionsIn,
   memberFunctionNamesByFB,
   typeShadowingMemberNames,
   userDefinedTypeNames,
@@ -1219,6 +1220,7 @@ export function compileLibrary(
     isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
     memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
     shadowingNames,
+    collisions: collisionsIn(emitted.ast, fb.name),
     ...(renamed.size > 0 ? { cppTypeName } : {}),
   });
 
@@ -1338,6 +1340,7 @@ export function compileLibrary(
               const cppName = mangledMemberName(name, decl.type.name, {
                 isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
                 shadowingNames,
+                collisions: collisionsIn(emitted.ast, t.name),
                 ...(renamed.size > 0 ? { cppTypeName } : {}),
               });
               if (cppName !== name) field.cppName = cppName;
