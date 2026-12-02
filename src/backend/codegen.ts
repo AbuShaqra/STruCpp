@@ -1788,7 +1788,10 @@ export class CodeGenerator {
   private holdsWideConstantShift(expr: Expression): boolean {
     switch (expr.kind) {
       case "FunctionCallExpression":
-        return expr.constantShiftType !== undefined;
+        // A constant rotated in an LWORD (markConstantRotate) too
+        return (
+          expr.constantShiftType !== undefined || expr.rotateWidth === "LWORD"
+        );
       case "ParenthesizedExpression":
         return this.holdsWideConstantShift(expr.expression);
       case "UnaryExpression":
@@ -10098,7 +10101,14 @@ export class CodeGenerator {
       }
       return this.renderInOutBound(operand);
     }
-    if (what === "ADR") return this.generateLvalue(operand);
+    if (what === "ADR") {
+      const lvalue = this.generateLvalue(operand);
+      // `ADR(r)` of a global REFERENCE TO: the object it is bound to
+      return operand.kind === "VariableExpression" &&
+        this.isPlainGlobalReference(operand)
+        ? this.refTarget(lvalue, operand.name, operand)
+        : lvalue;
+    }
     const code = this.generateExpression(operand);
     // `REF(p^)`, `r REF= p^`: the variable the pointer points to
     return operand.kind === "VariableExpression" &&
@@ -10192,6 +10202,26 @@ export class CodeGenerator {
       }
     }
     return undefined;
+  }
+
+  /**
+   * `r`, a file-level or library REFERENCE TO global reached directly in a
+   * body, not an initial value (no variable, member or VAR_EXTERNAL of the
+   * scope names it), with no access.
+   */
+  private isPlainGlobalReference(expr: VariableExpression): boolean {
+    const upper = expr.name.toUpperCase();
+    return (
+      !this.atNamespaceScope &&
+      this.initializerDepth === 0 &&
+      !this.isCurrentFunctionResult(upper) &&
+      !expr.isDereference &&
+      expr.fieldAccess.length === 0 &&
+      expr.subscripts.length === 0 &&
+      (expr.accessChain?.length ?? 0) === 0 &&
+      this.inheritedMemberTypeName(upper) === undefined &&
+      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+    );
   }
 
   /** `rr`, a REFERENCE TO variable of the scope, with no access. */
@@ -11725,6 +11755,15 @@ export class CodeGenerator {
         // For bitwise/arithmetic ops, infer from operands
         const lt = this.inferExprType(expr.left);
         const rt = this.inferExprType(expr.right);
+        // Arithmetic with a REAL or LREAL operand is real (`ps^.r + li`)
+        if (
+          ["+", "-", "*", "/"].includes(expr.operator) &&
+          lt !== undefined &&
+          rt !== undefined
+        ) {
+          if (lt === "LREAL" || rt === "LREAL") return "LREAL";
+          if (lt === "REAL" || rt === "REAL") return "REAL";
+        }
         // Prefer variable types over literal types
         if (lt && rt) {
           const lBits = getTypeBits(lt) ?? 0;
@@ -15971,7 +16010,10 @@ export class CodeGenerator {
    */
   protected resolveVariableBaseName(name: string): string {
     const upper = name.toUpperCase();
-    if (this.isGlobalHiddenByMemberFunction(upper)) {
+    if (
+      this.isGlobalHiddenByMemberFunction(upper) ||
+      this.isGlobalHiddenByRenamedMember(upper)
+    ) {
       const ns = this.projectModel
         ? getProjectNamespace(this.projectModel)
         : "strucpp";
@@ -16007,6 +16049,30 @@ export class CodeGenerator {
     if (!this.classMemberFunctionNames().has(upper)) return false;
     if (this.inheritedMemberTypeName(upper) !== undefined) return false;
     return this.isNamespaceGlobal(upper);
+  }
+
+  /**
+   * A global (an FB's VAR_EXTERNAL `start_` too) whose C++ name a member of
+   * the class renamed for a member function takes (`start` beside `METHOD
+   * Start` is `start_`): reached namespace-qualified. Not a PROGRAM's
+   * VAR_EXTERNAL, reached through its own pointer.
+   */
+  private isGlobalHiddenByRenamedMember(upper: string): boolean {
+    if (this.programExternals.has(upper)) return false;
+    if (
+      this.currentScopeVarTypes.has(upper) &&
+      !this.scopeExternalNames.has(upper)
+    ) {
+      return false;
+    }
+    if (this.isCurrentFunctionResult(upper)) return false;
+    if (this.inheritedMemberTypeName(upper) !== undefined) return false;
+    const cpp = globalCppName(upper).toUpperCase();
+    let hidden = false;
+    for (const [member, renamed] of this.memberMangledNames) {
+      if (member !== upper && renamed.toUpperCase() === cpp) hidden = true;
+    }
+    return hidden && this.isNamespaceGlobal(upper);
   }
 
   /** Cache of {@link classMemberFunctionNames}, keyed by the class's upper-cased POU name. */
@@ -16122,9 +16188,13 @@ export class CodeGenerator {
           decl.typeName,
         );
       }
-      return binds && value !== undefined
-        ? this.generateExpression(value)
-        : undefined;
+      if (!binds || value === undefined) return undefined;
+      this.initializerDepth++;
+      try {
+        return this.generateExpression(value);
+      } finally {
+        this.initializerDepth--;
+      }
     }
     if (decl.initialValue) {
       return this.generateInitializer(
@@ -16148,6 +16218,22 @@ export class CodeGenerator {
    * {@link generateInitializerValue}.
    */
   protected generateInitializer(
+    value: Expression,
+    cppType: string,
+    stTypeName: string | undefined,
+  ): string {
+    this.initializerDepth++;
+    try {
+      return this.generateInitializerBody(value, cppType, stTypeName);
+    } finally {
+      this.initializerDepth--;
+    }
+  }
+
+  /** Initial values being generated (generateInitializer): not a body. */
+  private initializerDepth = 0;
+
+  private generateInitializerBody(
     value: Expression,
     cppType: string,
     stTypeName: string | undefined,
