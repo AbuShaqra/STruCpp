@@ -129,6 +129,8 @@ export interface CompilationUnit extends ASTNode {
   actions: ActionDeclaration[];
   /** The `REFERENCE TO ARRAY[..]` alias TYPEs lowered to the inline form and removed from {@link types}. */
   referenceArrayAliases?: TypeDeclaration[];
+  /** Set by the analyzer: upper-cased member names another member's C++ name takes (see member-mangling.ts). */
+  memberNameCollisions?: string[];
 }
 
 /**
@@ -342,6 +344,8 @@ export interface VarDeclaration extends ASTNode {
   initialValue?: Expression;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */
   libraryCppName?: string;
+  /** A field a STRUCT inherits from a library STRUCT: its default is that STRUCT's (`LS{}.A` in C++). */
+  libraryDefault?: { struct: string; field: string };
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
   address?: string;
   /**
@@ -911,6 +915,8 @@ export interface FunctionCallExpression extends TypedNode {
   constantShiftType?: string;
   /** Set by the type checker: the bit string an untyped constant ROL/ROR rotates in (its target's width). */
   rotateWidth?: string;
+  /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
+  viewedResult?: true;
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */

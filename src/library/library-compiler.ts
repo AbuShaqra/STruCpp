@@ -445,13 +445,28 @@ function enumAliasDefault(
 /** The STRING length and reference kind of a FUNCTION result, for the manifest. */
 function returnShape(
   type: TypeReference,
-): Pick<LibraryFunctionEntry, "returnMaxLength" | "returnReferenceKind"> {
-  const { maxLength } = writtenStringLengths(type);
+): Pick<
+  LibraryFunctionEntry,
+  "returnMaxLength" | "returnReferenceKind" | "returnArray"
+> {
+  const { maxLength, elementMaxLength } = writtenStringLengths(type);
   const kind = type.referenceChain === undefined ? type.referenceKind : "none";
   return {
     ...(maxLength !== undefined ? { returnMaxLength: maxLength } : {}),
     ...(kind === "pointer_to" || kind === "ref_to"
       ? { returnReferenceKind: kind }
+      : {}),
+    ...(type.arrayDimensions !== undefined && type.elementTypeName !== undefined
+      ? {
+          returnArray: {
+            arrayDimensions: type.arrayDimensions,
+            elementTypeName: type.elementTypeName,
+            ...(type.elementReferenceChain !== undefined
+              ? { elementReferenceChain: type.elementReferenceChain }
+              : {}),
+            ...(elementMaxLength !== undefined ? { elementMaxLength } : {}),
+          },
+        }
       : {}),
   };
 }

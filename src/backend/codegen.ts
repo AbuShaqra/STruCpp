@@ -9505,7 +9505,11 @@ export class CodeGenerator {
   protected generateExpression(expr: Expression): string {
     const snapshot = this.argumentSnapshots.get(expr);
     if (snapshot !== undefined) return snapshot;
-    const code = this.generateExpressionUnconverted(expr);
+    let code = this.generateExpressionUnconverted(expr);
+    // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
+    if (expr.kind === "FunctionCallExpression" && expr.viewedResult === true) {
+      code = `strucpp::iec_viewed_result(${code})`;
+    }
     return expr.addressInto === undefined
       ? code
       : this.addressAsInteger(expr.addressInto, code);

@@ -654,7 +654,15 @@ export class TypeCodeGenerator {
       const cppType = this.structFieldCppType(field.type);
       for (const fieldName of field.names) {
         const emitName = this.structFieldEmitName(fieldName, field.type);
-        if (field.initialValue) {
+        if (field.libraryDefault !== undefined) {
+          // Inherited from a library STRUCT: the default its C++ struct holds
+          const from = this.mapTypeRefToCpp({
+            name: field.libraryDefault.struct,
+          });
+          this.emit(
+            `${this.options.indent}${cppType} ${emitName} = ${from}{}.${field.libraryDefault.field};`,
+          );
+        } else if (field.initialValue) {
           // Routes composite initialisers (array literals, structure
           // initializers) through the shared lowering and everything else
           // through expressionToCpp. Before this, an array-literal default on a

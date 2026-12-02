@@ -22,6 +22,10 @@
  *      (a base, a library's in particular, is compiled without knowing it);
  *      codegen calls that METHOD qualified by the base declaring it.
  *
+ * A member written as the name one of these rules gives another member of its
+ * class (`start_` beside a renamed `start`) is renamed in turn: see
+ * {@link memberNameCollisions}.
+ *
  * Every emitter that writes or addresses a member has to agree, because they all
  * name the same C++ entity: the class definition (`codegen` / `type-codegen`),
  * body expressions (`codegen` / `test-codegen`), and the debugger's pointer
@@ -200,6 +204,7 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
     for (const decl of type.definition.fields) addDecl(scope, decl);
     scopes.push(scope);
   }
+  for (const name of ast.memberNameCollisions ?? []) result.add(name);
   for (const scope of scopes) {
     for (const entry of scope) {
       const name = entry.name;
@@ -262,4 +267,147 @@ export function mangledMemberName(
   return needsMemberMangling(memberName, memberTypeName, ctx)
     ? `${memberName}_`
     : memberName;
+}
+
+/** A library block, as far as its members' and METHODs' C++ names go. */
+export interface LibraryMemberNames {
+  /** Its own members, with the C++ name its archive records where renamed. */
+  members: ReadonlyArray<{ name: string; cppName?: string | undefined }>;
+  /** Its own METHODs, likewise. */
+  methods: ReadonlyArray<{ name: string; cppName?: string | undefined }>;
+  extends?: string | undefined;
+}
+
+/**
+ * Upper-cased member names written exactly as the C++ name another member or
+ * METHOD of the same class gets by renaming (`start_` beside `start` renamed
+ * `START_`, own or inherited, a library's member or METHOD included): C++
+ * would declare one name twice or hide the other. Each is renamed in turn
+ * (`START__`), so the search repeats until no new name is found. Two members
+ * of one written name are a redeclaration, reported elsewhere, and are left
+ * alone. The analyzer records the result on the unit, and
+ * {@link typeShadowingMemberNames} adds it, so every emitter agrees.
+ */
+export function memberNameCollisions(
+  ast: CompilationUnit,
+  isUserDefinedType: (typeName: string) => boolean,
+  libraryBlock: (upper: string) => LibraryMemberNames | undefined,
+): Set<string> {
+  const collisions = new Set<string>();
+  const base = typeShadowingMemberNames({ ...ast, memberNameCollisions: [] });
+  const memberFunctions = memberFunctionNamesByFB(ast);
+  const blocks = new Map(
+    ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
+  );
+  /** A member or METHOD: as written, its C++ name, and whether that name is fixed here. */
+  type Entry = { written: string; cpp: string; fixed?: true };
+  const ownMembers = (
+    owner: string,
+    varBlocks: readonly VarBlock[],
+    shadowingNames: ReadonlySet<string>,
+  ): Entry[] =>
+    varBlocks
+      .filter((b) => b.blockType !== "VAR_EXTERNAL")
+      .flatMap((b) => b.declarations)
+      .flatMap((d) =>
+        d.names.map((n) => ({
+          written: n.toUpperCase(),
+          cpp: mangledMemberName(n, d.type.name, {
+            isUserDefinedType,
+            shadowingNames,
+            memberFunctions: memberFunctions.get(owner.toUpperCase()),
+          }).toUpperCase(),
+        })),
+      );
+  // A METHOD of this unit renamed in C++ takes a name no member has (method-mangling.ts)
+  const ownMethods = (methods: readonly MethodDeclaration[]): Entry[] =>
+    methods.map((m) => ({
+      written: m.name.toUpperCase(),
+      cpp: m.name.toUpperCase(),
+      fixed: true,
+    }));
+  /** The members and METHODs of `owner`'s bases, nearest first. */
+  const inherited = (
+    first: string | undefined,
+    shadowingNames: ReadonlySet<string>,
+  ): Entry[] => {
+    const out: Entry[] = [];
+    const seen = new Set<string>();
+    let name = first;
+    while (name !== undefined && !seen.has(name.toUpperCase())) {
+      const upper = name.toUpperCase();
+      seen.add(upper);
+      const user = blocks.get(upper);
+      if (user !== undefined) {
+        out.push(...ownMembers(user.name, user.varBlocks, shadowingNames));
+        out.push(...ownMethods(user.methods));
+        name = user.extends;
+        continue;
+      }
+      const library = libraryBlock(upper);
+      if (library === undefined) break;
+      for (const m of [...library.members, ...library.methods]) {
+        out.push({
+          written: m.name.toUpperCase(),
+          cpp: (m.cppName ?? m.name).toUpperCase(),
+          fixed: true,
+        });
+      }
+      name = library.extends;
+    }
+    return out;
+  };
+  // Of two entries of one C++ name, the one keeping its written name moves
+  const scan = (own: Entry[], others: Entry[]): boolean => {
+    let grew = false;
+    const all = [...own, ...others];
+    for (const e of own) {
+      for (const o of all) {
+        if (o === e || o.cpp !== e.cpp || o.written === e.written) continue;
+        const plain =
+          e.cpp === e.written && e.fixed !== true
+            ? e
+            : o.cpp === o.written && o.fixed !== true
+              ? o
+              : undefined;
+        if (plain === undefined || collisions.has(plain.written)) continue;
+        collisions.add(plain.written);
+        grew = true;
+      }
+    }
+    return grew;
+  };
+  for (let round = 0; round < 8; round++) {
+    const shadowingNames = new Set([...base, ...collisions]);
+    let grew = false;
+    for (const fb of ast.functionBlocks) {
+      const own = ownMembers(fb.name, fb.varBlocks, shadowingNames);
+      const others = [
+        ...ownMethods(fb.methods),
+        ...inherited(fb.extends, shadowingNames),
+      ];
+      if (scan(own, others)) {
+        grew = true;
+      }
+    }
+    for (const prog of ast.programs) {
+      const own = ownMembers(prog.name, prog.varBlocks, shadowingNames);
+      if (scan(own, [])) grew = true;
+    }
+    for (const t of ast.types) {
+      if (t.definition.kind !== "StructDefinition") continue;
+      const own = t.definition.fields.flatMap((d) =>
+        d.names.map((n) => ({
+          written: n.toUpperCase(),
+          cpp: mangledMemberName(n, d.type.name, {
+            isUserDefinedType,
+            shadowingNames,
+          }).toUpperCase(),
+        })),
+      );
+      if (scan(own, [])) grew = true;
+    }
+    if (!grew) break;
+  }
+  return collisions;
 }
