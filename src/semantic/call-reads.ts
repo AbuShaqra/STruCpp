@@ -49,6 +49,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { type GlobalAccess, accessPath } from "./fb-init-stores.js";
 import {
   PointerFlow,
   type PointerScope,
@@ -56,12 +57,17 @@ import {
   programAsBlock,
 } from "./pointer-flow.js";
 
+/** A global value read and its path; `inexact` where the path is not known (the whole global). */
+export type ValueRead = GlobalAccess & { inexact?: true };
+
 /** What a global's creation reads. */
 export interface CallReads {
   /** The globals read, as `owner` maps them (upper-case). */
   globals: Set<string>;
   /** The globals of `globals` whose value is read, not only stored into (fbInitReads). */
   values?: Set<string>;
+  /** Each read of `values`, with the path read (fbInitReads). */
+  valuePaths?: ValueRead[];
   /** The globals stored into: by name, through a pointer or reference, or bound to an in/out. */
   writes?: Set<string>;
   /** The first call met whose code cannot be known, and why. */
@@ -73,6 +79,8 @@ interface Unit {
   reads: Set<string>;
   /** The globals of `reads` whose value is read (not only stored into). */
   values: Set<string>;
+  /** Each read of `values`, with the path read (fb-init-stores.ts). */
+  valuePaths: ValueRead[];
   writes: Set<string>;
   runs: Set<string>;
   /** The body stores into a member of the instance it runs on. */
@@ -311,12 +319,14 @@ export class CallReadTracer {
     const out: CallReads = {
       globals: new Set(),
       values: new Set(),
+      valuePaths: [],
       writes: new Set(),
     };
     for (const key of unit.runs) {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
       for (const g of reached.values ?? []) out.values!.add(g);
+      out.valuePaths!.push(...(reached.valuePaths ?? []));
       for (const g of reached.writes ?? []) out.writes!.add(g);
       if (reached.unresolved) out.unresolved ??= reached.unresolved;
     }
@@ -365,6 +375,7 @@ export class CallReadTracer {
     const out: CallReads = {
       globals: new Set(),
       values: new Set(),
+      valuePaths: [],
       writes: new Set(),
     };
     const seen = new Set<string>([key]);
@@ -373,6 +384,7 @@ export class CallReadTracer {
       const unit = this.unit(queue[i]!);
       for (const g of unit.reads) out.globals.add(g);
       for (const g of unit.values) out.values!.add(g);
+      out.valuePaths!.push(...unit.valuePaths);
       for (const g of unit.writes) out.writes!.add(g);
       // A method or body run on a global's instance that stores into it
       for (const r of unit.rootRuns ?? []) {
@@ -394,15 +406,25 @@ export class CallReadTracer {
     return {
       reads: new Set(),
       values: new Set(),
+      valuePaths: [],
       writes: new Set(),
       runs: new Set(),
     };
   }
 
-  /** Records that `unit` reaches global `g`, its value read unless `value` is false. */
-  private addRead(unit: Unit, g: string, value = true): void {
+  /**
+   * Records that `unit` reaches global `g`, its value read unless `value` is
+   * false: at `path`, or with none the whole global, not known exactly.
+   */
+  private addRead(unit: Unit, g: string, value = true, path?: string[]): void {
     unit.reads.add(g);
-    if (value) unit.values.add(g);
+    if (!value) return;
+    unit.values.add(g);
+    unit.valuePaths.push(
+      path === undefined
+        ? { global: g, path: [], inexact: true }
+        : { global: g, path },
+    );
   }
 
   private unit(key: string): Unit {
@@ -817,8 +839,19 @@ export class CallReadTracer {
     } else {
       const resolved = this.resolve(upper, ctx);
       if (resolved?.global !== undefined) {
-        // A store into it, whole or a part, reads no value of it
-        this.addRead(unit, resolved.global, !written);
+        // A store into it, whole or a part, reads no value of it; a read is
+        // by its path, but through a reference the whole global
+        const ty = this.tyOf(resolved.type);
+        const plain =
+          ty !== undefined &&
+          ty !== UNKNOWN &&
+          ("array" in ty || !this.isReference(ty));
+        this.addRead(
+          unit,
+          resolved.global,
+          !written,
+          plain ? accessPath(v) : undefined,
+        );
       }
       if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
       if (resolved?.global !== undefined && written) {

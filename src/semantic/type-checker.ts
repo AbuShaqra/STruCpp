@@ -9343,7 +9343,8 @@ export class TypeChecker {
    * reading a global the FB_init of a later instance stores, or (under a
    * CONFIGURATION) a global's initial value reading what a PROGRAM instance
    * member's FB_init stores, sees the value before. A warning by default, an
-   * error under iec-3 and --strict where no error already lies there.
+   * error under iec-3 and --strict where no error already lies there (a read
+   * whose path is not known stays a warning).
    */
   private warnStaleFbInitReads(
     ast: CompilationUnit,
@@ -9354,7 +9355,8 @@ export class TypeChecker {
         ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
         : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
-      if (!this.strict && !this.inOutErrors) {
+      // A read whose path is not known is only ever a warning
+      if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {
         this.addWarning(message, span.startLine, span.startCol, span.file);
         continue;
       }

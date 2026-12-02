@@ -12,8 +12,6 @@
 
 import type {
   AccessStep,
-  Argument,
-  AssignmentStatement,
   CompilationUnit,
   Expression,
   FunctionBlockDeclaration,
@@ -36,7 +34,7 @@ export interface GlobalAccess {
 const NOT_READ = new Set(["ADR", "REF", "SIZEOF", "XSIZEOF", "__ISVALIDREF"]);
 
 /** The path of `v` after its root; undefined through a dereference. */
-function accessPath(v: VariableExpression): string[] | undefined {
+export function accessPath(v: VariableExpression): string[] | undefined {
   const steps: AccessStep[] = v.accessChain ?? [
     ...(v.subscripts.length > 0
       ? [{ kind: "subscript" as const, indices: v.subscripts }]
@@ -171,59 +169,6 @@ function fbInitBodies(
     out.push({ body: init.body, externals });
   }
   return out;
-}
-
-/**
- * The globals the FB_init bodies of a single instance `decl`'s EXTENDS chain
- * name through VAR_EXTERNAL (`named`), and the accesses among them that are
- * read (`reads`): no store target, with its path, the whole global (`[]`)
- * through a dereference.
- */
-export function fbInitReadPaths(
-  pous: CompilationUnit,
-  decl: VarDeclaration,
-  owner: ReadonlyMap<string, string>,
-): { named: Set<string>; reads: GlobalAccess[] } {
-  const named = new Set<string>();
-  const reads: GlobalAccess[] = [];
-  for (const { body, externals } of fbInitBodies(pous, decl)) {
-    const stored = new Set<VariableExpression>();
-    for (const statement of body) {
-      walkAST(statement, (n) => {
-        if (n.kind === "AssignmentStatement") {
-          const target = (n as AssignmentStatement).target;
-          if (target.kind === "VariableExpression") stored.add(target);
-        } else if (
-          n.kind === "Argument" &&
-          (n as Argument).isOutput === true &&
-          (n as Argument).value.kind === "VariableExpression"
-        ) {
-          stored.add((n as Argument).value as VariableExpression);
-        }
-      });
-    }
-    for (const statement of body) {
-      walkAST(statement, (node): boolean => {
-        if (
-          node.kind === "FunctionCallExpression" &&
-          NOT_READ.has(
-            (node as FunctionCallExpression).functionName.toUpperCase(),
-          )
-        ) {
-          return false;
-        }
-        if (node.kind !== "VariableExpression") return true;
-        const v = node as VariableExpression;
-        const upper = v.name.toUpperCase();
-        const global = externals.has(upper) ? owner.get(upper) : undefined;
-        if (global === undefined) return true;
-        named.add(global);
-        if (!stored.has(v)) reads.push({ global, path: accessPath(v) ?? [] });
-        return true;
-      });
-    }
-  }
-  return { named, reads };
 }
 
 /** The VAR_EXTERNAL names of `blocks` that no other block declares. */

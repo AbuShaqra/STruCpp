@@ -8,8 +8,9 @@
  * emitFbInitSegment), and a PROGRAM's own instances in declaration order in
  * its constructor. The order is kept, so an FB_init reading a global that the
  * FB_init of an instance declared after it certainly stores reads the value
- * before that store. Accesses are matched by path (fb-init-stores.ts): a
- * read reached only through calls is the whole global. Not reported where
+ * before that store. Accesses are matched by path (fb-init-stores.ts), the
+ * reads of the code it calls too; one through a pointer or reference is
+ * the whole global, not known exactly (only ever a warning). Not reported where
  * the reader certainly stores there too (`n := n + 1`, a count), or an
  * earlier instance's FB_init certainly stores all it reads (it reads that).
  * Under a CONFIGURATION the PROGRAM instances are created after the
@@ -19,11 +20,10 @@
 
 import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
-import { CallReadTracer } from "./call-reads.js";
+import { CallReadTracer, type ValueRead } from "./call-reads.js";
 import {
   type GlobalAccess,
   certainFbInitStores,
-  fbInitReadPaths,
   initialValueReads,
   pathsOverlap,
 } from "./fb-init-stores.js";
@@ -51,6 +51,8 @@ export interface StaleFbInitRead {
   writer: string;
   /** An FB_init reads it (true) or a global's initial value does. */
   byFbInit: boolean;
+  /** The read's path is not known (through a pointer or reference): the whole global. */
+  inexact?: true;
 }
 
 /** The FB_init reads the start-up order makes stale, in source order. */
@@ -71,18 +73,12 @@ export function staleFbInitReads(
     }
   }
   const tracer = new CallReadTracer(ast, owner, decls);
-  const reads = new Map<VarDeclaration, GlobalAccess[]>();
-  // What an FB_init reads: by path where its own bodies name the global, else whole
-  const readsOf = (decl: VarDeclaration): GlobalAccess[] => {
+  const reads = new Map<VarDeclaration, ValueRead[]>();
+  // What an FB_init reads, through the code it calls too, by path
+  const readsOf = (decl: VarDeclaration): ValueRead[] => {
     let found = reads.get(decl);
     if (found === undefined) {
-      const direct = fbInitReadPaths(ast, decl, owner);
-      found = [
-        ...direct.reads,
-        ...[...(tracer.fbInitReads(decl).values ?? [])]
-          .filter((g) => !direct.named.has(g))
-          .map((global) => ({ global, path: [] })),
-      ];
+      found = tracer.fbInitReads(decl).valuePaths ?? [];
       reads.set(decl, found);
     }
     return found;
@@ -104,7 +100,11 @@ export function staleFbInitReads(
   const out: StaleFbInitRead[] = [];
   const inOrder = (sequence: readonly Instance[]): void => {
     sequence.forEach((reader, i) => {
-      const read = readsOf(reader.decl).filter(
+      // An exact read first: it names the hit
+      const exactFirst = [...readsOf(reader.decl)].sort(
+        (a, b) => Number(a.inexact === true) - Number(b.inexact === true),
+      );
+      const read = exactFirst.filter(
         (r) =>
           r.global !== reader.global &&
           !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
@@ -125,6 +125,7 @@ export function staleFbInitReads(
           read: declared.get(hit.global) ?? hit.global,
           writer: writer.label,
           byFbInit: true,
+          ...(hit.inexact === true ? { inexact: true as const } : {}),
         });
         return;
       }

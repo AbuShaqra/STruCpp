@@ -426,6 +426,68 @@ END_PROGRAM
     });
   });
 
+  it("follows the path a called FUNCTION reads; one through a pointer only warns", () => {
+    const called = `TYPE ST : STRUCT a : INT := 1; b : INT := 2; END_STRUCT; END_TYPE
+VAR_GLOBAL g : ST; END_VAR
+FUNCTION GetA : INT
+VAR_EXTERNAL g : ST; END_VAR
+GetA := g.a;
+END_FUNCTION
+FUNCTION_BLOCK FBW
+VAR_EXTERNAL g : ST; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+g.b := 5;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBR
+VAR_OUTPUT o : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+o := GetA();
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL rd : FBR; w : FBW; END_VAR
+PROGRAM Main
+VAR n : DINT; END_VAR
+n := rd.o;
+END_PROGRAM
+`;
+    const pointers = (o: Partial<CompileOptions>): Partial<CompileOptions> => ({
+      ...o,
+      features: ["+fb_init", "+pointer_to"],
+    });
+    for (const options of Object.values(MODES)) {
+      expect(diags(called, opts(options))).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    }
+    // The same field through the FUNCTION is a stale read
+    expect(diags(called.replace("g.b := 5;", "g.a := 5;"), opts({}))).toEqual({
+      errors: [],
+      warnings: [
+        "21:12: The FB_init of 'rd' reads 'g' before the FB_init of 'w', declared after it, stores into it: FB_init runs in declaration order",
+      ],
+    });
+    // Through a pointer the part read is not known: a warning in every mode
+    const viaPointer = called
+      .replace(
+        "VAR_OUTPUT o : INT; END_VAR",
+        "VAR_EXTERNAL g : ST; END_VAR\nVAR_OUTPUT o : INT; END_VAR\nVAR p : POINTER TO ST; END_VAR",
+      )
+      .replace("o := GetA();", "p := ADR(g); o := p^.a;");
+    for (const options of Object.values(MODES)) {
+      if (options === MODES.iec3) continue;
+      expect(diags(viaPointer, pointers(options))).toEqual({
+        errors: [],
+        warnings: [
+          "23:12: The FB_init of 'rd' reads 'g' before the FB_init of 'w', declared after it, stores into it: FB_init runs in declaration order",
+        ],
+      });
+    }
+  });
+
   it("is silent where an earlier instance's FB_init already stores what it reads", () => {
     const earlier = `VAR_GLOBAL g : INT := 1; h : INT := 0; END_VAR
 FUNCTION_BLOCK FBW
