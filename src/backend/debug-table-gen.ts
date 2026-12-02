@@ -45,6 +45,7 @@ import { formatArrayElementAccess } from "./codegen-utils.js";
 import {
   mangledMemberName,
   memberFunctionNamesByFB,
+  collisionsIn,
   typeShadowingMemberNames,
 } from "./member-mangling.js";
 import { globalCppName } from "./global-naming.js";
@@ -497,6 +498,7 @@ export function generateDebugTable(
    * that does not exist.
    */
   const shadowingNames = typeShadowingMemberNames(ast);
+  const ownStructs = new Set(ast.types.map((t) => t.name.toUpperCase()));
   const isUserDefinedType = (typeName: string): boolean => {
     const upper = typeName.toUpperCase();
     if (isElementaryType(upper)) return false;
@@ -1262,7 +1264,17 @@ export function generateDebugTable(
             `${path}.${fieldName.toUpperCase()}`,
             // No owner: a STRUCT implements no interfaces, so only the
             // field-name-matches-its-type collision can apply.
-            `${cppExpr}.${fieldDecl.libraryCppName ?? memberCppName(fieldName, fieldDecl.type)}`,
+            `${cppExpr}.${
+              fieldDecl.libraryCppName ??
+              (ownStructs.has(structName.toUpperCase())
+                ? memberCppName(
+                    fieldName,
+                    fieldDecl.type,
+                    undefined,
+                    structName,
+                  )
+                : libraryCppName(fieldName, fieldDecl.type))
+            }`,
             fieldDecl.type,
             flags,
           ),
@@ -1365,12 +1377,32 @@ export function generateDebugTable(
     },
     ownerTypeName: string,
   ): string =>
-    v.cppName ?? memberCppName(v.name, v.declaration.type, ownerTypeName);
+    v.cppName ??
+    (symbolTables.lookupFunctionBlock(ownerTypeName.toUpperCase())
+      ?.libraryName !== undefined
+      ? libraryCppName(v.name, v.declaration.type, ownerTypeName)
+      : memberCppName(v.name, v.declaration.type, ownerTypeName));
+
+  /** A library's member or field none recorded renamed: this unit's scopes do not rename it. */
+  const libraryCppName = (
+    varName: string,
+    typeRef: TypeReference | undefined,
+    ownerTypeName?: string,
+  ): string =>
+    mangledMemberName(varName, typeRef?.name, {
+      isUserDefinedType,
+      memberFunctions:
+        ownerTypeName !== undefined
+          ? fbInterfaceMethods.get(ownerTypeName.toUpperCase())
+          : undefined,
+    });
 
   const memberCppName = (
     varName: string,
     typeRef: TypeReference | undefined,
     ownerTypeName?: string,
+    /** The declaring PROGRAM or STRUCT, where `ownerTypeName` is no block. */
+    scope?: string,
   ): string =>
     mangledMemberName(varName, typeRef?.name, {
       isUserDefinedType,
@@ -1379,6 +1411,7 @@ export function generateDebugTable(
         ownerTypeName !== undefined
           ? fbInterfaceMethods.get(ownerTypeName.toUpperCase())
           : undefined,
+      collisions: collisionsIn(ast, ownerTypeName ?? scope),
     });
 
   const visitVarDecl = (
@@ -1386,12 +1419,13 @@ export function generateDebugTable(
     cppExpr: string,
     decl: VarDeclaration,
     flags: number,
-    ownerTypeName?: string,
+    /** The declaring PROGRAM. */
+    scope?: string,
   ): void => {
     for (const varName of decl.names) {
       visitTypeRef(
         `${path}.${varName.toUpperCase()}`,
-        `${cppExpr}.${memberCppName(varName, decl.type, ownerTypeName)}`,
+        `${cppExpr}.${memberCppName(varName, decl.type, undefined, scope)}`,
         decl.type,
         flags,
       );
@@ -1524,6 +1558,7 @@ export function generateDebugTable(
                       baseCpp,
                       { ...decl, names: [varName] },
                       declFlags,
+                      prog.name,
                     ),
                 );
               }

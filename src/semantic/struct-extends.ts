@@ -31,6 +31,9 @@ export type ExternalTypeDescriber = (upperName: string) => string | undefined;
 
 /** How a library STRUCT base is described by an {@link ExternalTypeDescriber}. */
 export const LIBRARY_STRUCT = "a STRUCT from a library";
+/** A library STRUCT base with a field its archive records under another C++ name. */
+export const LIBRARY_STRUCT_RENAMED =
+  "a STRUCT from a library with a field renamed in C++";
 
 /** Deep copy of a plain AST value (objects, arrays and primitives only). */
 function cloneAst<T>(value: T): T {
@@ -87,6 +90,9 @@ export function flattenStructExtends(
   ast: CompilationUnit,
   describeExternal: ExternalTypeDescriber,
   report: StructExtendsReporter,
+  /** A library STRUCT by upper-cased name, with the fields its archive records; undefined when none. */
+  libraryStruct: (upper: string) => TypeDeclaration | undefined = () =>
+    undefined,
 ): void {
   restoreOwnFields(ast);
   if (!ast.types.some((t) => t.extends !== undefined)) return;
@@ -141,6 +147,42 @@ export function flattenStructExtends(
     }
 
     const baseDecl = byName.get(base.name.toUpperCase());
+    const library =
+      baseDecl === undefined
+        ? libraryStruct(base.name.toUpperCase())
+        : undefined;
+    if (
+      library !== undefined &&
+      library.definition.kind === "StructDefinition"
+    ) {
+      // Its fields as the archive records them, each starting at the library's default
+      const libraryName = library.name;
+      const copies = library.definition.fields.map((f) => ({
+        ...cloneAst(f),
+        libraryDefault: { struct: libraryName, field: f.names[0] ?? "" },
+      }));
+      const inherited = new Map<string, string>();
+      for (const f of copies) {
+        for (const n of f.names) inherited.set(n.toUpperCase(), libraryName);
+      }
+      for (const field of def.fields) {
+        for (const n of field.names) {
+          const from = inherited.get(n.toUpperCase());
+          if (from !== undefined) {
+            report(
+              `Field '${n}' of STRUCT '${decl.name}' is already inherited from '${from}'`,
+              field.sourceSpan,
+            );
+          } else {
+            inherited.set(n.toUpperCase(), decl.name);
+          }
+        }
+      }
+      def.fields = [...copies, ...def.fields];
+      def.inheritedDeclarations = copies.length;
+      origins.set(decl, inherited);
+      return true;
+    }
     if (!baseDecl) {
       const kind = describeExternal(base.name.toUpperCase());
       report(
@@ -148,7 +190,9 @@ export function flattenStructExtends(
           ? `Undefined type '${base.name}' in EXTENDS clause of STRUCT '${decl.name}'`
           : kind === LIBRARY_STRUCT
             ? `STRUCT '${decl.name}' cannot extend '${base.name}', ${kind}: the base must be declared in the compiled sources`
-            : `STRUCT '${decl.name}' cannot extend '${base.name}', ${kind}: the base must be a STRUCT`,
+            : kind === LIBRARY_STRUCT_RENAMED
+              ? `STRUCT '${decl.name}' cannot extend '${base.name}', ${kind}: not supported yet`
+              : `STRUCT '${decl.name}' cannot extend '${base.name}', ${kind}: the base must be a STRUCT`,
         base.sourceSpan,
       );
       failed.add(decl);

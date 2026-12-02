@@ -640,10 +640,13 @@ export class ASTBuilder {
       ? getIdentifierOrKeywordImage(idOrKwNodes[0])
       : "";
 
-    // Get return type from the dataType subrule
+    // Get return type from the dataType subrule, or an inline ARRAY
     const dataTypeNode = getFirstNode(children.dataType);
+    const arrayTypeNode = getFirstNode(children.arrayType);
     let returnType: TypeReference;
-    if (dataTypeNode) {
+    if (arrayTypeNode) {
+      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+    } else if (dataTypeNode) {
       returnType = this.buildTypeReference(dataTypeNode);
     } else {
       // Fallback to VOID if no return type specified

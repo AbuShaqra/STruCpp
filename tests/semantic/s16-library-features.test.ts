@@ -38,9 +38,8 @@ END_PROGRAM`,
   it("parses and names the library STRUCT, as the bare name does", () => {
     expect(lib.errors).toEqual([]);
     expect(errors("LNS.SB")).toEqual(errors("SB"));
-    expect(errors("LNS.SB")).toEqual([
-      "STRUCT 'SD' cannot extend 'SB', a STRUCT from a library: the base must be declared in the compiled sources",
-    ]);
+    // A library STRUCT is a base since S17 (s17-unsupported-forms.test.ts)
+    expect(errors("LNS.SB")).toEqual([]);
   });
 
   it("a namespace that declares no such STRUCT is named", () => {

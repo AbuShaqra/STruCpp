@@ -115,6 +115,35 @@ function applyStringDefaultLength(
   lowerDefaultStringLength(ref, stringDefaultLength);
 }
 
+/** The bounds and element of an inline ARRAY result a manifest function records; none when malformed. */
+function returnArrayShape(
+  shape: LibraryFunctionEntry["returnArray"],
+): Partial<TypeReference> {
+  if (
+    shape === undefined ||
+    !Array.isArray(shape.arrayDimensions) ||
+    !shape.arrayDimensions.every(
+      (d) => Number.isInteger(d.start) && Number.isInteger(d.end),
+    ) ||
+    typeof shape.elementTypeName !== "string"
+  ) {
+    return {};
+  }
+  return {
+    arrayDimensions: shape.arrayDimensions,
+    elementTypeName: shape.elementTypeName,
+    ...(Array.isArray(shape.elementReferenceChain)
+      ? {
+          elementReferenceChain:
+            shape.elementReferenceChain.filter(isReferenceKind),
+        }
+      : {}),
+    ...(isStringLength(shape.elementMaxLength)
+      ? { elementMaxLength: shape.elementMaxLength }
+      : {}),
+  };
+}
+
 /** The reference chain and inline-array shape a manifest function parameter records. */
 function parameterShapeOf(
   p: LibraryFunctionEntry["parameters"][number],
@@ -627,6 +656,7 @@ export function registerLibrarySymbols(
           referenceKind: isReferenceKind(fn.returnReferenceKind)
             ? fn.returnReferenceKind
             : "none",
+          ...returnArrayShape(fn.returnArray),
           ...(isStringLength(fn.returnMaxLength)
             ? { maxLength: fn.returnMaxLength }
             : manifest.stringDefaultLength !== undefined &&

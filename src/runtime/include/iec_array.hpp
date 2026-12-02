@@ -555,6 +555,15 @@ inline void view_length_fault(const T* data, const char* kind) {
 }
 }  // namespace detail
 
+/**
+ * A FUNCTION's ARRAY result passed to a VAR_INPUT ARRAY[*]: the temporary as
+ * an lvalue, which lives until the end of the full-expression holding the call.
+ */
+template<typename A>
+inline A& iec_viewed_result(A&& result) noexcept {
+    return result;
+}
+
 // 1D ArrayView - type-erased wrapper for ARRAY[*] OF T
 template<typename T>
 class ArrayView1D {

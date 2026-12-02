@@ -90,6 +90,10 @@ export interface TypeCodeGenOptions {
   isUserDefinedType: (typeName: string) => boolean;
   /** Member names that hide a user type of their scope (member-mangling.ts). */
   shadowingNames?: ReadonlySet<string> | undefined;
+  /** A STRUCT's fields written as another field's renamed name (member-mangling.ts). */
+  collisionsOf?:
+    | ((structName: string) => ReadonlySet<string> | undefined)
+    | undefined;
   /** Whether a type name is an INTERFACE: a field or element of one holds a reference (`IEC_ITF`). */
   isInterfaceType?: ((typeName: string) => boolean) | undefined;
   /** Upper-cased names of library enumerations: a field of one gets its `IEC_` wrapper. */
@@ -368,7 +372,7 @@ export class TypeCodeGenerator {
     const decl = def.fields.find((f) =>
       f.names.some((n) => n.toUpperCase() === fieldName.toUpperCase()),
     )!;
-    return `${bitRunMemberName(place.run)}.${this.structFieldEmitName(fieldName, decl.type)}`;
+    return `${bitRunMemberName(place.run)}.${this.structFieldEmitName(fieldName, decl.type, owner)}`;
   }
 
   /** The type of member `fieldName` of `owner`, to find BIT members below it. */
@@ -611,10 +615,16 @@ export class TypeCodeGenerator {
    * the ST type name, not the C++ type (which may carry a pointer '*' suffix).
    * A STRUCT implements no interfaces, so only the type collision can apply.
    */
-  private structFieldEmitName(fieldName: string, type: TypeReference): string {
+  private structFieldEmitName(
+    fieldName: string,
+    type: TypeReference,
+    owner?: string,
+  ): string {
     return mangledMemberName(fieldName, type.name, {
       isUserDefinedType: this.options.isUserDefinedType,
       shadowingNames: this.options.shadowingNames,
+      collisions:
+        owner !== undefined ? this.options.collisionsOf?.(owner) : undefined,
     });
   }
 
@@ -653,8 +663,16 @@ export class TypeCodeGenerator {
       }
       const cppType = this.structFieldCppType(field.type);
       for (const fieldName of field.names) {
-        const emitName = this.structFieldEmitName(fieldName, field.type);
-        if (field.initialValue) {
+        const emitName = this.structFieldEmitName(fieldName, field.type, name);
+        if (field.libraryDefault !== undefined) {
+          // Inherited from a library STRUCT: the default its C++ struct holds
+          const from = this.mapTypeRefToCpp({
+            name: field.libraryDefault.struct,
+          });
+          this.emit(
+            `${this.options.indent}${cppType} ${emitName} = ${from}{}.${field.libraryDefault.field};`,
+          );
+        } else if (field.initialValue) {
           // Routes composite initialisers (array literals, structure
           // initializers) through the shared lowering and everything else
           // through expressionToCpp. Before this, an array-literal default on a
@@ -705,7 +723,7 @@ export class TypeCodeGenerator {
       const value = field.initialValue
         ? `static_cast<bool>(${this.expressionToCpp(field.initialValue)})`
         : "false";
-      const member = this.structFieldEmitName(fieldName, field.type);
+      const member = this.structFieldEmitName(fieldName, field.type, owner);
       this.emit(`${this.options.indent}bool ${member} : 1;`);
       inits.push(`${member} = ${value};`);
     }
