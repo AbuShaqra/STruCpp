@@ -8,16 +8,22 @@
  * emitFbInitSegment), and a PROGRAM's own instances in declaration order in
  * its constructor. The order is kept, so an FB_init reading a global that the
  * FB_init of an instance declared after it certainly stores reads the value
- * before that store (not where it certainly stores into that global too). Under a CONFIGURATION the PROGRAM instances are created
- * after the globals, so a global's initial value reading what the FB_init of
- * a PROGRAM instance's member certainly stores reads it before as well.
+ * before that store. Accesses are matched by path (fb-init-stores.ts): a
+ * read reached only through calls is the whole global. Not reported where
+ * the reader certainly stores there too (`n := n + 1`, a count), or an
+ * earlier instance's FB_init certainly stores all it reads (it reads that).
+ * Under a CONFIGURATION the PROGRAM instances are created after the
+ * globals, so a global's initial value reading what the FB_init of a
+ * PROGRAM instance's member certainly stores reads it before as well.
  */
 
 import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { CallReadTracer } from "./call-reads.js";
 import {
+  type GlobalAccess,
   certainFbInitStores,
+  fbInitReadPaths,
   initialValueReads,
   pathsOverlap,
 } from "./fb-init-stores.js";
@@ -65,44 +71,58 @@ export function staleFbInitReads(
     }
   }
   const tracer = new CallReadTracer(ast, owner, decls);
-  const reads = new Map<VarDeclaration, Set<string>>();
-  const readsOf = (decl: VarDeclaration): Set<string> => {
+  const reads = new Map<VarDeclaration, GlobalAccess[]>();
+  // What an FB_init reads: by path where its own bodies name the global, else whole
+  const readsOf = (decl: VarDeclaration): GlobalAccess[] => {
     let found = reads.get(decl);
     if (found === undefined) {
-      found = tracer.fbInitReads(decl).values ?? new Set<string>();
+      const direct = fbInitReadPaths(ast, decl, owner);
+      found = [
+        ...direct.reads,
+        ...[...(tracer.fbInitReads(decl).values ?? [])]
+          .filter((g) => !direct.named.has(g))
+          .map((global) => ({ global, path: [] })),
+      ];
       reads.set(decl, found);
     }
     return found;
   };
-  const stores = new Map<VarDeclaration, Set<string>>();
-  const storesOf = (decl: VarDeclaration): Set<string> => {
+  const stores = new Map<VarDeclaration, GlobalAccess[]>();
+  const storesOf = (decl: VarDeclaration): GlobalAccess[] => {
     let found = stores.get(decl);
     if (found === undefined) {
-      found = new Set(
-        certainFbInitStores(ast, decl, owner).map((s) => s.global),
-      );
+      found = certainFbInitStores(ast, decl, owner);
       stores.set(decl, found);
     }
     return found;
   };
+  const overlaps = (a: GlobalAccess, b: GlobalAccess): boolean =>
+    a.global === b.global && pathsOverlap(a.path, b.path);
+  // Store `s` covers all of read `r`
+  const covers = (s: GlobalAccess, r: GlobalAccess): boolean =>
+    overlaps(s, r) && s.path.length <= r.path.length;
   const out: StaleFbInitRead[] = [];
   const inOrder = (sequence: readonly Instance[]): void => {
     sequence.forEach((reader, i) => {
-      const read = readsOf(reader.decl);
+      const read = readsOf(reader.decl).filter(
+        (r) =>
+          r.global !== reader.global &&
+          !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
+          !sequence
+            .slice(0, i)
+            .some((e) => storesOf(e.decl).some((s) => covers(s, r))),
+      );
       for (const writer of sequence.slice(i + 1)) {
-        // Not one it stores into itself as well (`n := n + 1`, a count)
-        const hit = [...storesOf(writer.decl)].find(
-          (g) =>
-            read.has(g) &&
-            !storesOf(reader.decl).has(g) &&
-            g !== reader.global &&
-            g !== writer.global,
+        const hit = read.find(
+          (r) =>
+            r.global !== writer.global &&
+            storesOf(writer.decl).some((s) => overlaps(s, r)),
         );
         if (hit === undefined) continue;
         out.push({
           span: reader.decl.sourceSpan,
           reader: reader.label,
-          read: declared.get(hit) ?? hit,
+          read: declared.get(hit.global) ?? hit.global,
           writer: writer.label,
           byFbInit: true,
         });

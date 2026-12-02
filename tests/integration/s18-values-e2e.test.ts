@@ -123,7 +123,7 @@ END_PROGRAM
 
   it("shifts an untyped constant into LREAL, nested, or multiplied in 64 bits", () => {
     const src = `PROGRAM Main
-VAR R1, R2 : LREAL; L1, L2, L3, L4, L5 : LINT; D1 : DINT; END_VAR
+VAR R1, R2 : LREAL; L1, L2, L3, L4, L5, L6 : LINT; D1 : DINT; END_VAR
 R1 := SHL(1, 40) + 1;
 R2 := SHL(1, 40);
 L1 := SHR(SHL(1, 40), 1) + 1;
@@ -132,11 +132,12 @@ L3 := SHR(SHL(1, 40), 20);
 L4 := (SHL(1, 30) * 4) * 2 - 1;
 L5 := SHL(1, 20) * 4;
 D1 := SHL(1, 20) * 4;
+L6 := SHL(1, 30) * 2 * 2 / 8;
 END_PROGRAM
 `;
-    const print = `(long long)p.R1 << " " << (long long)p.R2 << " " << ${members("L1", "L2", "L3", "L4", "L5", "D1")}`;
+    const print = `(long long)p.R1 << " " << (long long)p.R2 << " " << ${members("L1", "L2", "L3", "L4", "L5", "D1", "L6")}`;
     const expected =
-      "1099511627777 1099511627776 549755813889 4294967296 1048576 8589934591 4194304 4194304";
+      "1099511627777 1099511627776 549755813889 4294967296 1048576 8589934591 4194304 4194304 536870912";
     for (const options of [{}, { dialect: "iec-3" }, { strict: true }]) {
       expect(build(src, print, options as Partial<CompileOptions>)).toBe(
         expected,
@@ -206,13 +207,52 @@ END_METHOD
 o := start * 100 + Start() * 10 + start_;
 start_ := start_ + 1;
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBD EXTENDS FB
+VAR_EXTERNAL start_ : INT; END_VAR
+VAR_OUTPUT od : INT; END_VAR
+od := start_ + start;
+END_FUNCTION_BLOCK
 PROGRAM Main
-VAR R1, R2 : DINT; f : FB; END_VAR
+VAR R1, R2, R3 : DINT; f : FB; d : FBD; END_VAR
 f(); R1 := f.o; R2 := start_;
+d(); R3 := d.od;
 END_PROGRAM
 `;
     for (const options of [{}, { strict: true }]) {
-      expect(build(src, members("R1", "R2"), options)).toBe("154 5");
+      expect(build(src, members("R1", "R2", "R3"), options)).toBe("154 5 6");
+    }
+  });
+
+  it("faults on ADR of an unbound global REFERENCE TO in a body", () => {
+    const src = `VAR_GLOBAL r : REFERENCE TO INT; END_VAR
+PROGRAM Main
+VAR p : POINTER TO INT; END_VAR
+p := ADR(r);
+END_PROGRAM
+`;
+    expect(() => build(src, `"ran"`, { features: POINTERS })).toThrow(
+      /Unbound REFERENCE TO R in MAIN, line 4/,
+    );
+  });
+
+  it("compares an untyped constant rotation or shift in the typed operand's width", () => {
+    const src = `PROGRAM Main
+VAR R1, R2, R3, R4, R5 : DINT; k : DINT := 1048576; li : LINT := 4294967296; w : WORD := 16; lw : LWORD := 1099511627776; END_VAR
+IF ROL(1, 20) + 0 = k THEN R1 := 1; END_IF;
+IF SHL(1, 30) * 4 = li THEN R2 := 1; END_IF;
+IF ROL(1, 20) + 0 = w THEN R3 := 1; END_IF;
+IF ROL(1, 20) + 0 = 16 THEN R4 := 1; END_IF;
+IF lw <> ROL(1, 40) THEN R5 := 1; END_IF;
+END_PROGRAM
+`;
+    for (const options of [{}, { dialect: "iec-3" }, { strict: true }]) {
+      expect(
+        build(
+          src,
+          members("R1", "R2", "R3", "R4", "R5"),
+          options as Partial<CompileOptions>,
+        ),
+      ).toBe("1 1 1 1 0");
     }
   });
 

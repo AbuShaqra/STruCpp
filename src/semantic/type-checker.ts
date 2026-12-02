@@ -1380,6 +1380,7 @@ export class TypeChecker {
   } {
     this.errors = [];
     this.warnings = [];
+    this.negativeRotates = [];
     this.refusals.clear();
     this.strictReported.clear();
     this.addressStoresReported.clear();
@@ -1508,6 +1509,7 @@ export class TypeChecker {
 
     this.checkInitialValueOperators(ast);
     this.reportEnumGlobalNames(ast);
+    this.reportNegativeRotates();
 
     return {
       errors: this.errors,
@@ -4168,6 +4170,7 @@ export class TypeChecker {
     }
     if (COMPARISON_OPS.has(expr.operator)) {
       this.markAddressComparison(expr, scope);
+      this.widenComparedConstants(expr, leftType, rightType);
     }
     delete expr.addressArithmetic;
     if (
@@ -4934,7 +4937,10 @@ export class TypeChecker {
     const arg =
       args.find((a) => a.name?.toUpperCase() === "IN") ??
       (args[0]?.name === undefined ? args[0] : undefined);
-    if (arg !== undefined && this.warnNegativeRotate(arg.value, nameUpper)) {
+    if (
+      arg !== undefined &&
+      this.noteNegativeRotate(expr, arg.value, nameUpper)
+    ) {
       this.signedShiftChecked.add(expr);
       return;
     }
@@ -4977,23 +4983,47 @@ export class TypeChecker {
 
   /**
    * ROL/ROR of a negative untyped integer constant (`ROL(-2, 1)`): no bit
-   * string (Table 30). It is rotated as its two's complement in the width of
-   * its target (markConstantRotate): a warning by default, an error under
-   * iec-3 and --strict. True when reported.
+   * string (Table 30). Noted here, reported once the width it is rotated in
+   * is known (reportNegativeRotates). True when noted.
    */
-  private warnNegativeRotate(value: Expression, nameUpper: string): boolean {
+  private noteNegativeRotate(
+    call: FunctionCallExpression,
+    value: Expression,
+    nameUpper: string,
+  ): boolean {
     if (nameUpper !== "ROL" && nameUpper !== "ROR") return false;
     if (this.untypedConstantKind(value) !== "INT") return false;
     const v = this.constantIntegerValue(value);
     if (v === undefined || v >= 0n) return false;
-    const message = `${nameUpper} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant ${v}: it is rotated as its two's complement in the width of its target`;
-    const { startLine, startCol, file } = value.sourceSpan;
-    if (this.strict || this.inOutErrors) {
-      this.addError(message, startLine, startCol, file);
-    } else {
-      this.addWarning(message, startLine, startCol, file);
-    }
+    this.negativeRotates.push({ call, value, nameUpper, v });
     return true;
+  }
+
+  /** The calls noteNegativeRotate noted, reported at the end of check(). */
+  private negativeRotates: Array<{
+    call: FunctionCallExpression;
+    value: Expression;
+    nameUpper: string;
+    v: bigint;
+  }> = [];
+
+  /**
+   * Each noted negative rotation, naming the width it is rotated in: its
+   * target's (markConstantRotate) or, with no target or one it does not fit,
+   * a WORD. A warning by default, an error under iec-3 and --strict.
+   */
+  private reportNegativeRotates(): void {
+    for (const { call, value, nameUpper, v } of this.negativeRotates) {
+      const width = call.rotateWidth ?? "WORD";
+      const message = `${nameUpper} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant ${v}: it is rotated as its two's complement in ${article(width)} ${width}`;
+      const { startLine, startCol, file } = value.sourceSpan;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, startLine, startCol, file);
+      } else {
+        this.addWarning(message, startLine, startCol, file);
+      }
+    }
+    this.negativeRotates = [];
   }
 
   /** `e` is an integer constant (a named one too) of a value of zero or more. */
@@ -6090,6 +6120,33 @@ export class TypeChecker {
   }
 
   /**
+   * A comparison gives an untyped constant ROL/ROR or SHL/SHR (in arithmetic
+   * too) no target: it takes the other operand's type where that is wider
+   * than 16 bits, as a target would (markConstantRotate,
+   * markWideConstantShifts). Two untyped constant operands keep theirs.
+   */
+  private widenComparedConstants(
+    expr: BinaryExpression,
+    leftType: IECType | undefined,
+    rightType: IECType | undefined,
+  ): void {
+    for (const [one, other, otherType] of [
+      [expr.left, expr.right, rightType],
+      [expr.right, expr.left, leftType],
+    ] as const) {
+      if (otherType?.typeKind !== "elementary") continue;
+      if (this.untypedConstantKind(other) !== undefined) continue;
+      const name = this.aliasBase(
+        (otherType as ElementaryType).name,
+      ).toUpperCase();
+      const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
+      if (bits === undefined || bits <= 16) continue;
+      this.markConstantRotate(otherType as ElementaryType, one);
+      this.markWideConstantShifts(otherType as ElementaryType, one);
+    }
+  }
+
+  /**
    * An untyped constant SHL/SHR past DINT (`SHL(1, 40)`) in the operands of
    * arithmetic or logic stored in a 64-bit target: shifted as an LWORD, and
    * the arithmetic around it computed as for a literal past DINT.
@@ -6140,7 +6197,7 @@ export class TypeChecker {
   }
 
   /**
-   * + - * and unary +/- over untyped integer literals and untyped constant
+   * + - * / and unary +/- over untyped integer literals and untyped constant
    * shifts, at least one shift: those shifts, and whether a value on the way
    * (the result included) is past DINT. Undefined for anything else.
    */
@@ -6181,6 +6238,8 @@ export class TypeChecker {
               return note(l - r);
             case "*":
               return note(l * r);
+            case "/":
+              return r === 0n ? undefined : note(l / r);
             default:
               return undefined;
           }

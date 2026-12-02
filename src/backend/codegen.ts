@@ -14637,6 +14637,28 @@ export class CodeGenerator {
     return type;
   }
 
+  /** The current FB inherits a member `upper` from a base (a base's VAR_EXTERNAL is none). */
+  private inheritsOwnMember(upper: string): boolean {
+    const seen = new Set<string>();
+    let current = this.currentFBExtends;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      const base = current.toUpperCase();
+      seen.add(base);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      if (!fb) return false;
+      for (const block of fb.varBlocks) {
+        if (block.blockType === "VAR_EXTERNAL") continue;
+        for (const d of block.declarations) {
+          if (d.names.some((n) => n.toUpperCase() === upper)) return true;
+        }
+      }
+      current = fb.extends;
+    }
+    return false;
+  }
+
   /** Declared type name of a member the current FB inherits from a base. */
   private inheritedMemberTypeName(upper: string): string | undefined {
     const seen = new Set<string>();
@@ -16066,7 +16088,7 @@ export class CodeGenerator {
       return false;
     }
     if (this.isCurrentFunctionResult(upper)) return false;
-    if (this.inheritedMemberTypeName(upper) !== undefined) return false;
+    if (this.inheritsOwnMember(upper)) return false;
     const cpp = globalCppName(upper).toUpperCase();
     let hidden = false;
     for (const [member, renamed] of this.memberMangledNames) {

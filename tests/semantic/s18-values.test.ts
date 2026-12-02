@@ -77,18 +77,25 @@ END_PROGRAM
 
 describe("ROL and ROR of a negative untyped constant", () => {
   const src = `PROGRAM Main
-VAR d : DWORD; lw : LWORD; w : WORD; END_VAR
+VAR d : DWORD; lw : LWORD; w : WORD; b : BOOL; END_VAR
 d := ROL(-2, 1);
 lw := ROR(-2, 1);
 w := ROL(-2, 1);
+b := ROL(-2, 1) = 65533;
 END_PROGRAM
 `;
-  const message = (fn: string, col: number, line: number): string =>
-    `${line}:${col}: ${fn} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant -2: it is rotated as its two's complement in the width of its target`;
+  const message = (
+    fn: string,
+    col: number,
+    line: number,
+    width: string,
+  ): string =>
+    `${line}:${col}: ${fn} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant -2: it is rotated as its two's complement in ${width}`;
   const expected = [
-    message("ROL", 10, 3),
-    message("ROR", 11, 4),
-    message("ROL", 10, 5),
+    message("ROL", 10, 3, "a DWORD"),
+    message("ROR", 11, 4, "an LWORD"),
+    message("ROL", 10, 5, "a WORD"),
+    message("ROL", 10, 6, "a WORD"),
   ];
 
   it("rotates its two's complement in the target's width", () => {
@@ -110,6 +117,18 @@ END_PROGRAM
     expect(diags(src, options)).toEqual({ errors: expected, warnings: [] });
   });
 
+  it("names a WORD where the constant does not fit its target", () => {
+    expect(
+      diags(`PROGRAM Main
+VAR b : BYTE; END_VAR
+b := ROL(-200, 1);
+END_PROGRAM
+`).warnings,
+    ).toContain(
+      "3:10: ROL takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant -200: it is rotated as its two's complement in a WORD",
+    );
+  });
+
   it("leaves a non-negative constant alone", () => {
     expect(diags(src.replace(/-2/g, "2"))).toEqual({
       errors: [],
@@ -120,7 +139,7 @@ END_PROGRAM
 
 describe("an untyped constant shift into LREAL, nested, or in a multiplication", () => {
   const src = `PROGRAM Main
-VAR r1 : LREAL; r2 : LREAL; l1, l2, l3, l4 : LINT; d : DINT; END_VAR
+VAR r1 : LREAL; r2 : LREAL; l1, l2, l3, l4, l5 : LINT; d : DINT; END_VAR
 r1 := SHL(1, 40) + 1;
 r2 := SHL(1, 40);
 l1 := SHR(SHL(1, 40), 1) + 1;
@@ -128,6 +147,7 @@ l2 := SHL(1, 30) * 4;
 l3 := SHR(SHL(1, 40), 20);
 l4 := SHL(1, 20) * 4;
 d := SHL(1, 20) * 4;
+l5 := SHL(1, 30) * 2 * 2 / 8;
 END_PROGRAM
 `;
   it("shifts as an LWORD and computes in LINT where a value on the way leaves DINT", () => {
@@ -145,6 +165,9 @@ END_PROGRAM
     );
     expect(r.cppCode).toContain(
       "L3 = SHR(static_cast<LWORD_t>(SHL(static_cast<LWORD_t>(1), 40)), 20);",
+    );
+    expect(r.cppCode).toContain(
+      "L5 = strucpp::iec_mul<LINT_t>({strucpp::iec_mul<LINT_t>({SHL(static_cast<LWORD_t>(1), 30), 2}), 2}) / 8;",
     );
     // Within DINT all the way, or a 32-bit target: unchanged
     expect(r.cppCode).toContain(
@@ -247,6 +270,11 @@ END_METHOD
 o := start * 100 + Start() * 10 + start_;
 start_ := start_ + 1;
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBD EXTENDS FB
+VAR_EXTERNAL start_ : INT; END_VAR
+VAR_OUTPUT od : INT; END_VAR
+od := start_ + start;
+END_FUNCTION_BLOCK
 PROGRAM Main
 VAR n : DINT; f : FB; END_VAR
 f(); n := f.o + start_;
@@ -263,6 +291,10 @@ END_PROGRAM
     );
     expect(r.cppCode).toContain(
       "START_result = strucpp::iec_add<DINT_t>({5, ::strucpp::START_});",
+    );
+    // A derived block's own VAR_EXTERNAL beside the inherited member
+    expect(r.cppCode).toContain(
+      "OD = strucpp::iec_add<DINT_t>({::strucpp::START_, START_});",
     );
     // Outside the block the global keeps its plain name
     expect(r.cppCode).toContain("N = strucpp::iec_add<DINT_t>({F.O, START_});");
@@ -351,6 +383,80 @@ END_PROGRAM
     }
   });
 
+  it("matches by field and constant index: another part is no stale read", () => {
+    const parts = `TYPE ST : STRUCT a : INT := 1; b : INT := 2; END_STRUCT; END_TYPE
+VAR_GLOBAL g : ST; arr : ARRAY[0..3] OF INT; END_VAR
+FUNCTION_BLOCK FBW
+VAR_EXTERNAL g : ST; arr : ARRAY[0..3] OF INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+g.a := 5; arr[0] := 9;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBR
+VAR_EXTERNAL g : ST; arr : ARRAY[0..3] OF INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+o := g.b + arr[3];
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL rd : FBR; w : FBW; END_VAR
+PROGRAM Main
+VAR n : DINT; END_VAR
+n := rd.o;
+END_PROGRAM
+`;
+    for (const options of Object.values(MODES)) {
+      expect(diags(parts, opts(options))).toEqual({
+        errors: [],
+        warnings: [],
+      });
+      // Only the array read, of another element
+      expect(
+        diags(parts.replace("g.b + arr[3]", "arr[3]"), opts(options)),
+      ).toEqual({ errors: [], warnings: [] });
+    }
+    // The same field is a stale read
+    expect(diags(parts.replace("g.b + arr[3]", "g.a"), opts({}))).toEqual({
+      errors: [],
+      warnings: [
+        "18:12: The FB_init of 'rd' reads 'g' before the FB_init of 'w', declared after it, stores into it: FB_init runs in declaration order",
+      ],
+    });
+  });
+
+  it("is silent where an earlier instance's FB_init already stores what it reads", () => {
+    const earlier = `VAR_GLOBAL g : INT := 1; h : INT := 0; END_VAR
+FUNCTION_BLOCK FBW
+VAR_EXTERNAL g : INT; h : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+h := g; g := 5;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBR
+VAR_EXTERNAL g : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+o := g;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL w1 : FBW; rd : FBR; w2 : FBW; END_VAR
+PROGRAM Main
+VAR n : DINT; END_VAR
+n := rd.o + h;
+END_PROGRAM
+`;
+    for (const options of Object.values(MODES)) {
+      expect(diags(earlier, opts(options))).toEqual({
+        errors: [],
+        warnings: [],
+      });
+    }
+  });
+
   it("is silent without the feature fb_init", () => {
     expect(diags(src).errors).not.toContain(expected[0]);
     expect(diags(src).warnings).not.toContain(expected[0]);
@@ -405,5 +511,37 @@ END_CONFIGURATION
     expect(
       diags(src.replace("PROGRAM P0 WITH T : PW;\n", ""), opts({})),
     ).toEqual({ errors: [], warnings: [] });
+  });
+});
+
+describe("an untyped constant rotation or shift compared with a typed operand", () => {
+  const src = `PROGRAM Main
+VAR k : DINT; li : LINT; w : WORD; b1, b2, b3, b4 : BOOL; END_VAR
+b1 := ROL(1, 20) + 0 = k;
+b2 := SHL(1, 30) * 4 = li;
+b3 := ROL(1, 20) + 0 = w;
+b4 := ROL(1, 20) + 0 = 16;
+END_PROGRAM
+`;
+  it("takes the other operand's width where it is wider than 16 bits", () => {
+    const r = compile(src, {});
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain(
+      "B1 = strucpp::iec_add<DINT_t>({ROL(static_cast<IEC_DWORD>(static_cast<DWORD_t>(1)), 20), 0}) == K;",
+    );
+    expect(r.cppCode).toContain(
+      "B2 = strucpp::iec_mul<LINT_t>({SHL(static_cast<LWORD_t>(1), 30), 4}) == LI;",
+    );
+    // A WORD operand, or two untyped constants: as before
+    expect(r.cppCode).toContain(
+      "B3 = strucpp::iec_add<DINT_t>({ROL(static_cast<IEC_WORD>(static_cast<WORD_t>(1)), 20), 0}) == W;",
+    );
+    expect(r.cppCode).toContain(
+      "B4 = strucpp::iec_add<DINT_t>({ROL(static_cast<IEC_WORD>(static_cast<WORD_t>(1)), 20), 0}) == 16;",
+    );
+  });
+
+  it.each(Object.entries(MODES))("adds no diagnostic (%s)", (_m, options) => {
+    expect(diags(src, options)).toEqual({ errors: [], warnings: [] });
   });
 });
