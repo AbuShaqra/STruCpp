@@ -480,6 +480,18 @@ private:
     value_type value_;
 };
 
+
+/** A pointer's IECString target as the IECStringVar a VAR_IN_OUT binds (see iec_var_at in iec_var.hpp). */
+template<size_t MaxLen>
+inline IECStringVar<MaxLen>& iec_var_at(IECString<MaxLen>& target) noexcept {
+    static_assert(sizeof(IECStringVar<MaxLen>) == sizeof(IECString<MaxLen>), "IECStringVar must have the layout of IECString");
+    return reinterpret_cast<IECStringVar<MaxLen>&>(target);
+}
+template<size_t MaxLen>
+inline IECStringVar<MaxLen>& iec_var_at(IECStringVar<MaxLen>& target) noexcept {
+    return target;
+}
+
 using STRING_VAR = IECStringVar<254>;
 
 // Deferred definition: IECString::operator=(const IECStringVar<OtherLen>&)

@@ -321,11 +321,17 @@ export function collisionsIn(
  * two variables of one written name are a redeclaration, left alone. The
  * analyzer records the result on the unit; every emitter reads it for the
  * scope it emits ({@link collisionsIn}).
+ *
+ * A renamed member whose C++ name is a METHOD's written name in its class
+ * (`start_` renamed `START__` beside `METHOD start__`) cannot move again: the
+ * METHOD's slot is renamed instead, recorded in `renamedMethods` (upper-cased
+ * declaring block → METHODs; see method-mangling.ts).
  */
 export function memberNameCollisions(
   ast: CompilationUnit,
   isUserDefinedType: (typeName: string) => boolean,
   libraryBlock: (upper: string) => LibraryMemberNames | undefined,
+  renamedMethods?: Map<string, Set<string>>,
 ): Map<string, Set<string>> {
   const collisions = new Map<string, Set<string>>();
   const shadowingNames = typeShadowingMemberNames(ast);
@@ -333,8 +339,13 @@ export function memberNameCollisions(
   const blocks = new Map(
     ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
   );
-  /** A name as written, its C++ name, and the scope that may rename it (none: fixed). */
-  type Entry = { written: string; cpp: string; scope?: string };
+  /** A name as written, its C++ name, the scope that may rename it (none: fixed), and the block declaring it as a METHOD. */
+  type Entry = {
+    written: string;
+    cpp: string;
+    scope?: string;
+    methodOf?: string;
+  };
   const cppOf = (
     scope: string,
     name: string,
@@ -365,14 +376,41 @@ export function memberNameCollisions(
       );
   const isParameter = (t: string): boolean =>
     t === "VAR_INPUT" || t === "VAR_OUTPUT" || t === "VAR_IN_OUT";
-  // A parameter keeps its name but for one named like its user type
-  const parameters = (scope: string, varBlocks: readonly VarBlock[]): Entry[] =>
-    varBlocks
+  const typeNameOf = (type: TypeReference): string =>
+    (type.arrayDimensions !== undefined && type.elementTypeName !== undefined
+      ? type.elementTypeName
+      : type.name
+    ).toUpperCase();
+  // A parameter keeps its name but for one named like its user type, or like
+  // a user type another declaration of its POU uses (it would hide the type)
+  const parameters = (
+    scope: string,
+    varBlocks: readonly VarBlock[],
+    returnType?: TypeReference,
+  ): Entry[] => {
+    const used = (own: VarDeclaration): Set<string> =>
+      new Set([
+        ...varBlocks
+          .flatMap((b) => b.declarations)
+          .filter((d) => d !== own)
+          .map((d) => typeNameOf(d.type)),
+        ...(returnType !== undefined ? [typeNameOf(returnType)] : []),
+      ]);
+    return varBlocks
       .filter((b) => isParameter(b.blockType))
       .flatMap((b) => b.declarations)
       .flatMap((d) =>
         d.names.map((n) => {
           const upper = n.toUpperCase();
+          const shadows = isUserDefinedType(n) && used(d).has(upper);
+          if (shadows) {
+            let names = collisions.get(scope);
+            if (names === undefined) {
+              names = new Set();
+              collisions.set(scope, names);
+            }
+            names.add(upper);
+          }
           const renamed =
             (isUserDefinedType(d.type.name) &&
               upper === d.type.name.toUpperCase()) ||
@@ -380,6 +418,7 @@ export function memberNameCollisions(
           return { written: upper, cpp: renamed ? `${upper}_` : upper, scope };
         }),
       );
+  };
   const fixed = (names: readonly string[]): Entry[] =>
     names.map((n) => ({ written: n.toUpperCase(), cpp: n.toUpperCase() }));
   const externals = (varBlocks: readonly VarBlock[]): Entry[] =>
@@ -412,7 +451,10 @@ export function memberNameCollisions(
             isMember,
             memberFunctions.get(upper),
           ),
-          ...fixed(user.methods.map((m) => m.name)),
+          ...fixed(user.methods.map((m) => m.name)).map((e) => ({
+            ...e,
+            methodOf: upper,
+          })),
           ...externals(user.varBlocks),
         );
         current = user.extends;
@@ -437,6 +479,20 @@ export function memberNameCollisions(
     for (const e of own) {
       for (const o of all) {
         if (o === e || o.cpp !== e.cpp || o.written === e.written) continue;
+        if (
+          o.methodOf !== undefined &&
+          e.cpp !== e.written &&
+          e.scope !== undefined &&
+          !e.scope.includes(".")
+        ) {
+          let methods = renamedMethods?.get(o.methodOf);
+          if (renamedMethods !== undefined && methods === undefined) {
+            methods = new Set();
+            renamedMethods.set(o.methodOf, methods);
+          }
+          methods?.add(o.written);
+          continue;
+        }
         const plain =
           e.cpp === e.written && e.scope !== undefined
             ? e
@@ -466,7 +522,7 @@ export function memberNameCollisions(
       const scope = collisionScope(owner, m.name);
       const own = [
         ...declared(scope, m.varBlocks, isLocal, undefined),
-        ...parameters(scope, m.varBlocks),
+        ...parameters(scope, m.varBlocks, m.returnType),
       ];
       if (scan(own, [...members, ...externals(m.varBlocks)])) grew = true;
     }
@@ -505,7 +561,7 @@ export function memberNameCollisions(
       const upper = fn.name.toUpperCase();
       const own = [
         ...declared(upper, fn.varBlocks, isLocal, undefined),
-        ...parameters(upper, fn.varBlocks),
+        ...parameters(upper, fn.varBlocks, fn.returnType),
       ];
       if (scan(own, externals(fn.varBlocks))) grew = true;
     }

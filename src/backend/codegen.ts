@@ -855,6 +855,22 @@ function isPlainString(type: {
   );
 }
 
+/** The long form of a date or time (Ed. 3 implicit conversion). */
+const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
+  TIME: "LTIME",
+  DATE: "LDATE",
+  TOD: "LTOD",
+  DT: "LDT",
+};
+
+/** The short spelling of a date or time type name. */
+const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
+  TIME_OF_DAY: "TOD",
+  DATE_AND_TIME: "DT",
+  LTIME_OF_DAY: "LTOD",
+  LDATE_AND_TIME: "LDT",
+};
+
 /**
  * C++ code generator for IEC 61131-3 programs.
  */
@@ -937,6 +953,8 @@ export class CodeGenerator {
    *  condition, CASE selector, FOR bounds) whose arguments passed by copy
    *  are copied in and out around the call itself (wrapGlobalInOutCall). */
   private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
+  /** `p^` in-out arguments being generated inside their iec_var_at. */
+  private pointeeBinding = new Set<VariableExpression>();
 
   /** Store AST for looking up program bodies when using project model */
   protected ast?: CompilationUnit;
@@ -5624,7 +5642,7 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           if (segment.get(name.toUpperCase()) !== at) continue;
-          lines.push(...this.fbInitInstanceLines(decl, name));
+          lines.push(...this.fbInitInstanceLines(decl, globalCppName(name)));
         }
       }
     }
@@ -9785,6 +9803,15 @@ export class CodeGenerator {
     // VAR_OUTPUT: the call binds the temporary (hoistGlobalInOutCopies).
     const copyInTemp = this.globalInOutTemps.get(expr);
     if (copyInTemp !== undefined) return copyInTemp;
+    // `p^` bound to a VAR_IN_OUT: the target as the IECVar the parameter binds
+    if (expr.inOutPointee === true && !this.pointeeBinding.has(expr)) {
+      this.pointeeBinding.add(expr);
+      try {
+        return `::strucpp::iec_var_at(${this.generateVariableExpression(expr)})`;
+      } finally {
+        this.pointeeBinding.delete(expr);
+      }
+    }
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
     const selfProperty = this.selfPropertyAccess(expr);
@@ -11503,9 +11530,11 @@ export class CodeGenerator {
         : obj;
     // A variable of a derived class hides an inherited METHOD of its name
     const hiddenOwner =
-      ownerType !== undefined && !this.isInterfaceType(ownerType)
-        ? this.hiddenMethodOwner(ownerType, expr.methodName)
-        : undefined;
+      ownerType === undefined
+        ? undefined
+        : this.isInterfaceType(ownerType)
+          ? this.hiddenInterfaceMethodOwner(ownerType, expr.methodName)
+          : this.hiddenMethodOwner(ownerType, expr.methodName);
     return hiddenOwner !== undefined
       ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedName}(${args})`
       : `${receiver}.${resolvedName}(${args})`;
@@ -12151,6 +12180,38 @@ export class CodeGenerator {
    * all args to the widest type if variables differ.
    */
   /**
+   * SEL or MUX inputs of a date or time and of its long form (`TIME` and
+   * `LTIME`): the short ones are passed as the long type, which holds them
+   * (Ed. 3 implicit conversion), so the C++ inputs have one type.
+   */
+  private widenTemporalInputs(
+    args: string[],
+    expr: FunctionCallExpression,
+  ): void {
+    const selector = expr.arguments.findIndex(
+      (a) =>
+        !isEnEnoArgument(a) &&
+        (a.name === undefined || /^(G|K)$/i.test(a.name)),
+    );
+    const inputs: Array<{ index: number; type: string | undefined }> = [];
+    expr.arguments.forEach((a, index) => {
+      if (index === selector || isEnEnoArgument(a)) return;
+      const t = this.elementaryAliasBase(this.inferExprType(a.value));
+      inputs.push({
+        index,
+        type: t !== undefined ? (SHORT_TEMPORAL[t] ?? t) : t,
+      });
+    });
+    const types = new Set(inputs.map((i) => i.type));
+    for (const { index, type } of inputs) {
+      const long = type !== undefined ? LONG_TEMPORAL_OF[type] : undefined;
+      if (long !== undefined && types.has(long)) {
+        args[index] = `static_cast<IEC_${long}>(${args[index]})`;
+      }
+    }
+  }
+
+  /**
    * MUX inputs of integer types of different widths, each passed at the
    * widest: the runtime takes the first two inputs' type for the result.
    */
@@ -12562,9 +12623,11 @@ export class CodeGenerator {
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
         const hiddenOwner =
-          ownerType !== undefined && !this.isInterfaceType(ownerType)
-            ? this.hiddenMethodOwner(ownerType, methodName)
-            : undefined;
+          ownerType === undefined
+            ? undefined
+            : this.isInterfaceType(ownerType)
+              ? this.hiddenInterfaceMethodOwner(ownerType, methodName)
+              : this.hiddenMethodOwner(ownerType, methodName);
         return hiddenOwner !== undefined
           ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedMethod}(${args.join(", ")})`
           : `${receiver}.${resolvedMethod}(${args.join(", ")})`;
@@ -12901,8 +12964,16 @@ export class CodeGenerator {
         if (charCall !== undefined) return charCall;
         this.castComputedShiftOperand(args, expr, stdFunc.name);
         if (nameUpper === "MUX") this.widenMuxInputs(args, expr);
+        if (nameUpper === "SEL" || nameUpper === "MUX") {
+          this.widenTemporalInputs(args, expr);
+        }
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
+        }
+        // An integer given to an ANY_REAL function is passed as an LREAL
+        if (expr.integerAsLreal === true) {
+          const i = expr.arguments.findIndex((a) => !isEnEnoArgument(a));
+          if (i >= 0) args[i] = `::strucpp::TO_LREAL(${args[i]})`;
         }
         // TRUNC's C++ result type follows the C++ argument type, but codegen
         // emits REAL literals/expressions containing one as double.  Pass the
@@ -15987,6 +16058,39 @@ export class CodeGenerator {
       current = this.baseOfFB(current);
     }
     return undefined;
+  }
+
+  /**
+   * For a call through interface `ownerType`: the base interface declaring
+   * METHOD `method` when an interface on the way is named like the METHOD (its
+   * injected class name hides it in C++); undefined otherwise.
+   */
+  private hiddenInterfaceMethodOwner(
+    ownerType: string,
+    method: string,
+  ): string | undefined {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    const walk = (name: string, hiddenBy: boolean): string | undefined => {
+      const current = name.toUpperCase();
+      if (seen.has(current) || seen.size > 256) return undefined;
+      seen.add(current);
+      const itf = this.ast?.interfaces.find(
+        (i) => i.name.toUpperCase() === current,
+      );
+      if (itf === undefined) return undefined;
+      if (itf.methods.some((m) => m.name.toUpperCase() === upper)) {
+        return hiddenBy ? itf.name : undefined;
+      }
+      const hides =
+        hiddenBy || current.slice(current.lastIndexOf(".") + 1) === upper;
+      for (const base of itf.extends ?? []) {
+        const found = walk(base, hides);
+        if (found !== undefined) return found;
+      }
+      return undefined;
+    };
+    return walk(ownerType, false);
   }
 
   /** The class, `start` or a base, declaring METHOD `method`; `start` if none does. */

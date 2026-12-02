@@ -565,6 +565,23 @@ inline auto iec_value_ref(V& v) noexcept
     return detail::iec_value_ref_of(v, 0);
 }
 
+/**
+ * The variable a pointer's elementary target is, as the IECVar a VAR_IN_OUT
+ * binds by reference (`F(p^)`): IECVar<T> holds only its T, so the storage
+ * is the same. A target that is an IECVar already is returned as it is.
+ */
+template<typename T, std::enable_if_t<!std::is_enum<T>::value, int> = 0>
+inline IECVar<T>& iec_var_at(T& target) noexcept {
+    static_assert(sizeof(IECVar<T>) == sizeof(T) && alignof(IECVar<T>) == alignof(T),
+                  "IECVar<T> must have the layout of T");
+    static_assert(std::is_standard_layout<IECVar<T>>::value, "IECVar<T> must be standard layout");
+    return reinterpret_cast<IECVar<T>&>(target);
+}
+template<typename T>
+inline IECVar<T>& iec_var_at(IECVar<T>& target) noexcept {
+    return target;
+}
+
 // Boolean
 using IEC_BOOL = IECVar<BOOL_t>;
 
