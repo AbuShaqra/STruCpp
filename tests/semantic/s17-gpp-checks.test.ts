@@ -614,7 +614,7 @@ END_PROGRAM
     );
   });
 
-  it("names a global REFERENCE TO an FB_init binds through VAR_EXTERNAL", () => {
+  it("stays silent for a global created after the FB_init that binds its reference", () => {
     const d = diagnostics(
       `FUNCTION_BLOCK Binder
 VAR_EXTERNAL y : INT; r : REFERENCE TO INT; END_VAR
@@ -631,9 +631,8 @@ END_PROGRAM
 `,
       { features: [...FEATURES, "+fb_init"] },
     );
-    expect(d.warnings).toEqual([
-      "The initial value of global 'gx' reads through the REFERENCE TO 'r', which only an FB_init binds, and FB_init runs after the globals are created: it faults at start-up; assign 'gx' in a program instead",
-    ]);
+    expect(d.errors).toEqual([]);
+    expect(d.warnings).toEqual([]);
   });
 });
 

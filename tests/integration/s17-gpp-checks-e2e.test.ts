@@ -527,4 +527,43 @@ END_PROGRAM
     );
     expect(out).toBe("6 8");
   });
+  it("reads a global REFERENCE TO an FB_init binds, the reader created after that FB_init", () => {
+    const result = compile(
+      `FUNCTION_BLOCK Binder
+VAR_EXTERNAL y : INT; r : REFERENCE TO INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+r REF= y;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL y : INT := 7; r : REFERENCE TO INT; b : Binder; gx : INT := r; END_VAR
+PROGRAM Main
+VAR V : INT; END_VAR
+V := gx;
+END_PROGRAM
+`,
+      {
+        headerFileName: "generated.hpp",
+        libraries: BUNDLED,
+        features: [...FEATURES, "+fb_init"],
+      },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: `s17f_${++n}`,
+      mainCode: `#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << (long long)p.V << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(out).toBe("7");
+  });
 });

@@ -67,4 +67,14 @@ END_PROGRAM
       "8.5 15 10 8.5 -31616 0 1 -31616",
     );
   });
+
+  it("stores an address offset beside a 64-bit pointee as before (warned)", () => {
+    const src = `PROGRAM Main
+VAR x : INT := 3; lt : LTIME := LTIME#2ms; plt : POINTER TO LTIME; k : INT := 5; END_VAR
+plt := ADR(lt);
+k := ADR(x) - ADR(x) + 0 * plt^;
+END_PROGRAM
+`;
+    expect(build(src, ["K"])).toBe("0");
+  });
 });
