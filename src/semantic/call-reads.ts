@@ -49,6 +49,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+import { type GlobalAccess, accessPath } from "./fb-init-stores.js";
 import {
   PointerFlow,
   type PointerScope,
@@ -56,10 +57,17 @@ import {
   programAsBlock,
 } from "./pointer-flow.js";
 
+/** A global value read and its path; `inexact` where the path is not known (the whole global). */
+export type ValueRead = GlobalAccess & { inexact?: true };
+
 /** What a global's creation reads. */
 export interface CallReads {
   /** The globals read, as `owner` maps them (upper-case). */
   globals: Set<string>;
+  /** The globals of `globals` whose value is read, not only stored into (fbInitReads). */
+  values?: Set<string>;
+  /** Each read of `values`, with the path read (fbInitReads). */
+  valuePaths?: ValueRead[];
   /** The globals stored into: by name, through a pointer or reference, or bound to an in/out. */
   writes?: Set<string>;
   /** The first call met whose code cannot be known, and why. */
@@ -69,6 +77,10 @@ export interface CallReads {
 /** One body: what it reads itself, and which bodies it runs. */
 interface Unit {
   reads: Set<string>;
+  /** The globals of `reads` whose value is read (not only stored into). */
+  values: Set<string>;
+  /** Each read of `values`, with the path read (fb-init-stores.ts). */
+  valuePaths: ValueRead[];
   writes: Set<string>;
   runs: Set<string>;
   /** The body stores into a member of the instance it runs on. */
@@ -304,10 +316,17 @@ export class CallReadTracer {
       }
     };
     visit(this.tyOf(decl.type));
-    const out: CallReads = { globals: new Set(), writes: new Set() };
+    const out: CallReads = {
+      globals: new Set(),
+      values: new Set(),
+      valuePaths: [],
+      writes: new Set(),
+    };
     for (const key of unit.runs) {
       const reached = this.closure(key);
       for (const g of reached.globals) out.globals.add(g);
+      for (const g of reached.values ?? []) out.values!.add(g);
+      out.valuePaths!.push(...(reached.valuePaths ?? []));
       for (const g of reached.writes ?? []) out.writes!.add(g);
       if (reached.unresolved) out.unresolved ??= reached.unresolved;
     }
@@ -353,12 +372,19 @@ export class CallReadTracer {
   private closure(key: string): CallReads {
     const known = this.closures.get(key);
     if (known) return known;
-    const out: CallReads = { globals: new Set(), writes: new Set() };
+    const out: CallReads = {
+      globals: new Set(),
+      values: new Set(),
+      valuePaths: [],
+      writes: new Set(),
+    };
     const seen = new Set<string>([key]);
     const queue = [key];
     for (let i = 0; i < queue.length; i++) {
       const unit = this.unit(queue[i]!);
       for (const g of unit.reads) out.globals.add(g);
+      for (const g of unit.values) out.values!.add(g);
+      out.valuePaths!.push(...unit.valuePaths);
       for (const g of unit.writes) out.writes!.add(g);
       // A method or body run on a global's instance that stores into it
       for (const r of unit.rootRuns ?? []) {
@@ -377,7 +403,28 @@ export class CallReadTracer {
   }
 
   private newUnit(): Unit {
-    return { reads: new Set(), writes: new Set(), runs: new Set() };
+    return {
+      reads: new Set(),
+      values: new Set(),
+      valuePaths: [],
+      writes: new Set(),
+      runs: new Set(),
+    };
+  }
+
+  /**
+   * Records that `unit` reaches global `g`, its value read unless `value` is
+   * false: at `path`, or with none the whole global, not known exactly.
+   */
+  private addRead(unit: Unit, g: string, value = true, path?: string[]): void {
+    unit.reads.add(g);
+    if (!value) return;
+    unit.values.add(g);
+    unit.valuePaths.push(
+      path === undefined
+        ? { global: g, path: [], inexact: true }
+        : { global: g, path },
+    );
   }
 
   private unit(key: string): Unit {
@@ -748,7 +795,7 @@ export class CallReadTracer {
     // ADR(p^) reads the pointer p, not what it points to
     if (stepsOf(v).some((s) => s.kind === "dereference")) {
       const resolved = this.resolve(v.name.toUpperCase(), ctx);
-      if (resolved?.global !== undefined) unit.reads.add(resolved.global);
+      if (resolved?.global !== undefined) this.addRead(unit, resolved.global);
     }
     for (const step of v.accessChain ?? []) {
       if (step.kind === "subscript") {
@@ -791,8 +838,22 @@ export class CallReadTracer {
       if (stored && steps.length > 0) unit.selfWrites = true;
     } else {
       const resolved = this.resolve(upper, ctx);
-      if (resolved?.global !== undefined) unit.reads.add(resolved.global);
-      if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+      if (resolved?.global !== undefined) {
+        // A store into it, whole or a part, reads no value of it; a read is
+        // by its path, but through a reference the whole global
+        const ty = this.tyOf(resolved.type);
+        const plain =
+          ty !== undefined &&
+          ty !== UNKNOWN &&
+          ("array" in ty || !this.isReference(ty));
+        this.addRead(
+          unit,
+          resolved.global,
+          !written,
+          plain ? accessPath(v) : undefined,
+        );
+      }
+      if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
       if (resolved?.global !== undefined && written) {
         unit.writes.add(resolved.global);
       }
@@ -836,7 +897,7 @@ export class CallReadTracer {
         };
       } else if (this.programs.has(upper)) {
         // A PROGRAM's instance, through its members and methods
-        unit.reads.add(programKey(upper));
+        this.addRead(unit, programKey(upper));
         r = this.exactly(this.programs.get(upper)!);
       } else {
         // A property of the function block, read or written bare
@@ -854,7 +915,7 @@ export class CallReadTracer {
       if (step.kind !== "dereference" || i === 0) return;
       const scope = this.scopeOf(ctx);
       for (const g of this.flow.pathTargets(upper, all.slice(0, i), scope)) {
-        unit.reads.add(g);
+        this.addRead(unit, g);
         if (stored) unit.writes.add(g);
       }
     });
@@ -938,7 +999,7 @@ export class CallReadTracer {
 
   /** A dereference of the variable `upper`: it reads what it may point to. */
   private readTargets(upper: string, ctx: Context, unit: Unit): void {
-    for (const g of this.targetsOf(upper, ctx)) unit.reads.add(g);
+    for (const g of this.targetsOf(upper, ctx)) this.addRead(unit, g);
   }
 
   /** What the pointer or reference variable `upper` may point to. */
@@ -1067,7 +1128,7 @@ export class CallReadTracer {
     }
     if (base.refs.length > 0) {
       for (const g of r.refTargets ?? this.flow.everyAddressed()) {
-        unit.reads.add(g);
+        this.addRead(unit, g);
       }
     }
     const struct = this.structs.get(base.name);
@@ -1107,7 +1168,7 @@ export class CallReadTracer {
     if (refs[0] === "reference_to") {
       // A REFERENCE TO reached through a member: what its cell may hold
       for (const g of r.refTargets ?? this.flow.everyAddressed()) {
-        unit.reads.add(g);
+        this.addRead(unit, g);
       }
       refs = refs.slice(1);
       dynamic = true;
@@ -1182,8 +1243,8 @@ export class CallReadTracer {
       }
       const resolved = this.resolve(name, ctx);
       if (resolved !== undefined) {
-        if (resolved.global !== undefined) unit.reads.add(resolved.global);
-        if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+        if (resolved.global !== undefined) this.addRead(unit, resolved.global);
+        if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
         const ty = this.headType(name, resolved.type, ctx, unit);
         const root = this.heldDirectly(resolved.type)
           ? this.rootOf(resolved, ty)
@@ -1202,7 +1263,7 @@ export class CallReadTracer {
       // A PROGRAM called: its body runs on its one instance
       const program = this.programs.get(name);
       if (program !== undefined) {
-        unit.reads.add(programKey(name));
+        this.addRead(unit, programKey(name));
         return this.runBody(unit, program);
       }
       const f = this.functions.get(name);
@@ -1247,7 +1308,7 @@ export class CallReadTracer {
             "a PROGRAM call that cannot be followed",
           );
         }
-        unit.reads.add(programKey(head));
+        this.addRead(unit, programKey(head));
         r = this.exactly(program);
         for (const name of parts.slice(1, -1)) {
           if (r.ty === undefined || r.ty === UNKNOWN) break;
@@ -1256,8 +1317,8 @@ export class CallReadTracer {
         return this.memberCall(r, last, c, unit);
       }
       if (resolved === undefined) return; // a namespace or library call
-      if (resolved.global !== undefined) unit.reads.add(resolved.global);
-      if (resolved?.bound !== undefined) unit.reads.add(resolved.bound);
+      if (resolved.global !== undefined) this.addRead(unit, resolved.global);
+      if (resolved?.bound !== undefined) this.addRead(unit, resolved.bound);
       const ty = this.headType(head, resolved.type, ctx, unit);
       const root = this.rootOf(resolved, ty);
       r = {
