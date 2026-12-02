@@ -7022,9 +7022,11 @@ export class SemanticAnalyzer {
    * `FUNCTION F : ARRAY[..] OF T`: an inline ARRAY result, where the IEC
    * grammar names a type (Ed. 3, 6.6.2.2 and Annex A). Built as a result of
    * an ARRAY type of those bounds: a warning by default, an error under
-   * --dialect iec-3 and --strict.
+   * --dialect iec-3 and --strict; accepted in every mode with the feature
+   * inline_array_result.
    */
   private checkInlineArrayResult(func: FunctionDeclaration): void {
+    if (this.features.has("inline_array_result")) return;
     const at = func.returnType.sourceSpan ?? func.sourceSpan;
     const message = `FUNCTION '${func.name.toUpperCase()}' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that`;
     if (this.iec3Rules || this.options.strict === true) {

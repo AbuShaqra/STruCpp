@@ -12,6 +12,12 @@ import type { CompileOptions } from "../../src/types.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
+import {
+  DEFAULT_FEATURES,
+  KNOWN_FEATURES,
+  resolveDialect,
+  type DialectProfile,
+} from "../../src/dialect.js";
 
 const BUNDLED = discoverStlibs("libs");
 const FEATURES = ["+library_namespaces", "+struct_extends", "+union"];
@@ -343,6 +349,39 @@ END_PROGRAM`;
     expect(run(SOURCE("x := F();"), options).errors).toEqual([MESSAGE]);
   });
 
+  it.each(MODES)(
+    "the feature inline_array_result accepts it silently (%s)",
+    (_mode, options) => {
+      const r = compile(SOURCE("x := F();"), {
+        ...options,
+        features: [...FEATURES, "+inline_array_result"],
+        libraries: BUNDLED,
+      });
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      expect(r.warnings.map((e) => e.message)).toEqual([]);
+    },
+  );
+
+  it("a profile listing inline_array_result accepts it, under --strict too; iec-3 itself does not list it", () => {
+    const profile: DialectProfile = {
+      id: "vendor-ar",
+      name: "vendor-ar",
+      extends: "iec-3",
+      features: ["inline_array_result"],
+      semantics: {},
+    };
+    for (const strict of [false, true]) {
+      const r = compile(SOURCE("x := F();"), { dialect: profile, strict });
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      expect(r.warnings.map((e) => e.message)).toEqual([]);
+    }
+    expect(KNOWN_FEATURES).toContain("inline_array_result");
+    expect(DEFAULT_FEATURES.has("inline_array_result")).toBe(false);
+    expect(resolveDialect({ dialect: "iec-3" }).features).not.toContain(
+      "inline_array_result",
+    );
+  });
+
   it("another bound or a single value as the target is refused, as for an ARRAY type result", () => {
     for (const result of ["ARRAY[0..2] OF INT", "AT3"]) {
       const r = run(`TYPE AT3 : ARRAY[0..2] OF INT; END_TYPE
@@ -539,6 +578,66 @@ END_FUNCTION_BLOCK`,
       expect(r.cpp).toContain("S3__");
       expect(r.cpp).toContain("RUN__");
       expect(r.cpp).toContain("IEC_INT RUN_;");
+    },
+  );
+});
+
+describe("a library interface reached twice: a documented limit", () => {
+  const LIB = `INTERFACE I_A
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+INTERFACE I_B EXTENDS I_A
+METHOD MB : INT
+END_METHOD
+END_INTERFACE
+INTERFACE I_C EXTENDS I_A
+METHOD MC : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK LD IMPLEMENTS I_A
+METHOD M : INT
+M := 5;
+END_METHOD
+END_FUNCTION_BLOCK`;
+  it.each(MODES)(
+    "is refused in every mode, by either path (%s)",
+    (_mode, options) => {
+      const lib = library(LIB, "ldi");
+      const both = run(
+        `FUNCTION_BLOCK X IMPLEMENTS I_B, I_C
+METHOD M : INT
+M := 1;
+END_METHOD
+METHOD MB : INT
+MB := 2;
+END_METHOD
+METHOD MC : INT
+MC := 3;
+END_METHOD
+END_FUNCTION_BLOCK`,
+        options,
+        [lib],
+      );
+      expect(both.errors).toEqual([
+        "'X' reaches interface 'I_A' more than once, through a library's declaration: a library interface reached twice is not supported yet",
+      ]);
+      const derived = run(
+        `INTERFACE I_V EXTENDS I_A
+METHOD V : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK X EXTENDS LD IMPLEMENTS I_V
+METHOD V : INT
+V := 7;
+END_METHOD
+END_FUNCTION_BLOCK`,
+        options,
+        [lib],
+      );
+      expect(derived.errors).toEqual([
+        "'X' reaches interface 'I_A' more than once, through a library's declaration: a library interface reached twice is not supported yet",
+      ]);
     },
   );
 });

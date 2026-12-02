@@ -117,6 +117,7 @@ the root. A profile without `extends` has only its own features.
 | `var_inst`           | `VAR_INST` blocks in a METHOD (default set)                  |
 | `call_result_access` | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result)) |
 | `library_namespaces` | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces)) |
+| `inline_array_result` | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes)) |
 
 ## Member access on a call result
 
@@ -1088,6 +1089,14 @@ Without `--strict` the `;` is optional in every dialect, `iec-3` included, as it
 `--strict`, alone or with `--dialect iec-3`, a missing `;` is an error at the END keyword. A profile that
 lists `end_semicolon_optional`, or `--feature end_semicolon_optional`, accepts it under `--strict` too; the
 generated C++ is the same as with the `;` written.
+
+`inline_array_result` is in neither the default set nor `iec-3`, and refuses nothing. The IEC grammar
+names a type as a FUNCTION's result, so `FUNCTION F : ARRAY[0..2] OF INT` warns with no dialect flag and is
+an error under `--dialect iec-3` and `--strict` (`FUNCTION 'F' has an inline ARRAY result type, which IEC
+61131-3 does not allow: declare an ARRAY type and return that`); the function builds as a result of an
+ARRAY type of those bounds either way. A profile that lists `inline_array_result`, or `--feature
+inline_array_result`, accepts it silently in every mode, `--strict` and `--dialect iec-3` included, as
+`end_semicolon_optional` does its `;`. An `ARRAY[*]` result stays an error in every dialect.
 
 ## Checks
 
