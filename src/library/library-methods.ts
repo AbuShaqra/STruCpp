@@ -80,6 +80,17 @@ const BLOCK_OF = {
   inout: "VAR_IN_OUT",
 } as const;
 
+/** The C++ name `entry` records onto `method`, when it differs. */
+function withCppName(
+  method: MethodDeclaration,
+  entry: LibraryMethodEntry | undefined,
+): void {
+  const cppName = entry?.cppName;
+  if (typeof cppName === "string" && cppName !== method.name) {
+    method.cppName = cppName;
+  }
+}
+
 /** The ST text of a method prototype from its manifest entry. */
 function methodSource(m: LibraryMethodEntry): string {
   const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
@@ -129,9 +140,10 @@ export function libraryInterfaceDeclaration(
     if (parsed.errors.length > 0 || parsed.cst === null) return undefined;
     const declared = buildAST(parsed.cst).interfaces[0];
     if (declared === undefined) return undefined;
-    declared.methods.forEach((method, i) =>
-      applyElementLengths(method.varBlocks, itf.methods[i]?.parameters ?? []),
-    );
+    declared.methods.forEach((method, i) => {
+      applyElementLengths(method.varBlocks, itf.methods[i]?.parameters ?? []);
+      withCppName(method, itf.methods[i]);
+    });
     if (stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared.methods, stringDefaultLength);
     }
@@ -159,9 +171,10 @@ export function libraryMethodDeclarations(
     const parsed = parse(source);
     if (parsed.errors.length > 0 || parsed.cst === null) return undefined;
     const declared = buildAST(parsed.cst).functionBlocks[0]?.methods;
-    declared?.forEach((method, i) =>
-      applyElementLengths(method.varBlocks, fb.methods?.[i]?.parameters ?? []),
-    );
+    declared?.forEach((method, i) => {
+      applyElementLengths(method.varBlocks, fb.methods?.[i]?.parameters ?? []);
+      withCppName(method, fb.methods?.[i]);
+    });
     if (declared !== undefined && stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared, stringDefaultLength);
     }
