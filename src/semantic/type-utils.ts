@@ -1164,7 +1164,11 @@ export function typesHoldingFunctionBlocks(
 export function typeNamesHeldByTypeDefinition(def: TypeDefinition): string[] {
   switch (def.kind) {
     case "StructDefinition":
-      return def.fields.flatMap((f) => typeNamesHeldByValue(f.type));
+      // A field inherited from a library STRUCT starts from a value of it
+      return def.fields.flatMap((f) => [
+        ...typeNamesHeldByValue(f.type),
+        ...(f.libraryDefault !== undefined ? [f.libraryDefault.struct] : []),
+      ]);
     case "ArrayDefinition":
       return typeNamesHeldByValue(def.elementType);
     case "TypeReference":

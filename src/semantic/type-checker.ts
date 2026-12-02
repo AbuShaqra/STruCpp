@@ -1890,6 +1890,7 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const kind = (expr: Expression): "array" | "scalar" | undefined => {
+      if (this.arrayCallResult(expr, scope) !== undefined) return "array";
       if (expr.kind === "LiteralExpression") {
         return expr.literalType === "INT" ||
           expr.literalType === "REAL" ||
@@ -2280,6 +2281,15 @@ export class TypeChecker {
     this.typeDefaults = new Set(
       ast.types.flatMap((t) => (t.defaultValue ? [t.defaultValue] : [])),
     );
+    this.scalarTypeDefaults = new Set(
+      ast.types.flatMap((t) =>
+        t.defaultValue !== undefined &&
+        t.definition.kind === "TypeReference" &&
+        t.definition.arrayDimensions === undefined
+          ? [t.defaultValue]
+          : [],
+      ),
+    );
     // Declarations of a function block, with the block as the context of
     // its initializers, then every other declaration.
     const seen = new Set<VarDeclaration>();
@@ -2398,7 +2408,10 @@ export class TypeChecker {
     ) {
       this.checkCharInitialValue(type.name, value);
       this.checkEnumInitialValue(type.name, value);
-      if (nested) this.refuseElementOfOtherKind(type.name, value);
+      // A scalar TYPE's own default copied in is checked (and converted) once, as that default
+      if (nested && !this.scalarTypeDefaults.has(value)) {
+        this.refuseElementOfOtherKind(type.name, value);
+      }
       // An array or structure initializer's element: fit and real powers
       const elementType = this.resolveNamedType(type.name);
       this.warnConstantOverflow(elementType, value);
@@ -6968,7 +6981,11 @@ export class TypeChecker {
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
     this.markPointerZeroArguments(pointerInputs, expr.arguments);
     this.refuseIntegerPointerArguments(pointerInputs, expr.arguments, scope);
-    this.validateStructArguments(inputs, expr.arguments);
+    // A library FUNCTION's STRUCT inputs too
+    this.validateStructArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+    );
     this.validateEnumArguments(inputs, expr.arguments);
     this.validateReferenceToArguments(inputs, expr.arguments, scope);
     this.validateInOutArguments(
@@ -8867,9 +8884,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    const inputs =
-      this.callInputs(expr, scope) ??
-      this.dottedMethodInputs(expr.functionName, scope);
+    const inputs = this.argumentInputs(expr, scope);
     if (!inputs) return;
     let positional = 0;
     for (const arg of stripEnEno(expr.arguments)) {
@@ -8890,8 +8905,25 @@ export class TypeChecker {
             ? "a call result"
             : undefined;
       if (what === undefined) continue;
+      // A FUNCTION's ARRAY result of the view's rank and element: viewed while the call runs
+      if (
+        value.kind === "FunctionCallExpression" &&
+        this.viewableResult(input.type, value, scope)
+      ) {
+        value.viewedResult = true;
+        continue;
+      }
+      // A library's archive keeps no spelling: as the call writes the name
+      const callee = scope.lookup(expr.functionName);
+      const shown =
+        callee?.kind === "function" &&
+        callee.libraryName !== undefined &&
+        arg.name !== undefined
+          ? (this.nameLocator?.(arg.name, arg.sourceSpan).spelling ??
+            input.name)
+          : input.name;
       this.addError(
-        `'${input.name}' is a VAR_INPUT ARRAY[*], a view of the caller's array: it cannot take ${what}; store it in an array variable first`,
+        `'${shown}' is a VAR_INPUT ARRAY[*], a view of the caller's array: it cannot take ${what}; store it in an array variable first`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -12296,6 +12328,7 @@ export class TypeChecker {
     this.writeTargets = withCopies(this.writeTargets);
     this.referenceSources = withCopies(this.referenceSources);
     this.typeDefaults = withCopies(this.typeDefaults);
+    this.scalarTypeDefaults = withCopies(this.scalarTypeDefaults);
     const start = this.errors.length;
     this.untypedDereferences = true;
     let found: CompileError[] = [];
@@ -14322,6 +14355,16 @@ export class TypeChecker {
   }
 
   /** A STRUCT (or UNION) TYPE of this unit. */
+  /** A library STRUCT (not a UNION) whose archive records its fields, no TYPE here hiding it. */
+  private isLibraryStructType(name: string): boolean {
+    const upper = name.toUpperCase();
+    if (this.ast?.types.some((t) => t.name.toUpperCase() === upper) === true) {
+      return false;
+    }
+    const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+    return def?.kind === "StructDefinition" && def.isUnion !== true;
+  }
+
   private isStructType(name: string): boolean {
     const upper = name.toUpperCase();
     return (
@@ -14420,9 +14463,12 @@ export class TypeChecker {
       ) {
         return;
       }
+      // A STRUCT this compile declares, or a library's whose archive records its fields
+      const isStruct = (name: string): boolean =>
+        this.isStructType(name) || this.isLibraryStructType(name);
       if (
-        !this.isStructType(this.aliasTarget(source)) ||
-        !this.isStructType(this.aliasTarget(target))
+        !isStruct(this.aliasTarget(source)) ||
+        !isStruct(this.aliasTarget(target))
       ) {
         return;
       }
@@ -16063,12 +16109,17 @@ export class TypeChecker {
     if ((target.referenceKind ?? "none") !== "none") return false;
     const expected = this.bindingShapeOf(target);
     if (expected?.kind !== "array" || expected.dims === undefined) return false;
-    if (value.kind !== "VariableExpression" || value.isDereference)
-      return false;
-    if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
-      return false;
+    let arg: AccessType | undefined;
+    if (value.kind === "FunctionCallExpression") {
+      arg = this.arrayCallResult(value, scope);
+    } else {
+      if (value.kind !== "VariableExpression" || value.isDereference)
+        return false;
+      if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
+        return false;
+      }
+      arg = this.accessedType(value, scope);
     }
-    const arg = this.accessedType(value, scope);
     if (arg === undefined) return false;
     const levels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
     if (levels.some((k) => k !== "none")) return false;
@@ -16139,6 +16190,81 @@ export class TypeChecker {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
     return true;
+  }
+
+  /**
+   * The declared result of the FUNCTION `value` calls, when it is an ARRAY
+   * (inline or an ARRAY type) with no reference level; undefined otherwise.
+   */
+  private arrayCallResult(
+    value: Expression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    if (value.kind !== "FunctionCallExpression") return undefined;
+    const sym = scope.lookup(value.functionName);
+    if (sym?.kind !== "function") return undefined;
+    const result = sym.declaration.returnType;
+    if (
+      result.referenceKind !== "none" ||
+      result.referenceChain !== undefined
+    ) {
+      return undefined;
+    }
+    return this.bindingShapeOf(result)?.kind === "array" ? result : undefined;
+  }
+
+  /**
+   * A FUNCTION's ARRAY result that an ARRAY[*] `view` can refer to: the same
+   * rank and element (STRING and WSTRING elements aside, whose lengths a
+   * view does not convert).
+   */
+  private viewableResult(
+    view: AccessType,
+    value: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    const result = this.arrayCallResult(value, scope);
+    if (result === undefined) return false;
+    const want = this.bindingShapeOf(view);
+    const have = this.bindingShapeOf(result);
+    if (want?.kind !== "array" || have?.kind !== "array") return false;
+    if (have.dims === undefined || want.rank !== have.rank) return false;
+    if (want.base === "STRING" || want.base === "WSTRING") return false;
+    // One C++ element: the element as written (an alias of INT is no INT there)
+    const element = (t: AccessType): string | undefined => {
+      const name = this.writtenElementName(t);
+      return name === undefined ? undefined : canonicalElementaryName(name);
+    };
+    return (
+      want.base === have.base &&
+      want.chain.join(" ") === have.chain.join(" ") &&
+      element(view) !== undefined &&
+      element(view) === element(result)
+    );
+  }
+
+  /** The element type an ARRAY (inline, ARRAY[*] or an ARRAY TYPE through aliases) names, upper-cased. */
+  private writtenElementName(t: AccessType): string | undefined {
+    const vla = VLA_PARAM_NAME.exec(t.name);
+    if (vla !== null) return vla[2]!.toUpperCase();
+    if (t.arrayDimensions !== undefined)
+      return t.elementTypeName?.toUpperCase();
+    let name = t.name.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      const current = name;
+      const def =
+        this.ast?.types.find((td) => td.name.toUpperCase() === current)
+          ?.definition ??
+        this.symbolTables.lookupType(current)?.declaration?.definition;
+      if (def?.kind === "ArrayDefinition") {
+        return def.elementType.name.toUpperCase();
+      }
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      name = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** The elementary type a subrange TYPE (through aliases) restricts; `name` otherwise. */
@@ -18884,6 +19010,8 @@ export class TypeChecker {
   private reportedCharValues = new Set<Expression>();
   /** The default values declared on types (`TYPE T : ... := value`). */
   private typeDefaults: ReadonlySet<Expression> = new Set();
+  /** The defaults of TYPEs that are a plain type reference, checked by their own TYPE's check. */
+  private scalarTypeDefaults: ReadonlySet<Expression> = new Set();
   /** The property whose GET or SET body is being checked, upper-cased. */
   private currentPropertyName: string | undefined;
   /** The declared type of that property. */

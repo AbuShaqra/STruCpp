@@ -15,6 +15,7 @@ import { getProjectNamespace } from "../project-model.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import {
   mangledMemberName,
+  collisionsIn,
   typeShadowingMemberNames,
   userDefinedTypeNames,
 } from "./member-mangling.js";
@@ -240,6 +241,8 @@ interface ProgramInfo {
   varsDescName: string;
   /** Variables to expose in the REPL */
   vars: Array<{ name: string; typeName: string }>;
+  /** The PROGRAM type, whose renamed variables the member names follow */
+  programType?: string;
   /** Task interval in nanoseconds (0 = REPL applies 20ms default) */
   intervalNs: number;
   /** The task that runs the program, named in a run-time fault */
@@ -271,7 +274,10 @@ function emitVarDescriptors(
         // named after its own type is emitted with a trailing underscore (see
         // member-mangling.ts). The descriptor's display name stays the ST name,
         // which is what the user types at the REPL prompt.
-        const member = mangledMemberName(v.name, v.typeName, ctx);
+        const member = mangledMemberName(v.name, v.typeName, {
+          ...ctx,
+          collisions: collisionsIn(ast, prog.programType),
+        });
         lines.push(
           `    {"${v.name}", VarTypeTag::${tag}, &${prog.instanceExpr}.${member}},`,
         );
@@ -335,6 +341,7 @@ function generateStandalone(
     const instanceVar = `prog_${prog.name}`;
     return {
       displayName: prog.name,
+      programType: prog.name,
       instanceExpr: instanceVar,
       varsDescName: `${instanceVar}_vars`,
       vars: collectVarsFromBlocks(prog.varBlocks),
@@ -386,6 +393,7 @@ function generateWithConfiguration(
         );
         programs.push({
           displayName: inst.instanceName,
+          programType: inst.programType,
           instanceExpr: `${configInstanceVar}.${inst.instanceName}`,
           varsDescName: `vars_${inst.instanceName}`,
           vars: astProg ? collectVarsFromBlocks(astProg.varBlocks) : [],

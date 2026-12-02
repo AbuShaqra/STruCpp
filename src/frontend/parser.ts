@@ -157,7 +157,14 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.FUNCTION);
     this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Colon);
-    this.SUBRULE(this.dataType);
+    // An inline array result (`FUNCTION F : ARRAY[0..2] OF INT`)
+    this.OR([
+      {
+        GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+        ALT: (): CstNode => this.SUBRULE(this.arrayType),
+      },
+      { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+    ]);
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });

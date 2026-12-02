@@ -48,6 +48,14 @@ export interface LibraryFunctionEntry {
   returnMaxLength?: number | string;
   /** A POINTER TO or REF_TO result (`returnType` is its target); absent in older archives. */
   returnReferenceKind?: "pointer_to" | "ref_to";
+  /** The shape of an inline ARRAY result (`returnType` is `__INLINE_ARRAY_<element>`); absent otherwise and in older archives. */
+  returnArray?: Pick<
+    LibraryVarType,
+    | "arrayDimensions"
+    | "elementTypeName"
+    | "elementReferenceChain"
+    | "elementMaxLength"
+  >;
   /** Parameter list */
   parameters: Array<{
     name: string;

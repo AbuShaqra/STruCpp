@@ -42,6 +42,7 @@ export const KNOWN_FEATURES = [
   "var_inst",
   "call_result_access",
   "library_namespaces",
+  "inline_array_result",
 ] as const;
 
 export type FeatureId = (typeof KNOWN_FEATURES)[number];

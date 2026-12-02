@@ -22,6 +22,7 @@ import type {
   EnumType,
   Expression,
   FunctionBlockDeclaration,
+  FunctionDeclaration,
   FunctionCallExpression,
   FunctionCallStatement,
   InterfaceDeclaration,
@@ -54,6 +55,10 @@ import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
+  memberNameCollisions,
+  userDefinedTypeNames,
+} from "../backend/member-mangling.js";
+import {
   findProgramReaches,
   findProgramSelfCalls,
   type ProgramReach,
@@ -69,6 +74,7 @@ import {
 import {
   flattenStructExtends,
   LIBRARY_STRUCT,
+  LIBRARY_STRUCT_RENAMED,
   ownFields,
 } from "./struct-extends.js";
 import {
@@ -737,6 +743,7 @@ export class SemanticAnalyzer {
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
     this.validateMethodCppNames(ast);
+    this.recordMemberNameCollisions(ast);
     // FB_exit is a vendor finalizer; no instance is ever torn down here, in any mode
     for (const fb of ast.functionBlocks) {
       for (const m of fb.methods) {
@@ -837,6 +844,48 @@ export class SemanticAnalyzer {
         at.startCol,
         at.file,
       );
+    }
+  }
+
+  /**
+   * The member names written as another member's renamed C++ name, which
+   * every emitter renames in turn (memberNameCollisions, member-mangling.ts).
+   */
+  private recordMemberNameCollisions(ast: CompilationUnit): void {
+    const userTypes = userDefinedTypeNames(ast);
+    const isUserDefinedType = (typeName: string): boolean => {
+      const upper = typeName.toUpperCase();
+      if (isElementaryType(upper)) return false;
+      return (
+        userTypes.has(upper) ||
+        this.symbolTables.lookupType(upper) !== undefined ||
+        this.symbolTables.lookupFunctionBlock(upper) !== undefined
+      );
+    };
+    const collisions = memberNameCollisions(ast, isUserDefinedType, (upper) => {
+      const sym = this.symbolTables.lookupFunctionBlock(upper);
+      if (sym?.libraryName === undefined) return undefined;
+      return {
+        members: [
+          ...sym.inputs,
+          ...sym.outputs,
+          ...sym.inouts,
+          ...sym.locals,
+          ...(sym.temps ?? []),
+        ].map((v) => ({ name: v.name, cppName: v.cppName })),
+        methods: (sym.libraryMethods?.() ?? []).map((m) => ({
+          name: m.name,
+          cppName: m.cppName,
+        })),
+        extends: sym.declaration.extends,
+      };
+    });
+    if (collisions.size > 0) {
+      ast.memberNameCollisions = Object.fromEntries(
+        [...collisions].map(([scope, names]) => [scope, [...names]]),
+      );
+    } else {
+      delete ast.memberNameCollisions;
     }
   }
 
@@ -1429,14 +1478,47 @@ export class SemanticAnalyzer {
       }
       const libraryType = this.symbolTables.lookupType(upper);
       if (!libraryType) return undefined;
-      const isStruct =
-        libraryType.resolvedType?.typeKind === "struct" ||
-        libraryType.declaration?.definition.kind === "StructDefinition";
+      const def = libraryType.declaration?.definition;
+      if (def?.kind === "StructDefinition" && def.isUnion === true) {
+        return "a UNION from a library";
+      }
+      // A STRUCT libraryStruct below does not take: a field renamed in C++
+      if (def?.kind === "StructDefinition") return LIBRARY_STRUCT_RENAMED;
+      const isStruct = libraryType.resolvedType?.typeKind === "struct";
       return isStruct ? LIBRARY_STRUCT : "a type from a library";
     };
-    flattenStructExtends(ast, describe, (message, span) => {
-      this.addError(message, span.startLine, span.startCol, span.file);
-    });
+    // A library STRUCT whose archive records its fields, none renamed in C++
+    const libraryStruct = (upper: string): TypeDeclaration | undefined => {
+      if (
+        named(ast.functionBlocks, upper) ||
+        named(ast.interfaces, upper) ||
+        named(ast.functions, upper) ||
+        named(ast.programs, upper)
+      ) {
+        return undefined;
+      }
+      const decl = this.symbolTables.lookupType(upper)?.declaration;
+      const def = decl?.definition;
+      if (
+        def?.kind !== "StructDefinition" ||
+        def.isUnion === true ||
+        def.fields.length === 0 ||
+        def.fields.some(
+          (f) => f.libraryCppName !== undefined || f.names.length !== 1,
+        )
+      ) {
+        return undefined;
+      }
+      return decl;
+    };
+    flattenStructExtends(
+      ast,
+      describe,
+      (message, span) => {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      },
+      libraryStruct,
+    );
   }
 
   /**
@@ -6889,6 +6971,18 @@ export class SemanticAnalyzer {
     }
     for (const func of ast.functions) {
       blocks(func.varBlocks, parameters, `FUNCTION ${func.name.toUpperCase()}`);
+      // A result is storage of its own: fixed bounds (inline or an ARRAY type)
+      if (isVariableLength(func.returnType)) {
+        const at = func.returnType.sourceSpan ?? func.sourceSpan;
+        this.addError(
+          `FUNCTION '${func.name.toUpperCase()}' returns a variable-length ARRAY[*]: a result needs fixed bounds`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
+      } else if (func.returnType.arrayDimensions !== undefined) {
+        this.checkInlineArrayResult(func);
+      }
     }
     for (const iface of ast.interfaces) {
       for (const m of iface.methods) {
@@ -6921,6 +7015,24 @@ export class SemanticAnalyzer {
       for (const field of ownFields(t.definition)) {
         refuse(field, `in STRUCT ${t.name.toUpperCase()}`);
       }
+    }
+  }
+
+  /**
+   * `FUNCTION F : ARRAY[..] OF T`: an inline ARRAY result, where the IEC
+   * grammar names a type (Ed. 3, 6.6.2.2 and Annex A). Built as a result of
+   * an ARRAY type of those bounds: a warning by default, an error under
+   * --dialect iec-3 and --strict; accepted in every mode with the feature
+   * inline_array_result.
+   */
+  private checkInlineArrayResult(func: FunctionDeclaration): void {
+    if (this.features.has("inline_array_result")) return;
+    const at = func.returnType.sourceSpan ?? func.sourceSpan;
+    const message = `FUNCTION '${func.name.toUpperCase()}' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that`;
+    if (this.iec3Rules || this.options.strict === true) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
     }
   }
 

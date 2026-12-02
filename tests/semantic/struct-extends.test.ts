@@ -160,7 +160,9 @@ END_PROGRAM
     expect(derived.headerCode).toBe(written.headerCode);
     expect(derived.cppCode).toBe(written.cppCode);
     expect(derived.headerCode).toContain("struct STRUCPP_MAY_ALIAS ST_B {");
-    expect(derived.headerCode).not.toMatch(/struct (STRUCPP_MAY_ALIAS )?ST_B\s*:/);
+    expect(derived.headerCode).not.toMatch(
+      /struct (STRUCPP_MAY_ALIAS )?ST_B\s*:/,
+    );
   });
 
   it("sets inherited fields in a structure initializer", () => {
@@ -338,7 +340,7 @@ END_TYPE`,
     });
   }
 
-  it("refuses a STRUCT from a library as the base", () => {
+  it("takes a STRUCT from a library as the base, its fields from the archive", () => {
     const lib = compileStlib(
       [
         {
@@ -354,9 +356,7 @@ END_TYPE`,
         "TYPE ST_B EXTENDS ST_LIB : STRUCT b1 : INT; END_STRUCT; END_TYPE",
         { ...ON, libraries: [lib.archive] },
       ),
-    ).toEqual([
-      "1:19 STRUCT 'ST_B' cannot extend 'ST_LIB', a STRUCT from a library: the base must be declared in the compiled sources",
-    ]);
+    ).toEqual([]);
   });
 
   it("reports both the feature and a bad base", () => {
