@@ -34,7 +34,7 @@ export interface GlobalAccess {
 const NOT_READ = new Set(["ADR", "REF", "SIZEOF", "XSIZEOF", "__ISVALIDREF"]);
 
 /** The path of `v` after its root; undefined through a dereference. */
-function accessPath(v: VariableExpression): string[] | undefined {
+export function accessPath(v: VariableExpression): string[] | undefined {
   const steps: AccessStep[] = v.accessChain ?? [
     ...(v.subscripts.length > 0
       ? [{ kind: "subscript" as const, indices: v.subscripts }]
@@ -128,6 +128,18 @@ export function certainFbInitStores(
   decl: VarDeclaration,
   owner: ReadonlyMap<string, string>,
 ): GlobalAccess[] {
+  const out: GlobalAccess[] = [];
+  for (const { body, externals } of fbInitBodies(pous, decl)) {
+    out.push(...topLevelStores(body, externals, owner));
+  }
+  return out;
+}
+
+/** The FB_init bodies of a single instance `decl`'s EXTENDS chain, each with its VAR_EXTERNAL names. */
+function fbInitBodies(
+  pous: CompilationUnit,
+  decl: VarDeclaration,
+): Array<{ body: readonly Statement[]; externals: Set<string> }> {
   if (
     decl.type.arrayDimensions !== undefined ||
     (decl.type.referenceKind ?? "none") !== "none"
@@ -146,7 +158,7 @@ export function certainFbInitStores(
   ) {
     chain.push(fb);
   }
-  const out: GlobalAccess[] = [];
+  const out: Array<{ body: readonly Statement[]; externals: Set<string> }> = [];
   for (const fb of chain) {
     const init = fb.methods.find((m) => m.name.toUpperCase() === "FB_INIT");
     if (init === undefined) continue;
@@ -154,7 +166,7 @@ export function certainFbInitStores(
       ...chain.flatMap((c) => c.varBlocks),
       ...init.varBlocks,
     ]);
-    out.push(...topLevelStores(init.body, externals, owner));
+    out.push({ body: init.body, externals });
   }
   return out;
 }

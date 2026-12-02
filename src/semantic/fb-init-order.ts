@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Reads the FB_init start-up order makes stale (feature fb_init).
+ *
+ * The FB_init of the global instances runs in declaration order, those
+ * created with the PROGRAM instances after the others (codegen.ts
+ * emitFbInitSegment), and a PROGRAM's own instances in declaration order in
+ * its constructor. The order is kept, so an FB_init reading a global that the
+ * FB_init of an instance declared after it certainly stores reads the value
+ * before that store. Accesses are matched by path (fb-init-stores.ts), the
+ * reads of the code it calls too; one through a pointer or reference is
+ * the whole global, not known exactly (only ever a warning). Not reported where
+ * the reader certainly stores there too (`n := n + 1`, a count), or an
+ * earlier instance's FB_init certainly stores all it reads (it reads that).
+ * Under a CONFIGURATION the PROGRAM instances are created after the
+ * globals, so a global's initial value reading what the FB_init of a
+ * PROGRAM instance's member certainly stores reads it before as well.
+ */
+
+import type { CompilationUnit, VarDeclaration } from "../frontend/ast.js";
+import type { SourceSpan } from "../types.js";
+import { CallReadTracer, type ValueRead } from "./call-reads.js";
+import {
+  type GlobalAccess,
+  certainFbInitStores,
+  initialValueReads,
+  pathsOverlap,
+} from "./fb-init-stores.js";
+import { INSTANCE_BLOCKS } from "./fb-init.js";
+import type { AllGlobalsOrder } from "./global-order.js";
+
+/** One instance whose FB_init runs at start-up, in run order. */
+interface Instance {
+  /** The name a message gives it (`b1`, `MAIN.b1`). */
+  label: string;
+  /** Its global's upper-case name, for a global instance. */
+  global?: string;
+  decl: VarDeclaration;
+}
+
+/** A read of a global before an FB_init stores into it. */
+export interface StaleFbInitRead {
+  /** Where it is reported: the reading declaration or initial value. */
+  span: SourceSpan;
+  /** The reading instance's label, or the global whose initial value reads. */
+  reader: string;
+  /** The global read (as declared). */
+  read: string;
+  /** The instance whose FB_init stores into it. */
+  writer: string;
+  /** An FB_init reads it (true) or a global's initial value does. */
+  byFbInit: boolean;
+  /** The read's path is not known (through a pointer or reference): the whole global. */
+  inexact?: true;
+}
+
+/** The FB_init reads the start-up order makes stale, in source order. */
+export function staleFbInitReads(
+  ast: CompilationUnit,
+  all: AllGlobalsOrder,
+): StaleFbInitRead[] {
+  const owner = new Map<string, string>();
+  const decls = new Map<string, VarDeclaration>();
+  const declared = new Map<string, string>();
+  for (const item of all.order) {
+    const upper = item.name.toUpperCase();
+    owner.set(upper, upper);
+    decls.set(upper, item.decl);
+    declared.set(upper, item.name);
+    for (const alias of item.decl.listAliases ?? []) {
+      if (alias.name === item.name) owner.set(alias.alias.toUpperCase(), upper);
+    }
+  }
+  const tracer = new CallReadTracer(ast, owner, decls);
+  const reads = new Map<VarDeclaration, ValueRead[]>();
+  // What an FB_init reads, through the code it calls too, by path
+  const readsOf = (decl: VarDeclaration): ValueRead[] => {
+    let found = reads.get(decl);
+    if (found === undefined) {
+      found = tracer.fbInitReads(decl).valuePaths ?? [];
+      reads.set(decl, found);
+    }
+    return found;
+  };
+  const stores = new Map<VarDeclaration, GlobalAccess[]>();
+  const storesOf = (decl: VarDeclaration): GlobalAccess[] => {
+    let found = stores.get(decl);
+    if (found === undefined) {
+      found = certainFbInitStores(ast, decl, owner);
+      stores.set(decl, found);
+    }
+    return found;
+  };
+  const overlaps = (a: GlobalAccess, b: GlobalAccess): boolean =>
+    a.global === b.global && pathsOverlap(a.path, b.path);
+  // Store `s` covers all of read `r`
+  const covers = (s: GlobalAccess, r: GlobalAccess): boolean =>
+    overlaps(s, r) && s.path.length <= r.path.length;
+  const out: StaleFbInitRead[] = [];
+  const inOrder = (sequence: readonly Instance[]): void => {
+    sequence.forEach((reader, i) => {
+      // An exact read first: it names the hit
+      const exactFirst = [...readsOf(reader.decl)].sort(
+        (a, b) => Number(a.inexact === true) - Number(b.inexact === true),
+      );
+      const read = exactFirst.filter(
+        (r) =>
+          r.global !== reader.global &&
+          !storesOf(reader.decl).some((s) => overlaps(s, r)) &&
+          !sequence
+            .slice(0, i)
+            .some((e) => storesOf(e.decl).some((s) => covers(s, r))),
+      );
+      for (const writer of sequence.slice(i + 1)) {
+        const hit = read.find(
+          (r) =>
+            r.global !== writer.global &&
+            storesOf(writer.decl).some((s) => overlaps(s, r)),
+        );
+        if (hit === undefined) continue;
+        out.push({
+          span: reader.decl.sourceSpan,
+          reader: reader.label,
+          read: declared.get(hit.global) ?? hit.global,
+          writer: writer.label,
+          byFbInit: true,
+          ...(hit.inexact === true ? { inexact: true as const } : {}),
+        });
+        return;
+      }
+    });
+  };
+  // The global instances: those created with the PROGRAM instances last
+  const globals: Instance[] = [];
+  for (const block of ast.globalVarBlocks) {
+    for (const decl of block.declarations) {
+      for (const name of decl.names) {
+        globals.push({ label: name, global: name.toUpperCase(), decl });
+      }
+    }
+  }
+  inOrder([
+    ...globals.filter((g) => !all.programUsers.has(g.global!)),
+    ...globals.filter((g) => all.programUsers.has(g.global!)),
+  ]);
+  // A PROGRAM's own instances
+  for (const program of ast.programs) {
+    inOrder(
+      program.varBlocks
+        .filter((b) => INSTANCE_BLOCKS.has(b.blockType))
+        .flatMap((b) =>
+          b.declarations.flatMap((decl) =>
+            decl.names.map((n) => ({ label: `${program.name}.${n}`, decl })),
+          ),
+        ),
+    );
+  }
+  // Under a CONFIGURATION: a global's initial value read before a PROGRAM
+  // instance's member FB_init stores into it
+  const programs = new Map(ast.programs.map((p) => [p.name.toUpperCase(), p]));
+  const writers: Array<{ label: string; decl: VarDeclaration }> = [];
+  for (const config of ast.configurations) {
+    for (const resource of config.resources) {
+      for (const instance of resource.programInstances) {
+        const program = programs.get(instance.programType.toUpperCase());
+        for (const block of program?.varBlocks ?? []) {
+          if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
+          for (const decl of block.declarations) {
+            for (const n of decl.names) {
+              writers.push({ label: `${instance.instanceName}.${n}`, decl });
+            }
+          }
+        }
+      }
+    }
+  }
+  if (writers.length === 0) return out;
+  for (const item of all.order) {
+    const upper = item.name.toUpperCase();
+    const value = item.decl.initialValue;
+    if (
+      value === undefined ||
+      item.decl.names[0] !== item.name ||
+      all.programUsers.has(upper)
+    ) {
+      continue;
+    }
+    const valueReads = initialValueReads(item.decl, owner);
+    for (const writer of writers) {
+      const stored = certainFbInitStores(ast, writer.decl, owner);
+      const hit = valueReads.find((r) =>
+        stored.some(
+          (w) => w.global === r.global && pathsOverlap(w.path, r.path),
+        ),
+      );
+      if (hit === undefined) continue;
+      out.push({
+        span: value.sourceSpan,
+        reader: item.name,
+        read: declared.get(hit.global) ?? hit.global,
+        writer: writer.label,
+        byFbInit: false,
+      });
+      break;
+    }
+  }
+  return out;
+}
