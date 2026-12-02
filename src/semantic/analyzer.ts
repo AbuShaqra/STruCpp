@@ -742,8 +742,8 @@ export class SemanticAnalyzer {
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
-    this.validateMethodCppNames(ast);
     this.recordMemberNameCollisions(ast);
+    this.validateMethodCppNames(ast);
     // FB_exit is a vendor finalizer; no instance is ever torn down here, in any mode
     for (const fb of ast.functionBlocks) {
       for (const m of fb.methods) {
@@ -799,7 +799,8 @@ export class SemanticAnalyzer {
    * A METHOD a block or interface declares under its own name is renamed in
    * C++ (method-mangling.ts), and so is its slot; a library's METHOD keeps the
    * C++ name its archive records. Refused: such a METHOD in a slot a library
-   * declares, since neither name builds.
+   * declares, since neither name builds; so is one a renamed member's C++
+   * name takes there (ast.methodNameCollisions).
    */
   private validateMethodCppNames(ast: CompilationUnit): void {
     const { locals, libraryInterfaces } = astMethodOwners(ast);
@@ -826,6 +827,7 @@ export class SemanticAnalyzer {
       },
       undefined,
       classCppName,
+      ast.methodNameCollisions,
     );
     for (const conflict of renaming.conflicts()) {
       const ownerUpper = conflict.owner.name.toUpperCase();
@@ -839,7 +841,9 @@ export class SemanticAnalyzer {
       if (decl === undefined || own === undefined) continue;
       const at = own.nameSpan ?? own.sourceSpan;
       this.addError(
-        `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
+        conflict.memberCollision === true
+          ? `METHOD '${conflict.method}' of '${decl.name}' has the C++ name a renamed member of '${decl.name}' takes, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name; rename the member or the METHOD`
+          : `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
         at.startLine,
         at.startCol,
         at.file,

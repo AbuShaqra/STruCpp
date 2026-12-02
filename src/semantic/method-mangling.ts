@@ -61,6 +61,8 @@ export interface MethodNameConflict {
   method: string;
   /** The library declaring it. */
   libraryOwner: string;
+  /** Renamed because a renamed member takes its name, not for its block's name. */
+  memberCollision?: true;
 }
 
 /** Upper-cased last segment of a possibly qualified name (`NS.I` → `I`). */
@@ -76,6 +78,8 @@ export class MethodRenaming {
   private readonly suffixes = new Map<string, string>();
   private readonly local = new Map<string, MethodOwner>();
   private readonly ancestorCache = new Map<string, MethodOwner[]>();
+  /** The forced renamings: upper-cased block and METHOD. */
+  private readonly forcedPairs: Array<{ owner: string; method: string }> = [];
 
   /**
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
@@ -112,6 +116,7 @@ export class MethodRenaming {
     for (const [owner, methods] of Object.entries(forced)) {
       for (const method of methods) {
         const upper = method.toUpperCase();
+        this.forcedPairs.push({ owner: bare(owner), method: upper });
         const found = this.roots(owner, upper);
         if (found.length === 0) continue;
         let roots = this.renamedRoots.get(upper);
@@ -274,6 +279,22 @@ export class MethodRenaming {
         if (own === undefined || bare(owner.name) !== upper) continue;
         out.push({ owner, method: own.name, libraryOwner: libraryRoot.name });
       }
+    }
+    // A METHOD a renamed member's name takes, in a slot a library declares
+    for (const { owner: ownerUpper, method } of this.forcedPairs) {
+      const owner = this.local.get(ownerUpper);
+      const own = owner?.methods.find((m) => m.name.toUpperCase() === method);
+      if (owner === undefined || own === undefined) continue;
+      const library = this.declarers(owner.name, method).find(
+        (d) => d.owner.library,
+      );
+      if (library === undefined) continue;
+      out.push({
+        owner,
+        method: own.name,
+        libraryOwner: library.owner.name,
+        memberCollision: true,
+      });
     }
     return out;
   }

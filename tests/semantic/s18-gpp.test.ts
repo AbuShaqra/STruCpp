@@ -112,6 +112,71 @@ END_PROGRAM
     ]);
   });
 
+  // A slot a library declares keeps the library's C++ name
+  it.each([
+    [
+      "an interface",
+      `INTERFACE I
+METHOD start_ : INT
+END_METHOD
+END_INTERFACE
+`,
+      "IMPLEMENTS LI.I",
+      "I",
+    ],
+    [
+      "a base block",
+      `FUNCTION_BLOCK FBB
+METHOD start_ : INT
+start_ := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+      "EXTENDS LI.FBB",
+      "FBB",
+    ],
+  ])(
+    "refuses it in a slot %s of a library declares",
+    (_k, lib, head, owner) => {
+      const r = compileStlib([{ source: lib, fileName: "li.st" }], {
+        name: "li",
+        version: "1.0.0",
+        namespace: "strucpp",
+        stNamespace: "LI",
+        dependencies: BUNDLED,
+      });
+      expect(r.errors).toEqual([]);
+      const archive = loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
+      for (const [m, o] of MODES.filter(([m]) => m !== "iec-3")) {
+        const errors = compiled(
+          `FUNCTION_BLOCK FB ${head}
+VAR start : INT := 1; END_VAR
+METHOD Start : INT
+Start := 4;
+END_METHOD
+METHOD start_ : INT
+start_ := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+f();
+END_PROGRAM
+`,
+          { ...o, features: [...FEATURES, "+library_namespaces"] },
+          [archive],
+        ).errors.map((e) => e.message);
+        expect(errors, m).toHaveLength(1);
+        expect(errors[0], m).toMatch(
+          new RegExp(
+            `^METHOD 'start_' of 'FB' has the C\\+\\+ name a renamed member of 'FB' takes, and cannot be renamed: library '${owner}' declares it under that name; rename the member or the METHOD$`,
+            "i",
+          ),
+        );
+      }
+    },
+  );
+
   it("records the C++ name of the renamed METHOD in a library manifest", () => {
     const r = compileStlib(
       [
@@ -226,6 +291,52 @@ END_PROGRAM
       "FOR end value type CHAR is not compatible with control variable type INT",
     );
   });
+
+  // LDATE counted days, while LDATE_TO_LINT gives nanoseconds
+  it.each(MODES)("is an error for an LDATE (%s)", (_m, o) => {
+    expect(
+      diagnostics(
+        `PROGRAM Main
+VAR R1 : DINT; l : LINT; t : LDATE; END_VAR
+FOR l := 0 TO t DO R1 := R1 + 1; END_FOR;
+END_PROGRAM
+`,
+        o,
+      ).errors,
+    ).toEqual([
+      "FOR end value of type LDATE has no integer value for control variable 'l' (LINT); FOR takes integer start, end and step values",
+    ]);
+  });
+
+  const LONG = `PROGRAM Main
+VAR R1 : DINT; l : LINT; i : INT; t : LTIME; td : LTOD; dt : LDT; END_VAR
+FOR l := 0 TO t DO R1 := R1 + 1; END_FOR;
+FOR l := td TO 3 DO R1 := R1 + 1; END_FOR;
+FOR i := 0 TO 10 BY t DO R1 := R1 + 1; END_FOR;
+FOR l := dt TO 3 DO R1 := R1 + 1; END_FOR;
+END_PROGRAM
+`;
+  it("keeps an LTIME, LTOD or LDT bound as its raw count by default", () => {
+    const { errors, warnings } = diagnostics(LONG);
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([
+      "FOR end value type LTIME is not compatible with control variable type LINT",
+      "FOR start value type LTOD is not compatible with control variable type LINT",
+      "FOR start value type LDT is not compatible with control variable type LINT",
+    ]);
+  });
+
+  it.each(MODES.slice(1))(
+    "refuses an LTIME, LTOD or LDT bound under %s",
+    (_m, o) => {
+      expect(diagnostics(LONG, o).errors).toEqual([
+        "FOR end value of type LTIME is no integer for control variable 'l' (LINT); convert it with LTIME_TO_LINT",
+        "FOR start value of type LTOD is no integer for control variable 'l' (LINT); convert it with LTOD_TO_LINT",
+        "FOR step value of type LTIME is no integer for control variable 'i' (INT); convert it with LTIME_TO_LINT",
+        "FOR start value of type LDT is no integer for control variable 'l' (LINT); convert it with LDT_TO_LINT",
+      ]);
+    },
+  );
 });
 
 describe("item 6: an ANY_REAL function given an integer", () => {
@@ -263,6 +374,26 @@ END_PROGRAM
     expect(errors).toEqual([
       `${name} takes ANY_REAL (IEC 61131-3 Table 29), not the integer INT: convert it with INT_TO_LREAL or INT_TO_REAL`,
     ]);
+  });
+
+  it.each(MODES)("an INT subrange follows the same rule (%s)", (m, o) => {
+    const { errors } = diagnostics(
+      `TYPE TSub : INT(0..100); END_TYPE
+PROGRAM Main
+VAR R1 : LREAL; sr : INT(0..100) := 9; ss : TSub := 25; END_VAR
+R1 := SQRT(sr) + ROUND(ss);
+END_PROGRAM
+`,
+      o,
+    );
+    expect(errors).toEqual(
+      m === "default"
+        ? []
+        : [
+            "SQRT takes ANY_REAL (IEC 61131-3 Table 29), not the integer subrange of INT: convert it with INT_TO_LREAL or INT_TO_REAL",
+            "ROUND takes ANY_REAL (IEC 61131-3 Table 29), not the integer TSUB: convert it with INT_TO_LREAL or INT_TO_REAL",
+          ],
+    );
   });
 
   it.each(MODES)("an untyped literal is taken in every mode (%s)", (_m, o) => {
@@ -387,6 +518,25 @@ END_PROGRAM
     expect(r.warnings).toEqual([]);
     expect(r.cppCode).toContain("F_IO(::strucpp::iec_var_at(");
   });
+
+  it.each(POINTER_MODES)("binds an enumeration target too (%s)", (_m, o) => {
+    const r = compiled(
+      `TYPE E : (A, B, C); END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT x : E; END_VAR
+x := C; F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR R1 : DINT; v : E; p : POINTER TO E; END_VAR
+p := ADR(v);
+R1 := F(p^);
+END_PROGRAM
+`,
+      o,
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("F(::strucpp::iec_var_at(");
+  });
 });
 
 describe("item 11: a VAR_INPUT ARRAY[*] given another element type or rank", () => {
@@ -414,6 +564,35 @@ END_PROGRAM
       ]);
     },
   );
+});
+
+describe("item 11: a VAR_INPUT ARRAY[*] given elements of another spelling", () => {
+  const SRC = `TYPE MyI : INT; END_TYPE
+FUNCTION S : DINT
+VAR_INPUT a : ARRAY[*] OF INT; END_VAR
+S := UPPER_BOUND(a, 1);
+END_FUNCTION
+FUNCTION SS : DINT
+VAR_INPUT a : ARRAY[*] OF STRING; END_VAR
+SS := UPPER_BOUND(a, 1);
+END_FUNCTION
+FUNCTION SM : DINT
+VAR_INPUT a : ARRAY[*] OF MyI; END_VAR
+SM := UPPER_BOUND(a, 1);
+END_FUNCTION
+PROGRAM Main
+VAR R1 : DINT; m : ARRAY[0..2] OF MyI; s : ARRAY[0..2] OF STRING(10); t : ARRAY[0..2] OF STRING; END_VAR
+R1 := S(m);
+R1 := SS(s);
+R1 := SS(t) + SM(m);
+END_PROGRAM
+`;
+  it.each(MODES)("refuses an alias or another STRING length (%s)", (_m, o) => {
+    expect(diagnostics(SRC, o).errors).toEqual([
+      "VAR_INPUT 'a' of type ARRAY[*] OF INT cannot view an array of MYI: its elements are another C++ type; declare the array of INT or pass a copy",
+      "VAR_INPUT 'a' of type ARRAY[*] OF STRING cannot view an array of STRING(10): its elements are another C++ type; declare the array of STRING or pass a copy",
+    ]);
+  });
 });
 
 describe("item 12: a parameter named like a type its FUNCTION uses", () => {

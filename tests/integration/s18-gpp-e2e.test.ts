@@ -354,6 +354,43 @@ END_PROGRAM
     },
   );
 
+  it("counts an LTIME, LTOD or LDT FOR bound by its raw value by default", () => {
+    const out = run(
+      `PROGRAM Main
+VAR R1, R2, R3 : DINT; l : LINT; i : INT; t : LTIME := LTIME#5ns; s : LTIME := LTIME#2ns;
+  td : LTOD := LTOD#00:00:00; END_VAR
+FOR l := 0 TO t DO R1 := R1 + 1; END_FOR;
+FOR i := 0 TO 10 BY s DO R2 := R2 + 1; END_FOR;
+FOR l := td TO 3 DO R3 := R3 + 1; END_FOR;
+END_PROGRAM
+`,
+      ints(["R1", "R2", "R3"]),
+    );
+    expect(out).toBe("6 6 4");
+  });
+
+  it.each(BOTH)(
+    "binds `p^` of an enumeration to a VAR_IN_OUT (%s)",
+    (_m, o) => {
+      const out = run(
+        `TYPE E : (A, B, C); END_TYPE
+FUNCTION F : INT
+VAR_IN_OUT x : E; END_VAR
+x := C; F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR R1, R2 : DINT; v : E; p : POINTER TO E; END_VAR
+p := ADR(v);
+R1 := F(p^); R2 := TO_DINT(v);
+END_PROGRAM
+`,
+        ints(["R1", "R2"]),
+        o,
+      );
+      expect(out).toBe("1 2");
+    },
+  );
+
   it.each(BOTH)(
     "renames a parameter named like a type its POU uses (%s)",
     (_m, o) => {

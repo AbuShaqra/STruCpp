@@ -659,6 +659,15 @@ const NO_INTEGER_VALUE = new Set([
   "WSTRING",
 ]);
 
+/** Of those, the 64-bit durations and instants a FOR takes as their raw count, as *_TO_LINT gives it. */
+const RAW_COUNT_TEMPORAL = new Set([
+  "LTIME",
+  "LTOD",
+  "LTIME_OF_DAY",
+  "LDT",
+  "LDATE_AND_TIME",
+]);
+
 /** An untyped integer literal 0 (`0`, `16#0`), not `INT#0`. */
 function isUntypedZero(expr: Expression): expr is LiteralExpression {
   return (
@@ -7290,6 +7299,20 @@ export class TypeChecker {
     return undefined;
   }
 
+  /** The integer type `type` is, through TYPE aliases and subranges; undefined for any other. */
+  private integerBaseOf(type: IECType): IECType | undefined {
+    const base = this.elementaryAliasBase(type);
+    if (base.typeKind !== "elementary") return undefined;
+    if (_isTypeInCategory(base, "ANY_INT")) return base;
+    const sub =
+      ELEMENTARY_TYPES[
+        this.subrangeBase(this.aliasBase((base as ElementaryType).name))
+      ];
+    return sub !== undefined && _isTypeInCategory(sub, "ANY_INT")
+      ? sub
+      : undefined;
+  }
+
   /**
    * A standard function of IEC 61131-3 Table 29 (or ROUND, TRUNC) that takes
    * ANY_REAL, given an integer: by default the integer is passed as an LREAL
@@ -7311,17 +7334,15 @@ export class TypeChecker {
     }
     const type = arg.value.resolvedType;
     if (type === undefined) return undefined;
-    const base = this.elementaryAliasBase(type);
-    if (base.typeKind !== "elementary" || !_isTypeInCategory(base, "ANY_INT")) {
-      return undefined;
-    }
+    const base = this.integerBaseOf(type);
+    if (base === undefined) return undefined;
     if (
       (this.strict || this.inOutErrors) &&
       !this.isUntypedNumericLiteral(arg.value)
     ) {
       const name = typeNameUtil(base);
       this.addError(
-        `${nameUpper} takes ANY_REAL (IEC 61131-3 Table 29), not the integer ${typeNameUtil(type)}: convert it with ${name}_TO_LREAL or ${name}_TO_REAL`,
+        `${nameUpper} takes ANY_REAL (IEC 61131-3 Table 29), not the integer ${typeNameUtil(type).startsWith("__INLINE_SUBRANGE") ? `subrange of ${name}` : typeNameUtil(type)}: convert it with ${name}_TO_LREAL or ${name}_TO_REAL`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -9012,6 +9033,7 @@ export class TypeChecker {
           false,
           true,
         );
+        this.refuseViewElementSpelling(input.name, input.type, value, scope);
         continue;
       }
       const what =
@@ -13013,6 +13035,19 @@ export class TypeChecker {
               ) {
                 continue;
               }
+              // An LTIME, LTOD or LDT counts as its raw value by default
+              const baseName = (base as ElementaryType).name.toUpperCase();
+              if (RAW_COUNT_TEMPORAL.has(baseName)) {
+                if (!this.strict && !this.inOutErrors) continue;
+                refusedBound.add(bound);
+                this.addError(
+                  `FOR ${label} value of type ${typeNameUtil(boundType)} is no integer for control variable '${spelled}' (${typeNameUtil(ctrlType)}); convert it with ${canonicalElementaryName(baseName)}_TO_LINT`,
+                  bound.sourceSpan.startLine,
+                  bound.sourceSpan.startCol,
+                  bound.sourceSpan.file,
+                );
+                continue;
+              }
               refusedBound.add(bound);
               this.addError(
                 `FOR ${label} value of type ${typeNameUtil(boundType)} has no integer value for control variable '${spelled}' (${typeNameUtil(ctrlType)}); FOR takes integer start, end and step values`,
@@ -15170,15 +15205,16 @@ export class TypeChecker {
         this.symbolTables.globalScope.definedByLibrary(value.name),
     );
     if (mismatch === undefined) {
-      // `p^` of an elementary target is a raw C++ value: bound as the variable it is
+      // `p^` of an elementary or enumeration target is a raw C++ value: bound as the variable it is
       delete value.inOutPointee;
       const base = this.aliasBase(argType.name).toUpperCase();
       if (
         this.endsWithDereference(value) &&
         argType.arrayDimensions === undefined &&
         (argType.referenceKind ?? "none") === "none" &&
-        argType.name.toUpperCase() === base &&
-        ELEMENTARY_TYPES[base] !== undefined
+        ((argType.name.toUpperCase() === base &&
+          ELEMENTARY_TYPES[base] !== undefined) ||
+          this.resolveNamedType(argType.name).typeKind === "enum")
       ) {
         value.inOutPointee = true;
       }
@@ -16488,6 +16524,54 @@ export class TypeChecker {
       want.chain.join(" ") === have.chain.join(" ") &&
       element(view) !== undefined &&
       element(view) === element(result)
+    );
+  }
+
+  /**
+   * A VAR_INPUT ARRAY[*] view given an array whose elements are another C++
+   * type of the same values: a TYPE alias of the view's elementary element
+   * (`ARRAY OF MyInt` for `ARRAY[*] OF INT`, or the reverse) or a STRING of
+   * another length. No C++ view of it exists: refused in every mode.
+   */
+  private refuseViewElementSpelling(
+    inputName: string,
+    view: AccessType,
+    value: VariableExpression,
+    scope: Scope,
+  ): void {
+    const declared = this.declaredVariableType(value, scope);
+    if (declared === undefined) return;
+    const arg = resolveAccessType(declared, value, this.accessLookup);
+    if (arg === undefined || arg.arrayDimensions === undefined) return;
+    if ((arg.referenceKind ?? "none") !== "none") return;
+    if (arg.elementReferenceChain !== undefined) return;
+    const want = this.writtenElementName(view);
+    const have = arg.elementTypeName?.toUpperCase();
+    if (want === undefined || have === undefined) return;
+    const wantBase = canonicalElementaryName(this.aliasBase(want));
+    const haveBase = canonicalElementaryName(this.aliasBase(have));
+    if (wantBase !== haveBase || ELEMENTARY_TYPES[wantBase] === undefined) {
+      return;
+    }
+    const spellingDiffers =
+      canonicalElementaryName(want) !== canonicalElementaryName(have);
+    const isString = wantBase === "STRING" || wantBase === "WSTRING";
+    const defaultLength = this.features.has("string_default_80") ? 80 : 254;
+    const length = (n: number | string | undefined): string =>
+      String(n ?? defaultLength);
+    const lengthDiffers =
+      isString &&
+      !spellingDiffers &&
+      length(view.elementMaxLength ?? view.maxLength) !==
+        length(arg.elementMaxLength);
+    if (!spellingDiffers && !lengthDiffers) return;
+    const describe = (name: string, n: number | string | undefined): string =>
+      isString && n !== undefined ? `${name}(${n})` : name;
+    this.addError(
+      `VAR_INPUT '${inputName}' of type ARRAY[*] OF ${describe(want, view.elementMaxLength ?? view.maxLength)} cannot view an array of ${describe(have, arg.elementMaxLength)}: its elements are another C++ type; declare the array of ${describe(want, view.elementMaxLength ?? view.maxLength)} or pass a copy`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
     );
   }
 
@@ -19161,6 +19245,13 @@ export class TypeChecker {
             }
           }
         }
+      } else if (
+        REAL_OF_INTEGER.has(nameUpper) &&
+        param.constraint === "ANY_REAL" &&
+        this.integerBaseOf(argType) !== undefined
+      ) {
+        // An integer subrange: realFunctionOfInteger takes it as an integer
+        continue;
       } else if (!matchesConstraint(argTypeName, param.constraint)) {
         // Allow implicit widening: INT→REAL for ANY_REAL constraints, etc.
         // Check if the argument type can be implicitly widened to a type in the constraint category

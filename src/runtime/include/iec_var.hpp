@@ -570,7 +570,7 @@ inline auto iec_value_ref(V& v) noexcept
  * binds by reference (`F(p^)`): IECVar<T> holds only its T, so the storage
  * is the same. A target that is an IECVar already is returned as it is.
  */
-template<typename T>
+template<typename T, std::enable_if_t<!std::is_enum<T>::value, int> = 0>
 inline IECVar<T>& iec_var_at(T& target) noexcept {
     static_assert(sizeof(IECVar<T>) == sizeof(T) && alignof(IECVar<T>) == alignof(T),
                   "IECVar<T> must have the layout of T");
