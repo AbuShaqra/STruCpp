@@ -46,6 +46,8 @@ import type {
 import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
+import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
+import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
@@ -734,6 +736,7 @@ export class SemanticAnalyzer {
     this.validateConfigurationGlobalsHoldNoFB(ast);
     this.validateDeclaredEno(ast);
     this.validateInheritedRedeclarations(ast);
+    this.validateMethodCppNames(ast);
     // FB_exit is a vendor finalizer; no instance is ever torn down here, in any mode
     for (const fb of ast.functionBlocks) {
       for (const m of fb.methods) {
@@ -783,6 +786,58 @@ export class SemanticAnalyzer {
       seen.add(key);
       return true;
     });
+  }
+
+  /**
+   * A METHOD a block or interface declares under its own name is renamed in
+   * C++ (method-mangling.ts), and so is its slot; a library's METHOD keeps the
+   * C++ name its archive records. Refused: such a METHOD in a slot a library
+   * declares, since neither name builds.
+   */
+  private validateMethodCppNames(ast: CompilationUnit): void {
+    const { locals, libraryInterfaces } = astMethodOwners(ast);
+    // A block named like a runtime function is emitted as NAME_ (pou-naming.ts)
+    const classCppName = (name: string): string =>
+      RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : name;
+    const renaming = new MethodRenaming(
+      locals,
+      (upper) => {
+        const itf = libraryInterfaces.get(upper);
+        if (itf !== undefined) return itf;
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        if (sym?.libraryName === undefined) return undefined;
+        const decl = sym.declaration;
+        return {
+          name: decl.name,
+          library: true,
+          methods: sym.libraryMethods?.() ?? [],
+          bases: [
+            ...(decl.extends !== undefined ? [decl.extends] : []),
+            ...(decl.implements ?? []),
+          ],
+        };
+      },
+      undefined,
+      classCppName,
+    );
+    for (const conflict of renaming.conflicts()) {
+      const ownerUpper = conflict.owner.name.toUpperCase();
+      const methodUpper = conflict.method.toUpperCase();
+      const decl =
+        ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerUpper) ??
+        ast.interfaces.find((i) => i.name.toUpperCase() === ownerUpper);
+      const own = decl?.methods.find(
+        (m) => m.name.toUpperCase() === methodUpper,
+      );
+      if (decl === undefined || own === undefined) continue;
+      const at = own.nameSpan ?? own.sourceSpan;
+      this.addError(
+        `METHOD '${conflict.method}' of '${decl.name}' is named like its block, which C++ cannot build, and cannot be renamed: library '${conflict.libraryOwner}' declares it under that name`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+    }
   }
 
   /**

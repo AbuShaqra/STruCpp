@@ -125,6 +125,10 @@ import {
 } from "./member-mangling.js";
 import { globalCppName, globalIsRenamed } from "./global-naming.js";
 import {
+  MethodRenaming,
+  methodRenamingOf,
+} from "../semantic/method-mangling.js";
+import {
   getTypeBits,
   getTypeCategory,
   isImplicitlyConvertible,
@@ -1077,6 +1081,11 @@ export class CodeGenerator {
 
   /** Parent class name of current FB (for SUPER resolution) */
   private currentFBExtends: string | undefined;
+
+  /** The archives registered, for the C++ names of their METHODs. */
+  private methodArchives: StlibArchive[] = [];
+  /** METHOD renaming of the current AST (method-mangling.ts), built on first use. */
+  protected methodRenaming: MethodRenaming | undefined;
 
   /** Map of UPPER(typeName).UPPER(methodName) → declared method name for case normalization */
   protected methodNameMap: Map<string, string> = new Map();
@@ -2221,6 +2230,8 @@ export class CodeGenerator {
    * Single entry point used by both compile() and generateTestMain().
    */
   registerLibraryArchives(archives: StlibArchive[]): void {
+    this.methodArchives = [...this.methodArchives, ...archives];
+    this.methodRenaming = undefined;
     this.collectEarlyCapableLibraryTypes(archives);
     for (const archive of archives) {
       const stringDefault = archive.manifest.stringDefaultLength;
@@ -2485,6 +2496,7 @@ export class CodeGenerator {
     this.codegenErrors = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
+    this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
     this.reachedPrograms = programsReachedByName(ast);
@@ -3586,7 +3598,7 @@ export class CodeGenerator {
     // Generate method declarations (grouped by visibility)
     if (fb.methods.length > 0) {
       this.emitHeader("");
-      this.generateMethodDeclarations(fb.methods);
+      this.generateMethodDeclarations(fb.methods, false, fb.name);
     }
 
     // Generate property declarations
@@ -3741,7 +3753,8 @@ export class CodeGenerator {
           d.names.map((n) => this.paramCppName(n, d.type.name)),
         ),
       );
-    return `    ${returnType} ${method.name}(${this.generateMethodParamList(method)}) override { return ${owner}::${method.name}(${args.join(", ")}); }`;
+    const name = this.methodCppName(owner, method.name);
+    return `    ${returnType} ${name}(${this.generateMethodParamList(method)}) override { return ${owner}::${name}(${args.join(", ")}); }`;
   }
 
   /**
@@ -3970,12 +3983,12 @@ export class CodeGenerator {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
         this.emitHeader(
-          `    virtual ${returnType} ${method.name}(${params}) = 0;`,
+          `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${params}) = 0;`,
         );
         this.recordHeaderLineMapping(method.sourceSpan.startLine, methodLine);
       } else {
         this.emitHeader(
-          `    virtual ${returnType} ${method.name}(${params}) = 0;`,
+          `    virtual ${returnType} ${this.methodCppName(iface.name, method.name)}(${params}) = 0;`,
         );
       }
     }
@@ -4221,6 +4234,7 @@ export class CodeGenerator {
   private generateMethodDeclarations(
     methods: MethodDeclaration[],
     nonVirtual = false,
+    owner?: string,
   ): void {
     // Group by visibility
     const groups: Record<Visibility, MethodDeclaration[]> = {
@@ -4275,7 +4289,7 @@ export class CodeGenerator {
         this.emitHeaderLineDirective(method.sourceSpan.startLine);
         const methodLine = this.currentHeaderLine;
         this.emitHeader(
-          `    ${prefix}${returnType} ${method.name}(${params})${suffix};`,
+          `    ${prefix}${returnType} ${this.methodCppName(owner, method.name)}(${params})${suffix};`,
         );
         this.recordHeaderLineMapping(method.sourceSpan.startLine, methodLine);
       }
@@ -4360,17 +4374,19 @@ export class CodeGenerator {
   private generateMethodImplementation(
     method: MethodDeclaration,
     className: string,
+    owner?: string,
   ): void {
     this.withFaultPou(
       `${this.faultOwner ?? className}.${method.name}`,
       this.faultOwner,
-      () => this.generateMethodImplementationBody(method, className),
+      () => this.generateMethodImplementationBody(method, className, owner),
     );
   }
 
   private generateMethodImplementationBody(
     method: MethodDeclaration,
     className: string,
+    owner: string | undefined,
   ): void {
     // An INTERFACE result is a nullable IEC_ITF, NULL until assigned
     const returnType = method.returnType
@@ -4380,7 +4396,9 @@ export class CodeGenerator {
 
     this.emitLineDirective(method.sourceSpan.startLine);
     const implLine = this.currentLine;
-    this.emit(`${returnType} ${className}::${method.name}(${params}) {`);
+    this.emit(
+      `${returnType} ${className}::${this.methodCppName(owner, method.name)}(${params}) {`,
+    );
 
     // Declare return variable if method has return type
     if (method.returnType) {
@@ -4486,7 +4504,7 @@ export class CodeGenerator {
         // The body declares locals, so it is a method: the getter is const
         // to be readable through a const instance, the method is not.
         this.emit(
-          `    const_cast<${className}*>(this)->${prop.getterMethod}(${prop.name}_result);`,
+          `    const_cast<${className}*>(this)->${this.methodCppName(this.currentFBName, prop.getterMethod)}(${prop.name}_result);`,
         );
       }
       this.generateStatements(prop.getter);
@@ -4507,7 +4525,9 @@ export class CodeGenerator {
       this.currentSetterProperty = prop.name.toUpperCase();
       this.currentSetterPropertyType = prop.type.name;
       if (prop.setterMethod !== undefined) {
-        this.emit(`    ${prop.setterMethod}(${prop.name});`);
+        this.emit(
+          `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
+        );
       }
       this.generateStatements(prop.setter);
       this.currentSetterProperty = undefined;
@@ -4765,7 +4785,7 @@ export class CodeGenerator {
     // Method implementations
     for (const method of fb.methods) {
       if (!method.isAbstract) {
-        this.generateMethodImplementation(method, fb.name);
+        this.generateMethodImplementation(method, fb.name, fb.name);
       }
     }
 
@@ -5534,7 +5554,7 @@ export class CodeGenerator {
         span,
       );
       body.push(
-        `${target}.${owner.name}::${method.name}(${values.join(", ")});`,
+        `${target}.${owner.name}::${this.methodCppName(owner.name, method.name)}(${values.join(", ")});`,
       );
     }
     if (stored.dims === 0) return body;
@@ -11373,9 +11393,13 @@ export class CodeGenerator {
     );
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodCallOwnerType(expr.object);
-    const resolvedName = ownerType
-      ? this.resolveMethodName(ownerType, expr.methodName)
-      : this.resolveMethodNameGlobal(expr.methodName);
+    const resolvedName = this.methodCppName(
+      ownerType,
+      expr.methodName,
+      ownerType
+        ? this.resolveMethodName(ownerType, expr.methodName)
+        : this.resolveMethodNameGlobal(expr.methodName),
+    );
     const args = this.generateMethodCallArgs(
       ownerType,
       expr.methodName,
@@ -12364,11 +12388,20 @@ export class CodeGenerator {
         expr.sourceSpan,
       );
       const reachedProgram = this.reachedProgramNamed(prefix);
-      const resolvedMethod = varType
-        ? this.resolveMethodName(varType, methodName)
-        : reachedProgram !== undefined
-          ? this.resolveMethodName(reachedProgram, methodName)
-          : this.resolveMethodNameGlobal(methodName);
+      const prefixUpper = prefix.toUpperCase();
+      const resolvedMethod = this.methodCppName(
+        prefixUpper === "THIS"
+          ? this.currentFBName
+          : prefixUpper === "SUPER"
+            ? this.currentFBExtends
+            : (ownerType ?? varType ?? reachedProgram),
+        methodName,
+        varType
+          ? this.resolveMethodName(varType, methodName)
+          : reachedProgram !== undefined
+            ? this.resolveMethodName(reachedProgram, methodName)
+            : this.resolveMethodNameGlobal(methodName),
+      );
 
       if (
         prefix.toUpperCase() === "THIS" ||
@@ -12469,9 +12502,14 @@ export class CodeGenerator {
         this.currentFBName,
         expr.functionName,
       );
+      const called = this.methodCppName(
+        this.currentFBName ?? this.currentProgramName,
+        ownMethod.name,
+        expr.functionName,
+      );
       return hiddenOwner !== undefined
-        ? `static_cast<${hiddenOwner}*>(this)->${expr.functionName}(${bound.join(", ")})`
-        : `${expr.functionName}(${bound.join(", ")})`;
+        ? `static_cast<${hiddenOwner}*>(this)->${called}(${bound.join(", ")})`
+        : `${called}(${bound.join(", ")})`;
     }
 
     // A user FUNCTION wins over an operator or standard function of its name,
@@ -13773,6 +13811,21 @@ export class CodeGenerator {
    */
   private isInterfaceType(typeName: string): boolean {
     return this.knownInterfaceTypes.has(typeName.toUpperCase());
+  }
+
+  /**
+   * The C++ name of METHOD `method` declared by or called on `owner`
+   * (undefined when unknown), given the name otherwise emitted: renamed when
+   * it is named like a block or interface that has it (method-mangling.ts).
+   */
+  protected methodCppName(
+    owner: string | undefined,
+    method: string,
+    emitted: string = method,
+  ): string {
+    if (this.ast === undefined) return emitted;
+    this.methodRenaming ??= methodRenamingOf(this.ast, this.methodArchives);
+    return this.methodRenaming.cppName(owner, method, emitted);
   }
 
   /**
@@ -15740,9 +15793,9 @@ export class CodeGenerator {
 
   /**
    * The base declaring METHOD `method` when, seen from `ownerType`, a class
-   * below it declares a variable of its name (which hides the METHOD in C++);
-   * undefined otherwise. The call goes through a cast to that base, which
-   * keeps it virtual: `static_cast<Base&>(recv).M()`.
+   * below it declares a variable of its name or is named like it (either
+   * hides the METHOD in C++); undefined otherwise. The call goes through a
+   * cast to that base, which keeps it virtual: `static_cast<Base&>(recv).M()`.
    */
   protected hiddenMethodOwner(
     ownerType: string | undefined,
@@ -15762,9 +15815,10 @@ export class CodeGenerator {
         (f) => f.name.toUpperCase() === current,
       );
       if (
-        fb !== undefined
+        current === upper ||
+        (fb !== undefined
           ? declaresMember(fb.varBlocks, upper)
-          : this.libraryMemberCppNames.get(current)?.has(upper) === true
+          : this.libraryMemberCppNames.get(current)?.has(upper) === true)
       ) {
         hiddenBy = true;
       }
