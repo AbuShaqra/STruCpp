@@ -92,11 +92,13 @@ import {
 } from "./type-utils.js";
 import {
   type GlobalItem,
+  type AllGlobalsOrder,
   type GlobalOrder,
   orderAllGlobals,
   orderConfigurationGlobals,
   orderGlobals,
 } from "./global-order.js";
+import { staleFbInitReads } from "./fb-init-order.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
 import {
   addressFit,
@@ -1378,6 +1380,7 @@ export class TypeChecker {
   } {
     this.errors = [];
     this.warnings = [];
+    this.negativeRotates = [];
     this.refusals.clear();
     this.strictReported.clear();
     this.addressStoresReported.clear();
@@ -1506,6 +1509,7 @@ export class TypeChecker {
 
     this.checkInitialValueOperators(ast);
     this.reportEnumGlobalNames(ast);
+    this.reportNegativeRotates();
 
     return {
       errors: this.errors,
@@ -4166,6 +4170,7 @@ export class TypeChecker {
     }
     if (COMPARISON_OPS.has(expr.operator)) {
       this.markAddressComparison(expr, scope);
+      this.widenComparedConstants(expr, leftType, rightType);
     }
     delete expr.addressArithmetic;
     if (
@@ -4932,6 +4937,13 @@ export class TypeChecker {
     const arg =
       args.find((a) => a.name?.toUpperCase() === "IN") ??
       (args[0]?.name === undefined ? args[0] : undefined);
+    if (
+      arg !== undefined &&
+      this.noteNegativeRotate(expr, arg.value, nameUpper)
+    ) {
+      this.signedShiftChecked.add(expr);
+      return;
+    }
     const type = arg?.value.resolvedType;
     if (arg === undefined || type?.typeKind !== "elementary") return;
     const base = this.aliasBase((type as ElementaryType).name).toUpperCase();
@@ -4967,6 +4979,51 @@ export class TypeChecker {
         file,
       );
     }
+  }
+
+  /**
+   * ROL/ROR of a negative untyped integer constant (`ROL(-2, 1)`): no bit
+   * string (Table 30). Noted here, reported once the width it is rotated in
+   * is known (reportNegativeRotates). True when noted.
+   */
+  private noteNegativeRotate(
+    call: FunctionCallExpression,
+    value: Expression,
+    nameUpper: string,
+  ): boolean {
+    if (nameUpper !== "ROL" && nameUpper !== "ROR") return false;
+    if (this.untypedConstantKind(value) !== "INT") return false;
+    const v = this.constantIntegerValue(value);
+    if (v === undefined || v >= 0n) return false;
+    this.negativeRotates.push({ call, value, nameUpper, v });
+    return true;
+  }
+
+  /** The calls noteNegativeRotate noted, reported at the end of check(). */
+  private negativeRotates: Array<{
+    call: FunctionCallExpression;
+    value: Expression;
+    nameUpper: string;
+    v: bigint;
+  }> = [];
+
+  /**
+   * Each noted negative rotation, naming the width it is rotated in: its
+   * target's (markConstantRotate) or, with no target or one it does not fit,
+   * a WORD. A warning by default, an error under iec-3 and --strict.
+   */
+  private reportNegativeRotates(): void {
+    for (const { call, value, nameUpper, v } of this.negativeRotates) {
+      const width = call.rotateWidth ?? "WORD";
+      const message = `${nameUpper} takes a bit string (ANY_BIT, IEC 61131-3 Table 30), not the negative constant ${v}: it is rotated as its two's complement in ${article(width)} ${width}`;
+      const { startLine, startCol, file } = value.sourceSpan;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, startLine, startCol, file);
+      } else {
+        this.addWarning(message, startLine, startCol, file);
+      }
+    }
+    this.negativeRotates = [];
   }
 
   /** `e` is an integer constant (a named one too) of a value of zero or more. */
@@ -5936,6 +5993,15 @@ export class TypeChecker {
     const shifted = this.constantIntegerValue(value) === undefined;
     const v =
       this.constantIntegerValue(value) ?? this.untypedConstantShift(value);
+    // A nested constant shift into a 64-bit target: shifted there throughout
+    if (
+      v === undefined &&
+      WIDE_SHIFT_TARGETS.has(name) &&
+      this.untypedConstantShift(value, true) !== undefined
+    ) {
+      this.markShiftChain(value, name);
+      return;
+    }
     if (v === undefined) return;
     // Into a 64-bit target the constant shift is done in that width
     if (shifted && WIDE_SHIFT_TARGETS.has(name)) {
@@ -5964,31 +6030,74 @@ export class TypeChecker {
   }
 
   /**
-   * `ROL(16#1, 40)` / `ROR` of a non-negative untyped integer constant stored
-   * in an integer or bit string other than 16 bits wide rotates in the
-   * target's width (a 16-bit one already does); a typed IN keeps its type.
-   * Into a bit string it is silent, as the typed form. A constant wider
-   * than the target is rotated as before (as a WORD).
+   * `ROL(16#1, 40)` / `ROR` of an untyped integer constant stored in an
+   * integer or bit string other than 16 bits wide rotates in the target's
+   * width (a 16-bit one already does); a typed IN keeps its type. Also an
+   * operand of arithmetic or logic stored there, the IN of MOVE, and the
+   * argument of a conversion `X_TO_Y` (in X's width). Into a bit string it is
+   * silent, as the typed form. A constant wider than the target is rotated
+   * as before (as a WORD); a negative one is taken as its two's complement
+   * in that width (checkSignedShiftOperand reports it).
    */
   private markConstantRotate(target: ElementaryType, value: Expression): void {
-    let call = value;
-    while (call.kind === "ParenthesizedExpression") call = call.expression;
-    if (call.kind !== "FunctionCallExpression" || call.instance !== undefined) {
-      return;
+    const visit = (e: Expression, name: string): void => {
+      switch (e.kind) {
+        case "ParenthesizedExpression":
+          return visit(e.expression, name);
+        case "UnaryExpression":
+          if (["-", "+", "NOT"].includes(e.operator)) visit(e.operand, name);
+          return;
+        case "BinaryExpression":
+          if (!WIDE_SHIFT_OPERATORS.has(e.operator)) return;
+          visit(e.left, name);
+          visit(e.right, name);
+          return;
+        case "FunctionCallExpression":
+          return this.markRotateCall(e, name, visit);
+        default:
+          return;
+      }
+    };
+    const name = this.aliasBase(target.name).toUpperCase();
+    visit(value, name);
+    // Stored whole into a bit string: silent, as the typed form
+    let top = value;
+    while (top.kind === "ParenthesizedExpression") top = top.expression;
+    if (
+      top.kind === "FunctionCallExpression" &&
+      top.rotateWidth !== undefined &&
+      BIT_STRING_BITS[name] !== undefined
+    ) {
+      this.wrapWarned.add(value);
     }
+  }
+
+  /** One call of markConstantRotate: a rotation, or a MOVE or conversion it looks through. */
+  private markRotateCall(
+    call: FunctionCallExpression,
+    name: string,
+    visit: (e: Expression, name: string) => void,
+  ): void {
+    if (call.instance !== undefined) return;
     const upper = call.functionName.toUpperCase();
-    if (upper !== "ROL" && upper !== "ROR") return;
     if (this.findUserFunction(upper) || this.ownMethod(upper)) return;
     const args = stripEnEno(call.arguments);
-    if (args.length !== 2 || args.some((a) => a.isOutput)) return;
+    if (args.some((a) => a.isOutput)) return;
+    if (upper === "MOVE" || /^[A-Z]+_TO_[A-Z]+$/.test(upper)) {
+      if (args.length !== 1 || args[0]!.name !== undefined) return;
+      const source = upper === "MOVE" ? name : upper.split("_TO_")[0]!;
+      visit(args[0]!.value, source);
+      return;
+    }
+    if (upper !== "ROL" && upper !== "ROR") return;
+    if (args.length !== 2) return;
     const inArg =
       args.find((a) => a.name?.toUpperCase() === "IN") ??
       args.find((a) => a.name === undefined);
     if (inArg === undefined) return;
     if (this.untypedConstantKind(inArg.value) !== "INT") return;
     const v = this.constantIntegerValue(inArg.value);
-    if (v === undefined || v < 0n) return;
-    const name = this.aliasBase(target.name).toUpperCase();
+    if (v === undefined) return;
     const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
     if (
       bits === undefined ||
@@ -6000,9 +6109,41 @@ export class TypeChecker {
     }
     const width = WIDTH_BIT_STRING[bits];
     // A constant wider than the target keeps the rotation it had
-    if (width === undefined || v >= 1n << BigInt(bits)) return;
+    if (
+      width === undefined ||
+      v >= 1n << BigInt(bits) ||
+      v < -(1n << BigInt(bits - 1))
+    ) {
+      return;
+    }
     call.rotateWidth = width;
-    if (BIT_STRING_BITS[name] !== undefined) this.wrapWarned.add(value);
+  }
+
+  /**
+   * A comparison gives an untyped constant ROL/ROR or SHL/SHR (in arithmetic
+   * too) no target: it takes the other operand's type where that is wider
+   * than 16 bits, as a target would (markConstantRotate,
+   * markWideConstantShifts). Two untyped constant operands keep theirs.
+   */
+  private widenComparedConstants(
+    expr: BinaryExpression,
+    leftType: IECType | undefined,
+    rightType: IECType | undefined,
+  ): void {
+    for (const [one, other, otherType] of [
+      [expr.left, expr.right, rightType],
+      [expr.right, expr.left, leftType],
+    ] as const) {
+      if (otherType?.typeKind !== "elementary") continue;
+      if (this.untypedConstantKind(other) !== undefined) continue;
+      const name = this.aliasBase(
+        (otherType as ElementaryType).name,
+      ).toUpperCase();
+      const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
+      if (bits === undefined || bits <= 16) continue;
+      this.markConstantRotate(otherType as ElementaryType, one);
+      this.markWideConstantShifts(otherType as ElementaryType, one);
+    }
   }
 
   /**
@@ -6030,8 +6171,7 @@ export class TypeChecker {
           return;
         case "FunctionCallExpression": {
           if (top) return;
-          const v = this.untypedConstantShift(e);
-          if (v !== undefined && v > 2147483647n) e.constantShiftType = name;
+          if (this.shiftChainPastDint(e)) this.markShiftChain(e, name);
           return;
         }
         default:
@@ -6039,6 +6179,84 @@ export class TypeChecker {
       }
     };
     visit(value, true);
+    // `SHL(1, 30) * 4`: constant arithmetic on shifts that leaves DINT on the way
+    const exact = this.constantShiftArithmetic(value);
+    if (exact?.pastDint === true) {
+      for (const shift of exact.shifts) this.markShiftChain(shift, name);
+    }
+  }
+
+  /** An untyped constant shift (nested ones too) whose value or an inner shift's is past DINT. */
+  private shiftChainPastDint(e: Expression): boolean {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    const v = this.untypedConstantShift(e, true);
+    if (v === undefined || e.kind !== "FunctionCallExpression") return false;
+    if (v > 2147483647n) return true;
+    const inArg = stripEnEno(e.arguments)[0]?.value;
+    return inArg !== undefined && this.shiftChainPastDint(inArg);
+  }
+
+  /**
+   * + - * / and unary +/- over untyped integer literals and untyped constant
+   * shifts, at least one shift: those shifts, and whether a value on the way
+   * (the result included) is past DINT. Undefined for anything else.
+   */
+  private constantShiftArithmetic(
+    expr: Expression,
+  ): { shifts: Expression[]; pastDint: boolean } | undefined {
+    const shifts: Expression[] = [];
+    let pastDint = false;
+    const note = (v: bigint): bigint => {
+      if (v > 2147483647n || v < -2147483648n) pastDint = true;
+      return v;
+    };
+    const value = (e: Expression): bigint | undefined => {
+      switch (e.kind) {
+        case "LiteralExpression":
+          return (e.typePrefix ?? "") === ""
+            ? this.constantIntegerValue(e)
+            : undefined;
+        case "ParenthesizedExpression":
+          return value(e.expression);
+        case "UnaryExpression": {
+          const v = value(e.operand);
+          if (v === undefined) return undefined;
+          return e.operator === "-"
+            ? note(-v)
+            : e.operator === "+"
+              ? v
+              : undefined;
+        }
+        case "BinaryExpression": {
+          const l = value(e.left);
+          const r = value(e.right);
+          if (l === undefined || r === undefined) return undefined;
+          switch (e.operator) {
+            case "+":
+              return note(l + r);
+            case "-":
+              return note(l - r);
+            case "*":
+              return note(l * r);
+            case "/":
+              return r === 0n ? undefined : note(l / r);
+            default:
+              return undefined;
+          }
+        }
+        case "FunctionCallExpression": {
+          const v = this.untypedConstantShift(e, true);
+          if (v === undefined) return undefined;
+          shifts.push(e);
+          return note(v);
+        }
+        default:
+          return undefined;
+      }
+    };
+    return value(expr) !== undefined && shifts.length > 0
+      ? { shifts, pastDint }
+      : undefined;
   }
 
   /**
@@ -6086,7 +6304,9 @@ export class TypeChecker {
         case "FunctionCallExpression": {
           if (e.constantShiftType === undefined) return undefined;
           shifts++;
-          return this.untypedConstantShift(e);
+          return (
+            this.untypedConstantShift(e) ?? this.untypedConstantShift(e, true)
+          );
         }
         default:
           return undefined;
@@ -6232,8 +6452,15 @@ export class TypeChecker {
   }
 
   /** The exact value of an integer constant expression of literals, if it is one. */
-  /** `SHL(16#4000, 1)` / `SHR` of untyped integer constants (the standard ones): its value. */
-  private untypedConstantShift(expr: Expression): bigint | undefined {
+  /**
+   * `SHL(16#4000, 1)` / `SHR` of untyped integer constants (the standard
+   * ones): its value. With `nested`, IN may itself be such a shift
+   * (`SHR(SHL(1, 40), 1)`), taken exactly.
+   */
+  private untypedConstantShift(
+    expr: Expression,
+    nested = false,
+  ): bigint | undefined {
     while (expr.kind === "ParenthesizedExpression") expr = expr.expression;
     if (expr.kind !== "FunctionCallExpression" || expr.instance !== undefined) {
       return undefined;
@@ -6246,15 +6473,37 @@ export class TypeChecker {
       return undefined;
     }
     const [inArg, nArg] = [args[0]!.value, args[1]!.value];
-    if (this.untypedConstantKind(inArg) !== "INT") return undefined;
-    const value = this.constantIntegerValue(inArg);
+    const inner = nested ? this.untypedConstantShift(inArg, true) : undefined;
+    if (inner === undefined && this.untypedConstantKind(inArg) !== "INT") {
+      return undefined;
+    }
+    const value = inner ?? this.constantIntegerValue(inArg);
     const n = this.constantIntegerValue(nArg);
     if (value === undefined || n === undefined || value < 0n || n < 0n) {
       return undefined;
     }
     // Past every width: all bits shifted out
     if (n > 64n) return 0n;
-    return upper === "SHL" ? value << n : value >> n;
+    const shifted = upper === "SHL" ? value << n : value >> n;
+    // A nested shift is done in an LWORD (markShiftChain)
+    return nested ? BigInt.asUintN(64, shifted) : shifted;
+  }
+
+  /**
+   * Marks the untyped constant shift `call` and the shifts nested in its IN
+   * (`SHR(SHL(1, 40), 1)`) as shifted in the 64-bit target `name`.
+   */
+  private markShiftChain(call: Expression, name: string): void {
+    while (call.kind === "ParenthesizedExpression") call = call.expression;
+    if (call.kind !== "FunctionCallExpression") return;
+    call.constantShiftType = name;
+    const inArg = stripEnEno(call.arguments)[0]?.value;
+    if (
+      inArg !== undefined &&
+      this.untypedConstantShift(inArg, true) !== undefined
+    ) {
+      this.markShiftChain(inArg, name);
+    }
   }
 
   private constantIntegerValue(expr: Expression): bigint | undefined {
@@ -8676,6 +8925,7 @@ export class TypeChecker {
         this.addError(message, span.startLine, span.startCol, span.file);
       }
     }
+    if (this.features.has("fb_init")) this.warnStaleFbInitReads(ast, all);
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
     this.warnUnboundProgramReferenceReads(ast);
@@ -9083,6 +9333,42 @@ export class TypeChecker {
         });
       }
       if (message !== undefined) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      }
+    }
+  }
+
+  /**
+   * Feature fb_init: the declaration order of FB_init is kept, so an FB_init
+   * reading a global the FB_init of a later instance stores, or (under a
+   * CONFIGURATION) a global's initial value reading what a PROGRAM instance
+   * member's FB_init stores, sees the value before. A warning by default, an
+   * error under iec-3 and --strict where no error already lies there (a read
+   * whose path is not known stays a warning).
+   */
+  private warnStaleFbInitReads(
+    ast: CompilationUnit,
+    all: AllGlobalsOrder,
+  ): void {
+    for (const hit of staleFbInitReads(ast, all)) {
+      const message = hit.byFbInit
+        ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
+        : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
+      const span = hit.span;
+      // A read whose path is not known is only ever a warning
+      if ((!this.strict && !this.inOutErrors) || hit.inexact === true) {
+        this.addWarning(message, span.startLine, span.startCol, span.file);
+        continue;
+      }
+      const refused = this.errors.some(
+        (e) =>
+          e.file === span.file &&
+          (e.line > span.startLine ||
+            (e.line === span.startLine && e.column >= span.startCol)) &&
+          (e.line < span.endLine ||
+            (e.line === span.endLine && e.column <= span.endCol)),
+      );
+      if (!refused) {
         this.addError(message, span.startLine, span.startCol, span.file);
       }
     }
@@ -20426,11 +20712,12 @@ const WIDTH_BIT_STRING: Readonly<Record<number, string>> = {
   64: "LWORD",
 };
 
-/** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width. */
+/** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width (LREAL as LINT). */
 const WIDE_SHIFT_TARGETS: ReadonlySet<string> = new Set([
   "LINT",
   "ULINT",
   "LWORD",
+  "LREAL",
 ]);
 
 /** Elementary values that a POINTER TO alias cannot take: C++ converts none of them. */
