@@ -1026,6 +1026,8 @@ export class CodeGenerator {
   /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
   private libraryFBImplements: Map<string, string[]> = new Map();
   /** Library FB (upper case) → its own members (upper case) → the C++ name its archive records, if renamed. */
+  /** `STRUCT.FIELD` (upper case) → the C++ name of a library STRUCT field its archive records renamed. */
+  private libraryFieldCppNames: Map<string, string> = new Map();
   private libraryMemberCppNames: Map<string, Map<string, string | undefined>> =
     new Map();
 
@@ -1993,6 +1995,22 @@ export class CodeGenerator {
   }
 
   protected mapTypeRefToCpp(typeRef: TypeShape): string {
+    const cpp = this.mapTypeRefToCppUnqualified(typeRef);
+    if (this.hiddenTypeNames.size === 0) return cpp;
+    // A name an inherited member hides in the class scope: namespace-qualified
+    return cpp.replace(
+      /(^|[^\w:])([A-Za-z_]\w*)/g,
+      (whole: string, before: string, name: string) =>
+        this.hiddenTypeNames.has(name.toUpperCase())
+          ? `${before}${before === "<" ? " " : ""}::strucpp::${name}`
+          : whole,
+    );
+  }
+
+  /** Upper-cased names an inherited member hides in the class being generated. */
+  private hiddenTypeNames: Set<string> = new Set();
+
+  private mapTypeRefToCppUnqualified(typeRef: TypeShape): string {
     let baseType: string;
 
     // Handle inline array types with dimension info
@@ -2156,7 +2174,7 @@ export class CodeGenerator {
     types: Array<{
       name: string;
       kind: string;
-      fields?: Array<{ name: string; type: string }>;
+      fields?: Array<{ name: string; type: string; cppName?: string }>;
       members?: Array<{ name: string }>;
       baseType?: string;
       subrangeLow?: string;
@@ -2172,6 +2190,15 @@ export class CodeGenerator {
           `${nameUpper}.${f.name.toUpperCase()}`,
           f.type,
         );
+      }
+      // A field its STRUCT renamed (a member named like a type): its C++ name
+      for (const f of t.fields ?? []) {
+        if (f.cppName !== undefined) {
+          this.libraryFieldCppNames.set(
+            `${nameUpper}.${f.name.toUpperCase()}`,
+            f.cppName,
+          );
+        }
       }
       if (t.kind === "alias" && typeof t.baseType === "string") {
         this.libraryAliasBases.set(nameUpper, t.baseType.toUpperCase());
@@ -3269,11 +3296,47 @@ export class CodeGenerator {
     this.emitHeaderChunkMarker("begin", "inlineGlobal", name);
     const cppName = globalCppName(name);
     if (decl.initialValue) {
-      const initExpr = this.generateInitializer(
-        decl.initialValue,
-        cppType,
-        decl.type.name,
-      );
+      // A global REFERENCE TO read in the value: its target, checked. A
+      // never-bound one in a value taking an address or a size keeps the
+      // reference, as before (ADR(r) of it is its own storage)
+      const savedRefKinds = this.currentScopeVarRefKinds;
+      const savedTypeRefs = this.currentScopeVarTypeRefs;
+      this.currentScopeVarRefKinds = new Map();
+      this.currentScopeVarTypeRefs = new Map();
+      let addresses = false;
+      walkAST(decl.initialValue, (node) => {
+        if (node.kind === "RefExpression") addresses = true;
+        if (
+          node.kind === "FunctionCallExpression" &&
+          /^(ADR|REF|SIZEOF|XSIZEOF|__ISVALIDREF|ISVALIDREF)$/i.test(
+            (node as FunctionCallExpression).functionName,
+          )
+        ) {
+          addresses = true;
+        }
+      });
+      for (const b of this.ast?.globalVarBlocks ?? []) {
+        for (const d of b.declarations) {
+          if (d.type.referenceKind !== "reference_to") continue;
+          if (addresses && d.initialValue === undefined) continue;
+          for (const n of d.names) {
+            if (this.enumMemberToType.has(n.toUpperCase())) continue;
+            this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");
+            this.currentScopeVarTypeRefs.set(n.toUpperCase(), d.type);
+          }
+        }
+      }
+      let initExpr: string;
+      try {
+        initExpr = this.generateInitializer(
+          decl.initialValue,
+          cppType,
+          decl.type.name,
+        );
+      } finally {
+        this.currentScopeVarRefKinds = savedRefKinds;
+        this.currentScopeVarTypeRefs = savedTypeRefs;
+      }
       this.emitHeader(
         `${constQualifier}inline ${cppType} ${cppName} = ${initExpr};`,
       );
@@ -3336,6 +3399,69 @@ export class CodeGenerator {
    * Generate header declaration for a function block.
    */
   private generateFBHeaderDeclaration(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): void {
+    this.withHiddenTypeNames(fb, () =>
+      this.generateFBHeaderDeclarationBody(fb),
+    );
+  }
+
+  /**
+   * Run `emit` with the member names `fb` inherits as the type names its
+   * class scope hides: a type of such a name is spelled `::strucpp::NAME`.
+   */
+  private withHiddenTypeNames(
+    fb: CompilationUnit["functionBlocks"][0],
+    emit: () => void,
+  ): void {
+    const saved = this.hiddenTypeNames;
+    this.hiddenTypeNames = this.inheritedMemberNames(fb);
+    try {
+      emit();
+    } finally {
+      this.hiddenTypeNames = saved;
+    }
+  }
+
+  /** Upper-cased member names of each base `fb` extends, a library base's included. */
+  private inheritedMemberNames(
+    fb: CompilationUnit["functionBlocks"][0],
+  ): Set<string> {
+    const names = new Set<string>();
+    const seen = new Set<string>([fb.name.toUpperCase()]);
+    let current = fb.extends;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      const upper = current.toUpperCase();
+      seen.add(upper);
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === upper,
+      );
+      if (own !== undefined) {
+        for (const block of own.varBlocks) {
+          for (const d of block.declarations) {
+            for (const n of d.names) names.add(n.toUpperCase());
+          }
+        }
+        current = own.extends;
+        continue;
+      }
+      const sym = this._symbolTables?.globalScope.lookup(upper);
+      if (sym?.kind !== "functionBlock") break;
+      for (const m of [
+        ...sym.inputs,
+        ...sym.outputs,
+        ...sym.inouts,
+        ...sym.locals,
+        ...(sym.temps ?? []),
+      ]) {
+        names.add(m.name.toUpperCase());
+      }
+      current = sym.declaration.extends;
+    }
+    return names;
+  }
+
+  private generateFBHeaderDeclarationBody(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
     // Populate interface method names for variable/method collision detection
@@ -4535,8 +4661,10 @@ export class CodeGenerator {
   private generateFBImplementation(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
-    this.withFaultPou(fb.name, fb.name, () =>
-      this.generateFBImplementationBody(fb),
+    this.withHiddenTypeNames(fb, () =>
+      this.withFaultPou(fb.name, fb.name, () =>
+        this.generateFBImplementationBody(fb),
+      ),
     );
   }
 
@@ -5147,6 +5275,42 @@ export class CodeGenerator {
   }
 
   /**
+   * Type a PROGRAM's members for its initial values, as its body sees them
+   * (a REFERENCE TO member read through), all but one named like an
+   * enumeration value, which a bare name there keeps meaning. Returns the undo.
+   */
+  private withProgramMemberTypes(
+    prog: CompilationUnit["programs"][0] | undefined,
+  ): () => void {
+    const saved = {
+      types: this.currentScopeVarTypes,
+      refKinds: this.currentScopeVarRefKinds,
+      typeRefs: this.currentScopeVarTypeRefs,
+    };
+    this.currentScopeVarTypes = new Map();
+    this.currentScopeVarRefKinds = new Map();
+    this.currentScopeVarTypeRefs = new Map();
+    for (const block of prog?.varBlocks ?? []) {
+      if (block.blockType === "VAR_EXTERNAL") continue;
+      for (const decl of block.declarations) {
+        for (const n of decl.names) {
+          const upper = n.toUpperCase();
+          if (this.enumMemberToType.has(upper)) continue;
+          this.currentScopeVarTypes.set(upper, decl.type.name);
+          this.currentScopeVarTypeRefs.set(upper, decl.type);
+          const kind = decl.type.referenceKind ?? "none";
+          if (kind !== "none") this.currentScopeVarRefKinds.set(upper, kind);
+        }
+      }
+    }
+    return () => {
+      this.currentScopeVarTypes = saved.types;
+      this.currentScopeVarRefKinds = saved.refKinds;
+      this.currentScopeVarTypeRefs = saved.typeRefs;
+    };
+  }
+
+  /**
    * Generate implementation for a program from the project model.
    */
   private generateProgramImplementationFromModel(prog: ProgramDecl): void {
@@ -5187,6 +5351,8 @@ export class CodeGenerator {
           .map((ext) => ext.name.toUpperCase()),
       );
       this.externalPointerSuffix = "_ref";
+      // Members typed as the body sees them (a REFERENCE TO member read through)
+      const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5199,6 +5365,7 @@ export class CodeGenerator {
           );
         }
       }
+      restore();
       this.externalPointerSuffix = "";
       this.programExternals = new Set();
       this.compositeExternals = new Set();
@@ -5222,6 +5389,7 @@ export class CodeGenerator {
       this.emit(`Program_${prog.name}::Program_${prog.name}()`);
       // Initializer list for local variables
       const inits: string[] = [];
+      const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
@@ -5234,6 +5402,7 @@ export class CodeGenerator {
           );
         }
       }
+      restore();
       if (inits.length > 0) {
         this.emit(`    : ${inits.join(", ")}`);
       }
@@ -9541,6 +9710,14 @@ export class CodeGenerator {
    * Generate C++ for a variable expression.
    */
   private generateVariableExpression(expr: VariableExpression): string {
+    if (expr.keepsReference === true && !this.keepReferenceWrapper) {
+      this.keepReferenceWrapper = true;
+      try {
+        return this.generateVariableExpression(expr);
+      } finally {
+        this.keepReferenceWrapper = false;
+      }
+    }
     // A composite global bound by copy-in/copy-out to a VAR_IN_OUT or
     // VAR_OUTPUT: the call binds the temporary (hoistGlobalInOutCopies).
     const copyInTemp = this.globalInOutTemps.get(expr);
@@ -10384,6 +10561,26 @@ export class CodeGenerator {
     return upper;
   }
 
+  /** {@link stringAliasBase}, stopping at a POINTER TO or REFERENCE TO alias (no text). */
+  private comparedAliasBase(name: string): string {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        def.referenceKind !== "none"
+      ) {
+        return upper;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return upper;
+  }
+
   /**
    * Generate C++ for a binary expression.
    */
@@ -10491,7 +10688,7 @@ export class CodeGenerator {
               left,
               right,
               cppOp,
-              (name) => this.stringAliasBase(name),
+              (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
@@ -13400,6 +13597,8 @@ export class CodeGenerator {
   private isReferenceMember(
     typeName: string | undefined,
     field: string,
+    /** A REFERENCE TO ARRAY member counts too. */
+    arrays = false,
   ): boolean {
     if (typeName === undefined || this.ast === undefined) return false;
     const upper = field.toUpperCase();
@@ -13412,7 +13611,7 @@ export class CodeGenerator {
       return d === undefined
         ? undefined
         : d.type.referenceKind === "reference_to" &&
-            d.type.arrayDimensions === undefined;
+            (arrays || d.type.arrayDimensions === undefined);
     };
     let current: string | undefined = typeName.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
@@ -13429,6 +13628,15 @@ export class CodeGenerator {
       const def = this.ast.types.find(
         (t) => t.name.toUpperCase() === owner,
       )?.definition;
+      // An alias of a STRUCT (`TYPE S2 : S := ...`) has its fields
+      if (
+        def?.kind === "TypeReference" &&
+        def.referenceKind === "none" &&
+        def.arrayDimensions === undefined
+      ) {
+        current = def.name.toUpperCase();
+        continue;
+      }
       return def?.kind === "StructDefinition"
         ? (declares(def.fields) ?? false)
         : false;
@@ -15491,6 +15699,10 @@ export class CodeGenerator {
       .get(owner?.toUpperCase() ?? "")
       ?.get(fieldName.toUpperCase());
     if (recorded !== undefined) return recorded !== fieldName;
+    const field = this.libraryFieldCppNames.get(
+      `${(parentTypeName ?? "").toUpperCase()}.${fieldName.toUpperCase()}`,
+    );
+    if (field !== undefined) return field !== fieldName;
     return needsMemberMangling(fieldName, fieldTypeName, {
       isUserDefinedType: (t) => this.isUserDefinedType(t),
       shadowingNames: this.shadowingNames(),
@@ -15991,6 +16203,15 @@ export class CodeGenerator {
         typeName !== undefined && typeName !== "" && this.ast
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
+      emitBindTarget: (operand: Expression): string =>
+        operand.kind === "VariableExpression" &&
+        this.endsWithDereference(operand)
+          ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
+          : this.generateExpression(operand),
+      fieldIsReference: (
+        fieldName: string,
+        ownerTypeName: string | undefined,
+      ): boolean => this.isReferenceMember(ownerTypeName, fieldName, true),
     };
     return this.structInitEmitter;
   }

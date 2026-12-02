@@ -340,6 +340,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** A library STRUCT field's C++ name, where its archive records it renamed. */
+  libraryCppName?: string;
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
   address?: string;
   /**
@@ -1045,6 +1047,12 @@ export interface VariableExpression extends TypedNode {
    * archive records its value: codegen compares the selector with it.
    */
   caseLibraryConstant?: true;
+  /**
+   * Set by the type checker on `x` of ADR(x) / REF(x) in a PROGRAM initial
+   * value when x is a never-bound REFERENCE TO: the reference's own storage
+   * is taken, as before.
+   */
+  keepsReference?: true;
 }
 
 /**

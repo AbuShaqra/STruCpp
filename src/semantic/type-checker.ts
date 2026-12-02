@@ -2416,6 +2416,7 @@ export class TypeChecker {
       const field = resolveFieldDeclaration(upper, el.name, this.ast);
       this.refuseInternalMember(upper, el.name, el, context, true);
       if (field) {
+        if (this.refuseReferenceToElement(upper, field, el)) continue;
         this.checkInitializerElements(field.type, el.value, context, true);
         el.value = this.ltimeElementIntoTime(field.type, el.value);
         continue;
@@ -6696,8 +6697,11 @@ export class TypeChecker {
     if (!COMPARISON_OPS.has(expr.operator)) return;
     if (this.refusedTemporalOperands.has(expr)) return;
     if (expr.comparesReferences === true) return;
-    const l = this.operandElementaryName(expr.left, scope);
-    const r = this.operandElementaryName(expr.right, scope);
+    // A subrange compares as its base type
+    const l = this.subrangeAsBase(this.operandElementaryName(expr.left, scope));
+    const r = this.subrangeAsBase(
+      this.operandElementaryName(expr.right, scope),
+    );
     const verdict = temporalPairVerdict(l, r);
     if (verdict === undefined) return;
     const message = `Cannot compare ${l!} with ${r!}`;
@@ -6713,6 +6717,13 @@ export class TypeChecker {
         span.file,
       );
     }
+  }
+
+  /** An elementary name through subranges (`INT(0..10)` is INT); undefined stays so. */
+  private subrangeAsBase(name: string | undefined): string | undefined {
+    return name === undefined
+      ? undefined
+      : canonicalElementaryName(this.ordinalBase(name));
   }
 
   /** Calls checkTemporalFunction has seen: true where it refused them. */
@@ -8622,7 +8633,6 @@ export class TypeChecker {
     if (this.features.has("fb_init")) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
-    this.warnUnboundReferenceReads(ast, all);
     if (this.strict || this.inOutErrors) {
       const topLevel = orderGlobals(ast);
       for (const [ordered, outer] of [
@@ -8649,6 +8659,9 @@ export class TypeChecker {
         this.addError(message, span.startLine, span.startCol, span.file);
       }
     }
+    // After the FB_init refusals, which these do not repeat
+    this.warnUnboundReferenceReads(ast, all);
+    this.warnUnboundProgramReferenceReads(ast);
   }
 
   /**
@@ -9063,7 +9076,7 @@ export class TypeChecker {
       ...ast.functions.flatMap((f) => f.body),
       ...ast.functionBlocks.flatMap((fb) => [
         ...fb.body,
-        ...fb.methods.flatMap((m) => m.body),
+        ...fb.methods.filter((m) => m !== ownFbInit(fb)).flatMap((m) => m.body),
         ...fb.actions.flatMap((a) => a.body),
         ...fb.properties.flatMap((pr) => [
           ...(pr.getter ?? []),
@@ -9082,20 +9095,45 @@ export class TypeChecker {
         }
       });
     }
+    // Named by an FB_init only: it runs once every global exists
+    const inFbInit = new Set<string>();
+    for (const fb of ast.functionBlocks) {
+      for (const stmt of ownFbInit(fb)?.body ?? []) {
+        walkAST(stmt, (node) => {
+          if (node.kind === "VariableExpression") {
+            inFbInit.add((node as VariableExpression).name.toUpperCase());
+          }
+        });
+      }
+    }
+    // The operand of an ADR or REF of an initial value
+    const addressed = (node: ASTNode): Expression | undefined =>
+      node.kind === "RefExpression"
+        ? (node as RefExpression).operand
+        : node.kind === "FunctionCallExpression" &&
+            ["ADR", "REF", "__QUERYINTERFACE", "__QUERYPOINTER"].includes(
+              (node as FunctionCallExpression).functionName.toUpperCase(),
+            )
+          ? (node as FunctionCallExpression).arguments[0]?.value
+          : undefined;
+    // The never-bound REFERENCE TO whose referent `v` names, if any
+    const unboundPath = (v: VariableExpression): string | undefined => {
+      const global = decls.get(v.name.toUpperCase());
+      if (global === undefined || global.decl.initialValue !== undefined) {
+        return undefined;
+      }
+      return this.unboundReferencePath(ast, fbs, global, v);
+    };
     for (const item of all.order) {
       const value = item.decl.initialValue;
       if (value === undefined) continue;
       walkAST(value, (node) => {
-        const operand =
-          node.kind === "RefExpression"
-            ? (node as RefExpression).operand
-            : node.kind === "FunctionCallExpression" &&
-                ["ADR", "REF", "__QUERYINTERFACE", "__QUERYPOINTER"].includes(
-                  (node as FunctionCallExpression).functionName.toUpperCase(),
-                )
-              ? (node as FunctionCallExpression).arguments[0]?.value
-              : undefined;
-        if (operand?.kind === "VariableExpression") {
+        const operand = addressed(node);
+        // The address of a reference's referent cannot bind the reference
+        if (
+          operand?.kind === "VariableExpression" &&
+          unboundPath(operand) === undefined
+        ) {
           reached.add(operand.name.toUpperCase());
         }
       });
@@ -9116,15 +9154,49 @@ export class TypeChecker {
             return false;
           }
         }
-        if (node.kind !== "VariableExpression") return;
-        const v = node as VariableExpression;
+        const operand = addressed(node);
+        const v =
+          operand?.kind === "VariableExpression"
+            ? operand
+            : node.kind === "VariableExpression"
+              ? (node as VariableExpression)
+              : undefined;
+        if (v === undefined) return;
         const root = v.name.toUpperCase();
-        const global = decls.get(root);
-        if (global === undefined || reached.has(root)) return;
-        if (global.decl.initialValue !== undefined) return;
-        const path = this.unboundReferencePath(ast, fbs, global, v);
+        if (reached.has(root)) return;
+        const path = unboundPath(v);
         if (path === undefined) return;
-        const message = `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', which nothing binds before the globals are created: it faults at start-up; assign '${item.name}' in a program instead`;
+        if (inFbInit.has(root)) this.unboundViaFbInit = true;
+        // Created after the FB_init work (it reads what an FB_init stores)
+        if (
+          this.unboundViaFbInit &&
+          this.features.has("fb_init") &&
+          all.programUsers.has(item.name.toUpperCase())
+        ) {
+          return false;
+        }
+        // Already refused as a read before the instance's FB_init runs
+        const at = v.sourceSpan;
+        if (
+          this.errors.some(
+            (e) =>
+              e.line === at.startLine &&
+              e.column === at.startCol &&
+              e.message.includes("before its FB_init runs"),
+          )
+        ) {
+          return false;
+        }
+        // ADR(r) of a global REFERENCE TO itself takes the reference's own
+        // storage in the C++, which reads no referent
+        if (v === operand && !path.includes(".")) return false;
+        const why = this.unboundReason("the globals are created");
+        const message =
+          v === operand &&
+          path.split(".").length ===
+            1 + (v.accessChain?.length ?? v.fieldAccess.length)
+            ? `The initial value of global '${item.name}' takes the address of what the REFERENCE TO '${path}' refers to, ${why}: it faults at start-up; assign '${item.name}' in a program instead`
+            : `The initial value of global '${item.name}' reads through the REFERENCE TO '${path}', ${why}: it faults at start-up; assign '${item.name}' in a program instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -9137,9 +9209,120 @@ export class TypeChecker {
   }
 
   /**
+   * A PROGRAM's initial value reading through a REFERENCE TO member of one of
+   * its own variables (`R1 : INT := f.r.v`) that nothing binds before the
+   * program is created: the variable has no initial value and no other initial
+   * value of the program names it. A warning by default, an error under iec-3
+   * and --strict, as for a global.
+   */
+  private warnUnboundProgramReferenceReads(ast: CompilationUnit): void {
+    const fbs = fbIndex(ast);
+    for (const prog of ast.programs) {
+      const locals = new Map<string, GlobalItem>();
+      for (const block of prog.varBlocks) {
+        if (block.blockType === "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            locals.set(name.toUpperCase(), { block, decl, name });
+          }
+        }
+      }
+      // The references each initial value reads through, and the variables it names otherwise
+      const reads: Array<{
+        item: GlobalItem;
+        v: VariableExpression;
+        path: string;
+        viaFbInit: boolean;
+      }> = [];
+      const named = new Set<string>();
+      for (const item of locals.values()) {
+        const value = item.decl.initialValue;
+        if (value === undefined || item.decl.names[0] !== item.name) continue;
+        walkAST(value, (node): boolean | void => {
+          if (node.kind === "FunctionCallExpression") {
+            const n = (
+              node as FunctionCallExpression
+            ).functionName.toUpperCase();
+            if (
+              n === "__ISVALIDREF" ||
+              n === "ISVALIDREF" ||
+              n === "SIZEOF" ||
+              n === "XSIZEOF"
+            ) {
+              return false;
+            }
+          }
+          // ADR / REF of the reference itself: its own storage, as before
+          const operand =
+            node.kind === "RefExpression"
+              ? (node as RefExpression).operand
+              : node.kind === "FunctionCallExpression" &&
+                  ["ADR", "REF"].includes(
+                    (node as FunctionCallExpression).functionName.toUpperCase(),
+                  )
+                ? (node as FunctionCallExpression).arguments[0]?.value
+                : undefined;
+          const v =
+            operand?.kind === "VariableExpression"
+              ? operand
+              : node.kind === "VariableExpression"
+                ? (node as VariableExpression)
+                : undefined;
+          if (v === undefined) return;
+          delete v.keepsReference;
+          const root = locals.get(v.name.toUpperCase());
+          if (root === undefined) return;
+          const path =
+            root.decl.initialValue === undefined
+              ? this.unboundReferencePath(ast, fbs, root, v)
+              : undefined;
+          const viaFbInit = this.unboundViaFbInit;
+          if (path === undefined) named.add(v.name.toUpperCase());
+          else if (
+            v === operand &&
+            path.split(".").length ===
+              1 + (v.accessChain?.length ?? v.fieldAccess.length)
+          ) {
+            v.keepsReference = true;
+          } else reads.push({ item, v, path, viaFbInit });
+          return false;
+        });
+      }
+      for (const { item, v, path, viaFbInit } of reads) {
+        if (named.has(v.name.toUpperCase())) continue;
+        this.unboundViaFbInit = viaFbInit;
+        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', ${this.unboundReason(`PROGRAM '${prog.name}' is created`)}: it faults at start-up; assign '${item.name}' in the program's body instead`;
+        const span = v.sourceSpan;
+        if (this.strict || this.inOutErrors) {
+          this.addError(message, span.startLine, span.startCol, span.file);
+        } else {
+          this.addWarning(message, span.startLine, span.startCol, span.file);
+        }
+      }
+    }
+  }
+
+  /**
+   * Set by {@link unboundReferencePath}: the path passes an instance with an
+   * FB_init, or (set by the caller) only an FB_init names the global.
+   */
+  private unboundViaFbInit = false;
+
+  /**
+   * Why a never-bound REFERENCE TO read in an initial value faults: nothing
+   * binds it before `created`, or only an FB_init does, which runs after.
+   */
+  private unboundReason(created: string): string {
+    return this.unboundViaFbInit && this.features.has("fb_init")
+      ? `which only an FB_init binds, and FB_init runs after ${created}`
+      : `which nothing binds before ${created}`;
+  }
+
+  /**
    * The spelled path (`gfb.r`) of the first REFERENCE TO member `v` reads
    * through from `global`, by fields of project FBs (no library base, no
-   * FB_init in the chain) and STRUCTs, when that member has no initial value.
+   * FB_init in the chain) and STRUCTs, when that member has no initial value;
+   * `global` itself when it is a REFERENCE TO with no initial value.
    */
   private unboundReferencePath(
     ast: CompilationUnit,
@@ -9147,6 +9330,7 @@ export class TypeChecker {
     global: GlobalItem,
     v: VariableExpression,
   ): string | undefined {
+    this.unboundViaFbInit = false;
     const fields =
       v.accessChain !== undefined && v.accessChain.length > 0
         ? v.accessChain
@@ -9156,6 +9340,14 @@ export class TypeChecker {
     if (fields === undefined) return undefined;
     let type: TypeReference = global.decl.type;
     let path = global.name;
+    // The global is itself a REFERENCE TO (`gx : INT := r`)
+    if (type.referenceKind === "reference_to") {
+      return (type.referenceChain?.length ?? 1) === 1 &&
+        type.arrayDimensions === undefined &&
+        global.decl.initialValue === undefined
+        ? path
+        : undefined;
+    }
     for (const step of fields) {
       if (step.kind !== "field") return undefined;
       if (
@@ -9169,7 +9361,10 @@ export class TypeChecker {
       const chain = fbChain(fbs, upper);
       if (chain.length > 0) {
         if (chain[0]!.extends !== undefined) return undefined;
-        if (chain.some((fb) => ownFbInit(fb) !== undefined)) return undefined;
+        // Its FB_init runs after the initial values: it binds nothing before them
+        if (chain.some((fb) => ownFbInit(fb) !== undefined)) {
+          this.unboundViaFbInit = true;
+        }
         members = chain.flatMap((fb) =>
           fb.varBlocks.flatMap((b) => b.declarations),
         );
@@ -10226,6 +10421,40 @@ export class TypeChecker {
   }
 
   /**
+   * A structure initializer element for a REFERENCE TO member other than
+   * REF(x) or NULL (`(r := x)`) would copy into the unbound reference, not
+   * bind it. True when refused.
+   */
+  private refuseReferenceToElement(
+    owner: string,
+    field: VarDeclaration,
+    el: { name: string; value: Expression },
+  ): boolean {
+    const value = el.value;
+    if (field.type.referenceKind !== "reference_to") return false;
+    // REF(x) binds as a declaration's REF(x) initial value does, checked so
+    if (value.kind === "RefExpression") {
+      const errors = this.errors.length;
+      this.checkReferenceToInitializer(
+        field,
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
+      return this.errors.length > errors;
+    }
+    if (value.kind === "LiteralExpression" && value.literalType === "NULL") {
+      return false;
+    }
+    this.addError(
+      `Element '${el.name}' of ${owner} is a REFERENCE TO: an initializer binds it only with REF(x); use REF(x)`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
    * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
    * reference, not bind it. True when refused.
    */
@@ -11166,7 +11395,43 @@ export class TypeChecker {
         : (this.calledFunctionParameters(expr.functionName) ??
           methodParams ??
           this.libraryMethodParameters(expr, scope));
+    this.refusePositionalOutputValues(args, params, expr.functionName);
     this.capturePointerOutputs(args, params, fbType, scope);
+  }
+
+  /**
+   * A positional argument of a FUNCTION or METHOD call that lands on a
+   * VAR_OUTPUT (`F(5)` where the first parameter is an output) binds the
+   * output by reference: it needs a variable, not a literal or an expression.
+   */
+  private refusePositionalOutputValues(
+    args: readonly Argument[],
+    params: OutputParams | undefined,
+    callee: string,
+  ): void {
+    if (params === undefined || !args.some((a) => a.name === undefined)) {
+      return;
+    }
+    const claimed = new Set(
+      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
+    );
+    const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
+    let index = 0;
+    for (const arg of args) {
+      if (arg.name !== undefined) continue;
+      const param = free[index++];
+      if (param?.output !== true) continue;
+      const value = unparenthesized(arg.value);
+      if (value.kind === "VariableExpression") continue;
+      const what =
+        value.kind === "LiteralExpression" ? "a literal" : "an expression";
+      this.addError(
+        `Positional argument ${index} of '${callee}' lands on its VAR_OUTPUT '${param.name}', which needs a variable to store into, not ${what}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    }
   }
 
   /**

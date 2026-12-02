@@ -400,10 +400,14 @@ export class TypeCodeGenerator {
     return undefined;
   }
 
-  /** A type name through the unit's aliases, upper case. */
-  private stringAliasBase(name: string): string {
+  /** A type name through the unit's aliases, upper case, stopping at a POINTER TO or REFERENCE TO alias. */
+  private comparedAliasBase(name: string): string {
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
+      const def = this.typesByName.get(upper)?.definition;
+      if (def?.kind === "TypeReference" && def.referenceKind !== "none") {
+        return upper;
+      }
       const next = this.aliasTargets.get(upper);
       if (next === undefined) return upper;
       upper = next.toUpperCase();
@@ -1227,7 +1231,7 @@ export class TypeCodeGenerator {
               left,
               right,
               cppOp,
-              (name) => this.stringAliasBase(name),
+              (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;

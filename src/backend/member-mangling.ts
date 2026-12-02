@@ -34,6 +34,7 @@
  * {@link MemberManglingContext} rather than being computed here.
  */
 
+import { isElementaryType } from "../semantic/type-registry.js";
 import type {
   CompilationUnit,
   MethodDeclaration,
@@ -141,7 +142,8 @@ type ScopeDeclarations = Array<{ name?: string; type: string }>;
 /**
  * Upper-cased names that a scope (a PROGRAM, FUNCTION_BLOCK with its methods
  * and properties, FUNCTION or STRUCT) gives a variable while another of its
- * declarations is of the user type of that name: the C++ name would hide the
+ * declarations is of the user or library type of that name (a library type by
+ * the C++ name it is emitted under, `LT__L`): the C++ name would hide the
  * type. A variable named like its own type alone is rule 1, not this.
  */
 export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
@@ -201,7 +203,13 @@ export function typeShadowingMemberNames(ast: CompilationUnit): Set<string> {
   for (const scope of scopes) {
     for (const entry of scope) {
       const name = entry.name;
-      if (name === undefined || !userTypes.has(name)) continue;
+      // A user type, or a library one (by the C++ name it is emitted under)
+      if (
+        name === undefined ||
+        (!userTypes.has(name) && isElementaryType(name))
+      ) {
+        continue;
+      }
       if (scope.some((other) => other !== entry && other.type === name)) {
         result.add(name);
       }
