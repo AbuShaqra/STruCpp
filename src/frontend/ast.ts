@@ -131,6 +131,8 @@ export interface CompilationUnit extends ASTNode {
   referenceArrayAliases?: TypeDeclaration[];
   /** Set by the analyzer: per scope, the upper-cased variables another one's C++ name takes (member-mangling.ts). */
   memberNameCollisions?: Record<string, string[]>;
+  /** Set by the analyzer: per upper-cased block, the METHODs whose written name a renamed member takes (member-mangling.ts). */
+  methodNameCollisions?: Record<string, string[]>;
 }
 
 /**
@@ -907,6 +909,8 @@ export interface FunctionCallExpression extends TypedNode {
   namespaceLibrary?: string;
   /** Set by the type checker: the call is the built-in operator of this name (`__ISVALIDREF`, `XSIZEOF`). */
   vendorOperator?: VendorOperator;
+  /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
+  integerAsLreal?: true;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
@@ -1030,6 +1034,8 @@ export interface VariableExpression extends TypedNode {
    * itself, or for an instance a temporary interface variable referring to it.
    */
   inOutInterfaceHold?: string;
+  /** Set by the type checker: `p^` of an elementary target bound to a VAR_IN_OUT, bound as that variable (iec_var_at). */
+  inOutPointee?: true;
   /** Set by the type checker when a REFERENCE TO is bound to this alias-typed variable, which compile cannot lower yet: the message. */
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */

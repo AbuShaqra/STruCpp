@@ -23,6 +23,10 @@
  * library declares cannot be renamed: {@link MethodRenaming.conflicts} reports
  * a block that would need it.
  *
+ * A METHOD whose written name a renamed member of its class takes (see
+ * member-mangling.ts, `memberNameCollisions`) is renamed the same way, with
+ * its slot.
+ *
  * Only the C++ name changes: diagnostics, debugger paths, fault messages and
  * manifests keep the name as written.
  */
@@ -57,6 +61,8 @@ export interface MethodNameConflict {
   method: string;
   /** The library declaring it. */
   libraryOwner: string;
+  /** Renamed because a renamed member takes its name, not for its block's name. */
+  memberCollision?: true;
 }
 
 /** Upper-cased last segment of a possibly qualified name (`NS.I` → `I`). */
@@ -72,18 +78,23 @@ export class MethodRenaming {
   private readonly suffixes = new Map<string, string>();
   private readonly local = new Map<string, MethodOwner>();
   private readonly ancestorCache = new Map<string, MethodOwner[]>();
+  /** The forced renamings: upper-cased block and METHOD. */
+  private readonly forcedPairs: Array<{ owner: string; method: string }> = [];
 
   /**
    * `taken` gives the upper-cased names a renamed METHOD must not take; it is
    * read only when some METHOD is renamed. `classCppName` gives a block's C++
    * class name where the AST does not yet carry it (a block named like a
-   * runtime function, before codegen renames it).
+   * runtime function, before codegen renames it). `forced` gives, per
+   * upper-cased block, METHODs renamed because a renamed member takes their
+   * name.
    */
   constructor(
     locals: readonly MethodOwner[],
     private readonly lookup: MethodOwnerLookup,
     taken: () => ReadonlySet<string> = () => new Set(),
     classCppName: (name: string) => string = (name) => name,
+    forced: Readonly<Record<string, readonly string[]>> = {},
   ) {
     for (const owner of locals) this.local.set(bare(owner.name), owner);
     for (const owner of locals) {
@@ -101,6 +112,20 @@ export class MethodRenaming {
         this.renamedRoots.set(upper, roots);
       }
       for (const r of this.roots(upper, upper)) roots.add(bare(r.name));
+    }
+    for (const [owner, methods] of Object.entries(forced)) {
+      for (const method of methods) {
+        const upper = method.toUpperCase();
+        this.forcedPairs.push({ owner: bare(owner), method: upper });
+        const found = this.roots(owner, upper);
+        if (found.length === 0) continue;
+        let roots = this.renamedRoots.get(upper);
+        if (roots === undefined) {
+          roots = new Set();
+          this.renamedRoots.set(upper, roots);
+        }
+        for (const r of found) roots.add(bare(r.name));
+      }
     }
     // Every block or interface reaching a renamed root shares its slot
     for (const [method, roots] of this.renamedRoots) {
@@ -255,6 +280,22 @@ export class MethodRenaming {
         out.push({ owner, method: own.name, libraryOwner: libraryRoot.name });
       }
     }
+    // A METHOD a renamed member's name takes, in a slot a library declares
+    for (const { owner: ownerUpper, method } of this.forcedPairs) {
+      const owner = this.local.get(ownerUpper);
+      const own = owner?.methods.find((m) => m.name.toUpperCase() === method);
+      if (owner === undefined || own === undefined) continue;
+      const library = this.declarers(owner.name, method).find(
+        (d) => d.owner.library,
+      );
+      if (library === undefined) continue;
+      out.push({
+        owner,
+        method: own.name,
+        libraryOwner: library.owner.name,
+        memberCollision: true,
+      });
+    }
     return out;
   }
 }
@@ -324,6 +365,8 @@ export function methodRenamingOf(
     locals,
     (upper) => libraryInterfaces.get(upper) ?? blocks.get(upper),
     () => takenNames(ast, archives),
+    undefined,
+    ast.methodNameCollisions,
   );
 }
 

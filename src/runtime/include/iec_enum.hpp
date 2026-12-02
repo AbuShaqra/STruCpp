@@ -191,6 +191,18 @@ public:
     }
 };
 
+/** A pointer's enumeration target as the IEC_ENUM_Var a VAR_IN_OUT binds (see iec_var_at in iec_var.hpp). */
+template<typename EnumType, std::enable_if_t<std::is_enum<EnumType>::value, int> = 0>
+inline IEC_ENUM_Var<EnumType>& iec_var_at(EnumType& target) noexcept {
+    static_assert(sizeof(IEC_ENUM_Var<EnumType>) == sizeof(EnumType),
+                  "IEC_ENUM_Var must have the layout of its enumeration");
+    return reinterpret_cast<IEC_ENUM_Var<EnumType>&>(target);
+}
+template<typename EnumType>
+inline IEC_ENUM_Var<EnumType>& iec_var_at(IEC_ENUM_Var<EnumType>& target) noexcept {
+    return target;
+}
+
 /**
  * Convenience alias for an IEC enumeration variable.
  * Usage: IEC_ENUM<MyEnumClass> myVar;

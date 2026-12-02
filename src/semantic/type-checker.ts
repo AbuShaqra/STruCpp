@@ -104,6 +104,7 @@ import {
   addressFit,
   addressMisuse,
   addressSource,
+  passThroughArguments,
   isNarrowInteger,
   narrowAddressMessage,
   pointerReadTarget,
@@ -617,6 +618,57 @@ function isAddressOf(expr: Expression): expr is FunctionCallExpression {
     expr.instance === undefined
   );
 }
+
+/** The long form of a date or time (Ed. 3 implicit conversion). */
+const LONG_TEMPORAL_OF: Readonly<Record<string, string>> = {
+  TIME: "LTIME",
+  DATE: "LDATE",
+  TOD: "LTOD",
+  DT: "LDT",
+};
+
+/** Standard functions taking one ANY_REAL that pass an integer as an LREAL by default. */
+const REAL_OF_INTEGER = new Set([
+  "SQRT",
+  "LN",
+  "LOG",
+  "EXP",
+  "SIN",
+  "COS",
+  "TAN",
+  "ASIN",
+  "ACOS",
+  "ATAN",
+  "ROUND",
+  "TRUNC",
+]);
+
+/** Elementary types with no integer value: dates, times and strings. */
+const NO_INTEGER_VALUE = new Set([
+  "TIME",
+  "LTIME",
+  "DATE",
+  "LDATE",
+  "TOD",
+  "TIME_OF_DAY",
+  "LTOD",
+  "LTIME_OF_DAY",
+  "DT",
+  "DATE_AND_TIME",
+  "LDT",
+  "LDATE_AND_TIME",
+  "STRING",
+  "WSTRING",
+]);
+
+/** Of those, the 64-bit durations and instants a FOR takes as their raw count, as *_TO_LINT gives it. */
+const RAW_COUNT_TEMPORAL = new Set([
+  "LTIME",
+  "LTOD",
+  "LTIME_OF_DAY",
+  "LDT",
+  "LDATE_AND_TIME",
+]);
 
 /** An untyped integer literal 0 (`0`, `16#0`), not `INT#0`. */
 function isUntypedZero(expr: Expression): expr is LiteralExpression {
@@ -7343,6 +7395,16 @@ export class TypeChecker {
         this.validateFunctionCallArgs(expr, scope);
         if (this.enumArgumentCalls.has(expr)) return undefined;
       }
+      if (
+        funcSymbol.libraryName === STD_FUNCTIONS_LIBRARY &&
+        !this.unboundStdFunctionCalls.has(expr)
+      ) {
+        const real = this.realFunctionOfInteger(expr, nameUpper);
+        if (real !== undefined) {
+          expr.resolvedType = real;
+          return real;
+        }
+      }
       let returnType = this.libraryStructResult(funcSymbol.returnType);
       // Overloaded standard functions are published in the builtin stdlib
       // manifest with their generic return *constraint* (e.g. NOT -> ANY_BIT,
@@ -7407,6 +7469,11 @@ export class TypeChecker {
         this.stdRegistry.lookup(nameUpper) ??
         this.stdRegistry.resolveTypedTrunc(nameUpper);
       if (desc && !this.unboundStdFunctionCalls.has(expr)) {
+        const real = this.realFunctionOfInteger(expr, nameUpper);
+        if (real !== undefined) {
+          expr.resolvedType = real;
+          return real;
+        }
         // Specific return type
         if (desc.specificReturnType) {
           const retType =
@@ -7479,6 +7546,65 @@ export class TypeChecker {
 
     // Unknown function — don't error here, the undeclared-variable pass handles this
     return undefined;
+  }
+
+  /** The integer type `type` is, through TYPE aliases and subranges; undefined for any other. */
+  private integerBaseOf(type: IECType): IECType | undefined {
+    const base = this.elementaryAliasBase(type);
+    if (base.typeKind !== "elementary") return undefined;
+    if (_isTypeInCategory(base, "ANY_INT")) return base;
+    const sub =
+      ELEMENTARY_TYPES[
+        this.subrangeBase(this.aliasBase((base as ElementaryType).name))
+      ];
+    return sub !== undefined && _isTypeInCategory(sub, "ANY_INT")
+      ? sub
+      : undefined;
+  }
+
+  /**
+   * A standard function of IEC 61131-3 Table 29 (or ROUND, TRUNC) that takes
+   * ANY_REAL, given an integer: by default the integer is passed as an LREAL
+   * (`expr.integerAsLreal`) and the result type returned; under iec-3 and
+   * --strict an error, but for an untyped literal. Undefined otherwise.
+   */
+  private realFunctionOfInteger(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): IECType | undefined {
+    delete expr.integerAsLreal;
+    if (!REAL_OF_INTEGER.has(nameUpper) || expr.instance !== undefined) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const arg = args[0];
+    if (args.length !== 1 || arg === undefined || arg.isOutput) {
+      return undefined;
+    }
+    const type = arg.value.resolvedType;
+    if (type === undefined) return undefined;
+    const base = this.integerBaseOf(type);
+    if (base === undefined) return undefined;
+    if (
+      (this.strict || this.inOutErrors) &&
+      !this.isUntypedNumericLiteral(arg.value)
+    ) {
+      const name = typeNameUtil(base);
+      this.addError(
+        `${nameUpper} takes ANY_REAL (IEC 61131-3 Table 29), not the integer ${typeNameUtil(type).startsWith("__INLINE_SUBRANGE") ? `subrange of ${name}` : typeNameUtil(type)}: convert it with ${name}_TO_LREAL or ${name}_TO_REAL`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+      return undefined;
+    }
+    expr.integerAsLreal = true;
+    if (nameUpper === "TRUNC") {
+      return ELEMENTARY_TYPES[
+        this.features.has("trunc_dint") ? "DINT" : "LINT"
+      ];
+    }
+    return ELEMENTARY_TYPES["LREAL"];
   }
 
   /**
@@ -9147,6 +9273,19 @@ export class TypeChecker {
       if (input === undefined || input.inOut) continue;
       if (!this.isVariableLengthType(input.type)) continue;
       const value = unparenthesized(arg.value);
+      // A view of another element type or rank: no C++ view of it exists
+      if (value.kind === "VariableExpression") {
+        this.refuseArrayBinding(
+          `VAR_INPUT '${input.name}'`,
+          input.type,
+          value,
+          scope,
+          false,
+          true,
+        );
+        this.refuseViewElementSpelling(input.name, input.type, value, scope);
+        continue;
+      }
       const what =
         value.kind === "ArrayLiteralExpression"
           ? "an array literal"
@@ -11223,13 +11362,17 @@ export class TypeChecker {
 
   /**
    * An `__XWORD` value (a PVOID, an XWORD), which holds an address, stored
-   * into an integer narrower than 64 bits: refused as an ADR is.
+   * into an integer narrower than 64 bits: refused as an ADR is. So is one
+   * computed from a pointer offset, then offset by an integer
+   * (`MAX(p + 1, p) + 0 * pi^`).
    */
   private checkXwordStore(typeName: string, value: Expression): boolean {
     const valueType = value.resolvedType;
+    const isXword =
+      valueType !== undefined &&
+      typeNameUtil(valueType).toUpperCase() === "__XWORD";
     if (
-      valueType === undefined ||
-      typeNameUtil(valueType).toUpperCase() !== "__XWORD" ||
+      (!isXword && !this.isOffsetComputedAddress(value)) ||
       this.isAddressDifference(value)
     ) {
       return false;
@@ -11248,6 +11391,47 @@ export class TypeChecker {
       );
     }
     return true;
+  }
+
+  /**
+   * `value` is an address computed from a pointer offset (`p + 1`, also
+   * through SEL, MUX, MOVE, MIN, MAX or LIMIT) and offset by + or - a value
+   * that is no address, at any depth.
+   */
+  private isOffsetComputedAddress(value: Expression): boolean {
+    const user = (name: string): boolean =>
+      this.findUserFunction(name) !== undefined;
+    const fromPointer = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      if (v.kind === "BinaryExpression") return v.addressArithmetic === true;
+      if (v.kind !== "FunctionCallExpression") return false;
+      return passThroughArguments(v, user)?.some(fromPointer) === true;
+    };
+    const computed = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      if (
+        v.resolvedType !== undefined &&
+        typeNameUtil(v.resolvedType).toUpperCase() === "__XWORD" &&
+        !this.isAddressDifference(v) &&
+        fromPointer(v)
+      ) {
+        return true;
+      }
+      if (v.kind !== "BinaryExpression") return false;
+      if (v.operator === "+") {
+        return (
+          (computed(v.left) && !this.isAddressOperandOfDifference(v.right)) ||
+          (computed(v.right) && !this.isAddressOperandOfDifference(v.left))
+        );
+      }
+      return (
+        v.operator === "-" &&
+        computed(v.left) &&
+        !this.isAddressOperandOfDifference(v.right)
+      );
+    };
+    const v = unparenthesized(value);
+    return v.kind === "BinaryExpression" && computed(v);
   }
 
   /** `a - b` of two addresses (ADR, REF or __XWORD values): an offset, no address. */
@@ -13115,12 +13299,57 @@ export class TypeChecker {
               }
             }
           }
+          // A date, time or string bound has no integer value (Table 72)
+          const refusedBound = new Set<Expression>();
+          if (
+            level === "none" &&
+            ctrlType &&
+            _isTypeInCategory(ctrlType, "ANY_INT")
+          ) {
+            for (const [label, bound, boundType] of [
+              ["start", stmt.start, startType],
+              ["end", stmt.end, endType],
+              ["step", stmt.step, stepType],
+            ] as const) {
+              if (bound === undefined || boundType === undefined) continue;
+              const base = this.elementaryAliasBase(boundType);
+              if (
+                base.typeKind !== "elementary" ||
+                !NO_INTEGER_VALUE.has(
+                  (base as ElementaryType).name.toUpperCase(),
+                )
+              ) {
+                continue;
+              }
+              // An LTIME, LTOD or LDT counts as its raw value by default
+              const baseName = (base as ElementaryType).name.toUpperCase();
+              if (RAW_COUNT_TEMPORAL.has(baseName)) {
+                if (!this.strict && !this.inOutErrors) continue;
+                refusedBound.add(bound);
+                this.addError(
+                  `FOR ${label} value of type ${typeNameUtil(boundType)} is no integer for control variable '${spelled}' (${typeNameUtil(ctrlType)}); convert it with ${canonicalElementaryName(baseName)}_TO_LINT`,
+                  bound.sourceSpan.startLine,
+                  bound.sourceSpan.startCol,
+                  bound.sourceSpan.file,
+                );
+                continue;
+              }
+              refusedBound.add(bound);
+              this.addError(
+                `FOR ${label} value of type ${typeNameUtil(boundType)} has no integer value for control variable '${spelled}' (${typeNameUtil(ctrlType)}); FOR takes integer start, end and step values`,
+                bound.sourceSpan.startLine,
+                bound.sourceSpan.startCol,
+                bound.sourceSpan.file,
+              );
+            }
+          }
           // Validate start/end compatibility with control variable
           // Use warnings instead of errors — CODESYS is lenient with FOR bounds
           if (
             ctrlType &&
             startType &&
             !addressBound.has(stmt.start) &&
+            !refusedBound.has(stmt.start) &&
             !this.isUntypedNumericLiteral(stmt.start)
           ) {
             if (
@@ -13140,6 +13369,7 @@ export class TypeChecker {
             ctrlType &&
             endType &&
             !addressBound.has(stmt.end) &&
+            !refusedBound.has(stmt.end) &&
             !this.isUntypedNumericLiteral(stmt.end)
           ) {
             if (
@@ -13776,6 +14006,30 @@ export class TypeChecker {
       this.checkInterfaceValue(targetInterface, valueType, value);
       return;
     }
+    if (
+      targetType !== undefined &&
+      valueType !== undefined &&
+      isGenericGroupType(valueType)
+    ) {
+      const selected = this.selectedStringKind(value);
+      const target = this.elementaryAliasBase(targetType);
+      if (
+        selected !== undefined &&
+        target.typeKind === "elementary" &&
+        ELEMENTARY_TYPES[(target as ElementaryType).name.toUpperCase()] !==
+          undefined &&
+        this.stringKindOf(target) === undefined &&
+        this.charTypeOf(target) === undefined
+      ) {
+        this.addError(
+          `Cannot assign ${selected} to ${typeNameUtil(targetType)}`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+        return;
+      }
+    }
     if (!targetType || !valueType) return;
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
     // as its base; an alias-typed value is not (alias arithmetic keeps the alias).
@@ -13852,10 +14106,12 @@ export class TypeChecker {
 
     // Check assignment compatibility
     if (!_isAssignable(targetType, valueType)) {
-      // A function's name other than the result being assigned here
+      // A function's name other than the result being assigned here; a
+      // variable named like a standard function (`lt`) is checked
       if (
         target.kind === "VariableExpression" &&
-        this.resultTargetType(target) === undefined
+        this.resultTargetType(target) === undefined &&
+        this.lastResolvedScope?.lookup(target.name)?.kind !== "variable"
       ) {
         const funcSym = this.symbolTables.lookupFunction(target.name);
         if (funcSym) return;
@@ -15234,7 +15490,22 @@ export class TypeChecker {
       this.hasMemberAccess(value) ||
         this.symbolTables.globalScope.definedByLibrary(value.name),
     );
-    if (mismatch === undefined) return;
+    if (mismatch === undefined) {
+      // `p^` of an elementary or enumeration target is a raw C++ value: bound as the variable it is
+      delete value.inOutPointee;
+      const base = this.aliasBase(argType.name).toUpperCase();
+      if (
+        this.endsWithDereference(value) &&
+        argType.arrayDimensions === undefined &&
+        (argType.referenceKind ?? "none") === "none" &&
+        ((argType.name.toUpperCase() === base &&
+          ELEMENTARY_TYPES[base] !== undefined) ||
+          this.resolveNamedType(argType.name).typeKind === "enum")
+      ) {
+        value.inOutPointee = true;
+      }
+      return;
+    }
     // STRING and STRING of two default lengths (80 and 254): copied, unremarked
     if (defaultStringsOnly(input.type, argType)) {
       arg.inOutCopy = true;
@@ -15260,6 +15531,17 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /** `v` ends in a dereference (`p^`, `s.p^`). */
+  private endsWithDereference(v: VariableExpression): boolean {
+    const chain = v.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      return chain[chain.length - 1]!.kind === "dereference";
+    }
+    return (
+      v.isDereference && v.fieldAccess.length === 0 && v.subscripts.length === 0
+    );
   }
 
   /**
@@ -16224,6 +16506,8 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
     inOut: boolean,
+    /** A VAR_INPUT ARRAY[*] view: elements of one storage bind in every mode. */
+    view = false,
   ): void {
     if ((param.referenceKind ?? "none") !== "none") return;
     const expected = this.bindingShapeOf(param);
@@ -16277,7 +16561,7 @@ export class TypeChecker {
             ? "storage"
             : "other";
       // Where the scalar binding of the pair is an error, so is the array's.
-      const modeRefuses = this.strict || (inOut && this.inOutErrors);
+      const modeRefuses = !view && (this.strict || (inOut && this.inOutErrors));
       refused =
         !dims ||
         elements === "other" ||
@@ -16526,6 +16810,54 @@ export class TypeChecker {
       want.chain.join(" ") === have.chain.join(" ") &&
       element(view) !== undefined &&
       element(view) === element(result)
+    );
+  }
+
+  /**
+   * A VAR_INPUT ARRAY[*] view given an array whose elements are another C++
+   * type of the same values: a TYPE alias of the view's elementary element
+   * (`ARRAY OF MyInt` for `ARRAY[*] OF INT`, or the reverse) or a STRING of
+   * another length. No C++ view of it exists: refused in every mode.
+   */
+  private refuseViewElementSpelling(
+    inputName: string,
+    view: AccessType,
+    value: VariableExpression,
+    scope: Scope,
+  ): void {
+    const declared = this.declaredVariableType(value, scope);
+    if (declared === undefined) return;
+    const arg = resolveAccessType(declared, value, this.accessLookup);
+    if (arg === undefined || arg.arrayDimensions === undefined) return;
+    if ((arg.referenceKind ?? "none") !== "none") return;
+    if (arg.elementReferenceChain !== undefined) return;
+    const want = this.writtenElementName(view);
+    const have = arg.elementTypeName?.toUpperCase();
+    if (want === undefined || have === undefined) return;
+    const wantBase = canonicalElementaryName(this.aliasBase(want));
+    const haveBase = canonicalElementaryName(this.aliasBase(have));
+    if (wantBase !== haveBase || ELEMENTARY_TYPES[wantBase] === undefined) {
+      return;
+    }
+    const spellingDiffers =
+      canonicalElementaryName(want) !== canonicalElementaryName(have);
+    const isString = wantBase === "STRING" || wantBase === "WSTRING";
+    const defaultLength = this.features.has("string_default_80") ? 80 : 254;
+    const length = (n: number | string | undefined): string =>
+      String(n ?? defaultLength);
+    const lengthDiffers =
+      isString &&
+      !spellingDiffers &&
+      length(view.elementMaxLength ?? view.maxLength) !==
+        length(arg.elementMaxLength);
+    if (!spellingDiffers && !lengthDiffers) return;
+    const describe = (name: string, n: number | string | undefined): string =>
+      isString && n !== undefined ? `${name}(${n})` : name;
+    this.addError(
+      `VAR_INPUT '${inputName}' of type ARRAY[*] OF ${describe(want, view.elementMaxLength ?? view.maxLength)} cannot view an array of ${describe(have, arg.elementMaxLength)}: its elements are another C++ type; declare the array of ${describe(want, view.elementMaxLength ?? view.maxLength)} or pass a copy`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
     );
   }
 
@@ -18800,6 +19132,25 @@ export class TypeChecker {
    * The type of the inputs SEL or MUX selects from: the one type of its typed
    * inputs (untyped constants adapt); else undefined (left generic).
    */
+  /**
+   * The string kind SEL, MUX, MOVE, MIN, MAX or LIMIT returns when every input
+   * it selects from is a STRING, or every one a WSTRING; undefined otherwise.
+   */
+  private selectedStringKind(
+    value: Expression,
+  ): "STRING" | "WSTRING" | undefined {
+    const v = unparenthesized(value);
+    if (v.kind !== "FunctionCallExpression") return undefined;
+    const inputs = passThroughArguments(
+      v,
+      (name) => this.findUserFunction(name) !== undefined,
+    );
+    if (inputs === undefined || inputs.length === 0) return undefined;
+    const kinds = new Set(inputs.map((e) => this.stringKindOf(e.resolvedType)));
+    const [kind] = kinds;
+    return kinds.size === 1 ? kind : undefined;
+  }
+
   private selectedInputsType(values: Argument[]): IECType | undefined {
     const types = values.map((a) => a.value.resolvedType);
     // Strings and characters keep their own rules (checkCharStdArguments)
@@ -18822,9 +19173,22 @@ export class TypeChecker {
     const first = candidates[0];
     if (first === undefined) return undefined;
     const name = typeNameUtil(first).toUpperCase();
-    return candidates.every((t) => typeNameUtil(t).toUpperCase() === name)
-      ? first
-      : undefined;
+    if (candidates.every((t) => typeNameUtil(t).toUpperCase() === name)) {
+      return first;
+    }
+    // A date or time beside its long form: the long one (Ed. 3 implicit conversion)
+    const names = new Set(
+      candidates.map((t) =>
+        canonicalElementaryName(
+          typeNameUtil(this.elementaryAliasBase(t)).toUpperCase(),
+        ),
+      ),
+    );
+    if (names.size !== 2) return undefined;
+    const [a, b] = [...names] as [string, string];
+    const long =
+      LONG_TEMPORAL_OF[a] === b ? b : LONG_TEMPORAL_OF[b] === a ? a : undefined;
+    return long !== undefined ? ELEMENTARY_TYPES[long] : undefined;
   }
 
   /** `5 - ldt` already warned. */
@@ -19167,6 +19531,13 @@ export class TypeChecker {
             }
           }
         }
+      } else if (
+        REAL_OF_INTEGER.has(nameUpper) &&
+        param.constraint === "ANY_REAL" &&
+        this.integerBaseOf(argType) !== undefined
+      ) {
+        // An integer subrange: realFunctionOfInteger takes it as an integer
+        continue;
       } else if (!matchesConstraint(argTypeName, param.constraint)) {
         // Allow implicit widening: INT→REAL for ANY_REAL constraints, etc.
         // Check if the argument type can be implicitly widened to a type in the constraint category
@@ -19184,9 +19555,15 @@ export class TypeChecker {
           }
           continue;
         }
+        // A BOOL is no number to EXPT, ABS or NEG (no C++ overload takes it)
         const canWiden =
           this.canWidenToConstraint(argTypeName, param.constraint) &&
-          !(nameUpper === "EXPT" && argTypeName.toUpperCase() === "BOOL");
+          !(
+            (nameUpper === "EXPT" ||
+              nameUpper === "ABS" ||
+              nameUpper === "NEG") &&
+            argTypeName.toUpperCase() === "BOOL"
+          );
         if (!canWiden) this.addError(message, startLine, startCol, file);
       }
     }
