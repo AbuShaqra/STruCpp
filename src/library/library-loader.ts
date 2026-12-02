@@ -175,6 +175,7 @@ function buildLibraryTypeDefinition(
           sourceSpan: createDefaultSourceSpan(),
           names: [f.name],
           type,
+          ...(f.cppName !== undefined ? { libraryCppName: f.cppName } : {}),
         };
       }),
     };

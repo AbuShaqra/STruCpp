@@ -20,6 +20,7 @@
  */
 
 import type {
+  Argument,
   AssignmentStatement,
   CompilationUnit,
   FunctionCallExpression,
@@ -34,6 +35,7 @@ import type {
 } from "../frontend/ast.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { StdFunctionRegistry } from "./std-function-registry.js";
 
 const ACCESSOR_BLOCKS: ReadonlySet<VarBlockType> = new Set<VarBlockType>([
   "VAR",
@@ -164,6 +166,69 @@ export function lowerAccessorLocals(unit: CompilationUnit): CompileError[] {
   return errors;
 }
 
+const STD = new StdFunctionRegistry();
+
+/**
+ * Whether `call` binds a member of the instance to an output capture or to a
+ * VAR_IN_OUT of a FUNCTION of `unit` (named, or positional in declaration
+ * order), or passes one to a callee whose parameters are not known here.
+ */
+function bindsMember(
+  unit: CompilationUnit,
+  call: FunctionCallExpression,
+  isInstance: (root: string) => boolean,
+): boolean {
+  const member = (a: Argument): boolean =>
+    a.value.kind === "VariableExpression" &&
+    isInstance(a.value.name.toUpperCase());
+  if (!call.arguments.some(member)) return false;
+  if (call.arguments.some((a) => a.isOutput && member(a))) return true;
+  const upper = call.functionName.toUpperCase();
+  const fn = unit.functions.find((f) => f.name.toUpperCase() === upper);
+  if (fn === undefined) {
+    // A standard function binds by reference only where it says so; any
+    // other callee (a library FUNCTION, an FB, a method) is not known here
+    const std = STD.lookup(upper);
+    if (std !== undefined) return std.params.some((p) => p.isByRef);
+    return (
+      STD.resolveConversion(upper) === undefined &&
+      STD.resolveTypedTrunc(upper) === undefined
+    );
+  }
+  const params: Array<{ name: string; inOut: boolean }> = [];
+  for (const block of fn.varBlocks) {
+    if (
+      block.blockType !== "VAR_INPUT" &&
+      block.blockType !== "VAR_IN_OUT" &&
+      block.blockType !== "VAR_OUTPUT"
+    ) {
+      continue;
+    }
+    for (const decl of block.declarations) {
+      for (const n of decl.names) {
+        params.push({
+          name: n.toUpperCase(),
+          inOut: block.blockType === "VAR_IN_OUT",
+        });
+      }
+    }
+  }
+  const claimed = new Set(
+    call.arguments.flatMap((a) =>
+      a.name === undefined ? [] : [a.name.toUpperCase()],
+    ),
+  );
+  const free = params.filter((p) => !claimed.has(p.name));
+  let positional = 0;
+  return call.arguments.some((a) => {
+    const p =
+      a.name === undefined
+        ? free[positional++]
+        : params.find((q) => q.name === a.name!.toUpperCase());
+    return p?.inOut === true && member(a);
+  });
+}
+
 /**
  * Whether a GET body writes a member of its FB (a base's included), calls a
  * method of it, invokes a member, or returns an interface: what a const C++
@@ -230,15 +295,22 @@ function getterChangesInstance(
         if (
           call.instance !== undefined ||
           isInstance(root) ||
-          (!call.functionName.includes(".") && methods.has(root))
+          (!call.functionName.includes(".") && methods.has(root)) ||
+          bindsMember(unit, call, isInstance)
         ) {
           changes = true;
         }
       } else if (node.kind === "MethodCallExpression") {
-        const object = (node as MethodCallExpression).object;
+        const call = node as MethodCallExpression;
+        const object = call.object;
         if (
-          object.kind === "VariableExpression" &&
-          isInstance(object.name.toUpperCase())
+          (object.kind === "VariableExpression" &&
+            isInstance(object.name.toUpperCase())) ||
+          call.arguments.some(
+            (a) =>
+              a.value.kind === "VariableExpression" &&
+              isInstance(a.value.name.toUpperCase()),
+          )
         ) {
           changes = true;
         }

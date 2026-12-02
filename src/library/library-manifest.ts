@@ -359,11 +359,13 @@ export interface LibraryTypeEntry {
    *  can type member access on a dependency struct (e.g. `MATH.PI`). Only set
    *  for `kind: "struct"` and `kind: "union"`; optional for backward compatibility.
    *  `maxLength` is a STRING(n) / WSTRING(n) field's length; the ARRAY and
-   *  reference shape of a field is recorded as for an FB member. Both are
-   *  absent in older archives. */
+   *  reference shape of a field is recorded as for an FB member, and so is
+   *  its `cppName` when the member was renamed. All are absent in older
+   *  archives. */
   fields?: Array<
     { name: string; type: string; maxLength?: number | string } & Pick<
       LibraryVarType,
+      | "cppName"
       | "arrayDimensions"
       | "elementTypeName"
       | "elementReferenceChain"

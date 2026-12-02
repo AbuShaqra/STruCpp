@@ -78,9 +78,19 @@ export function lowerLibraryNamespaces(
   const owner = new Map<string, string>();
   /** The same, among the libraries other than the standard functions'. */
   const libraryOwner = new Map<string, string>();
+  /** Upper-cased names some library declares as other than a FUNCTION. */
+  const nonFunctionNames = new Set<string>();
   for (const archive of archives) {
     const ns = libraryStNamespace(archive).toUpperCase();
     const m = archive.manifest;
+    for (const d of [
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+      ...(m.globals ?? []),
+    ]) {
+      nonFunctionNames.add(d.name.toUpperCase());
+    }
     const info = namespaces.get(ns) ?? {
       library: m.name,
       spelled: libraryStNamespace(archive),
@@ -114,9 +124,10 @@ export function lowerLibraryNamespaces(
   }
   if (namespaces.size === 0) return [];
 
-  // Names a qualifier could otherwise be: the sources' and every library's
+  // Names a qualifier could otherwise be: the sources' and every library's,
+  // but a library FUNCTION's (a FUNCTION has no members: `LN.NEG`)
   const declared = sourceDeclaredNames(ast);
-  const taken = new Set([...declared, ...owner.keys()]);
+  const taken = new Set([...declared, ...nonFunctionNames]);
   const errors: CompileError[] = [];
   const report = (message: string, span: SourceSpan): void => {
     errors.push({

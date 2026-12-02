@@ -1317,7 +1317,17 @@ export function compileLibrary(
         if (t.definition.kind === "StructDefinition") {
           // Each field with its ARRAY and reference shape, as an FB member's
           entry.fields = t.definition.fields.flatMap((decl) =>
-            decl.names.map((name) => serializeVarType(name, decl.type)),
+            decl.names.map((name) => {
+              const field = serializeVarType(name, decl.type);
+              // Renamed as its STRUCT declares it (a member named like a type)
+              const cppName = mangledMemberName(name, decl.type.name, {
+                isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+                shadowingNames,
+                ...(renamed.size > 0 ? { cppTypeName } : {}),
+              });
+              if (cppName !== name) field.cppName = cppName;
+              return field;
+            }),
           );
         }
         if (t.definition.kind === "EnumDefinition") {

@@ -1262,7 +1262,7 @@ export function generateDebugTable(
             `${path}.${fieldName.toUpperCase()}`,
             // No owner: a STRUCT implements no interfaces, so only the
             // field-name-matches-its-type collision can apply.
-            `${cppExpr}.${memberCppName(fieldName, fieldDecl.type)}`,
+            `${cppExpr}.${fieldDecl.libraryCppName ?? memberCppName(fieldName, fieldDecl.type)}`,
             fieldDecl.type,
             flags,
           ),

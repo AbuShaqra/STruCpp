@@ -1529,6 +1529,13 @@ function runPipeline(
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
+            libraryConstantNames: new Set(
+              (mergedOptions.libraries ?? []).flatMap((a) =>
+                Object.keys(a.globalConstants ?? {}).map((k) =>
+                  k.toUpperCase(),
+                ),
+              ),
+            ),
             libraryBase: (upper) => {
               for (const a of mergedOptions.libraries ?? []) {
                 const fb = a.manifest.functionBlocks.find(

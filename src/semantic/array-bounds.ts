@@ -253,6 +253,17 @@ class BoundResolver {
   /** Set when an evaluation took a library constant's value. */
   usedLibrary = false;
 
+  /** Whether `name` names a global constant: the sources', a library's or a supplied one. */
+  namesGlobalConstant(name: string): boolean {
+    const upper = name.toUpperCase();
+    const entry = this.globals.get(upper);
+    return (
+      this.suppliedNames.has(upper) ||
+      this.library.has(upper) ||
+      (entry !== undefined && entry !== VARIABLE)
+    );
+  }
+
   /**
    * The value of a STRING length written as a constant's name, when it names
    * an ST constant in scope; undefined for a caller-supplied constant (the
@@ -409,6 +420,8 @@ export function globalConstantValues(
 export interface BoundOptions {
   /** A constant hidden by a variable of its name is an error (iec-3, --strict), else a warning. */
   hiddenConstantIsError?: boolean;
+  /** Upper-cased names of the libraries' C++ constants (an archive's `globalConstants`). */
+  libraryConstantNames?: ReadonlySet<string>;
   /** A library FUNCTION_BLOCK's member names and base, by upper-case name. */
   libraryBase?: (
     upper: string,
@@ -463,7 +476,7 @@ export function resolveArrayBounds(
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
   const diagnostic = (
-    expr: Expression,
+    expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
     severity: "error" | "warning" = "error",
   ): CompileError => ({
@@ -538,14 +551,52 @@ export function resolveArrayBounds(
   };
   // STRING(N) / WSTRING(N) with N an ST constant: its value, which the C++
   // type needs as a constant expression.
+  // In a TYPE or a VAR_GLOBAL only a global constant is in scope.
+  let globalScope = false;
+  /** The CONFIGURATION declaring a constant `name`, if any. */
+  const configurationOf = (name: string): string | undefined => {
+    const upper = name.toUpperCase();
+    return unit.configurations.find((c) =>
+      c.varBlocks.some(
+        (b) =>
+          b.isConstant &&
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      ),
+    )?.name;
+  };
   const stringLength = (type: TypeReference): void => {
+    const length = (name: string, written: string): number | string => {
+      const value = resolver.stringLength(name);
+      if (value !== undefined) return value;
+      if (
+        globalScope &&
+        !resolver.namesGlobalConstant(name) &&
+        options.libraryConstantNames?.has(name.toUpperCase()) !== true
+      ) {
+        const config = configurationOf(name);
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) must be an integer constant: ${
+              config !== undefined
+                ? `'${name}' is a constant of CONFIGURATION '${config}', which a TYPE or file-level VAR_GLOBAL cannot name`
+                : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
+            }`,
+          ),
+        );
+      }
+      return name;
+    };
     if (typeof type.maxLength === "string") {
-      const value = resolver.stringLength(type.maxLength);
-      if (value !== undefined) type.maxLength = value;
+      type.maxLength = length(type.maxLength, type.name.toUpperCase());
     }
     if (typeof type.elementMaxLength === "string") {
-      const value = resolver.stringLength(type.elementMaxLength);
-      if (value !== undefined) type.elementMaxLength = value;
+      type.elementMaxLength = length(
+        type.elementMaxLength,
+        (type.elementTypeName ?? "STRING").toUpperCase(),
+      );
     }
   };
   // A subrange's bounds naming constants: their values, which the C++
@@ -628,9 +679,13 @@ export function resolveArrayBounds(
         if (end !== undefined) dim.end = literal(dim.end, end);
       }
     }
+    globalScope = true;
     visit(type);
+    globalScope = false;
   }
+  globalScope = true;
   for (const block of unit.globalVarBlocks) visit(block);
+  globalScope = false;
   for (const fn of unit.functions) {
     resolver.enter(fn.varBlocks);
     visit(fn);
