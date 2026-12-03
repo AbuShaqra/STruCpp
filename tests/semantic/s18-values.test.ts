@@ -206,16 +206,16 @@ END_PROGRAM
     const r = compile(src, { features: POINTERS });
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(R, "R", strucpp::iec_site{"MAIN", 13}));',
+      'P = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"MAIN", 13}));',
     );
     expect(r.cppCode).toContain(
-      'B = &(strucpp::iec_ref(R, "R", strucpp::iec_site{"MAIN", 14})) == &(X);',
+      'B = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"MAIN", 14})) == &(X);',
     );
     expect(r.cppCode).toContain(
-      'Q = &(strucpp::iec_ref(R, "R", strucpp::iec_site{"FB", 4}));',
+      'Q = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"FB", 4}));',
     );
     expect(r.cppCode).toContain(
-      'P = &(strucpp::iec_ref(R, "R", strucpp::iec_site{"FN", 8}));',
+      'P = &(strucpp::iec_ref(R, "r", strucpp::iec_site{"FN", 8}));',
     );
     expect(r.cppCode).toContain(": P(&(R))");
   });

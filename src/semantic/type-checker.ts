@@ -110,7 +110,6 @@ import {
   pointerReadTarget,
 } from "./address-store.js";
 import { DEFAULT_FEATURES, type FeatureId } from "../dialect.js";
-import { structExtends } from "./struct-extends.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import { libraryOverloadFor } from "./library-overload.js";
@@ -4376,6 +4375,9 @@ export class TypeChecker {
     }
     // Logical operators return BOOL
     else if (["AND", "OR", "XOR"].includes(expr.operator)) {
+      if (this.refuseLogicalOperandKinds(expr, leftType, rightType)) {
+        return undefined;
+      }
       this.refuseIntegerBitwise(expr, leftType, rightType);
       delete expr.computeAs;
       // Untyped constants only: typed by context, as before (BOOL here)
@@ -4906,6 +4908,31 @@ export class TypeChecker {
         this.aliasBase((t as ElementaryType).name),
       )
     );
+  }
+
+  /**
+   * AND, OR or XOR of a date or time operand (`t AND 16#F0`): no C++ operator
+   * takes it. Refused at the operator, naming the operands, instead of letting
+   * the BOOL fallback report `Cannot assign BOOL to TIME`. True when refused.
+   */
+  private refuseLogicalOperandKinds(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): boolean {
+    const temporal = (t: IECType): boolean =>
+      t.typeKind === "elementary" &&
+      TEMPORAL_ANY_NAMES.has(
+        this.aliasBase((t as ElementaryType).name).toUpperCase(),
+      );
+    if (!temporal(leftType) && !temporal(rightType)) return false;
+    this.addError(
+      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
   }
 
   /**
@@ -6931,6 +6958,20 @@ export class TypeChecker {
     const lk = kindOf(l);
     const rk = kindOf(r);
     if (lk === undefined && rk === undefined) return false;
+    // A BOOL beside a date or time has no C++ operator: refused, naming both
+    if (
+      (lk === undefined && l === "BOOL") ||
+      (rk === undefined && r === "BOOL")
+    ) {
+      this.refusedTemporalOperands.add(expr);
+      this.addError(
+        `Operator '${op}' does not apply to ${l} and ${r}`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return true;
+    }
     // The other operand must be a known number (not ANY, a STRING or a struct)
     if (
       (lk === undefined && !TABLE35_NUMBERS.has(l)) ||
@@ -9054,7 +9095,7 @@ export class TypeChecker {
     if (this.features.has("fb_init")) this.warnStaleFbInitReads(ast, all);
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
-    this.warnUnboundProgramReferenceReads(ast);
+    this.warnUnboundInstanceReferenceReads(ast);
   }
 
   /**
@@ -9294,9 +9335,11 @@ export class TypeChecker {
             ? "a call result"
             : undefined;
       if (what === undefined) continue;
-      // A FUNCTION's ARRAY result of the view's rank and element: viewed while the call runs
+      // A FUNCTION's or METHOD's ARRAY result of the view's rank and element:
+      // viewed while the call runs
       if (
-        value.kind === "FunctionCallExpression" &&
+        (value.kind === "FunctionCallExpression" ||
+          value.kind === "MethodCallExpression") &&
         this.viewableResult(input.type, value, scope)
       ) {
         value.viewedResult = true;
@@ -9666,17 +9709,29 @@ export class TypeChecker {
   }
 
   /**
-   * A PROGRAM's initial value reading through a REFERENCE TO member of one of
-   * its own variables (`R1 : INT := f.r.v`) that nothing binds before the
-   * program is created: the variable has no initial value and no other initial
-   * value of the program names it. A warning by default, an error under iec-3
-   * and --strict, as for a global.
+   * A PROGRAM's or FUNCTION_BLOCK's initial value reading through a REFERENCE
+   * TO member of one of its own variables (`R1 : INT := f.r.v`) that nothing
+   * binds before it is created: the variable has no initial value and no other
+   * initial value of the POU names it. A warning by default, an error under
+   * iec-3 and --strict, as for a global.
    */
-  private warnUnboundProgramReferenceReads(ast: CompilationUnit): void {
+  private warnUnboundInstanceReferenceReads(ast: CompilationUnit): void {
     const fbs = fbIndex(ast);
-    for (const prog of ast.programs) {
+    const containers = [
+      ...ast.programs.map((p) => ({
+        kind: "PROGRAM",
+        name: p.name,
+        varBlocks: p.varBlocks,
+      })),
+      ...ast.functionBlocks.map((f) => ({
+        kind: "FUNCTION_BLOCK",
+        name: f.name,
+        varBlocks: f.varBlocks,
+      })),
+    ];
+    for (const container of containers) {
       const locals = new Map<string, GlobalItem>();
-      for (const block of prog.varBlocks) {
+      for (const block of container.varBlocks) {
         if (block.blockType === "VAR_EXTERNAL") continue;
         for (const decl of block.declarations) {
           for (const name of decl.names) {
@@ -9748,7 +9803,8 @@ export class TypeChecker {
       for (const { item, v, path, viaFbInit } of reads) {
         if (named.has(v.name.toUpperCase())) continue;
         this.unboundViaFbInit = viaFbInit;
-        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', ${this.unboundReason(`PROGRAM '${prog.name}' is created`)}: it faults at start-up; assign '${item.name}' in the program's body instead`;
+        const body = container.kind === "PROGRAM" ? "program's" : "FB's";
+        const message = `The initial value of '${item.name}' reads through the REFERENCE TO '${path}', ${this.unboundReason(`${container.kind} '${container.name}' is created`)}: it faults at start-up; assign '${item.name}' in the ${body} body instead`;
         const span = v.sourceSpan;
         if (this.strict || this.inOutErrors) {
           this.addError(message, span.startLine, span.startCol, span.file);
@@ -9819,7 +9875,7 @@ export class TypeChecker {
       if (chain.length > 0) {
         if (chain[0]!.extends !== undefined) return undefined;
         // Its FB_init runs after the initial values: it binds nothing before them
-        if (chain.some((fb) => ownFbInit(fb) !== undefined)) {
+        if (this.fbInitBindsMember(chain, step.name)) {
           this.unboundViaFbInit = true;
         }
         members = chain.flatMap((fb) =>
@@ -9848,6 +9904,63 @@ export class TypeChecker {
       type = decl.type;
     }
     return undefined;
+  }
+
+  /**
+   * True when the FB_init of an FB in `chain` binds its own member `member`
+   * (`r REF= x` or `r := REF(x)`). An FB_init that binds nothing must not make
+   * the initial-value warning say it does.
+   */
+  private fbInitBindsMember(
+    chain: readonly FunctionBlockDeclaration[],
+    member: string,
+  ): boolean {
+    const upper = member.toUpperCase();
+    const isMember = (e: Expression): boolean => {
+      if (e.kind !== "VariableExpression" || e.subscripts.length > 0) {
+        return false;
+      }
+      if (e.isDereference) return false;
+      if (e.fieldAccess.length === 0) return e.name.toUpperCase() === upper;
+      return (
+        e.name.toUpperCase() === "THIS" &&
+        e.fieldAccess.length === 1 &&
+        e.fieldAccess[0]!.toUpperCase() === upper
+      );
+    };
+    for (const fb of chain) {
+      const init = ownFbInit(fb);
+      if (init === undefined) continue;
+      let binds = false;
+      for (const stmt of init.body) {
+        walkAST(stmt, (node): boolean | void => {
+          if (
+            node.kind === "RefAssignStatement" &&
+            isMember((node as RefAssignStatement).target)
+          ) {
+            binds = true;
+            return false;
+          }
+          const assigned =
+            node.kind === "AssignmentStatement"
+              ? (node as AssignmentStatement)
+              : undefined;
+          if (
+            assigned !== undefined &&
+            isMember(assigned.target) &&
+            assigned.value.kind === "FunctionCallExpression" &&
+            ["REF", "REF_LINK"].includes(
+              assigned.value.functionName.toUpperCase(),
+            )
+          ) {
+            binds = true;
+            return false;
+          }
+        });
+        if (binds) return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -14688,14 +14801,39 @@ export class TypeChecker {
     if (!this.ast || target.toUpperCase() === source.toUpperCase()) {
       return undefined;
     }
-    const pair = structExtends(this.ast, source, target)
+    const pair = this.structExtendsAny(source, target)
       ? `${source} EXTENDS ${target}`
-      : structExtends(this.ast, target, source)
+      : this.structExtendsAny(target, source)
         ? `${target} EXTENDS ${source}`
         : undefined;
     return pair === undefined
       ? undefined
       : `a structured variable is assignment-compatible only with the same type (${pair})`;
+  }
+
+  /**
+   * True when STRUCT `derived` EXTENDS `base`, through the unit's own TYPEs or
+   * a library's recorded base (`TYPE LB EXTENDS LS` in an archive).
+   */
+  private structExtendsAny(derived: string, base: string): boolean {
+    const target = base.toUpperCase();
+    const seen = new Set<string>();
+    let current = derived.toUpperCase();
+    for (;;) {
+      if (seen.has(current)) return false;
+      seen.add(current);
+      const local = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      );
+      const decl = local ?? this.symbolTables.lookupType(current)?.declaration;
+      let next: string | undefined;
+      if (decl?.definition.kind === "StructDefinition" && decl.extends) {
+        next = decl.extends.name;
+      }
+      if (next === undefined) return false;
+      current = next.toUpperCase();
+      if (current === target) return true;
+    }
   }
 
   /** A UNION TYPE of this unit (feature union). */
@@ -16770,10 +16908,23 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): TypeReference | undefined {
-    if (value.kind !== "FunctionCallExpression") return undefined;
-    const sym = scope.lookup(value.functionName);
-    if (sym?.kind !== "function") return undefined;
-    const result = sym.declaration.returnType;
+    let result: TypeReference | undefined;
+    if (value.kind === "FunctionCallExpression") {
+      if (value.functionName.includes(".")) {
+        // `fb.M()`: the parser keeps a dotted call a FUNCTION call
+        result = this.dottedMethodAnywhere(
+          value.functionName,
+          scope,
+        )?.returnType;
+      } else {
+        const sym = scope.lookup(value.functionName);
+        if (sym?.kind !== "function") return undefined;
+        result = sym.declaration.returnType;
+      }
+    } else if (value.kind === "MethodCallExpression") {
+      result = this.methodCallReturnType(value, scope);
+    }
+    if (result === undefined) return undefined;
     if (
       result.referenceKind !== "none" ||
       result.referenceChain !== undefined
@@ -16783,14 +16934,36 @@ export class TypeChecker {
     return this.bindingShapeOf(result)?.kind === "array" ? result : undefined;
   }
 
+  /** The declared result type of `fb.M()`, for a method of an FB or a library FB. */
+  private methodCallReturnType(
+    value: MethodCallExpression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    let object = value.object;
+    while (object.kind === "ParenthesizedExpression")
+      object = object.expression;
+    if (
+      object.kind !== "VariableExpression" ||
+      object.fieldAccess.length > 0 ||
+      object.subscripts.length > 0 ||
+      object.isDereference
+    ) {
+      return undefined;
+    }
+    const method =
+      this.calledMethods.get(value) ??
+      this.dottedMethodAnywhere(`${object.name}.${value.methodName}`, scope);
+    return method?.returnType;
+  }
+
   /**
-   * A FUNCTION's ARRAY result that an ARRAY[*] `view` can refer to: the same
-   * rank and element (STRING and WSTRING elements aside, whose lengths a
-   * view does not convert).
+   * A FUNCTION's or METHOD's ARRAY result that an ARRAY[*] `view` can refer
+   * to: the same rank and element (STRING and WSTRING elements aside, whose
+   * lengths a view does not convert).
    */
   private viewableResult(
     view: AccessType,
-    value: FunctionCallExpression,
+    value: FunctionCallExpression | MethodCallExpression,
     scope: Scope,
   ): boolean {
     const result = this.arrayCallResult(value, scope);
@@ -19495,9 +19668,9 @@ export class TypeChecker {
         continue;
       }
 
-      // An alias (`TYPE TS : STRING(20)`) is checked as its base type.
+      // An alias (`TYPE TS : STRING(20)`) or subrange is checked as its base type.
       const argDisplay = (argType as ElementaryType).name;
-      const argTypeName = this.aliasBase(argDisplay);
+      const argTypeName = this.subrangeBase(this.aliasBase(argDisplay));
 
       // Check specific type constraint
       if (param.constraint === "specific" && param.specificType) {
@@ -20307,10 +20480,15 @@ export class TypeChecker {
     leftType: IECType,
     rightType: IECType,
   ): void {
-    for (const type of [leftType, rightType]) {
+    for (const [operand, type] of [
+      [expr.left, leftType],
+      [expr.right, rightType],
+    ] as const) {
       if (type.typeKind !== "elementary") continue;
       const name = (type as ElementaryType).name.toUpperCase();
       if (name === "BOOL") {
+        // `(SHL(1, 4) OR 1) + d`: an untyped bit constant, typed BOOL by context
+        if (this.isUntypedBitConstant(operand)) continue;
         this.addStrictError("Arithmetic on BOOL is not allowed", expr);
         return;
       }

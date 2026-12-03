@@ -176,7 +176,7 @@ END_PROGRAM
       "refinputs_unbound",
     );
     expect(out).toBe(
-      "fault a=3 Unbound REFERENCE TO R in FB_M.M, line 8|Unbound REFERENCE TO R in FB_R, line 3",
+      "fault a=3 Unbound REFERENCE TO r in FB_M.M, line 8|Unbound REFERENCE TO r in FB_R, line 3",
     );
   });
 });

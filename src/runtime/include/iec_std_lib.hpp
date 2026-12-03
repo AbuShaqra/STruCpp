@@ -581,14 +581,13 @@ inline T MIN(T a, T b) noexcept {
 }
 
 /**
- * LIMIT - Limit value to range [mn, mx]
+ * LIMIT - Limit value to range [mn, mx]: MIN(MAX(IN, MN), MX), also when MN > MX
  * Input: ANY_ELEMENTARY, Output: ANY_ELEMENTARY (same type)
  */
 template<typename T, enable_if_any_elementary<T> = 0>
 inline T LIMIT(T mn, T in, T mx) noexcept {
-    if (iec_unwrap(in) < iec_unwrap(mn)) return mn;
-    if (iec_unwrap(in) > iec_unwrap(mx)) return mx;
-    return in;
+    T low = iec_unwrap(in) < iec_unwrap(mn) ? mn : in;
+    return iec_unwrap(low) > iec_unwrap(mx) ? mx : low;
 }
 
 // MAX, MIN and LIMIT of STRING or WSTRING literals compare their text
@@ -738,9 +737,8 @@ inline auto LIMIT(T1 mn, T2 in, T3 mx) noexcept
     auto vmn = static_cast<CT>(iec_unwrap(mn));
     auto vin = static_cast<CT>(iec_unwrap(in));
     auto vmx = static_cast<CT>(iec_unwrap(mx));
-    if (vin < vmn) return vmn;
-    if (vin > vmx) return vmx;
-    return vin;
+    CT low = vin < vmn ? vmn : vin;
+    return low > vmx ? vmx : low;
 }
 
 template<typename T, typename U,
