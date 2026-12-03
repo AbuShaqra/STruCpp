@@ -53,9 +53,6 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
   at a time per worktree; use a second worktree for a parallel run.
-- **Probes kept only in a session scratchpad are lost.** The S17 triage table and the S18 probe runner lived in the
-  session scratchpad and were gone after a container restart, so every item had to be probed again before work could
-  resume. Put each item's minimal repro in its record (toolkit `docs/fork-followups.md`), and a lasting one in `tests/`.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
