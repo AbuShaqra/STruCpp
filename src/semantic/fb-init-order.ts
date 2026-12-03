@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Reads the FB_init start-up order makes stale (feature fb_init).
+ * Reads the FB_init start-up order makes stale (feature fb_init). A store or
+ * read with a non-constant index is reported as possibly stale (a warning).
  *
  * The FB_init of the global instances runs in declaration order, those
  * created with the PROGRAM instances after the others (codegen.ts
@@ -25,6 +26,7 @@ import {
   type GlobalAccess,
   certainFbInitStores,
   initialValueReads,
+  pathsMaybeOverlap,
   pathsOverlap,
 } from "./fb-init-stores.js";
 import { INSTANCE_BLOCKS } from "./fb-init.js";
@@ -51,8 +53,12 @@ export interface StaleFbInitRead {
   writer: string;
   /** An FB_init reads it (true) or a global's initial value does. */
   byFbInit: boolean;
-  /** The read's path is not known (through a pointer or reference): the whole global. */
+  /** Only possibly stale: a path through a pointer/reference, or a non-constant index. */
   inexact?: true;
+  /** The writer is declared before the reader and may, but does not certainly, cover it. */
+  prior?: true;
+  /** A store or read has a non-constant index: the staleness is possible, not certain. */
+  wildcard?: true;
 }
 
 /** The FB_init reads the start-up order makes stale, in source order. */
@@ -94,9 +100,14 @@ export function staleFbInitReads(
   };
   const overlaps = (a: GlobalAccess, b: GlobalAccess): boolean =>
     a.global === b.global && pathsOverlap(a.path, b.path);
+  // The overlap is possible, not certain: a `*` index matches any index
+  const maybeOverlaps = (a: GlobalAccess, b: GlobalAccess): boolean =>
+    a.global === b.global && pathsMaybeOverlap(a.path, b.path);
   // Store `s` covers all of read `r`
   const covers = (s: GlobalAccess, r: GlobalAccess): boolean =>
     overlaps(s, r) && s.path.length <= r.path.length;
+  const maybeCovers = (s: GlobalAccess, r: GlobalAccess): boolean =>
+    maybeOverlaps(s, r) && s.path.length <= r.path.length;
   const out: StaleFbInitRead[] = [];
   const inOrder = (sequence: readonly Instance[]): void => {
     sequence.forEach((reader, i) => {
@@ -112,7 +123,9 @@ export function staleFbInitReads(
             .slice(0, i)
             .some((e) => storesOf(e.decl).some((s) => covers(s, r))),
       );
-      for (const writer of sequence.slice(i + 1)) {
+      const later = sequence.slice(i + 1);
+      // A certain later writer first: it keeps the error under --strict
+      for (const writer of later) {
         const hit = read.find(
           (r) =>
             r.global !== writer.global &&
@@ -126,6 +139,46 @@ export function staleFbInitReads(
           writer: writer.label,
           byFbInit: true,
           ...(hit.inexact === true ? { inexact: true as const } : {}),
+        });
+        return;
+      }
+      // Then a later writer whose store only may overlap (non-constant index)
+      for (const writer of later) {
+        const hit = read.find(
+          (r) =>
+            r.global !== writer.global &&
+            storesOf(writer.decl).some((s) => maybeOverlaps(s, r)),
+        );
+        if (hit === undefined) continue;
+        out.push({
+          span: reader.decl.sourceSpan,
+          reader: reader.label,
+          read: declared.get(hit.global) ?? hit.global,
+          writer: writer.label,
+          byFbInit: true,
+          inexact: true,
+          wildcard: true,
+        });
+        return;
+      }
+      // No later writer: an earlier store that may, but does not certainly,
+      // cover the read (a non-constant index)
+      for (const r of read) {
+        const prior = sequence
+          .slice(0, i)
+          .find((e) =>
+            storesOf(e.decl).some((s) => maybeCovers(s, r) && !covers(s, r)),
+          );
+        if (prior === undefined) continue;
+        out.push({
+          span: reader.decl.sourceSpan,
+          reader: reader.label,
+          read: declared.get(r.global) ?? r.global,
+          writer: prior.label,
+          byFbInit: true,
+          inexact: true,
+          prior: true,
+          wildcard: true,
         });
         return;
       }
