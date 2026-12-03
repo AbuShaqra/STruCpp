@@ -82,7 +82,7 @@ END_PROGRAM
     const r = compiled(SRC);
     expect(r.errors).toEqual([]);
     expect(r.headerCode).toContain(
-      'inline IEC_INT GX = strucpp::iec_ref(R, "R"',
+      'inline IEC_INT GX = strucpp::iec_ref(R, "r"',
     );
   });
 
@@ -107,7 +107,7 @@ R1 := R1 + 1;
 END_PROGRAM
 `);
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain('R1(strucpp::iec_ref(F.R, "R"');
+    expect(r.cppCode).toContain('R1(strucpp::iec_ref(F.R, "f.r"');
   });
 
   it("warns that a never-bound one faults at start-up (error under iec-3 and --strict)", () => {

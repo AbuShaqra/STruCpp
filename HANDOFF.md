@@ -13,16 +13,17 @@ This file is the summary; that file is the detail.
 
 - **`development`:** last code change `0ca7eec` (S18 batch B, #242), which the TC Toolkit 0.12.0 release bundles;
   documentation-only merges since (#243–#246).
-- **Current work: S18 — paused by the user after batch B (2026-12-02).** Do not resume until asked.
+- **Current work: S18 batch C on `fix/s18-c`, PR #247 (2026-12-03), not merged yet.** C1–C7 fixed, plus the two
+  upstream conformance ports (LIMIT with MN > MX; a string literal wider than 254). Tests:
+  `tests/semantic/s18-checks.test.ts` (17), `tests/integration/s18-checks-e2e.test.ts` (5). Full suite: 8891 passed,
+  the only 2 failures are the box-only ones in Traps. Awaiting the review, the developer's manual test, then merge.
   - Merged: **A** silent wrong values (#241), **B** forms that passed the check and failed g++ (#242).
-  - Left, in this order:
-    - **C** — 7 false refusals and missing or wrong diagnostics (`GT(x, 5)` with a subrange `x`; a METHOD result
-      into a VAR_INPUT ARRAY[*]; a never-bound `f.r.v` initial value faulting at start-up; message wording).
+  - Left after C, in this order:
     - **D** — a METHOD with an inline ARRAY result does not parse (the FUNCTION form does).
     - **E–G** — S18's own follow-ups (about 15 listed): E silent wrong values, F passes the check and fails g++, G checks,
       messages and limits.
     - **H** — derived types and interface queries (below).
-  - Re-probe E–G on the `development` head before starting them; some may close as C and D land.
+  - Re-probe E–G on the batch C head before starting them; some may close as C and D land.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
@@ -56,6 +57,11 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
+- **Two g++ tests fail on this box on clean HEAD.** `tests/integration/runtime-signatures.test.ts` derives no
+  signatures from g++ 15's candidate text, and the `STRUCPP_NO_BOUNDS_CHECK` case of `array-index-fault-e2e`
+  aborts because this libstdc++ enforces `std::array` assertions (a trivial out-of-bounds program aborts too).
+  Check them in a clean worktree before blaming a change; cap vitest at `--minWorkers=1 --maxWorkers=2` on this
+  4-core box.
 
 ## Decisions in force (user)
 
@@ -73,6 +79,14 @@ what to do instead. Delete an entry once the trap itself is gone.
   ARRAY result warning is silenced by the `inline_array_result` feature.
 - **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
   compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).
+- **Upstream sync (user, 2026-12-03): cherry-pick only, never a merge** from `Autonomy-Logic/STruCpp`
+  `development` (`8221b679`; 62 commits past the divergence, 38 conflicts on a straight merge). Clean picks:
+  `511727ca` (CI on development), `833d11c4` + `53df2b32` (SBOM dependency overrides; regenerate the lock),
+  `34fc654f` (SBOM pipeline), `53bf7e33` (VSCE publish gate). Two conformance bugs are ours and are ported in
+  batch C (the commits conflict): `LIMIT(MN, IN, MX)` with MN > MX returned MN (`3a2d38fd`, a runtime hunk); a
+  STRING literal over 254 was cut in expressions (`LEN`, `CONCAT`, `LEFT` gave 254; `3e0743b3`'s wrapping).
+  The rest of upstream 0.8.1's conformance suite passes on our head. Upstream allows reading an FB's internal VARs
+  from outside; this fork refuses (feature difference, not a fix).
 
 ## How work is done here
 

@@ -2183,7 +2183,9 @@ function generateCode(
   }
 
   // Pass semantic symbol tables to codegen so it can use type info from semantic analysis
+  const spellings = spellingsOf(ast)?.spellings();
   const codegen = new CodeGenerator(pipeline.symbolTables, {
+    spellings: (upper) => spellings?.get(upper) ?? undefined,
     sourceComments: pipeline.mergedOptions.debug,
     lineDirectives: pipeline.mergedOptions.lineDirectives ?? false,
     headerFileName: pipeline.mergedOptions.headerFileName ?? "generated.hpp",

@@ -112,6 +112,7 @@ import {
   isBoolLogic,
   isComparisonExpr,
   stringComparisonCpp,
+  stringLiteralValue,
   parenthesizedCpp,
   isNonZeroIntegerLiteral,
   literalTemporalType,
@@ -447,6 +448,9 @@ export interface CodeGenOptions {
 
   /** POU names a runtime fault shows as declared, by upper-cased C++ name. */
   faultSiteNames?: ReadonlyMap<string, string>;
+
+  /** Declared spelling of an upper-cased name, for a runtime fault's path. */
+  spellings?: (upper: string) => string | undefined;
 }
 
 /**
@@ -8313,7 +8317,9 @@ export class CodeGenerator {
     let value = arg.value;
     while (value.kind === "ParenthesizedExpression") value = value.expression;
     return (
-      value.kind === "FunctionCallExpression" && value.viewedResult === true
+      (value.kind === "FunctionCallExpression" ||
+        value.kind === "MethodCallExpression") &&
+      value.viewedResult === true
     );
   }
 
@@ -9584,7 +9590,11 @@ export class CodeGenerator {
     if (snapshot !== undefined) return snapshot;
     let code = this.generateExpressionUnconverted(expr);
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
-    if (expr.kind === "FunctionCallExpression" && expr.viewedResult === true) {
+    if (
+      (expr.kind === "FunctionCallExpression" ||
+        expr.kind === "MethodCallExpression") &&
+      expr.viewedResult === true
+    ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
     return expr.addressInto === undefined
@@ -10184,7 +10194,15 @@ export class CodeGenerator {
   ): string {
     // Already the checked target (a plain reference renders as one)
     if (this.refWrapper(base) !== base) return base;
-    return `strucpp::iec_ref(${base}, "${name.toUpperCase()}", ${this.faultSite(node)})`;
+    const spell = this.options.spellings;
+    const shown =
+      spell === undefined
+        ? name
+        : name
+            .split(".")
+            .map((part) => spell(part.toUpperCase()) ?? part)
+            .join(".");
+    return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
   }
 
   /** A REFERENCE TO itself, from its checked target: what binds another reference to the same object. */
@@ -10524,6 +10542,8 @@ export class CodeGenerator {
     let result = base;
     let currentType = baseType ?? this.rootVariableType(baseNameUpper);
     let bitOwner = currentType ?? this.bitRootType(baseNameUpper);
+    // The written path, for a fault naming a REFERENCE TO member
+    let path = baseNameUpper;
 
     for (let i = 0; i < chain.length; i++) {
       const step = chain[i]!;
@@ -10531,6 +10551,7 @@ export class CodeGenerator {
 
       switch (step.kind) {
         case "field": {
+          path = path === "" ? step.name : `${path}.${step.name}`;
           // Bit access: numeric field like .0, .15, .31, read as a bool
           const bit = this.bitIndexCode(step.name, isLast && namedBit);
           if (bit !== undefined) {
@@ -10564,7 +10585,7 @@ export class CodeGenerator {
               ) {
                 result = this.refTarget(
                   result,
-                  propName,
+                  path,
                   site ?? {
                     sourceSpan: {
                       file: "",
@@ -10603,7 +10624,7 @@ export class CodeGenerator {
             this.isReferenceMember(currentType, step.name)
           ) {
             // A REFERENCE TO member accessed further (`fb.r.x`): its target
-            result = this.refTarget(result, step.name, site);
+            result = this.refTarget(result, path, site);
           }
           currentType = fieldType;
           break;
@@ -12969,6 +12990,13 @@ export class CodeGenerator {
         }
         if (!this.castBitwiseCallArgs(args, expr, stdFunc.name)) {
           this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc);
+        }
+        // A string literal operand sized to the literal, not to the default length
+        for (let i = 0; i < args.length; i++) {
+          const value = expr.arguments[i]?.value;
+          if (value !== undefined) {
+            args[i] = stringLiteralValue(value, args[i]!);
+          }
         }
         // An integer given to an ANY_REAL function is passed as an LREAL
         if (expr.integerAsLreal === true) {

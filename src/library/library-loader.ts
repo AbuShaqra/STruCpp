@@ -784,6 +784,18 @@ export function registerLibrarySymbols(
             t,
             manifest.stringDefaultLength,
           ),
+          // The STRUCT it extends, so a consumer's refusal can name the relation
+          ...(typeof t.extends === "string"
+            ? {
+                extends: {
+                  kind: "TypeReference" as const,
+                  sourceSpan: createDefaultSourceSpan(),
+                  name: t.extends,
+                  isReference: false,
+                  referenceKind: "none" as const,
+                },
+              }
+            : {}),
         },
         resolvedType,
       });

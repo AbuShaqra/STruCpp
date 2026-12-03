@@ -404,7 +404,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
       );
     });
 
-    it(`types mixed signedness by Figure 11, keeps non-ordinal operands as before, refuses once (${label})`, () => {
+    it(`types mixed signedness by Figure 11, refuses a TIME operand, refuses once (${label})`, () => {
       const r = compile(
         "PROGRAM P\nVAR si: SINT; usi: USINT; i: INT; ui: UINT; di: DINT; udi: UDINT; li: LINT; uli: ULINT; x : BOOL; t : TIME; n : INT; c : DINT; d : LINT; END_VAR\nn := si OR usi;\nn := usi OR si;\nc := i AND ui;\nc := ui AND i;\nd := di XOR udi;\nd := udi XOR di;\nx := t AND 1;\nsi := si AND 1 AND 2;\nsi := (si AND 1) OR 2;\nEND_PROGRAM\n",
         options,
@@ -412,9 +412,10 @@ describe("implicit widening (Figures 11 and 12)", () => {
       expect(r.warnings).toEqual([]);
       const t31 = (op: string, t: string): string =>
         `${op} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${t}; convert it with ${t}_TO_WORD or the like`;
+      const time = "9:6 Operator 'AND' does not apply to TIME and INT";
       expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
         label === "no dialect"
-          ? []
+          ? [time]
           : [
               `3:6 ${t31("OR", "SINT")}`,
               `4:6 ${t31("OR", "USINT")}`,
@@ -422,6 +423,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
               `6:6 ${t31("AND", "UINT")}`,
               `7:6 ${t31("XOR", "DINT")}`,
               `8:6 ${t31("XOR", "UDINT")}`,
+              time,
               `10:7 ${t31("AND", "SINT")}`,
               `11:8 ${t31("AND", "SINT")}`,
             ],

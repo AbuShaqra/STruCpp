@@ -363,6 +363,10 @@ export interface LibraryTypeEntry {
    *  integer literal, in decimal (exact to 64 bits), where its variables start
    *  without a default; absent otherwise and in older archives. */
   subrangeLow?: string;
+  /** The STRUCT this one EXTENDS (`TYPE LB EXTENDS LS`), so a consumer can
+   *  name the relation in a refusal; absent without a base and in older
+   *  archives. */
+  extends?: string;
   /** Struct member fields (name + declared type), so a consuming compilation
    *  can type member access on a dependency struct (e.g. `MATH.PI`). Only set
    *  for `kind: "struct"` and `kind: "union"`; optional for backward compatibility.

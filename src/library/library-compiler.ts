@@ -1332,6 +1332,7 @@ export function compileLibrary(
         // Export struct (and UNION) member fields so consumers can type
         // `x.field` access on a dependency struct.
         if (t.definition.kind === "StructDefinition") {
+          if (t.extends !== undefined) entry.extends = t.extends.name;
           // Each field with its ARRAY and reference shape, as an FB member's
           entry.fields = t.definition.fields.flatMap((decl) =>
             decl.names.map((name) => {

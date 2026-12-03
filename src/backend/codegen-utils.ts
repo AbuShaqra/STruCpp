@@ -163,7 +163,22 @@ export function stringComparisonCpp(
   ) {
     return undefined;
   }
-  return `strucpp::iec_str_cmp(${leftCpp}, ${rightCpp}) ${cppOp} 0`;
+  return `strucpp::iec_str_cmp(${stringLiteralValue(left, leftCpp)}, ${stringLiteralValue(right, rightCpp)}) ${cppOp} 0`;
+}
+
+/**
+ * A STRING or WSTRING literal operand sized to the literal (at least 254), so
+ * an over-254 literal is not cut to the default length by an implicit
+ * conversion (upstream 3e0743b3).
+ */
+export function stringLiteralValue(expr: Expression, cpp: string): string {
+  if (expr.kind !== "LiteralExpression") return cpp;
+  // It fits the default STRING / WSTRING: an implicit conversion keeps it whole
+  if (expr.rawValue.length <= 254) return cpp;
+  const capacity = expr.rawValue.length;
+  if (expr.literalType === "STRING") return `IECString<${capacity}>(${cpp})`;
+  if (expr.literalType === "WSTRING") return `IECWString<${capacity}>(${cpp})`;
+  return cpp;
 }
 
 /**
