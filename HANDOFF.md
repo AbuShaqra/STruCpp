@@ -11,7 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-03)
 
-- **`development` head:** `0ca7eec` (S18 batch B, #242). The TC Toolkit 0.12.0 release bundles this commit.
+- **`development`:** last code change `0ca7eec` (S18 batch B, #242), which the TC Toolkit 0.12.0 release bundles;
+  documentation-only merges since (#243–#246).
 - **Current work: S18 — paused by the user after batch B (2026-12-02).** Do not resume until asked.
   - Merged: **A** silent wrong values (#241), **B** forms that passed the check and failed g++ (#242).
   - Left, in this order:
@@ -43,6 +44,18 @@ This file is the summary; that file is the detail.
     `__QUERYINTERFACE` from Beckhoff's own example (not seen on a runtime), for `__QUERYPOINTER` seen online with a
     null source. Success: `__QUERYPOINTER` gives `ADR(instance)`, also through a pointer to a base FB.
   - Derived → base interface assignment already works; base → derived is refused, as in TwinCAT.
+
+## Traps
+
+Things that cost real time or effort and could catch the next session. One entry each: what happened, what it cost,
+what to do instead. Delete an entry once the trap itself is gone.
+
+- **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
+  overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
+  at a time per worktree; use a second worktree for a parallel run.
+- **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
+  safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
+  then merge.
 
 ## Decisions in force (user)
 

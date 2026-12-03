@@ -16,6 +16,8 @@ HANDOFF.md is the summary that points there.
 - a test changes status — a new suite, a gate that newly fails or newly passes;
 - a decision constrains future work — record the decision, who made it, when, and why;
 - a PR merges — so the `development` head and the open work stay true.
+- something cost real time or effort and could catch the next session too — add it under "Traps" in HANDOFF.md:
+  what happened, what it cost, what to do instead.
 
 **Done means:** before you end a turn that changed the repo, every statement in HANDOFF.md is true of the repo as it
 now stands.
