@@ -6248,9 +6248,11 @@ export class TypeChecker {
   }
 
   /**
-   * An untyped constant SHL/SHR past DINT (`SHL(1, 40)`) in the operands of
-   * arithmetic or logic stored in a 64-bit target: shifted as an LWORD, and
-   * the arithmetic around it computed as for a literal past DINT.
+   * An untyped constant SHL/SHR past DINT (`SHL(1, 40)`), or one in a constant
+   * subexpression that leaves DINT (`SHL(1, 30) * 4`), in the operands of
+   * arithmetic or logic stored in a wide target (a 64-bit integer, or REAL
+   * through LINT): shifted as an LWORD, and the arithmetic computed as for a
+   * literal past DINT.
    */
   private markWideConstantShifts(
     target: ElementaryType,
@@ -6265,13 +6267,21 @@ export class TypeChecker {
         case "UnaryExpression":
           if (e.operator === "-" || e.operator === "+") visit(e.operand, false);
           return;
-        case "BinaryExpression":
+        case "BinaryExpression": {
           if (!WIDE_SHIFT_OPERATORS.has(e.operator)) return;
+          // A constant subexpression that leaves DINT is computed wide:
+          // `SHL(1, 30) * 4 / li` must not overflow DINT before the division
+          const exact = this.constantShiftArithmetic(e);
+          if (exact?.pastDint === true) {
+            for (const shift of exact.shifts) this.markShiftChain(shift, name);
+          }
           visit(e.left, false);
           visit(e.right, false);
           return;
+        }
         case "FunctionCallExpression": {
           if (top) return;
+          // An untyped constant shift whose own value is past DINT
           if (this.shiftChainPastDint(e)) this.markShiftChain(e, name);
           return;
         }
@@ -6280,11 +6290,6 @@ export class TypeChecker {
       }
     };
     visit(value, true);
-    // `SHL(1, 30) * 4`: constant arithmetic on shifts that leaves DINT on the way
-    const exact = this.constantShiftArithmetic(value);
-    if (exact?.pastDint === true) {
-      for (const shift of exact.shifts) this.markShiftChain(shift, name);
-    }
   }
 
   /** An untyped constant shift (nested ones too) whose value or an inner shift's is past DINT. */
@@ -9559,7 +9564,11 @@ export class TypeChecker {
   ): void {
     for (const hit of staleFbInitReads(ast, all)) {
       const message = hit.byFbInit
-        ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
+        ? hit.prior
+          ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
+          : hit.wildcard
+            ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
+            : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
         : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
       // A read whose path is not known is only ever a warning
@@ -21399,12 +21408,13 @@ const WIDTH_BIT_STRING: Readonly<Record<number, string>> = {
   64: "LWORD",
 };
 
-/** 64-bit targets: an untyped constant SHL or SHR stored there shifts in their width (LREAL as LINT). */
+/** Targets a constant shift is widened into: 64-bit ones, and REAL through LINT. */
 const WIDE_SHIFT_TARGETS: ReadonlySet<string> = new Set([
   "LINT",
   "ULINT",
   "LWORD",
   "LREAL",
+  "REAL",
 ]);
 
 /** Elementary values that a POINTER TO alias cannot take: C++ converts none of them. */
