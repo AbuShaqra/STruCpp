@@ -13,6 +13,7 @@ import {
   IEC_INTEGER_MAX,
   IEC_INTEGER_MIN,
   exactIntegerLiteralValue,
+  stringBodyBeforeNul,
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import { cp1252Byte } from "../byte-utils.js";
@@ -172,13 +173,38 @@ export function stringComparisonCpp(
  * conversion (upstream 3e0743b3).
  */
 export function stringLiteralValue(expr: Expression, cpp: string): string {
-  if (expr.kind !== "LiteralExpression") return cpp;
+  let inner = expr;
+  while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+  if (inner.kind !== "LiteralExpression") return cpp;
+  const length = stringLiteralLength(inner);
   // It fits the default STRING / WSTRING: an implicit conversion keeps it whole
-  if (expr.rawValue.length <= 254) return cpp;
-  const capacity = expr.rawValue.length;
-  if (expr.literalType === "STRING") return `IECString<${capacity}>(${cpp})`;
-  if (expr.literalType === "WSTRING") return `IECWString<${capacity}>(${cpp})`;
+  if (length === undefined || length <= 254) return cpp;
+  // Already sized: another cast would truncate it through the 254 default
+  if (/^IECW?String<\d+>\(/.test(cpp)) return cpp;
+  // The source length (quotes included) leaves CONCAT room past the literal
+  const capacity = inner.rawValue.length;
+  if (inner.literalType === "STRING") return `IECString<${capacity}>(${cpp})`;
+  if (inner.literalType === "WSTRING") {
+    return `IECWString<${capacity}>(${cpp})`;
+  }
   return cpp;
+}
+
+/**
+ * The source characters of a STRING or WSTRING literal (quotes and NUL aside;
+ * an escape counts as written, so it is an upper bound on the held length).
+ */
+export function stringLiteralLength(expr: Expression): number | undefined {
+  let inner = expr;
+  while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+  if (
+    inner.kind !== "LiteralExpression" ||
+    (inner.literalType !== "STRING" && inner.literalType !== "WSTRING")
+  ) {
+    return undefined;
+  }
+  const body = inner.rawValue.replace(/^["']|["']$/g, "");
+  return stringBodyBeforeNul(body, inner.literalType === "WSTRING").body.length;
 }
 
 /**

@@ -1595,10 +1595,30 @@ export class TypeChecker {
         }
         if (node.kind !== "BinaryExpression") return;
         const expr = node as BinaryExpression;
+        // An untyped INT literal is an INT here: nothing inferred it
+        const operandType = (e: Expression): IECType | undefined => {
+          let inner = e;
+          while (inner.kind === "ParenthesizedExpression") {
+            inner = inner.expression;
+          }
+          // An untyped constant composite (`-1`, `NOT FALSE`, `1 + 2`)
+          const kind = this.untypedConstantKind(inner);
+          return (
+            this.knownOperandType(e, scope) ??
+            (kind !== undefined ? ELEMENTARY_TYPES[kind] : undefined)
+          );
+        };
         // Table 35 in a STRUCT field default or an initializer element
         this.withLeafOperandTypes(expr, scope, () => {
           if (!this.refuseTemporalOperands(expr, scope)) {
             this.refuseTable35Operands(expr, scope);
+          }
+          if (["AND", "OR", "XOR"].includes(expr.operator)) {
+            const l = operandType(expr.left);
+            const r = operandType(expr.right);
+            if (l !== undefined && r !== undefined) {
+              this.refuseLogicalOperandKinds(expr, l, r);
+            }
           }
         });
         this.markInitialMixedSignBitwise(expr, scope);
@@ -4920,12 +4940,14 @@ export class TypeChecker {
     leftType: IECType,
     rightType: IECType,
   ): boolean {
+    if (this.refusedLogicalOperands.has(expr)) return true;
     const temporal = (t: IECType): boolean =>
       t.typeKind === "elementary" &&
       TEMPORAL_ANY_NAMES.has(
         this.aliasBase((t as ElementaryType).name).toUpperCase(),
       );
     if (!temporal(leftType) && !temporal(rightType)) return false;
+    this.refusedLogicalOperands.add(expr);
     this.addError(
       `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}`,
       expr.sourceSpan.startLine,
@@ -6885,6 +6907,9 @@ export class TypeChecker {
 
   /** Binary expressions refused by refuseTemporalOperands. */
   private refusedTemporalOperands = new WeakSet<BinaryExpression>();
+
+  /** Binary expressions the logical-operand check already refused. */
+  private refusedLogicalOperands = new WeakSet<BinaryExpression>();
 
   /**
    * `*`, `**`, `/` and MOD with a TIME, DATE, TOD or DT operand that mean
@@ -9717,17 +9742,113 @@ export class TypeChecker {
    */
   private warnUnboundInstanceReferenceReads(ast: CompilationUnit): void {
     const fbs = fbIndex(ast);
+    // Only a block something instantiates has a constructor that can fault:
+    // an unused FB type (including a self-referencing one) is never created.
+    // Reachability covers a derived instance's base (created as its subobject),
+    // plain TYPE aliases, STRUCT fields and named ARRAY types. Per-call locals
+    // (FUNCTION/METHOD VAR blocks) are out of scope: they need a call graph.
+    const structs = new Map<string, VarDeclaration[]>();
+    for (const t of ast.types) {
+      if (t.definition.kind === "StructDefinition") {
+        structs.set(t.name.toUpperCase(), t.definition.fields);
+      }
+    }
+    const resolveName = (name: string): string | undefined => {
+      let upper = name.toUpperCase();
+      const seen = new Set<string>();
+      for (;;) {
+        if (seen.has(upper)) return undefined;
+        seen.add(upper);
+        if (fbs.has(upper) || structs.has(upper)) return upper;
+        const def = ast.types.find(
+          (t) => t.name.toUpperCase() === upper,
+        )?.definition;
+        // An alias of a named ARRAY type: follow its element
+        if (def?.kind === "ArrayDefinition") {
+          const element = def.elementType;
+          if ((element.referenceKind ?? "none") !== "none") return undefined;
+          return resolveName(element.elementTypeName ?? element.name);
+        }
+        if (
+          def?.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none" ||
+          def.referenceChain !== undefined
+        ) {
+          return undefined;
+        }
+        upper = def.name.toUpperCase();
+      }
+    };
+    const targets = (blocks: readonly VarBlock[]): Set<string> => {
+      const out = new Set<string>();
+      for (const block of blocks) {
+        walkAST(block, (node) => {
+          if (node.kind !== "VarDeclaration") return;
+          const stored = storedInstance(ast, (node as VarDeclaration).type);
+          const resolved =
+            stored === undefined ? undefined : resolveName(stored.name);
+          if (resolved !== undefined) out.add(resolved);
+        });
+      }
+      return out;
+    };
+    const structEdges = new Map<string, Set<string>>();
+    for (const [name, fields] of structs) {
+      const out = new Set<string>();
+      for (const field of fields) {
+        const stored = storedInstance(ast, field.type);
+        const resolved =
+          stored === undefined ? undefined : resolveName(stored.name);
+        if (resolved !== undefined) out.add(resolved);
+      }
+      structEdges.set(name, out);
+    }
+    const fbEdges = new Map<string, Set<string>>();
+    for (const fb of ast.functionBlocks) {
+      const own = targets(fb.varBlocks);
+      const base = resolveName(fb.extends ?? "");
+      if (base !== undefined) own.add(base);
+      fbEdges.set(fb.name.toUpperCase(), own);
+    }
+    const instantiated = new Set<string>();
+    const seen = new Set<string>();
+    const queue: string[] = [];
+    const note = (blocks: readonly VarBlock[]): void => {
+      for (const n of targets(blocks)) {
+        if (!seen.has(n)) {
+          seen.add(n);
+          queue.push(n);
+        }
+      }
+    };
+    note(ast.globalVarBlocks);
+    for (const prog of ast.programs) note(prog.varBlocks);
+    for (const config of ast.configurations) note(config.varBlocks);
+    while (queue.length > 0) {
+      const name = queue.pop()!;
+      const out = fbs.has(name) ? fbEdges.get(name) : structEdges.get(name);
+      for (const next of out ?? []) {
+        if (!seen.has(next)) {
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+      if (fbs.has(name)) instantiated.add(name);
+    }
     const containers = [
       ...ast.programs.map((p) => ({
         kind: "PROGRAM",
         name: p.name,
         varBlocks: p.varBlocks,
       })),
-      ...ast.functionBlocks.map((f) => ({
-        kind: "FUNCTION_BLOCK",
-        name: f.name,
-        varBlocks: f.varBlocks,
-      })),
+      ...ast.functionBlocks
+        .filter((f) => instantiated.has(f.name.toUpperCase()))
+        .map((f) => ({
+          kind: "FUNCTION_BLOCK",
+          name: f.name,
+          varBlocks: f.varBlocks,
+        })),
     ];
     for (const container of containers) {
       const locals = new Map<string, GlobalItem>();
@@ -16671,7 +16792,13 @@ export class TypeChecker {
         ? shape.text
         : `ARRAY[${
             shape.dims === undefined
-              ? Array(shape.rank).fill("*").join(", ")
+              ? Array(
+                  Number.isFinite(shape.rank)
+                    ? Math.min(Math.max(shape.rank, 1), 32)
+                    : 32,
+                )
+                  .fill("*")
+                  .join(", ")
               : shape.dims.map((d) => `${d.start}..${d.end}`).join(", ")
           }] OF ${describeReferenceShape({ chain: shape.chain, base: shape.base })}`;
     let refused = actual.kind === "scalar";
@@ -16939,6 +17066,11 @@ export class TypeChecker {
     value: MethodCallExpression,
     scope: Scope,
   ): TypeReference | undefined {
+    // Every receiver form the parser builds a MethodCallExpression for
+    // (`arr[i].M()`, `a.b.M()`, `p^.M()`, `F().M()`) was resolved when the
+    // call was checked
+    const known = this.calledMethods.get(value);
+    if (known !== undefined) return known.returnType;
     let object = value.object;
     while (object.kind === "ParenthesizedExpression")
       object = object.expression;
@@ -16950,10 +17082,10 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const method =
-      this.calledMethods.get(value) ??
-      this.dottedMethodAnywhere(`${object.name}.${value.methodName}`, scope);
-    return method?.returnType;
+    return this.dottedMethodAnywhere(
+      `${object.name}.${value.methodName}`,
+      scope,
+    )?.returnType;
   }
 
   /**

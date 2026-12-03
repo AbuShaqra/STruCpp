@@ -332,8 +332,9 @@ export interface LibraryTypeEntry {
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
-  /** Base type (for alias/enum). Recorded for an alias of a named or
-   *  elementary type, not of an ARRAY, POINTER TO or REF_TO; absent in older archives. */
+  /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
+   *  elementary type, not of an ARRAY, POINTER TO or REF_TO, and for a
+   *  subrange; absent in older archives. */
   baseType?: string;
   /** The target of an alias of a single-level POINTER TO (`TYPE PINT : POINTER
    *  TO INT`); absent in older archives. */

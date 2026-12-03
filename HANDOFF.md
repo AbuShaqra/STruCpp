@@ -12,17 +12,22 @@ This file is the summary; that file is the detail.
 ## State (2026-12-03)
 
 - **`development`:** last code change `20a3e86e` (S18 batch C, #247); the TC Toolkit 0.12.0 release bundles batch
-  B (`0ca7eec`). Documentation-only merges before it (#243–#246).
-- **Current work: S18, next item D; no branch is open (2026-12-03).** A (#241), B (#242) and C (#247) are merged.
-  C shipped with the two upstream conformance ports (LIMIT with MN > MX; a string literal wider than 254), tests
-  `tests/semantic/s18-checks.test.ts` and `tests/integration/s18-checks-e2e.test.ts`. Its review matrix is on the PR.
-  Full suite at the C head: 8891 passed; the only 2 failures are the box-only ones in Traps.
+  B (`0ca7eec`). Documentation-only merges around it (#243–#248).
+- **Current work: S18 batch D plus batch C's review follow-ups on `fix/s18-d` (2026-12-03), not merged.** D makes a
+  METHOD and an interface METHOD prototype parse and check an inline ARRAY result like a FUNCTION's (`ARRAY[*]`
+  refused). An independent review of C found and this branch fixes: literal sizing before `harmonizeStdFuncArgs`
+  truncates, unused FB types warned, library subranges still refused, chained METHOD-result receivers refused, string
+  `LIMIT`, temporal logical operands in initial values, and signature shapes (inline/VLA elements, override keys).
+  Reviewer rounds are required for every task and for their follow-ups (see How work is done here).
+  - Merged: **A** (#241), **B** (#242), **C** (#247; its 8891-pass suite left only the box-only failures in Traps).
   - Left, in this order:
-    - **D** — a METHOD with an inline ARRAY result does not parse (the FUNCTION form does).
-    - **E–G** — S18's own follow-ups (about 15 listed): E silent wrong values, F passes the check and fails g++, G checks,
+    - **E–G** — S18's own follow-ups (about 15): E silent wrong values, F passes the check and fails g++, G checks,
       messages and limits.
     - **H** — derived types and interface queries (below).
-  - Re-probe E–G on `development` `20a3e86e` before starting them; some may close as C and D land.
+  - Known limits recorded with the C3 fix: an FB instance held only in a FUNCTION/METHOD local is not checked (it
+    needs a call graph); alias-vs-alias of the same C++ target is still refused; an exotic `THIS^.r` binding and a
+    shared upper→spelling map can misname a fault path.
+  - Re-probe E–G on the merged D head before starting them; some may close as C and D land.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
@@ -89,6 +94,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## How work is done here
 
+- Every completed task gets an independent reviewer agent (fresh context, read-only brief) before it is called
+  done, and any follow-up work caused by its findings gets its own reviewer as well (user, 2026-12-03). Record the
+  result in the PR or the final report.
 - One PR per batch, from a `fix/s<N>-<topic>` branch into `development`, squash-merged after a review and a recheck.
   This is how every PR since #223 was made. **Decided (user, 2026-12-03):** the "Autonomy development rules" in
   CLAUDE.md are the upstream author's process (Jira-keyed `feature/`/`bugfix/` branches, MisterFlow, a confirmation
