@@ -2,6 +2,34 @@
 
 STruC++ is an IEC 61131-3 Structured Text to C++14 compiler written in TypeScript.
 
+## Handoff file — read it first, keep it current
+
+**Start every session by reading [HANDOFF.md](HANDOFF.md).** This file is the project as designed; HANDOFF.md is
+where the work stands *now*: what changed and whether it is merged, which tests pass or fail and why, known bugs with
+their root causes, and the pending work with the decisions already made. The full item lists and decision history
+live in TC Toolkit's [docs/fork-followups.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/docs/fork-followups.md);
+HANDOFF.md is the summary that points there.
+
+**Update it in the same change as the work.** Each of these is an update:
+- a task finishes, or is left unfinished on purpose — say what remains and why;
+- a bug is found, root-caused, or deliberately left — record the diagnosis, so no one has to work it out again;
+- a test changes status — a new suite, a gate that newly fails or newly passes;
+- a decision constrains future work — record the decision, who made it, when, and why;
+- a PR merges — so the `development` head and the open work stay true.
+
+**Done means:** before you end a turn that changed the repo, every statement in HANDOFF.md is true of the repo as it
+now stands.
+
+**How to write it:**
+- The present, not a history: replace a stale entry in place, and delete an item once it is done and merged — the
+  git history keeps the past.
+- The repo is the source of truth: where they disagree, fix HANDOFF.md.
+- Specifics over summaries: `file:line`, real counts, real error text, commit hashes.
+
+**Length: at most 500 lines.** Every session reads the whole file, so each line costs every time. Before adding,
+prune: delete what is finished and move detail into fork-followups.md or the commit message. A real finding outranks
+the limit — when it cannot be shortened without losing what someone needs to act, keep it whole and run over.
+
 ## Autonomy development rules
 
 These rules are identical in every Autonomy repository and are maintained in the MisterFlow plugin
