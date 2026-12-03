@@ -13,12 +13,13 @@ This file is the summary; that file is the detail.
 
 - **`development`:** last code change `20a3e86e` (S18 batch C, #247); the TC Toolkit 0.12.0 release bundles batch
   B (`0ca7eec`). Documentation-only merges around it (#243–#248).
-- **Current work: S18 batch D plus batch C's review follow-ups on `fix/s18-d` (2026-12-03), not merged.** D makes a
-  METHOD and an interface METHOD prototype parse and check an inline ARRAY result like a FUNCTION's (`ARRAY[*]`
-  refused). An independent review of C found and this branch fixes: literal sizing before `harmonizeStdFuncArgs`
-  truncates, unused FB types warned, library subranges still refused, chained METHOD-result receivers refused, string
-  `LIMIT`, temporal logical operands in initial values, and signature shapes (inline/VLA elements, override keys).
-  Reviewer rounds are required for every task and for their follow-ups (see How work is done here).
+- **Current work: S18 batch D plus batch C's review follow-ups on `fix/s18-d`, PR #249 (2026-12-03), not merged.**
+  D makes a METHOD and an interface METHOD prototype parse and check an inline ARRAY result like a FUNCTION's
+  (`ARRAY[*]` refused). An independent review of C found and this branch fixes: literal sizing before
+  `harmonizeStdFuncArgs` truncates, unused FB types warned, library subranges still refused, chained METHOD-result
+  receivers refused, string `LIMIT`, temporal logical operands in initial values, and signature shapes (inline/VLA
+  elements, override keys). Seven reviewer rounds; the full suite is 8927 passed with only the box-only failures in
+  Traps. Reviewer rounds are required for every task and for their follow-ups (see How work is done here).
   - Merged: **A** (#241), **B** (#242), **C** (#247; its 8891-pass suite left only the box-only failures in Traps).
   - Left, in this order:
     - **E–G** — S18's own follow-ups (about 15): E silent wrong values, F passes the check and fails g++, G checks,
