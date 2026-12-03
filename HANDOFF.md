@@ -11,22 +11,27 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-03)
 
-- **`development`:** last code change `cb21de8a` (S18 batch D, #249); the TC Toolkit 0.12.0 release bundles batch
-  B (`0ca7eec`). Documentation-only merges around it (#243–#248).
-- **Current work: S18, next item E; no branch is open (2026-12-03).** A (#241), B (#242), C (#247) and D (#249) are
-  merged. D also carries the batch C review follow-ups: literal sizing before `harmonizeStdFuncArgs`, unused-FB
-  gating, library subranges, chained METHOD-result receivers, STRING `LIMIT`, temporal logical operands in initial
-  values, and full-shape signature comparison. Seven reviewer rounds; the full suite is 8927 passed with only the
-  box-only failures in Traps. Reviewer rounds are required for every task and for their follow-ups (see How work is
-  done here).
+- **`development`:** last code change `ce0cf22c` (S18 batch E, #251); the TC Toolkit 0.12.0 release bundles batch
+  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250).
+- **Current work: S18, next item F; no branch is open (2026-12-03).** A (#241), B (#242), C (#247), D (#249) and
+  E (#251) are merged. D also carries the batch C review follow-ups (literal sizing, unused-FB gating, library
+  subranges, chained METHOD-result receivers, STRING `LIMIT`, temporal logical operands in initial values,
+  full-shape signatures). E widens a constant shift in a constant subexpression that leaves DINT, and one stored
+  into REAL, and reports a non-constant index in the FB_init order check as possibly stale. Reviewer rounds are
+  required for every task and for their follow-ups (see How work is done here). Suites: D 8927 passed, E 8938
+  passed; only the box-only failures in Traps.
   - Left, in this order:
-    - **E–G** — S18's own follow-ups (about 15): E silent wrong values, F passes the check and fails g++, G checks,
-      messages and limits.
+    - **F** — passes the check, fails g++: MAX/MIN of POINTER TO; `ADD(b, 1)` of a BOOL; ROL in enum values and
+      CASE labels.
+    - **G** — checks, messages and limits (about 9): comparison width in function forms, subrange operands, `REF`
+      of a global reference, REAL→DINT narrowing, FB_init order wording, library argument/slot spellings, a
+      library STRUCT EXTENDS with a renamed field, typed-`p^` cost.
     - **H** — derived types and interface queries (below).
-  - Known limits recorded with the C3 fix: an FB instance held only in a FUNCTION/METHOD local is not checked (it
-    needs a call graph); alias-vs-alias of the same C++ target is still refused; an exotic `THIS^.r` binding and a
-    shared upper→spelling map can misname a fault path.
-  - Re-probe E–G on `development` `cb21de8a` before starting them; some may close as C and D land.
+  - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
+    of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
+    path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
+    overlap; a prior-store warning can fire when the reader's own wildcard store overwrites the earlier store.
+  - Re-probe F–G on `development` `ce0cf22c` before starting them.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
