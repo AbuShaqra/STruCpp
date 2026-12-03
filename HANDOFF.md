@@ -11,16 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-03)
 
-- **`development`:** last code change `20a3e86e` (S18 batch C, #247); the TC Toolkit 0.12.0 release bundles batch
+- **`development`:** last code change `cb21de8a` (S18 batch D, #249); the TC Toolkit 0.12.0 release bundles batch
   B (`0ca7eec`). Documentation-only merges around it (#243–#248).
-- **Current work: S18 batch D plus batch C's review follow-ups on `fix/s18-d`, PR #249 (2026-12-03), not merged.**
-  D makes a METHOD and an interface METHOD prototype parse and check an inline ARRAY result like a FUNCTION's
-  (`ARRAY[*]` refused). An independent review of C found and this branch fixes: literal sizing before
-  `harmonizeStdFuncArgs` truncates, unused FB types warned, library subranges still refused, chained METHOD-result
-  receivers refused, string `LIMIT`, temporal logical operands in initial values, and signature shapes (inline/VLA
-  elements, override keys). Seven reviewer rounds; the full suite is 8927 passed with only the box-only failures in
-  Traps. Reviewer rounds are required for every task and for their follow-ups (see How work is done here).
-  - Merged: **A** (#241), **B** (#242), **C** (#247; its 8891-pass suite left only the box-only failures in Traps).
+- **Current work: S18, next item E; no branch is open (2026-12-03).** A (#241), B (#242), C (#247) and D (#249) are
+  merged. D also carries the batch C review follow-ups: literal sizing before `harmonizeStdFuncArgs`, unused-FB
+  gating, library subranges, chained METHOD-result receivers, STRING `LIMIT`, temporal logical operands in initial
+  values, and full-shape signature comparison. Seven reviewer rounds; the full suite is 8927 passed with only the
+  box-only failures in Traps. Reviewer rounds are required for every task and for their follow-ups (see How work is
+  done here).
   - Left, in this order:
     - **E–G** — S18's own follow-ups (about 15): E silent wrong values, F passes the check and fails g++, G checks,
       messages and limits.
@@ -28,7 +26,7 @@ This file is the summary; that file is the detail.
   - Known limits recorded with the C3 fix: an FB instance held only in a FUNCTION/METHOD local is not checked (it
     needs a call graph); alias-vs-alias of the same C++ target is still refused; an exotic `THIS^.r` binding and a
     shared upper→spelling map can misname a fault path.
-  - Re-probe E–G on the merged D head before starting them; some may close as C and D land.
+  - Re-probe E–G on `development` `cb21de8a` before starting them; some may close as C and D land.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
