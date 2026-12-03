@@ -11,19 +11,18 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-03)
 
-- **`development`:** last code change `0ca7eec` (S18 batch B, #242), which the TC Toolkit 0.12.0 release bundles;
-  documentation-only merges since (#243–#246).
-- **Current work: S18 batch C on `fix/s18-c`, PR #247 (2026-12-03), not merged yet.** C1–C7 fixed, plus the two
-  upstream conformance ports (LIMIT with MN > MX; a string literal wider than 254). Tests:
-  `tests/semantic/s18-checks.test.ts` (17), `tests/integration/s18-checks-e2e.test.ts` (5). Full suite: 8891 passed,
-  the only 2 failures are the box-only ones in Traps. Awaiting the review, the developer's manual test, then merge.
-  - Merged: **A** silent wrong values (#241), **B** forms that passed the check and failed g++ (#242).
-  - Left after C, in this order:
+- **`development`:** last code change `20a3e86e` (S18 batch C, #247); the TC Toolkit 0.12.0 release bundles batch
+  B (`0ca7eec`). Documentation-only merges before it (#243–#246).
+- **Current work: S18, next item D; no branch is open (2026-12-03).** A (#241), B (#242) and C (#247) are merged.
+  C shipped with the two upstream conformance ports (LIMIT with MN > MX; a string literal wider than 254), tests
+  `tests/semantic/s18-checks.test.ts` and `tests/integration/s18-checks-e2e.test.ts`. Its review matrix is on the PR.
+  Full suite at the C head: 8891 passed; the only 2 failures are the box-only ones in Traps.
+  - Left, in this order:
     - **D** — a METHOD with an inline ARRAY result does not parse (the FUNCTION form does).
     - **E–G** — S18's own follow-ups (about 15 listed): E silent wrong values, F passes the check and fails g++, G checks,
       messages and limits.
     - **H** — derived types and interface queries (below).
-  - Re-probe E–G on the batch C head before starting them; some may close as C and D land.
+  - Re-probe E–G on `development` `20a3e86e` before starting them; some may close as C and D land.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
@@ -82,9 +81,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Upstream sync (user, 2026-12-03): cherry-pick only, never a merge** from `Autonomy-Logic/STruCpp`
   `development` (`8221b679`; 62 commits past the divergence, 38 conflicts on a straight merge). Clean picks:
   `511727ca` (CI on development), `833d11c4` + `53df2b32` (SBOM dependency overrides; regenerate the lock),
-  `34fc654f` (SBOM pipeline), `53bf7e33` (VSCE publish gate). Two conformance bugs are ours and are ported in
-  batch C (the commits conflict): `LIMIT(MN, IN, MX)` with MN > MX returned MN (`3a2d38fd`, a runtime hunk); a
-  STRING literal over 254 was cut in expressions (`LEN`, `CONCAT`, `LEFT` gave 254; `3e0743b3`'s wrapping).
+  `34fc654f` (SBOM pipeline), `53bf7e33` (VSCE publish gate). Two conformance bugs were ported in C (#247), the
+  commits conflicting: `LIMIT(MN, IN, MX)` with MN > MX returned MN (`3a2d38fd`, a runtime hunk); a STRING literal
+  over 254 was cut in expressions (`LEN`, `CONCAT`, `LEFT` gave 254; `3e0743b3`'s wrapping).
   The rest of upstream 0.8.1's conformance suite passes on our head. Upstream allows reading an FB's internal VARs
   from outside; this fork refuses (feature difference, not a fix).
 
