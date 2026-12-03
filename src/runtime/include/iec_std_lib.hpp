@@ -594,16 +594,14 @@ inline T LIMIT(T mn, T in, T mx) noexcept {
 inline const char* MAX(const char* a, const char* b) noexcept { return iec_str_cmp(a, b) > 0 ? a : b; }
 inline const char* MIN(const char* a, const char* b) noexcept { return iec_str_cmp(a, b) < 0 ? a : b; }
 inline const char* LIMIT(const char* mn, const char* in, const char* mx) noexcept {
-    if (iec_str_cmp(in, mn) < 0) return mn;
-    if (iec_str_cmp(in, mx) > 0) return mx;
-    return in;
+    const char* low = iec_str_cmp(in, mn) < 0 ? mn : in;
+    return iec_str_cmp(low, mx) > 0 ? mx : low;
 }
 inline const char16_t* MAX(const char16_t* a, const char16_t* b) noexcept { return iec_str_cmp(a, b) > 0 ? a : b; }
 inline const char16_t* MIN(const char16_t* a, const char16_t* b) noexcept { return iec_str_cmp(a, b) < 0 ? a : b; }
 inline const char16_t* LIMIT(const char16_t* mn, const char16_t* in, const char16_t* mx) noexcept {
-    if (iec_str_cmp(in, mn) < 0) return mn;
-    if (iec_str_cmp(in, mx) > 0) return mx;
-    return in;
+    const char16_t* low = iec_str_cmp(in, mn) < 0 ? mn : in;
+    return iec_str_cmp(low, mx) > 0 ? mx : low;
 }
 
 namespace detail {
@@ -701,9 +699,8 @@ inline detail::iec_str_common_t<A, B> MIN(const A& a, const B& b) noexcept {
 template<typename A, typename B, typename C, enable_if_str_selection<A, B, C> = 0>
 inline detail::iec_str_common_t<A, B, C> LIMIT(const A& mn, const B& in, const C& mx) noexcept {
     using R = detail::iec_str_common_t<A, B, C>;
-    if (iec_str_cmp(in, mn) < 0) return detail::iec_str_as<R>(mn);
-    if (iec_str_cmp(in, mx) > 0) return detail::iec_str_as<R>(mx);
-    return detail::iec_str_as<R>(in);
+    R low = iec_str_cmp(in, mn) < 0 ? detail::iec_str_as<R>(mn) : detail::iec_str_as<R>(in);
+    return iec_str_cmp(low, mx) > 0 ? detail::iec_str_as<R>(mx) : low;
 }
 
 // Mixed-type MIN/MAX/LIMIT/SEL overloads (OSCAT mixes e.g. INT with DINT)

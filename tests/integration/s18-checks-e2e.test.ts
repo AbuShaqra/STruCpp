@@ -107,22 +107,32 @@ END_PROGRAM`,
 
   it("sizes a string literal operand to the literal", () => {
     const long = "a".repeat(300);
+    const z = "z".repeat(300);
     const out = run(
       `PROGRAM MAIN
-VAR v : STRING[400] := '${long}';
-l, lc, lf : INT; c : STRING[400]; f : STRING[400]; eq : BOOL;
-out : LINT; END_VAR
+VAR l, lc, lm : LINT; sv : STRING := 'abc'; out : LINT; END_VAR
 l := LEN('${long}');
-c := CONCAT('${long}', 'x');
-f := LEFT('${long}', 300);
-lc := LEN(c);
-lf := LEN(f);
-eq := '${long}' = v;
-out := l * 1000000 + lc * 1000 + lf;
+lc := LEN(CONCAT('${long}', 'x'));
+lm := LEN(MAX('${z}', sv));
+out := lc * 1000000 + lm * 1000 + l;
 END_PROGRAM`,
       "OUT",
     );
-    expect(out).toBe("300301300");
+    // The literal keeps its 300 chars beside a STRING(254) variable, where
+    // the old cast to IEC_STRING cut it to 254 before the CONCAT / MAX.
+    // 301 = 300 + 'x'; 300 = the longer 'z' literal winning the MAX.
+    expect(out).toBe("301300300");
+  });
+
+  it("limits STRINGs as MIN(MAX(IN, MN), MX) when MN > MX", () => {
+    const out = run(
+      `PROGRAM MAIN
+VAR out : BOOL; END_VAR
+out := LIMIT('z', 'm', 'a') = 'a';
+END_PROGRAM`,
+      "OUT",
+    );
+    expect(out).toBe("1");
   });
 
   it("names a never-bound FB member reference as declared at start-up", () => {

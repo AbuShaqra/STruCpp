@@ -112,6 +112,7 @@ import {
   isBoolLogic,
   isComparisonExpr,
   stringComparisonCpp,
+  stringLiteralLength,
   stringLiteralValue,
   parenthesizedCpp,
   isNonZeroIntegerLiteral,
@@ -11976,6 +11977,16 @@ export class CodeGenerator {
     return inner.kind === "LiteralExpression" && !inner.typePrefix;
   }
 
+  /** A STRING or WSTRING literal wider than the default 254, in parentheses too. */
+  private longStringLiteral(expr: Expression): LiteralExpression | undefined {
+    let inner = expr;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    return inner.kind === "LiteralExpression" &&
+      (stringLiteralLength(inner) ?? 0) > 254
+      ? inner
+      : undefined;
+  }
+
   /**
    * Scale the argument of a `TO_*` conversion when a temporal type is on
    * either side of it.
@@ -12382,6 +12393,12 @@ export class CodeGenerator {
       // the inferred IEC type matches `dominant`, to lift raw C++ literals
       // into the IECVar<> template space.
       if (this.isBareLiteral(expr) && varTypes.length > 0) {
+        // A long STRING literal is sized to itself: IEC_STRING is 254
+        const sized = this.longStringLiteral(expr);
+        if (sized !== undefined) {
+          args[i] = stringLiteralValue(sized, args[i]!);
+          continue;
+        }
         const fit = mixedOverloads
           ? this.literalHoldingType(expr, dominant)
           : dominant;
