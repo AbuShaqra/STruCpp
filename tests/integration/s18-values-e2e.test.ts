@@ -231,7 +231,7 @@ p := ADR(r);
 END_PROGRAM
 `;
     expect(() => build(src, `"ran"`, { features: POINTERS })).toThrow(
-      /Unbound REFERENCE TO R in MAIN, line 4/,
+      /Unbound REFERENCE TO r in MAIN, line 4/,
     );
   });
 

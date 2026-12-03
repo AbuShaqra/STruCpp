@@ -87,7 +87,7 @@ describe.skipIf(!hasGpp)("array index and reference faults — g++ e2e", () => {
       testName: "ref_fault",
       mainCode: MAIN,
     });
-    expect(stdout).toBe("Unbound REFERENCE TO R in FB, line 4, task FAST");
+    expect(stdout).toBe("Unbound REFERENCE TO r in FB, line 4, task FAST");
   });
 
   it("builds without the checks under STRUCPP_NO_BOUNDS_CHECK, and only there (-Wextra -Werror)", () => {
@@ -212,10 +212,10 @@ int main() {
       "2 Null pointer dereference in MAIN, line 16, task FAST",
       "3 Null pointer dereference in MAIN, line 17, task FAST",
       "4 Null reference dereference in MAIN, line 18, task FAST",
-      "5 Unbound REFERENCE TO RR in MAIN, line 19, task FAST",
-      "6 Unbound REFERENCE TO R in F, line 4, task FAST",
-      "7 Unbound REFERENCE TO R in FB, line 9, task FAST",
-      "8 Unbound REFERENCE TO RR in MAIN, line 22, task FAST",
+      "5 Unbound REFERENCE TO rr in MAIN, line 19, task FAST",
+      "6 Unbound REFERENCE TO r in F, line 4, task FAST",
+      "7 Unbound REFERENCE TO r in FB, line 9, task FAST",
+      "8 Unbound REFERENCE TO rr in MAIN, line 22, task FAST",
     ]);
   });
 
@@ -298,10 +298,10 @@ END_PROGRAM
     ).toEqual([
       "1 ok",
       "2 ok",
-      "3 Unbound REFERENCE TO S.R in MAIN, line 10, task FAST",
-      "4 Unbound REFERENCE TO S.R in MAIN, line 11, task FAST",
-      "5 Unbound REFERENCE TO A in MAIN, line 12, task FAST",
-      "6 Unbound REFERENCE TO F.R in MAIN, line 13, task FAST",
+      "3 Unbound REFERENCE TO S.r in MAIN, line 10, task FAST",
+      "4 Unbound REFERENCE TO S.r in MAIN, line 11, task FAST",
+      "5 Unbound REFERENCE TO a in MAIN, line 12, task FAST",
+      "6 Unbound REFERENCE TO f.r in MAIN, line 13, task FAST",
       "7 Null pointer dereference in MAIN, line 14, task FAST",
     ]);
   });
@@ -324,12 +324,12 @@ END_PROGRAM
 
   it("names a REFERENCE TO member reached through a REFERENCE TO, a pointer and a global", () => {
     expect(runCases(REFS_THROUGH, "refs_through", 6)).toEqual([
-      "1 Unbound REFERENCE TO RS.R in MAIN, line 7, task FAST",
-      "2 Unbound REFERENCE TO RS.R in MAIN, line 8, task FAST",
-      "3 Unbound REFERENCE TO P.R in MAIN, line 9, task FAST",
-      "4 Unbound REFERENCE TO P.R in MAIN, line 10, task FAST",
-      "5 Unbound REFERENCE TO G.R in MAIN, line 11, task FAST",
-      "6 Unbound REFERENCE TO G.R in MAIN, line 12, task FAST",
+      "1 Unbound REFERENCE TO rs.r in MAIN, line 7, task FAST",
+      "2 Unbound REFERENCE TO rs.r in MAIN, line 8, task FAST",
+      "3 Unbound REFERENCE TO p.r in MAIN, line 9, task FAST",
+      "4 Unbound REFERENCE TO p.r in MAIN, line 10, task FAST",
+      "5 Unbound REFERENCE TO g.r in MAIN, line 11, task FAST",
+      "6 Unbound REFERENCE TO g.r in MAIN, line 12, task FAST",
     ]);
   });
 

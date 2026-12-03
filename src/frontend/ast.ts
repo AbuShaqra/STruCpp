@@ -939,6 +939,8 @@ export interface MethodCallExpression extends TypedNode {
   methodNameSpan?: SourceSpan;
   /** Set by the type checker when `methodName` is a function block instance member, called (`a.b.fb()`). */
   fbInstanceCall?: true;
+  /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
+  viewedResult?: true;
 }
 
 /**
