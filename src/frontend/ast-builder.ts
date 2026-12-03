@@ -822,10 +822,13 @@ export class ASTBuilder {
     const nameToken = getAllTokens(children.Identifier)[0];
     const name = nameToken?.image ?? "";
 
-    // Optional return type
+    // Optional return type; an inline ARRAY result as a FUNCTION's
     let returnType: TypeReference | undefined;
+    const arrayTypeNode = getFirstNode(children.arrayType);
     const dataTypeNode = getFirstNode(children.dataType);
-    if (dataTypeNode) {
+    if (arrayTypeNode) {
+      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+    } else if (dataTypeNode) {
       returnType = this.buildTypeReference(dataTypeNode);
     }
 
@@ -867,10 +870,13 @@ export class ASTBuilder {
     const isFinal = !!children.FINAL;
     const isOverride = !!children.OVERRIDE;
 
-    // Optional return type
+    // Optional return type; an inline ARRAY result as a FUNCTION's
     let returnType: TypeReference | undefined;
+    const arrayTypeNode = getFirstNode(children.arrayType);
     const dataTypeNode = getFirstNode(children.dataType);
-    if (dataTypeNode) {
+    if (arrayTypeNode) {
+      returnType = this.buildInlineArrayTypeReference(arrayTypeNode);
+    } else if (dataTypeNode) {
       returnType = this.buildTypeReference(dataTypeNode);
     }
 

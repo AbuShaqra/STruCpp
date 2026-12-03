@@ -337,10 +337,16 @@ export class STParser extends CstParser {
     () => {
       this.CONSUME(tokens.METHOD);
       this.CONSUME(tokens.Identifier);
-      // Optional return type
+      // Optional return type; an inline ARRAY result as a FUNCTION's
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
-        this.SUBRULE(this.dataType);
+        this.OR([
+          {
+            GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+            ALT: (): CstNode => this.SUBRULE(this.arrayType),
+          },
+          { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+        ]);
       });
       // Optional VAR_INPUT blocks
       this.MANY(() => {
@@ -387,10 +393,16 @@ export class STParser extends CstParser {
       });
     });
     this.CONSUME(tokens.Identifier);
-    // Optional return type
+    // Optional return type; an inline ARRAY result as a FUNCTION's
     this.OPTION3(() => {
       this.CONSUME(tokens.Colon);
-      this.SUBRULE(this.dataType);
+      this.OR3([
+        {
+          GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+          ALT: (): CstNode => this.SUBRULE(this.arrayType),
+        },
+        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+      ]);
     });
     // VAR blocks inside method
     this.MANY(() => {

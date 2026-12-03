@@ -40,6 +40,27 @@ END_PROGRAM`;
       expect(compile(src, opts).errors).toEqual([]);
     }
   });
+
+  it("accepts a subrange a library declares", () => {
+    const lib = compileStlib(
+      [
+        {
+          fileName: "sub.st",
+          source: "TYPE Percent : INT(0..100); END_TYPE",
+        },
+      ],
+      { name: "sublib", version: "1.0.0", namespace: "sublib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `PROGRAM P
+VAR p : Percent; b : BOOL; END_VAR
+b := GT(p, 5);
+END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors).toEqual([]);
+  });
 });
 
 describe("C2: a METHOD's ARRAY result into a VAR_INPUT ARRAY[*]", () => {
@@ -63,6 +84,31 @@ END_PROGRAM`;
     expect(result.errors).toEqual([]);
     expect(result.success).toBe(true);
   });
+
+  it("accepts a receiver with a field or subscript", () => {
+    const r = compile(
+      `TYPE Arr : ARRAY[1..3] OF INT; END_TYPE
+FUNCTION_BLOCK Inner
+METHOD M : Arr
+  M[1] := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Outer
+VAR_OUTPUT inner : Inner; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT a : ARRAY[*] OF INT; END_VAR
+F := a[1];
+END_FUNCTION
+PROGRAM P
+VAR o : Outer; arr : ARRAY[1..2] OF Inner; r1, r2, r3 : INT; END_VAR
+r1 := F(o.inner.M());
+r2 := F(arr[1].M());
+r3 := F(arr[2].M());
+END_PROGRAM`,
+    );
+    expect(r.errors).toEqual([]);
+  });
 });
 
 describe("C3: an FB member initial value through a never-bound reference", () => {
@@ -74,7 +120,27 @@ VAR_OUTPUT r : REFERENCE TO Inner; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK Holder
 VAR f : Outer; x : INT := f.r.v; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM P
+VAR h : Holder; END_VAR
+END_PROGRAM`;
+
+  it("stays silent for an FB type nothing instantiates", () => {
+    const unused = `FUNCTION_BLOCK Inner
+VAR_OUTPUT v : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Outer
+VAR_OUTPUT r : REFERENCE TO Inner; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Holder
+VAR f : Outer; x : INT := f.r.v; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Unused
+VAR h : Holder; END_VAR
 END_FUNCTION_BLOCK`;
+    expect(compile(unused).warnings).toEqual([]);
+    expect(compile(unused, { strict: true }).errors).toEqual([]);
+  });
 
   it("warns by default and errors under iec-3 and --strict", () => {
     expect(compile(SRC).warnings.map((w) => w.message)).toEqual([
@@ -87,6 +153,58 @@ END_FUNCTION_BLOCK`;
         "The initial value of 'x' reads through the REFERENCE TO 'f.r', which nothing binds before FUNCTION_BLOCK 'Holder' is created: it faults at start-up; assign 'x' in the FB's body instead",
       );
     }
+  });
+
+  it("warns for a base FB created through a derived instance", () => {
+    const r = compile(`FUNCTION_BLOCK Inner
+VAR_OUTPUT v : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Base
+VAR_OUTPUT r : REFERENCE TO Inner; END_VAR
+VAR x : INT := r.v; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base
+END_FUNCTION_BLOCK
+PROGRAM P
+VAR d : Derived; END_VAR
+END_PROGRAM`);
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      expect.stringContaining("FUNCTION_BLOCK 'Base' is created"),
+    ]);
+  });
+
+  const HOLDER = `FUNCTION_BLOCK Inner
+VAR_OUTPUT v : INT := 7; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Outer
+VAR_OUTPUT r : REFERENCE TO Inner; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Holder
+VAR f : Outer; x : INT := f.r.v; END_VAR
+END_FUNCTION_BLOCK`;
+
+  it("follows a TYPE alias and a STRUCT field", () => {
+    const r = compile(`${HOLDER}
+TYPE H : Holder; END_TYPE
+TYPE S : STRUCT h : H; END_STRUCT END_TYPE
+PROGRAM P
+VAR s : S; END_VAR
+END_PROGRAM`);
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      expect.stringContaining("FUNCTION_BLOCK 'Holder' is created"),
+    ]);
+  });
+
+  it("follows an alias of a named ARRAY type holding the FB", () => {
+    const r = compile(`${HOLDER}
+TYPE ArrOfHolder : ARRAY[1..3] OF Holder; END_TYPE
+TYPE AliasArr : ArrOfHolder; END_TYPE
+PROGRAM P
+VAR a : AliasArr; END_VAR
+END_PROGRAM`);
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      expect.stringContaining("FUNCTION_BLOCK 'Holder' is created"),
+    ]);
   });
 });
 
@@ -176,6 +294,32 @@ END_PROGRAM`;
       "Operator '+' does not apply to BOOL and TIME",
     ]);
   });
+
+  it("refuses a temporal logical operand in an initial value too", () => {
+    const r = compile(`VAR_GLOBAL CONSTANT t : TIME := T#1s; END_VAR
+TYPE S : STRUCT x : BOOL := t AND 1; END_STRUCT END_TYPE
+PROGRAM P
+VAR v : S; END_VAR
+END_PROGRAM`);
+    expect(r.errors.map((e) => e.message)).toContain(
+      "Operator 'AND' does not apply to TIME and INT",
+    );
+  });
+
+  it.each([
+    ["t AND -1", "TIME and INT"],
+    ["t AND (1 + 2)", "TIME and INT"],
+    ["t AND NOT FALSE", "TIME and BOOL"],
+  ])("refuses a composite untyped operand in a default (%s)", (expr, types) => {
+    const r = compile(`VAR_GLOBAL CONSTANT t : TIME := T#1s; END_VAR
+TYPE S : STRUCT x : BOOL := ${expr}; END_STRUCT END_TYPE
+PROGRAM P
+VAR v : S; END_VAR
+END_PROGRAM`);
+    expect(r.errors.map((e) => e.message)).toContain(
+      `Operator 'AND' does not apply to ${types}`,
+    );
+  });
 });
 
 describe("upstream conformance ports", () => {
@@ -201,5 +345,18 @@ END_PROGRAM`);
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("IECString<");
     expect(result.cppCode).not.toContain(`IECString<254>("${long}")`);
+  });
+});
+
+describe("C7: one diagnostic for a temporal logical operand", () => {
+  it("does not repeat the body refusal in an initial value", () => {
+    const r = compile(
+      `VAR_GLOBAL CONSTANT t : TIME := T#1s; v : INT := 1; b : BOOL := t AND v; END_VAR`,
+    );
+    expect(
+      r.errors.filter(
+        (e) => e.message === "Operator 'AND' does not apply to TIME and INT",
+      ),
+    ).toHaveLength(1);
   });
 });

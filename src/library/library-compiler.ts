@@ -1363,6 +1363,8 @@ export function compileLibrary(
         }
         Object.assign(entry, aliasBase(t.definition));
         if (t.definition.kind === "SubrangeDefinition") {
+          // Its base, so a consumer resolves the subrange to an elementary type
+          entry.baseType = t.definition.baseType.name;
           const low = exactIntegerValue(t.definition.lowerBound);
           if (low !== undefined) entry.subrangeLow = low.toString();
           // A subrange's own default (`INT(4..8) := 6`), where its variables start

@@ -4921,26 +4921,30 @@ export class SemanticAnalyzer {
       mismatch = true;
     } else {
       for (let i = 0; i < childParams.length; i++) {
-        if (
-          childParams[i]!.type.toUpperCase() !==
-          parentParams[i]!.type.toUpperCase()
-        ) {
+        if (!sameCppType(childParams[i]!.key, parentParams[i]!.key)) {
           mismatch = true;
           break;
         }
       }
     }
 
-    // Compare return types
-    const childReturn = method.returnType?.name?.toUpperCase() ?? "";
-    const parentReturn = parentMethod.returnType?.name?.toUpperCase() ?? "";
-    if (childReturn !== parentReturn) {
+    // Compare return types by the C++ type they spell: an inline ARRAY's
+    // bounds and element shape are in the type, not in its synthetic name
+    const childReturn = method.returnType ? cppTypeKey(method.returnType) : "";
+    const parentReturn = parentMethod.returnType
+      ? cppTypeKey(parentMethod.returnType)
+      : "";
+    if (!sameCppType(childReturn, parentReturn)) {
       mismatch = true;
     }
 
     if (mismatch) {
-      const childRetStr = method.returnType?.name ?? "void";
-      const parentRetStr = parentMethod.returnType?.name ?? "void";
+      const childRetStr =
+        method.returnType === undefined ? "void" : typeText(method.returnType);
+      const parentRetStr =
+        parentMethod.returnType === undefined
+          ? "void"
+          : typeText(parentMethod.returnType);
       this.addError(
         `Method '${method.name}' in '${fbName}' has different signature than parent method in '${parentFBName}'. ` +
           `Expected: (${parentSig}) : ${parentRetStr}, got: (${childSig}) : ${childRetStr}.`,
@@ -4956,13 +4960,17 @@ export class SemanticAnalyzer {
    */
   private extractMethodParams(
     method: MethodDeclaration,
-  ): Array<{ name: string; type: string }> {
-    const params: Array<{ name: string; type: string }> = [];
+  ): Array<{ name: string; type: string; key: string }> {
+    const params: Array<{ name: string; type: string; key: string }> = [];
     for (const block of method.varBlocks) {
       if (block.blockType === "VAR_INPUT") {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            params.push({ name, type: decl.type.name });
+            params.push({
+              name,
+              type: typeText(decl.type),
+              key: cppTypeKey(decl.type),
+            });
           }
         }
       }
@@ -6887,6 +6895,39 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** An ARRAY[*] type, inline or through TYPE aliases. */
+  private isVariableLengthType(
+    type: TypeReference,
+    types: ReadonlyMap<string, TypeDeclaration>,
+  ): boolean {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      type.referenceChain !== undefined
+    ) {
+      return false;
+    }
+    let name = type.name.toUpperCase();
+    const seen = new Set<string>();
+    for (;;) {
+      if (name.startsWith("__VLA_")) return true;
+      const decl = types.get(name);
+      if (decl === undefined || seen.has(name)) return false;
+      seen.add(name);
+      const def = decl.definition;
+      if (def.kind === "ArrayDefinition") {
+        return def.dimensions.some((d) => d.isVariableLength);
+      }
+      if (
+        def.kind !== "TypeReference" ||
+        (def.referenceKind ?? "none") !== "none" ||
+        def.referenceChain !== undefined
+      ) {
+        return false;
+      }
+      name = def.name.toUpperCase();
+    }
+  }
+
   /**
    * An ARRAY[*] has no size of its own, so it is only a parameter bound to
    * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
@@ -6897,34 +6938,8 @@ export class SemanticAnalyzer {
    */
   private refuseVariableLengthStorage(ast: CompilationUnit): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
-    const isVariableLength = (type: TypeReference): boolean => {
-      if (
-        (type.referenceKind ?? "none") !== "none" ||
-        type.referenceChain !== undefined
-      ) {
-        return false;
-      }
-      let name = type.name.toUpperCase();
-      const seen = new Set<string>();
-      for (;;) {
-        if (name.startsWith("__VLA_")) return true;
-        const decl = types.get(name);
-        if (decl === undefined || seen.has(name)) return false;
-        seen.add(name);
-        const def = decl.definition;
-        if (def.kind === "ArrayDefinition") {
-          return def.dimensions.some((d) => d.isVariableLength);
-        }
-        if (
-          def.kind !== "TypeReference" ||
-          (def.referenceKind ?? "none") !== "none" ||
-          def.referenceChain !== undefined
-        ) {
-          return false;
-        }
-        name = def.name.toUpperCase();
-      }
-    };
+    const isVariableLength = (type: TypeReference): boolean =>
+      this.isVariableLengthType(type, types);
     const refuse = (decl: VarDeclaration, where: string): void => {
       if (!isVariableLength(decl.type)) return;
       this.addError(
@@ -6984,6 +6999,7 @@ export class SemanticAnalyzer {
       blocks(prog.varBlocks, none, `PROGRAM ${prog.name.toUpperCase()}`);
       for (const m of prog.methods) {
         blocks(m.varBlocks, parameters, `METHOD ${m.name.toUpperCase()}`);
+        this.checkMethodResultType(m, types);
       }
     }
     for (const func of ast.functions) {
@@ -7004,12 +7020,14 @@ export class SemanticAnalyzer {
     for (const iface of ast.interfaces) {
       for (const m of iface.methods) {
         blocks(m.varBlocks, parameters, `METHOD ${m.name.toUpperCase()}`);
+        this.checkMethodResultType(m, types);
       }
     }
     for (const fb of ast.functionBlocks) {
       blocks(fb.varBlocks, inOut, `FUNCTION_BLOCK ${fb.name.toUpperCase()}`);
       for (const m of fb.methods) {
         blocks(m.varBlocks, parameters, `METHOD ${m.name.toUpperCase()}`);
+        this.checkMethodResultType(m, types);
       }
     }
     blocks(ast.globalVarBlocks, none, "");
@@ -7043,9 +7061,56 @@ export class SemanticAnalyzer {
    * inline_array_result.
    */
   private checkInlineArrayResult(func: FunctionDeclaration): void {
+    this.checkInlineArrayResultOf(
+      "FUNCTION",
+      func.name,
+      func.returnType,
+      func.sourceSpan,
+    );
+  }
+
+  /**
+   * The result type of a METHOD: an inline ARRAY is checked as a FUNCTION's,
+   * and a variable-length one is refused (a result needs fixed bounds).
+   */
+  private checkMethodResultType(
+    method: MethodDeclaration,
+    types: ReadonlyMap<string, TypeDeclaration>,
+  ): void {
+    const ret = method.returnType;
+    if (ret === undefined) return;
+    if (this.isVariableLengthType(ret, types)) {
+      const at = ret.sourceSpan ?? method.sourceSpan;
+      this.addError(
+        `METHOD '${method.name.toUpperCase()}' returns a variable-length ARRAY[*]: a result needs fixed bounds`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    }
+    if (ret.arrayDimensions !== undefined) {
+      this.checkInlineArrayResultOf(
+        "METHOD",
+        method.name,
+        ret,
+        method.sourceSpan,
+      );
+    }
+  }
+
+  private checkInlineArrayResultOf(
+    kind: "FUNCTION" | "METHOD",
+    name: string,
+    ret: TypeReference,
+    ownerSpan: SourceSpan,
+  ): void {
+    // A lowered REFERENCE TO ARRAY alias has its own refusal: not an inline
+    // ARRAY the user wrote
+    if (ret.misplacedReferenceArray === true) return;
     if (this.features.has("inline_array_result")) return;
-    const at = func.returnType.sourceSpan ?? func.sourceSpan;
-    const message = `FUNCTION '${func.name.toUpperCase()}' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that`;
+    const at = ret.sourceSpan ?? ownerSpan;
+    const message = `${kind} '${name.toUpperCase()}' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that`;
     if (this.iec3Rules || this.options.strict === true) {
       this.addError(message, at.startLine, at.startCol, at.file);
     } else {
@@ -9661,10 +9726,16 @@ function displayInternalTypeNames(diags: CompileError[]): void {
       .replace(/\b__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g, "ARRAY OF $1")
       .replace(
         /\b__VLA_(\d+)D_([A-Za-z_][A-Za-z0-9_]*)/g,
-        (_, n, e) =>
-          `ARRAY[${Array.from({ length: Number(n) }, () => "*").join(", ")}] OF ${e}`,
+        (_whole: string, n: string, e: string) =>
+          `ARRAY[${Array.from({ length: vlaRankCount(n) }, () => "*").join(", ")}] OF ${e}`,
       );
   }
+}
+
+/** A `__VLA_<digits>D_` rank, capped so a reserved user name cannot exhaust memory. */
+function vlaRankCount(digits: string | undefined): number {
+  const n = Number(digits ?? 1);
+  return Math.min(Math.max(Number.isFinite(n) ? n : 32, 1), 32);
 }
 
 /**
@@ -9778,7 +9849,10 @@ function cppTypeKey(type: TypeReference): string {
   const maxLength = type.maxLength;
   const dims = type.arrayDimensions;
   const element = type.elementTypeName;
-  const ref = type.referenceKind ?? "none";
+  const ref =
+    type.referenceChain !== undefined
+      ? type.referenceChain.join(" ")
+      : (type.referenceKind ?? "none");
   const isString = name === "STRING" || name === "WSTRING";
   // A length named by a constant is not resolved here: "*" matches any.
   const len = !isString
@@ -9786,10 +9860,25 @@ function cppTypeKey(type: TypeReference): string {
     : typeof maxLength === "string"
       ? "(*)"
       : `(${maxLength ?? 254})`;
+  // A variable-length array keeps its element in the synthetic name only
+  const vla = dims === undefined && /^__VLA_\d+D_/.test(name);
+  const elementName = (
+    element ?? (vla ? name.replace(/^__VLA_\d+D_/, "") : "")
+  ).toUpperCase();
+  const elementIsString = elementName === "STRING" || elementName === "WSTRING";
+  const elementLen = !elementIsString
+    ? ""
+    : typeof type.elementMaxLength === "string"
+      ? "(*)"
+      : `(${type.elementMaxLength ?? 254})`;
+  const elementRefs = (type.elementReferenceChain ?? []).join(" ");
+  const elementText = `${elementRefs}${elementRefs === "" ? "" : " "}${elementName}${elementLen}`;
   const arr =
-    dims === undefined
-      ? ""
-      : `[${dims.map((d) => `${d.start}..${d.end}`).join(",")}] OF ${(element ?? "").toUpperCase()}`;
+    dims !== undefined
+      ? `[${dims.map((d) => `${d.start}..${d.end}`).join(",")}] OF ${elementText}`
+      : vla
+        ? `[*] OF ${elementText}`
+        : "";
   return `${ref} ${name}${len}${arr}`;
 }
 
@@ -9801,11 +9890,53 @@ function sameCppType(a: string, b: string): boolean {
   return strip(a) === strip(b);
 }
 
-/** A type as written, with its STRING length. */
+/** `POINTER TO `, `REF_TO `, `REFERENCE TO ` prefixes for a reference chain. */
+function referencePrefix(kinds: readonly string[]): string {
+  return kinds
+    .map((kind) =>
+      kind === "pointer_to"
+        ? "POINTER TO "
+        : kind === "ref_to"
+          ? "REF_TO "
+          : kind === "reference_to"
+            ? "REFERENCE TO "
+            : "",
+    )
+    .join("");
+}
+
+/** A type as written, with its STRING length and reference levels. */
 function typeText(type: TypeReference): string {
-  return type.maxLength === undefined
-    ? type.name
-    : `${type.name}(${String(type.maxLength)})`;
+  const upper = type.name.toUpperCase();
+  const vla = type.arrayDimensions === undefined && /^__VLA_\d+D_/.test(upper);
+  if (type.arrayDimensions !== undefined || vla) {
+    const rank = /^__VLA_(\d+)D_/.exec(upper);
+    const dims =
+      type.arrayDimensions !== undefined
+        ? `[${type.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(", ")}]`
+        : `[${Array.from({ length: vlaRankCount(rank?.[1]) }, () => "*").join(", ")}]`;
+    const element = (
+      type.elementTypeName ?? (vla ? upper.replace(/^__VLA_\d+D_/, "") : "")
+    ).toUpperCase();
+    const refs = referencePrefix(type.elementReferenceChain ?? []);
+    const len =
+      type.elementMaxLength === undefined
+        ? ""
+        : `(${String(type.elementMaxLength)})`;
+    const outer = referencePrefix(
+      type.referenceChain ??
+        ((type.referenceKind ?? "none") === "none" ? [] : [type.referenceKind]),
+    );
+    return `${outer}ARRAY${dims} OF ${refs}${element}${len}`;
+  }
+  const chain =
+    type.referenceChain ??
+    ((type.referenceKind ?? "none") === "none" ? [] : [type.referenceKind]);
+  const text =
+    type.maxLength === undefined
+      ? type.name
+      : `${type.name}(${String(type.maxLength)})`;
+  return `${referencePrefix(chain)}${text}`;
 }
 
 /** A member of function block `fbName` (or of a base): where and how it is declared. */
