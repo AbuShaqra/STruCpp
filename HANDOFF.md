@@ -64,8 +64,10 @@ This file is the summary; that file is the detail.
 ## How work is done here
 
 - One PR per batch, from a `fix/s<N>-<topic>` branch into `development`, squash-merged after a review and a recheck.
-  This is how every PR since #223 was made. It departs from the upstream process rules in CLAUDE.md (Jira-keyed
-  `feature/`/`bugfix/` branches, MisterFlow); ask the user before changing the practice either way.
+  This is how every PR since #223 was made. **Decided (user, 2026-12-03):** the "Autonomy development rules" in
+  CLAUDE.md are the upstream author's process (Jira-keyed `feature/`/`bugfix/` branches, MisterFlow, a confirmation
+  before each commit/push/PR/merge); they do not apply to work on this fork. CLAUDE.md stays unchanged, close to
+  upstream; its build, architecture and code conventions still apply.
 - `development` has no CI. Before opening a PR run `npm run lint`, `npm run format:check`, `npm run typecheck`,
   `npm run build` and `npm run test:coverage`, with g++ installed (a skipped g++ test is not a pass).
 - Every behaviour change is checked as a matrix: the `development` head vs the PR head, in default, iec-3 and
