@@ -84,6 +84,22 @@ export function pathsOverlap(
   return true;
 }
 
+/**
+ * Paths that may reach a common part: a `*` (a non-constant index) matches
+ * any index, so the overlap is possible but not certain.
+ */
+export function pathsMaybeOverlap(
+  a: readonly string[],
+  b: readonly string[],
+): boolean {
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] === "*" || b[i] === "*") continue;
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 /** The globals and paths `decl`'s initial value and init arguments read directly. */
 export function initialValueReads(
   decl: VarDeclaration,
