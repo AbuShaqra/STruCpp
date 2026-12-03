@@ -18,7 +18,7 @@ This file is the summary; that file is the detail.
     - **C** — 7 false refusals and missing or wrong diagnostics (`GT(x, 5)` with a subrange `x`; a METHOD result
       into a VAR_INPUT ARRAY[*]; a never-bound `f.r.v` initial value faulting at start-up; message wording).
     - **D** — a METHOD with an inline ARRAY result does not parse (the FUNCTION form does).
-    - **E–G** — S18's own follow-ups (~19): E silent wrong values, F passes the check and fails g++, G checks,
+    - **E–G** — S18's own follow-ups (about 15 listed): E silent wrong values, F passes the check and fails g++, G checks,
       messages and limits.
     - **H** — derived types and interface queries (below).
   - Re-probe E–G on the `development` head before starting them; some may close as C and D land.
@@ -39,30 +39,35 @@ This file is the summary; that file is the detail.
   - `__QUERYPOINTER` destination: must be a typed pointer — `PVOID` or a non-pointer is an error (TwinCAT C0241).
     A pointee that is neither the instance's FB nor one of its bases: a warning by default, an error under --strict
     (XAE accepts it silently).
-  - A failed call returns FALSE and sets the destination to 0, even when it held a valid value. Success:
-    `__QUERYPOINTER` gives `ADR(instance)`, also through a pointer to a base FB.
+  - A failed call returns FALSE and sets the destination to 0, even when it held a valid value — for
+    `__QUERYINTERFACE` from Beckhoff's own example (not seen on a runtime), for `__QUERYPOINTER` seen online with a
+    null source. Success: `__QUERYPOINTER` gives `ADR(instance)`, also through a pointer to a base FB.
   - Derived → base interface assignment already works; base → derived is refused, as in TwinCAT.
 
 ## Decisions in force (user)
 
 - **Errors vs warnings:** an error in default mode only where the code is invalid **and** failed g++ or ran wrong on
-  `development`. Otherwise a warning by default and an error under iec-3 / `--strict`. Nothing that ran right
-  changes value or becomes an error. Every diagnostic has distinct text.
-- **S18 U1–U3 (2026-12-02):** a negative untyped ROL/ROR input rotates in the target's width, with a warning (error
-  under --strict); FB_init order is kept, with a warning when an FB_init reads a global a later instance's FB_init
-  stores; SQRT etc. of an integer converts to LREAL (error under iec-3 / --strict).
+  `development`. Otherwise a warning by default and an error under iec-3 / `--strict`. Also user rules: nothing that
+  ran right changes value or becomes an error, and every diagnostic has distinct text.
+- **S18 U1–U3 (2026-12-02):** a negative untyped ROL/ROR input rotates in the target's width, with a warning (an
+  error under iec-3 / --strict); FB_init order is kept, with a warning (an error under --strict) when an FB_init reads a global a
+  later instance's FB_init stores; SQRT etc. of an integer converts to LREAL (error under iec-3 / --strict).
 - **Comparisons (2026-12-02):** an untyped constant ROL/ROR or shift in a comparison takes the other operand's width
   when it is wider than 16 bits.
 - **Evaluation order (2026-12-01):** where `development`'s order was the C++ compiler's choice (`a[FH()] := FG()`,
   `a[g] := FG()`, `b[fb.k] := fb.M()`, `p(q => D[g])`), keep `development`'s value and make the order explicit.
-- **Limits kept on purpose:** a library interface reached twice (a diamond) stays refused; the inline ARRAY result
-  warning is silenced by the `inline_array_result` feature.
+- **Limits kept on purpose (2026-12-02):** a library interface reached twice (a diamond) stays refused; the inline
+  ARRAY result warning is silenced by the `inline_array_result` feature.
+- **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
+  compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).
 
 ## How work is done here
 
 - One PR per batch, from a `fix/s<N>-<topic>` branch into `development`, squash-merged after a review and a recheck.
+  This is how every PR since #223 was made. It departs from the upstream process rules in CLAUDE.md (Jira-keyed
+  `feature/`/`bugfix/` branches, MisterFlow); ask the user before changing the practice either way.
 - `development` has no CI. Before opening a PR run `npm run lint`, `npm run format:check`, `npm run typecheck`,
   `npm run build` and `npm run test:coverage`, with g++ installed (a skipped g++ test is not a pass).
 - Every behaviour change is checked as a matrix: the `development` head vs the PR head, in default, iec-3 and
   `--strict`, built with g++ and run where the check passes.
-- Owed by the user: the manual test of S13–S17.
+- Owed by the user: the manual test of the merged S13–S18 work (the toolkit's HANDOFF.md tracks which parts).
