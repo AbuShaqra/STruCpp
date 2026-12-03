@@ -13,9 +13,10 @@ This file is the summary; that file is the detail.
 
 - **`development`:** last code change `0ca7eec` (S18 batch B, #242), which the TC Toolkit 0.12.0 release bundles;
   documentation-only merges since (#243–#246).
-- **Current work: S18 batch C on `fix/s18-c` (2026-12-03), not merged yet.** C1–C7 fixed, plus the two upstream
-  conformance ports (LIMIT with MN > MX; a string literal wider than 254). Tests:
-  `tests/semantic/s18-checks.test.ts`, `tests/integration/s18-checks-e2e.test.ts`.
+- **Current work: S18 batch C on `fix/s18-c`, PR #247 (2026-12-03), not merged yet.** C1–C7 fixed, plus the two
+  upstream conformance ports (LIMIT with MN > MX; a string literal wider than 254). Tests:
+  `tests/semantic/s18-checks.test.ts` (17), `tests/integration/s18-checks-e2e.test.ts` (5). Full suite: 8891 passed,
+  the only 2 failures are the box-only ones in Traps. Awaiting the review, the developer's manual test, then merge.
   - Merged: **A** silent wrong values (#241), **B** forms that passed the check and failed g++ (#242).
   - Left after C, in this order:
     - **D** — a METHOD with an inline ARRAY result does not parse (the FUNCTION form does).
