@@ -242,6 +242,17 @@ function buildLibraryTypeDefinition(
     };
     return array;
   }
+  if (t.kind === "alias" && typeof t.referenceTarget === "string") {
+    const reference: TypeReference = {
+      kind: "TypeReference",
+      sourceSpan: createDefaultSourceSpan(),
+      name: t.referenceTarget,
+      isReference: true,
+      referenceKind: "reference_to",
+    };
+    if (isStringLength(t.maxLength)) reference.maxLength = t.maxLength;
+    return reference;
+  }
   if (t.kind === "alias" && typeof t.refTarget === "string") {
     const ref: TypeReference = {
       kind: "TypeReference",

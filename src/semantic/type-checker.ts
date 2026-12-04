@@ -850,6 +850,14 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 
 /** Functions no C++ overload takes a pointer-like operand for (SEL/MUX have their own check). */
 const POINTER_OPERAND_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+  "AND",
+  "OR",
+  "XOR",
+  "NOT",
   "MAX",
   "MIN",
   "LIMIT",
@@ -4385,6 +4393,21 @@ export class TypeChecker {
       expr.addressArithmetic = true;
     }
 
+    if (["AND", "OR", "XOR"].includes(expr.operator)) {
+      for (const side of [expr.left, expr.right]) {
+        const inner = unparenthesized(side);
+        const info = this.pointerOperandInfo(inner, scope);
+        if (info.pointerish) {
+          this.addError(
+            `A ${expr.operator} operand is a pointer or an address; a bit operator takes a bit string or BOOL`,
+            side.sourceSpan.startLine,
+            side.sourceSpan.startCol,
+            side.sourceSpan.file,
+          );
+          return undefined;
+        }
+      }
+    }
     if (this.refuseTemporalOperands(expr, scope)) return undefined;
     if (this.refuseTable35Operands(expr, scope)) return undefined;
     this.checkTemporalComparison(expr, scope);
@@ -9169,7 +9192,21 @@ export class TypeChecker {
     if (op === undefined || !this.features.has(vendorOperatorFeature(op))) {
       return undefined;
     }
-    if (expr.instance || scope.lookup(nameUpper) !== undefined) {
+    const shadow = scope.lookup(nameUpper);
+    if (expr.instance || shadow !== undefined) {
+      // A variable (not an FB instance) of the operator's name shadows it, and a
+      // call of it is no call: the operator stays unreachable until it is renamed
+      if (
+        (shadow?.kind === "variable" || shadow?.kind === "constant") &&
+        !this.calledInstance(nameUpper, scope)
+      ) {
+        this.addError(
+          `Cannot call '${nameUpper}': it is a variable here, not a function; rename the variable to use the system operator`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
       return undefined;
     }
     expr.vendorOperator = op;
@@ -11348,6 +11385,27 @@ export class TypeChecker {
           continue;
         }
         const outerKind = decl.type.referenceKind;
+        // A TYPE alias of a REF_TO: its initial value is refused as an inline one's
+        if (
+          (outerKind ?? "none") === "none" &&
+          !isNullInitializer(decl.initialValue)
+        ) {
+          const aliasShape = this.aliasExpandedShape(
+            referenceShapeOf(decl.type) ?? {
+              chain: [],
+              base: decl.type.name,
+            },
+          );
+          if (aliasShape.chain[0] === "ref_to") {
+            this.addError(
+              `REF_TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+              decl.initialValue.sourceSpan.startLine,
+              decl.initialValue.sourceSpan.startCol,
+              decl.initialValue.sourceSpan.file,
+            );
+            continue;
+          }
+        }
         if (
           (outerKind === "ref_to" || outerKind === "pointer_to") &&
           !isNullInitializer(decl.initialValue) &&
@@ -11469,6 +11527,24 @@ export class TypeChecker {
     el: { name: string; value: Expression },
   ): boolean {
     const value = el.value;
+    const fieldShape = this.aliasExpandedShape(
+      referenceShapeOf(field.type) ?? { chain: [], base: field.type.name },
+    );
+    if (fieldShape.chain[0] === "ref_to" && fieldShape.chain.length === 1) {
+      if (
+        value.kind === "LiteralExpression" &&
+        (value.literalType === "NULL" || isUntypedZero(value))
+      ) {
+        return false;
+      }
+      this.addError(
+        `Element '${el.name}' of ${owner} is a REF_TO: an initializer takes only 0`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
     if (field.type.referenceKind !== "reference_to") return false;
     // REF(x) binds as a declaration's REF(x) initial value does, checked so
     if (value.kind === "RefExpression") {
@@ -11551,9 +11627,9 @@ export class TypeChecker {
   private aliasReferenceDefinition(name: string): TypeReference | undefined {
     let upper = name.toUpperCase();
     for (let depth = 0; depth < 16 && this.ast; depth++) {
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def =
+        this.ast.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ?? this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return undefined;
       }
@@ -11572,18 +11648,55 @@ export class TypeChecker {
 
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAlias(type: TypeReference): boolean {
-    if ((type.referenceKind ?? "none") !== "none" || !this.ast) return false;
+    if ((type.referenceKind ?? "none") !== "none") return false;
     let name = type.name.toUpperCase();
     for (let depth = 0; depth < 16; depth++) {
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === name,
-      )?.definition;
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === name)
+          ?.definition ?? this.libraryReferenceDefinition(name);
       if (def?.kind !== "TypeReference") return false;
       if (def.referenceKind === "reference_to") return true;
       if ((def.referenceKind ?? "none") !== "none") return false;
       name = def.name.toUpperCase();
     }
     return false;
+  }
+
+  /** Two shapes declare the same reference levels, target and STRING length. */
+  private sameReferenceShape(
+    target: ReferenceShape,
+    value: ReferenceShape,
+    allowDerived = true,
+  ): boolean {
+    return (
+      target.chain.length === value.chain.length &&
+      target.chain.every((kind, i) => kind === value.chain[i]) &&
+      (canonicalElementaryName(target.base.toUpperCase()) ===
+        canonicalElementaryName(value.base.toUpperCase()) ||
+        (allowDerived &&
+          target.chain.length === 1 &&
+          this.fbReferenceDerived(target.base, value.base))) &&
+      !stringLengthsDiffer(target, value)
+    );
+  }
+
+  /** A REF_TO initial value that names another reference of the same target. */
+  private refToInitializerMatches(
+    target: ReferenceShape,
+    value: Expression,
+  ): boolean {
+    if (value.kind !== "VariableExpression") return false;
+    const declared = this.declaredReferenceShape(
+      value,
+      this.symbolTables.globalScope,
+    );
+    const shape =
+      declared === undefined ? undefined : this.aliasExpandedShape(declared);
+    return (
+      shape !== undefined &&
+      shape.chain[0] === "ref_to" &&
+      this.sameReferenceShape(target, shape, false)
+    );
   }
 
   /** Top-level and CONFIGURATION globals: a REFERENCE TO bound by a non-REF value. */
@@ -11598,6 +11711,47 @@ export class TypeChecker {
           this.isReferenceToAlias(decl.type)
         ) {
           this.refuseReferenceToValue(decl);
+          continue;
+        }
+        const shape = this.aliasExpandedShape(
+          referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
+        );
+        if (shape.chain[0] === "ref_to") {
+          // A computed zero is NULL, as `:= 0` is
+          if (
+            decl.initialValue !== undefined &&
+            !isNullInitializer(decl.initialValue) &&
+            this.foldIntegerConstant(
+              decl.initialValue,
+              this.symbolTables.globalScope,
+              0,
+            ) === 0n
+          ) {
+            const span = decl.initialValue.sourceSpan;
+            decl.initialValue = {
+              kind: "LiteralExpression",
+              sourceSpan: span,
+              literalType: "NULL",
+              value: 0,
+              rawValue: "NULL",
+            };
+          }
+        }
+        if (
+          shape.chain[0] === "ref_to" &&
+          decl.initialValue !== undefined &&
+          !isNullInitializer(decl.initialValue) &&
+          !this.refToInitializerMatches(shape, decl.initialValue) &&
+          decl.initialValue.kind !== "RefExpression" &&
+          decl.initialValue.kind !== "MethodCallExpression" &&
+          decl.initialValue.kind !== "FunctionCallExpression"
+        ) {
+          this.addError(
+            `REF_TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+            decl.initialValue.sourceSpan.startLine,
+            decl.initialValue.sourceSpan.startCol,
+            decl.initialValue.sourceSpan.file,
+          );
         }
       }
     }
@@ -14552,6 +14706,118 @@ export class TypeChecker {
   /** FB outputs captured with `=>`, which codegen converts from LTIME into TIME. */
   private ltimeCaptures = new WeakSet<Expression>();
 
+  /**
+   * A REF_TO target takes `REF(...)`, another reference or 0, never a value:
+   * a STRUCT, FB, UNION, ARRAY or STRING stored into it fails g++. Integers and
+   * addresses keep their own checks. True when reported.
+   */
+  private refuseValueIntoReference(
+    target: Expression,
+    value: Expression,
+    valueType: IECType | undefined,
+  ): boolean {
+    const scope = this.lastResolvedScope;
+    if (scope === undefined) return false;
+    const declared = this.declaredReferenceShape(
+      unparenthesized(target),
+      scope,
+    );
+    const shape =
+      declared === undefined
+        ? undefined
+        : declared.chain.length === 0
+          ? this.aliasExpandedShape(declared)
+          : declared;
+    if (shape?.chain[0] !== "ref_to") {
+      return false;
+    }
+    const valueExpr = unparenthesized(value);
+    const synthetic = this.syntheticOutputs.has(value);
+    if (
+      valueExpr.kind === "RefExpression" ||
+      valueExpr.kind === "NewExpression"
+    ) {
+      return false;
+    }
+    if (valueExpr.kind === "FunctionCallExpression") {
+      const fn = valueExpr.functionName.toUpperCase();
+      // A user FUNCTION ADR/REF of the name returns a value, not an address
+      if (
+        !this.findUserFunction(fn) &&
+        (fn === "ADR" || fn === "REF" || fn === "DREF" || fn === "__NEW")
+      ) {
+        return false;
+      }
+    }
+    // A declared reference (or an alias of one) of the same shape is what a
+    // REF_TO takes; another reference shape is a cross-type store
+    const valueShape = synthetic
+      ? undefined
+      : this.declaredReferenceShape(valueExpr, scope);
+    if (valueShape !== undefined) {
+      const expanded = this.aliasExpandedShape(valueShape);
+      if (expanded.chain.length > 0) {
+        if (this.sameReferenceShape(shape, expanded)) return false;
+        this.addError(
+          `Cannot assign ${describeReferenceShape(expanded)} to ${describeReferenceShape(shape)}: a REF_TO can only hold a reference to its declared type`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+        return true;
+      }
+    }
+    const userFunction = (name: string): boolean =>
+      this.findUserFunction(name) !== undefined;
+    const trueAddress =
+      !synthetic &&
+      valueExpr.kind !== "UnaryExpression" &&
+      !this.isAddressDifference(valueExpr) &&
+      !addressMisuse(valueExpr, userFunction, this.isPointerRead) &&
+      this.isAddressArgument(valueExpr, scope);
+    if (
+      (valueExpr.kind === "LiteralExpression" &&
+        valueExpr.literalType === "NULL") ||
+      isUntypedZero(value) ||
+      this.foldIntegerConstant(value, scope, 0) === 0n ||
+      trueAddress
+    ) {
+      return false;
+    }
+    // An integer output captured into a REF_TO is a value, not an address
+    const integer = synthetic
+      ? valueType?.typeKind === "elementary" &&
+        (INTEGER_STORAGE[
+          canonicalElementaryName(this.aliasBase(typeNameUtil(valueType)))
+        ] !== undefined ||
+          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
+            this.aliasBase(typeNameUtil(valueType)),
+          ))
+      : this.integerValueBase(valueExpr, scope) !== undefined;
+    if (integer) {
+      this.addError(
+        "An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    const what =
+      valueType === undefined
+        ? "a value"
+        : valueType.typeKind === "array"
+          ? "an ARRAY"
+          : this.aliasBase(typeNameUtil(valueType));
+    this.addError(
+      `Cannot assign ${what} to ${describeReferenceShape(shape)}: a REF_TO takes REF(...), another reference or 0`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
@@ -14559,6 +14825,9 @@ export class TypeChecker {
     value: Expression,
     argument?: ArgumentAssignment,
   ): void {
+    if (this.refuseValueIntoReference(target, value, valueType)) {
+      return;
+    }
     if (this.adaptCharLiteral(value, this.charTypeOf(targetType))) {
       valueType = value.resolvedType;
     }
@@ -17739,10 +18008,52 @@ export class TypeChecker {
   ): void {
     const value = arg.value;
     if (value.kind !== "VariableExpression") return;
-    if (
-      param.arrayDimensions !== undefined ||
-      (param.referenceKind !== undefined && param.referenceKind !== "none")
-    ) {
+    if (param.arrayDimensions !== undefined) return;
+    if (param.referenceKind !== undefined && param.referenceKind !== "none") {
+      if (param.referenceKind === "ref_to") {
+        const target = this.declaredReferenceShape(value, scope);
+        const targetShape =
+          target === undefined ? undefined : this.aliasExpandedShape(target);
+        const paramShape = this.aliasExpandedShape(
+          referenceShapeOf(param) ?? {
+            chain: ["ref_to"],
+            base: param.name,
+          },
+        );
+        const sameTarget =
+          targetShape !== undefined &&
+          targetShape.chain[0] === "ref_to" &&
+          this.sameReferenceShape(paramShape, targetShape, false);
+        if (!sameTarget) {
+          if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
+            this.addError(
+              `Cannot assign ${describeReferenceShape(paramShape)} to ${describeReferenceShape(targetShape)}: a REF_TO can only hold a reference to its declared type`,
+              value.sourceSpan.startLine,
+              value.sourceSpan.startCol,
+              value.sourceSpan.file,
+            );
+            return;
+          }
+          const t = value.resolvedType;
+          const name =
+            t?.typeKind === "elementary"
+              ? this.aliasBase(typeNameUtil(t))
+              : undefined;
+          const composite =
+            name === undefined ||
+            this.isKnownCompositeType(name) ||
+            isStringBase(name) ||
+            (targetShape !== undefined && targetShape.chain.length > 0);
+          if (composite) {
+            this.addError(
+              `Cannot assign ${describeReferenceShape(paramShape)} to '${value.name}': a REF_TO output needs a REF_TO variable or a 64-bit integer`,
+              value.sourceSpan.startLine,
+              value.sourceSpan.startCol,
+              value.sourceSpan.file,
+            );
+          }
+        }
+      }
       return;
     }
     const sym = scope.lookup(value.name);
@@ -18153,7 +18464,11 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
-    const t = this.declaredReferenceShape(target, scope);
+    let t = this.declaredReferenceShape(target, scope);
+    if (t !== undefined && t.chain.length === 0) {
+      const expanded = this.aliasExpandedShape(t);
+      if (expanded.chain.length > 0) t = expanded;
+    }
     if (t) this.validateReferenceValue(t, value, scope);
   }
 
@@ -18183,7 +18498,17 @@ export class TypeChecker {
     }
     if (expr.kind === "BinaryExpression")
       return expr.addressArithmetic === true;
-    return isAddressOf(expr) || this.isReferenceItself(expr, scope);
+    if (isAddressOf(expr) && !this.isUserAdrCall(expr)) return true;
+    return this.isReferenceItself(expr, scope);
+  }
+
+  /** A call of a user FUNCTION named ADR: a value, not an address. */
+  private isUserAdrCall(expr: Expression): boolean {
+    return (
+      expr.kind === "FunctionCallExpression" &&
+      expr.functionName.toUpperCase() === "ADR" &&
+      this.findUserFunction("ADR") !== undefined
+    );
   }
 
   /**
@@ -18201,7 +18526,8 @@ export class TypeChecker {
       const right = this.isAddressValue(expr.right, scope);
       return expr.operator === "-" ? left && !right : left !== right;
     }
-    return isAddressOf(expr) || this.isReferenceItself(expr, scope);
+    if (isAddressOf(expr) && !this.isUserAdrCall(expr)) return true;
+    return this.isReferenceItself(expr, scope);
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
@@ -18222,6 +18548,21 @@ export class TypeChecker {
       [expr.right, expr.left],
     ] as const) {
       if (!isAddress(a) || isAddress(b)) continue;
+      // A __XWORD variable already holds an address: compare the two at width
+      const xword = (e: Expression): boolean => {
+        const t = e.resolvedType;
+        return (
+          t?.typeKind === "elementary" &&
+          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
+            this.aliasBase((t as ElementaryType).name),
+          )
+        );
+      };
+      if (xword(b)) {
+        a.addressInto ??= "LWORD";
+        b.addressInto ??= "LWORD";
+        continue;
+      }
       // A POINTER TO variable on the left compares with an integer as it is (IEC_Ptr's operators).
       if (
         a === expr.left &&
@@ -18415,7 +18756,11 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): boolean {
-    const shape = this.declaredReferenceShape(target, scope);
+    let shape = this.declaredReferenceShape(target, scope);
+    if (shape !== undefined && shape.chain.length === 0) {
+      const expanded = this.aliasExpandedShape(shape);
+      if (expanded.chain.length > 0) shape = expanded;
+    }
     if (shape?.chain[0] !== "ref_to" || isUntypedZero(value)) return false;
     // A constant 0 (`1 - 1`) is NULL too.
     if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
@@ -18685,9 +19030,9 @@ export class TypeChecker {
     let { chain, base, length } = shape;
     for (let depth = 0; depth < 16; depth++) {
       const upper = base.toUpperCase();
-      const def = this.ast?.types.find(
-        (td) => td.name.toUpperCase() === upper,
-      )?.definition;
+      const def =
+        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
+          ?.definition ?? this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         break;
       }
@@ -18779,12 +19124,21 @@ export class TypeChecker {
     const inner = unparenthesized(value);
     // `__NEW(T)` returns a POINTER TO T.
     // `ADR(x)` into a REF_TO is taken as `REF(x)`: C++ converts only that.
-    const adrOperand =
+    let adrOperand =
       inner.kind === "FunctionCallExpression" &&
       inner.functionName.toUpperCase() === "ADR" &&
       this.findUserFunction("ADR") === undefined
         ? stripEnEno(inner.arguments)[0]?.value
         : undefined;
+    // `ADR(x) ± n` names the same variable as `ADR(x)`
+    if (adrOperand === undefined) {
+      const user = (name: string): boolean =>
+        this.findUserFunction(name) !== undefined;
+      const source = addressSource(inner, user, this.isPointerRead);
+      if (source?.op === "ADR" && source.operand !== undefined) {
+        adrOperand = source.operand;
+      }
+    }
     const adrShape =
       adrOperand !== undefined
         ? this.declaredReferenceShape(adrOperand, scope)
@@ -19037,6 +19391,58 @@ export class TypeChecker {
           scope,
           false,
         );
+      }
+      if (out !== undefined && out.referenceKind === "ref_to") {
+        const target = this.declaredReferenceShape(arg.value, scope);
+        const targetShape =
+          target === undefined ? undefined : this.aliasExpandedShape(target);
+        const outShape = this.aliasExpandedShape(
+          referenceShapeOf(out.type) ?? {
+            chain: ["ref_to"],
+            base: out.typeName,
+          },
+        );
+        const sameTarget =
+          targetShape !== undefined &&
+          targetShape.chain[0] === "ref_to" &&
+          this.sameReferenceShape(targetShape, outShape);
+        if (!sameTarget) {
+          if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
+            this.addError(
+              `Cannot assign ${describeReferenceShape(
+                this.aliasExpandedShape(
+                  referenceShapeOf(out.type) ?? {
+                    chain: ["ref_to"],
+                    base: out.typeName,
+                  },
+                ),
+              )} to ${describeReferenceShape(targetShape)}: a REF_TO can only hold a reference to its declared type`,
+              arg.value.sourceSpan.startLine,
+              arg.value.sourceSpan.startCol,
+              arg.value.sourceSpan.file,
+            );
+            continue;
+          }
+          const t = arg.value.resolvedType;
+          const name =
+            t?.typeKind === "elementary"
+              ? this.aliasBase(typeNameUtil(t))
+              : undefined;
+          const composite =
+            name === undefined ||
+            this.isKnownCompositeType(name) ||
+            isStringBase(name) ||
+            (targetShape !== undefined && targetShape.chain.length > 0);
+          if (composite) {
+            this.addError(
+              `Cannot assign REF_TO ${out.typeName} to '${arg.value.name}': a REF_TO output needs a REF_TO variable or a 64-bit integer`,
+              arg.value.sourceSpan.startLine,
+              arg.value.sourceSpan.startCol,
+              arg.value.sourceSpan.file,
+            );
+          }
+        }
+        continue;
       }
       if (
         out === undefined ||
@@ -20291,8 +20697,12 @@ export class TypeChecker {
         value = value.expression;
       }
       const info = this.pointerOperandInfo(value, scope);
-      if (!info.pointerish || info.allowedRefToElementary) continue;
-      const got = info.signature ?? "a pointer-like type";
+      const user = (name: string): boolean =>
+        this.findUserFunction(name) !== undefined;
+      const address =
+        !this.isAddressDifference(value) &&
+        (addressSource(value, user, this.isPointerRead) !== undefined ||
+          addressMisuse(value, user, this.isPointerRead));
       const named =
         arg.name === undefined
           ? undefined
@@ -20300,11 +20710,25 @@ export class TypeChecker {
               (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
             );
       const param = named ?? desc.params[i];
-      const name = param?.name ?? `IN${i + 1}`;
       const constraint =
         param?.constraint ??
         desc.params[desc.params.length - 1]?.constraint ??
         "ANY_ELEMENTARY";
+      // Only the math functions have no other check for an address operand
+      if (address && !["ABS", "NEG"].includes(nameUpper)) continue;
+      // An address beside an INT input (SHL's N, MID's P) has its own check
+      const slot = constraint.toUpperCase();
+      const integerSlot =
+        slot === "SPECIFIC" ||
+        /^(ANY_)?(SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT)$/.test(slot);
+      if (integerSlot) continue;
+      if (!address && (!info.pointerish || info.allowedRefToElementary)) {
+        continue;
+      }
+      const got = info.pointerish
+        ? (info.signature ?? "a pointer-like type")
+        : "__XWORD (an address)";
+      const name = param?.name ?? `IN${i + 1}`;
       this.addError(
         `Argument '${name}' of '${nameUpper}' expects ${constraint}, got ${got}`,
         arg.value.sourceSpan.startLine,
@@ -20813,11 +21237,24 @@ export class TypeChecker {
     stmt: Extract<Statement, { kind: "CaseStatement" }>,
     scope: Scope,
   ): void {
+    // Mark first: a library constant label lowers the CASE to comparisons
+    for (const c of stmt.cases) {
+      for (const label of c.labels) {
+        this.markLibraryConstantLabel(label.start, scope);
+        if (label.end !== undefined) {
+          this.markLibraryConstantLabel(label.end, scope);
+        }
+      }
+    }
+    const libraryConstant = (e: Expression | undefined): boolean =>
+      e?.kind === "VariableExpression" && e.caseLibraryConstant === true;
     const comparisons = stmt.cases.some((c) =>
       c.labels.some(
         (l) =>
-          l.end !== undefined &&
-          (!this.isLiteralLabel(l.start) || !this.isLiteralLabel(l.end)),
+          libraryConstant(l.start) ||
+          libraryConstant(l.end) ||
+          (l.end !== undefined &&
+            (!this.isLiteralLabel(l.start) || !this.isLiteralLabel(l.end))),
       ),
     );
     const enums = new Set<string>();

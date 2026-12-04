@@ -75,7 +75,8 @@ END_PROGRAM`;
     expect(messages(analyze(src))).toEqual([]);
     const r = compile(src);
     expect(messages(r)).toEqual([]);
-    expect(r.cppCode).toMatch(/MAX_\(5\) \+ ADR_\(2\) \+ SIZEOF\(3\)/);
+    expect(r.cppCode).toMatch(/MAX_\(5\), ADR_\(2\)/);
+    expect(r.cppCode).toMatch(/SIZEOF\(3\)/);
     expect(r.cppCode).toMatch(
       /MAX__result = strucpp::iec_mul<DINT_t>\(\{A, 10\}\)/,
     );

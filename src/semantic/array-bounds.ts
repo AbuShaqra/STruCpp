@@ -20,6 +20,7 @@ import type {
   SubrangeDefinition,
   TypeReference,
   VarBlock,
+  VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
@@ -694,8 +695,102 @@ export function resolveArrayBounds(
     }
     return undefined;
   };
+  /** The declaration of a POU-local name in `blocks` (the owning POU only). */
+  const localDeclaration = (
+    name: string,
+    blocks: ReadonlyArray<VarBlock>,
+  ): VarDeclaration | undefined => {
+    const upper = name.toUpperCase();
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        if (decl.names.some((n) => n.toUpperCase() === upper)) return decl;
+      }
+    }
+    return undefined;
+  };
+  /** A local name's initial value when it is a CONSTANT; null when it is a variable. */
+  const localConstantInitializer = (
+    name: string,
+    blocks: ReadonlyArray<VarBlock>,
+  ): Expression | null | undefined => {
+    const decl = localDeclaration(name, blocks);
+    if (decl === undefined) return undefined;
+    const block = blocks.find((b) => b.declarations.includes(decl));
+    return block?.isConstant === true ? decl.initialValue : null;
+  };
+  const constantInitializer = (
+    name: string,
+    blocks: ReadonlyArray<VarBlock>,
+  ): Expression | undefined => {
+    const local = localConstantInitializer(name, blocks);
+    if (local === null) return undefined;
+    return local ?? globalConstantInitializer(name);
+  };
+  /** The integer a constant expression of the owning POU's scope evaluates to. */
+  const localInteger = (
+    expr: Expression,
+    blocks: ReadonlyArray<VarBlock>,
+    depth = 0,
+  ): number | undefined => {
+    if (depth > 32) return undefined;
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return localInteger(expr.expression, blocks, depth + 1);
+      case "UnaryExpression": {
+        const v = localInteger(expr.operand, blocks, depth + 1);
+        if (v === undefined) return undefined;
+        return expr.operator === "-"
+          ? -v
+          : expr.operator === "+"
+            ? v
+            : undefined;
+      }
+      case "LiteralExpression":
+        return expr.literalType === "INT" ? Number(expr.value) : undefined;
+      case "VariableExpression": {
+        if (expr.fieldAccess.length > 0 || expr.subscripts.length > 0) {
+          return undefined;
+        }
+        const local = localConstantInitializer(expr.name, blocks);
+        if (local === null) return undefined;
+        const init = local ?? globalConstantInitializer(expr.name);
+        return init === undefined
+          ? undefined
+          : localInteger(init, blocks, depth + 1);
+      }
+      case "BinaryExpression": {
+        const l = localInteger(expr.left, blocks, depth + 1);
+        const r = localInteger(expr.right, blocks, depth + 1);
+        if (l === undefined || r === undefined) return undefined;
+        switch (expr.operator) {
+          case "+":
+            return l + r;
+          case "-":
+            return l - r;
+          case "*":
+            return l * r;
+          case "MOD":
+            return r === 0 ? undefined : l % r;
+          case "/":
+            return r === 0 ? undefined : Math.trunc(l / r);
+          default:
+            return undefined;
+        }
+      }
+      default:
+        return undefined;
+    }
+  };
   const reportedEnumValue = new Set<string>();
-  const checkEnum = (def: EnumDefinition, where: string): void => {
+  const checkedEnums = new WeakSet<EnumDefinition>();
+  const checkEnum = (
+    def: EnumDefinition,
+    where: string,
+    blocks: ReadonlyArray<VarBlock> = [],
+  ): void => {
+    // The full-unit walk reaches a POU's enum again with no scope
+    if (checkedEnums.has(def)) return;
+    checkedEnums.add(def);
     for (const member of def.members) {
       if (member.value === undefined) continue;
       resolver.usedLibrary = false;
@@ -708,8 +803,44 @@ export function resolveArrayBounds(
         member.value = literal(member.value, result.value);
         continue;
       }
+      // A POU-local name is not in scope where the C++ enumerator is emitted:
+      // an integer expression of the POU's constants is folded to its value
+      const folded = localInteger(member.value, blocks);
+      if (folded !== undefined && Number.isSafeInteger(folded)) {
+        member.value = literal(member.value, folded);
+        continue;
+      }
+      // A POU-local variable where the C++ enumerator needs a constant
+      let localVariable: string | undefined;
+      walkAST(member.value, (node) => {
+        if (localVariable !== undefined) return false;
+        if (node.kind !== "VariableExpression") return true;
+        const v = node as VariableExpression;
+        if (v.fieldAccess.length > 0 || v.subscripts.length > 0) return true;
+        if (
+          localConstantInitializer(v.name, blocks) === null ||
+          (localConstantInitializer(v.name, blocks) === undefined &&
+            globalConstantInitializer(v.name) === undefined)
+        ) {
+          localVariable = v.name;
+          return false;
+        }
+        return true;
+      });
+      if (localVariable !== undefined) {
+        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${localVariable}' is not a constant`;
+        const span = member.value.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+        if (!reportedEnumValue.has(key)) {
+          reportedEnumValue.add(key);
+          errors.push(diagnostic(member.value, message));
+        }
+        continue;
+      }
       // A shift/rotate call (directly or through a constant) is no C++ constant
-      const call = shiftRotateCall(member.value, globalConstantInitializer);
+      const call = shiftRotateCall(member.value, (name) =>
+        constantInitializer(name, blocks),
+      );
       if (call !== undefined) {
         const message = `The value of '${member.name}' in ${where} must be a constant expression: '${call}' is not a C++ constant`;
         const span = member.value.sourceSpan;
@@ -717,10 +848,44 @@ export function resolveArrayBounds(
         if (reportedEnumValue.has(key)) continue;
         reportedEnumValue.add(key);
         errors.push(diagnostic(member.value, message));
+        continue;
+      }
+      // Any other call (also through a local constant) is no C++ constant
+      let called: string | undefined;
+      const findCall = (expr: Expression, depth: number): void => {
+        if (called !== undefined || depth > 32) return;
+        walkAST(expr, (node) => {
+          if (called !== undefined) return false;
+          if (node.kind === "FunctionCallExpression") {
+            called = (node as FunctionCallExpression).functionName;
+            return false;
+          }
+          if (node.kind === "VariableExpression") {
+            const v = node as VariableExpression;
+            if (v.fieldAccess.length > 0 || v.subscripts.length > 0)
+              return true;
+            const init = constantInitializer(v.name, blocks);
+            if (init !== undefined) findCall(init, depth + 1);
+          }
+          return called === undefined;
+        });
+      };
+      findCall(member.value, 0);
+      if (called !== undefined) {
+        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${called}' is not a C++ constant`;
+        const span = member.value.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+        if (!reportedEnumValue.has(key)) {
+          reportedEnumValue.add(key);
+          errors.push(diagnostic(member.value, message));
+        }
       }
     }
   };
-  const visit = (root: Parameters<typeof walkAST>[0]): void => {
+  const visit = (
+    root: Parameters<typeof walkAST>[0],
+    blocks: ReadonlyArray<VarBlock> = [],
+  ): void => {
     walkAST(root, (node) => {
       if (node.kind === "TypeReference") {
         inline(node as TypeReference);
@@ -728,7 +893,7 @@ export function resolveArrayBounds(
         const def = (node as TypeReference).inlineDefinition;
         if (def?.kind === "SubrangeDefinition") subrange(def);
         if (def?.kind === "EnumDefinition") {
-          checkEnum(def, "an inline enumeration");
+          checkEnum(def, "an inline enumeration", blocks);
         }
       }
     });
@@ -761,7 +926,7 @@ export function resolveArrayBounds(
   globalScope = false;
   for (const fn of unit.functions) {
     resolver.enter(fn.varBlocks);
-    visit(fn);
+    visit(fn, fn.varBlocks);
   }
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
     const base = inheritedNames(
@@ -770,14 +935,16 @@ export function resolveArrayBounds(
       options.libraryBase,
     );
     for (const method of pou.methods) {
-      resolver.enter(
-        [...base.blocks, ...pou.varBlocks, ...method.varBlocks],
-        base.names,
-      );
-      visit(method);
+      const methodBlocks = [
+        ...base.blocks,
+        ...pou.varBlocks,
+        ...method.varBlocks,
+      ];
+      resolver.enter(methodBlocks, base.names);
+      visit(method, methodBlocks);
     }
     resolver.enter([...base.blocks, ...pou.varBlocks], base.names);
-    visit(pou);
+    visit(pou, [...base.blocks, ...pou.varBlocks]);
   }
   // Interfaces, configurations and anything else: global constants only.
   resolver.enter([]);

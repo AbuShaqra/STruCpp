@@ -16528,14 +16528,11 @@ export class CodeGenerator {
   /** The type a TYPE alias (through aliases) of a REFERENCE TO refers to. */
   private referenceToAliasBase(name: string | undefined): string | undefined {
     let upper = name?.toUpperCase();
-    for (
-      let depth = 0;
-      depth < 16 && upper !== undefined && this.ast;
-      depth++
-    ) {
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+    for (let depth = 0; depth < 16 && upper !== undefined; depth++) {
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
       if (def?.kind !== "TypeReference") return undefined;
       if (def.referenceKind === "reference_to") return def.name;
       if ((def.referenceKind ?? "none") !== "none") return undefined;

@@ -57,6 +57,8 @@ export function addressSource(
       if (value.instance !== undefined) return undefined;
       const name = value.functionName.toUpperCase();
       if (name === "ADR") {
+        // A user FUNCTION ADR returns a value, not an address
+        if (userFunction("ADR")) return undefined;
         return {
           op: "ADR",
           node: value,
