@@ -21,10 +21,9 @@ This file is the summary; that file is the detail.
   `status` passed/failed/faulted, all failures); setup/parse/analysis failures are a JSON diagnostics document
   with exit 2 (text mode stays 1); diagnostics name sources by the caller's path; TEST/SETUP/TEARDOWN read and
   write internal VAR/VAR_TEMP of same-project POUs, while library internals stay refused.
-  - **Next:** the toolkit's R18 and R19 implementation is on `feature/r19-st-diffs` (unit Test Explorer,
-    sidecar `*.test.st`, ST diff view and Git textconv). After it merges, re-vendor this head into the toolkit
-    (`scripts/vendor-compiler.js`) so the bundled compiler supports `--json`; release only when the user asks.
-    R19 needs no fork change.
+  - **Toolkit:** R18 and R19 are merged as toolkit PR #71 (`dev` `131e656`), and this head is re-vendored
+    there (`74773259`), so the bundled compiler supports `--test --json` and `--list-tests`. The toolkit's
+    next release carries them; release only when the user asks. R19 needed no fork change.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
