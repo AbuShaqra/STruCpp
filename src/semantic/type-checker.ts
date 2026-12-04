@@ -843,6 +843,58 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 // Strict mode helpers
 // =============================================================================
 
+/** Functions no C++ overload takes a pointer-like operand for (SEL/MUX have their own check). */
+const POINTER_OPERAND_FUNCTIONS: ReadonlySet<string> = new Set([
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "EQ",
+  "NE",
+  "GT",
+  "GE",
+  "LT",
+  "LE",
+  "ADD",
+  "SUB",
+  "MUL",
+  "DIV",
+  "MOD",
+  "EXPT",
+  "ABS",
+  "NEG",
+]);
+
+/** Shift and rotate functions, which no C++ constant expression can use. */
+const SHIFT_ROTATE_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+]);
+
+/** `POINTER TO POINTER TO INT` from a reference chain and its innermost type. */
+function referenceChainText(chain: readonly string[], base: string): string {
+  const prefix = chain
+    .map((kind) =>
+      kind === "pointer_to"
+        ? "POINTER TO"
+        : kind === "ref_to"
+          ? "REF_TO"
+          : "REFERENCE TO",
+    )
+    .join(" ");
+  return `${prefix} ${base}`.trim();
+}
+
+/** Arithmetic functions whose all-BOOL form has no C++ overload. */
+const BOOL_ARITHMETIC_FUNCTIONS: ReadonlySet<string> = new Set([
+  "ADD",
+  "SUB",
+  "MUL",
+  "DIV",
+  "MOD",
+]);
+
 const STRICT_ARITHMETIC_OPS: ReadonlySet<string> = new Set([
   "+",
   "-",
@@ -19715,6 +19767,362 @@ export class TypeChecker {
     return names[0] !== undefined && names.every((n) => n === names[0]);
   }
 
+  /**
+   * A POINTER TO, REF_TO or REFERENCE TO operand of a standard function: its
+   * C++ type, whether an overload can take it, and the spelling for a message.
+   * A bare REFERENCE TO is dereferenced by codegen, so its target is the value.
+   */
+  private pointerOperandInfo(
+    value: Expression,
+    scope: Scope,
+  ): {
+    pointerish: boolean;
+    allowedRefToElementary: boolean;
+    signature: string | undefined;
+    targetSignature: string | undefined;
+    chain: string[];
+    canonicalBase: string;
+  } {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    // A pointer offset (`p + 2`) is still the pointer's C++ type
+    if (inner.kind === "BinaryExpression") {
+      const left = this.pointerOperandInfo(inner.left, scope);
+      const right = this.pointerOperandInfo(inner.right, scope);
+      const lp = left.pointerish || left.chain.length > 0;
+      const rp = right.pointerish || right.chain.length > 0;
+      if (inner.operator === "+") {
+        if (lp) return left;
+        if (rp) return right;
+      } else if (inner.operator === "-") {
+        // `p - n` offsets a pointer; `p - q` is a byte count
+        if (lp && !rp) return left;
+        if (rp && !lp) return right;
+      }
+    }
+    const type = inner.resolvedType;
+    const shape = this.declaredReferenceShape(inner, scope);
+    let chain = shape?.chain ?? [];
+    let base = shape?.base ?? "";
+    // A variable declared through a TYPE alias of a pointer keeps no shape
+    if (
+      chain.length === 0 &&
+      inner.kind === "VariableExpression" &&
+      inner.fieldAccess.length === 0 &&
+      inner.subscripts.length === 0 &&
+      !inner.isDereference
+    ) {
+      let ref = this.declaredVariableType(inner, scope);
+      const seen = new Set<string>();
+      while (ref !== undefined && !seen.has(ref.name.toUpperCase())) {
+        seen.add(ref.name.toUpperCase());
+        if ((ref.referenceKind ?? "none") !== "none") {
+          chain = ref.referenceChain ?? [ref.referenceKind];
+          base = ref.name;
+          break;
+        }
+        const def = this.ast?.types.find(
+          (t) => t.name.toUpperCase() === ref!.name.toUpperCase(),
+        )?.definition;
+        if (def?.kind !== "TypeReference") break;
+        ref = def;
+      }
+    }
+    const lengthSuffix = shape?.length !== undefined ? `(${shape.length})` : "";
+    const canonicalBase =
+      base === ""
+        ? ""
+        : canonicalElementaryName(
+            this.subrangeBase(this.aliasBase(base)),
+          ).toUpperCase();
+    const baseText = `${canonicalBase}${lengthSuffix}`;
+    const baseElementary =
+      canonicalBase !== "" && ELEMENTARY_TYPES[canonicalBase] !== undefined;
+    const resolved =
+      type?.typeKind === "elementary"
+        ? (this.resolveNamedType(typeNameUtil(type)) ?? type)
+        : type;
+    const allowedRefToElementary =
+      chain.length === 1 && chain[0] === "reference_to" && baseElementary;
+    const valueName =
+      resolved === undefined ? undefined : typeNameUtil(resolved).toUpperCase();
+    const canonicalValue =
+      valueName === undefined
+        ? undefined
+        : ELEMENTARY_TYPES[
+              canonicalElementaryName(
+                this.subrangeBase(this.aliasBase(valueName)),
+              ).toUpperCase()
+            ] !== undefined
+          ? canonicalElementaryName(
+              this.subrangeBase(this.aliasBase(valueName)),
+            ).toUpperCase()
+          : valueName;
+    const written =
+      chain.length > 0 ? referenceChainText(chain, baseText) : canonicalValue;
+    const target =
+      chain.length > 0 && chain[0] === "reference_to"
+        ? chain.length > 1
+          ? referenceChainText(chain.slice(1), baseText)
+          : baseText
+        : written;
+    return {
+      pointerish:
+        !allowedRefToElementary &&
+        (chain.length > 0 || resolved?.typeKind === "reference"),
+      allowedRefToElementary,
+      signature: written,
+      targetSignature: target,
+      chain,
+      canonicalBase,
+    };
+  }
+
+  private refusePointerOperandArguments(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    desc: { params: ReadonlyArray<{ name: string; constraint: string }> },
+    scope: Scope,
+  ): boolean {
+    if (
+      !POINTER_OPERAND_FUNCTIONS.has(nameUpper) ||
+      !this.isStandardFunctionName(nameUpper)
+    ) {
+      return false;
+    }
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i]!;
+      let value = arg.value;
+      while (value.kind === "ParenthesizedExpression") {
+        value = value.expression;
+      }
+      const info = this.pointerOperandInfo(value, scope);
+      if (!info.pointerish || info.allowedRefToElementary) continue;
+      const got = info.signature ?? "a pointer-like type";
+      const named =
+        arg.name === undefined
+          ? undefined
+          : desc.params.find(
+              (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
+            );
+      const param = named ?? desc.params[i];
+      const name = param?.name ?? `IN${i + 1}`;
+      const constraint =
+        param?.constraint ??
+        desc.params[desc.params.length - 1]?.constraint ??
+        "ANY_ELEMENTARY";
+      this.addError(
+        `Argument '${name}' of '${nameUpper}' expects ${constraint}, got ${got}`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * SEL and MUX of POINTER TO values: one type only. Same-type pointers build;
+   * mixing pointer types (or a pointer and a value) has no C++ common type.
+   */
+  private refuseMixedPointerSelection(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): boolean {
+    if (
+      (nameUpper !== "SEL" && nameUpper !== "MUX") ||
+      !this.isStandardFunctionName(nameUpper)
+    ) {
+      return false;
+    }
+    const values = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(1)
+      .map((a) => a.value);
+    if (values.length < 2) return false;
+    // A selection of one pointer type builds; a value beside it or another
+    // pointer type has no C++ common type. Only direct variables are judged:
+    // an alias member/element may build and is left alone.
+    const signature = (value: Expression): string | undefined => {
+      let inner = value;
+      while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+      if (inner.kind !== "VariableExpression") {
+        // A pointer offset (`p + 2`) is the pointer's type
+        const info = this.pointerOperandInfo(inner, scope);
+        return info.pointerish || info.chain.length > 0
+          ? info.targetSignature
+          : undefined;
+      }
+      if (
+        inner.fieldAccess.length > 0 ||
+        inner.subscripts.length > 0 ||
+        inner.isDereference ||
+        this.declaredVariableType(inner, scope) === undefined
+      ) {
+        return undefined;
+      }
+      const info = this.pointerOperandInfo(inner, scope);
+      const kind = info.chain[0];
+      const pointer =
+        kind === "pointer_to" ||
+        kind === "ref_to" ||
+        (kind === "reference_to" && info.chain.length > 1);
+      return pointer ? info.targetSignature : undefined;
+    };
+    const pointerSignatures = values.map(signature);
+    const first = pointerSignatures.find((x) => x !== undefined);
+    if (first === undefined) return false;
+    // Name the value beside a pointer by its type
+    const signatures = values.map(
+      (value, i) =>
+        pointerSignatures[i] ??
+        this.pointerOperandInfo(value, scope).signature ??
+        "a value",
+    );
+    if (signatures.every((x) => x === first)) return false;
+    this.addError(
+      `'${nameUpper}' mixes ${signatures.join(" and ")}; a selection takes one type`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * ADD, SUB, MUL, DIV or MOD of a BOOL beside BOOL or a value codegen cannot
+   * convert to the same type: no C++ overload takes it, while a plain typed
+   * variable beside the BOOL is converted (`ADD(b, i)` builds). Refused in
+   * every mode.
+   */
+  private refuseBoolArithmeticCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    desc: { params: ReadonlyArray<{ name: string }> },
+    scope: Scope,
+  ): boolean {
+    if (
+      !BOOL_ARITHMETIC_FUNCTIONS.has(nameUpper) ||
+      !this.isStandardFunctionName(nameUpper)
+    ) {
+      return false;
+    }
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const bases = args.map((arg) => {
+      const type = arg.value.resolvedType;
+      if (type?.typeKind !== "elementary") return undefined;
+      return canonicalElementaryName(
+        this.aliasBase((type as ElementaryType).name),
+      ).toUpperCase();
+    });
+    if (bases.some((b) => b === undefined)) return false;
+    const boolIndex = bases.indexOf("BOOL");
+    if (boolIndex < 0) return false;
+    // With a typed value beside the BOOL, the harmonizer casts the BOOL to the
+    // dominant type. Only BOOL plus literals/constant-only expressions fails.
+    const safe = args.some(
+      (arg, i) =>
+        i !== boolIndex &&
+        bases[i] !== "BOOL" &&
+        (this.containsCanonicalVariable(arg.value, scope) ||
+          this.containsFunctionCall(arg.value) ||
+          this.isComputedIntegerValue(arg.value)),
+    );
+    if (safe) return false;
+    const arg = args[boolIndex]!;
+    const named =
+      arg.name === undefined
+        ? undefined
+        : desc.params.find(
+            (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
+          );
+    const name =
+      named?.name ?? desc.params[boolIndex]?.name ?? `IN${boolIndex + 1}`;
+    this.addError(
+      `Argument '${name}' of '${nameUpper}' expects ANY_NUM, got BOOL; arithmetic on BOOL is not allowed`,
+      arg.value.sourceSpan.startLine,
+      arg.value.sourceSpan.startCol,
+      arg.value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** True when `expr` reads a variable of a canonical elementary type. */
+  private containsCanonicalVariable(expr: Expression, scope: Scope): boolean {
+    let found = false;
+    walkAST(expr, (node): boolean | void => {
+      if (found) return false;
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      const type = v.resolvedType;
+      if (type?.typeKind !== "elementary") return;
+      // A plain variable is its declared type; an element/member is resolved
+      const plain =
+        v.fieldAccess.length === 0 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference;
+      const declared =
+        (plain ? this.declaredVariableType(v, scope)?.name : undefined) ??
+        typeNameUtil(type);
+      const upper = declared.toUpperCase();
+      const canonical = canonicalElementaryName(
+        this.subrangeBase(this.aliasBase(upper)),
+      ).toUpperCase();
+      if (canonical === upper) {
+        found = true;
+        return false;
+      }
+    });
+    return found;
+  }
+
+  /** A computed expression of an integer type (not a literal), which codegen casts. */
+  private isComputedIntegerValue(expr: Expression): boolean {
+    const parenthesized = expr.kind === "ParenthesizedExpression";
+    let inner = expr;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    if (inner.kind === "LiteralExpression") return parenthesized;
+    if (
+      inner.kind === "VariableExpression" ||
+      inner.kind === "FunctionCallExpression" ||
+      inner.kind === "UnaryExpression"
+    ) {
+      return false;
+    }
+    const type = inner.resolvedType;
+    return type?.typeKind === "elementary" && this.isIntegerType(type);
+  }
+
+  /** True when `expr` calls a function (a typed result the harmonizer can use). */
+  private containsFunctionCall(expr: Expression): boolean {
+    let found = false;
+    walkAST(expr, (node): boolean | void => {
+      if (found) return false;
+      if (node.kind !== "FunctionCallExpression") return;
+      const type = (node as FunctionCallExpression).resolvedType;
+      if (type?.typeKind !== "elementary") return;
+      const name = typeNameUtil(type).toUpperCase();
+      const canonical = canonicalElementaryName(
+        this.subrangeBase(this.aliasBase(name)),
+      ).toUpperCase();
+      if (canonical === name) {
+        found = true;
+        return false;
+      }
+    });
+    return found;
+  }
+
+  /** The standard function of this name (not a user or library one). */
+  private isStandardFunctionName(name: string): boolean {
+    if (this.findUserFunction(name)) return false;
+    const fn = this.symbolTables.lookupFunction(name);
+    return fn === undefined || fn.libraryName === STD_FUNCTIONS_LIBRARY;
+  }
+
   private refuseEnumOrderingArguments(
     expr: FunctionCallExpression,
     params: ReadonlyArray<{ name: string; constraint: string }>,
@@ -19765,6 +20173,10 @@ export class TypeChecker {
     // Already refused: the arguments are in no parameter order.
     if (this.unboundStdFunctionCalls.has(expr)) return;
     this.refuseEnumOrderingArguments(expr, desc.params);
+    if (this.refusePointerOperandArguments(expr, nameUpper, desc, scope))
+      return;
+    if (this.refuseMixedPointerSelection(expr, nameUpper, scope)) return;
+    if (this.refuseBoolArithmeticCall(expr, nameUpper, desc, scope)) return;
     this.refuseIntegerBitwiseCall(expr, nameUpper);
     this.checkSignedShiftOperand(expr, nameUpper);
 
@@ -20007,13 +20419,23 @@ export class TypeChecker {
     stmt: Extract<Statement, { kind: "CaseStatement" }>,
     scope: Scope,
   ): void {
+    const comparisons = stmt.cases.some((c) =>
+      c.labels.some(
+        (l) =>
+          l.end !== undefined &&
+          (!this.isLiteralLabel(l.start) || !this.isLiteralLabel(l.end)),
+      ),
+    );
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
     for (const c of stmt.cases) {
       for (const label of c.labels) {
         this.markLibraryConstantLabel(label.start, scope);
+        // A range of non-literal bounds lowers to runtime comparisons, not switch
+        if (!comparisons) this.refuseNonConstantCaseLabel(label.start, scope);
         if (label.end !== undefined) {
           this.markLibraryConstantLabel(label.end, scope);
+          if (!comparisons) this.refuseNonConstantCaseLabel(label.end, scope);
         }
         let named =
           !this.isLiteralLabel(label.start) ||
@@ -20069,6 +20491,59 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /**
+   * A CASE label must be a C++ constant expression. A shift or rotate call —
+   * or a constant whose initial value uses one — makes the switch fail g++.
+   */
+  private refuseNonConstantCaseLabel(expr: Expression, scope: Scope): void {
+    const call = this.shiftRotateCallIn(expr, scope, 0);
+    if (call === undefined) return;
+    this.addError(
+      `CASE label is not a constant expression: '${call}' is not a C++ constant`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  private shiftRotateCallIn(
+    expr: Expression,
+    scope: Scope,
+    depth: number,
+  ): string | undefined {
+    if (depth > 32) return undefined;
+    let found: string | undefined;
+    walkAST(expr, (node): boolean | void => {
+      if (found !== undefined) return false;
+      if (node.kind === "FunctionCallExpression") {
+        const name = (node as FunctionCallExpression).functionName;
+        if (SHIFT_ROTATE_FUNCTIONS.has(name.toUpperCase())) {
+          found = name;
+          return false;
+        }
+      }
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      if (
+        v.fieldAccess.length > 0 ||
+        v.subscripts.length > 0 ||
+        v.isDereference
+      ) {
+        return;
+      }
+      const sym = scope.lookup(v.name);
+      if (sym?.kind !== "constant") return;
+      const initial = sym.declaration?.initialValue;
+      if (initial === undefined) return;
+      const inner = this.shiftRotateCallIn(initial, scope, depth + 1);
+      if (inner !== undefined) {
+        found = inner;
+        return false;
+      }
+    });
+    return found;
   }
 
   /** `e` names `sym`, the global a library registered (no declaration hides it). */
