@@ -57,6 +57,15 @@ Run with:
 strucpp counter.st --test test_counter.st
 ```
 
+`--test --json` prints one machine-readable report instead of text (for an IDE): each file's tests with
+`name`, declaration `line`, `status` (`passed`, `failed` or `faulted`), and every failure's line, assertion and
+message; `--list-tests --json` lists the tests without g++ or execution.
+
+A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU compiled from the same sources — the
+`VAR`/`VAR_TEMP` members and the non-public `VAR` sections (`c._count := 5`, `ASSERT_EQ(c._count, 5)`) — as the
+original compiler allows. Normal source code and library FBs keep the usual access rules, as do the input/output
+and VAR_EXTERNAL rules.
+
 ## Test File Syntax
 
 A test file contains an optional SETUP block, an optional TEARDOWN block, and one or more TEST blocks.

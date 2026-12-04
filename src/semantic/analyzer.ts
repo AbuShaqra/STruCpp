@@ -8846,6 +8846,8 @@ export class SemanticAnalyzer {
    */
   /** The dialect a test file was parsed under, for the profiles a refusal names. */
   private testFileDialect: ResolvedDialect | undefined;
+  /** A TEST/SETUP/TEARDOWN body may reach same-project POUs' internal storage, as upstream does. */
+  private testInternalAccess = false;
   /** The test file being analyzed, for names as written in its messages. */
   private testFileSource: { file: string; text: string } | undefined;
 
@@ -8856,6 +8858,7 @@ export class SemanticAnalyzer {
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.errors = [];
     this.warnings = [];
+    this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
     this.testFileSource =
       testFile.source !== undefined
@@ -9458,9 +9461,12 @@ export class SemanticAnalyzer {
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
           const write = writes.has(expr);
+          const internalStorage =
+            found.kind === "internal" && found.library !== true;
           const refused =
             !onMockPath(path) &&
             found.access !== "PUBLIC" &&
+            !(internalStorage && this.testInternalAccess) &&
             !(found.kind === "input" && write) &&
             !(found.kind === "output" && !write);
           if (refused) {
@@ -9956,6 +9962,8 @@ function testMemberOf(
       owner: string;
       kind: "input" | "output" | "inout" | "internal" | "external";
       access?: VarAccess;
+      /** The owner is a library block: its storage never opens to a test. */
+      library?: boolean;
       type: string;
     }
   | undefined {
@@ -9991,6 +9999,7 @@ function testMemberOf(
         kind,
         type: decl.type.name,
         ...(access !== undefined ? { access } : {}),
+        ...(fb.libraryName !== undefined ? { library: true } : {}),
       };
     }
     const lib = (
@@ -10010,6 +10019,7 @@ function testMemberOf(
         kind: lib.kind,
         type: lib.hit.declaration.type.name,
         ...(lib.hit.access !== undefined ? { access: lib.hit.access } : {}),
+        ...(fb.libraryName !== undefined ? { library: true } : {}),
       };
     }
     current = fb.declaration.extends;
