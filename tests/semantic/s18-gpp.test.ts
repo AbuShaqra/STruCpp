@@ -250,7 +250,9 @@ END_PROGRAM
     "__XWORD gives a 64-bit address, which INT cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT";
   it.each(POINTER_MODES)("is the address-store error (%s)", (_m, o) => {
     const { errors } = diagnostics(SRC, o);
-    expect(errors).toEqual([MSG, MSG]);
+    const pointer =
+      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got POINTER TO LINT";
+    expect(errors).toEqual([pointer, MSG, pointer, MSG]);
   });
 
   it("leaves an __XWORD variable plus an integer as before", () => {

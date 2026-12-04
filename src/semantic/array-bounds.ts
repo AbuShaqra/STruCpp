@@ -14,15 +14,57 @@
 
 import type {
   CompilationUnit,
+  EnumDefinition,
   Expression,
+  FunctionCallExpression,
   SubrangeDefinition,
   TypeReference,
   VarBlock,
+  VariableExpression,
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { integerTypeRange } from "../literal-utils.js";
+
+/** A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name. */
+function shiftRotateCall(
+  expr: Expression,
+  initializerOf: (name: string) => Expression | undefined,
+  depth = 0,
+): string | undefined {
+  if (depth > 32) return undefined;
+  let found: string | undefined;
+  walkAST(expr, (node): boolean => {
+    if (found !== undefined) return false;
+    if (node.kind === "FunctionCallExpression") {
+      const name = (node as FunctionCallExpression).functionName;
+      if (["SHL", "SHR", "ROL", "ROR"].includes(name.toUpperCase())) {
+        found = name;
+        return false;
+      }
+      return true;
+    }
+    if (node.kind !== "VariableExpression") return true;
+    const v = node as VariableExpression;
+    if (
+      v.fieldAccess.length > 0 ||
+      v.subscripts.length > 0 ||
+      v.isDereference
+    ) {
+      return true;
+    }
+    const initial = initializerOf(v.name);
+    if (initial === undefined) return true;
+    const inner = shiftRotateCall(initial, initializerOf, depth + 1);
+    if (inner !== undefined) {
+      found = inner;
+      return false;
+    }
+    return true;
+  });
+  return found;
+}
 
 /**
  * A value, or the name that is not a constant (`shared`: a library constant
@@ -639,6 +681,45 @@ export function resolveArrayBounds(
       });
     }
   };
+  /** A file-level VAR_GLOBAL CONSTANT's initial value, an enum value may name it. */
+  const globalConstantInitializer = (name: string): Expression | undefined => {
+    const upper = name.toUpperCase();
+    for (const block of unit.globalVarBlocks) {
+      if (!block.isConstant) continue;
+      for (const decl of block.declarations) {
+        if (decl.names.some((n) => n.toUpperCase() === upper)) {
+          return decl.initialValue;
+        }
+      }
+    }
+    return undefined;
+  };
+  const reportedEnumValue = new Set<string>();
+  const checkEnum = (def: EnumDefinition, where: string): void => {
+    for (const member of def.members) {
+      if (member.value === undefined) continue;
+      resolver.usedLibrary = false;
+      const result = resolver.evaluate(member.value);
+      if (
+        "value" in result &&
+        resolver.usedLibrary &&
+        Number.isSafeInteger(result.value)
+      ) {
+        member.value = literal(member.value, result.value);
+        continue;
+      }
+      // A shift/rotate call (directly or through a constant) is no C++ constant
+      const call = shiftRotateCall(member.value, globalConstantInitializer);
+      if (call !== undefined) {
+        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${call}' is not a C++ constant`;
+        const span = member.value.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+        if (reportedEnumValue.has(key)) continue;
+        reportedEnumValue.add(key);
+        errors.push(diagnostic(member.value, message));
+      }
+    }
+  };
   const visit = (root: Parameters<typeof walkAST>[0]): void => {
     walkAST(root, (node) => {
       if (node.kind === "TypeReference") {
@@ -646,6 +727,9 @@ export function resolveArrayBounds(
         stringLength(node as TypeReference);
         const def = (node as TypeReference).inlineDefinition;
         if (def?.kind === "SubrangeDefinition") subrange(def);
+        if (def?.kind === "EnumDefinition") {
+          checkEnum(def, "an inline enumeration");
+        }
       }
     });
   };
@@ -657,18 +741,7 @@ export function resolveArrayBounds(
     // An enumeration value naming a library constant: its value, as the C++
     // enumerator needs a constant expression
     if (def.kind === "EnumDefinition") {
-      for (const member of def.members) {
-        if (member.value === undefined) continue;
-        resolver.usedLibrary = false;
-        const result = resolver.evaluate(member.value);
-        if (
-          "value" in result &&
-          resolver.usedLibrary &&
-          Number.isSafeInteger(result.value)
-        ) {
-          member.value = literal(member.value, result.value);
-        }
-      }
+      checkEnum(def, `enumeration '${type.name}'`);
     }
     if (def.kind === "ArrayDefinition") {
       for (const dim of def.dimensions) {
