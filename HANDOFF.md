@@ -11,18 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-03)
 
-- **`development`:** last code change `ce0cf22c` (S18 batch E, #251); the TC Toolkit 0.12.0 release bundles batch
-  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250).
-- **Current work: S18, next item F; no branch is open (2026-12-03).** A (#241), B (#242), C (#247), D (#249) and
-  E (#251) are merged. D also carries the batch C review follow-ups (literal sizing, unused-FB gating, library
-  subranges, chained METHOD-result receivers, STRING `LIMIT`, temporal logical operands in initial values,
-  full-shape signatures). E widens a constant shift in a constant subexpression that leaves DINT, and one stored
-  into REAL, and reports a non-constant index in the FB_init order check as possibly stale. Reviewer rounds are
-  required for every task and for their follow-ups (see How work is done here). Suites: D 8927 passed, E 8938
-  passed; only the box-only failures in Traps.
+- **`development`:** last code change `2215da34` (S18 batch F, #253); the TC Toolkit 0.12.0 release bundles batch
+  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250, #252).
+- **Current work: S18, next item G; no branch is open (2026-12-04).** A (#241), B (#242), C (#247), D (#249),
+  E (#251) and F (#253) are merged. F refuses pointer operands of MAX/MIN/LIMIT/comparisons/ABS/NEG, SEL/MUX of
+  mixed direct pointers, arithmetic function forms of BOOL that codegen cannot convert, and shift/rotate calls in
+  enum values and CASE labels. Reviewer rounds are required for every task and for their follow-ups (see How work
+  is done here). Suites: D 8927, E 8938, F 8973 passed; only the box-only failures in Traps.
   - Left, in this order:
-    - **F** — passes the check, fails g++: MAX/MIN of POINTER TO; `ADD(b, 1)` of a BOOL; ROL in enum values and
-      CASE labels.
     - **G** — checks, messages and limits (about 9): comparison width in function forms, subrange operands, `REF`
       of a global reference, REAL→DINT narrowing, FB_init order wording, library argument/slot spellings, a
       library STRUCT EXTENDS with a renamed field, typed-`p^` cost.
@@ -31,7 +27,11 @@ This file is the summary; that file is the detail.
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
     overlap; a prior-store warning can fire when the reader's own wildcard store overwrites the earlier store.
-  - Re-probe F–G on `development` `ce0cf22c` before starting them.
+    From F, not yet covered: `ADR(...)`/address operands of ABS/MAX, SEL/MUX of pointer types whose C++ types
+    agree but names differ beyond canonical aliases (DWORD/UDINT, pointer-to-array bounds, alias members), a CASE
+    lowered to comparisons by a library-constant label, a POU-local constant in an inline enum, and pointer
+    operands of shift/rotate/bitwise functions.
+  - Re-probe G on `development` `2215da34` before starting it.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
