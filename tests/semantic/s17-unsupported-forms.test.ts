@@ -135,11 +135,19 @@ END_PROGRAM`;
     ]);
   });
 
-  it("a renamed field and a UNION are refused; an archive without fields as before", () => {
+  it("a renamed field builds and a UNION is refused; an archive without fields as before", () => {
     const lib = library(LIB, "lsx");
-    expect(run(SOURCE("LR"), {}, [lib]).errors[0]).toBe(
-      "STRUCT 'MS' cannot extend 'LR', a STRUCT from a library with a field renamed in C++: not supported yet",
+    const renamed = run(
+      `TYPE MS EXTENDS LR : STRUCT c : INT := 7; END_STRUCT; END_TYPE
+PROGRAM MAIN
+VAR s : MS; r : DINT; END_VAR
+r := s.lin.v + s.c;
+END_PROGRAM`,
+      {},
+      [lib],
     );
+    expect(renamed.errors).toEqual([]);
+    expect(renamed.cpp).toContain("LIN LIN_ = LR{}.LIN_;");
     expect(run(SOURCE("LU"), {}, [lib]).errors[0]).toBe(
       "STRUCT 'MS' cannot extend 'LU', a UNION from a library: the base must be a STRUCT",
     );

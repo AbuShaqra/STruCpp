@@ -578,7 +578,7 @@ END_PROGRAM`;
     const lib = library("s16b-inherited", LIB_INHERITED);
     const l2 = lib.manifest.functionBlocks.find((f) => f.name === "FB_L2")!;
     // Not renamed: the base METHOD is called through FB_L
-    expect(l2.outputs.find((v) => v.name === "TWICE")?.cppName).toBeUndefined();
+    expect(l2.outputs.find((v) => v.name === "Twice")?.cppName).toBeUndefined();
     expect(build(USER_DERIVED, PROGRAM_MAIN(V8), [lib])).toBe(
       "32 24 16 908 900 8 6 9",
     );
@@ -624,7 +624,7 @@ END_METHOD
 END_FUNCTION_BLOCK`,
     );
     const l = lib.manifest.functionBlocks.find((f) => f.name === "FB_L")!;
-    expect(l.inputs.find((v) => v.name === "GO")?.cppName).toBe("GO_");
+    expect(l.inputs.find((v) => v.name === "Go")?.cppName).toBe("GO_");
     expect(
       build(
         `FUNCTION_BLOCK FB_U EXTENDS FB_L

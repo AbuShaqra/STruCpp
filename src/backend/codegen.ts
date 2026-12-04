@@ -10139,9 +10139,14 @@ export class CodeGenerator {
       }
       return this.renderInOutBound(operand);
     }
-    if (what === "ADR") {
+    if (
+      what === "ADR" ||
+      (what === "REF" &&
+        operand.kind === "VariableExpression" &&
+        this.isPlainGlobalReference(operand))
+    ) {
       const lvalue = this.generateLvalue(operand);
-      // `ADR(r)` of a global REFERENCE TO: the object it is bound to
+      // ADR(r) or REF(r) of a global REFERENCE TO: the object it is bound to
       return operand.kind === "VariableExpression" &&
         this.isPlainGlobalReference(operand)
         ? this.refTarget(lvalue, operand.name, operand)
@@ -10266,7 +10271,8 @@ export class CodeGenerator {
       expr.subscripts.length === 0 &&
       (expr.accessChain?.length ?? 0) === 0 &&
       this.inheritedMemberTypeName(upper) === undefined &&
-      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+      (this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(this.namespaceGlobalTypeRef(upper)?.name))
     );
   }
 
@@ -10274,7 +10280,10 @@ export class CodeGenerator {
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     return (
-      this.currentScopeVarRefKinds.get(upper) === "reference_to" &&
+      (this.currentScopeVarRefKinds.get(upper) === "reference_to" ||
+        this.isReferenceToAliasName(
+          this.currentScopeVarTypeRefs.get(upper)?.name,
+        )) &&
       !this.isCurrentFunctionResult(upper) &&
       !expr.isDereference &&
       expr.fieldAccess.length === 0 &&
@@ -16506,6 +16515,11 @@ export class CodeGenerator {
 
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAliasName(name: string | undefined): boolean {
+    return this.referenceToAliasBase(name) !== undefined;
+  }
+
+  /** The type a TYPE alias (through aliases) of a REFERENCE TO refers to. */
+  private referenceToAliasBase(name: string | undefined): string | undefined {
     let upper = name?.toUpperCase();
     for (
       let depth = 0;
@@ -16515,12 +16529,12 @@ export class CodeGenerator {
       const def = this.ast.types.find(
         (t) => t.name.toUpperCase() === upper,
       )?.definition;
-      if (def?.kind !== "TypeReference") return false;
-      if (def.referenceKind === "reference_to") return true;
-      if ((def.referenceKind ?? "none") !== "none") return false;
+      if (def?.kind !== "TypeReference") return undefined;
+      if (def.referenceKind === "reference_to") return def.name;
+      if ((def.referenceKind ?? "none") !== "none") return undefined;
       upper = def.name.toUpperCase();
     }
-    return false;
+    return undefined;
   }
 
   /**

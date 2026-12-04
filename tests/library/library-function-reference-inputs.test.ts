@@ -44,14 +44,14 @@ describe("library FUNCTION REFERENCE TO inputs", () => {
     const fn = lib().manifest.functions.find((f) => f.name === "BUMP")!;
     expect(fn.parameters).toEqual([
       {
-        name: "R",
+        name: "r",
         type: "INT",
         direction: "input",
         referenceKind: "reference_to",
       },
-      { name: "D", type: "INT", direction: "input" },
+      { name: "d", type: "INT", direction: "input" },
       {
-        name: "P",
+        name: "p",
         type: "INT",
         direction: "input",
         referenceKind: "pointer_to",

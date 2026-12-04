@@ -482,7 +482,7 @@ END_PROGRAM
       expect(diags(viaPointer, pointers(options))).toEqual({
         errors: [],
         warnings: [
-          "23:12: The FB_init of 'rd' reads 'g' before the FB_init of 'w', declared after it, stores into it: FB_init runs in declaration order",
+          "23:12: The FB_init of 'rd' may read 'g' through a pointer or reference (or a type it cannot resolve) before the FB_init of 'w', declared after it, stores into it: the read may be stale",
         ],
       });
     }

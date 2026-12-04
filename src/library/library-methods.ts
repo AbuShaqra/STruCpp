@@ -91,6 +91,19 @@ function withCppName(
   }
 }
 
+/** Set each parsed parameter name to the spelling its manifest entry records. */
+function respellParameters(
+  method: MethodDeclaration,
+  params: ReadonlyArray<{ name: string }>,
+): void {
+  const spelling = new Map(params.map((p) => [p.name.toUpperCase(), p.name]));
+  for (const block of method.varBlocks) {
+    for (const decl of block.declarations) {
+      decl.names = decl.names.map((n) => spelling.get(n.toUpperCase()) ?? n);
+    }
+  }
+}
+
 /** The ST text of a method prototype from its manifest entry. */
 function methodSource(m: LibraryMethodEntry): string {
   const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
@@ -142,6 +155,7 @@ export function libraryInterfaceDeclaration(
     if (declared === undefined) return undefined;
     declared.methods.forEach((method, i) => {
       applyElementLengths(method.varBlocks, itf.methods[i]?.parameters ?? []);
+      respellParameters(method, itf.methods[i]?.parameters ?? []);
       withCppName(method, itf.methods[i]);
     });
     if (stringDefaultLength !== undefined) {
@@ -173,6 +187,7 @@ export function libraryMethodDeclarations(
     const declared = buildAST(parsed.cst).functionBlocks[0]?.methods;
     declared?.forEach((method, i) => {
       applyElementLengths(method.varBlocks, fb.methods?.[i]?.parameters ?? []);
+      respellParameters(method, fb.methods?.[i]?.parameters ?? []);
       withCppName(method, fb.methods?.[i]);
     });
     if (declared !== undefined && stringDefaultLength !== undefined) {
@@ -216,6 +231,16 @@ export function libraryFunctionDeclaration(
     const declared = buildAST(parsed.cst).functions[0];
     if (declared !== undefined) {
       applyElementLengths(declared.varBlocks, fn.parameters);
+      for (const block of declared.varBlocks) {
+        for (const decl of block.declarations) {
+          decl.names = decl.names.map(
+            (n) =>
+              fn.parameters.find(
+                (p) => p.name.toUpperCase() === n.toUpperCase(),
+              )?.name ?? n,
+          );
+        }
+      }
     }
     if (declared !== undefined && stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared, stringDefaultLength);

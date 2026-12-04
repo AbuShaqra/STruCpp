@@ -1260,7 +1260,7 @@ function recoverInOutLengths(
   if (strings.length === 0) return false;
   const lengths: Array<number | string | undefined> = [];
   for (const p of strings) {
-    const member = p.cppName ?? p.name;
+    const member = p.cppName ?? p.name.toUpperCase();
     if (!/^[A-Za-z_]\w*$/.test(member)) return false;
     const found = [
       ...header.matchAll(
