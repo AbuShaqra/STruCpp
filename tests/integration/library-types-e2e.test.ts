@@ -493,13 +493,13 @@ END_PROGRAM
       loadStlibArchive(JSON.parse(JSON.stringify(lib.archive))),
     ];
     expect(compile(src, { libraries }).warnings.map((w) => w.message)).toEqual([
-      "VAR_IN_OUT 'IO' is not assigned in this call; the call keeps the binding of the previous call",
+      "VAR_IN_OUT 'io' is not assigned in this call; the call keeps the binding of the previous call",
     ]);
     expect(
       compile(src, { libraries, dialect: "iec-3" }).errors.map(
         (e) => e.message,
       ),
-    ).toEqual(["VAR_IN_OUT 'IO' is not assigned in this call"]);
+    ).toEqual(["VAR_IN_OUT 'io' is not assigned in this call"]);
   });
 
   it("keeps a library constant in an alias default from a consumer's own name", () => {

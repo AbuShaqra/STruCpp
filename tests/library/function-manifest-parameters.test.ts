@@ -69,10 +69,10 @@ describe("library manifest: FUNCTION parameters", () => {
 
   it("keeps inputs, in-outs and outputs in declaration order", () => {
     expect(paramsOf("ALL_DIRS")).toEqual([
-      { name: "A", direction: "input" },
-      { name: "B", direction: "input" },
-      { name: "IO", direction: "inout" },
-      { name: "Q", direction: "output" },
+      { name: "a", direction: "input" },
+      { name: "b", direction: "input" },
+      { name: "io", direction: "inout" },
+      { name: "q", direction: "output" },
     ]);
   });
 

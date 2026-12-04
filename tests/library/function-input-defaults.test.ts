@@ -67,11 +67,11 @@ describe("library manifest: VAR_INPUT initial values", () => {
       "DEFAULTS",
     );
     const byName = Object.fromEntries(params.map((p) => [p.name, p]));
-    // Manifest normalizes parameter names to upper case.
-    expect(byName.A!.initialValue).toBe("-1");
-    expect(byName.B!.initialValue).toBe("TRUE");
-    expect(byName.C!.initialValue).toBe("T#100MS"); // time literals normalize upper-case
-    expect(byName.D!.initialValue).toBe("3.14");
+    // Manifest keeps the declared spelling; time literals normalize upper-case.
+    expect(byName.a!.initialValue).toBe("-1");
+    expect(byName.b!.initialValue).toBe("TRUE");
+    expect(byName.c!.initialValue).toBe("T#100MS");
+    expect(byName.d!.initialValue).toBe("3.14");
   });
 
   it("preserves initialValue when reloaded from a serialized .stlib (round-trip)", () => {
@@ -99,8 +99,8 @@ describe("library manifest: VAR_INPUT initial values", () => {
     const byName = Object.fromEntries(
       fn.parameters.map((p: { name: string }) => [p.name, p]),
     );
-    expect("initialValue" in byName.X).toBe(false);
-    expect(byName.Y.initialValue).toBe("7");
+    expect("initialValue" in byName.x).toBe(false);
+    expect(byName.y.initialValue).toBe("7");
   });
 
   it("captures defaults from CODESYS-importer-style ST (same compileStlib path)", () => {
@@ -121,7 +121,7 @@ describe("library manifest: VAR_INPUT initial values", () => {
     );
     const byName = Object.fromEntries(params.map((p) => [p.name, p]));
     expect("initialValue" in byName.IN!).toBe(false);
-    expect(byName.SIGN!.initialValue).toBe("255");
-    expect(byName.HIGH!.initialValue).toBe("10.0");
+    expect(byName.sign!.initialValue).toBe("255");
+    expect(byName.high!.initialValue).toBe("10.0");
   });
 });

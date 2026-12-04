@@ -1380,7 +1380,7 @@ export function generateDebugTable(
     v.cppName ??
     (symbolTables.lookupFunctionBlock(ownerTypeName.toUpperCase())
       ?.libraryName !== undefined
-      ? libraryCppName(v.name, v.declaration.type, ownerTypeName)
+      ? libraryCppName(v.name.toUpperCase(), v.declaration.type, ownerTypeName)
       : memberCppName(v.name, v.declaration.type, ownerTypeName));
 
   /** A library's member or field none recorded renamed: this unit's scopes do not rename it. */

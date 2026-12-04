@@ -81,9 +81,9 @@ describe("library members keep their reference kind", () => {
       (f) => f.name === "REFUSER",
     )!;
     const byName = Object.fromEntries(fb.inputs.map((v) => [v.name, v]));
-    expect(byName["R"]!.referenceKind).toBe("ref_to");
-    expect(byName["RR"]!.referenceChain).toEqual(["ref_to", "ref_to"]);
-    expect(byName["PA"]!.elementReferenceChain).toEqual(["pointer_to"]);
+    expect(byName["r"]!.referenceKind).toBe("ref_to");
+    expect(byName["rr"]!.referenceChain).toEqual(["ref_to", "ref_to"]);
+    expect(byName["pa"]!.elementReferenceChain).toEqual(["pointer_to"]);
   });
 
   it("leaves every library reference member out of the debug table", () => {

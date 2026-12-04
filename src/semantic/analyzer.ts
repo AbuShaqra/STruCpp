@@ -1504,7 +1504,7 @@ export class SemanticAnalyzer {
       const isStruct = libraryType.resolvedType?.typeKind === "struct";
       return isStruct ? LIBRARY_STRUCT : "a type from a library";
     };
-    // A library STRUCT whose archive records its fields, none renamed in C++
+    // A library STRUCT whose archive records its fields
     const libraryStruct = (upper: string): TypeDeclaration | undefined => {
       if (
         named(ast.functionBlocks, upper) ||
@@ -1520,9 +1520,7 @@ export class SemanticAnalyzer {
         def?.kind !== "StructDefinition" ||
         def.isUnion === true ||
         def.fields.length === 0 ||
-        def.fields.some(
-          (f) => f.libraryCppName !== undefined || f.names.length !== 1,
-        )
+        def.fields.some((f) => f.names.length !== 1)
       ) {
         return undefined;
       }

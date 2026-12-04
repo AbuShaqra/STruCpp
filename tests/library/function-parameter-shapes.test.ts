@@ -57,35 +57,35 @@ describe("library FUNCTION parameter shapes", () => {
     expect(manifest.parameterShapes).toBe(true);
     const params = manifest.functions[0]!.parameters;
     const byName = (n: string) => params.find((p) => p.name === n);
-    expect(byName("P")).toMatchObject({
+    expect(byName("p")).toMatchObject({
       type: "INT",
       referenceKind: "pointer_to",
     });
-    expect(byName("R")).toMatchObject({
+    expect(byName("r")).toMatchObject({
       type: "DINT",
       referenceKind: "ref_to",
     });
-    expect(byName("PP")).toMatchObject({
+    expect(byName("pp")).toMatchObject({
       type: "BYTE",
       referenceKind: "pointer_to",
       referenceChain: ["pointer_to", "pointer_to"],
     });
-    expect(byName("A")).toMatchObject({
+    expect(byName("a")).toMatchObject({
       arrayDimensions: [{ start: 0, end: 3 }],
       elementTypeName: "INT",
     });
-    expect(byName("AP")).toMatchObject({
+    expect(byName("ap")).toMatchObject({
       arrayDimensions: [{ start: 1, end: 2 }],
       elementReferenceChain: ["pointer_to"],
     });
-    expect(byName("RR")).toEqual({
-      name: "RR",
+    expect(byName("rr")).toEqual({
+      name: "rr",
       type: "INT",
       direction: "input",
       referenceKind: "reference_to",
     });
-    expect(byName("D")).toEqual({
-      name: "D",
+    expect(byName("d")).toEqual({
+      name: "d",
       type: "DWORD",
       direction: "input",
     });
@@ -114,14 +114,14 @@ describe("library FUNCTION parameter shapes", () => {
     const archive = loadStlibArchive(old);
     const byName = (n: string) =>
       archive.manifest.functions[0]!.parameters.find((p) => p.name === n);
-    expect(byName("RR")?.referenceKind).toBe("reference_to");
-    expect(byName("P")?.referenceKind).toBe("pointer_to");
-    expect(byName("R")?.referenceKind).toBe("ref_to");
-    expect(byName("PP")).toMatchObject({
+    expect(byName("rr")?.referenceKind).toBe("reference_to");
+    expect(byName("p")?.referenceKind).toBe("pointer_to");
+    expect(byName("r")?.referenceKind).toBe("ref_to");
+    expect(byName("pp")).toMatchObject({
       referenceKind: "pointer_to",
       referenceChain: ["pointer_to", "pointer_to"],
     });
-    expect(byName("D")?.referenceKind).toBeUndefined();
+    expect(byName("d")?.referenceKind).toBeUndefined();
     const opts = { features: FEATURES, libraries: [archive] };
     expect(analyze(CALL("0"), opts).errors).toEqual([]);
     expect(analyze(CALL("ADR(x)"), opts).errors.map((e) => e.message)).toEqual([
@@ -248,7 +248,7 @@ END_PROGRAM
       ).errors.map((e) => e.message);
     expect(call("lw")).toEqual([]);
     expect(call("dw")).toEqual([
-      "The output 'PO' gives a 64-bit address, which DWORD cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT",
+      "The output 'po' gives a 64-bit address, which DWORD cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT",
     ]);
   });
 });

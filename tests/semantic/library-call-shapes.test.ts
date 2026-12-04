@@ -67,7 +67,7 @@ const library = (): StlibArchive => {
   return JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
 };
 
-/** `message` with the parameter it names as the source declares it (lower case): a library keeps its manifest's spelling. */
+/** `message` with the parameter it names as the source declares it (lower case). */
 const declared = (message: string): string =>
   message.replace(
     /'([A-Z][A-Z0-9_]*)'/,
@@ -139,7 +139,7 @@ describe("an ARRAY output or in/out bound to a variable of another shape", () =>
     for (const [vars, body, message] of cases) {
       const [local, lib] = errors(vars, body);
       expect(local, body).toContain(declared(message));
-      expect(lib, body).toContain(message);
+      expect(lib, body).toContain(declared(message));
     }
   });
 
@@ -164,7 +164,7 @@ describe("an ARRAY output or in/out bound to a variable of another shape", () =>
 describe("a POINTER TO output bound by position or of a library METHOD", () => {
   it("is refused into a narrow integer by position, as by name", () => {
     const message =
-      "The output 'O' gives a 64-bit address, which INT cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT";
+      "The output 'o' gives a 64-bit address, which INT cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT";
     expect(errors("i : INT;", "n := F_P(x, i);")).toEqual([
       [declared(message)],
       [message],
@@ -305,12 +305,12 @@ END_FUNCTION_BLOCK
     const fn = loadStlibArchive(old).manifest.functions[0]!;
     expect(fn.prototypeShapes).toBeUndefined();
     expect(fn.parameters.map((p) => [p.name, p.referenceKind])).toEqual([
-      ["S", undefined],
-      ["PS", "pointer_to"],
-      ["A", undefined],
-      ["SA", undefined],
-      ["V", undefined],
-      ["IO", undefined],
+      ["s", undefined],
+      ["ps", "pointer_to"],
+      ["a", undefined],
+      ["sa", undefined],
+      ["v", undefined],
+      ["io", undefined],
     ]);
     expect(fn.parameters.some((p) => p.maxLength !== undefined)).toBe(false);
     expect(fn.parameters.some((p) => p.arrayDimensions !== undefined)).toBe(
@@ -464,13 +464,13 @@ END_FUNCTION_BLOCK
     const message =
       "VAR_IN_OUT 'A' of type ARRAY[0..1] OF UINT cannot be bound to a variable of type ARRAY[0..1] OF WORD";
     expect(local).toContain(declared(message));
-    expect(lib).toContain(message);
+    expect(lib).toContain(declared(message));
     expect(
       both("arr : ARRAY[0..1] OF UDINT;", "n := FO(o => arr);", {
         strict: true,
       })[1],
     ).toContain(
-      "VAR_OUTPUT 'O' of type ARRAY[0..1] OF DWORD cannot be bound to a variable of type ARRAY[0..1] OF UDINT",
+      "VAR_OUTPUT 'o' of type ARRAY[0..1] OF DWORD cannot be bound to a variable of type ARRAY[0..1] OF UDINT",
     );
     // Another storage is refused in every mode.
     expect(both("arr : ARRAY[0..1] OF INT;", "n := FX(arr);")).toEqual([
@@ -478,7 +478,7 @@ END_FUNCTION_BLOCK
         "VAR_IN_OUT 'a' of type ARRAY[0..1] OF UINT cannot be bound to a variable of type ARRAY[0..1] OF INT",
       ],
       [
-        "VAR_IN_OUT 'A' of type ARRAY[0..1] OF UINT cannot be bound to a variable of type ARRAY[0..1] OF INT",
+        "VAR_IN_OUT 'a' of type ARRAY[0..1] OF UINT cannot be bound to a variable of type ARRAY[0..1] OF INT",
       ],
     ]);
   });
@@ -509,8 +509,8 @@ END_FUNCTION_BLOCK
       "n := f.M(arr4) + f.MO(a => arr4);",
     );
     expect(lib).toEqual([
-      "VAR_IN_OUT 'A' of type ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..3] OF INT",
-      "VAR_OUTPUT 'A' of type ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..3] OF INT",
+      "VAR_IN_OUT 'a' of type ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..3] OF INT",
+      "VAR_OUTPUT 'a' of type ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..3] OF INT",
     ]);
   });
 
@@ -608,8 +608,8 @@ END_FUNCTION_BLOCK
       ["n := fb.M(5);", "Q"],
       ["n := fa[1].M(lw);", "Q"],
     ]) {
-      // The program declares a variable p: the library's input P is spelled so too
-      const shown = name === "P" ? "p" : name!;
+      // Both the local and the library declaration keep the declared spelling
+      const shown = name!.toLowerCase();
       expect(both("", body!), body).toEqual([
         [refusal(name!.toLowerCase())],
         [refusal(shown)],
@@ -645,7 +645,7 @@ END_FUNCTION_BLOCK
       "VAR_IN_OUT 'A' of type ARRAY[0..1] OF POINTER TO INT cannot be bound to a variable of type ARRAY[0..1] OF POINTER TO DINT";
     expect(
       both("arr : ARRAY[0..1] OF POINTER TO DINT;", "n := FA(arr);"),
-    ).toEqual([[declared(message)], [message]]);
+    ).toEqual([[declared(message)], [declared(message)]]);
     // An older archive without the target: refused rather than left to g++.
     expect(
       both("arr : ARRAY[0..1] OF POINTER TO DINT;", "n := FA(arr);", true)[1],

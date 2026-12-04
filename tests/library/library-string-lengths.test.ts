@@ -119,9 +119,9 @@ describe("library STRING lengths in the manifest", () => {
     const m = library(["+string_default_80"]).manifest;
     const fb = m.functionBlocks.find((f) => f.name === "FB_LIB")!;
     expect(fb.inputs.map((v) => [v.name, v.maxLength])).toEqual([
-      ["SIN20", 20],
-      ["SIN254", 254],
-      ["SINPLAIN", undefined],
+      ["sIn20", 20],
+      ["sIn254", 254],
+      ["sInPlain", undefined],
     ]);
     expect(fb.outputs[0]?.maxLength).toBe(20);
     expect(fb.locals?.[0]?.maxLength).toBe(200);
@@ -137,12 +137,12 @@ describe("library STRING lengths in the manifest", () => {
       { name: "GLONG", type: "STRING", maxLength: 254 },
     ]);
     const params = m.functions.find((f) => f.name === "F_LENS")!.parameters;
-    expect(params.find((p) => p.name === "ARR")).toMatchObject({
+    expect(params.find((p) => p.name === "arr")).toMatchObject({
       type: "__VLA_1D_STRING",
       elementMaxLength: 10,
     });
-    expect(params.find((p) => p.name === "SIN")?.maxLength).toBe(12);
-    for (const name of ["PIN", "POUT"]) {
+    expect(params.find((p) => p.name === "sIn")?.maxLength).toBe(12);
+    for (const name of ["pIn", "pOut"]) {
       expect(params.find((p) => p.name === name)).toMatchObject({
         type: "STRING",
         referenceKind: "pointer_to",
@@ -222,8 +222,8 @@ END_FUNCTION_BLOCK
     );
     expect(lib.errors).toEqual([]);
     expect(lib.archive.manifest.functionBlocks[0]?.inputs).toEqual([
-      { name: "S", type: "STRING", maxLength: "STRING_LENGTH" },
-      { name: "T", type: "STRING", maxLength: "SHORT_LENGTH" },
+      { name: "s", type: "STRING", maxLength: "STRING_LENGTH" },
+      { name: "t", type: "STRING", maxLength: "SHORT_LENGTH" },
     ]);
     const d = debug("PROGRAM Main\nVAR fb : FB_C; END_VAR\nEND_PROGRAM\n", {
       libraries: [loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)))],
@@ -452,9 +452,9 @@ describe("an archive written without parameterShapes", () => {
       (f) => f.name === "F_R",
     )!.parameters;
     expect(params.map((p) => [p.name, p.referenceKind])).toEqual([
-      ["R", "reference_to"],
-      ["I", undefined],
-      ["P", "pointer_to"],
+      ["r", "reference_to"],
+      ["i", undefined],
+      ["p", "pointer_to"],
     ]);
     const errors = (call: string): string[] =>
       compile(

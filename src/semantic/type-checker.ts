@@ -864,6 +864,21 @@ const POINTER_OPERAND_FUNCTIONS: ReadonlySet<string> = new Set([
   "NEG",
 ]);
 
+/** Comparison and selection functions whose untyped operands take a wider operand's width. */
+const FUNCTION_COMPARISON_FUNCTIONS: ReadonlySet<string> = new Set([
+  "EQ",
+  "NE",
+  "GT",
+  "GE",
+  "LT",
+  "LE",
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "SEL",
+  "MUX",
+]);
+
 /** Shift and rotate functions, which no C++ constant expression can use. */
 const SHIFT_ROTATE_FUNCTIONS: ReadonlySet<string> = new Set([
   "SHL",
@@ -3131,9 +3146,34 @@ export class TypeChecker {
           return undefined;
         }
         if (operandType) {
+          // REF of a REFERENCE TO takes the referent, as ADR does; a TYPE
+          // alias (`TYPE MR : REFERENCE TO INT`) declares the same levels
+          const declaredShape =
+            expr.operand.kind === "VariableExpression"
+              ? this.declaredReferenceShape(expr.operand, scope)
+              : undefined;
+          const shape =
+            declaredShape !== undefined && declaredShape.chain.length === 0
+              ? this.aliasExpandedShape(declaredShape)
+              : declaredShape;
+          const levels =
+            shape === undefined
+              ? []
+              : shape.chain[0] === "reference_to"
+                ? shape.chain.slice(1)
+                : shape.chain;
+          const target =
+            shape !== undefined && shape.chain.length > 0
+              ? levels.length > 0
+                ? this.referenceShapeType({ ...shape, chain: levels })
+                : this.resolveNamedType(shape.base)
+              : operandType.typeKind === "reference" &&
+                  (operandType as ReferenceType).isImplicitDeref === true
+                ? (operandType as ReferenceType).referencedType
+                : operandType;
           const refType: ReferenceType = {
             typeKind: "reference",
-            referencedType: operandType,
+            referencedType: target,
             isImplicitDeref: false,
           };
           expr.resolvedType = refType;
@@ -3792,6 +3832,8 @@ export class TypeChecker {
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
       // `p^.x` with `p : POINTER TO FB`: the block x is checked a member of
       let pointee: string | undefined;
+      // The non-elementary pointer target of the last field step (`h.ps^`)
+      let fieldPointee: string | undefined;
       for (const [index, step] of expr.accessChain.entries()) {
         if (pointee !== undefined && step.kind === "field") {
           this.refuseInternalMember(
@@ -3829,6 +3871,21 @@ export class TypeChecker {
         if (step.kind === "field") {
           if (this.isUnionStorageType(currentTypeName)) inUnion = true;
           // Resolve struct/FB field (local AST + dependency-library FB members)
+          const fieldDecl = resolveFieldDeclaration(
+            currentTypeName,
+            step.name,
+            this.ast,
+          );
+          // A pointer member (`h.ps^`): the non-elementary target of its type
+          fieldPointee =
+            fieldDecl !== undefined &&
+            (fieldDecl.type.referenceKind === "pointer_to" ||
+              fieldDecl.type.referenceKind === "ref_to") &&
+            (fieldDecl.type.referenceChain?.length ?? 1) === 1 &&
+            fieldDecl.type.arrayDimensions === undefined &&
+            ELEMENTARY_TYPES[this.aliasBase(fieldDecl.type.name)] === undefined
+              ? this.aliasBase(fieldDecl.type.name)
+              : undefined;
           const fieldType =
             this.resolveFieldTypeAnywhere(currentTypeName, step.name) ??
             this.numericPropertyType(currentTypeName, step.name);
@@ -3901,13 +3958,33 @@ export class TypeChecker {
           } else {
             // `q^` with `q : PI` and `TYPE PI : POINTER TO INT`: the target type,
             // as the last step only (a member reached past it keeps no reference shape).
+            // An inline `POINTER TO S` also types the fields after `^` (`ps^.di`);
+            // an alias keeps the development behaviour for them.
             const last = step === expr.accessChain[expr.accessChain.length - 1];
+            const declared = (symbol.declaration as VarDeclaration | undefined)
+              ?.type;
+            const directPointee =
+              !last &&
+              index === 0 &&
+              declared !== undefined &&
+              (declared.referenceKind === "pointer_to" ||
+                declared.referenceKind === "ref_to") &&
+              (declared.referenceChain?.length ?? 1) === 1 &&
+              declared.arrayDimensions === undefined &&
+              ELEMENTARY_TYPES[this.aliasBase(declared.name)] === undefined
+                ? this.aliasBase(declared.name)
+                : undefined;
+            // `h.ps^`: the previous field's own POINTER TO target
+            const memberPointee =
+              index > 0 && expr.accessChain[index - 1]!.kind === "field"
+                ? fieldPointee
+                : undefined;
             currentTypeName = last
               ? (this.pointerAliasTarget(currentTypeName) ??
                 (index === 0
                   ? this.typedPointee(symbol.declaration)
                   : undefined))
-              : undefined;
+              : (directPointee ?? memberPointee);
             currentType =
               currentTypeName !== undefined
                 ? this.resolveNamedType(currentTypeName)
@@ -6289,13 +6366,52 @@ export class TypeChecker {
     ] as const) {
       if (otherType?.typeKind !== "elementary") continue;
       if (this.untypedConstantKind(other) !== undefined) continue;
-      const name = this.aliasBase(
-        (otherType as ElementaryType).name,
+      const name = this.subrangeBase(
+        this.aliasBase((otherType as ElementaryType).name),
       ).toUpperCase();
       const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
       if (bits === undefined || bits <= 16) continue;
-      this.markConstantRotate(otherType as ElementaryType, one);
-      this.markWideConstantShifts(otherType as ElementaryType, one);
+      const resolved = ELEMENTARY_TYPES[name] ?? (otherType as ElementaryType);
+      this.markConstantRotate(resolved, one);
+      this.markWideConstantShifts(resolved, one);
+    }
+  }
+
+  /** The widest typed operand of a comparison/selection function, which an untyped constant takes. */
+  private widenFunctionCompareConstants(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): void {
+    if (
+      !FUNCTION_COMPARISON_FUNCTIONS.has(nameUpper) ||
+      !this.isStandardFunctionName(nameUpper)
+    ) {
+      return;
+    }
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const values =
+      nameUpper === "SEL" || nameUpper === "MUX" ? args.slice(1) : args;
+    let target: ElementaryType | undefined;
+    let bits = 16;
+    for (const arg of values) {
+      if (this.untypedConstantKind(arg.value) !== undefined) continue;
+      const type = arg.value.resolvedType;
+      if (type?.typeKind !== "elementary") continue;
+      const name = this.subrangeBase(
+        this.aliasBase((type as ElementaryType).name),
+      ).toUpperCase();
+      const size =
+        BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits ?? 0;
+      if (size > bits) {
+        bits = size;
+        target = ELEMENTARY_TYPES[name] ?? (type as ElementaryType);
+      }
+    }
+    if (target === undefined) return;
+    for (const arg of values) {
+      if (this.untypedConstantKind(arg.value) === undefined) continue;
+      this.markConstantRotate(target, arg.value);
+      this.markWideConstantShifts(target, arg.value);
     }
   }
 
@@ -6332,9 +6448,28 @@ export class TypeChecker {
           return;
         }
         case "FunctionCallExpression": {
-          if (top) return;
-          // An untyped constant shift whose own value is past DINT
-          if (this.shiftChainPastDint(e)) this.markShiftChain(e, name);
+          // At the top of a compared operand every untyped shift takes the
+          // width; nested in arithmetic only one that leaves DINT is widened
+          if (this.untypedConstantShift(e, true) !== undefined) {
+            if (top || this.shiftChainPastDint(e)) {
+              this.markShiftChain(e, name);
+            }
+            return;
+          }
+          // A selection call of untyped operands (`MAX(SHL(1, 40), 1)`) takes
+          // the width as a whole: visit its value arguments
+          const fnUpper = e.functionName.toUpperCase();
+          if (
+            FUNCTION_COMPARISON_FUNCTIONS.has(fnUpper) &&
+            this.isStandardFunctionName(fnUpper)
+          ) {
+            const args = stripEnEno([...e.arguments]).filter(
+              (a) => !a.isOutput,
+            );
+            const values =
+              fnUpper === "SEL" || fnUpper === "MUX" ? args.slice(1) : args;
+            for (const a of values) visit(a.value, top);
+          }
           return;
         }
         default:
@@ -9620,7 +9755,9 @@ export class TypeChecker {
           ? `The FB_init of '${hit.reader}' reads '${hit.read}', which the FB_init of '${hit.writer}' before it may not store (an index is not constant): the read may be stale`
           : hit.wildcard
             ? `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, which may not store it (an index is not constant): the read may be stale`
-            : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
+            : hit.inexact === true
+              ? `The FB_init of '${hit.reader}' may read '${hit.read}' through a pointer or reference (or a type it cannot resolve) before the FB_init of '${hit.writer}', declared after it, stores into it: the read may be stale`
+              : `The FB_init of '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}', declared after it, stores into it: FB_init runs in declaration order`
         : `The initial value of global '${hit.reader}' reads '${hit.read}' before the FB_init of '${hit.writer}' stores into it (the PROGRAM instances are created after the globals); assign '${hit.reader}' in a program instead`;
       const span = hit.span;
       // A read whose path is not known is only ever a warning
@@ -12354,10 +12491,7 @@ export class TypeChecker {
         continue;
       }
       this.addError(
-        narrowAddressMessage(
-          `The output '${out.name.toUpperCase()}'`,
-          fit.narrow,
-        ),
+        narrowAddressMessage(`The output '${out.name}'`, fit.narrow),
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -15515,6 +15649,11 @@ export class TypeChecker {
     source: ReferenceShape,
     value: VariableExpression,
   ): string | undefined {
+    // A TYPE alias of REFERENCE TO refers on, as the inline spelling does
+    if (source.chain.length === 0) {
+      const expanded = this.aliasExpandedShape(source);
+      if (expanded.chain[0] === "reference_to") source = expanded;
+    }
     // `REFERENCE TO POINTER TO INT` refers to a POINTER TO INT variable.
     const want = target.chain.slice(1);
     const have =
@@ -16725,7 +16864,7 @@ export class TypeChecker {
       if (param?.output !== true) continue;
       if (arg.name !== undefined && !arg.isOutput) continue;
       this.refuseArrayBinding(
-        `VAR_OUTPUT '${param.name.toUpperCase()}'`,
+        `VAR_OUTPUT '${param.name}'`,
         param.type,
         arg.value,
         scope,
@@ -16792,7 +16931,7 @@ export class TypeChecker {
       if (param === undefined) continue;
       if (param.inOut && !arg.isOutput) {
         this.refuseArrayBinding(
-          `VAR_IN_OUT '${param.name.toUpperCase()}'`,
+          `VAR_IN_OUT '${param.name}'`,
           param.type,
           arg.value,
           scope,
@@ -16804,7 +16943,7 @@ export class TypeChecker {
         (argName === undefined || arg.isOutput)
       ) {
         this.refuseArrayBinding(
-          `VAR_OUTPUT '${param.name.toUpperCase()}'`,
+          `VAR_OUTPUT '${param.name}'`,
           param.type,
           arg.value,
           scope,
@@ -17074,7 +17213,7 @@ export class TypeChecker {
     const into =
       input === undefined
         ? `a variable of type ${describe(expected)}`
-        : `input '${input.toUpperCase()}' of type ${describe(expected)}`;
+        : `input '${input}' of type ${describe(expected)}`;
     const span = value.sourceSpan;
     if (error) {
       const message = `Cannot store ${describe(actual)} in ${into}${
@@ -17934,8 +18073,8 @@ export class TypeChecker {
       }
       this.addError(
         level === "ref_to"
-          ? `An integer cannot be passed to the REF_TO input '${input.name.toUpperCase()}'; pass REF(...) or 0`
-          : `An integer cannot be passed to the POINTER TO input '${input.name.toUpperCase()}'; pass an address (ADR) or 0`,
+          ? `An integer cannot be passed to the REF_TO input '${input.name}'; pass REF(...) or 0`
+          : `An integer cannot be passed to the POINTER TO input '${input.name}'; pass an address (ADR) or 0`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -18068,7 +18207,19 @@ export class TypeChecker {
     if (shape?.chain[0] !== "ref_to" || isUntypedZero(value)) return false;
     // A constant 0 (`1 - 1`) is NULL too.
     if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
-    const integer = this.integerValueBase(value, scope);
+    let integer = this.integerValueBase(value, scope);
+    if (integer === undefined && value.kind === "VariableExpression") {
+      // An alias of REFERENCE TO an integer is used as its referent
+      const declared = this.declaredReferenceShape(value, scope);
+      const shape =
+        declared !== undefined && declared.chain.length === 0
+          ? this.aliasExpandedShape(declared)
+          : declared;
+      if (shape?.chain.length === 1 && shape.chain[0] === "reference_to") {
+        const base = canonicalElementaryName(this.aliasBase(shape.base));
+        if (INTEGER_STORAGE[base] !== undefined) integer = base;
+      }
+    }
     if (integer === undefined) return false;
     const span = value.sourceSpan;
     const message =
@@ -18319,7 +18470,7 @@ export class TypeChecker {
 
   /** `shape` with every TYPE alias of this unit naming reference levels expanded into its chain. */
   private aliasExpandedShape(shape: ReferenceShape): ReferenceShape {
-    let { chain, base } = shape;
+    let { chain, base, length } = shape;
     for (let depth = 0; depth < 16; depth++) {
       const upper = base.toUpperCase();
       const def = this.ast?.types.find(
@@ -18333,8 +18484,29 @@ export class TypeChecker {
         ((def.referenceKind ?? "none") === "none" ? [] : [def.referenceKind]);
       chain = [...chain, ...levels];
       base = def.name;
+      // A `REFERENCE TO STRING(20)` alias carries the length on its definition
+      length ??= def.maxLength;
     }
-    return chain === shape.chain ? shape : { chain, base };
+    if (chain === shape.chain) return shape;
+    return {
+      ...shape,
+      chain,
+      base,
+      ...(length !== undefined ? { length } : {}),
+    };
+  }
+
+  /** The type a reference shape denotes, folding its levels over the base. */
+  private referenceShapeType(shape: ReferenceShape): IECType {
+    let type: IECType = this.resolveNamedType(shape.base);
+    for (let i = shape.chain.length - 1; i >= 0; i--) {
+      type = {
+        typeKind: "reference",
+        referencedType: type,
+        isImplicitDeref: false,
+      } as ReferenceType;
+    }
+    return type;
   }
 
   /**
@@ -18442,10 +18614,17 @@ export class TypeChecker {
     scope: Scope,
   ): ReferenceShape | undefined {
     if (expr.kind === "RefExpression") {
-      const inner = this.declaredReferenceShape(expr.operand, scope);
-      return inner
-        ? { ...inner, chain: ["ref_to", ...inner.chain] }
-        : undefined;
+      let inner = this.declaredReferenceShape(expr.operand, scope);
+      if (inner === undefined) return undefined;
+      // A TYPE alias declares its levels (`TYPE MR : REFERENCE TO INT`)
+      if (inner.chain.length === 0) {
+        const expanded = this.aliasExpandedShape(inner);
+        if (expanded.chain.length > 0) inner = expanded;
+      }
+      // REF of a REFERENCE TO takes the referent
+      const chain =
+        inner.chain[0] === "reference_to" ? inner.chain.slice(1) : inner.chain;
+      return { ...inner, chain: ["ref_to", ...chain] };
     }
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
@@ -18639,7 +18818,7 @@ export class TypeChecker {
       const out = outputs.find((o) => o.name.toUpperCase() === upper);
       if (out !== undefined) {
         this.refuseArrayBinding(
-          `VAR_OUTPUT '${out.name.toUpperCase()}'`,
+          `VAR_OUTPUT '${out.name}'`,
           out.type,
           arg.value,
           scope,
@@ -20172,6 +20351,7 @@ export class TypeChecker {
     if (!desc) return; // User-defined or unknown — skip constraint checking
     // Already refused: the arguments are in no parameter order.
     if (this.unboundStdFunctionCalls.has(expr)) return;
+    this.widenFunctionCompareConstants(expr, nameUpper);
     this.refuseEnumOrderingArguments(expr, desc.params);
     if (this.refusePointerOperandArguments(expr, nameUpper, desc, scope))
       return;
@@ -21308,7 +21488,7 @@ export class TypeChecker {
     }
     if (what === undefined) return false;
     this.addError(
-      `Cannot pass ${what} to input '${input.name.toUpperCase()}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
+      `Cannot pass ${what} to input '${input.name}', which takes ${kind === "ARRAY" ? "an ARRAY" : `a ${kind}`}`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,

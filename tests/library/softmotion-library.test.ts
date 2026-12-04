@@ -13,7 +13,10 @@
 
 import { describe, it, expect } from "vitest";
 import { resolve } from "path";
-import { discoverStlibs, loadStlibFromFile } from "../../src/node/library-loader.js";
+import {
+  discoverStlibs,
+  loadStlibFromFile,
+} from "../../src/node/library-loader.js";
 import { compile } from "../../src/index.js";
 import { hasGpp, runE2ETestPipeline } from "../integration/test-helpers.js";
 
@@ -95,14 +98,23 @@ describe("PLCopen SoftMotion (SM3) Library", () => {
         (f) => f.name === "MC_MOVEABSOLUTE",
       );
       expect(fb).toBeDefined();
-      expect(fb!.inouts.map((p) => p.name)).toContain("AXIS");
-      expect(fb!.inouts.find((p) => p.name === "AXIS")!.type).toBe("AXIS_REF_SM3");
+      expect(fb!.inouts.map((p) => p.name)).toContain("Axis");
+      expect(fb!.inouts.find((p) => p.name === "Axis")!.type).toBe(
+        "AXIS_REF_SM3",
+      );
       const ins = Object.fromEntries(fb!.inputs.map((p) => [p.name, p.type]));
-      expect(ins.POSITION).toBe("LREAL");
-      expect(ins.VELOCITY).toBe("LREAL");
-      expect(ins.ACCELERATION).toBe("LREAL");
+      expect(ins.Position).toBe("LREAL");
+      expect(ins.Velocity).toBe("LREAL");
+      expect(ins.Acceleration).toBe("LREAL");
       const outs = fb!.outputs.map((p) => p.name);
-      for (const o of ["DONE", "BUSY", "ACTIVE", "COMMANDABORTED", "ERROR", "ERRORID"]) {
+      for (const o of [
+        "Done",
+        "Busy",
+        "Active",
+        "CommandAborted",
+        "Error",
+        "ErrorID",
+      ]) {
         expect(outs, o).toContain(o);
       }
     });
