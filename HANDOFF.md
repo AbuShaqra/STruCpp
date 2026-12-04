@@ -9,19 +9,18 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-03)
+## State (2026-12-04)
 
-- **`development`:** last code change `2215da34` (S18 batch F, #253); the TC Toolkit 0.12.0 release bundles batch
-  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250, #252).
-- **Current work: S18, next item G; no branch is open (2026-12-04).** A (#241), B (#242), C (#247), D (#249),
-  E (#251) and F (#253) are merged. F refuses pointer operands of MAX/MIN/LIMIT/comparisons/ABS/NEG, SEL/MUX of
-  mixed direct pointers, arithmetic function forms of BOOL that codegen cannot convert, and shift/rotate calls in
-  enum values and CASE labels. Reviewer rounds are required for every task and for their follow-ups (see How work
-  is done here). Suites: D 8927, E 8938, F 8973 passed; only the box-only failures in Traps.
-  - Left, in this order:
-    - **G** — checks, messages and limits (about 9): comparison width in function forms, subrange operands, `REF`
-      of a global reference, REAL→DINT narrowing, FB_init order wording, library argument/slot spellings, a
-      library STRUCT EXTENDS with a renamed field, typed-`p^` cost.
+- **`development`:** last code change `87abb60d` (S18 batch G, #255); the TC Toolkit 0.12.0 release bundles batch
+  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250, #252, #254).
+- **Current work: S18, next item H; no branch is open (2026-12-04).** A (#241), B (#242), C (#247), D (#249),
+  E (#251), F (#253) and G (#255) are merged. G widens compared untyped constants in the function forms (subranges
+  and nested selections included), takes the referent for REF/ADR of a REFERENCE TO (TYPE aliases included), types
+  REAL behind pointer dereferences through variables, members and alias pointees, gives FB_init pointer-reads their
+  own wording, keeps declared spellings for library FUNCTION/FB/METHOD parameters, and supports STRUCT EXTENDS a
+  library STRUCT with a C++-renamed field. Reviewer rounds are required for every task and for their follow-ups
+  (see How work is done here). Suites: D 8927, E 8938, F 8973, G 8999 passed; only the box-only failures in Traps.
+  - Left:
     - **H** — derived types and interface queries (below).
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
@@ -30,8 +29,10 @@ This file is the summary; that file is the detail.
     From F, not yet covered: `ADR(...)`/address operands of ABS/MAX, SEL/MUX of pointer types whose C++ types
     agree but names differ beyond canonical aliases (DWORD/UDINT, pointer-to-array bounds, alias members), a CASE
     lowered to comparisons by a library-constant label, a POU-local constant in an inline enum, and pointer
-    operands of shift/rotate/bitwise functions.
-  - Re-probe G on `development` `2215da34` before starting it.
+    operands of shift/rotate/bitwise functions. From G: a library TYPE alias of REFERENCE TO records no reference
+    level in its manifest, so `REF=` and REFERENCE TO arguments reject it; an alias of REF_TO as a store target is
+    unchecked (`p : PR; p := 5`); plain aliases stay non-exact (`p : REF_TO DINT; p := REF(aliasOfInt)` accepted);
+    G7's library-slot message spelling and G9's typed-`p^` cost are not changed.
 
 ## Batch H (user reports and XAE probes, 2026-12-02)
 
