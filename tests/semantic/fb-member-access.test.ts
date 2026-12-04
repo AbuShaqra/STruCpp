@@ -4,7 +4,9 @@
  * in the call. VAR and VAR_TEMP are internal; a VAR section's access
  * specifier (Ed. 3 6.6.5.10) opens it (PUBLIC) or closes it to derived blocks
  * (PRIVATE). Inside the block and its derived blocks everything else stays
- * reachable. Test files follow the same rule.
+ * reachable. Test files follow the same rule, except that a TEST may read and
+ * write the internal storage of a POU compiled from the same sources; library
+ * blocks keep the rule.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -219,7 +221,7 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("lets a test reach the instance it MOCKs, and no further", () => {
+  it("lets a test reach internal members, mocked or not", () => {
     const source = compile(
       `FUNCTION_BLOCK FB_S
 VAR_OUTPUT value : INT; END_VAR
@@ -247,10 +249,8 @@ END_TEST
     );
     expect(parsed.errors).toEqual([]);
     const result = analyzeTestFile(parsed.testFile!, source.symbolTables!);
-    expect(result.errors.map((e) => e.message)).toEqual([
-      "'RAW' is an internal variable of FUNCTION_BLOCK 'FB_S' and cannot be accessed from outside",
-      "'OTHER' is an internal variable of FUNCTION_BLOCK 'FB_C' and cannot be accessed from outside",
-    ]);
+    // A TEST may reach internal storage (upstream parity), mocked or not
+    expect(result.errors).toEqual([]);
   });
 
   it("applies the rule to a test file", () => {
@@ -273,7 +273,8 @@ VAR f : FB_T; END_VAR
   f();
   ASSERT_EQ(f.o, 2);
   ASSERT_EQ(f.pub, 0);
-  ASSERT_EQ(f.v, 0);
+  f.v := 4;
+  ASSERT_EQ(f.v, 4);
   ASSERT_EQ(f.i, 2);
 END_TEST
 `),
@@ -281,8 +282,8 @@ END_TEST
     );
     expect(parsed.errors).toEqual([]);
     const result = analyzeTestFile(parsed.testFile!, source.symbolTables!);
+    // An internal member is reachable from a TEST; the input read rule stays
     expect(result.errors.map((e) => e.message)).toEqual([
-      "'V' is an internal variable of FUNCTION_BLOCK 'FB_T' and cannot be accessed from outside",
       "'I' is a VAR_INPUT of FUNCTION_BLOCK 'FB_T'; from outside it can be written, not read",
     ]);
   });
