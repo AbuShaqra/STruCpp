@@ -20,8 +20,11 @@ This file is the summary; that file is the detail.
   variable named like a vendor operator is a clear error. Reviewer rounds are required for every task and for
   their follow-ups (see How work is done here). Suites: D 8927, E 8938, F 8973, G 8999, H 9020, S19 9054
   passed; only the box-only failures in Traps.
-  - **Next:** the toolkit's R18 (unit test framework) and R19 (ST diffs of TwinCAT XML), roadmap items 20–21;
-    R18 needs the fork's `--test --json` / `--list-tests --json` report first.
+  - **Next:** the toolkit's R18 (unit test framework) and R19 (ST diffs of TwinCAT XML), roadmap items 20–21.
+    Plans: `docs/R18-R19-PLAN.md` here and the toolkit's `docs/superpowers/specs/2026-12-04-r18-*` / `r19-*`.
+    R18 needs `--test --json`, `--list-tests --json` and test-mode parity (TEST/SETUP/TEARDOWN may read and
+    write internal VAR/VAR_TEMP of same-project POUs, as upstream allows; production and library internals keep
+    the refusal). R19 needs no fork change.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
