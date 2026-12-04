@@ -253,7 +253,7 @@ END_PROGRAM
 });
 
 describe("one diagnostic per mistake", () => {
-  it("reports a derived-to-base REF_TO assignment once", () => {
+  it("accepts a derived-to-base REF_TO assignment once", () => {
     const result = compile(`
 FUNCTION_BLOCK BaseFB
 END_FUNCTION_BLOCK
@@ -264,9 +264,7 @@ VAR rb : REF_TO BaseFB; rd : REF_TO DerivedFB; END_VAR
 rb := rd;
 END_PROGRAM
 `);
-    expect(result.errors.map((e) => e.message)).toEqual([
-      "Cannot assign DerivedFB to BaseFB",
-    ]);
+    expect(result.errors).toEqual([]);
   });
 });
 

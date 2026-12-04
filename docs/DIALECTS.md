@@ -118,6 +118,28 @@ the root. A profile without `extends` has only its own features.
 | `call_result_access` | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result)) |
 | `library_namespaces` | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces)) |
 | `inline_array_result` | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes)) |
+| `query_interface` | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators)) |
+| `query_pointer` | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators)) |
+
+### Query operators
+
+With `query_interface` or `query_pointer`, an interface opts in by extending `__SYSTEM.IQueryInterface`:
+
+```iecst
+INTERFACE I_Motion EXTENDS __SYSTEM.IQueryInterface
+METHOD Start : BOOL
+END_METHOD
+END_INTERFACE
+```
+
+`__QUERYINTERFACE(itfSource, itfDest)` binds `itfDest` to the instance behind `itfSource` when it
+implements the destination interface; `__QUERYPOINTER(itfSource, pDest)` does the same with a
+`POINTER TO` or `REF_TO` a function block (or a base of one). Both return `BOOL`; a failed query sets
+the destination to NULL and returns `FALSE`. The source must be an interface extending the marker (an
+error in every mode). A destination interface that does not extend it is a warning by default and an
+error under `--strict`, as is a `__QUERYPOINTER` pointee that is no function block implementing the
+source interface or a base of one; a destination that is no typed pointer (for example `PVOID`) is an
+error.
 
 ## Member access on a call result
 
@@ -912,6 +934,8 @@ of the same name always wins: a call reaches the operator only where nothing in 
 | ----------------- | ------------------ | ------- | ------------------------------------------------------------------------- |
 | `__ISVALIDREF(r)` | `reference_to`     | `BOOL`  | TRUE when the REFERENCE TO `r` is bound (by `REF=`, or by the call that passes it as an input) |
 | `XSIZEOF(x)`      | `vendor_operators` | `ULINT` | the size of `x` in bytes, the value `SIZEOF(x)` gives                     |
+| `__QUERYINTERFACE(a, b)` | `query_interface` | `BOOL` | binds `b` to the instance behind `a` when it implements the destination interface |
+| `__QUERYPOINTER(a, p)` | `query_pointer` | `BOOL` | binds `p` to the instance behind `a` |
 
 - `__ISVALIDREF` is on wherever `REFERENCE TO` is, so also with no dialect flag. Its one argument is a
   variable, member (`s.r`, `THIS.r`, `THIS^.r`) or VAR_INPUT declared `REFERENCE TO`; anything else is

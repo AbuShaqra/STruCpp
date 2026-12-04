@@ -165,6 +165,7 @@ import {
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
+import { isQueryInterfaceBase } from "../semantic/query-interface.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
 import {
   isUntypedIntegerConstant,
@@ -12727,8 +12728,9 @@ export class CodeGenerator {
       this.ast?.functions.some((f) => f.name.toUpperCase() === nameUpper) ===
       true;
     if (!userFunction && expr.libraryFunction === undefined) {
-      // A built-in operator the type checker resolved (__ISVALIDREF, XSIZEOF).
-      if (expr.vendorOperator !== undefined && expr.arguments.length === 1) {
+      // A built-in operator the type checker resolved (__ISVALIDREF, XSIZEOF,
+      // the query operators).
+      if (expr.vendorOperator !== undefined) {
         const sizedType =
           expr.vendorOperator === "XSIZEOF"
             ? this.sizeofTypeOperand(expr.arguments[0]!.value)
@@ -12737,17 +12739,19 @@ export class CodeGenerator {
           return `static_cast<IEC_ULINT>(${sizedType})`;
         }
         const kept = this.keepReferenceWrapper;
-        // __ISVALIDREF and XSIZEOF of a REFERENCE TO read the reference itself
-        this.keepReferenceWrapper =
-          expr.vendorOperator === "__ISVALIDREF" ||
-          expr.vendorOperator === "XSIZEOF";
-        let arg: string;
+        // The operators take the reference or interface wrapper itself
+        this.keepReferenceWrapper = true;
+        const args: string[] = [];
         try {
-          arg = this.generateExpression(expr.arguments[0]!.value);
+          for (const arg of stripEnEno([...expr.arguments])) {
+            if (!arg.isOutput) {
+              args.push(this.generateExpression(arg.value));
+            }
+          }
         } finally {
           this.keepReferenceWrapper = kept;
         }
-        return vendorOperatorCpp(expr.vendorOperator, arg);
+        return vendorOperatorCpp(expr.vendorOperator, args);
       }
       // Table 35 date and time arithmetic: built as `*`, `/`, `+` or `-`
       if (expr.durationOperator !== undefined) {
@@ -13913,6 +13917,9 @@ export class CodeGenerator {
 
   /** Base-clause entry for an interface: virtual when it is a shared base. */
   private interfaceBaseSpec(name: string): string {
+    if (isQueryInterfaceBase(name)) {
+      return "public virtual strucpp::IQueryInterface";
+    }
     return this.sharedInterfaceBases.has(name.toUpperCase())
       ? `public virtual ${name}`
       : `public ${name}`;
