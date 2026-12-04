@@ -8,6 +8,7 @@
  */
 
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
+import { isQueryInterfaceBase } from "./query-interface.js";
 import type {
   Argument,
   ASTNode,
@@ -6837,6 +6838,14 @@ export class SemanticAnalyzer {
     for (const iface of ast.interfaces) {
       if (iface.extends) {
         for (const baseName of iface.extends) {
+          if (
+            baseName !== "" &&
+            isQueryInterfaceBase(baseName) &&
+            (this.features.has("query_interface") ||
+              this.features.has("query_pointer"))
+          ) {
+            continue;
+          }
           if (baseName !== "" && !this.isKnownType(baseName)) {
             this.addError(
               `Undefined type '${baseName}' in EXTENDS clause of INTERFACE '${iface.name}'`,

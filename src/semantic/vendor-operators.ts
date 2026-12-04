@@ -26,6 +26,8 @@ const OPERATOR_FEATURES: ReadonlyMap<string, FeatureId> = new Map<
 >([
   ["__ISVALIDREF", "reference_to"],
   ["XSIZEOF", "vendor_operators"],
+  ["__QUERYINTERFACE", "query_interface"],
+  ["__QUERYPOINTER", "query_pointer"],
 ]);
 
 /** The operator an upper-case call name spells, if any. */
@@ -45,6 +47,15 @@ export function vendorOperatorFeature(op: VendorOperator): FeatureId {
 /** The elementary result type of an operator. */
 export function vendorOperatorResultType(op: VendorOperator): string {
   return op === "XSIZEOF" ? "ULINT" : "BOOL";
+}
+
+/** The runtime helper a query operator lowers to. */
+export function queryOperatorCpp(op: VendorOperator): string | undefined {
+  return op === "__QUERYINTERFACE"
+    ? "query_interface"
+    : op === "__QUERYPOINTER"
+      ? "query_pointer"
+      : undefined;
 }
 
 /**
@@ -73,7 +84,15 @@ export function vendorOperatorArgumentError(
 }
 
 /** The C++ of an operator call; `arg` is its argument (the reference itself for `__ISVALIDREF`). */
-export function vendorOperatorCpp(op: VendorOperator, arg: string): string {
+export function vendorOperatorCpp(
+  op: VendorOperator,
+  args: readonly string[],
+): string {
+  const query = queryOperatorCpp(op);
+  if (query !== undefined) {
+    return `static_cast<IEC_BOOL>(strucpp::${query}(${args.join(", ")}))`;
+  }
+  const arg = args[0] ?? "";
   return op === "XSIZEOF"
     ? `static_cast<IEC_ULINT>(IEC_SIZEOF(${arg}))`
     : `(!(${arg}).is_null())`;

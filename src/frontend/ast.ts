@@ -924,7 +924,11 @@ export interface FunctionCallExpression extends TypedNode {
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */
-export type VendorOperator = "__ISVALIDREF" | "XSIZEOF";
+export type VendorOperator =
+  | "__ISVALIDREF"
+  | "XSIZEOF"
+  | "__QUERYINTERFACE"
+  | "__QUERYPOINTER";
 
 /**
  * Method call on an expression (for method chaining / fluent interface).
