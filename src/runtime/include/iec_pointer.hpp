@@ -737,6 +737,18 @@ template<typename T>
 inline std::uintptr_t address_bits(const IEC_Ptr<T>& p) noexcept {
     return p.to_addr();
 }
+/** An `__XWORD` variable already holds an address: its value is the address. */
+template<typename T,
+         typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+inline std::uintptr_t address_bits(const IECVar<T>& v) noexcept {
+    return static_cast<std::uintptr_t>(v.get());
+}
+/** An alias of `__XWORD` lowered to its raw integer storage. */
+template<typename T,
+         typename std::enable_if<std::is_integral<T>::value, int>::type = 0>
+inline std::uintptr_t address_bits(T v) noexcept {
+    return static_cast<std::uintptr_t>(v);
+}
 
 /** `0 = r`, `NULL <> r`: a REF_TO compared with NULL on the right. */
 template<typename T>
