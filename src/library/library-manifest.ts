@@ -342,6 +342,9 @@ export interface LibraryTypeEntry {
   /** The target of an alias of a single-level REF_TO (`TYPE RINT : REF_TO
    *  INT`); absent in older archives. */
   refTarget?: string;
+  /** The target of an alias of a single-level REFERENCE TO (`TYPE MR :
+   *  REFERENCE TO INT`); absent in older archives. */
+  referenceTarget?: string;
   /** The shape of an alias of an ARRAY (`TYPE A : ARRAY[1..3] OF INT`):
    *  constant bounds and element type; absent in older archives. */
   arrayDimensions?: Array<{ start: number; end: number }>;

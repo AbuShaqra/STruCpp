@@ -548,6 +548,9 @@ export class TypeCodeGenerator {
     ) {
       // A POINTER TO / REF_TO alias is already the wrapper a variable gets.
       this.emit(`using IEC_${name} = ${name};`);
+    } else if (IEC_TO_CPP_VAR_TYPE[baseName] !== undefined) {
+      // The named wrapper (a platform type's differs from `IEC_` + its name)
+      this.emit(`using IEC_${name} = ${IEC_TO_CPP_VAR_TYPE[baseName]};`);
     } else if (isElementaryType(baseName)) {
       // Alias to elementary type - use the existing IEC_ wrapper
       this.emit(`using IEC_${name} = IEC_${baseName};`);

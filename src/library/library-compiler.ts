@@ -342,7 +342,7 @@ function aliasBase(
   def: TypeDeclaration["definition"],
 ): Pick<
   LibraryTypeEntry,
-  "baseType" | "maxLength" | "pointerTarget" | "refTarget"
+  "baseType" | "maxLength" | "pointerTarget" | "refTarget" | "referenceTarget"
 > {
   if (def.kind !== "TypeReference") return {};
   if (def.arrayDimensions !== undefined || def.referenceChain !== undefined) {
@@ -361,6 +361,14 @@ function aliasBase(
     const { maxLength } = writtenStringLengths(def);
     return {
       refTarget: def.name,
+      ...(maxLength !== undefined ? { maxLength } : {}),
+    };
+  }
+  if (def.referenceKind === "reference_to") {
+    // A single-level REFERENCE TO alias: its target, so a consumer can bind it.
+    const { maxLength } = writtenStringLengths(def);
+    return {
+      referenceTarget: def.name,
       ...(maxLength !== undefined ? { maxLength } : {}),
     };
   }

@@ -162,6 +162,7 @@ const MANIFEST_TYPE_KEYS: ReadonlySet<string> = new Set([
   "extends",
   "pointerTarget",
   "refTarget",
+  "referenceTarget",
 ]);
 
 /**

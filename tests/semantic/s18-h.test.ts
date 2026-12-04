@@ -103,7 +103,9 @@ u(o => o);
 END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
-    ).toEqual(["Cannot assign FB_Other to FB_Motor"]);
+    ).toEqual([
+      "Cannot assign FB_Other to REF_TO FB_Motor: a REF_TO takes REF(...), another reference or 0",
+    ]);
     expect(
       compile(
         `${base}
@@ -116,7 +118,9 @@ u(n => n);
 END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
-    ).toEqual(["Cannot assign INT to FB_Motor"]);
+    ).toEqual([
+      "An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+    ]);
     expect(
       compile(
         `${base}
@@ -129,7 +133,9 @@ u(o => q);
 END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
-    ).toEqual(["Cannot assign FB_Motor to FB_Base"]);
+    ).toEqual([
+      "Cannot assign FB_Motor to REF_TO FB_Base: a REF_TO takes REF(...), another reference or 0",
+    ]);
   });
 
   it("refuses a REF_TO over more than one level", () => {
@@ -143,7 +149,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign FB_Motor to FB_Base",
+      "Cannot assign REF_TO REF_TO FB_Motor to REF_TO REF_TO FB_Base: a REF_TO can only hold a reference to its declared type",
     ]);
   });
 
