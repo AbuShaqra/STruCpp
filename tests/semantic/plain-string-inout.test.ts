@@ -141,16 +141,16 @@ END_PROGRAM
     expect(
       warnings("n := FS(a) + FW(w) + m.M(a);", archive({ LEN_C: 20 })),
     ).toEqual([
-      "VAR_IN_OUT 'S' of type STRING(20) is bound to a variable of type STRING(30)",
-      "VAR_IN_OUT 'S' of type WSTRING(20) is bound to a variable of type WSTRING(30)",
-      "VAR_IN_OUT 'S' of type STRING(20) is bound to a variable of type STRING(30)",
+      "VAR_IN_OUT 's' of type STRING(20) is bound to a variable of type STRING(30)",
+      "VAR_IN_OUT 's' of type WSTRING(20) is bound to a variable of type WSTRING(30)",
+      "VAR_IN_OUT 's' of type STRING(20) is bound to a variable of type STRING(30)",
     ]);
   });
 
   it("compares a STRING(NAME) in/out by the constant's value", () => {
     expect(warnings("m(s1 := b, s2 := b);", archive({ LEN_C: 20 }))).toEqual([
-      "VAR_IN_OUT 'S1' of type STRING(LEN_C) is bound to a variable of type STRING(254)",
-      "VAR_IN_OUT 'S2' of type STRING(LEN_C) is bound to a variable of type STRING(254)",
+      "VAR_IN_OUT 's1' of type STRING(LEN_C) is bound to a variable of type STRING(254)",
+      "VAR_IN_OUT 's2' of type STRING(LEN_C) is bound to a variable of type STRING(254)",
     ]);
     expect(warnings("m(s1 := b, s2 := b);", archive({ LEN_C: 254 }))).toEqual(
       [],
@@ -167,8 +167,8 @@ END_PROGRAM
     expect(
       warnings("m(s1 := b, s2 := b);", archive({ LEN_C: 254 }, true, true)),
     ).toEqual([
-      "VAR_IN_OUT 'S1' of type STRING is bound to a variable of type STRING(254)",
-      "VAR_IN_OUT 'S2' of type STRING is bound to a variable of type STRING(254)",
+      "VAR_IN_OUT 's1' of type STRING is bound to a variable of type STRING(254)",
+      "VAR_IN_OUT 's2' of type STRING is bound to a variable of type STRING(254)",
     ]);
   });
 
@@ -276,12 +276,12 @@ END_PROGRAM
         archive(["+string_default_80"], true),
       ),
     ).toEqual([
-      "VAR_IN_OUT 'S1' of type STRING(80)",
-      "VAR_IN_OUT 'S2' of type STRING(80)",
-      "VAR_IN_OUT 'S1' of type STRING(80)",
-      "VAR_IN_OUT 'S2' of type STRING(80)",
-      "VAR_IN_OUT 'F1' of type STRING(80)",
-      "VAR_IN_OUT 'F2' of type STRING(80)",
+      "VAR_IN_OUT 's1' of type STRING(80)",
+      "VAR_IN_OUT 's2' of type STRING(80)",
+      "VAR_IN_OUT 's1' of type STRING(80)",
+      "VAR_IN_OUT 's2' of type STRING(80)",
+      "VAR_IN_OUT 'f1' of type STRING(80)",
+      "VAR_IN_OUT 'f2' of type STRING(80)",
     ]);
   });
 
@@ -292,8 +292,8 @@ END_PROGRAM
   it("keeps development's behaviour for an archive without the marker or readable lengths", () => {
     // FUNCTION and METHOD in-outs unchecked; the FB's compared as written.
     expect(warned("STRING(254)", [], archive([], false, true))).toEqual([
-      "VAR_IN_OUT 'F1' of type STRING",
-      "VAR_IN_OUT 'F2' of type STRING",
+      "VAR_IN_OUT 'f1' of type STRING",
+      "VAR_IN_OUT 'f2' of type STRING",
     ]);
   });
 

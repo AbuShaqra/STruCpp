@@ -17,6 +17,7 @@ import type {
 } from "./library-manifest.js";
 import { compile } from "../index.js";
 import { globalConstantValues } from "../semantic/array-bounds.js";
+import { spellingsOf } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
 import { resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
@@ -610,6 +611,7 @@ function serializeTemps(fb: FunctionBlockDeclaration): {
 function serializeMethod(
   method: MethodDeclaration,
   cppName?: string,
+  declaredName?: (name: string) => string,
 ): LibraryMethodEntry {
   const parameters = method.varBlocks.flatMap((block) => {
     const direction = parameterDirection(block.blockType);
@@ -621,7 +623,7 @@ function serializeMethod(
           : undefined;
       const lengths = parameterStringLengths(direction, decl.type);
       return decl.names.map((name) => ({
-        ...serializeVarType(name, decl.type),
+        ...serializeVarType(declaredName?.(name) ?? name, decl.type),
         direction,
         ...(initialValue !== undefined ? { initialValue } : {}),
         ...lengths,
@@ -823,6 +825,7 @@ function buildFBEntry(
     }>;
   },
   ctx?: MemberManglingContext,
+  declaredName?: (name: string) => string,
 ): LibraryFBEntry {
   // With the block's mangling inputs, a renamed member records its C++ name
   const varsOfBlock = (blockType: string): LibraryVarType[] =>
@@ -831,7 +834,7 @@ function buildFBEntry(
       .flatMap((b) =>
         b.declarations.flatMap((d) =>
           d.names.map((n) => {
-            const entry = serializeVarType(n, d.type);
+            const entry = serializeVarType(declaredName?.(n) ?? n, d.type);
             const cppName =
               ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
             if (cppName !== n) entry.cppName = cppName;
@@ -1236,6 +1239,8 @@ export function compileLibrary(
     options.dependencies ?? [],
   );
 
+  const declaredParameterName = (name: string): string =>
+    spellingsOf(ast)?.spellings().get(name.toUpperCase()) ?? name;
   // An integer constant's value, for consumers' bounds and labels
   const constantValues = globalConstantValues(
     ast,
@@ -1262,7 +1267,11 @@ export function compileLibrary(
               if (direction === undefined) return [];
               return block.declarations.flatMap((decl) =>
                 decl.names.map((name) =>
-                  functionParameterEntry(name, direction, decl),
+                  functionParameterEntry(
+                    declaredParameterName(name),
+                    direction,
+                    decl,
+                  ),
                 ),
               );
             }),
@@ -1277,7 +1286,7 @@ export function compileLibrary(
         tagDocumentation(
           tagCategory(
             withCppName({
-              ...buildFBEntry(fb, manglingCtx(fb)),
+              ...buildFBEntry(fb, manglingCtx(fb), declaredParameterName),
               ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
                 ? { inoutByReference: true as const }
                 : {}),
@@ -1285,7 +1294,11 @@ export function compileLibrary(
               methods: fb.methods
                 .filter((m) => m.fromAccessor !== true)
                 .map((m) => ({
-                  ...serializeMethod(m, methodCppName(fb.name, m.name)),
+                  ...serializeMethod(
+                    m,
+                    methodCppName(fb.name, m.name),
+                    declaredParameterName,
+                  ),
                   ...recordedEffects(
                     result.pouEffects,
                     `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
@@ -1437,7 +1450,11 @@ export function compileLibrary(
                     ? { extends: [...itf.extends] }
                     : {}),
                   methods: itf.methods.map((m) =>
-                    serializeMethod(m, methodCppName(itf.name, m.name)),
+                    serializeMethod(
+                      m,
+                      methodCppName(itf.name, m.name),
+                      declaredParameterName,
+                    ),
                   ),
                   ...(itf.properties.length > 0
                     ? { properties: itf.properties.map(serializeProperty) }

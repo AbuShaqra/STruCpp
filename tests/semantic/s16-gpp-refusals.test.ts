@@ -142,7 +142,7 @@ END_METHOD
 END_FUNCTION_BLOCK`,
     );
     const fb = lib.manifest.functionBlocks.find((f) => f.name === "LG")!;
-    expect(fb.outputs.map((v) => v.name)).toEqual(["GET"]);
+    expect(fb.outputs.map((v) => v.name)).toEqual(["Get"]);
     expect(lib.chunks?.find((c) => c.name === "LG")?.header).toContain(
       "IEC_INT GET_;",
     );

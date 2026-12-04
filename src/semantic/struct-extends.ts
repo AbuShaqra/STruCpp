@@ -31,9 +31,9 @@ export type ExternalTypeDescriber = (upperName: string) => string | undefined;
 
 /** How a library STRUCT base is described by an {@link ExternalTypeDescriber}. */
 export const LIBRARY_STRUCT = "a STRUCT from a library";
-/** A library STRUCT base with a field its archive records under another C++ name. */
+/** A library STRUCT base whose recorded fields cannot be inherited as they are. */
 export const LIBRARY_STRUCT_RENAMED =
-  "a STRUCT from a library with a field renamed in C++";
+  "a STRUCT from a library with fields it cannot inherit";
 
 /** Deep copy of a plain AST value (objects, arrays and primitives only). */
 function cloneAst<T>(value: T): T {
@@ -159,7 +159,10 @@ export function flattenStructExtends(
       const libraryName = library.name;
       const copies = library.definition.fields.map((f) => ({
         ...cloneAst(f),
-        libraryDefault: { struct: libraryName, field: f.names[0] ?? "" },
+        libraryDefault: {
+          struct: libraryName,
+          field: f.libraryCppName ?? f.names[0] ?? "",
+        },
       }));
       const inherited = new Map<string, string>();
       for (const f of copies) {

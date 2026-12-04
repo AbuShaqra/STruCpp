@@ -90,7 +90,7 @@ describe("library interfaces", () => {
     ]);
     expect(m.interfaces?.[1]?.methods.map((x) => x.name)).toEqual(["M"]);
     expect(m.interfaces?.[1]?.methods[0]?.parameters).toEqual([
-      { name: "K", type: "INT", direction: "input" },
+      { name: "k", type: "INT", direction: "input" },
     ]);
     expect(m.functionBlocks.map((f) => [f.name, f.implements])).toEqual([
       ["LT1", ["I_T"]],

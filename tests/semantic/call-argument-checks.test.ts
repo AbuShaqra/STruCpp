@@ -223,12 +223,12 @@ END_PROGRAM
     const by = diagnostics(src, {}, libs);
     expect(by.errors).toEqual([]);
     expect(by.warnings).toEqual([
-      "3: VAR_IN_OUT 'X' of type INT is bound to a variable of type UINT; it is passed by copy-in / copy-out, not by reference",
-      "4: VAR_IN_OUT 'X' of type INT is bound to a variable of type WORD; it is passed by copy-in / copy-out, not by reference",
+      "3: VAR_IN_OUT 'x' of type INT is bound to a variable of type UINT; it is passed by copy-in / copy-out, not by reference",
+      "4: VAR_IN_OUT 'x' of type INT is bound to a variable of type WORD; it is passed by copy-in / copy-out, not by reference",
     ]);
     expect(diagnostics(src, IEC, libs).errors).toEqual([
-      "3: VAR_IN_OUT 'X' of type INT is bound to a variable of type UINT",
-      "4: VAR_IN_OUT 'X' of type INT is bound to a variable of type WORD",
+      "3: VAR_IN_OUT 'x' of type INT is bound to a variable of type UINT",
+      "4: VAR_IN_OUT 'x' of type INT is bound to a variable of type WORD",
     ]);
     expect(diagnostics(src, STRICT, libs).errors).toEqual([
       "3: Implicit conversion from UINT to INT is not allowed; use UINT_TO_INT",
