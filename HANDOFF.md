@@ -11,20 +11,20 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-04)
 
-- **`development`:** last code change `7b453dbb` (S19, #259); the TC Toolkit 0.13.0 release bundles it.
-  Documentation-only merges around it (#243–#248, #250, #252, #254, #256, #258).
-- **S18 and S19 are complete; no fork batch is open.** A–H merged (#241–#257); S19 (#259) closes the four
-  follow-ups: a REF_TO target takes only REF/another reference/0 (stores, output captures, initializers,
-  multi-level, alias/STRING/derived checks), library TYPE aliases of REFERENCE TO bind through the manifest's
-  `referenceTarget`, F's address/pointer operand forms and CASE/inline-enum constants are handled, and a
-  variable named like a vendor operator is a clear error. Reviewer rounds are required for every task and for
-  their follow-ups (see How work is done here). Suites: D 8927, E 8938, F 8973, G 8999, H 9020, S19 9054
-  passed; only the box-only failures in Traps.
-  - **Next:** the toolkit's R18 (unit test framework) and R19 (ST diffs of TwinCAT XML), roadmap items 20–21.
-    Plans: `docs/R18-R19-PLAN.md` here and the toolkit's `docs/superpowers/specs/2026-12-04-r18-*` / `r19-*`.
-    R18 needs `--test --json`, `--list-tests --json` and test-mode parity (TEST/SETUP/TEARDOWN may read and
-    write internal VAR/VAR_TEMP of same-project POUs, as upstream allows; production and library internals keep
-    the refusal). R19 needs no fork change.
+- **`development`:** last code change `d688f737` (R18, #262). The TC Toolkit 0.13.0 release still bundles the
+  earlier `ff326fdd`; the next toolkit release must re-vendor this head.
+- **S18, S19 and R18's fork prerequisites are complete; no fork batch is open.** A–H merged (#241–#257); S19
+  (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
+  internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
+  here). Suites: D 8927, E 8938, F 8973, G 8999, H 9020, S19 9054; R18 full 9061 passed, 1 skipped, and only
+  the two box-only g++ failures in Traps. R18 details: JSON version 2 per file (`tests[]` with `name`, `line`,
+  `status` passed/failed/faulted, all failures); setup/parse/analysis failures are a JSON diagnostics document
+  with exit 2 (text mode stays 1); diagnostics name sources by the caller's path; TEST/SETUP/TEARDOWN read and
+  write internal VAR/VAR_TEMP of same-project POUs, while library internals stay refused.
+  - **Next:** the toolkit's R18 and R19 implementation is on `feature/r19-st-diffs` (unit Test Explorer,
+    sidecar `*.test.st`, ST diff view and Git textconv). After it merges, re-vendor this head into the toolkit
+    (`scripts/vendor-compiler.js`) so the bundled compiler supports `--json`; release only when the user asks.
+    R19 needs no fork change.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
@@ -90,4 +90,5 @@ what to do instead. Delete an entry once the trap itself is gone.
   `npm run build` and `npm run test:coverage`, with g++ installed (a skipped g++ test is not a pass).
 - Every behaviour change is checked as a matrix: the `development` head vs the PR head, in default, iec-3 and
   `--strict`, built with g++ and run where the check passes.
-- Owed by the user: the manual test of the merged S13–S18 work (the toolkit's HANDOFF.md tracks which parts).
+- Owed by the user: the manual test of the merged S13–S19 and R18 work (the toolkit's HANDOFF.md tracks which
+  parts).
