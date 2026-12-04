@@ -122,6 +122,11 @@ import {
   vendorOperatorResultType,
 } from "./vendor-operators.js";
 import {
+  interfaceIsQueryable,
+  interfaceNamedIn,
+  isQueryInterfaceBase,
+} from "./query-interface.js";
+import {
   FbInitPlan,
   fbChain,
   fbIndex,
@@ -8830,6 +8835,7 @@ export class TypeChecker {
     if (own) return own;
     let unknownBase = false;
     for (const base of itf.extends ?? []) {
+      if (isQueryInterfaceBase(base)) continue;
       const found = this.lookupChainMethod(base, methodName, depth + 1);
       if (found === undefined) unknownBase = true;
       else if (found !== "missing") return found;
@@ -9013,6 +9019,143 @@ export class TypeChecker {
     return scope;
   }
 
+  /** The declared type of a query operator argument (`THIS^.a`, parenthesized). */
+  private queryAccessType(
+    expr: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const inner = unparenthesized(expr);
+    if (inner.kind !== "VariableExpression") return undefined;
+    if (this.isSelfMember(inner)) {
+      return resolveAccessType(
+        { name: this.currentFBName!, referenceKind: "none" },
+        inner,
+        this.accessLookup,
+      );
+    }
+    return this.accessedType(inner, scope);
+  }
+
+  /** The source or destination interface a query operator argument names. */
+  private queryInterfaceName(
+    expr: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const type = this.queryAccessType(expr, scope);
+    if (
+      type === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    return this.interfaceNamed(type.name)?.name;
+  }
+
+  /** `dest` points at FB `pointee` or a base of it, for `__QUERYPOINTER`. */
+  private pointerPointeeReaches(pointee: string, implementer: string): boolean {
+    let current: string | undefined = implementer.toUpperCase();
+    const want = this.aliasBase(pointee).toUpperCase();
+    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+      if (current === want) return true;
+      current = this.symbolTables
+        .lookupFunctionBlock(current)
+        ?.declaration.extends?.toUpperCase();
+    }
+    return false;
+  }
+
+  /**
+   * `__QUERYINTERFACE(itfSource, itfDest)` and `__QUERYPOINTER(itfSource,
+   * pDest)`: the source must be a queryable interface; the destination of the
+   * first must be one too (a warning by default), the second a pointer to a
+   * function block the source's instances derive from (a warning by default).
+   */
+  private checkQueryOperator(
+    expr: FunctionCallExpression,
+    op: "__QUERYINTERFACE" | "__QUERYPOINTER",
+    scope: Scope,
+  ): void {
+    const span = expr.sourceSpan;
+    const report = (message: string, error = true): void => {
+      if (error) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      } else {
+        this.addWarning(message, span.startLine, span.startCol, span.file);
+      }
+    };
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    if (args.length !== 2) {
+      report(
+        `${op} takes two arguments: the source interface and the destination`,
+      );
+      return;
+    }
+    const sourceItf = this.queryInterfaceName(args[0]!.value, scope);
+    if (sourceItf === undefined) {
+      report(`${op} needs an interface variable as its source`);
+      return;
+    }
+    const sourceDecl = interfaceNamedIn(sourceItf, this.ast!);
+    if (
+      sourceDecl === undefined ||
+      !interfaceIsQueryable(sourceDecl, this.ast!)
+    ) {
+      report(
+        `The source interface '${sourceItf}' of ${op} must EXTEND __SYSTEM.IQueryInterface`,
+      );
+      return;
+    }
+    if (op === "__QUERYINTERFACE") {
+      const destItf = this.queryInterfaceName(args[1]!.value, scope);
+      if (destItf === undefined) {
+        report(`${op} needs an interface variable as its destination`);
+        return;
+      }
+      const destDecl = interfaceNamedIn(destItf, this.ast!);
+      if (
+        destDecl === undefined ||
+        !interfaceIsQueryable(destDecl, this.ast!)
+      ) {
+        report(
+          `The destination interface '${destItf}' of __QUERYINTERFACE does not EXTEND __SYSTEM.IQueryInterface; the query is not portable`,
+          this.strict,
+        );
+      }
+      return;
+    }
+    const dest = this.queryAccessType(args[1]!.value, scope);
+    const kind = dest?.referenceKind ?? "none";
+    const pointee =
+      dest !== undefined &&
+      (kind === "pointer_to" || kind === "ref_to") &&
+      (dest.referenceChain?.length ?? 1) === 1 &&
+      dest.arrayDimensions === undefined
+        ? this.aliasBase(dest.name)
+        : undefined;
+    if (
+      pointee === undefined ||
+      this.symbolTables.lookupFunctionBlock(pointee) === undefined
+    ) {
+      report(
+        `The destination of __QUERYPOINTER must be a POINTER TO or REF_TO a FUNCTION_BLOCK, not ${dest === undefined ? "an expression" : kind === "none" ? "PVOID or a value" : dest.name}`,
+      );
+      return;
+    }
+    const implementers = (this.ast?.functionBlocks ?? [])
+      .filter((fb) => this.fbImplements(fb.name, sourceItf) === true)
+      .map((fb) => fb.name);
+    if (
+      implementers.length > 0 &&
+      !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb))
+    ) {
+      report(
+        `The destination '${dest?.name ?? "an expression"}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns FALSE`,
+        this.strict,
+      );
+    }
+  }
+
   /**
    * The result type of a call of a built-in operator whose feature is on and
    * whose name nothing in scope declares; marks the call for codegen.
@@ -9030,6 +9173,12 @@ export class TypeChecker {
       return undefined;
     }
     expr.vendorOperator = op;
+    if (op === "__QUERYINTERFACE" || op === "__QUERYPOINTER") {
+      this.checkQueryOperator(expr, op, scope);
+      const type = ELEMENTARY_TYPES["BOOL"]!;
+      expr.resolvedType = type;
+      return type;
+    }
     const error = vendorOperatorArgumentError(expr, op, (arg) => {
       const value = arg.value;
       if (value.kind !== "VariableExpression")
@@ -12099,6 +12248,9 @@ export class TypeChecker {
   /** Assigned dereferences and the type each reaches, for the --strict conversion rules. */
   private dereferencedStores = new WeakMap<Expression, IECType>();
 
+  /** Output-binding temporaries built here: their name is a formal, not the caller's variable. */
+  private syntheticOutputs = new WeakSet<Expression>();
+
   /** The elementary type `p^` (or `p^.x`, `ps^[1]`) reaches, from declarations; undefined for any other value. */
   private dereferencedValueType(
     value: Expression,
@@ -14554,6 +14706,11 @@ export class TypeChecker {
         return;
       }
 
+      // A REF_TO a base FB takes a REF_TO a derived FB (TwinCAT)
+      if (argument === undefined && this.derivedReferenceStore(target, value)) {
+        return;
+      }
+
       // For elementary types, check if this is narrowing (warning) vs truly incompatible (error)
       if (
         targetType.typeKind === "elementary" &&
@@ -14821,6 +14978,10 @@ export class TypeChecker {
     if (!itf || depth >= 32) return undefined;
     let unknown = false;
     for (const base of itf.extends ?? []) {
+      if (isQueryInterfaceBase(base)) {
+        if (isQueryInterfaceBase(target)) return true;
+        continue;
+      }
       const found = this.interfaceExtends(base, target, depth + 1);
       if (found === true) return true;
       if (found === undefined) unknown = true;
@@ -15638,6 +15799,19 @@ export class TypeChecker {
     };
   }
 
+  /** FB type `derivedName` derives from FB type `baseName` through EXTENDS (TwinCAT). */
+  private fbReferenceDerived(targetBase: string, sourceBase: string): boolean {
+    const want = this.aliasBase(targetBase).toUpperCase();
+    let name: string | undefined = this.aliasBase(sourceBase).toUpperCase();
+    for (let depth = 0; depth < 32 && name !== undefined; depth++) {
+      if (name === want) return true;
+      name = this.symbolTables
+        .lookupFunctionBlock(name)
+        ?.declaration.extends?.toUpperCase();
+    }
+    return false;
+  }
+
   /**
    * Why a REF_TO or REFERENCE TO (one level, or a REFERENCE TO over more, `target`) cannot refer to the
    * variable `value` of shape `source` (a plain variable or a REFERENCE TO,
@@ -15669,7 +15843,8 @@ export class TypeChecker {
       }
       if (
         canonicalElementaryName(this.aliasBase(target.base)) ===
-        canonicalElementaryName(this.aliasBase(source.base))
+          canonicalElementaryName(this.aliasBase(source.base)) ||
+        this.fbReferenceDerived(target.base, source.base)
       ) {
         const t = this.stringAliasResolved(target);
         const v = this.stringAliasResolved(source);
@@ -17619,6 +17794,7 @@ export class TypeChecker {
       this.elementaryAliasName((boundType as ElementaryType).name) === "TIME" &&
       this.elementaryAliasName((paramType as ElementaryType).name) === "LTIME";
     if (ltimeIntoTime) this.ltimeCaptures.add(output);
+    this.syntheticOutputs.add(output);
     this.validateAssignment(boundType, paramType, value, output);
     if (ltimeIntoTime && !this.strict && !this.inOutErrors) {
       arg.ltimeIntoTime = true;
@@ -17936,6 +18112,42 @@ export class TypeChecker {
    * through the reference, and an alias or unknown type is left to the
    * general check.
    */
+  /** `p := q` where both declare the same reference levels and `q`'s FB derives from `p`'s. */
+  private derivedReferenceStore(
+    target: Expression,
+    value: Expression,
+  ): boolean {
+    // An output binding's value is a temporary named after the formal
+    if (this.syntheticOutputs.has(value)) return false;
+    const scope = this.lastResolvedScope;
+    if (scope === undefined) return false;
+    const t = this.declaredReferenceShape(unparenthesized(target), scope);
+    const valueExpr = unparenthesized(value);
+    const v = this.declaredReferenceShape(valueExpr, scope);
+    // A synthetic output binding carries the formal's type: the caller symbol
+    // of the same name must not decide it
+    if (valueExpr.kind === "VariableExpression") {
+      const resolved = valueExpr.resolvedType;
+      if (
+        resolved?.typeKind !== "elementary" ||
+        v === undefined ||
+        this.aliasBase((resolved as ElementaryType).name).toUpperCase() !==
+          this.aliasBase(v.base).toUpperCase()
+      ) {
+        return false;
+      }
+    }
+    return (
+      t !== undefined &&
+      v !== undefined &&
+      t.chain.length === 1 &&
+      (t.chain[0] === "ref_to" || t.chain[0] === "pointer_to") &&
+      v.chain.length === 1 &&
+      v.chain[0] === t.chain[0] &&
+      this.fbReferenceDerived(t.base, v.base)
+    );
+  }
+
   private validateReferenceAssignment(
     target: Expression,
     value: Expression,
@@ -18595,7 +18807,8 @@ export class TypeChecker {
       t.chain.every((kind, i) => kind === v.chain[i]);
     const sameBase =
       canonicalElementaryName(t.base.toUpperCase()) ===
-      canonicalElementaryName(v.base.toUpperCase());
+        canonicalElementaryName(v.base.toUpperCase()) ||
+      this.fbReferenceDerived(t.base, v.base);
     if (sameLevels && sameBase && !stringLengthsDiffer(t, v)) return;
     this.addError(
       `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only hold a reference to its declared type`,
@@ -18858,6 +19071,7 @@ export class TypeChecker {
         resolvedType: outType,
       };
       if (convertsLtime) this.ltimeCaptures.add(output);
+      this.syntheticOutputs.add(output);
       this.validateAssignment(boundType, outType, arg.value, output);
     }
   }
