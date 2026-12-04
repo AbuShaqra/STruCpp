@@ -11,24 +11,25 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-04)
 
-- **`development`:** last code change `5782d42c` (S18 batch H, #257); the TC Toolkit 0.12.0 release bundles batch
-  B (`0ca7eec`). Documentation-only merges around it (#243–#248, #250, #252, #254, #256).
-- **S18 is complete (A–H merged, 2026-12-04); next is S19.** A (#241), B (#242), C (#247), D (#249), E (#251),
-  F (#253), G (#255) and H (#257). H gives a derived FB instance to a `REFERENCE TO` its base in every form
-  (REF=, call inputs, FB_init arguments, REF_TO), and adds `__QUERYINTERFACE`/`__QUERYPOINTER` behind the features
-  `query_interface`/`query_pointer`; the toolkit's `twincat3` profile carries both. Reviewer rounds are required
-  for every task and for their follow-ups (see How work is done here). Suites: D 8927, E 8938, F 8973, G 8999,
-  H 9020 passed; only the box-only failures in Traps.
-  - **Next: S19** (user 2026-12-04; roadmap item 19, detail in the toolkit's `docs/fork-followups.md` "S19", four
-    items): a REF_TO target taking a raw value (`q := motor`, an output capture, an alias `p := 5`), a library TYPE
-    alias of REFERENCE TO missing from the manifest, F's uncovered operand and constant forms, and a plain variable
-    named like a vendor operator. Re-probe on `5782d42c`; start with the REF_TO value rule.
+- **`development`:** last code change `7b453dbb` (S19, #259); the TC Toolkit 0.13.0 release bundles it.
+  Documentation-only merges around it (#243–#248, #250, #252, #254, #256, #258).
+- **S18 and S19 are complete; no fork batch is open.** A–H merged (#241–#257); S19 (#259) closes the four
+  follow-ups: a REF_TO target takes only REF/another reference/0 (stores, output captures, initializers,
+  multi-level, alias/STRING/derived checks), library TYPE aliases of REFERENCE TO bind through the manifest's
+  `referenceTarget`, F's address/pointer operand forms and CASE/inline-enum constants are handled, and a
+  variable named like a vendor operator is a clear error. Reviewer rounds are required for every task and for
+  their follow-ups (see How work is done here). Suites: D 8927, E 8938, F 8973, G 8999, H 9020, S19 9054
+  passed; only the box-only failures in Traps.
+  - **Next:** the toolkit's R18 (unit test framework) and R19 (ST diffs of TwinCAT XML), roadmap items 20–21;
+    R18 needs the fork's `--test --json` / `--list-tests --json` report first.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
     overlap; a prior-store warning can fire when the reader's own wildcard store overwrites the earlier store;
     plain aliases stay non-exact (`p : REF_TO DINT; p := REF(aliasOfInt)` accepted); G7's library-slot message
-    spelling and G9's typed-`p^` cost are not changed.
+    spelling and G9's typed-`p^` cost are not changed. From S19: a global REF_TO initial value that is a
+    FUNCTION/METHOD call is accepted without checking that it returns a reference; address operands of MAX/MIN/
+    LIMIT/SEL beyond ABS/NEG keep their existing store checks only.
 
 ## Traps
 
