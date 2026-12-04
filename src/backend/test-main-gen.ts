@@ -264,6 +264,7 @@ function emitTestMain(
     fileName: string;
     name: string;
     funcName: string;
+    line: number;
   }> = [];
 
   // Build function declaration map from AST for mock dispatch
@@ -364,6 +365,7 @@ function emitTestMain(
         fileName: testFile.fileName,
         name: tc.name,
         funcName,
+        line: tc.sourceSpan.startLine,
       });
     }
   }
@@ -394,7 +396,7 @@ function emitTestMain(
     lines.push("    runner.set_json_mode(json_mode);");
     for (const reg of regs) {
       lines.push(
-        `    runner.add("${escapeString(reg.name)}", ${reg.funcName});`,
+        `    runner.add("${escapeString(reg.name)}", ${reg.funcName}, ${reg.line});`,
       );
     }
     lines.push("    return runner.run();");
@@ -409,7 +411,7 @@ function emitTestMain(
       lines.push("        runner.set_json_mode(json_mode);");
       for (const reg of regs) {
         lines.push(
-          `        runner.add("${escapeString(reg.name)}", ${reg.funcName});`,
+          `        runner.add("${escapeString(reg.name)}", ${reg.funcName}, ${reg.line});`,
         );
       }
       lines.push("        if (runner.run() != 0) exit_code = 1;");

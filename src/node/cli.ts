@@ -22,7 +22,8 @@
  *   --file-define <f>=N[=V]   A conditional-pragma define of input <f> only (repeatable)
  *   --print-dialect           Print the resolved dialect as JSON and exit
  *   --check                   Parse and analyse only; write nothing (exit 0/1/2)
- *   --json                    With --check: print one JSON report on stdout
+ *   --json                    With --check or --test: print one JSON report on stdout
+ *   --list-tests              List the TEST cases of --test files (no g++, no run)
  *   --no-line-mapping         Disable line mapping
  *   --line-directives         Include #line directives
  *   --source-comments         Include ST source as comments
@@ -122,6 +123,7 @@ interface CLIOptions {
   libStNamespace?: string;
   noSource: boolean;
   builtin: boolean;
+  listTests: boolean;
   decompileLib?: string;
   importLib?: string;
   test: string[];
@@ -207,6 +209,7 @@ function parseArgs(args: string[]): CLIOptions {
     libVersion: "1.0.0",
     noSource: false,
     builtin: false,
+    listTests: false,
     test: [],
     defines: {},
     pragmaDefines: {},
@@ -260,6 +263,8 @@ function parseArgs(args: string[]): CLIOptions {
       options.printDialect = true;
     } else if (arg === "--check") {
       options.check = true;
+    } else if (arg === "--list-tests") {
+      options.listTests = true;
     } else if (arg === "--json") {
       options.json = true;
     } else if (arg === "--no-line-mapping") {
@@ -552,7 +557,8 @@ Options:
   --check                   Parse and analyse only: no C++ output, no g++.
                             Exit 0 = no errors, 1 = errors, 2 = usage,
                             unreadable file or dialect problem
-  --json                    With --check: print one JSON report on stdout
+  --json                    With --check or --test: print one JSON report on stdout
+  --list-tests              List the TEST cases of --test files (no g++, no run)
   --no-line-mapping         Disable line mapping
   --line-directives         Include #line directives in output
   --source-comments         Include ST source as comments
@@ -966,16 +972,24 @@ function compileLibraryMode(options: CLIOptions): void {
   console.log("Library compilation successful!");
 }
 
-/**
- * Test runner mode: compile source, parse tests, generate + compile + run test binary.
- */
-function runTestMode(options: CLIOptions): void {
-  ensureCompilersAvailable(options, false);
+/** A validated test run: sources compiled, test files parsed and analysed. */
+interface PreparedTestRun {
+  result: ReturnType<typeof compile>;
+  testFiles: import("../testing/test-model.js").TestFile[];
+  testSources: DiagnosticSource[];
+  pous: import("../backend/test-main-gen.js").POUInfo[];
+}
 
+/**
+ * Compile the sources, parse and analyse the test files. Exits on any error.
+ * Shared by `--test` and `--list-tests` so both accept exactly the same input.
+ */
+function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (options.inputs.length === 0) {
-    console.error("Error: No source files specified for testing");
-    console.error("Usage: strucpp <source.st> --test <test.st>");
-    process.exit(1);
+    failTestMode(
+      options,
+      "Error: No source files specified for testing\nUsage: strucpp <source.st> --test <test.st>",
+    );
   }
 
   // 1. Read and compile all source files
@@ -985,8 +999,7 @@ function runTestMode(options: CLIOptions): void {
   try {
     source = readFileSync(inputPath, "utf-8");
   } catch {
-    console.error(`Error: Cannot read source file: ${inputPath}`);
-    process.exit(1);
+    failTestMode(options, `Error: Cannot read source file: ${inputPath}`);
   }
 
   const additionalSources: Array<{
@@ -1004,8 +1017,7 @@ function runTestMode(options: CLIOptions): void {
         }),
       );
     } catch {
-      console.error(`Error: Cannot read source file: ${extraPath}`);
-      process.exit(1);
+      failTestMode(options, `Error: Cannot read source file: ${extraPath}`);
     }
   }
 
@@ -1036,11 +1048,31 @@ function runTestMode(options: CLIOptions): void {
     { fileName: basename(inputPath), source },
     ...additionalSources,
   ];
+  // Report source diagnostics by the path the caller gave, as test files already do
+  const sourcePaths = new Map<string, string>([
+    [basename(inputPath), primaryInput],
+    ...options.inputs
+      .slice(1)
+      .map(
+        (given, i) =>
+          [additionalSources[i]?.fileName ?? basename(given), given] as [
+            string,
+            string,
+          ],
+      ),
+  ]);
+  const withPaths = (errors: ReadonlyArray<CompileError>): CompileError[] =>
+    errors.map((e) => {
+      const given = e.file === undefined ? undefined : sourcePaths.get(e.file);
+      return given === undefined ? e : { ...e, file: given };
+    });
   if (!result.success) {
-    console.error("Error compiling source files:\n");
-    printDiagnostics(result.errors, sourceDiagSources);
-    printDiagnostics(result.warnings, sourceDiagSources, "warn");
-    process.exit(1);
+    failTestMode(
+      options,
+      "Error compiling source files:\n",
+      withPaths(result.errors),
+      sourceDiagSources,
+    );
   }
   printDiagnostics(result.warnings, sourceDiagSources, "warn");
 
@@ -1056,20 +1088,23 @@ function runTestMode(options: CLIOptions): void {
     try {
       testSource = readFileSync(resolvedPath, "utf-8");
     } catch {
-      console.error(`Error: Cannot read test file: ${resolvedPath}`);
-      process.exit(1);
+      failTestMode(options, `Error: Cannot read test file: ${resolvedPath}`);
     }
-    testSources.push({ fileName: basename(testPath), source: testSource });
+    // The path as given: unique for two same-basename files, and mapable by an IDE
+    testSources.push({ fileName: testPath, source: testSource });
 
     const parseResult = parseTestFile(
       testSource,
-      basename(testPath),
+      testPath,
       dialectCompileOptions(options),
     );
     if (parseResult.errors.length > 0) {
-      console.error(`Error parsing ${basename(testPath)}:\n`);
-      printDiagnostics(parseResult.errors, testSources);
-      process.exit(1);
+      failTestMode(
+        options,
+        `Error parsing ${testPath}:\n`,
+        parseResult.errors,
+        testSources,
+      );
     }
     if (parseResult.testFile) {
       testFiles.push(parseResult.testFile);
@@ -1077,13 +1112,12 @@ function runTestMode(options: CLIOptions): void {
   }
 
   if (testFiles.length === 0) {
-    console.error("Error: No test cases found in test files");
-    process.exit(1);
+    failTestMode(options, "Error: No test cases found in test files");
   }
 
   // 3b. Semantic analysis of test files
   if (result.symbolTables) {
-    let hasTestErrors = false;
+    const testErrors: CompileError[] = [];
     // Checked already by checkDialect: the run's features reach the test files
     const testDialect = resolveDialect(
       dialectCompileOptions(options),
@@ -1100,17 +1134,212 @@ function runTestMode(options: CLIOptions): void {
         testDialect,
         options.strict,
       );
-      if (analysisResult.errors.length > 0) {
-        hasTestErrors = true;
-        console.error(`Error in test file '${tf.fileName}':\n`);
-        printDiagnostics(analysisResult.errors, testSources);
-      }
+      testErrors.push(...analysisResult.errors);
       printDiagnostics(analysisResult.warnings, testSources, "warn");
     }
-    if (hasTestErrors) {
-      process.exit(1);
+    if (testErrors.length > 0) {
+      failTestMode(options, "Error in test files:\n", testErrors, testSources);
     }
   }
+
+  return { result, testFiles, testSources, pous };
+}
+
+/** A test/list mode failure: diagnostics on stderr (text) or one document (JSON), exit 2. */
+function failTestMode(
+  options: CLIOptions,
+  message: string,
+  errors: ReadonlyArray<CompileError> = [],
+  sources: DiagnosticSource[] = [],
+): never {
+  if (options.json) {
+    console.log(
+      JSON.stringify(
+        {
+          version: 2,
+          files: [],
+          diagnostics:
+            errors.length > 0
+              ? errors.map((e) => ({
+                  file: e.file ?? null,
+                  line: e.line ?? 0,
+                  column: e.column ?? 1,
+                  severity: e.severity,
+                  message: e.message,
+                }))
+              : [
+                  {
+                    file: null,
+                    line: 0,
+                    column: 1,
+                    severity: "error",
+                    message,
+                  },
+                ],
+          summary: {
+            files: 0,
+            tests: 0,
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            faulted: 0,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  } else {
+    console.error(message);
+    if (errors.length > 0) printDiagnostics(errors, sources);
+  }
+  process.exit(options.json || options.listTests ? 2 : 1);
+}
+
+/** One merged JSON report from the per-file JSON the test binary prints. */
+function testJsonReport(
+  testFiles: readonly import("../testing/test-model.js").TestFile[],
+  stdout: string,
+): boolean {
+  const runs: Array<{
+    file?: string;
+    results: Array<{
+      name: string;
+      line?: number;
+      status?: string;
+      passed?: boolean;
+      failures?: Array<{
+        assertType?: string;
+        detail?: string;
+        line?: number;
+        message?: string;
+      }>;
+    }>;
+  }> = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const text = line.trim();
+    if (!text.startsWith("{")) continue;
+    try {
+      runs.push(JSON.parse(text) as (typeof runs)[number]);
+    } catch {
+      // Not a report line; the text output of a crash
+    }
+  }
+  if (runs.length === 0) {
+    console.log(
+      JSON.stringify(
+        {
+          version: 2,
+          files: [],
+          diagnostics: [
+            {
+              severity: "error",
+              message: "the test runner produced no report",
+            },
+          ],
+          summary: {
+            files: 0,
+            tests: 0,
+            passed: 0,
+            failed: 0,
+            skipped: 0,
+            faulted: 0,
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return false;
+  }
+  const files = testFiles.map((tf) => {
+    const run = runs.find((r) => r.file === tf.fileName);
+    const tests = (run?.results ?? []).map((result) => {
+      const declared = tf.testCases.find((tc) => tc.name === result.name);
+      return {
+        name: result.name,
+        line: result.line ?? declared?.sourceSpan.startLine ?? 0,
+        status: result.status ?? (result.passed === true ? "passed" : "failed"),
+        durationMs: 0,
+        failures: (result.failures ?? []).map((f) => {
+          const text = [f.detail, f.message].filter((x) => x).join(": ");
+          // A run-time fault carries its site in the message ("line 3")
+          const faultLine = /line (\d+)/.exec(text);
+          return {
+            line: f.line || (faultLine ? Number(faultLine[1]) : 0),
+            message: text,
+            assertion: f.assertType ?? "",
+          };
+        }),
+      };
+    });
+    return { path: tf.fileName, tests };
+  });
+  const all = files.flatMap((f) => f.tests);
+  const count = (status: string): number =>
+    all.filter((t) => t.status === status).length;
+  console.log(
+    JSON.stringify(
+      {
+        version: 2,
+        files,
+        summary: {
+          files: files.length,
+          tests: all.length,
+          passed: count("passed"),
+          failed: count("failed"),
+          skipped: count("skipped"),
+          faulted: count("faulted"),
+        },
+      },
+      null,
+      2,
+    ),
+  );
+  return true;
+}
+
+/** List the TEST cases of the test files; no g++, no execution. */
+function runListTestsMode(options: CLIOptions): void {
+  const { testFiles } = prepareTestRun(options);
+  const files = testFiles.map((tf) => ({
+    path: tf.fileName,
+    tests: tf.testCases.map((tc) => ({
+      name: tc.name,
+      line: tc.sourceSpan.startLine,
+    })),
+  }));
+  if (options.json) {
+    console.log(
+      JSON.stringify(
+        {
+          version: 2,
+          files,
+          summary: {
+            files: files.length,
+            tests: files.reduce((n, f) => n + f.tests.length, 0),
+          },
+        },
+        null,
+        2,
+      ),
+    );
+    return;
+  }
+  for (const file of files) {
+    console.log(file.path);
+    for (const test of file.tests) {
+      console.log(`  ${test.line}: ${test.name}`);
+    }
+  }
+}
+
+/**
+ * Test runner mode: compile source, parse tests, generate + compile + run test binary.
+ */
+function runTestMode(options: CLIOptions): void {
+  ensureCompilersAvailable(options, false);
+  const { result, testFiles, testSources, pous } = prepareTestRun(options);
 
   // 4. Generate test_main.cpp
   const testMainOpts: import("../backend/test-main-gen.js").TestMainGenOptions =
@@ -1130,22 +1359,54 @@ function runTestMode(options: CLIOptions): void {
     testMainCpp = generateTestMain(testFiles, testMainOpts);
   } catch (err: unknown) {
     if (!(err instanceof TestMainCodegenError)) throw err;
-    console.error("Error in test files:\n");
-    printDiagnostics(err.errors, testSources);
-    process.exit(1);
+    failTestMode(options, "Error in test files:\n", err.errors, testSources);
   }
 
   // 5. Write to temp directory; exit only after it is removed
   const tempDir = mkdtempSync(join(tmpdir(), "strucpp-test-"));
   let exitCode = 1;
   try {
-    exitCode = buildAndRunTests(
+    const outcome = buildAndRunTests(
       tempDir,
       result.headerCode,
       result.cppCode,
       testMainCpp,
       options,
     );
+    exitCode = outcome.exitCode;
+    if (options.json) {
+      if (!outcome.built) {
+        console.log(
+          JSON.stringify(
+            {
+              version: 2,
+              files: [],
+              diagnostics: [
+                {
+                  severity: "error",
+                  message: "the test build or run failed; see stderr",
+                },
+              ],
+              summary: {
+                files: 0,
+                tests: 0,
+                passed: 0,
+                failed: 0,
+                skipped: 0,
+                faulted: 0,
+              },
+            },
+            null,
+            2,
+          ),
+        );
+        exitCode = 2;
+      } else if (!testJsonReport(testFiles, outcome.stdout)) {
+        exitCode = 2;
+      }
+    } else {
+      process.stdout.write(outcome.stdout);
+    }
   } finally {
     // 10. Cleanup temp directory
     try {
@@ -1168,7 +1429,7 @@ function buildAndRunTests(
   cppCode: string,
   testMainCpp: string,
   options: CLIOptions,
-): number {
+): { exitCode: number; stdout: string; built: boolean } {
   writeFileSync(join(tempDir, "generated.hpp"), headerCode, "utf-8");
   writeFileSync(join(tempDir, "generated.cpp"), cppCode, "utf-8");
   writeFileSync(join(tempDir, "test_main.cpp"), testMainCpp, "utf-8");
@@ -1180,7 +1441,7 @@ function buildAndRunTests(
       "Error: Could not locate runtime include directory.\n" +
         '  Use --cxx-flags "-I/path/to/runtime/include" to specify it.',
     );
-    return 1;
+    return { exitCode: 1, stdout: "", built: false };
   }
 
   // 7. Compile with g++
@@ -1220,17 +1481,17 @@ function buildAndRunTests(
       : "";
     console.error("Error: C++ compilation failed:");
     if (stderr) console.error(stderr);
-    return 1;
+    return { exitCode: 1, stdout: "", built: false };
   }
 
-  // 8. Execute test binary and display results
+  // 8. Execute test binary and collect results
   let exitCode = 0;
+  let stdout = "";
   try {
-    const output = execFileSync(binaryPath, [], {
+    stdout = execFileSync(binaryPath, options.json ? ["--json"] : [], {
       encoding: "utf-8",
       timeout: 30000,
     });
-    process.stdout.write(output);
   } catch (err: unknown) {
     const execErr = err as {
       status?: number;
@@ -1238,17 +1499,14 @@ function buildAndRunTests(
       stderr?: string;
       signal?: string;
     };
-    if (execErr.stdout) {
-      process.stdout.write(execErr.stdout);
-    }
+    stdout = execErr.stdout ?? "";
     if (execErr.signal) {
       console.error(`Error: Test binary crashed with signal ${execErr.signal}`);
     }
     exitCode = execErr.status ?? 1;
   }
 
-  // 9. Report the test result code
-  return exitCode;
+  return { exitCode, stdout, built: true };
 }
 
 /**
@@ -1582,8 +1840,12 @@ async function main(): Promise<void> {
   if (options.check && !options.printDialect) {
     checkMode(options);
   }
-  if (options.json && !options.check) {
-    console.error("error: --json is only valid with --check");
+  if (options.listTests && options.test.length === 0) {
+    console.error("error: --list-tests needs --test <test file>");
+    process.exit(2);
+  }
+  if (options.json && !options.check && options.test.length === 0) {
+    console.error("error: --json is only valid with --check or --test");
     process.exit(1);
   }
 
@@ -1604,6 +1866,12 @@ async function main(): Promise<void> {
   // Library compilation mode
   if (options.compileLib) {
     compileLibraryMode(options);
+    return;
+  }
+
+  // List test cases (no g++, no execution)
+  if (options.listTests) {
+    runListTestsMode(options);
     return;
   }
 
