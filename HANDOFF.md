@@ -78,22 +78,42 @@ This file is the summary; that file is the detail.
     `warnIntegerIntoPointer`, and `refuseIntegerPointerArguments`; all failed g++ before). A refused selection
     gives one diagnostic wherever it is stored or passed (`refusedSelections`, guarding `validateReferenceValue`,
     `refuseRefToIntoPointer`, `warnIntegerIntoPointer`, `refuseIntegerIntoReference` and
-    `refuseIntegerPointerArguments`). A pointer selection's call-result dereference (`SEL(TRUE, px, ADR(x))^`,
-    `MUX(...)^.b`, feature call_result_access) takes the pointer input's declared type
-    (`selectionResultAccessType`). With the bundled libraries SEL/MUX return ANY; `selectedInputsType` gives an
-    ADR selection the pointer input's type (before: "Cannot assign ANY to ST" through the CLI for a STRUCT, enum
-    or alias). Where an input has no declared type (`FT(ADR(t2))`, a call), ADR is typed by its expression as
-    before, a STRING or ARRAY by its declaration. Tests: `tests/semantic/s20-severity.test.ts` (with and without
-    the bundled libraries), g++ `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
-    `tests/cli/cli-s20-severity.test.ts`. Limit: a library STRUCT's STRING member with no length recorded is taken
-    as 254 (default mode). Open, predate item 7: `SEL(g, r, REF(x))` passes the checker and fails g++ (the REF is
-    lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`); `SEL(g, SEL(h, p, q), q)` is refused
-    "mixes DINT and POINTER TO DINT"; `ADR(x) + n` beside a pointer is refused "mixes … and __XWORD"; `po := r +
-    0` (r REF_TO) passes and fails g++ (no `operator+`). `SEL(FALSE, SEL(TRUE, py, py), ADR(x))` gets no
-    diagnostic and fails g++ (`common_type<IEC_Ptr<short>, unsigned long>`): a nested selection is no pointer
-    input. `SEL(TRUE, FS(ADR(s2)), ADR(s))` with FS returning POINTER TO STRING is refused twice ("Argument of
-    'SEL' is __XWORD where the others are STRING" and "mixes POINTER TO STRING and POINTER TO STRING(254)": a
-    call's STRING pointee has no length).
+    `refuseIntegerPointerArguments`). A pointer selection is typed the same whatever the input order
+    (`selectedPointerType`: a REF_TO input's type when there is one, else the first POINTER TO input's; ADR inputs
+    never decide): its call-result dereference (`SEL(g, px, ADR(x))^`, `MUX(...)^.b`, feature call_result_access;
+    `selectionResultAccessType`), its reference shape (`declaredReferenceShape`, so `rr := SEL(TRUE, q, ADR(x))`
+    and `FRD(SEL(g, p, ADR(x)))` with a REF_TO target are refused as `rr := q` is), its value type
+    (`selectedInputsType`: the pointer's target, so `pi := SEL(TRUE, ADR(x), q)` narrows as `pi := q` does, an
+    error under --strict in both orders; `strictExprType` no longer takes the first argument's type) and its store
+    into an LWORD (`checkAddressStore` / `checkPointerValueStore`: a REF_TO selection is converted by
+    `address_bits`, as `lw := r` is). `REF(x)` beside a REF_TO input stays a REF (not lowered to `XWORD_t`), so
+    `SEL(g, r, REF(x))`, also dereferenced, builds (it failed g++ on development, `common_type<IEC_REF_TO<int>,
+    unsigned long>`). A REF_TO beside `ADR(px^)` (an ADR through a dereference, a raw `int*` C++ does not convert
+    to a REF_TO) is refused "mixes". A refused selection gives one error also when dereferenced or converted under
+    --strict. With the bundled libraries SEL/MUX return ANY; the selection types above replace it. Where an input
+    has no declared type, ADR is typed by its expression as before, a STRING or ARRAY by its declaration. Tests:
+    `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
+    `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
+    `tests/cli/cli-s20-severity.test.ts`, and the matrix `tests/cli/cli-s20-selection-matrix.test.ts` (below).
+    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Not fixed:
+    `SEL(g, pai, ADR(ai))^[1]` (POINTER TO an inline ARRAY) is refused "A dereference of a call result needs a
+    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predate item 7: `ADR(x) + n` beside a pointer is
+    refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
+    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic; `SEL(TRUE, FS(ADR(s2)),
+    ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
+    STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
+    length).
+  - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
+    3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
+    through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
+    one error per statement, (c) both orders agree. It is a ratchet: `cli-s20-selection-matrix.baseline.json`
+    lists the violations development already had (132 default, 132 strict; a subset of development 3f392f0's 834 /
+    876), and the test fails on a violation not listed or a listed one that no longer occurs
+    (`UPDATE_S20_MATRIX_BASELINE=1` rewrites it). Classes: (a) a selection of ADRs only, or ADR beside an integer,
+    is an `__XWORD` passed to a POINTER TO or REF_TO input, e.g. `FPD(SEL(g, ADR(x), ADR(s.x)))`, g++ "could not
+    convert 'SEL<long unsigned int>(...)' from unsigned long to IEC_Ptr<int>" (60 per mode into POINTER TO, 48
+    into REF_TO); (c) ADRs of different types into a REF_TO depend on the order, `rd := SEL(g, ADR(x), ADR(i))`
+    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode).
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
