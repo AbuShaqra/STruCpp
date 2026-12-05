@@ -46,6 +46,18 @@ This file is the summary; that file is the detail.
     global reached with an access goes through `strucpp::iec_ref` in production and tests (`isGlobalReferenceRoot`,
     `codegen.ts`) unless a base declares the name (`baseMayHide`; library bases by `libraryFBMembers`, an archive
     without the member lists counts as declaring it). g++ e2e: `tests/cli/cli-test-codegen-s20.test.ts`.
+  - **Item 7 (severity audit; branch `bugfix/s20-severity`, in review):** the user's rule: a check is an error by
+    default only if without it g++ fails or the program runs wrong; otherwise a warning, an error under --strict.
+    Audited and kept errors: `__QUERYINTERFACE`/`__QUERYPOINTER` "needs an interface variable", a pointer operand
+    of AND/OR/XOR, SEL/MUX of a value, `0` or another pointer type beside a pointer (all fail g++). User decisions
+    (2026-12-05): (1) a query source interface that does not EXTEND `__SYSTEM.IQueryInterface` warns ("…; TwinCAT
+    XAE refuses the query"), an error under --strict; the query runs as for a marked source. (2) `ADR(x)` of an
+    elementary variable beside a pointer in SEL/MUX is `POINTER TO` x's type (`selectionAddressSignature`), and
+    `markAddressValueArguments` leaves it `&(X)` (item 2's `XWORD_t` lowering broke `common_type` with `IEC_Ptr`).
+    `ADR(i)` of another type stays refused ("mixes POINTER TO DWORD and POINTER TO INT"; g++ builds it, reading
+    the INT as a DWORD); `REF_TO` beside `ADR` stays refused ("mixes REF_TO DWORD and POINTER TO DWORD"), though
+    g++ builds and runs it; `ADR(x) + n` beside a pointer stays "mixes … and __XWORD"; two ADRs stay `__XWORD`.
+    Tests: `tests/semantic/s20-severity.test.ts`, g++ `tests/integration/s20-severity-e2e.test.ts`.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
