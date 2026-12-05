@@ -80,3 +80,66 @@ describe("S20-8: REF_TO outputs into a base or derived FB's REF_TO", () => {
     ]);
   });
 });
+
+describe("S20-8: interface method and POINTER TO outputs", () => {
+  const ITF = `FUNCTION_BLOCK FBase
+VAR_OUTPUT v : DINT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FDer EXTENDS FBase
+END_FUNCTION_BLOCK
+INTERFACE IHold
+METHOD M : INT
+VAR_INPUT p : REF_TO FDer; END_VAR
+VAR_OUTPUT o : REF_TO FDer; END_VAR
+END_METHOD
+END_INTERFACE
+INTERFACE IHold2 EXTENDS IHold
+END_INTERFACE
+FUNCTION_BLOCK H IMPLEMENTS IHold2
+METHOD M : INT
+VAR_INPUT p : REF_TO FDer; END_VAR
+VAR_OUTPUT o : REF_TO FDer; END_VAR
+o := p;
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FP : INT
+VAR_INPUT p : POINTER TO FDer; END_VAR
+VAR_OUTPUT o : POINTER TO FDer; END_VAR
+o := p;
+FP := 1;
+END_FUNCTION
+PROGRAM MAIN
+VAR d : FDer; h : H; i : IHold; i2 : IHold2; rb : REF_TO FBase; rd : REF_TO FDer;
+  pb : POINTER TO FBase; pd : POINTER TO FDer; n : INT; END_VAR
+i := h; i2 := h;
+`;
+  const errs = (body: string): string[] =>
+    compile(`${ITF}${body}\nEND_PROGRAM`).errors.map((e) => e.message);
+
+  it("refuses an interface method's derived output into a base REF_TO", () => {
+    expect(errs("n := i.M(p := REF(d), o => rb);")).toEqual([
+      `Cannot assign REF_TO FDer to REF_TO FBase: ${FN_TEXT}`,
+    ]);
+  });
+
+  it("refuses it through an extended interface", () => {
+    expect(errs("n := i2.M(p := REF(d), o => rb);")).toEqual([
+      `Cannot assign REF_TO FDer to REF_TO FBase: ${FN_TEXT}`,
+    ]);
+  });
+
+  it("accepts an interface method's output into a REF_TO of its type", () => {
+    expect(errs("n := i.M(p := REF(d), o => rd);")).toEqual([]);
+  });
+
+  it("refuses a function's POINTER TO output into a base pointer", () => {
+    expect(errs("n := FP(p := ADR(d), o => pb);")).toEqual([
+      "Cannot assign POINTER TO FDer to POINTER TO FBase: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type",
+    ]);
+  });
+
+  it("accepts a function's POINTER TO output into a pointer of its type", () => {
+    expect(errs("n := FP(p := ADR(d), o => pd);")).toEqual([]);
+  });
+});

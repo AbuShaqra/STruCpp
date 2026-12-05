@@ -80,4 +80,60 @@ int main() {
     });
     expect(out.trim()).toBe("321");
   });
+
+  it("reads through interface and POINTER TO outputs of their own type", () => {
+    const result = compile(
+      `FUNCTION_BLOCK FDer
+VAR_INPUT k : DINT; END_VAR
+VAR_OUTPUT v : DINT; END_VAR
+v := k;
+END_FUNCTION_BLOCK
+INTERFACE IHold
+METHOD M : INT
+VAR_INPUT p : REF_TO FDer; END_VAR
+VAR_OUTPUT o : REF_TO FDer; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK H IMPLEMENTS IHold
+METHOD M : INT
+VAR_INPUT p : REF_TO FDer; END_VAR
+VAR_OUTPUT o : REF_TO FDer; END_VAR
+o := p;
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FP : INT
+VAR_INPUT p : POINTER TO FDer; END_VAR
+VAR_OUTPUT o : POINTER TO FDer; END_VAR
+o := p;
+FP := 1;
+END_FUNCTION
+PROGRAM MAIN
+VAR a, b : FDer; h : H; i : IHold; r : REF_TO FDer; pd : POINTER TO FDer; n : INT; OUT : DINT; END_VAR
+a(k := 40); b(k := 2); i := h;
+n := i.M(p := REF(a), o => r);
+n := FP(p := ADR(b), o => pd);
+OUT := r^.v + pd^.v;
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "refout_itf",
+      mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.OUT << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(out.trim()).toBe("42");
+  });
 });

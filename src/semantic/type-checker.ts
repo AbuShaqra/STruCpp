@@ -17423,16 +17423,16 @@ export class TypeChecker {
       : this.methodParametersOf(owner, parts[1]!);
   }
 
-  /** The parameters of method `methodName` of FB `fbType` or a base; undefined otherwise. */
+  /** The parameters of method `methodName` of FB or interface `fbType` or a base; undefined otherwise. */
   private methodParametersOf(
     fbType: string,
     methodName: string,
   ): OutputParams | undefined {
     const upper = this.aliasBase(fbType).toUpperCase();
-    if (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) !==
-      true
-    ) {
+    const owned = (
+      pous: ReadonlyArray<{ name: string }> | undefined,
+    ): boolean => pous?.some((f) => f.name.toUpperCase() === upper) === true;
+    if (!owned(this.ast?.functionBlocks) && !owned(this.ast?.interfaces)) {
       return undefined;
     }
     const method = this.lookupChainMethod(upper, methodName);
@@ -18188,6 +18188,31 @@ export class TypeChecker {
     if (value.kind !== "VariableExpression") return;
     if (param.arrayDimensions !== undefined) return;
     if (param.referenceKind !== undefined && param.referenceKind !== "none") {
+      if (param.referenceKind === "pointer_to") {
+        // The output binds by C++ reference: only a POINTER TO of the exact type builds.
+        const target = this.declaredReferenceShape(value, scope);
+        const targetShape =
+          target === undefined ? undefined : this.aliasExpandedShape(target);
+        const paramShape = this.aliasExpandedShape(
+          referenceShapeOf(param) ?? {
+            chain: ["pointer_to"],
+            base: param.name,
+          },
+        );
+        if (
+          targetShape !== undefined &&
+          targetShape.chain[0] === "pointer_to" &&
+          !this.sameReferenceShape(targetShape, paramShape, false)
+        ) {
+          this.addError(
+            `Cannot assign ${describeReferenceShape(paramShape)} to ${describeReferenceShape(targetShape)}: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type`,
+            value.sourceSpan.startLine,
+            value.sourceSpan.startCol,
+            value.sourceSpan.file,
+          );
+        }
+        return;
+      }
       if (param.referenceKind === "ref_to") {
         const target = this.declaredReferenceShape(value, scope);
         const targetShape =
