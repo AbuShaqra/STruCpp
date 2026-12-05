@@ -700,6 +700,23 @@ function referenceShapeOf(type: AccessType): ReferenceShape | undefined {
   };
 }
 
+/** An integer literal array bound (`3`, `-1`), else undefined. */
+function literalBound(expr: Expression | undefined): number | undefined {
+  if (expr === undefined) return undefined;
+  if (expr.kind === "LiteralExpression" && typeof expr.value === "number") {
+    return expr.value;
+  }
+  if (
+    expr.kind === "UnaryExpression" &&
+    expr.operator === "-" &&
+    expr.operand.kind === "LiteralExpression" &&
+    typeof expr.operand.value === "number"
+  ) {
+    return -expr.operand.value;
+  }
+  return undefined;
+}
+
 /** `ADR(px^)`, `ADR(pp^.x)`: an ADR whose operand is reached through a dereference. */
 function adrThroughDereference(value: Expression): boolean {
   const call = unparenthesized(value);
@@ -17423,16 +17440,16 @@ export class TypeChecker {
       : this.methodParametersOf(owner, parts[1]!);
   }
 
-  /** The parameters of method `methodName` of FB `fbType` or a base; undefined otherwise. */
+  /** The parameters of method `methodName` of FB or interface `fbType` or a base; undefined otherwise. */
   private methodParametersOf(
     fbType: string,
     methodName: string,
   ): OutputParams | undefined {
     const upper = this.aliasBase(fbType).toUpperCase();
-    if (
-      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) !==
-      true
-    ) {
+    const owned = (
+      pous: ReadonlyArray<{ name: string }> | undefined,
+    ): boolean => pous?.some((f) => f.name.toUpperCase() === upper) === true;
+    if (!owned(this.ast?.functionBlocks) && !owned(this.ast?.interfaces)) {
       return undefined;
     }
     const method = this.lookupChainMethod(upper, methodName);
@@ -18186,8 +18203,63 @@ export class TypeChecker {
   ): void {
     const value = arg.value;
     if (value.kind !== "VariableExpression") return;
-    if (param.arrayDimensions !== undefined) return;
+    // A POINTER TO ARRAY carries the pointee's dimensions; a plain ARRAY is checked by refuseArrayBinding
+    if (
+      param.arrayDimensions !== undefined &&
+      param.referenceKind !== "pointer_to"
+    ) {
+      return;
+    }
     if (param.referenceKind !== undefined && param.referenceKind !== "none") {
+      if (param.referenceKind === "pointer_to") {
+        // The output binds by C++ reference: only a POINTER TO of the exact type builds.
+        const target = this.declaredReferenceShape(value, scope);
+        const targetShape =
+          target === undefined ? undefined : this.aliasExpandedShape(target);
+        const paramShape = this.aliasExpandedShape(
+          referenceShapeOf(param) ?? {
+            chain: ["pointer_to"],
+            base: param.name,
+          },
+        );
+        const paramKey = this.outputPointerKey(param);
+        const valueType = this.selectionAccessType(value, scope);
+        const targetKey =
+          valueType === undefined
+            ? undefined
+            : this.outputPointerKey(valueType);
+        const arrays =
+          paramKey?.includes("ARRAY[") === true ||
+          targetKey?.includes("ARRAY[") === true;
+        // Array pointees have no reference shape: compare the declared types as text
+        const arrayMismatch =
+          arrays &&
+          paramKey !== undefined &&
+          targetKey !== undefined &&
+          paramKey !== targetKey;
+        const shapeMismatch =
+          !arrays &&
+          targetShape !== undefined &&
+          targetShape.chain.length > 0 &&
+          (targetShape.chain[0] !== "pointer_to" ||
+            !this.sameReferenceShape(targetShape, paramShape, false));
+        if (arrayMismatch || shapeMismatch) {
+          const from = arrayMismatch
+            ? paramKey
+            : describeReferenceShape(paramShape);
+          const to =
+            arrayMismatch || targetShape === undefined
+              ? targetKey
+              : describeReferenceShape(targetShape);
+          this.addError(
+            `Cannot assign ${from} to ${to}: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type`,
+            value.sourceSpan.startLine,
+            value.sourceSpan.startCol,
+            value.sourceSpan.file,
+          );
+        }
+        return;
+      }
       if (param.referenceKind === "ref_to") {
         const target = this.declaredReferenceShape(value, scope);
         const targetShape =
@@ -18198,10 +18270,11 @@ export class TypeChecker {
             base: param.name,
           },
         );
+        // No derived FB: the output binds by C++ reference, so only the exact type builds.
         const sameTarget =
           targetShape !== undefined &&
           targetShape.chain[0] === "ref_to" &&
-          this.sameReferenceShape(paramShape, targetShape, false);
+          this.sameReferenceShape(targetShape, paramShape, false);
         if (!sameTarget) {
           if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
             this.addError(
@@ -21250,6 +21323,45 @@ export class TypeChecker {
           : "REFERENCE TO ",
     );
     return `${levels.join("")}${base}`;
+  }
+
+  /**
+   * A POINTER TO output's declared type as text (see selectionKey), an ARRAY
+   * alias with literal bounds expanded; undefined when unknown.
+   */
+  private outputPointerKey(type: AccessType): string | undefined {
+    const levels = accessLevels(type);
+    if (levels.length === 0) return undefined;
+    let base: string | undefined;
+    const upper = type.name.toUpperCase();
+    const def = this.ast?.types.find(
+      (t) => t.name.toUpperCase() === upper,
+    )?.definition;
+    if (type.arrayDimensions === undefined && def?.kind === "ArrayDefinition") {
+      const bounds = def.dimensions.map((d) => {
+        const a = literalBound(d.start);
+        const b = literalBound(d.end);
+        return a === undefined || b === undefined ? undefined : `${a}..${b}`;
+      });
+      const element = this.selectionBaseKey(def.elementType, 0);
+      base =
+        bounds.some((b) => b === undefined) ||
+        element === undefined ||
+        accessLevels(def.elementType).length > 0
+          ? undefined
+          : `ARRAY[${bounds.join(", ")}] OF ${element}`;
+    } else {
+      base = this.selectionBaseKey(type, 0);
+    }
+    if (base === undefined) return undefined;
+    const words = levels.map((k) =>
+      k === "pointer_to"
+        ? "POINTER TO "
+        : k === "ref_to"
+          ? "REF_TO "
+          : "REFERENCE TO ",
+    );
+    return `${words.join("")}${base}`;
   }
 
   /** The base type of `selectionKey`: a STRING with its length, an ARRAY with its bounds. */
