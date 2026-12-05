@@ -27,6 +27,11 @@ This file is the summary; that file is the detail.
     `tests/integration/s20-address-operands-e2e.test.ts`. `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
   - **Item 13 (found by item 2's review, open):** under --strict, `LWORD_TO_UDINT(ADR(x))` is refused with a hint
     to use `__XWORD_TO_LWORD`, which is undeclared in every mode ("Undeclared function '__XWORD_TO_LWORD'").
+  - **Item 14 (found by item 2's re-review, open; predates S20):** the 64-bit address guard ("__XWORD gives a
+    64-bit address, which DINT cannot hold") checks only a direct store: `d := xw + 1;`, `d := ADD(xw, 1) + 1;` and
+    `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
+    refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
+    refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
