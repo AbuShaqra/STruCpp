@@ -40,16 +40,21 @@ This file is the summary; that file is the detail.
     `TEST`/`SETUP`/`TEARDOWN` (`withTestFaultSite`); `diagnostics` always present (`printTestJson`, `cli.ts`); a
     renamed FUNCTION faults under its ST name. Tests: `tests/cli/cli-test-json-s20.test.ts`.
   - **Item 5 (test codegen limits of #265): branch `bugfix/s20-test-codegen`, in review.** A TEST-local FB
-    instance runs its FB_init after its declaration (`generateVarDeclaration`, `test-main-gen.ts`; it read 0).
+    instance runs its FB_init (it read 0) after all the TEST's VARs, inside the TEARDOWN-protected lambda and the
+    `TEST` fault site (`generateTestLocals`, `test-main-gen.ts`); TEST initial values moved with them, and SETUP's
+    FB_init now faults "in SETUP" (all three said "in ?" and skipped TEARDOWN).
     SETUP/TEST init arguments are checked as a POU's (`validateTestFbInitArguments`, `fb-init.ts`, called from
     `analyzeTestFile`; values through `checkTestInitialValueNames`): positional (was silently dropped), misspelled
     (compiled) and undeclared (raw g++ error) now give the production messages at the test file's line; feature
-    off refuses the list. A file-level `REFERENCE TO` global reached with an access (`gr.Prop`, `gr.x`, `gr[i]`,
-    `gr.M()`, `gr()`, `gr.Prop := v`) now goes through `strucpp::iec_ref`; production was broken too (`GR.get_ISON()`
-    in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`; `namespaceGlobalTypeRef`
-    falls back to the AST without symbol tables). Tests: `tests/semantic/s20-test-fbinit-args.test.ts`,
-    `tests/backend/global-reference-access.test.ts`, two in `test-main-gen.test.ts`, g++ e2e
-    `tests/cli/cli-test-codegen-s20.test.ts`.
+    off refuses the list (only that, as in a POU). A file-level `REFERENCE TO` global reached with an access
+    (`gr.Prop`, `gr.x`, `gr[i]`, `gr.M()`, `gr()`, `gr.Prop := v`) now goes through `strucpp::iec_ref`, unless a
+    base of the FB is a library FB (its members are unknown: `baseMayHide`); production was broken too
+    (`GR.get_ISON()` in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`;
+    `namespaceGlobalTypeRef` falls back to the AST without symbol tables). Tests:
+    `tests/semantic/s20-test-fbinit-args.test.ts`, `tests/backend/global-reference-access.test.ts`, two in
+    `test-main-gen.test.ts`, g++ e2e `tests/cli/cli-test-codegen-s20.test.ts` (7). Open, predates item 5: a
+    PROPERTY of a library FB reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, or
+    `d.pf.P` in a test) emits a field, g++ "'LIBFB' has no member named 'P'".
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",

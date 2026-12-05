@@ -1044,11 +1044,11 @@ describe("SETUP declarations of FB instances", () => {
     expect(code).toContain("C.COUNTER::FB_INIT(false, false, 3);");
   });
 
-  it("runs a TEST-local instance's FB_init after its declaration", () => {
+  it("runs a TEST-local instance's FB_init after all the TEST's VARs", () => {
     const compiled = compile(SOURCE, { features: ["fb_init"] });
     expect(compiled.errors.map((e) => e.message)).toEqual([]);
     const parsed = parseTestFile(
-      "TEST 'x'\n  VAR lc : Counter(start := 9); END_VAR\n  ASSERT_EQ(lc.n, 9);\nEND_TEST\n",
+      "TEST 'x'\n  VAR lc : Counter(start := b); b : INT := 9; END_VAR\n  ASSERT_EQ(lc.n, 9);\nEND_TEST\n",
       "t.stst",
       { features: ["fb_init"] },
     );
@@ -1062,7 +1062,7 @@ describe("SETUP declarations of FB instances", () => {
       fbInit: true,
     });
     expect(code).toMatch(
-      /COUNTER LC;\n\s*LC\.COUNTER::FB_INIT\(false, false, 9\);/,
+      /COUNTER LC;\n\s*IEC_INT B = 9;\n\s*LC\.COUNTER::FB_INIT\(false, false, B\);/,
     );
   });
 });

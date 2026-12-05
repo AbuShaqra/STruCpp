@@ -9308,9 +9308,11 @@ export class SemanticAnalyzer {
     const ctx: UndeclaredVarContext = { checkContinue: true };
     for (const block of blocks) {
       for (const decl of block.declarations) {
-        // Init argument values name only what the test's scope declares
-        for (const arg of decl.fbInitArguments ?? []) {
-          this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
+        // Init argument values name only what the test's scope declares (fb_init on)
+        if (this.features.has("fb_init")) {
+          for (const arg of decl.fbInitArguments ?? []) {
+            this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
+          }
         }
         if (decl.initialValue === undefined) continue;
         if (sourceAst !== undefined) {
@@ -9539,9 +9541,6 @@ export class SemanticAnalyzer {
     return scope;
   }
 
-  /**
-   * Validate type references in test var blocks.
-   */
   /** Init arguments in SETUP and TEST VARs, checked as a POU's (feature fb_init). */
   private validateTestFbInitArguments(
     testFile: TestFile,
@@ -9574,6 +9573,9 @@ export class SemanticAnalyzer {
     );
   }
 
+  /**
+   * Validate type references in test var blocks.
+   */
   private validateTestVarBlocks(varBlocks: VarBlock[], context: string): void {
     for (const block of varBlocks) {
       for (const decl of block.declarations) {

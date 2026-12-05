@@ -37,10 +37,23 @@ interface Report {
   }>;
 }
 
-function runTests(test: string): { status: number; report: Report } {
+function runTests(
+  test: string,
+  source = SOURCE,
+  extra: string[] = [],
+): { status: number; report: Report } {
   const r = spawnSync(
     "node",
-    [CLI_PATH, SOURCE, "--test", test, "--feature", "+fb_init", "--json"],
+    [
+      CLI_PATH,
+      source,
+      ...extra,
+      "--test",
+      test,
+      "--feature",
+      "+fb_init",
+      "--json",
+    ],
     { encoding: "utf-8", timeout: 180000 },
   );
   return { status: r.status ?? -1, report: JSON.parse(r.stdout) as Report };
@@ -60,7 +73,7 @@ IsOn := Count > 0;
 END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
-VAR_GLOBAL g : Counter(start := 4); off : Counter; pr : REFERENCE TO Counter; END_VAR
+VAR_GLOBAL g : Counter(start := 4); off : Counter; pr : REFERENCE TO Counter; td : INT; END_VAR
 PROGRAM MAIN
 VAR on : BOOL; END_VAR
 pr REF= g;
@@ -109,6 +122,129 @@ END_TEST
       ["global reference", "passed", []],
       ["program reads through it", "passed", []],
     ]);
+    expect(status).toBe(0);
+  });
+
+  it("runs a TEST's FB_init after all its VARs, and SETUP's after all of SETUP's", () => {
+    const { status, report } = runTests(
+      write(
+        "order.test.st",
+        `SETUP
+VAR sa : Counter(start := sb); sb : INT := 3; END_VAR
+END_SETUP
+TEST 'order'
+VAR a : Counter(start := b); b : INT := 5; END_VAR
+ASSERT_EQ(a.Count, 5);
+ASSERT_EQ(sa.Count, 3);
+END_TEST
+`,
+      ),
+    );
+    expect(report.diagnostics).toEqual([]);
+    expect(report.files[0]!.tests.map((t) => t.status)).toEqual(["passed"]);
+    expect(status).toBe(0);
+  });
+
+  it("names TEST or SETUP for a fault in a local's FB_init or initial value, and runs TEARDOWN", () => {
+    const messages = (file: string): Array<[string, string | undefined]> =>
+      runTests(file).report.files[0]!.tests.map((t) => [
+        t.name,
+        t.failures?.[0]?.message,
+      ]);
+    expect(
+      messages(
+        write(
+          "fault.test.st",
+          `SETUP
+VAR sv : INT; END_VAR
+END_SETUP
+TEARDOWN
+td := td + 1;
+END_TEARDOWN
+TEST 'fb_init'
+VAR lc : Counter(start := 10 / sv); END_VAR
+ASSERT_TRUE(TRUE);
+END_TEST
+TEST 'initial value'
+VAR q : INT := 10 / sv; END_VAR
+ASSERT_TRUE(TRUE);
+END_TEST
+TEST 'teardown ran for both'
+ASSERT_EQ(td, 2);
+END_TEST
+`,
+        ),
+      ),
+    ).toEqual([
+      ["fb_init", "Division by zero in TEST, line 8, task TEST 'fb_init'"],
+      [
+        "initial value",
+        "Division by zero in TEST, line 12, task TEST 'initial value'",
+      ],
+      ["teardown ran for both", undefined],
+    ]);
+    expect(
+      messages(
+        write(
+          "setup-fault.test.st",
+          `SETUP
+VAR sv : INT; lc : Counter(start := 10 / sv); END_VAR
+END_SETUP
+TEST 't'
+ASSERT_TRUE(TRUE);
+END_TEST
+`,
+        ),
+      ),
+    ).toEqual([["t", "Division by zero in SETUP, line 2, task TEST 't'"]]);
+  });
+
+  it("leaves a member of a library base alone where a global REFERENCE TO has its name", () => {
+    const libDir = join(DIR, "lib");
+    const lib = spawnSync(
+      "node",
+      [
+        CLI_PATH,
+        "--compile-lib",
+        write(
+          "libbase.st",
+          `TYPE Pt : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK LibBase
+VAR_OUTPUT gr : Pt; END_VAR
+END_FUNCTION_BLOCK
+`,
+        ),
+        "-o",
+        libDir,
+        "--lib-name",
+        "libbase",
+      ],
+      { encoding: "utf-8", timeout: 120000 },
+    );
+    expect(lib.status).toBe(0);
+    const { status, report } = runTests(
+      write(
+        "libbase.test.st",
+        `TEST 'member'
+VAR d : D; END_VAR
+d();
+ASSERT_EQ(d.gr.x, 5);
+ASSERT_EQ(gp.x, 0);
+END_TEST
+`,
+      ),
+      write(
+        "derived.st",
+        `VAR_GLOBAL gp : Pt; gr : REFERENCE TO Pt; END_VAR
+FUNCTION_BLOCK D EXTENDS LibBase
+gr.x := 5;
+END_FUNCTION_BLOCK
+`,
+      ),
+      ["-L", libDir],
+    );
+    expect(report.diagnostics).toEqual([]);
+    expect(report.files[0]!.tests.map((t) => t.status)).toEqual(["passed"]);
     expect(status).toBe(0);
   });
 

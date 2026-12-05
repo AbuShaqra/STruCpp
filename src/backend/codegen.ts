@@ -10279,7 +10279,7 @@ export class CodeGenerator {
       expr.fieldAccess.length === 0 &&
       expr.subscripts.length === 0 &&
       (expr.accessChain?.length ?? 0) === 0 &&
-      this.inheritedMemberTypeName(upper) === undefined &&
+      !this.baseMayHide(upper) &&
       (this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to" ||
         this.isReferenceToAliasName(this.namespaceGlobalTypeRef(upper)?.name))
     );
@@ -10359,8 +10359,17 @@ export class CodeGenerator {
     return (
       !this.atNamespaceScope &&
       this.initializerDepth === 0 &&
-      this.inheritedMemberTypeName(upper) === undefined &&
+      !this.baseMayHide(upper) &&
       this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+    );
+  }
+
+  /** A base of the current FB declares `upper`, or is not declared in this unit (a library FB), so may. */
+  private baseMayHide(upper: string): boolean {
+    if (this.currentFBExtends === undefined) return false;
+    return (
+      this.inheritedMemberTypeName(upper) !== undefined ||
+      !this.baseChainDeclared()
     );
   }
 

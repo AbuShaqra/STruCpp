@@ -79,6 +79,17 @@ describe("init arguments in a test file (feature fb_init)", () => {
 });
 
 describe("init arguments in a test file without fb_init", () => {
+  it("reports only the feature, not an undeclared value, as in a POU", () => {
+    const errors = diagnostics(
+      "TEST 't'\nVAR lc : Counter(start := nope); END_VAR\nASSERT_TRUE(TRUE);\nEND_TEST\n",
+      false,
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatch(
+      /^t\.test\.st:2:17 The init argument list of 'lc' needs the feature fb_init/,
+    );
+  });
+
   it("refuses the argument list, as in a POU", () => {
     const errors = diagnostics(inBoth("Counter(start := 9)"), false);
     expect(errors).toHaveLength(2);
