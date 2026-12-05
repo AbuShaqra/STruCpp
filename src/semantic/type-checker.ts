@@ -23,6 +23,7 @@ import type {
   AdvanceTimeStatement,
   AssertCall,
   ASTNode,
+  ReferenceKind,
   RefAssignStatement,
   RefExpression,
   VarAccess,
@@ -287,10 +288,18 @@ type ArrayShape =
       rank: number;
       /** Undefined for an ARRAY[*]. */
       dims?: ReadonlyArray<{ start: number; end: number }>;
-      chain: string[];
+      chain: ReferenceKind[];
       base: string;
     }
   | { kind: "scalar"; text: string };
+
+/** The pointer-sized integer type names (`__XWORD` and its spellings). */
+const XWORD_NAMES: readonly string[] = [
+  "__XWORD",
+  "XWORD",
+  "__UXINT",
+  "__XINT",
+];
 
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
@@ -316,7 +325,7 @@ function withArticle(text: string): string {
 
 /** The reference levels and target type of a declared type. */
 interface ReferenceShape {
-  chain: string[];
+  chain: ReferenceKind[];
   base: string;
   /** The declared length of a STRING(n) / WSTRING(n) target. */
   length?: number | string;
@@ -4030,8 +4039,7 @@ export class TypeChecker {
           } else {
             // `q^` with `q : PI` and `TYPE PI : POINTER TO INT`: the target type,
             // as the last step only (a member reached past it keeps no reference shape).
-            // An inline `POINTER TO S` also types the fields after `^` (`ps^.di`);
-            // an alias keeps the development behaviour for them.
+            // An inline `POINTER TO S` also types the fields after `^` (`ps^.di`).
             const last = step === expr.accessChain[expr.accessChain.length - 1];
             const declared = (symbol.declaration as VarDeclaration | undefined)
               ?.type;
@@ -4750,18 +4758,10 @@ export class TypeChecker {
         );
       }
     }
-    // IEC 61131-3 date/time arithmetic (table 30 of the standard).
-    // Date types are int64_t aliases at the C++ level so the operator-
-    // overload returns IECVar<int64_t>, but the *semantic* result type
-    // depends on the operands:
-    //   DT/DATE/TOD - DT/DATE/TOD = TIME   (duration between two instants)
-    //   DT/DATE/TOD ± TIME       = DT/DATE/TOD (instant offset)
-    // Without these rules the type checker collapses DT - DT to DT,
-    // which then refuses assignment to a TIME variable (the natural use
-    // of the difference). This breaks RTC-style code that captures an
-    // offset between two datetimes — including the Additional Function
-    // Blocks library's RTC FB and any user code doing date arithmetic.
-    // (operands of an alias type, `TYPE MyDate : DATE`, as their base)
+    // IEC 61131-3 table 30 date/time arithmetic (int64_t in C++):
+    //   DT/DATE/TOD - DT/DATE/TOD = TIME
+    //   DT/DATE/TOD ± TIME       = DT/DATE/TOD
+    // An alias operand (`TYPE MyDate : DATE`) counts as its base.
     else if (
       ["+", "-"].includes(expr.operator) &&
       isDateTimeArithmetic(
@@ -7814,12 +7814,9 @@ export class TypeChecker {
         }
       }
       let returnType = this.libraryStructResult(funcSymbol.returnType);
-      // Overloaded standard functions are published in the builtin stdlib
-      // manifest with their generic return *constraint* (e.g. NOT -> ANY_BIT,
-      // ADD -> ANY_NUM). When the IEC signature says the result type matches
-      // the first argument, refine that generic to the concrete operand type
-      // so downstream checks see a real type — e.g. NOT(BOOL) -> BOOL, which
-      // the EN-input check (and bit/num operand rules) require.
+      // A stdlib overload returns a generic constraint (NOT -> ANY_BIT). When
+      // the result type follows the first argument, use the operand's
+      // concrete type (NOT(BOOL) -> BOOL).
       if (returnType && isGenericGroupType(returnType) && this.stdRegistry) {
         const desc = this.unboundStdFunctionCalls.has(expr)
           ? undefined
@@ -10306,11 +10303,9 @@ export class TypeChecker {
    */
   private warnUnboundInstanceReferenceReads(ast: CompilationUnit): void {
     const fbs = fbIndex(ast);
-    // Only a block something instantiates has a constructor that can fault:
-    // an unused FB type (including a self-referencing one) is never created.
-    // Reachability covers a derived instance's base (created as its subobject),
-    // plain TYPE aliases, STRUCT fields and named ARRAY types. Per-call locals
-    // (FUNCTION/METHOD VAR blocks) are out of scope: they need a call graph.
+    // Only an instantiated block's constructor can fault. Reached: a derived
+    // instance's base, TYPE aliases, STRUCT fields, named ARRAY types; not
+    // FUNCTION/METHOD locals.
     const structs = new Map<string, VarDeclaration[]>();
     for (const t of ast.types) {
       if (t.definition.kind === "StructDefinition") {
@@ -14985,9 +14980,7 @@ export class TypeChecker {
         (INTEGER_STORAGE[
           canonicalElementaryName(this.aliasBase(typeNameUtil(valueType)))
         ] !== undefined ||
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
-            this.aliasBase(typeNameUtil(valueType)),
-          ))
+          XWORD_NAMES.includes(this.aliasBase(typeNameUtil(valueType))))
       : this.integerValueBase(valueExpr, scope) !== undefined;
     if (integer) {
       this.addError(
@@ -18126,9 +18119,9 @@ export class TypeChecker {
    * elementary alias as its base.
    */
   private elementKey(
-    chain: readonly string[],
+    chain: readonly ReferenceKind[],
     name: string,
-  ): { chain: string[]; base: string } {
+  ): { chain: ReferenceKind[]; base: string } {
     let levels = [...chain];
     let base = name.toUpperCase();
     if (levels.length === 0) {
@@ -18193,6 +18186,58 @@ export class TypeChecker {
       });
     }
     return params;
+  }
+
+  /**
+   * `o => v` with a REF_TO output `o` of type `declared`: `v` must be a REF_TO
+   * of the same target (a derived FB only when `allowDerived`) or a 64-bit
+   * integer. `producer` and `outputText` word the diagnostics; `outputText`
+   * defaults to the output's alias-expanded shape.
+   */
+  private checkRefToOutputCapture(
+    declared: AccessType,
+    base: string,
+    value: VariableExpression,
+    scope: Scope,
+    producer: string,
+    allowDerived: boolean,
+    outputText?: string,
+  ): void {
+    const target = this.declaredReferenceShape(value, scope);
+    const targetShape =
+      target === undefined ? undefined : this.aliasExpandedShape(target);
+    const outShape = this.aliasExpandedShape(
+      referenceShapeOf(declared) ?? { chain: ["ref_to"], base },
+    );
+    if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
+      if (!this.sameReferenceShape(targetShape, outShape, allowDerived)) {
+        this.addError(
+          `Cannot assign ${describeReferenceShape(outShape)} to ${describeReferenceShape(targetShape)}: ${producer} REF_TO output can only be captured into a REF_TO of its declared type`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+      }
+      return;
+    }
+    const t = value.resolvedType;
+    const name =
+      t?.typeKind === "elementary"
+        ? this.aliasBase(typeNameUtil(t))
+        : undefined;
+    const composite =
+      name === undefined ||
+      this.isKnownCompositeType(name) ||
+      isStringBase(name) ||
+      (targetShape !== undefined && targetShape.chain.length > 0);
+    if (composite) {
+      this.addError(
+        `Cannot assign ${outputText ?? describeReferenceShape(outShape)} to '${value.name}': ${producer} REF_TO output needs a REF_TO variable or a 64-bit integer`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+    }
   }
 
   /** One output binding (see checkOutputBindings). */
@@ -18261,49 +18306,15 @@ export class TypeChecker {
         return;
       }
       if (param.referenceKind === "ref_to") {
-        const target = this.declaredReferenceShape(value, scope);
-        const targetShape =
-          target === undefined ? undefined : this.aliasExpandedShape(target);
-        const paramShape = this.aliasExpandedShape(
-          referenceShapeOf(param) ?? {
-            chain: ["ref_to"],
-            base: param.name,
-          },
-        );
         // No derived FB: the output binds by C++ reference, so only the exact type builds.
-        const sameTarget =
-          targetShape !== undefined &&
-          targetShape.chain[0] === "ref_to" &&
-          this.sameReferenceShape(targetShape, paramShape, false);
-        if (!sameTarget) {
-          if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
-            this.addError(
-              `Cannot assign ${describeReferenceShape(paramShape)} to ${describeReferenceShape(targetShape)}: a function or method's REF_TO output can only be captured into a REF_TO of its declared type`,
-              value.sourceSpan.startLine,
-              value.sourceSpan.startCol,
-              value.sourceSpan.file,
-            );
-            return;
-          }
-          const t = value.resolvedType;
-          const name =
-            t?.typeKind === "elementary"
-              ? this.aliasBase(typeNameUtil(t))
-              : undefined;
-          const composite =
-            name === undefined ||
-            this.isKnownCompositeType(name) ||
-            isStringBase(name) ||
-            (targetShape !== undefined && targetShape.chain.length > 0);
-          if (composite) {
-            this.addError(
-              `Cannot assign ${describeReferenceShape(paramShape)} to '${value.name}': a function or method's REF_TO output needs a REF_TO variable or a 64-bit integer`,
-              value.sourceSpan.startLine,
-              value.sourceSpan.startCol,
-              value.sourceSpan.file,
-            );
-          }
-        }
+        this.checkRefToOutputCapture(
+          param,
+          param.name,
+          value,
+          scope,
+          "a function or method's",
+          false,
+        );
       }
       return;
     }
@@ -18592,8 +18603,8 @@ export class TypeChecker {
    * bind a REFERENCE TO to it yet: mark it for compile to refuse (analysis accepts).
    */
   private markAliasReferenceBinding(
-    target: { chain: string[]; base: string },
-    source: { chain: string[]; base: string },
+    target: { chain: ReferenceKind[]; base: string },
+    source: { chain: ReferenceKind[]; base: string },
     value: VariableExpression,
   ): void {
     if (source.chain.length !== 0) return;
@@ -18804,9 +18815,7 @@ export class TypeChecker {
         const t = e.resolvedType;
         return (
           t?.typeKind === "elementary" &&
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
-            this.aliasBase((t as ElementaryType).name),
-          )
+          XWORD_NAMES.includes(this.aliasBase((t as ElementaryType).name))
         );
       };
       if (xword(b)) {
@@ -18997,8 +19006,7 @@ export class TypeChecker {
         if (this.isPointerAlias(type)) return false;
         const base = canonicalElementaryName(this.aliasBase(type.name));
         return (
-          INTEGER_STORAGE[base] !== undefined ||
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(base)
+          INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
         );
       }
       default:
@@ -19103,8 +19111,7 @@ export class TypeChecker {
       "An integer is not a reference; a REF_TO takes REF(...), another reference or 0";
     const wide =
       unparenthesized(value).kind !== "LiteralExpression" &&
-      (addressFit(integer, []) === "wide" ||
-        ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(integer));
+      (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer));
     if (wide && !this.strict && !this.inOutErrors) {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     } else {
@@ -19206,8 +19213,7 @@ export class TypeChecker {
     // A 64-bit integer may hold an address: no narrowing to the target type.
     if (
       integer !== undefined &&
-      (addressFit(integer, []) === "wide" ||
-        ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(integer))
+      (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer))
     ) {
       return true;
     }
@@ -19291,8 +19297,7 @@ export class TypeChecker {
     const base = canonicalElementaryName(
       this.aliasBase((t as ElementaryType).name),
     );
-    return INTEGER_STORAGE[base] !== undefined ||
-      ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(base)
+    return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
       : undefined;
   }
@@ -19542,7 +19547,7 @@ export class TypeChecker {
       adrOperand !== undefined
         ? this.declaredReferenceShape(adrOperand, scope)
         : undefined;
-    const declaredValue =
+    const declaredValue: ReferenceShape | undefined =
       inner.kind === "NewExpression"
         ? { chain: ["pointer_to"], base: inner.allocationType.name }
         : adrShape !== undefined
@@ -19795,55 +19800,15 @@ export class TypeChecker {
         );
       }
       if (out !== undefined && out.referenceKind === "ref_to") {
-        const target = this.declaredReferenceShape(arg.value, scope);
-        const targetShape =
-          target === undefined ? undefined : this.aliasExpandedShape(target);
-        const outShape = this.aliasExpandedShape(
-          referenceShapeOf(out.type) ?? {
-            chain: ["ref_to"],
-            base: out.typeName,
-          },
+        this.checkRefToOutputCapture(
+          out.type,
+          out.typeName,
+          arg.value,
+          scope,
+          "a function block's",
+          true,
+          `REF_TO ${out.typeName}`,
         );
-        const sameTarget =
-          targetShape !== undefined &&
-          targetShape.chain[0] === "ref_to" &&
-          this.sameReferenceShape(targetShape, outShape);
-        if (!sameTarget) {
-          if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
-            this.addError(
-              `Cannot assign ${describeReferenceShape(
-                this.aliasExpandedShape(
-                  referenceShapeOf(out.type) ?? {
-                    chain: ["ref_to"],
-                    base: out.typeName,
-                  },
-                ),
-              )} to ${describeReferenceShape(targetShape)}: a function block's REF_TO output can only be captured into a REF_TO of its declared type`,
-              arg.value.sourceSpan.startLine,
-              arg.value.sourceSpan.startCol,
-              arg.value.sourceSpan.file,
-            );
-            continue;
-          }
-          const t = arg.value.resolvedType;
-          const name =
-            t?.typeKind === "elementary"
-              ? this.aliasBase(typeNameUtil(t))
-              : undefined;
-          const composite =
-            name === undefined ||
-            this.isKnownCompositeType(name) ||
-            isStringBase(name) ||
-            (targetShape !== undefined && targetShape.chain.length > 0);
-          if (composite) {
-            this.addError(
-              `Cannot assign REF_TO ${out.typeName} to '${arg.value.name}': a function block's REF_TO output needs a REF_TO variable or a 64-bit integer`,
-              arg.value.sourceSpan.startLine,
-              arg.value.sourceSpan.startCol,
-              arg.value.sourceSpan.file,
-            );
-          }
-        }
         continue;
       }
       if (
@@ -21000,7 +20965,7 @@ export class TypeChecker {
     allowedRefToElementary: boolean;
     signature: string | undefined;
     targetSignature: string | undefined;
-    chain: string[];
+    chain: ReferenceKind[];
     canonicalBase: string;
   } {
     let inner = value;
@@ -21689,10 +21654,8 @@ export class TypeChecker {
     this.refuseIntegerBitwiseCall(expr, nameUpper);
     this.checkSignedShiftOperand(expr, nameUpper);
 
-    // Validate argument types against parameter constraints. Strip EN/ENO
-    // first — they're handled by the codegen wrapper and don't map onto the
-    // declared signature, so leaving them in would shift positional indices
-    // and the param at slot 0 would be type-checked against EN's BOOL.
+    // Argument types against parameter constraints. EN/ENO are stripped:
+    // they are not in the declared signature and would shift positions.
     const userArgs = stripEnEno(expr.arguments);
     for (let i = 0; i < userArgs.length && i < desc.params.length; i++) {
       const arg = userArgs[i]!;

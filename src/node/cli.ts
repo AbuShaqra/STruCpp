@@ -1164,14 +1164,24 @@ interface TestJsonDiagnostic {
   message: string;
 }
 
-const NO_TESTS = {
-  files: 0,
-  tests: 0,
-  passed: 0,
-  failed: 0,
-  skipped: 0,
-  faulted: 0,
-};
+/** The `--test --json` summary of `files` test files with these results. */
+function testRunSummary(
+  files: number,
+  tests: ReadonlyArray<{ status: string }>,
+): Record<string, number> {
+  const count = (status: string): number =>
+    tests.filter((t) => t.status === status).length;
+  return {
+    files,
+    tests: tests.length,
+    passed: count("passed"),
+    failed: count("failed"),
+    skipped: count("skipped"),
+    faulted: count("faulted"),
+  };
+}
+
+const NO_TESTS = testRunSummary(0, []);
 
 /** Print the JSON report of a test or list run (schema version 2). */
 function printTestJson(
@@ -1212,31 +1222,47 @@ function failTestMode(
   process.exit(options.json || options.listTests ? 2 : 1);
 }
 
+/** One test file's JSON line as the test binary prints it. */
+interface TestBinaryRun {
+  file?: string;
+  results?: Array<{
+    name: string;
+    line?: number;
+    status?: string;
+    passed?: boolean;
+    failures?: Array<{
+      assertType?: string;
+      detail?: string;
+      line?: number;
+      message?: string;
+    }>;
+  }>;
+}
+
+/** True for an object whose `file` (if any) is a string and `results` (if any) an array. */
+function isTestBinaryRun(value: unknown): value is TestBinaryRun {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const run = value as { file?: unknown; results?: unknown };
+  return (
+    (run.file === undefined || typeof run.file === "string") &&
+    (run.results === undefined || Array.isArray(run.results))
+  );
+}
+
 /** One merged JSON report from the per-file JSON the test binary prints. */
 function testJsonReport(
   testFiles: readonly import("../testing/test-model.js").TestFile[],
   stdout: string,
 ): boolean {
-  const runs: Array<{
-    file?: string;
-    results: Array<{
-      name: string;
-      line?: number;
-      status?: string;
-      passed?: boolean;
-      failures?: Array<{
-        assertType?: string;
-        detail?: string;
-        line?: number;
-        message?: string;
-      }>;
-    }>;
-  }> = [];
+  const runs: TestBinaryRun[] = [];
   for (const line of stdout.split(/\r?\n/)) {
     const text = line.trim();
     if (!text.startsWith("{")) continue;
     try {
-      runs.push(JSON.parse(text) as (typeof runs)[number]);
+      const run: unknown = JSON.parse(text);
+      if (isTestBinaryRun(run)) runs.push(run);
     } catch {
       // Not a report line; the text output of a crash
     }
@@ -1272,17 +1298,14 @@ function testJsonReport(
     });
     return { path: tf.fileName, tests };
   });
-  const all = files.flatMap((f) => f.tests);
-  const count = (status: string): number =>
-    all.filter((t) => t.status === status).length;
-  printTestJson(files, [], {
-    files: files.length,
-    tests: all.length,
-    passed: count("passed"),
-    failed: count("failed"),
-    skipped: count("skipped"),
-    faulted: count("faulted"),
-  });
+  printTestJson(
+    files,
+    [],
+    testRunSummary(
+      files.length,
+      files.flatMap((f) => f.tests),
+    ),
+  );
   return true;
 }
 
