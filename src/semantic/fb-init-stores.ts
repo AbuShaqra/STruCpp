@@ -136,9 +136,10 @@ export function initialValueReads(
 /**
  * The global stores the FB_init of an instance `decl` declares certainly
  * makes: unconditional assignments at the top of an FB_init of its block's
- * EXTENDS chain, with no RETURN before them, into a global: a VAR_EXTERNAL, or a
- * global named directly that no member, parameter, local or PROPERTY of the
- * block or its bases hides. Empty for anything but a single instance of a block of this unit.
+ * EXTENDS chain, with no RETURN before them, into a global: a VAR_EXTERNAL,
+ * or a global named directly that no member, parameter, local or PROPERTY of
+ * the block or its bases hides. Empty for anything but a single instance of a
+ * block of this unit.
  */
 export function certainFbInitStores(
   pous: CompilationUnit,
