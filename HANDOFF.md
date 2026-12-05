@@ -76,12 +76,15 @@ This file is the summary; that file is the detail.
     REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection, REF_TO-only `SEL(g, r, r2)` included)
     into a POINTER TO or its alias, or a POINTER TO input, is an error (`refuseRefToIntoPointer`, run before
     `warnIntegerIntoPointer`, and `refuseIntegerPointerArguments`; all failed g++ before). A refused selection
-    gives one error, stored into a REF_TO or a POINTER TO or passed (`refusedSelections`). With the bundled
-    libraries SEL/MUX return ANY; `selectedInputsType` gives an ADR selection the pointer input's type (before:
-    "Cannot assign ANY to ST" through the CLI for a STRUCT, enum or alias). Where an input has no declared type
-    (`FT(ADR(t2))`, a call), ADR is typed by its expression as before, a STRING or ARRAY by its declaration.
-    Tests: `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
-    `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
+    gives one diagnostic wherever it is stored or passed (`refusedSelections`, guarding `validateReferenceValue`,
+    `refuseRefToIntoPointer`, `warnIntegerIntoPointer`, `refuseIntegerIntoReference` and
+    `refuseIntegerPointerArguments`). A pointer selection's call-result dereference (`SEL(TRUE, px, ADR(x))^`,
+    `MUX(...)^.b`, feature call_result_access) takes the pointer input's declared type
+    (`selectionResultAccessType`). With the bundled libraries SEL/MUX return ANY; `selectedInputsType` gives an
+    ADR selection the pointer input's type (before: "Cannot assign ANY to ST" through the CLI for a STRUCT, enum
+    or alias). Where an input has no declared type (`FT(ADR(t2))`, a call), ADR is typed by its expression as
+    before, a STRING or ARRAY by its declaration. Tests: `tests/semantic/s20-severity.test.ts` (with and without
+    the bundled libraries), g++ `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
     `tests/cli/cli-s20-severity.test.ts`. Limit: a library STRUCT's STRING member with no length recorded is taken
     as 254 (default mode). Open, predate item 7: `SEL(g, r, REF(x))` passes the checker and fails g++ (the REF is
     lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`); `SEL(g, SEL(h, p, q), q)` is refused

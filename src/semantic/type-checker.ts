@@ -4173,9 +4173,10 @@ export class TypeChecker {
       return undefined;
     };
     let start = 0;
-    if (this.callReturnsAddress(expr.call, scope)) {
+    const selection = this.selectionResultAccessType(expr.call, scope);
+    if (selection !== undefined || this.callReturnsAddress(expr.call, scope)) {
       const first = expr.accessChain[0];
-      const result = this.callResultType(expr.call, scope);
+      const result = selection ?? this.callResultType(expr.call, scope);
       // `FP()^`: the POINTER TO / REF_TO result's target, one level, no array
       if (
         first?.kind === "dereference" &&
@@ -4281,6 +4282,36 @@ export class TypeChecker {
   ): boolean {
     const type = this.callResultType(call, scope);
     return type !== undefined && type.referenceKind !== "none";
+  }
+
+  /**
+   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer has that
+   * pointer's declared type (the library declares ANY). Else undefined.
+   */
+  private selectionResultAccessType(
+    call: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (call.kind !== "FunctionCallExpression" || call.instance !== undefined) {
+      return undefined;
+    }
+    const name = call.functionName.toUpperCase();
+    if (
+      (name !== "SEL" && name !== "MUX") ||
+      !this.isStandardFunctionName(name) ||
+      this.refusedSelections.has(call)
+    ) {
+      return undefined;
+    }
+    for (const arg of stripEnEno([...call.arguments]).slice(1)) {
+      if (arg.isOutput) continue;
+      if (this.selectionPointerSignature(arg.value, scope) === undefined) {
+        continue;
+      }
+      const type = this.selectionAccessType(arg.value, scope);
+      if (type !== undefined && accessLevels(type).length > 0) return type;
+    }
+    return undefined;
   }
 
   /** Variables already checked by refuseReferenceToCaret. */
@@ -18750,10 +18781,9 @@ export class TypeChecker {
       ) {
         return;
       }
-      if (
-        level !== "ref_to" &&
-        !this.refusedSelections.has(unparenthesized(arg.value))
-      ) {
+      // One error for a selection already refused
+      if (this.refusedSelections.has(unparenthesized(arg.value))) return;
+      if (level !== "ref_to") {
         const ref = this.refToValueText(arg.value, scope);
         if (ref !== undefined) {
           this.addError(
@@ -18911,6 +18941,8 @@ export class TypeChecker {
       if (expanded.chain.length > 0) shape = expanded;
     }
     if (shape?.chain[0] !== "ref_to" || isUntypedZero(value)) return false;
+    // One error for a selection already refused
+    if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A constant 0 (`1 - 1`) is NULL too.
     if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
     let integer = this.integerValueBase(value, scope);
@@ -19014,6 +19046,8 @@ export class TypeChecker {
     const shape = this.declaredReferenceShape(target, scope);
     if (shape?.chain[0] !== "pointer_to" && !alias) return false;
     if (isUntypedZero(value)) return false;
+    // One diagnostic for a selection already refused
+    if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A STRUCT or FB target refuses an integer through the assignment check.
     if (
       !alias &&

@@ -134,6 +134,50 @@ END_PROGRAM
       "'SEL' mixes POINTER TO STRING(254) and POINTER TO STRING(10); a selection takes one type",
     ]);
   });
+  it("reports one error for a refused selection passed or stored anywhere", () => {
+    const file = write(
+      "one-error.st",
+      `TYPE SR : STRUCT r : REF_TO DINT; END_STRUCT END_TYPE
+FUNCTION FD : DINT
+VAR_INPUT p : POINTER TO DINT; END_VAR
+FD := 0;
+END_FUNCTION
+FUNCTION FR : DINT
+VAR_INPUT r : REF_TO DINT; END_VAR
+FR := 0;
+END_FUNCTION
+FUNCTION_BLOCK FBP
+VAR_INPUT p : POINTER TO DINT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR q : POINTER TO DINT; rr : REF_TO DINT; sp : SR; fbp : FBP; n : DINT; END_VAR
+n := FD(SEL(TRUE, q, rr));
+n := FD(MUX(0, q, rr));
+fbp(p := SEL(TRUE, q, rr));
+n := FR(SEL(TRUE, q, rr));
+rr := SEL(TRUE, q, rr);
+sp.r := SEL(TRUE, q, rr);
+q := SEL(TRUE, q, rr);
+q := SEL(TRUE, q, 0);
+END_PROGRAM
+`,
+    );
+    const mixes = (op: string): string =>
+      `'${op}' mixes POINTER TO DINT and REF_TO DINT; a selection takes one type`;
+    for (const extra of [[], ["--strict"]]) {
+      expect(
+        check(file, extra).diagnostics.map((d) => [d.severity, d.message]),
+      ).toEqual([
+        ["error", mixes("SEL")],
+        ["error", mixes("MUX")],
+        ...Array(5).fill(["error", mixes("SEL")]),
+        [
+          "error",
+          "'SEL' mixes POINTER TO DINT and INT; a selection takes one type",
+        ],
+      ]);
+    }
+  });
 });
 
 describe.skipIf(!hasGpp)("S20 item 7 through the CLI under g++", () => {
@@ -161,5 +205,63 @@ END_TEST
       ["passed", []],
     ]);
     expect(r.status).toBe(0);
+  });
+  it("dereferences a pointer selection's result (call_result_access)", () => {
+    const source = write(
+      "deref.st",
+      `TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR x : DINT := 7; y : DINT := 9; px : POINTER TO DINT; t1, t2 : ST; pt : POINTER TO ST;
+  s1 : STRING := 'ab'; s2 : STRING := 'wxyz'; ps : POINTER TO STRING; p, q : POINTER TO DINT;
+  o1, o2, o3, o4, o5, o6 : DINT; END_VAR
+px := ADR(y); t1.b := 30; pt := ADR(t2); ps := ADR(s2); p := ADR(x); q := ADR(y);
+o1 := SEL(TRUE, px, ADR(x))^;
+o2 := MUX(1, px, ADR(x))^;
+o3 := SEL(TRUE, pt, ADR(t1))^.b;
+o4 := LEN(SEL(TRUE, ps, ADR(s1))^);
+o5 := SEL(FALSE, p, q)^;
+o6 := MUX(0, ADR(x), px)^;
+END_PROGRAM
+`,
+    );
+    expect(check(source, ["--feature", "+call_result_access"])).toEqual({
+      status: 0,
+      diagnostics: [],
+    });
+    const test = write(
+      "deref.test.st",
+      `TEST 'deref'
+VAR m : MAIN; END_VAR
+m();
+ASSERT_EQ(m.o1, 7);
+ASSERT_EQ(m.o2, 7);
+ASSERT_EQ(m.o3, 30);
+ASSERT_EQ(m.o4, 2);
+ASSERT_EQ(m.o5, 7);
+ASSERT_EQ(m.o6, 7);
+END_TEST
+`,
+    );
+    const r = spawnSync(
+      "node",
+      [
+        CLI_PATH,
+        source,
+        "--feature",
+        "+call_result_access",
+        "--test",
+        test,
+        "--json",
+      ],
+      { encoding: "utf-8", timeout: 180000 },
+    );
+    const report = JSON.parse(r.stdout) as {
+      files: Array<{ tests: Array<{ status?: string; failures?: unknown[] }> }>;
+      diagnostics: unknown[];
+    };
+    expect(report.diagnostics).toEqual([]);
+    expect(report.files[0]!.tests.map((t) => [t.status, t.failures])).toEqual([
+      ["passed", []],
+    ]);
   });
 });
