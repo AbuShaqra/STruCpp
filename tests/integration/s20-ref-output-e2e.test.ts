@@ -81,7 +81,7 @@ int main() {
     expect(out.trim()).toBe("321");
   });
 
-  it("reads through interface and POINTER TO outputs of their own type", () => {
+  it("reads through interface, POINTER TO and array pointer outputs of their own type", () => {
     const result = compile(
       `FUNCTION_BLOCK FDer
 VAR_INPUT k : DINT; END_VAR
@@ -108,12 +108,21 @@ VAR_OUTPUT o : POINTER TO FDer; END_VAR
 o := p;
 FP := 1;
 END_FUNCTION
+TYPE ARR3 : ARRAY[0..2] OF DINT; END_TYPE
+FUNCTION FA : INT
+VAR_INPUT p : POINTER TO ARR3; END_VAR
+VAR_OUTPUT o : POINTER TO ARR3; END_VAR
+o := p;
+FA := 1;
+END_FUNCTION
 PROGRAM MAIN
-VAR a, b : FDer; h : H; i : IHold; r : REF_TO FDer; pd : POINTER TO FDer; n : INT; OUT : DINT; END_VAR
+VAR a, b : FDer; h : H; i : IHold; r : REF_TO FDer; pd : POINTER TO FDer; n : INT; OUT : DINT;
+  arr : ARRAY[0..2] OF DINT := [100, 200, 300]; pa : POINTER TO ARRAY[0..2] OF DINT; END_VAR
 a(k := 40); b(k := 2); i := h;
 n := i.M(p := REF(a), o => r);
 n := FP(p := ADR(b), o => pd);
-OUT := r^.v + pd^.v;
+n := FA(p := ADR(arr), o => pa);
+OUT := r^.v + pd^.v + pa^[2];
 END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
@@ -134,6 +143,6 @@ int main() {
 }
 `,
     });
-    expect(out.trim()).toBe("42");
+    expect(out.trim()).toBe("342");
   });
 });

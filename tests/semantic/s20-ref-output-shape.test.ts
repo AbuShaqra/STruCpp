@@ -143,3 +143,60 @@ i := h; i2 := h;
     expect(errs("n := FP(p := ADR(d), o => pd);")).toEqual([]);
   });
 });
+
+describe("S20-8: POINTER TO outputs of arrays and into references", () => {
+  const PT =
+    "a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type";
+  const src = (decls: string, body: string): string[] =>
+    compile(`TYPE ARR3 : ARRAY[0..2] OF INT; END_TYPE
+FUNCTION FA : INT
+VAR_OUTPUT o : POINTER TO ARR3; END_VAR
+FA := 1;
+END_FUNCTION
+FUNCTION FI : INT
+VAR_OUTPUT o : POINTER TO ARRAY[0..2] OF INT; END_VAR
+FI := 1;
+END_FUNCTION
+FUNCTION FP : INT
+VAR_OUTPUT o : POINTER TO INT; END_VAR
+FP := 1;
+END_FUNCTION
+PROGRAM MAIN
+VAR n : INT; ${decls} END_VAR
+${body}
+END_PROGRAM`).errors.map((e) => e.message);
+
+  it("accepts an array pointer output into a pointer of the same array", () => {
+    expect(
+      src("t : POINTER TO ARRAY[0..2] OF INT;", "n := FA(o => t);"),
+    ).toEqual([]);
+    expect(src("t : POINTER TO ARR3;", "n := FI(o => t);")).toEqual([]);
+    expect(
+      src("t : POINTER TO ARRAY[0..2] OF INT;", "n := FI(o => t);"),
+    ).toEqual([]);
+  });
+
+  it("refuses other bounds, another element type or another rank", () => {
+    expect(
+      src("t : POINTER TO ARRAY[0..3] OF INT;", "n := FA(o => t);"),
+    ).toEqual([
+      `Cannot assign POINTER TO ARRAY[0..2] OF INT to POINTER TO ARRAY[0..3] OF INT: ${PT}`,
+    ]);
+    expect(
+      src("t : POINTER TO ARRAY[0..2] OF DINT;", "n := FI(o => t);"),
+    ).toEqual([
+      `Cannot assign POINTER TO ARRAY[0..2] OF INT to POINTER TO ARRAY[0..2] OF DINT: ${PT}`,
+    ]);
+    expect(
+      src("t : POINTER TO ARRAY[0..2, 0..1] OF INT;", "n := FI(o => t);"),
+    ).toEqual([
+      `Cannot assign POINTER TO ARRAY[0..2] OF INT to POINTER TO ARRAY[0..2, 0..1] OF INT: ${PT}`,
+    ]);
+  });
+
+  it("refuses a POINTER TO output into a REF_TO", () => {
+    expect(src("r : REF_TO INT;", "n := FP(o => r);")).toEqual([
+      `Cannot assign POINTER TO INT to REF_TO INT: ${PT}`,
+    ]);
+  });
+});
