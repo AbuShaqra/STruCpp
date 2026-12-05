@@ -184,7 +184,7 @@ describe("REAL MOD and __DELETE in a test file", () => {
         "TEST 't'\nVAR r : REF_TO INT; p : POINTER TO INT; x : INT; END_VAR\nr := __NEW(INT);\n__DELETE(r);\n__DELETE(x);\np := __NEW(INT);\n__DELETE(p);\nEND_TEST\n",
       ),
     ).toEqual([
-      "Cannot assign POINTER TO INT to REF_TO INT: a REF_TO can only take the address of its declared type",
+      "Cannot assign POINTER TO INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
       "__DELETE takes a POINTER TO variable (what __NEW returns), not REF_TO INT",
       "__DELETE takes a POINTER TO variable (what __NEW returns), not INT",
     ]);
@@ -251,7 +251,7 @@ END_PROGRAM
       expect(
         errors(src("r : REF_TO INT;", "r := __NEW(INT);"), options),
       ).toEqual([
-        "Cannot assign POINTER TO INT to REF_TO INT: a REF_TO can only take the address of its declared type",
+        "Cannot assign POINTER TO INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
       ]);
     });
 

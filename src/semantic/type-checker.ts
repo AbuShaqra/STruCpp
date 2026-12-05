@@ -11831,7 +11831,7 @@ export class TypeChecker {
           decl.initialValue.kind !== "FunctionCallExpression"
         ) {
           this.addError(
-            `A global REF_TO initial value takes only NULL, REF(...) or a REF_TO of the same type; assign '${decl.names[0] ?? ""}' in the body instead`,
+            `A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign '${decl.names[0] ?? ""}' in the body instead`,
             decl.initialValue.sourceSpan.startLine,
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
@@ -19289,7 +19289,7 @@ export class TypeChecker {
       this.fbReferenceDerived(t.base, v.base);
     if (sameLevels && sameBase && !stringLengthsDiffer(t, v)) return;
     this.addError(
-      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only take the address of its declared type`,
+      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,

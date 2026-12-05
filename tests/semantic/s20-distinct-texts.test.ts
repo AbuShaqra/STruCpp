@@ -55,7 +55,7 @@ END_PROGRAM`,
         REFS,
       ),
     ).toEqual([
-      "A global REF_TO initial value takes only NULL, REF(...) or a REF_TO of the same type; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
   });
 
@@ -85,8 +85,20 @@ VAR xi : INT; ri : REF_TO INT; rd : REF_TO DINT; rr : REF_TO REF_TO INT; END_VAR
 
   it("names an address of another type taken into a REF_TO", () => {
     expect(errors(`${HEADER}rr := REF(xi);\nEND_PROGRAM`)).toEqual([
-      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only take the address of its declared type",
+      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
+  });
+
+  it("gives a reference passed to a REF_TO input the same text as an address", () => {
+    const source = `FUNCTION G : INT
+VAR_INPUT i : REF_TO INT; END_VAR
+G := 0;
+END_FUNCTION
+${HEADER}xi := G(i := rd);
+END_PROGRAM`;
+    expect(errors(source, REFS)).toContain(
+      "Cannot assign REF_TO DINT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    );
   });
 
   it("names a function's REF_TO output captured into another REF_TO", () => {

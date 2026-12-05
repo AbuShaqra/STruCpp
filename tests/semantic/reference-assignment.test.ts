@@ -43,7 +43,7 @@ describe("REF_TO assignment is typed", () => {
 
   it("rejects a reference with a different number of levels", () => {
     expect(errorsFor("rr := REF(xi);")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only take the address of its declared type",
+      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -78,7 +78,7 @@ END_PROGRAM
 
   it("checks a field's declared target type", () => {
     expect(errors("s.rs := REF(x);")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO REAL: a REF_TO can only take the address of its declared type",
+      "Cannot assign REF_TO INT to REF_TO REAL: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -161,7 +161,7 @@ END_PROGRAM
   const mismatch =
     "Cannot assign REF_TO DWORD to REF_TO INT: a REF_TO can only hold a reference to its declared type";
   const addressMismatch =
-    "Cannot assign REF_TO DWORD to REF_TO INT: a REF_TO can only take the address of its declared type";
+    "Cannot assign REF_TO DWORD to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type";
 
   it.each([
     ["a function result", "r := GetD(rd);", mismatch],
@@ -319,10 +319,10 @@ END_PROGRAM
 
   it("rejects REF() of a STRING of another length", () => {
     expect(errors("p := REF(s10);")).toEqual([
-      "Cannot assign REF_TO STRING(10) to REF_TO STRING: a REF_TO can only take the address of its declared type",
+      "Cannot assign REF_TO STRING(10) to REF_TO STRING: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
     expect(errors("p10 := REF(s);")).toEqual([
-      "Cannot assign REF_TO STRING to REF_TO STRING(10): a REF_TO can only take the address of its declared type",
+      "Cannot assign REF_TO STRING to REF_TO STRING(10): a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 

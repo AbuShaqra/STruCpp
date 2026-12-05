@@ -49,10 +49,10 @@ This file is the summary; that file is the detail.
   - **Item 6 (distinct texts): branch `bugfix/s20-distinct-texts`, in review.** Text only (`type-checker.ts`):
     "Operator 'op' does not apply to L and R" gains "; AND, OR and XOR take no date or time operand" (:5137) and
     "; a BOOL has no arithmetic with a date or time" (:7241); `/`/MOD of date/time kinds keeps it (:7199). A global
-    REF_TO initial value is "A global REF_TO initial value takes only NULL, REF(...) or a REF_TO of the same type;
+    REF_TO initial value is "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type;
     assign 'q' …" (:11834); a TYPE alias of REF_TO (:11485) keeps the inline text (:11500, same rule). "…a REF_TO
     can only hold a reference to its declared type" stays for assignments (:14846); `validateReferenceValue`
-    (REF/ADR/__NEW, call inputs) says "…can only take the address of its declared type" (:19292); output captures
+    (REF/ADR/__NEW, call inputs) says "…can only be given REF(...), ADR(...) or a REF_TO of its declared type" (:19292); output captures
     say "a function or method's" (:18114, :18133) / "a function block's" (:19543, :19562) "REF_TO output can only
     be captured into a REF_TO of its declared type" / "…output needs…". Tests: `tests/semantic/s20-distinct-texts.test.ts`.
     Other shared texts remain (e.g. `Cannot assign X to Y` at 9 sites, `Argument '…' of '…' expects` at 4).
