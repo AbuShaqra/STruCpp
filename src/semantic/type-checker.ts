@@ -830,6 +830,19 @@ type MethodParams = Array<{
   inOut: boolean;
 }>;
 
+/** Standard functions whose address operands are taken as integer values. */
+const ADDRESS_VALUE_FUNCTIONS: ReadonlySet<string> = new Set([
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "SEL",
+  "MUX",
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+]);
+
 const COMPARISON_OPS: ReadonlySet<string> = new Set([
   "=",
   "<>",
@@ -7539,6 +7552,7 @@ export class TypeChecker {
       this.resolveExprType(arg.value, scope);
     }
     this.refuseNarrowAddressArguments(expr, scope);
+    this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
     this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
@@ -18580,6 +18594,34 @@ export class TypeChecker {
         continue;
       }
       a.addressInto ??= "LWORD";
+    }
+  }
+
+  /**
+   * `MAX(ADR(x), 0)`, `SHL(ADR(x), 1)`, `TO_UDINT(ADR(x))`, `TO_LWORD(p)`: an
+   * address operand of a standard selection, shift or conversion function is
+   * its integer value.
+   */
+  private markAddressValueArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const name = expr.functionName.toUpperCase();
+    const conversion = /^(?:[A-Z_]+_)?TO_[A-Z_]+$/.test(name);
+    if (!ADDRESS_VALUE_FUNCTIONS.has(name) && !conversion) return;
+    if (expr.instance || !this.isStandardFunctionName(name)) return;
+    const user = (n: string): boolean => this.findUserFunction(n) !== undefined;
+    for (const arg of stripEnEno([...expr.arguments])) {
+      if (arg.isOutput) continue;
+      if (
+        addressSource(arg.value, user, this.isPointerRead) !== undefined ||
+        // `TO_UDINT(p)`: a POINTER TO or REF_TO variable converts by its address
+        (conversion &&
+          (this.isReferenceItself(unparenthesized(arg.value), scope) ||
+            this.isPointerAliasTarget(arg.value, scope)))
+      ) {
+        arg.value.addressInto ??= "__XWORD";
+      }
     }
   }
 

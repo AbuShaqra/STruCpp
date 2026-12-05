@@ -17,6 +17,13 @@ This file is the summary; that file is the detail.
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Items 2 and 12 (address operands), branch `bugfix/s20-address-operands`:** `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`,
+    the shifts and rotations and `TO_*` passed `ADR(x)` to C++ as a raw `T*` (g++: "no matching function for call
+    to 'SHL(IEC_INT*, int)'", "invalid 'static_cast' … to type 'unsigned int'"), and a generic over `__XWORD`
+    cast literals to the non-existent `IEC___XWORD`. Now the checker marks such an argument `addressInto
+    "__XWORD"` (`markAddressValueArguments`, a `TO_*` of a POINTER TO/REF_TO variable too) and codegen names
+    wrappers through `iecValueType`. Tests: `tests/backend/s20-address-operands.test.ts`, g++ e2e
+    `tests/integration/s20-address-operands-e2e.test.ts`. `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

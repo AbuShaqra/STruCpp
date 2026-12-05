@@ -994,6 +994,9 @@ This compiler generates C++ for a 64-bit target, so under `platform_types` each 
   and the generated C++ show the 64-bit type (`Implicit narrowing conversion from LINT to DINT`), and the
   C++ is that of the 64-bit spelling. A 32-bit target is not supported: there these types would be
   `DINT`, `UDINT` and `DWORD`.
+- An address (`ADR(x)`, `ADR(x) + n`, an `__XWORD`) as an operand of `MAX`, `MIN`, `LIMIT`, `SEL`, `MUX`,
+  `SHL`, `SHR`, `ROL`, `ROR` or a `TO_*` conversion is its integer value (`MAX(ADR(x), 0)`,
+  `TO_UDINT(ADR(x))`), and a `TO_*` conversion of a `POINTER TO` or `REF_TO` variable converts its address.
 - A TYPE, FUNCTION_BLOCK, PROGRAM or INTERFACE of the same name, in the sources or in a library, wins and
   the name means that declaration in every dialect. A variable named `xint` is unaffected.
 - With the feature off, each use is refused at the type, instead of `Undefined type`.
