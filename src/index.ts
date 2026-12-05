@@ -2203,15 +2203,15 @@ function generateCode(
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
-    // A library's declarations emitted under another C++ name fault under their own
-    ...(opts.ownCppNames !== undefined
+    // A declaration emitted under another C++ name faults under its own
+    ...(opts.ownCppNames !== undefined || pouDisplayNames.size > 0
       ? {
-          faultSiteNames: new Map(
-            Object.entries(opts.ownCppNames).map(([st, cpp]) => [
-              cpp.toUpperCase(),
-              st,
-            ]),
-          ),
+          faultSiteNames: new Map([
+            ...pouDisplayNames,
+            ...Object.entries(opts.ownCppNames ?? {}).map(
+              ([st, cpp]): [string, string] => [cpp.toUpperCase(), st],
+            ),
+          ]),
         }
       : {}),
   });

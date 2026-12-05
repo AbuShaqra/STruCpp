@@ -55,6 +55,14 @@ export class TestCodeGenerator extends CodeGenerator {
     }
   }
 
+  /** Emit with run-time faults sited in `section` (`TEST`, `SETUP` or `TEARDOWN`; the task names the TEST). */
+  withTestFaultSite(
+    section: "TEST" | "SETUP" | "TEARDOWN",
+    emit: () => void,
+  ): void {
+    this.withFaultPou(section, undefined, emit);
+  }
+
   /**
    * The errors code generation has collected so far (see
    * CodeGenResult.errors); generate() is not run for a test main.
