@@ -28,6 +28,12 @@ This file is the summary; that file is the detail.
     destination stays accepted (XAE probe did not cover it).
   - **Found while testing item 1:** `TO_UDINT(<pointer>)` passes the checker but fails g++ (`invalid
     'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); S20 item 12, fixed with item 2 on `bugfix/s20-address-operands`.
+  - **Item 3 (FB_init order, direct globals), branch `bugfix/s20-fbinit-direct-globals`:** `certainFbInitStores`
+    (`src/semantic/fb-init-stores.ts`) took only VAR_EXTERNAL names as global stores, so `arr[0] := 5;` into a
+    global named directly gave no "FB_init of 'rd' reads 'arr' before …" (reads were already followed). Now a
+    store target is a global when a VAR_EXTERNAL or a global of the unit names it and no member, parameter,
+    local, METHOD or PROPERTY of the chain hides it (`globalNames`). Also feeds global-order's `provable`.
+    Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`, g++ e2e `…-e2e.test.ts` (55).
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
