@@ -368,6 +368,18 @@ END_PROGRAM`,
     ).toEqual([message("PVOID or a value")]);
   });
 
+  it("accepts a TYPE alias of a typed pointer", () => {
+    const src = `TYPE PFB : POINTER TO FB; END_TYPE
+${pointerOnly("al : PFB;", "ok := __QUERYPOINTER(a, al);")}`;
+    for (const strict of [false, true]) {
+      const r = compile(src, { features: QUERY_FEATURES, strict });
+      expect(r.errors).toEqual([]);
+      expect(r.warnings.filter((w) => /QUERYPOINTER/.test(w.message))).toEqual(
+        [],
+      );
+    }
+  });
+
   it("warns on a pointee that is no function block, an error under --strict", () => {
     const src = pointerOnly(
       "pi : POINTER TO INT;",

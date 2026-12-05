@@ -161,8 +161,9 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_Plain
 VAR_OUTPUT p : INT; END_VAR
 END_FUNCTION_BLOCK
+TYPE PFB : POINTER TO FB; END_TYPE
 PROGRAM MAIN
-VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; ok1, ok2, ok3 : BOOL; out : INT; END_VAR
+VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; al : PFB; ok1, ok2, ok3, ok4 : BOOL; out : INT; END_VAR
 a := f;
 pn := ADR(out);
 ok1 := __QUERYPOINTER(a, r);
@@ -172,6 +173,8 @@ out := 0;
 IF ok1 AND r = ADR(f) THEN out := out + 1; END_IF;
 IF ok2 AND pi = ADR(f) THEN out := out + 10; END_IF;
 IF NOT ok3 AND pn = 0 THEN out := out + 100; END_IF;
+ok4 := __QUERYPOINTER(a, al);
+IF ok4 AND al = ADR(f) THEN out := out + al^.GetA() * 100; END_IF;
 END_PROGRAM`,
       "s18h_query_pointee",
       {
@@ -183,6 +186,6 @@ END_PROGRAM`,
         ],
       },
     );
-    expect(out).toBe("111");
+    expect(out).toBe("1211");
   });
 });

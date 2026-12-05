@@ -21,7 +21,8 @@ This file is the summary; that file is the detail.
     is accepted (`POINTER TO INT` was an error); a pointee that is no implementing FB or base of one warns (error
     under --strict) and now returns TRUE with `ADR(instance)` as XAE does (was FALSE/NULL). Runtime:
     `detail::query_pointer_target` in `iec_pointer.hpp` (dynamic_cast for a class it is, else the complete
-    object's address). A `REF_TO` destination stays accepted (XAE probe did not cover it).
+    object's address). A `TYPE PFB : POINTER TO FB` alias is a typed pointer too (it was refused). A `REF_TO`
+    destination stays accepted (XAE probe did not cover it).
   - **Found while testing item 1:** `TO_UDINT(<pointer>)` passes the checker but fails g++ (`invalid
     'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); not yet in S20's list.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19

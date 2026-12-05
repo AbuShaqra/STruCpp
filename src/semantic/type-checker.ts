@@ -9149,6 +9149,17 @@ export class TypeChecker {
     }
     const dest = this.queryAccessType(args[1]!.value, scope);
     const kind = dest?.referenceKind ?? "none";
+    // `p : PFB` with `TYPE PFB : POINTER TO FB`: a typed pointer through its alias
+    const aliased =
+      dest !== undefined &&
+      kind === "none" &&
+      dest.arrayDimensions === undefined
+        ? this.pointerAliasTarget(dest.name)
+        : undefined;
+    if (aliased !== undefined) {
+      this.checkQueryPointee(aliased, aliased, sourceItf, report);
+      return;
+    }
     if (dest === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
       report(
         `The destination of __QUERYPOINTER must be a typed POINTER TO or REF_TO, not ${dest === undefined ? "an expression" : "PVOID or a value"}`,
@@ -9162,6 +9173,21 @@ export class TypeChecker {
       dest.arrayDimensions === undefined
         ? this.aliasBase(dest.name)
         : undefined;
+    this.checkQueryPointee(
+      pointee,
+      this.queryPointeeSpelling(dest),
+      sourceItf,
+      report,
+    );
+  }
+
+  /** A `__QUERYPOINTER` pointee the source's instances cannot be: a warning, an error under --strict. */
+  private checkQueryPointee(
+    pointee: string | undefined,
+    spelling: string,
+    sourceItf: string,
+    report: (message: string, error?: boolean) => void,
+  ): void {
     const isFb =
       pointee !== undefined &&
       this.symbolTables.lookupFunctionBlock(pointee) !== undefined;
@@ -9174,7 +9200,7 @@ export class TypeChecker {
         !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb)))
     ) {
       report(
-        `The destination '${this.queryPointeeSpelling(dest)}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns TRUE with a pointer of that type to the instance`,
+        `The destination '${spelling}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns TRUE with a pointer of that type to the instance`,
         this.strict,
       );
     }
