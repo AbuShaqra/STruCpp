@@ -91,13 +91,17 @@ function withCppName(
   }
 }
 
-/** Set each parsed parameter name to the spelling its manifest entry records. */
+/** Set each parsed parameter name to the spelling its manifest entry records (the first match). */
 function respellParameters(
-  method: MethodDeclaration,
+  pou: Pick<MethodDeclaration, "varBlocks">,
   params: ReadonlyArray<{ name: string }>,
 ): void {
-  const spelling = new Map(params.map((p) => [p.name.toUpperCase(), p.name]));
-  for (const block of method.varBlocks) {
+  const spelling = new Map<string, string>();
+  for (const p of params) {
+    const upper = p.name.toUpperCase();
+    if (!spelling.has(upper)) spelling.set(upper, p.name);
+  }
+  for (const block of pou.varBlocks) {
     for (const decl of block.declarations) {
       decl.names = decl.names.map((n) => spelling.get(n.toUpperCase()) ?? n);
     }
@@ -231,16 +235,7 @@ export function libraryFunctionDeclaration(
     const declared = buildAST(parsed.cst).functions[0];
     if (declared !== undefined) {
       applyElementLengths(declared.varBlocks, fn.parameters);
-      for (const block of declared.varBlocks) {
-        for (const decl of block.declarations) {
-          decl.names = decl.names.map(
-            (n) =>
-              fn.parameters.find(
-                (p) => p.name.toUpperCase() === n.toUpperCase(),
-              )?.name ?? n,
-          );
-        }
-      }
+      respellParameters(declared, fn.parameters);
     }
     if (declared !== undefined && stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared, stringDefaultLength);
