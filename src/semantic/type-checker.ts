@@ -18198,10 +18198,11 @@ export class TypeChecker {
             base: param.name,
           },
         );
+        // No derived FB: the output binds by C++ reference, so only the exact type builds.
         const sameTarget =
           targetShape !== undefined &&
           targetShape.chain[0] === "ref_to" &&
-          this.sameReferenceShape(paramShape, targetShape, false);
+          this.sameReferenceShape(targetShape, paramShape, false);
         if (!sameTarget) {
           if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
             this.addError(
