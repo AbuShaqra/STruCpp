@@ -161,9 +161,9 @@ END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_Plain
 VAR_OUTPUT p : INT; END_VAR
 END_FUNCTION_BLOCK
-TYPE PFB : POINTER TO FB; END_TYPE
+TYPE PFB : POINTER TO FB; PAR : POINTER TO ARRAY[0..1] OF INT; PPF : POINTER TO POINTER TO FB; END_TYPE
 PROGRAM MAIN
-VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; al : PFB; ri : REF_TO INT; pia : POINTER TO IA; ok1, ok2, ok3, ok4, ok5, ok6 : BOOL; out : INT; END_VAR
+VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; al : PFB; ri : REF_TO INT; pia : POINTER TO IA; par : PAR; ppf : PPF; ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8 : BOOL; out : INT; END_VAR
 a := f;
 pn := ADR(out);
 ok1 := __QUERYPOINTER(a, r);
@@ -179,6 +179,9 @@ ok5 := __QUERYPOINTER(a, ri);
 IF ok5 AND ri <> 0 THEN out := out + 2000; END_IF;
 ok6 := __QUERYPOINTER(a, pia);
 IF ok6 THEN out := out + 4000; END_IF;
+ok7 := __QUERYPOINTER(a, par);
+ok8 := __QUERYPOINTER(a, ppf);
+IF ok7 AND ok8 AND par = ADR(f) AND ppf = ADR(f) THEN out := out + 8000; END_IF;
 END_PROGRAM`,
       "s18h_query_pointee",
       {
@@ -190,6 +193,6 @@ END_PROGRAM`,
         ],
       },
     );
-    expect(out).toBe("7211");
+    expect(out).toBe("15211");
   });
 });

@@ -9154,10 +9154,19 @@ export class TypeChecker {
       dest !== undefined &&
       kind === "none" &&
       dest.arrayDimensions === undefined
-        ? this.pointerAliasTarget(dest.name)
+        ? this.pointerAliasDefinition(dest.name)
         : undefined;
     if (aliased !== undefined) {
-      this.checkQueryPointee(expr, aliased, aliased, sourceItf, report);
+      const single =
+        (aliased.referenceChain?.length ?? 1) === 1 &&
+        aliased.arrayDimensions === undefined;
+      this.checkQueryPointee(
+        expr,
+        single ? this.aliasBase(aliased.name) : undefined,
+        this.queryPointeeSpelling(aliased),
+        sourceItf,
+        report,
+      );
       return;
     }
     if (dest === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
@@ -9211,7 +9220,11 @@ export class TypeChecker {
   }
 
   /** The pointee of a `__QUERYPOINTER` destination as the source declares it. */
-  private queryPointeeSpelling(dest: AccessType): string {
+  private queryPointeeSpelling(dest: {
+    name: string;
+    referenceChain?: readonly string[];
+    arrayDimensions?: unknown;
+  }): string {
     const inner = dest.arrayDimensions === undefined ? dest.name : "ARRAY";
     return (
       (dest.referenceChain ?? [])
@@ -18989,6 +19002,18 @@ export class TypeChecker {
    * (through plain aliases) a single-level POINTER TO / REF_TO alias of a
    * scalar or named type; undefined otherwise.
    */
+  /** The POINTER TO / REF_TO a TYPE alias `name` declares (any depth, ARRAY pointees too). */
+  private pointerAliasDefinition(name: string): TypeReference | undefined {
+    const upper = this.aliasBase(name);
+    const def =
+      this.ast?.types.find((td) => td.name.toUpperCase() === upper)
+        ?.definition ?? this.libraryReferenceDefinition(upper);
+    return def?.kind === "TypeReference" &&
+      (def.referenceKind === "pointer_to" || def.referenceKind === "ref_to")
+      ? def
+      : undefined;
+  }
+
   private pointerAliasTarget(name: string | undefined): string | undefined {
     if (name === undefined) return undefined;
     const upper = this.aliasBase(name);
