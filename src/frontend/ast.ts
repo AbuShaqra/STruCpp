@@ -909,6 +909,8 @@ export interface FunctionCallExpression extends TypedNode {
   namespaceLibrary?: string;
   /** Set by the type checker: the call is the built-in operator of this name (`__ISVALIDREF`, `XSIZEOF`). */
   vendorOperator?: VendorOperator;
+  /** Set by the type checker: a `__QUERYPOINTER` whose pointee is no function block binds the instance's address. */
+  queryPointerAddress?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */

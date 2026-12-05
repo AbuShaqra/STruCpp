@@ -17,6 +17,17 @@ This file is the summary; that file is the detail.
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Item 1 (`__QUERYPOINTER`), branch `bugfix/s20-querypointer`:** any typed `POINTER TO`/`REF_TO` destination
+    is accepted (`POINTER TO INT` was an error); a pointee that is no implementing FB or base of one warns (error
+    under --strict) and now returns TRUE with `ADR(instance)` as XAE does (was FALSE/NULL). Runtime
+    (`iec_pointer.hpp`): an FB pointee uses `query_pointer` (dynamic_cast to the FB or base, else the address);
+    any other pointee (interface, elementary, ARRAY, `REF_TO INT`) uses `query_pointer_address`, chosen by the
+    checker's `queryPointerAddress` flag, so a `POINTER TO <interface>` holds `&f`, not the interface subobject.
+    A TYPE alias of a typed pointer (`POINTER TO FB`, `POINTER TO POINTER TO FB`, `POINTER TO ARRAY…`) is one
+    too (it was refused). A `REF_TO`
+    destination stays accepted (XAE probe did not cover it).
+  - **Found while testing item 1:** `TO_UDINT(<pointer>)` passes the checker but fails g++ (`invalid
+    'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); S20 item 12, fixed with item 2 on `bugfix/s20-address-operands`.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

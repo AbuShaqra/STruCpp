@@ -87,10 +87,12 @@ export function vendorOperatorArgumentError(
 export function vendorOperatorCpp(
   op: VendorOperator,
   args: readonly string[],
+  queryPointerAddress = false,
 ): string {
   const query = queryOperatorCpp(op);
   if (query !== undefined) {
-    return `static_cast<IEC_BOOL>(strucpp::${query}(${args.join(", ")}))`;
+    const helper = queryPointerAddress ? "query_pointer_address" : query;
+    return `static_cast<IEC_BOOL>(strucpp::${helper}(${args.join(", ")}))`;
   }
   const arg = args[0] ?? "";
   return op === "XSIZEOF"
