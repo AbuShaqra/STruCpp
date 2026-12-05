@@ -221,7 +221,7 @@ END_FUNCTION_BLOCK
 
   it("refuses REF of an INT member of a library STRUCT into REF_TO DINT", () => {
     expect(errors("ls : LS;", "n := F_R(REF(ls.i));")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
     expect(errors("ls : LS;", "n := F_R(REF(ls.d));")).toEqual([]);
   });

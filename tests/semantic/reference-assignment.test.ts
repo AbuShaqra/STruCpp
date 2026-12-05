@@ -43,7 +43,7 @@ describe("REF_TO assignment is typed", () => {
 
   it("rejects a reference with a different number of levels", () => {
     expect(errorsFor("rr := REF(xi);")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -78,7 +78,7 @@ END_PROGRAM
 
   it("checks a field's declared target type", () => {
     expect(errors("s.rs := REF(x);")).toEqual([
-      "Cannot assign REF_TO INT to REF_TO REAL: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO REAL: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -160,14 +160,16 @@ END_PROGRAM
     compile(source(body)).errors.map((e) => e.message);
   const mismatch =
     "Cannot assign REF_TO DWORD to REF_TO INT: a REF_TO can only hold a reference to its declared type";
+  const addressMismatch =
+    "Cannot assign REF_TO DWORD to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type";
 
   it.each([
-    ["a function result", "r := GetD(rd);"],
-    ["a named FB input", "fb(i := rd);"],
-    ["a positional function input", "n := TakeI(rd);"],
-    ["a named function input", "n := TakeI(ri := REF(dw));"],
-  ])("checks %s", (_label, body) => {
-    expect(errors(body)).toEqual([mismatch]);
+    ["a function result", "r := GetD(rd);", mismatch],
+    ["a named FB input", "fb(i := rd);", addressMismatch],
+    ["a positional function input", "n := TakeI(rd);", addressMismatch],
+    ["a named function input", "n := TakeI(ri := REF(dw));", addressMismatch],
+  ])("checks %s", (_label, body, message) => {
+    expect(errors(body)).toEqual([message]);
   });
 
   it("accepts arguments of the declared type", () => {
@@ -317,10 +319,10 @@ END_PROGRAM
 
   it("rejects REF() of a STRING of another length", () => {
     expect(errors("p := REF(s10);")).toEqual([
-      "Cannot assign REF_TO STRING(10) to REF_TO STRING: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING(10) to REF_TO STRING: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
     expect(errors("p10 := REF(s);")).toEqual([
-      "Cannot assign REF_TO STRING to REF_TO STRING(10): a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING to REF_TO STRING(10): a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 

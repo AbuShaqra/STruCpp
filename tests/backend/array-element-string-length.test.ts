@@ -69,7 +69,7 @@ END_PROGRAM
             options,
           ).errors,
         ).toEqual([
-          "Cannot assign REF_TO STRING to REF_TO STRING(3): a REF_TO can only hold a reference to its declared type",
+          "Cannot assign REF_TO STRING to REF_TO STRING(3): a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
         ]);
       });
 
