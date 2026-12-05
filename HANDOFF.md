@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `ec6dfd5` (S20 item 7, #276); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `849d342` (S20 items 8 and 9, #278); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -122,8 +122,8 @@ This file is the summary; that file is the detail.
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
     then g++ "redefinition of DIV_").
-  - **Item 8 (`sameReferenceShape` argument order; branch `bugfix/s20-ref-shape`): the order was not a bug;
-    two holes beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
+  - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
+    beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
     derived FBs on purpose: a function or method output binds by C++ reference (`IEC_REF_TO<FDER>&`), so a base FB's
     REF_TO fails g++ ("invalid initialization of reference of type 'IEC_REF_TO<FDER>&' from … IEC_REF_TO<FBASE>") and
@@ -138,7 +138,7 @@ This file is the summary; that file is the detail.
     CONSTANT and LTIME-into-TIME checks (all failed g++ through an interface before; LTIME now warns and converts).
     Tests: `tests/semantic/s20-ref-output-shape.test.ts` (13), g++ `tests/integration/s20-ref-output-e2e.test.ts`.
     136 `.st` files compile identically to development in default and --strict mode.
-  - **Item 9 (an implicit REAL→DINT of an expression vs a variable): does not reproduce.** A variable, a member, a
+  - **Item 9 (an implicit REAL→DINT of an expression vs a variable; #278): does not reproduce.** A variable, a member, a
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
