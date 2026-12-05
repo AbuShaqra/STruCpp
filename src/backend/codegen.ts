@@ -2284,9 +2284,9 @@ export class CodeGenerator {
       for (const fb of archive.manifest.functionBlocks) {
         // An archive that lists locals, methods and properties lists every member
         if (
-          fb.locals !== undefined &&
-          fb.methods !== undefined &&
-          fb.properties !== undefined
+          Array.isArray(fb.locals) &&
+          Array.isArray(fb.methods) &&
+          Array.isArray(fb.properties)
         ) {
           this.libraryFBMembers.set(
             fb.name.toUpperCase(),
