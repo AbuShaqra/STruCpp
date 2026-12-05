@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `f301154` (S20 item 5, #272); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `cdcc651` (S20 item 6, #274); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -46,16 +46,15 @@ This file is the summary; that file is the detail.
     global reached with an access goes through `strucpp::iec_ref` in production and tests (`isGlobalReferenceRoot`,
     `codegen.ts`) unless a base declares the name (`baseMayHide`; library bases by `libraryFBMembers`, an archive
     without the member lists counts as declaring it). g++ e2e: `tests/cli/cli-test-codegen-s20.test.ts`.
-  - **Item 6 (distinct texts): branch `bugfix/s20-distinct-texts`, in review.** Text only (`type-checker.ts`):
-    "Operator 'op' does not apply to L and R" gains "; AND, OR and XOR take no date or time operand" (:5137) and
-    "; a BOOL has no arithmetic with a date or time" (:7241); `/`/MOD of date/time kinds keeps it (:7199). A global
-    REF_TO initial value is "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type;
-    assign 'q' …" (:11834); a TYPE alias of REF_TO (:11485) keeps the inline text (:11500, same rule). "…a REF_TO
-    can only hold a reference to its declared type" stays for assignments (:14846); `validateReferenceValue`
-    (REF/ADR/__NEW, call inputs) says "…can only be given REF(...), ADR(...) or a REF_TO of its declared type" (:19292); output captures
-    say "a function or method's" (:18114, :18133) / "a function block's" (:19543, :19562) "REF_TO output can only
-    be captured into a REF_TO of its declared type" / "…output needs…". Tests: `tests/semantic/s20-distinct-texts.test.ts`.
-    Other shared texts remain (e.g. `Cannot assign X to Y` at 9 sites, `Argument '…' of '…' expects` at 4).
+  - **Item 6 (distinct texts) merged (#274, `cdcc651`):** text only (`type-checker.ts`). The date/time operator
+    checks, the global REF_TO initial value, the REF_TO value check (`validateReferenceValue`: "…can only be given
+    REF(...), ADR(...) or a REF_TO of its declared type") and the function/method vs FB REF_TO output captures each
+    have their own text; assignments keep "…can only hold a reference to its declared type", a TYPE alias of REF_TO
+    keeps the inline initial-value text (same rule). Tests: `tests/semantic/s20-distinct-texts.test.ts`. Open (item
+    23): other texts shared across sites (`Cannot assign X to Y` 9 sites, `Argument '…' of '…' expects` 4,
+    `Cannot compare X with Y` 3, PRIVATE access texts in `type-checker.ts` and `analyzer.ts`, "Output argument '…'
+    should be a variable" `codegen.ts` ×2), each to be checked for same-rule vs distinct; a BOOL beside a date/time
+    gets the plain text in `b / t`, the BOOL text in `t / b` (`refuseTemporalOperands` fires first).
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
