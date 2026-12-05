@@ -412,7 +412,7 @@ describe("implicit widening (Figures 11 and 12)", () => {
       expect(r.warnings).toEqual([]);
       const t31 = (op: string, t: string): string =>
         `${op} takes bit strings or BOOL (ANY_BIT, IEC 61131-3 Table 31), not ${t}; convert it with ${t}_TO_WORD or the like`;
-      const time = "9:6 Operator 'AND' does not apply to TIME and INT";
+      const time = "9:6 Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand";
       expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
         label === "no dialect"
           ? [time]

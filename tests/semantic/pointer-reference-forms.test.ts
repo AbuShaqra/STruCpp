@@ -108,7 +108,7 @@ describe("ADR into a REF_TO", () => {
   const decls =
     "FUNCTION F : INT\nVAR_INPUT r : REF_TO INT; END_VAR\nF := r^;\nEND_FUNCTION\n";
   const message =
-    "Cannot assign REF_TO DINT to REF_TO INT: a REF_TO can only hold a reference to its declared type";
+    "Cannot assign REF_TO DINT to REF_TO INT: a REF_TO can only take the address of its declared type";
 
   it("refuses the address of another type, as an input and in an assignment", () => {
     expect(

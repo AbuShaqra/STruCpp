@@ -139,7 +139,7 @@ END_PROGRAM`;
         features: ["+ref_assign", "+reference_to"],
       }).errors.map((e) => e.message),
     ).toEqual([
-      "Cannot assign REF_TO REF_TO INT to REF_TO INT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO REF_TO INT to REF_TO INT: a REF_TO can only take the address of its declared type",
     ]);
   });
 
@@ -174,7 +174,7 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO STRING(20) to REF_TO STRING: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING(20) to REF_TO STRING: a REF_TO can only take the address of its declared type",
     ]);
   });
 
@@ -204,7 +204,7 @@ END_PROGRAM`,
       { features: ["+ref_assign", "+reference_to"] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only take the address of its declared type",
     ]);
   });
 });
