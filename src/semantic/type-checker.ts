@@ -22462,6 +22462,8 @@ export class TypeChecker {
   ): boolean {
     if (targetType.typeKind !== "elementary") return false;
     const bare = unparenthesized(value);
+    // One error for a selection already refused
+    if (this.refusedSelections.has(bare)) return true;
     // `v := p^` is typed by what the pointer reaches (dereferencedValueType)
     const valueType =
       this.strictExprType(value) ?? this.dereferencedStores.get(value);

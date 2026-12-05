@@ -503,3 +503,66 @@ END_PROGRAM`,
     ]);
   });
 });
+
+describe("S20 item 7: a selection is typed by its pointer, whatever the input order", () => {
+  const libraries = discoverStlibs(path.resolve(__dirname, "../../libs"));
+  const program = (body: string): string => `FUNCTION FRD : DINT
+VAR_INPUT a : REF_TO DINT; END_VAR
+FRD := 0;
+END_FUNCTION
+PROGRAM MAIN
+VAR x, y, out : DINT; xi : INT; g : BOOL; q, px : POINTER TO DINT; pi : POINTER TO INT;
+  r1, rr : REF_TO DINT; lw : LWORD; END_VAR
+${body}
+END_PROGRAM`;
+  const run = (body: string, strict = false) =>
+    compile(program(body), {
+      libraries,
+      strict,
+      features: ["+call_result_access"],
+    });
+
+  it("selects a REF_TO beside REF(x) as that REF_TO, also dereferenced", () => {
+    const r = run(
+      "r1 := SEL(g, r1, REF(y)); out := SEL(g, r1, REF(y))^; out := SEL(g, REF(y), r1)^;",
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it.each([
+    "rr := SEL(TRUE, q, ADR(x));",
+    "rr := SEL(TRUE, ADR(x), q);",
+    "out := FRD(MUX(1, q, ADR(x)));",
+  ])("refuses a POINTER TO selection into a REF_TO once: %s", (stmt) => {
+    const r = run(stmt);
+    expect(r.errors).toHaveLength(1);
+    expect(r.errors[0]!.message).toMatch(
+      /^Cannot assign POINTER TO DINT to REF_TO DINT: a REF_TO can only /,
+    );
+  });
+
+  it.each([
+    "pi := SEL(TRUE, ADR(x), q);",
+    "pi := SEL(TRUE, q, ADR(x));",
+    "pi := SEL(FALSE, ADR(x), q);",
+    "pi := MUX(1, ADR(x), q);",
+  ])("refuses %s under --strict as pi := q is", (stmt) => {
+    const r = run(stmt, true);
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+    ]);
+  });
+
+  it("refuses REF_TO beside ADR of a dereference (a raw address)", () => {
+    const r = run("rr := SEL(g, r1, ADR(px^));");
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes REF_TO DINT and POINTER TO DINT; a selection takes one type",
+    ]);
+  });
+
+  it("reports a refused selection once when it is dereferenced or converted", () => {
+    expect(run("out := SEL(g, q, rr)^;").errors).toHaveLength(1);
+    expect(run("lw := SEL(g, q, lw);", true).errors).toHaveLength(1);
+  });
+});
