@@ -136,8 +136,10 @@ export function initialValueReads(
 /**
  * The global stores the FB_init of an instance `decl` declares certainly
  * makes: unconditional assignments at the top of an FB_init of its block's
- * EXTENDS chain, with no RETURN before them, into a VAR_EXTERNAL. Empty for
- * anything but a single instance of a block of this unit.
+ * EXTENDS chain, with no RETURN before them, into a global: a VAR_EXTERNAL,
+ * or a global named directly that no member, parameter, local or PROPERTY of
+ * the block or its bases hides. Empty for anything but a single instance of a
+ * block of this unit.
  */
 export function certainFbInitStores(
   pous: CompilationUnit,
@@ -145,16 +147,17 @@ export function certainFbInitStores(
   owner: ReadonlyMap<string, string>,
 ): GlobalAccess[] {
   const out: GlobalAccess[] = [];
-  for (const { body, externals } of fbInitBodies(pous, decl)) {
+  for (const { body, externals } of fbInitBodies(pous, decl, owner)) {
     out.push(...topLevelStores(body, externals, owner));
   }
   return out;
 }
 
-/** The FB_init bodies of a single instance `decl`'s EXTENDS chain, each with its VAR_EXTERNAL names. */
+/** The FB_init bodies of a single instance `decl`'s EXTENDS chain, each with the global names it can store into. */
 function fbInitBodies(
   pous: CompilationUnit,
   decl: VarDeclaration,
+  owner: ReadonlyMap<string, string>,
 ): Array<{ body: readonly Statement[]; externals: Set<string> }> {
   if (
     decl.type.arrayDimensions !== undefined ||
@@ -175,22 +178,32 @@ function fbInitBodies(
     chain.push(fb);
   }
   const out: Array<{ body: readonly Statement[]; externals: Set<string> }> = [];
-  for (const fb of chain) {
+  chain.forEach((fb, i) => {
     const init = fb.methods.find((m) => m.name.toUpperCase() === "FB_INIT");
-    if (init === undefined) continue;
-    const externals = externalNames([
-      ...chain.flatMap((c) => c.varBlocks),
-      ...init.varBlocks,
-    ]);
+    if (init === undefined) return;
+    // An FB_init sees its own block and its bases, not a derived block's names
+    const visible = chain.slice(i);
+    const externals = globalNames(
+      [...visible.flatMap((c) => c.varBlocks), ...init.varBlocks],
+      visible.flatMap((c) => c.properties.map((m) => m.name)),
+      owner,
+    );
     out.push({ body: init.body, externals });
-  }
+  });
   return out;
 }
 
-/** The VAR_EXTERNAL names of `blocks` that no other block declares. */
-function externalNames(blocks: readonly VarBlock[]): Set<string> {
-  const external = new Set<string>();
-  const other = new Set<string>();
+/**
+ * The global names a body sees: the VAR_EXTERNAL names of `blocks` and the
+ * globals of `owner`, less those another block or a PROPERTY in `hidden` declares.
+ */
+function globalNames(
+  blocks: readonly VarBlock[],
+  hidden: readonly string[],
+  owner: ReadonlyMap<string, string>,
+): Set<string> {
+  const external = new Set<string>(owner.keys());
+  const other = new Set<string>(hidden.map((n) => n.toUpperCase()));
   for (const block of blocks) {
     for (const d of block.declarations) {
       for (const n of d.names) {
@@ -204,7 +217,7 @@ function externalNames(blocks: readonly VarBlock[]): Set<string> {
   return external;
 }
 
-/** The stores into a VAR_EXTERNAL at the top of `body`, up to the first statement holding a RETURN. */
+/** The stores into a global at the top of `body`, up to the first statement holding a RETURN. */
 function topLevelStores(
   body: readonly Statement[],
   externals: ReadonlySet<string>,

@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `ab459aa` (S20 item 1, #267); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `94ba867` (S20 items 2 and 12, #268); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -20,14 +20,10 @@ This file is the summary; that file is the detail.
   - **Item 1 (`__QUERYPOINTER`) merged (#267, `ab459aa`):** any typed `POINTER TO`/`REF_TO` destination, alias
     included, returns TRUE with `ADR(instance)` as XAE does; a pointee that is no implementing FB or base of one
     warns (error under --strict). Non-FB pointees use `query_pointer_address` (`iec_pointer.hpp`).
-  - **Items 2 and 12 (address operands), branch `bugfix/s20-address-operands`:** `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`,
-    the shifts and rotations, the function forms `AND`…`MOD` and `EQ`…`LE`, and `TO_*` passed `ADR(x)` to C++ as a raw `T*` (g++: "no matching function for call
-    to 'SHL(IEC_INT*, int)'", "invalid 'static_cast' … to type 'unsigned int'"), and a generic over `__XWORD`
-    cast literals to the non-existent `IEC___XWORD`. Now the checker marks such an argument `addressInto
-    "__XWORD"` (`markAddressValueArguments`, a `TO_*` of a POINTER TO/REF_TO variable too) and codegen names
-    wrappers through `iecValueType`; a lowered argument types the generic as `__XWORD` and is cast to
-    `IEC_XWORD` beside the other operands. Tests: `tests/backend/s20-address-operands.test.ts`, g++ e2e
-    `tests/integration/s20-address-operands-e2e.test.ts`. `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
+  - **Items 2 and 12 (address operands) merged (#268, `94ba867`):** an `ADR`/`REF` operand of
+    `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`, the shifts/rotations, the function forms `AND`…`MOD`/`EQ`…`LE`, and `TO_*` of a
+    pointer is its integer value (`markAddressValueArguments`, `addressInto "__XWORD"`); generics name `IEC_XWORD`
+    (`iecValueType`). `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
   - **Item 13 (found by item 2's review, open):** under --strict, `LWORD_TO_UDINT(ADR(x))` is refused with a hint
     to use `__XWORD_TO_LWORD`, which is undeclared in every mode ("Undeclared function '__XWORD_TO_LWORD'").
   - **Item 14 (found by item 2's re-review, open; predates S20):** the 64-bit address guard ("__XWORD gives a
@@ -35,6 +31,15 @@ This file is the summary; that file is the detail.
     `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
     refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
     refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
+  - **Item 3 (FB_init order, direct globals), branch `bugfix/s20-fbinit-direct-globals`:** `certainFbInitStores`
+    (`src/semantic/fb-init-stores.ts`) took only VAR_EXTERNAL names as global stores, so `arr[0] := 5;` into a
+    global named directly gave no "FB_init of 'rd' reads 'arr' before …" (reads were already followed). Now a
+    store target is a global when a VAR_EXTERNAL or a global of the unit names it and no member, parameter,
+    local or PROPERTY of that FB_init's block or its bases hides it (`globalNames`; a METHOD name does not hide).
+    Also feeds global-order's `provable`: `r1 : INT := g1.m` before an unmovable direct store is now refused,
+    as the VAR_EXTERNAL form already was. Left: a CONFIGURATION global named directly (already refused
+    "Undeclared variable") adds an order message too. Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`
+    (20), g++ e2e `…-e2e.test.ts` (55). Two reviewer rounds, no bugs.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
