@@ -114,7 +114,7 @@ describe("library members keep their reference kind", () => {
       { libraries: [archive] },
     );
     expect(result.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO REAL to REF_TO INT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO REAL to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 });

@@ -5134,7 +5134,7 @@ export class TypeChecker {
     if (!temporal(leftType) && !temporal(rightType)) return false;
     this.refusedLogicalOperands.add(expr);
     this.addError(
-      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}`,
+      `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take no date or time operand`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
@@ -7238,7 +7238,7 @@ export class TypeChecker {
     ) {
       this.refusedTemporalOperands.add(expr);
       this.addError(
-        `Operator '${op}' does not apply to ${l} and ${r}`,
+        `Operator '${op}' does not apply to ${l} and ${r}; a BOOL has no arithmetic with a date or time`,
         expr.sourceSpan.startLine,
         expr.sourceSpan.startCol,
         expr.sourceSpan.file,
@@ -11832,7 +11832,7 @@ export class TypeChecker {
           decl.initialValue.kind !== "FunctionCallExpression"
         ) {
           this.addError(
-            `REF_TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+            `A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign '${decl.names[0] ?? ""}' in the body instead`,
             decl.initialValue.sourceSpan.startLine,
             decl.initialValue.sourceSpan.startCol,
             decl.initialValue.sourceSpan.file,
@@ -18112,7 +18112,7 @@ export class TypeChecker {
         if (!sameTarget) {
           if (targetShape !== undefined && targetShape.chain[0] === "ref_to") {
             this.addError(
-              `Cannot assign ${describeReferenceShape(paramShape)} to ${describeReferenceShape(targetShape)}: a REF_TO can only hold a reference to its declared type`,
+              `Cannot assign ${describeReferenceShape(paramShape)} to ${describeReferenceShape(targetShape)}: a function or method's REF_TO output can only be captured into a REF_TO of its declared type`,
               value.sourceSpan.startLine,
               value.sourceSpan.startCol,
               value.sourceSpan.file,
@@ -18131,7 +18131,7 @@ export class TypeChecker {
             (targetShape !== undefined && targetShape.chain.length > 0);
           if (composite) {
             this.addError(
-              `Cannot assign ${describeReferenceShape(paramShape)} to '${value.name}': a REF_TO output needs a REF_TO variable or a 64-bit integer`,
+              `Cannot assign ${describeReferenceShape(paramShape)} to '${value.name}': a function or method's REF_TO output needs a REF_TO variable or a 64-bit integer`,
               value.sourceSpan.startLine,
               value.sourceSpan.startCol,
               value.sourceSpan.file,
@@ -19303,7 +19303,7 @@ export class TypeChecker {
       this.fbReferenceDerived(t.base, v.base);
     if (sameLevels && sameBase && !stringLengthsDiffer(t, v)) return;
     this.addError(
-      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only hold a reference to its declared type`,
+      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
@@ -19554,7 +19554,7 @@ export class TypeChecker {
                     base: out.typeName,
                   },
                 ),
-              )} to ${describeReferenceShape(targetShape)}: a REF_TO can only hold a reference to its declared type`,
+              )} to ${describeReferenceShape(targetShape)}: a function block's REF_TO output can only be captured into a REF_TO of its declared type`,
               arg.value.sourceSpan.startLine,
               arg.value.sourceSpan.startCol,
               arg.value.sourceSpan.file,
@@ -19573,7 +19573,7 @@ export class TypeChecker {
             (targetShape !== undefined && targetShape.chain.length > 0);
           if (composite) {
             this.addError(
-              `Cannot assign REF_TO ${out.typeName} to '${arg.value.name}': a REF_TO output needs a REF_TO variable or a 64-bit integer`,
+              `Cannot assign REF_TO ${out.typeName} to '${arg.value.name}': a function block's REF_TO output needs a REF_TO variable or a 64-bit integer`,
               arg.value.sourceSpan.startLine,
               arg.value.sourceSpan.startCol,
               arg.value.sourceSpan.file,

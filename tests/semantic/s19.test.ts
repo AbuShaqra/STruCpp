@@ -84,7 +84,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "Cannot assign REF_TO FB_Motor to 'M': a REF_TO output needs a REF_TO variable or a 64-bit integer",
+      "Cannot assign REF_TO FB_Motor to 'M': a function block's REF_TO output needs a REF_TO variable or a 64-bit integer",
     ]);
   });
 
@@ -124,7 +124,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO DINT: a function block's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
   });
 
@@ -137,7 +137,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "REF_TO initializers are not supported; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
     expect(
       compile(
@@ -152,7 +152,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "Cannot assign REF_TO STRING(20) to REF_TO STRING(10): a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING(20) to REF_TO STRING(10): a function or method's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
   });
 
@@ -182,10 +182,10 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message);
     expect(target("STRING")).toEqual([
-      "Cannot assign REF_TO STRING(20) to REF_TO STRING: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING(20) to REF_TO STRING: a function block's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
     expect(target("STRING(10)")).toEqual([
-      "Cannot assign REF_TO STRING(20) to REF_TO STRING(10): a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO STRING(20) to REF_TO STRING(10): a function block's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
   });
 
@@ -202,7 +202,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO DINT: a function or method's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
   });
 
@@ -216,7 +216,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "REF_TO initializers are not supported; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
   });
 
@@ -245,7 +245,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(bad.errors.map((e) => e.message)).toEqual([
-      "REF_TO initializers are not supported; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
     const alias = compile(
       `TYPE PI : REF_TO INT; END_TYPE
@@ -266,7 +266,7 @@ END_PROGRAM`,
       { features: ["+pointer_to"] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -279,7 +279,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "REF_TO initializers are not supported; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
     expect(
       compile(
@@ -331,7 +331,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO REF_TO D to REF_TO REF_TO B: a REF_TO can only hold a reference to its declared type",
+      "Cannot assign REF_TO REF_TO D to REF_TO REF_TO B: a function block's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);
   });
 
@@ -349,7 +349,7 @@ END_PROGRAM`,
       { features: REFS },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign REF_TO INT to 'r': a REF_TO output needs a REF_TO variable or a 64-bit integer",
+      "Cannot assign REF_TO INT to 'r': a function block's REF_TO output needs a REF_TO variable or a 64-bit integer",
     ]);
   });
 
@@ -372,7 +372,7 @@ END_PROGRAM`,
         { features: REFS },
       ).errors.map((e) => e.message),
     ).toEqual([
-      "REF_TO initializers are not supported; assign 'q' in the body instead",
+      "A global REF_TO initial value takes only NULL, REF(...), ADR(...) or a REF_TO value of the same type; assign 'q' in the body instead",
     ]);
     expect(
       compile(

@@ -290,8 +290,8 @@ END_PROGRAM`;
 
   it.each(MODES)("names the operand types (%s)", (_m, opts) => {
     expect(errors(SRC, opts)).toEqual([
-      "Operator 'AND' does not apply to TIME and INT",
-      "Operator '+' does not apply to BOOL and TIME",
+      "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
+      "Operator '+' does not apply to BOOL and TIME; a BOOL has no arithmetic with a date or time",
     ]);
   });
 
@@ -302,7 +302,7 @@ PROGRAM P
 VAR v : S; END_VAR
 END_PROGRAM`);
     expect(r.errors.map((e) => e.message)).toContain(
-      "Operator 'AND' does not apply to TIME and INT",
+      "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
     );
   });
 
@@ -317,7 +317,7 @@ PROGRAM P
 VAR v : S; END_VAR
 END_PROGRAM`);
     expect(r.errors.map((e) => e.message)).toContain(
-      `Operator 'AND' does not apply to ${types}`,
+      `Operator 'AND' does not apply to ${types}; AND, OR and XOR take no date or time operand`,
     );
   });
 });
@@ -355,7 +355,7 @@ describe("C7: one diagnostic for a temporal logical operand", () => {
     );
     expect(
       r.errors.filter(
-        (e) => e.message === "Operator 'AND' does not apply to TIME and INT",
+        (e) => e.message === "Operator 'AND' does not apply to TIME and INT; AND, OR and XOR take no date or time operand",
       ),
     ).toHaveLength(1);
   });

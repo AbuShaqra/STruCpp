@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `f301154` (S20 item 5, #272); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `cdcc651` (S20 item 6, #274); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -46,6 +46,15 @@ This file is the summary; that file is the detail.
     global reached with an access goes through `strucpp::iec_ref` in production and tests (`isGlobalReferenceRoot`,
     `codegen.ts`) unless a base declares the name (`baseMayHide`; library bases by `libraryFBMembers`, an archive
     without the member lists counts as declaring it). g++ e2e: `tests/cli/cli-test-codegen-s20.test.ts`.
+  - **Item 6 (distinct texts) merged (#274, `cdcc651`):** text only (`type-checker.ts`). The date/time operator
+    checks, the global REF_TO initial value, the REF_TO value check (`validateReferenceValue`: "…can only be given
+    REF(...), ADR(...) or a REF_TO of its declared type") and the function/method vs FB REF_TO output captures each
+    have their own text; assignments keep "…can only hold a reference to its declared type", a TYPE alias of REF_TO
+    keeps the inline initial-value text (same rule). Tests: `tests/semantic/s20-distinct-texts.test.ts`. Open (item
+    23): other texts shared across sites (`Cannot assign X to Y` 9 sites, `Argument '…' of '…' expects` 4,
+    `Cannot compare X with Y` 3, PRIVATE access texts in `type-checker.ts` and `analyzer.ts`, "Output argument '…'
+    should be a variable" `codegen.ts` ×2), each to be checked for same-rule vs distinct; a BOOL beside a date/time
+    gets the plain text in `b / t`, the BOOL text in `t / b` (`refuseTemporalOperands` fires first).
   - **Item 7 (severity audit; branch `bugfix/s20-severity`, in review):** the user's rule: a check is an error by
     default only if without it g++ fails or the program runs wrong; otherwise a warning, an error under --strict.
     Audited and kept errors: `__QUERYINTERFACE`/`__QUERYPOINTER` "needs an interface variable", a pointer operand

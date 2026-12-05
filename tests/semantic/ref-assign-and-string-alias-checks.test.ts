@@ -63,10 +63,10 @@ describe("REF= and STRING alias reference checks", () => {
       it("treats an alias of STRING(3) as STRING(3) for REF_TO", () => {
         expect(errors("r3 := REF(xa); ra := REF(x3);", options)).toEqual([]);
         expect(errors("ra := REF(xs);", options)).toEqual([
-          "Cannot assign REF_TO STRING to REF_TO STRING(3): a REF_TO can only hold a reference to its declared type",
+          "Cannot assign REF_TO STRING to REF_TO STRING(3): a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
         ]);
         expect(errors("rs := REF(xa);", options)).toEqual([
-          "Cannot assign REF_TO STRING(3) to REF_TO STRING: a REF_TO can only hold a reference to its declared type",
+          "Cannot assign REF_TO STRING(3) to REF_TO STRING: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
         ]);
       });
 
