@@ -190,12 +190,12 @@ END_PROGRAM`,
     [
       "s10 : STRING(10); ps : POINTER TO STRING;",
       "ps := SEL(g, ps, ADR(s10));",
-      "'SEL' mixes POINTER TO STRING and POINTER TO STRING(10); a selection takes one type",
+      "'SEL' mixes POINTER TO STRING(254) and POINTER TO STRING(10); a selection takes one type",
     ],
     [
       "s80 : STRING(80); ps : POINTER TO STRING;",
       "ps := SEL(g, ps, ADR(s80));",
-      "'SEL' mixes POINTER TO STRING and POINTER TO STRING(80); a selection takes one type",
+      "'SEL' mixes POINTER TO STRING(254) and POINTER TO STRING(80); a selection takes one type",
     ],
     [
       "a3 : ARRAY[0..3] OF DINT; pa : POINTER TO ARRAY[0..2] OF DINT;",
@@ -310,5 +310,125 @@ END_PROGRAM`,
         "Cannot assign REF_TO DINT to POINTER TO DINT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
       ),
     );
+  });
+});
+
+describe("S20 item 7 re-review: declared types in SEL/MUX", () => {
+  const PRELUDE = `TYPE E : (EA, EB, EC); END_TYPE
+TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+TYPE SA : ST; END_TYPE
+TYPE MYSTRINGREC : STRUCT a : DINT; END_STRUCT END_TYPE
+TYPE SM : STRUCT m : STRING; arr : ARRAY[0..2] OF DINT; p : POINTER TO DINT; END_STRUCT END_TYPE`;
+  const program = (vars: string, body: string): string => `${PRELUDE}
+PROGRAM MAIN
+VAR g : BOOL; x : DINT; ${vars} END_VAR
+${body}
+END_PROGRAM`;
+
+  it.each(MODES)(
+    "keeps ADR a pointer beside a member, element or dereferenced pointer (%s)",
+    (_m, options) => {
+      const r = compile(
+        program(
+          "s : SM; ap : ARRAY[0..1] OF POINTER TO DINT; pp : POINTER TO POINTER TO DINT; q : POINTER TO DINT;",
+          `q := SEL(g, s.p, ADR(x));
+q := SEL(g, ap[0], ADR(x));
+q := MUX(0, pp^, ADR(x));`,
+        ),
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.cppCode).toContain("Q = SEL(G, S.P, &(X));");
+      expect(r.cppCode).not.toContain("XWORD_t");
+    },
+  );
+
+  it.each(MODES)(
+    "accepts ADR of a STRING member or element, an ARRAY member, an enumeration, a STRUCT alias and a default-length STRING (%s)",
+    (_m, options) => {
+      const r = compile(
+        program(
+          `s : SM; psm : POINTER TO SM; ps : POINTER TO STRING; as10 : ARRAY[0..1] OF STRING(10); ps10 : POINTER TO STRING(10);
+  pa : POINTER TO ARRAY[0..2] OF DINT; e : E; pe : POINTER TO E; ta : SA; t : ST; pt : POINTER TO ST; pta : POINTER TO SA;
+  s254 : STRING(254); m : MYSTRINGREC; pm : POINTER TO MYSTRINGREC;`,
+          `ps := SEL(g, ps, ADR(s.m));
+ps := SEL(g, ps, ADR(psm^.m));
+ps10 := SEL(g, ps10, ADR(as10[1]));
+pa := SEL(g, pa, ADR(s.arr));
+pe := SEL(g, pe, ADR(e));
+pt := SEL(g, pt, ADR(ta));
+pta := SEL(g, pta, ADR(t));
+ps := SEL(g, ps, ADR(s254));
+pm := SEL(g, pm, ADR(m));`,
+        ),
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([]);
+    },
+  );
+
+  it("compares a STRING with no length written as STRING(80) under string_default_80", () => {
+    const src = program(
+      "s80 : STRING(80); s254 : STRING(254); ps : POINTER TO STRING;",
+      `ps := SEL(g, ps, ADR(s80));
+ps := SEL(g, ps, ADR(s254));`,
+    );
+    expect(
+      compile(src, { features: ["+string_default_80"] }).errors.map(
+        (e) => e.message,
+      ),
+    ).toEqual([
+      "'SEL' mixes POINTER TO STRING(80) and POINTER TO STRING(254); a selection takes one type",
+    ]);
+    expect(compile(src).errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes POINTER TO STRING(254) and POINTER TO STRING(80); a selection takes one type",
+    ]);
+  });
+
+  it("still refuses a member pointer beside ADR of another type", () => {
+    const r = compile(
+      program(
+        "s : SM; t : ST; q : POINTER TO DINT;",
+        "q := SEL(g, s.p, ADR(t));",
+      ),
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes POINTER TO DINT and POINTER TO ST; a selection takes one type",
+    ]);
+  });
+
+  it.each(MODES)(
+    "refuses SEL/MUX of REF_TO inputs stored into a POINTER TO (%s)",
+    (_m, options) => {
+      const r = compile(
+        program(
+          "r, r2 : REF_TO DINT; p : POINTER TO DINT;",
+          `r := REF(x); r2 := r;
+p := SEL(g, r, r2);
+p := MUX(0, r, r2);`,
+        ),
+        { ...options, features: ["+ref_assign"] },
+      );
+      expect(r.errors.map((e) => e.message)).toEqual(
+        Array(2).fill(
+          "Cannot assign REF_TO DINT to POINTER TO DINT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+        ),
+      );
+      expect(r.warnings).toEqual([]);
+    },
+  );
+
+  it("reports one error for a refused selection stored into a REF_TO", () => {
+    const r = compile(
+      program(
+        "s20 : STRING(20); rs, ro : REF_TO STRING(10);",
+        "ro := SEL(TRUE, rs, ADR(s20));",
+      ),
+      { features: ["+ref_assign"] },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes REF_TO STRING(10) and POINTER TO STRING(20); a selection takes one type",
+    ]);
   });
 });

@@ -62,19 +62,23 @@ This file is the summary; that file is the detail.
     (2026-12-05): (1) a query source interface that does not EXTEND `__SYSTEM.IQueryInterface` warns ("…; TwinCAT
     XAE refuses the query"), an error under --strict. The runtime (`query_interface`, `detail::query_*` in
     `iec_pointer.hpp`) now casts from the source interface itself, not through the marker base, so an FB with
-    only unmarked interfaces queries too (before: FALSE and NULL). (2) `ADR(...)` beside a pointer in SEL/MUX is
-    `POINTER TO` its operand's type (`selectionAddressSignature`): any variable, member, element or dereference;
-    a STRING's length and an inline ARRAY's bounds come from the declaration (`declaredShapeText`), so
-    `ADR(s10)` beside `POINTER TO STRING` stays refused (g++ builds it but reinterprets the length).
-    `markAddressValueArguments` leaves such an ADR `&(X)` (item 2's `XWORD_t` lowering broke `common_type`).
-    `ADR(i)` of another type stays refused. Side fix: two inline-ARRAY pointers of other bounds were accepted
-    (both "__INLINE_ARRAY_DINT") and failed g++; now refused with the bounds. (3) A `REF_TO` beside a same-type
-    `ADR` warns ("…mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD"), an error
+    only unmarked interfaces queries too (before: FALSE and NULL). (2) SEL/MUX compare declared types
+    (`selectionKey`: `resolveAccessType` over any access path, aliases expanded, a STRING's length with none
+    written 254, or 80 under string_default_80, inline ARRAY bounds), and fall back to the expression shapes
+    when an input has none. `ADR(...)` of any variable, member, element or dereference is `POINTER TO` its type,
+    and stays `&(X)` (not item 2's `XWORD_t`) beside any pointer, a member/element/dereferenced one included
+    (before: g++ "common_type<IEC_Ptr<int>, unsigned long>"). A mismatched pointee, a STRING length
+    (`ADR(s10)` beside `POINTER TO STRING`; g++ builds it but reinterprets the length) or ARRAY bounds stay
+    refused; two inline-ARRAY pointers of other bounds, accepted before and failing g++, are refused. An
+    enumeration pointer beside ADR skips the enum one-type check (`selectionEnumResult`). (3) A `REF_TO` beside a
+    same-type `ADR` warns ("…mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD"), an error
     under --strict; a `REF_TO` beside a `POINTER TO` variable stays an error (g++: no `common_type`). The hole
-    this exposed is closed: a REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection) into a
-    POINTER TO or its alias, or a POINTER TO input, is an error (`refuseRefToIntoPointer`, and
-    `refuseIntegerPointerArguments`; all failed g++ before). Tests: `tests/semantic/s20-severity.test.ts`, g++
-    `tests/integration/s20-severity-e2e.test.ts`. Open, predate item 7: `SEL(g, r, REF(x))` passes the checker
+    this exposed is closed: a REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection, REF_TO-only
+    `SEL(g, r, r2)` included) into a POINTER TO or its alias, or a POINTER TO input, is an error
+    (`refuseRefToIntoPointer`, run before `warnIntegerIntoPointer`, and `refuseIntegerPointerArguments`; all
+    failed g++ before). A refused selection stored into a REF_TO gives one error (`refusedSelections`). Tests:
+    `tests/semantic/s20-severity.test.ts`, g++ `tests/integration/s20-severity-e2e.test.ts`. Limit: a library
+    STRUCT's STRING member with no length recorded is taken as 254 (default mode). Open, predate item 7: `SEL(g, r, REF(x))` passes the checker
     and fails g++ (the REF is lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`);
     `SEL(g, SEL(h, p, q), q)` is refused "mixes DINT and POINTER TO DINT"; `ADR(x) + n` beside a pointer is
     refused "mixes … and __XWORD"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`).

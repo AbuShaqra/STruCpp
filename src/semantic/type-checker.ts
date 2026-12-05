@@ -21178,11 +21178,13 @@ export class TypeChecker {
     if (legacy === undefined && inner.kind === "VariableExpression") {
       const key = this.selectionKey(inner, scope);
       if (key !== undefined) {
+        // A REFERENCE TO a pointer is used as the pointer
+        const target = key.startsWith("REFERENCE TO ")
+          ? key.slice("REFERENCE TO ".length)
+          : key;
         const pointer =
-          key.startsWith("POINTER TO ") ||
-          key.startsWith("REF_TO ") ||
-          /^REFERENCE TO (POINTER TO|REF_TO|REFERENCE TO) /.test(key);
-        return pointer ? key : undefined;
+          target.startsWith("POINTER TO ") || target.startsWith("REF_TO ");
+        return pointer ? target : undefined;
       }
     }
     if (inner.kind !== "VariableExpression") {

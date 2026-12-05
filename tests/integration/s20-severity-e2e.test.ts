@@ -221,4 +221,33 @@ END_PROGRAM`,
     expect(warnings).toHaveLength(6);
     expect(out).toBe("1212");
   });
+  it("selects ADR beside member, element and dereferenced pointers, and of members, enums and aliases", () => {
+    const { out, warnings } = run(
+      `TYPE E : (EA, EB, EC); END_TYPE
+TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+TYPE SA : ST; END_TYPE
+TYPE SM : STRUCT m : STRING := 'mem'; arr : ARRAY[0..2] OF DINT; p : POINTER TO DINT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR x : DINT := 1; y : DINT := 2; s : SM; ap : ARRAY[0..1] OF POINTER TO DINT;
+  p1 : POINTER TO DINT; pp : POINTER TO POINTER TO DINT; q : POINTER TO DINT;
+  s2 : STRING := 'ab'; ps : POINTER TO STRING; s254 : STRING(254) := 'abcdef';
+  a2 : ARRAY[0..2] OF DINT; pa : POINTER TO ARRAY[0..2] OF DINT;
+  e : E := EC; e2 : E := EA; pe : POINTER TO E; ta : SA; t : ST; pt : POINTER TO ST;
+  out : DINT; END_VAR
+s.p := ADR(y); ap[0] := ADR(y); p1 := ADR(y); pp := ADR(p1);
+q := SEL(TRUE, s.p, ADR(x)); out := q^;
+q := SEL(FALSE, ap[0], ADR(x)); out := out + q^ * 10;
+q := MUX(1, pp^, ADR(x)); out := out + q^ * 100;
+ps := ADR(s2); ps := SEL(TRUE, ps, ADR(s.m)); out := out + LEN(ps^) * 1000;
+ps := SEL(TRUE, ps, ADR(s254)); out := out + LEN(ps^) * 10000;
+s.arr[1] := 4; pa := ADR(a2); pa := SEL(TRUE, pa, ADR(s.arr)); out := out + pa^[1] * 100000;
+pe := ADR(e2); pe := SEL(TRUE, pe, ADR(e)); out := out + TO_DINT(pe^) * 1000000;
+ta.b := 5; pt := ADR(t); pt := SEL(TRUE, pt, ADR(ta)); out := out + pt^.b * 10000000;
+END_PROGRAM`,
+      "s20_sel_adr_access_paths",
+    );
+    expect(warnings).toEqual([]);
+    // 1 + 2*10 + 1*100 + 3*1000 + 6*10000 + 4*100000 + 2*1000000 + 5*10000000
+    expect(out).toBe("52463121");
+  });
 });
