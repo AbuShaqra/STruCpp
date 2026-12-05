@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `2dd400b` (S20 item 11, #282); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `a4d61a8` (S20 item 13, #284); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -43,7 +43,7 @@ This file is the summary; that file is the detail.
     `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`, the shifts/rotations, the function forms `AND`…`MOD`/`EQ`…`LE`, and `TO_*` of a
     pointer is its integer value (`markAddressValueArguments`, `addressInto "__XWORD"`); generics name `IEC_XWORD`
     (`iecValueType`). `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
-  - **Item 13 (branch `bugfix/s20-xword-hint`):** the --strict implicit-conversion hint names `TO_<T>` when the
+  - **Item 13 merged (#284, `a4d61a8`):** the --strict implicit-conversion hint names `TO_<T>` when the
     source has no typed conversions (`__XWORD`; `conversionFunctionFor` in `std-function-registry.ts`), so
     `LWORD_TO_UDINT(ADR(x))` now says "use TO_LWORD"; elementary sources keep `<S>_TO_<T>`. Only the message changes.
   - **Item 14 (found by item 2's re-review, open; predates S20):** the 64-bit address guard ("__XWORD gives a
