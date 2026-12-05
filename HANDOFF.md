@@ -36,8 +36,10 @@ This file is the summary; that file is the detail.
     global named directly gave no "FB_init of 'rd' reads 'arr' before …" (reads were already followed). Now a
     store target is a global when a VAR_EXTERNAL or a global of the unit names it and no member, parameter,
     local or PROPERTY of that FB_init's block or its bases hides it (`globalNames`; a METHOD name does not hide).
-    Left: a CONFIGURATION global named directly (already refused "Undeclared variable") adds an order message too. Also feeds global-order's `provable`.
-    Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`, g++ e2e `…-e2e.test.ts` (55).
+    Also feeds global-order's `provable`: `r1 : INT := g1.m` before an unmovable direct store is now refused,
+    as the VAR_EXTERNAL form already was. Left: a CONFIGURATION global named directly (already refused
+    "Undeclared variable") adds an order message too. Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`
+    (20), g++ e2e `…-e2e.test.ts` (55). Two reviewer rounds, no bugs.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
