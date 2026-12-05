@@ -293,6 +293,14 @@ type ArrayShape =
     }
   | { kind: "scalar"; text: string };
 
+/** The pointer-sized integer type names (`__XWORD` and its spellings). */
+const XWORD_NAMES: readonly string[] = [
+  "__XWORD",
+  "XWORD",
+  "__UXINT",
+  "__XINT",
+];
+
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
   reference_to: "REFERENCE TO",
@@ -14972,9 +14980,7 @@ export class TypeChecker {
         (INTEGER_STORAGE[
           canonicalElementaryName(this.aliasBase(typeNameUtil(valueType)))
         ] !== undefined ||
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
-            this.aliasBase(typeNameUtil(valueType)),
-          ))
+          XWORD_NAMES.includes(this.aliasBase(typeNameUtil(valueType))))
       : this.integerValueBase(valueExpr, scope) !== undefined;
     if (integer) {
       this.addError(
@@ -18809,9 +18815,7 @@ export class TypeChecker {
         const t = e.resolvedType;
         return (
           t?.typeKind === "elementary" &&
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(
-            this.aliasBase((t as ElementaryType).name),
-          )
+          XWORD_NAMES.includes(this.aliasBase((t as ElementaryType).name))
         );
       };
       if (xword(b)) {
@@ -19002,8 +19006,7 @@ export class TypeChecker {
         if (this.isPointerAlias(type)) return false;
         const base = canonicalElementaryName(this.aliasBase(type.name));
         return (
-          INTEGER_STORAGE[base] !== undefined ||
-          ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(base)
+          INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
         );
       }
       default:
@@ -19108,8 +19111,7 @@ export class TypeChecker {
       "An integer is not a reference; a REF_TO takes REF(...), another reference or 0";
     const wide =
       unparenthesized(value).kind !== "LiteralExpression" &&
-      (addressFit(integer, []) === "wide" ||
-        ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(integer));
+      (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer));
     if (wide && !this.strict && !this.inOutErrors) {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     } else {
@@ -19211,8 +19213,7 @@ export class TypeChecker {
     // A 64-bit integer may hold an address: no narrowing to the target type.
     if (
       integer !== undefined &&
-      (addressFit(integer, []) === "wide" ||
-        ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(integer))
+      (addressFit(integer, []) === "wide" || XWORD_NAMES.includes(integer))
     ) {
       return true;
     }
@@ -19296,8 +19297,7 @@ export class TypeChecker {
     const base = canonicalElementaryName(
       this.aliasBase((t as ElementaryType).name),
     );
-    return INTEGER_STORAGE[base] !== undefined ||
-      ["__XWORD", "XWORD", "__UXINT", "__XINT"].includes(base)
+    return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
       : undefined;
   }
