@@ -107,4 +107,101 @@ describe("S20 item 3: FB_init stores into a global named directly", () => {
       );
     expect(diagnostics(src)).toEqual({ errors: [], warnings: [STALE] });
   });
+  it.each([
+    ["VAR_INPUT", "VAR_INPUT arr : ARRAY[0..3] OF INT; END_VAR"],
+    ["VAR_IN_OUT", "VAR_IN_OUT arr : ARRAY[0..3] OF INT; END_VAR"],
+    ["VAR_TEMP", "VAR_TEMP arr : ARRAY[0..3] OF INT; END_VAR"],
+  ])(
+    "does not report a store into a %s member that hides the global",
+    (_n, members) => {
+      const dev = diagnostics(SRC({ wrMembers: members }));
+      expect(dev.warnings).not.toContain(STALE);
+      expect(dev.errors).not.toContain(STALE);
+    },
+  );
+
+  it("does not report a store into a base's member that hides the global", () => {
+    const src = SRC({}).replace(
+      "FUNCTION_BLOCK FB_Wr",
+      "FUNCTION_BLOCK FB_Base\nVAR arr : ARRAY[0..3] OF INT; END_VAR\nEND_FUNCTION_BLOCK\nFUNCTION_BLOCK FB_Wr EXTENDS FB_Base",
+    );
+    expect(diagnostics(src)).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("reports a base FB_init's store although a derived member has the global's name", () => {
+    // The base's FB_init is compiled in the base and writes the global
+    const src = SRC({})
+      .replace("FUNCTION_BLOCK FB_Wr", "FUNCTION_BLOCK FB_WrBase")
+      .replace(
+        "VAR_GLOBAL rd : FB_Rd;",
+        "FUNCTION_BLOCK FB_Wr EXTENDS FB_WrBase\nVAR arr : ARRAY[0..3] OF INT; END_VAR\nEND_FUNCTION_BLOCK\nVAR_GLOBAL rd : FB_Rd;",
+      );
+    expect(diagnostics(src)).toEqual({ errors: [], warnings: [STALE] });
+  });
+
+  it("reports a store whose name has another letter case", () => {
+    expect(diagnostics(SRC({ store: "ARR[0] := 5;" }))).toEqual({
+      errors: [],
+      warnings: [STALE],
+    });
+  });
+
+  it("reports a store though a METHOD of the writer has the global's name", () => {
+    const src = SRC({}).replace(
+      "END_METHOD\nEND_FUNCTION_BLOCK\nVAR_GLOBAL rd",
+      "END_METHOD\nMETHOD arr : INT\narr := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK\nVAR_GLOBAL rd",
+    );
+    expect(diagnostics(src).warnings).toContain(STALE);
+  });
+
+  it("reports instances a PROGRAM holds, in its declaration order", () => {
+    const src = SRC({})
+      .replace("VAR_GLOBAL rd : FB_Rd; wr : FB_Wr; END_VAR\n", "")
+      .replace(
+        "VAR x : INT; END_VAR",
+        "VAR x : INT; rd : FB_Rd; wr : FB_Wr; END_VAR",
+      );
+    expect(diagnostics(src).warnings).toEqual([
+      "The FB_init of 'MAIN.rd' reads 'arr' before the FB_init of 'MAIN.wr', declared after it, stores into it: FB_init runs in declaration order",
+    ]);
+  });
+
+  it("refuses a global's initial value read before a direct store it cannot be moved past", () => {
+    // As s17-values-2's VAR_EXTERNAL case, with the store into g1 named directly
+    const src = `TYPE SM : STRUCT m : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FBE
+VAR_INPUT a : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+g1.m := 10;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Setup
+VAR_OUTPUT o : INT := 7; END_VAR
+o := o + 1;
+END_PROGRAM
+FUNCTION F : INT
+Setup();
+F := Setup.o;
+END_FUNCTION
+VAR_GLOBAL
+  r1 : INT := g1.m;
+  g1 : SM;
+  y : INT := F();
+  gfe : FBE := (a := y);
+END_VAR
+PROGRAM Main
+VAR_EXTERNAL r1 : INT; END_VAR
+VAR o1 : INT; END_VAR
+o1 := r1;
+END_PROGRAM
+`;
+    expect(
+      compile(src, { features: ["+fb_init", "+program_methods"] }).errors.map(
+        (e) => e.message,
+      ),
+    ).toEqual([
+      "The initial value of global 'r1' reads 'g1' before the FB_init of 'gfe' stores into it (right after the globals created with it); assign 'r1' in a program instead",
+    ]);
+  });
 });

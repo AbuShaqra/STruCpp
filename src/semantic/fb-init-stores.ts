@@ -137,8 +137,8 @@ export function initialValueReads(
  * The global stores the FB_init of an instance `decl` declares certainly
  * makes: unconditional assignments at the top of an FB_init of its block's
  * EXTENDS chain, with no RETURN before them, into a global: a VAR_EXTERNAL, or a
- * global named directly that no member, parameter, METHOD or PROPERTY of the
- * chain hides. Empty for anything but a single instance of a block of this unit.
+ * global named directly that no member, parameter, local or PROPERTY of the
+ * block or its bases hides. Empty for anything but a single instance of a block of this unit.
  */
 export function certainFbInitStores(
   pous: CompilationUnit,
@@ -177,22 +177,24 @@ function fbInitBodies(
     chain.push(fb);
   }
   const out: Array<{ body: readonly Statement[]; externals: Set<string> }> = [];
-  for (const fb of chain) {
+  chain.forEach((fb, i) => {
     const init = fb.methods.find((m) => m.name.toUpperCase() === "FB_INIT");
-    if (init === undefined) continue;
+    if (init === undefined) return;
+    // An FB_init sees its own block and its bases, not a derived block's names
+    const visible = chain.slice(i);
     const externals = globalNames(
-      [...chain.flatMap((c) => c.varBlocks), ...init.varBlocks],
-      chain.flatMap((c) => [...c.methods, ...c.properties].map((m) => m.name)),
+      [...visible.flatMap((c) => c.varBlocks), ...init.varBlocks],
+      visible.flatMap((c) => c.properties.map((m) => m.name)),
       owner,
     );
     out.push({ body: init.body, externals });
-  }
+  });
   return out;
 }
 
 /**
  * The global names a body sees: the VAR_EXTERNAL names of `blocks` and the
- * globals of `owner`, less those another block or a member in `hidden` declares.
+ * globals of `owner`, less those another block or a PROPERTY in `hidden` declares.
  */
 function globalNames(
   blocks: readonly VarBlock[],

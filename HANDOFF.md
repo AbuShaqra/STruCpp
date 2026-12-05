@@ -32,7 +32,8 @@ This file is the summary; that file is the detail.
     (`src/semantic/fb-init-stores.ts`) took only VAR_EXTERNAL names as global stores, so `arr[0] := 5;` into a
     global named directly gave no "FB_init of 'rd' reads 'arr' before …" (reads were already followed). Now a
     store target is a global when a VAR_EXTERNAL or a global of the unit names it and no member, parameter,
-    local, METHOD or PROPERTY of the chain hides it (`globalNames`). Also feeds global-order's `provable`.
+    local or PROPERTY of that FB_init's block or its bases hides it (`globalNames`; a METHOD name does not hide).
+    Left: a CONFIGURATION global named directly (already refused "Undeclared variable") adds an order message too. Also feeds global-order's `provable`.
     Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`, g++ e2e `…-e2e.test.ts` (55).
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
