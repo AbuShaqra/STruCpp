@@ -100,7 +100,7 @@ const COMMENTS = write(
   `TEST 'multi-line operand with comments'
 VAR c : Counter; END_VAR
 c();
-ASSERT_TRUE(c.Count = 5 (* not "this" *)
+ASSERT_TRUE(c.Count = 5 (* not "this" (* nested *) either *)
     // nor this
     AND TRUE);
 END_TEST

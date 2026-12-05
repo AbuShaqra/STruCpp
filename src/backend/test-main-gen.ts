@@ -885,9 +885,8 @@ class TestFunctionGenerator {
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
-    const expectedStr = this.expressionToString(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expectedStr)}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expected)}", ${line})) return false;`,
     );
   }
 
@@ -1095,8 +1094,9 @@ class TestFunctionGenerator {
 }
 
 /**
- * `text` with its ST comments (parenthesis-star, slash-star and `//` to the end
- * of the line) replaced by a space; string literals are kept whole.
+ * `text` with its ST comments (parenthesis-star, nested as the lexer nests
+ * them, and `//` to the end of the line) replaced by a space; string literals
+ * are kept whole.
  */
 function withoutComments(text: string): string {
   let out = "";
@@ -1110,10 +1110,21 @@ function withoutComments(text: string): string {
       while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
       out += text.slice(i, j + 1);
       i = j + 1;
-    } else if (two === "(*" || two === "/*") {
-      const close = two === "(*" ? "*)" : "*/";
-      const end = text.indexOf(close, i + 2);
-      i = end < 0 ? text.length : end + 2;
+    } else if (two === "(*") {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        const pair = text.slice(i, i + 2);
+        if (pair === "(*") {
+          depth++;
+          i += 2;
+        } else if (pair === "*)") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
       out += " ";
     } else if (two === "//") {
       const end = text.indexOf("\n", i);
