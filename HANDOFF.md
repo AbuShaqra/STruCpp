@@ -122,6 +122,36 @@ This file is the summary; that file is the detail.
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
     then g++ "redefinition of DIV_").
+  - **Item 8 (`sameReferenceShape` argument order; branch `bugfix/s20-ref-shape`): the order was not a bug;
+    two holes beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
+    function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
+    derived FBs on purpose: a function or method output binds by C++ reference (`IEC_REF_TO<FDER>&`), so a base FB's
+    REF_TO fails g++ ("invalid initialization of reference of type 'IEC_REF_TO<FDER>&' from … IEC_REF_TO<FBASE>") and
+    stays refused; an FB output is copied after the call, so a base REF_TO takes it, as `rb := rd` does. Fixed (both
+    accepted on development and failing g++): an interface method's REF_TO output (`i.M(o => rb)`, also through an
+    extended interface) was never checked (`methodParametersOf` took only FBs; it now takes interfaces); a function or
+    method `POINTER TO` output into a pointer of another type, or into a REF_TO, is refused, "Cannot assign POINTER
+    TO FDer to POINTER TO FBase: a function or method's POINTER TO output can only be captured into a POINTER TO of
+    its declared type"; a `POINTER TO ARRAY` output (skipped before: `checkOutputBinding` returned on any
+    `arrayDimensions`) is compared by its declared type as text (`outputPointerKey`: bounds, element type, an ARRAY
+    alias with literal bounds expanded; an unknown key is not refused). Interface outputs now also get the ARRAY,
+    CONSTANT and LTIME-into-TIME checks (all failed g++ through an interface before; LTIME now warns and converts).
+    Tests: `tests/semantic/s20-ref-output-shape.test.ts` (13), g++ `tests/integration/s20-ref-output-e2e.test.ts`.
+    136 `.st` files compile identically to development in default and --strict mode.
+  - **Item 9 (an implicit REAL→DINT of an expression vs a variable): does not reproduce.** A variable, a member, a
+    dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
+    4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
+    `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
+  - **Items 28–30 (open; found by item 8 and its reviews; predate it):** 28, `REF(THIS^)` is a parse error
+    ("Unexpected `THIS` after `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD
+    to FDer"; 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
+    initialization of reference of type 'IEC_REFERENCE_TO<FDER>&' from … 'FDER'"; accepted, so it breaks the severity
+    rule); 30, a REF_TO alias output (`o : RI`, `TYPE RI : REF_TO DINT`) is refused even into an `RI` ("Cannot
+    assign RI to REF_TO DINT: a REF_TO takes REF(...), another reference or 0"; the alias skips the `ref_to` branch),
+    and `r := r2` between FB REF_TO aliases is refused ("Cannot assign RFD to FDer").
+  - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
+    `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
+    library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
   - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
     field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
