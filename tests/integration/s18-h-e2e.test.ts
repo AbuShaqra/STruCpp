@@ -3,7 +3,7 @@
 /**
  * S18 batch H, built with g++ and run: a REFERENCE TO a base FB bound to a
  * derived instance (REF=, a call input, an FB_init argument and REF_TO), and
- * the query operators returning values and NULL on failure.
+ * the query operators returning values, and NULL for a NULL source.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -129,10 +129,10 @@ IF ok1 THEN out := out + 1; END_IF;
 IF NOT ok2 THEN out := out + 10; END_IF;
 IF c = 0 THEN out := out + 100; END_IF;
 IF ok3 THEN out := out + p^.GetA(); END_IF;
-IF NOT ok4 AND r = 0 THEN out := out + 1000; END_IF;
+IF ok4 AND r <> 0 THEN out := out + 1000; END_IF;
 END_PROGRAM`;
 
-  it("queries interfaces and pointers, NULL on failure", () => {
+  it("queries interfaces and pointers", () => {
     const out = run(QUERY, "s18h_query", {
       features: [
         "+reference_to",
@@ -142,5 +142,57 @@ END_PROGRAM`;
       ],
     });
     expect(out).toBe("1122");
+  });
+
+  it("binds any typed pointer to the instance, as TwinCAT does; NULL and FALSE for a NULL source", () => {
+    const out = run(
+      `INTERFACE IA EXTENDS __SYSTEM.IQueryInterface
+METHOD GetA : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Base
+VAR_OUTPUT tag : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FB_Base IMPLEMENTS IA
+METHOD GetA : INT
+GetA := 11;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Plain
+VAR_OUTPUT p : INT; END_VAR
+END_FUNCTION_BLOCK
+TYPE PFB : POINTER TO FB; PAR : POINTER TO ARRAY[0..1] OF INT; PPF : POINTER TO POINTER TO FB; END_TYPE
+PROGRAM MAIN
+VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; al : PFB; ri : REF_TO INT; pia : POINTER TO IA; par : PAR; ppf : PPF; ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8 : BOOL; out : INT; END_VAR
+a := f;
+pn := ADR(out);
+ok1 := __QUERYPOINTER(a, r);
+ok2 := __QUERYPOINTER(a, pi);
+ok3 := __QUERYPOINTER(none, pn);
+out := 0;
+IF ok1 AND r = ADR(f) THEN out := out + 1; END_IF;
+IF ok2 AND pi = ADR(f) THEN out := out + 10; END_IF;
+IF NOT ok3 AND pn = 0 THEN out := out + 100; END_IF;
+ok4 := __QUERYPOINTER(a, al);
+IF ok4 AND al = ADR(f) THEN out := out + al^.GetA() * 100; END_IF;
+ok5 := __QUERYPOINTER(a, ri);
+IF ok5 AND ri <> 0 THEN out := out + 2000; END_IF;
+ok6 := __QUERYPOINTER(a, pia);
+IF ok6 THEN out := out + 4000; END_IF;
+ok7 := __QUERYPOINTER(a, par);
+ok8 := __QUERYPOINTER(a, ppf);
+IF ok7 AND ok8 AND par = ADR(f) AND ppf = ADR(f) THEN out := out + 8000; END_IF;
+END_PROGRAM`,
+      "s18h_query_pointee",
+      {
+        features: [
+          "+reference_to",
+          "+query_interface",
+          "+query_pointer",
+          "+interface_zero",
+        ],
+      },
+    );
+    expect(out).toBe("15211");
   });
 });

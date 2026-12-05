@@ -11,12 +11,15 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `8fccf71` (test codegen, #265). Toolkit `dev` pins this head (TC Toolkit
+- **`development`:** last code change `ab459aa` (S20 item 1, #267); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Item 1 (`__QUERYPOINTER`) merged (#267, `ab459aa`):** any typed `POINTER TO`/`REF_TO` destination, alias
+    included, returns TRUE with `ADR(instance)` as XAE does; a pointee that is no implementing FB or base of one
+    warns (error under --strict). Non-FB pointees use `query_pointer_address` (`iec_pointer.hpp`).
   - **Items 2 and 12 (address operands), branch `bugfix/s20-address-operands`:** `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`,
     the shifts and rotations, the function forms `AND`…`MOD` and `EQ`…`LE`, and `TO_*` passed `ADR(x)` to C++ as a raw `T*` (g++: "no matching function for call
     to 'SHL(IEC_INT*, int)'", "invalid 'static_cast' … to type 'unsigned int'"), and a generic over `__XWORD`
