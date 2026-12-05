@@ -25,12 +25,14 @@ describeIfGpp("S20 item 13 e2e", () => {
   it("TO_LWORD(ADR(x)) keeps the address", () => {
     const result = compile(
       `PROGRAM MAIN
-VAR x : INT := 41; l : LWORD; p : POINTER TO INT; same : BOOL; v : INT; END_VAR
+VAR x : INT := 41; l : LWORD; p : POINTER TO INT; same, low : BOOL; v : INT; u : UDINT; END_VAR
 l := TO_LWORD(ADR(x));
 p := ADR(x);
 same := l = TO_LWORD(p);
 p := l;
 v := p^ + 1;
+u := LWORD_TO_UDINT(TO_LWORD(ADR(x)));
+low := UDINT_TO_LWORD(u) = (l AND 16#FFFFFFFF);
 END_PROGRAM`,
       { headerFileName: "generated.hpp", strict: true },
     );
@@ -46,11 +48,11 @@ END_PROGRAM`,
 int main() {
     static strucpp::Program_MAIN p;
     p.run();
-    std::cout << (p.SAME ? "TRUE" : "FALSE") << " " << p.V << std::endl;
+    std::cout << (p.SAME ? "TRUE" : "FALSE") << " " << p.V << " " << (p.LOW ? "TRUE" : "FALSE") << std::endl;
     return 0;
 }
 `,
     });
-    expect(out.trim()).toBe("TRUE 42");
+    expect(out.trim()).toBe("TRUE 42 TRUE");
   });
 });

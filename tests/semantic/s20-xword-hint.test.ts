@@ -24,6 +24,13 @@ describe("S20 item 13: conversion hint", () => {
     ]);
   });
 
+  it("hints TO_<T> for an __XWORD source into a non-bit type", () => {
+    expect(messages("i := TIME_TO_INT(ADR(x));", true)).toEqual([
+      "Implicit conversion from __XWORD to TIME is not allowed; use TO_TIME",
+    ]);
+    expect(messages("i := TIME_TO_INT(TO_TIME(ADR(x)));", true)).toEqual([]);
+  });
+
   it("the hinted form compiles in every mode", () => {
     const body = "u := LWORD_TO_UDINT(TO_LWORD(ADR(x)));";
     expect(messages(body, true)).toEqual([]);
@@ -40,6 +47,6 @@ describe("S20 item 13: conversion hint", () => {
   it("names a resolvable function for each pairing", () => {
     expect(conversionFunctionFor("__XWORD", "LWORD")).toBe("TO_LWORD");
     expect(conversionFunctionFor("dint", "int")).toBe("DINT_TO_INT");
-    expect(conversionFunctionFor("TOD", "LTOD")).toBe("TOD_TO_LTOD");
+    expect(conversionFunctionFor("__XWORD", "TIME")).toBe("TO_TIME");
   });
 });

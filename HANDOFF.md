@@ -51,6 +51,8 @@ This file is the summary; that file is the detail.
     `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
     refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
     refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
+    Also (item 13's review): `TO_DINT(ADR(x))`, `TO_REAL(ADR(x))` and `TO_STRING(ADR(x))` pass the guard in every mode
+    (so `DINT_TO_UDINT(TO_DINT(ADR(x)))`, which the --strict hint leads to, truncates silently).
   - **Item 3 (FB_init order, direct globals) merged (#269, `8a151be`):** a store into a global an FB_init names
     directly counts as one through VAR_EXTERNAL (`globalNames`, `fb-init-stores.ts`); members, parameters, locals
     and PROPERTYs of that FB_init's block or its bases hide it, a METHOD name does not.
@@ -172,6 +174,9 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
+  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
+    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
+    it runs right is untested.
   - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
     field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
