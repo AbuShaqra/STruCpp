@@ -76,12 +76,21 @@ This file is the summary; that file is the detail.
     REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection, REF_TO-only `SEL(g, r, r2)` included)
     into a POINTER TO or its alias, or a POINTER TO input, is an error (`refuseRefToIntoPointer`, run before
     `warnIntegerIntoPointer`, and `refuseIntegerPointerArguments`; all failed g++ before). A refused selection
-    stored into a REF_TO gives one error (`refusedSelections`). Tests: `tests/semantic/s20-severity.test.ts`, g++
-    `tests/integration/s20-severity-e2e.test.ts`. Limit: a library STRUCT's STRING member with no length recorded
-    is taken as 254 (default mode). Open, predate item 7: `SEL(g, r, REF(x))` passes the checker and fails g++
-    (the REF is lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`); `SEL(g, SEL(h, p, q), q)` is
-    refused "mixes DINT and POINTER TO DINT"; `ADR(x) + n` beside a pointer is refused "mixes … and __XWORD"; `po
-    := r + 0` (r REF_TO) passes and fails g++ (no `operator+`).
+    gives one error, stored into a REF_TO or a POINTER TO or passed (`refusedSelections`). With the bundled
+    libraries SEL/MUX return ANY; `selectedInputsType` gives an ADR selection the pointer input's type (before:
+    "Cannot assign ANY to ST" through the CLI for a STRUCT, enum or alias). Where an input has no declared type
+    (`FT(ADR(t2))`, a call), ADR is typed by its expression as before, a STRING or ARRAY by its declaration.
+    Tests: `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
+    `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
+    `tests/cli/cli-s20-severity.test.ts`. Limit: a library STRUCT's STRING member with no length recorded is taken
+    as 254 (default mode). Open, predate item 7: `SEL(g, r, REF(x))` passes the checker and fails g++ (the REF is
+    lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`); `SEL(g, SEL(h, p, q), q)` is refused
+    "mixes DINT and POINTER TO DINT"; `ADR(x) + n` beside a pointer is refused "mixes … and __XWORD"; `po := r +
+    0` (r REF_TO) passes and fails g++ (no `operator+`). `SEL(FALSE, SEL(TRUE, py, py), ADR(x))` gets no
+    diagnostic and fails g++ (`common_type<IEC_Ptr<short>, unsigned long>`): a nested selection is no pointer
+    input. `SEL(TRUE, FS(ADR(s2)), ADR(s))` with FS returning POINTER TO STRING is refused twice ("Argument of
+    'SEL' is __XWORD where the others are STRING" and "mixes POINTER TO STRING and POINTER TO STRING(254)": a
+    call's STRING pointee has no length).
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",

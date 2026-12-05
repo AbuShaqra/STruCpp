@@ -6,7 +6,9 @@
  * `ADR(x)` beside a pointer as `POINTER TO` x's type.
  */
 import { describe, it, expect } from "vitest";
+import * as path from "path";
 import { compile } from "../../src/index.js";
+import { discoverStlibs } from "../../src/node/library-loader.js";
 import type { CompileOptions } from "../../src/types.js";
 
 const QUERY_FEATURES = ["+reference_to", "+query_interface", "+query_pointer"];
@@ -283,7 +285,14 @@ x := FR(SEL(g, rp, ADR(x)));`;
           ...options,
           features: ["+ref_assign"],
         });
-        expect(r.errors.map((e) => e.message)).toContain(message);
+        // Under --strict the selection itself is the one error
+        expect(r.errors.map((e) => e.message)).toEqual(
+          options.strict === true && body.includes("ADR")
+            ? [
+                "'SEL' mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD",
+              ]
+            : [message],
+        );
       }
     },
   );
@@ -429,6 +438,68 @@ p := MUX(0, r, r2);`,
     );
     expect(r.errors.map((e) => e.message)).toEqual([
       "'SEL' mixes REF_TO STRING(10) and POINTER TO STRING(20); a selection takes one type",
+    ]);
+  });
+});
+
+describe("S20 item 7: selections with the bundled libraries (SEL/MUX return ANY there)", () => {
+  const libraries = discoverStlibs(path.resolve(__dirname, "../../libs"));
+  const src = `TYPE E : (EA, EB, EC); END_TYPE
+TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+TYPE SA : ST; END_TYPE
+TYPE MYSTRINGREC : STRUCT a : DINT; END_STRUCT END_TYPE
+FUNCTION FT : POINTER TO ST
+VAR_INPUT p : POINTER TO ST; END_VAR
+FT := p;
+END_FUNCTION
+PROGRAM MAIN
+VAR g : BOOL; t, t2 : ST; pt : POINTER TO ST; ta : SA; pta : POINTER TO SA; e : E; pe : POINTER TO E;
+  m : MYSTRINGREC; pm : POINTER TO MYSTRINGREC; s : STRING; ps : POINTER TO STRING; END_VAR
+pt := SEL(g, pt, ADR(t));
+pt := SEL(g, pt, ADR(ta));
+pta := SEL(g, pta, ADR(t));
+pe := MUX(0, pe, ADR(e));
+pm := SEL(g, pm, ADR(m));
+ps := SEL(g, ps, ADR(s));
+pt := SEL(g, FT(ADR(t2)), ADR(t));
+END_PROGRAM`;
+
+  it.each(MODES)("types the selection as the pointer's (%s)", (_m, options) => {
+    for (const libs of [{ libraries }, {}]) {
+      const r = compile(src, { ...options, ...libs });
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([]);
+    }
+  });
+
+  it("reports one error for a refused selection into a POINTER TO", () => {
+    const r = compile(
+      `PROGRAM MAIN
+VAR x : DINT; r : REF_TO DINT; p : POINTER TO DINT; END_VAR
+r := REF(x);
+p := SEL(TRUE, p, r);
+END_PROGRAM`,
+      { libraries },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes POINTER TO DINT and REF_TO DINT; a selection takes one type",
+    ]);
+  });
+
+  it("names a STRING pointer by its length beside a call's pointer", () => {
+    const r = compile(
+      `FUNCTION FD : POINTER TO DINT
+VAR_INPUT p : POINTER TO DINT; END_VAR
+FD := p;
+END_FUNCTION
+PROGRAM MAIN
+VAR y : DINT; s10 : STRING(10); q : POINTER TO DINT; END_VAR
+q := SEL(TRUE, FD(ADR(y)), ADR(s10));
+END_PROGRAM`,
+      { libraries },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'SEL' mixes POINTER TO DINT and POINTER TO STRING(10); a selection takes one type",
     ]);
   });
 });

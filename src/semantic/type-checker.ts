@@ -7749,7 +7749,8 @@ export class TypeChecker {
         } else if (desc?.returnMatchesFirstParam) {
           if (firstArgType) returnType = firstArgType;
         } else if (desc && (nameUpper === "SEL" || nameUpper === "MUX")) {
-          returnType = this.selectedInputsType(userArgs.slice(1)) ?? returnType;
+          returnType =
+            this.selectedInputsType(userArgs.slice(1), scope) ?? returnType;
         }
         if (desc && ["AND", "OR", "XOR"].includes(nameUpper)) {
           returnType = this.bitwiseCallType(userArgs) ?? returnType;
@@ -7823,6 +7824,7 @@ export class TypeChecker {
         if (nameUpper === "SEL" || nameUpper === "MUX") {
           const selected = this.selectedInputsType(
             stripEnEno(expr.arguments).slice(1),
+            scope,
           );
           if (selected) {
             expr.resolvedType = selected;
@@ -18748,7 +18750,10 @@ export class TypeChecker {
       ) {
         return;
       }
-      if (level !== "ref_to") {
+      if (
+        level !== "ref_to" &&
+        !this.refusedSelections.has(unparenthesized(arg.value))
+      ) {
         const ref = this.refToValueText(arg.value, scope);
         if (ref !== undefined) {
           this.addError(
@@ -18980,6 +18985,8 @@ export class TypeChecker {
         ? this.aliasExpandedShape(declared)
         : declared;
     if (shape?.chain[0] !== "pointer_to") return false;
+    // One error for a selection already refused
+    if (this.refusedSelections.has(unparenthesized(value))) return true;
     const ref = this.refToValueText(value, scope);
     if (ref === undefined) return false;
     this.addError(
@@ -20528,7 +20535,22 @@ export class TypeChecker {
     return kinds.size === 1 ? kind : undefined;
   }
 
-  private selectedInputsType(values: Argument[]): IECType | undefined {
+  private selectedInputsType(
+    values: Argument[],
+    scope: Scope,
+  ): IECType | undefined {
+    // `SEL(g, p, ADR(x))`: a pointer's type, which ADR's `__XWORD` is not
+    const userAdr = this.findUserFunction("ADR") !== undefined;
+    if (values.some((a) => isAdrCall(a.value, userAdr))) {
+      const pointer = values.find(
+        (a) =>
+          !isAdrCall(a.value, userAdr) &&
+          this.selectionPointerSignature(a.value, scope) !== undefined,
+      );
+      if (pointer?.value.resolvedType !== undefined) {
+        return pointer.value.resolvedType;
+      }
+    }
     const types = values.map((a) => a.value.resolvedType);
     // Strings and characters keep their own rules (checkCharStdArguments)
     if (
@@ -21213,7 +21235,7 @@ export class TypeChecker {
 
   /**
    * `ADR(x)` as `POINTER TO` x's type, or undefined when that is not known.
-   * With `legacy`, or no declared type, only an elementary non-STRING `x`.
+   * With `legacy`, x's expression type, a STRING or ARRAY's from its declaration.
    */
   private selectionAddressSignature(
     value: Expression,
@@ -21227,26 +21249,18 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    if (legacy === undefined) {
-      const key = this.selectionKey(inner, scope);
-      if (key !== undefined) return key;
-    }
+    const key = this.selectionKey(inner, scope);
+    if (legacy === undefined && key !== undefined) return key;
     const args = stripEnEno([...inner.arguments]);
-    const operand = args.length === 1 ? args[0]!.value : undefined;
-    const type = operand?.resolvedType;
-    if (
-      operand?.kind !== "VariableExpression" ||
-      operand.isDereference ||
-      type?.typeKind !== "elementary"
-    ) {
-      return undefined;
-    }
-    const name = canonicalElementaryName(
-      this.subrangeBase(this.aliasBase(typeNameUtil(type))),
-    ).toUpperCase();
-    return ELEMENTARY_TYPES[name] === undefined || /^W?STRING$/.test(name)
-      ? undefined
-      : `POINTER TO ${name}`;
+    if (args.length !== 1) return undefined;
+    const operand = args[0]!.value;
+    if (operand.resolvedType === undefined) return undefined;
+    const signature = this.pointerOperandInfo(operand, scope).signature;
+    if (signature === undefined) return undefined;
+    // A STRING's length and an ARRAY's bounds come only from a declaration
+    return /^W?STRING(\(|$)|^__INLINE_ARRAY_|^__VLA_/.test(signature)
+      ? key
+      : `POINTER TO ${signature}`;
   }
 
   /**
