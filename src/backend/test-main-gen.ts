@@ -337,6 +337,7 @@ function emitTestMain(
         testCodegen,
         testFile.fileName,
         astFunctionMap,
+        testFile.source,
       );
       const structCode = gen.generateSetupStruct(
         setupStructName,
@@ -354,6 +355,7 @@ function emitTestMain(
         testCodegen,
         testFile.fileName,
         astFunctionMap,
+        testFile.source,
       );
       const code = gen.generateTestFunction(
         funcName,
@@ -469,14 +471,18 @@ class TestFunctionGenerator {
   private returnValueCpp = " true";
   /** Names of variables from SETUP block (need s. prefix for mock paths) */
   private setupVarNames: Set<string> | undefined;
+  /** The test file's parsed text, by line: spells an assertion's operands as written. */
+  private readonly sourceLines: readonly string[] | undefined;
 
   constructor(
     testCodegen: TestCodeGenerator,
     fileName: string,
     astFunctionMap?: Map<string, FunctionDeclaration>,
+    source?: string,
   ) {
     this.testCodegen = testCodegen;
     this.fileName = fileName;
+    this.sourceLines = source?.split(/\r\n|\r|\n/);
     this.astFunctionMap =
       astFunctionMap ?? new Map<string, FunctionDeclaration>();
   }
@@ -561,9 +567,10 @@ class TestFunctionGenerator {
     }
     const savedIndent = this.indent;
     this.indent = "        ";
-    for (const stmt of setup?.body ?? []) {
-      this.generateTestStatement(lines, stmt);
-    }
+    this.testCodegen.withTestFaultSite("SETUP", () => {
+      for (const stmt of setup?.body ?? [])
+        this.generateTestStatement(lines, stmt);
+    });
     lines.push("        return true;");
     this.indent = savedIndent;
     lines.push("    }");
@@ -574,9 +581,10 @@ class TestFunctionGenerator {
     lines.push("        (void)ctx;");
     if (teardown) {
       this.indent = "        ";
-      for (const stmt of teardown.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite("TEARDOWN", () => {
+        for (const stmt of teardown.body)
+          this.generateTestStatement(lines, stmt);
+      });
       this.indent = savedIndent;
     }
     lines.push("        return true;");
@@ -681,9 +689,9 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}try { __passed = [&]() -> bool {`);
       const savedIndent = this.indent;
       this.indent += "    ";
-      for (const stmt of tc.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite(`TEST '${tc.name}'`, () => {
+        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+      });
       lines.push(`${this.indent}return true;`);
       this.indent = savedIndent;
       lines.push(
@@ -693,9 +701,9 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}return __passed && __torn_down;`);
     } else {
       // No teardown: generate body directly with early returns
-      for (const stmt of tc.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite(`TEST '${tc.name}'`, () => {
+        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+      });
       lines.push(`${this.indent}return true;`);
     }
     this.testCodegen.setReturnValue(undefined);
@@ -1011,6 +1019,31 @@ class TestFunctionGenerator {
    * Used for assertion failure messages (NOT for C++ generation).
    */
   private expressionToString(expr: Expression): string {
+    return this.writtenText(expr) ?? this.rebuiltText(expr);
+  }
+
+  /** `expr` as written in the test file (whitespace runs as one space), when its span is known. */
+  private writtenText(expr: Expression): string | undefined {
+    const span = expr.sourceSpan;
+    const lines = this.sourceLines;
+    if (lines === undefined || span === undefined) return undefined;
+    const { startLine, startCol, endLine, endCol } = span;
+    if (startLine < 1 || endLine < startLine || endLine > lines.length) {
+      return undefined;
+    }
+    const parts: string[] = [];
+    for (let n = startLine; n <= endLine; n++) {
+      const line = lines[n - 1]!;
+      const from = n === startLine ? startCol - 1 : 0;
+      const to = n === endLine ? endCol : line.length;
+      parts.push(line.slice(from, to));
+    }
+    const text = parts.join(" ").replace(/\s+/g, " ").trim();
+    return text === "" ? undefined : text;
+  }
+
+  /** `expr` rebuilt from the AST, which spells names upper-case. */
+  private rebuiltText(expr: Expression): string {
     switch (expr.kind) {
       case "VariableExpression": {
         let result = expr.name;

@@ -1835,7 +1835,7 @@ export class CodeGenerator {
   }
 
   /** Runs `emit` with `pou` (and `owner`, for its methods) as the POU a fault site names. */
-  private withFaultPou(
+  protected withFaultPou(
     pou: string,
     owner: string | undefined,
     emit: () => void,
