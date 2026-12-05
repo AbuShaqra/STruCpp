@@ -11,13 +11,13 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `8958ea1` (S20 item 10, #280); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `2dd400b` (S20 item 11, #282); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
-  - **Item 11 (S18 leftovers; branch `bugfix/s20-s18-leftovers`):** G7: a METHOD that cannot be renamed because a
+  - **Item 11 (S18 leftovers) merged (#282, `2dd400b`):** G7: a METHOD that cannot be renamed because a
     library declares its slot is named as written ("METHOD 'Start_' of 'Fb' has the C++ name…", was `'START_'` when
     the library spells it `start_`): `respellDiagnostics` reads the METHOD from the source line at the diagnostic
     (`METHOD_AT_POSITION` in `declared-spellings.ts`); a block named in two cases keeps the upper-cased form, as
