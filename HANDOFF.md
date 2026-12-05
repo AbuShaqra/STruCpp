@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `94ba867` (S20 items 2 and 12, #268); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `8a151be` (S20 item 3, #269); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -31,15 +31,17 @@ This file is the summary; that file is the detail.
     `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
     refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
     refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
-  - **Item 3 (FB_init order, direct globals), branch `bugfix/s20-fbinit-direct-globals`:** `certainFbInitStores`
-    (`src/semantic/fb-init-stores.ts`) took only VAR_EXTERNAL names as global stores, so `arr[0] := 5;` into a
-    global named directly gave no "FB_init of 'rd' reads 'arr' before …" (reads were already followed). Now a
-    store target is a global when a VAR_EXTERNAL or a global of the unit names it and no member, parameter,
-    local or PROPERTY of that FB_init's block or its bases hides it (`globalNames`; a METHOD name does not hide).
-    Also feeds global-order's `provable`: `r1 : INT := g1.m` before an unmovable direct store is now refused,
-    as the VAR_EXTERNAL form already was. Left: a CONFIGURATION global named directly (already refused
-    "Undeclared variable") adds an order message too. Tests: `tests/semantic/s20-fbinit-direct-globals.test.ts`
-    (20), g++ e2e `…-e2e.test.ts` (55). Two reviewer rounds, no bugs.
+  - **Item 3 (FB_init order, direct globals) merged (#269, `8a151be`):** a store into a global an FB_init names
+    directly counts as one through VAR_EXTERNAL (`globalNames`, `fb-init-stores.ts`); members, parameters, locals
+    and PROPERTYs of that FB_init's block or its bases hide it, a METHOD name does not.
+  - **Item 4 (test JSON vs its plan), branch `bugfix/s20-test-json`:** decided (user, 2026-12-05): the plan follows
+    the shipped output (`version: 2`, `assertion` = the kind), which TC Toolkit reads; `docs/R18-R19-PLAN.md`
+    rewritten. Three real defects fixed: assertion operands spelled as written (`c.Count expected 2, got 1`, was
+    `C.COUNT`; `writtenText` slices `TestFile.source`, span end inclusive); a fault in a TEST/SETUP/TEARDOWN body
+    names it (`in TEST 'name', line 8`, was `in ?`; `withTestFaultSite`); `diagnostics` always present (one
+    `printTestJson` in `cli.ts` replaces 5 hand-built documents). A FUNCTION renamed for a runtime clash faults
+    under its ST name (`in DIV`, was `DIV_`; `pouDisplayNames` now feeds `faultSiteNames`). POU fault sites stay
+    upper-case, as before. Tests: `tests/cli/cli-test-json-s20.test.ts` (g++ runs).
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
