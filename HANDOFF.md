@@ -17,6 +17,16 @@ This file is the summary; that file is the detail.
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Item 11 (S18 leftovers; branch `bugfix/s20-s18-leftovers`):** G7: a METHOD that cannot be renamed because a
+    library declares its slot is named as written ("METHOD 'Start_' of 'Fb' has the C++ name…", was `'START_'` when
+    the library spells it `start_`): `respellDiagnostics` reads the METHOD from the source line at the diagnostic
+    (`METHOD_AT_POSITION` in `declared-spellings.ts`); a block named in two cases keeps the upper-cased form, as
+    every such name does. G9: the typed-`p^` re-check clones and re-checks a statement's own parts only (`ownParts`:
+    nested statements dropped, ELSIF/CASE conditions and labels kept); each nested statement is re-checked on its
+    own. 3,000 statements under 30 nested `IF plt^` (`plt : POINTER TO LTIME`): 3.9 s → 2.0 s, under 60: 5.7 s →
+    2.3 s (300 statements: ~1.0 s at any depth). Left: the re-check still copies the checker's sets and maps per
+    softened statement (`untypedStatementErrors`), so deep nesting of softened conditions keeps a small linear
+    cost. Tests: `tests/semantic/s20-s18-leftovers.test.ts`.
   - **Item 10 (code health) merged (#280, `8958ea1`):** refactor only, output identical to
     `d1a5fb3`. One REF_TO output-capture check (`checkRefToOutputCapture`), `ReferenceShape.chain` typed
     `ReferenceKind[]`, `XWORD_NAMES`, `respellParameters` shared by library functions and methods, `testRunSummary`
