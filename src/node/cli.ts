@@ -978,6 +978,8 @@ interface PreparedTestRun {
   testFiles: import("../testing/test-model.js").TestFile[];
   testSources: DiagnosticSource[];
   pous: import("../backend/test-main-gen.js").POUInfo[];
+  /** Feature fb_init: a SETUP instance's FB_init runs in setup(). */
+  fbInit: boolean;
 }
 
 /**
@@ -1115,17 +1117,19 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     failTestMode(options, "Error: No test cases found in test files");
   }
 
+  // The run's features reach the test files (checked already by checkDialect),
+  // and the test main's SETUP instances run their FB_init under the same ones.
+  const testDialect = resolveDialect(
+    dialectCompileOptions(options),
+    nodeDialectIO.readFile,
+    nodeDialectIO.listDir,
+    nodeDialectIO.realPath,
+    nodeDialectIO.foldCase,
+  );
+
   // 3b. Semantic analysis of test files
   if (result.symbolTables) {
     const testErrors: CompileError[] = [];
-    // Checked already by checkDialect: the run's features reach the test files
-    const testDialect = resolveDialect(
-      dialectCompileOptions(options),
-      nodeDialectIO.readFile,
-      nodeDialectIO.listDir,
-      nodeDialectIO.realPath,
-      nodeDialectIO.foldCase,
-    );
     for (const tf of testFiles) {
       const analysisResult = analyzeTestFile(
         tf,
@@ -1142,7 +1146,13 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     }
   }
 
-  return { result, testFiles, testSources, pous };
+  return {
+    result,
+    testFiles,
+    testSources,
+    pous,
+    fbInit: testDialect.features.has("fb_init"),
+  };
 }
 
 /** A test/list mode failure: diagnostics on stderr (text) or one document (JSON), exit 2. */
@@ -1339,7 +1349,8 @@ function runListTestsMode(options: CLIOptions): void {
  */
 function runTestMode(options: CLIOptions): void {
   ensureCompilersAvailable(options, false);
-  const { result, testFiles, testSources, pous } = prepareTestRun(options);
+  const { result, testFiles, testSources, pous, fbInit } =
+    prepareTestRun(options);
 
   // 4. Generate test_main.cpp
   const testMainOpts: import("../backend/test-main-gen.js").TestMainGenOptions =
@@ -1347,6 +1358,7 @@ function runTestMode(options: CLIOptions): void {
       headerFileName: "generated.hpp",
       pous,
       isTestBuild: true,
+      fbInit,
     };
   if (result.ast) {
     testMainOpts.ast = result.ast;

@@ -1156,7 +1156,7 @@ export class CodeGenerator {
   private currentProgramName: string | undefined;
 
   /** FB_init start-up work of this unit (feature fb_init), or undefined when off. */
-  private fbInitPlan: FbInitPlan | undefined;
+  protected fbInitPlan: FbInitPlan | undefined;
 
   /** Upper-case PROGRAMs reached by name from another POU: one shared instance each. */
   protected reachedPrograms: ReadonlySet<string> = new Set();
@@ -5574,7 +5574,10 @@ export class CodeGenerator {
    * first, with the flags FALSE and the init arguments by name. An array
    * runs it per element, row-major.
    */
-  private fbInitInstanceLines(decl: VarDeclaration, cppName: string): string[] {
+  protected fbInitInstanceLines(
+    decl: VarDeclaration,
+    cppName: string,
+  ): string[] {
     const plan = this.fbInitPlan;
     if (!plan || !this.ast) return [];
     const stored = storedInstance(this.ast, decl.type);
@@ -14859,8 +14862,13 @@ export class CodeGenerator {
     if (!this.isNamespaceGlobal(upper)) return undefined;
     const sym = this._symbolTables?.globalScope.lookup(upper);
     // A VAR_GLOBAL CONSTANT is a constant symbol with the same declaration.
-    return sym?.kind === "variable" || sym?.kind === "constant"
-      ? sym.declaration.type.name
+    if (sym?.kind === "variable" || sym?.kind === "constant") {
+      return sym.declaration.type.name;
+    }
+    // A test main is generated without symbol tables: the AST's own file-level
+    // globals still name the type, so a member path reaches the class scope.
+    return this.ast
+      ? collectFileScopeGlobals(this.ast).get(upper)?.typeName
       : undefined;
   }
 

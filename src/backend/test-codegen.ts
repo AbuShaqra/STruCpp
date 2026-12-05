@@ -17,10 +17,12 @@ import type {
   CompilationUnit,
   FunctionDeclaration,
   TypeReference,
+  VarDeclaration,
   AssertCall,
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
+import { FbInitPlan } from "../semantic/fb-init.js";
 import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -31,9 +33,12 @@ export class TestCodeGenerator extends CodeGenerator {
   private setupVarNames = new Set<string>();
   /** User-defined function names (upper case) — skip std registry for these */
   private userFunctionNames = new Set<string>();
+  /** Feature fb_init: a declared instance's FB_init runs at start-up. */
+  private readonly fbInitEnabled: boolean;
 
   constructor(pous: POUInfo[], options: Partial<CodeGenOptions> = {}) {
     super(undefined, options);
+    this.fbInitEnabled = options.fbInit === true;
 
     this.pouMap = new Map<string, POUInfo>();
     for (const pou of pous) {
@@ -72,6 +77,8 @@ export class TestCodeGenerator extends CodeGenerator {
   initFromAST(ast: CompilationUnit): void {
     this.ast = ast;
     this.methodRenaming = undefined;
+    // generate() is not run for a test main, so build the plan here.
+    this.fbInitPlan = this.fbInitEnabled ? new FbInitPlan(ast) : undefined;
     // Interfaces first — needed for FB interface method name resolution
     for (const iface of ast.interfaces) {
       this.knownInterfaceTypes.add(iface.name.toUpperCase());
@@ -242,6 +249,15 @@ export class TestCodeGenerator extends CodeGenerator {
       right,
       sourceSpan: left.sourceSpan,
     });
+  }
+
+  /**
+   * FB_init start-up statements for a SETUP declaration: the instance's
+   * FB_init, with its declared arguments (empty when the feature is off or
+   * the type has none).
+   */
+  emitSetupFbInit(decl: VarDeclaration, cppName: string): string[] {
+    return this.fbInitInstanceLines(decl, cppName);
   }
 
   /** Generate C++ statement(s) and append to output buffer. */
