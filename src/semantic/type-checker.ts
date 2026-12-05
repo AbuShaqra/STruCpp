@@ -13759,10 +13759,10 @@ export class TypeChecker {
         ) {
           break;
         }
-        if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
         if (this.refuseRefToIntoPointer(stmt.target, stmt.value, scope)) {
           break;
         }
+        if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
         if (this.refuseValueIntoPointerAlias(stmt.target, stmt.value, scope)) {
           break;
         }
@@ -19329,9 +19329,11 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     let t = declaredTarget;
+    const inner = unparenthesized(value);
+    // One error for a selection already refused
+    if (this.refusedSelections.has(inner)) return;
     if (this.refuseAdrLevelMismatch(t, value, scope)) return;
     if (t.chain[0] !== "ref_to") return;
-    const inner = unparenthesized(value);
     // `__NEW(T)` returns a POINTER TO T.
     // `ADR(x)` into a REF_TO is taken as `REF(x)`: C++ converts only that.
     let adrOperand =
@@ -20642,6 +20644,16 @@ export class TypeChecker {
     if (this.unboundStdFunctionCalls.has(expr)) return undefined;
     if (this.refuseEnumSelector(expr)) return "refused";
     const values = stripEnEno([...expr.arguments]).slice(1);
+    // Pointers to an enumeration: refuseMixedPointerSelection judges them
+    const scope = this.lastResolvedScope;
+    if (
+      scope !== undefined &&
+      values.some(
+        (a) => this.selectionPointerSignature(a.value, scope) !== undefined,
+      )
+    ) {
+      return undefined;
+    }
     const types = values.map((a) => a.value.resolvedType);
     const enumType = types.find((t) => t?.typeKind === "enum");
     if (enumType === undefined) return undefined;
@@ -20971,8 +20983,11 @@ export class TypeChecker {
       .slice(1)
       .map((a) => a.value);
     if (values.length < 2) return false;
+    // Declared types where every input has one, else the expression shapes
+    const exact = values.map((v) => this.selectionKey(v, scope));
+    const legacy = exact.every((k) => k !== undefined) ? undefined : true;
     const pointerSignatures = values.map((v) =>
-      this.selectionPointerSignature(v, scope),
+      this.selectionPointerSignature(v, scope, legacy),
     );
     const first = pointerSignatures.find((x) => x !== undefined);
     if (first === undefined) return false;
@@ -20980,7 +20995,7 @@ export class TypeChecker {
     const signatures = values.map(
       (value, i) =>
         pointerSignatures[i] ??
-        this.selectionAddressSignature(value, scope) ??
+        this.selectionAddressSignature(value, scope, legacy) ??
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
     );
@@ -20992,7 +21007,7 @@ export class TypeChecker {
       signatures.every(
         (x, i) =>
           x === refTo ||
-          (pointerSignatures[i] === undefined &&
+          (isAdrCall(values[i]!, this.findUserFunction("ADR") !== undefined) &&
             x === `POINTER TO ${refTo.slice("REF_TO ".length)}`),
       )
     ) {
@@ -21000,6 +21015,7 @@ export class TypeChecker {
       const span = expr.sourceSpan;
       if (this.strict) {
         this.addError(message, span.startLine, span.startCol, span.file);
+        this.refusedSelections.add(expr);
         return true;
       }
       this.addWarning(message, span.startLine, span.startCol, span.file);
@@ -21011,19 +21027,164 @@ export class TypeChecker {
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
+    this.refusedSelections.add(expr);
     return true;
   }
 
+  /** SEL/MUX calls refuseMixedPointerSelection refused. */
+  private refusedSelections = new WeakSet<Expression>();
+
   /**
-   * The pointer type of a SEL/MUX input, or undefined for a value. Only direct
-   * variables are judged: an alias member/element may build and is left alone.
+   * The declared type of a variable access path (`p`, `s.p`, `ap[0]`, `pp^`)
+   * or of `ADR(...)` of one, else undefined.
+   */
+  private selectionAccessType(
+    value: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const inner = unparenthesized(value);
+    if (inner.kind === "FunctionCallExpression") {
+      if (!isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
+        return undefined;
+      }
+      const args = stripEnEno([...inner.arguments]);
+      if (args.length !== 1) return undefined;
+      const operand = unparenthesized(args[0]!.value);
+      if (operand.kind !== "VariableExpression") return undefined;
+      const target = this.selectionAccessType(operand, scope);
+      if (target === undefined) return undefined;
+      // ADR of a REFERENCE TO is the address of its referent
+      const levels = accessLevels(target);
+      const rest = levels[0] === "reference_to" ? levels.slice(1) : levels;
+      return {
+        ...target,
+        referenceKind: "pointer_to",
+        referenceChain: ["pointer_to", ...rest],
+      };
+    }
+    if (inner.kind !== "VariableExpression") return undefined;
+    const symbol = scope.lookup(inner.name);
+    if (symbol?.kind !== "variable") return undefined;
+    const declared = (symbol.declaration as VarDeclaration | undefined)?.type;
+    if (declared === undefined) return undefined;
+    return this.hasMemberAccess(inner)
+      ? resolveAccessType(declared, inner, this.accessLookup)
+      : declared;
+  }
+
+  /**
+   * A SEL/MUX input's declared type as text, levels first and TYPE aliases
+   * expanded (`POINTER TO STRING(254)`), else undefined.
+   */
+  private selectionKey(value: Expression, scope: Scope): string | undefined {
+    let type = this.selectionAccessType(value, scope);
+    // A TYPE alias of a pointer (`TYPE PI : POINTER TO INT`) is its levels
+    for (let i = 0; i < 32 && type !== undefined; i++) {
+      if (accessLevels(type).length > 0 || type.arrayDimensions !== undefined) {
+        break;
+      }
+      const name = type.name.toUpperCase();
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === name,
+      )?.definition;
+      if (def?.kind !== "TypeReference" || accessLevels(def).length === 0) {
+        break;
+      }
+      type = def;
+    }
+    if (type === undefined) return undefined;
+    const base = this.selectionBaseKey(type, 0);
+    if (base === undefined) return undefined;
+    const levels = accessLevels(type).map((k) =>
+      k === "pointer_to"
+        ? "POINTER TO "
+        : k === "ref_to"
+          ? "REF_TO "
+          : "REFERENCE TO ",
+    );
+    return `${levels.join("")}${base}`;
+  }
+
+  /** The base type of `selectionKey`: a STRING with its length, an ARRAY with its bounds. */
+  private selectionBaseKey(
+    type: Pick<
+      AccessType,
+      | "name"
+      | "maxLength"
+      | "arrayDimensions"
+      | "elementTypeName"
+      | "elementMaxLength"
+      | "elementReferenceChain"
+    >,
+    depth: number,
+  ): string | undefined {
+    if (depth > 32) return undefined;
+    if (type.arrayDimensions !== undefined) {
+      if (
+        type.elementTypeName === undefined ||
+        type.elementReferenceChain !== undefined
+      ) {
+        return undefined;
+      }
+      const element = this.selectionBaseKey(
+        {
+          name: type.elementTypeName,
+          ...(type.elementMaxLength !== undefined
+            ? { maxLength: type.elementMaxLength }
+            : {}),
+        },
+        depth + 1,
+      );
+      const bounds = type.arrayDimensions
+        .map((d) => `${d.start}..${d.end}`)
+        .join(", ");
+      return element === undefined
+        ? undefined
+        : `ARRAY[${bounds}] OF ${element}`;
+    }
+    const upper = type.name.toUpperCase();
+    if (upper === "STRING" || upper === "WSTRING") {
+      // None written is 254; string_default_80 writes its 80 before this
+      const length =
+        type.maxLength ??
+        (this.features.has("string_default_80") ? undefined : 254);
+      return typeof length === "number" ? `${upper}(${length})` : undefined;
+    }
+    const def = this.ast?.types.find(
+      (t) => t.name.toUpperCase() === upper,
+    )?.definition;
+    if (def?.kind === "TypeReference") {
+      return accessLevels(def).length > 0
+        ? undefined
+        : this.selectionBaseKey(def, depth + 1);
+    }
+    const elementary = canonicalElementaryName(
+      this.subrangeBase(upper),
+    ).toUpperCase();
+    return ELEMENTARY_TYPES[elementary] !== undefined ? elementary : upper;
+  }
+
+  /**
+   * The pointer type of a SEL/MUX input, or undefined for a value. With
+   * `legacy`, or no declared type, only direct variables are judged.
    */
   private selectionPointerSignature(
     value: Expression,
     scope: Scope,
+    legacy?: true,
   ): string | undefined {
     let inner = value;
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    if (legacy === undefined && inner.kind === "VariableExpression") {
+      const key = this.selectionKey(inner, scope);
+      if (key !== undefined) {
+        const pointer =
+          key.startsWith("POINTER TO ") ||
+          key.startsWith("REF_TO ") ||
+          /^REFERENCE TO (POINTER TO|REF_TO|REFERENCE TO) /.test(key);
+        return pointer ? key : undefined;
+      }
+    }
     if (inner.kind !== "VariableExpression") {
       // A pointer offset (`p + 2`) is the pointer's type
       const info = this.pointerOperandInfo(inner, scope);
@@ -21045,61 +21206,45 @@ export class TypeChecker {
       kind === "pointer_to" ||
       kind === "ref_to" ||
       (kind === "reference_to" && info.chain.length > 1);
-    if (!pointer) return undefined;
-    // `POINTER TO ARRAY[0..2] OF INT`: the bounds, which the signature drops
-    const declared = this.declaredVariableType(inner, scope);
-    const levels = declared?.referenceChain ?? [declared?.referenceKind];
-    if (
-      declared?.arrayDimensions !== undefined &&
-      levels.length === 1 &&
-      (kind === "pointer_to" || kind === "ref_to")
-    ) {
-      const text = declaredShapeText(declared);
-      if (text !== undefined) {
-        return `${kind === "pointer_to" ? "POINTER TO" : "REF_TO"} ${text}`;
-      }
-    }
-    return info.targetSignature;
+    return pointer ? info.targetSignature : undefined;
   }
 
   /**
-   * `ADR(x)` as `POINTER TO` x's type, or undefined when that is not known. A
-   * STRING or inline ARRAY needs x's declaration for its length or bounds.
+   * `ADR(x)` as `POINTER TO` x's type, or undefined when that is not known.
+   * With `legacy`, or no declared type, only an elementary non-STRING `x`.
    */
   private selectionAddressSignature(
     value: Expression,
     scope: Scope,
+    legacy?: true,
   ): string | undefined {
     const inner = unparenthesized(value);
     if (
       inner.kind !== "FunctionCallExpression" ||
-      inner.instance !== undefined ||
-      inner.functionName.toUpperCase() !== "ADR" ||
-      this.findUserFunction("ADR") !== undefined
+      !isAdrCall(inner, this.findUserFunction("ADR") !== undefined)
     ) {
       return undefined;
     }
-    const args = stripEnEno([...inner.arguments]);
-    if (args.length !== 1) return undefined;
-    const operand = args[0]!.value;
-    if (operand.resolvedType === undefined) return undefined;
-    const signature = this.pointerOperandInfo(operand, scope).signature;
-    if (signature === undefined) return undefined;
-    if (!/STRING|^__INLINE_ARRAY_|^__VLA_/.test(signature)) {
-      return `POINTER TO ${signature}`;
+    if (legacy === undefined) {
+      const key = this.selectionKey(inner, scope);
+      if (key !== undefined) return key;
     }
-    const declared =
-      operand.kind === "VariableExpression" &&
-      operand.fieldAccess.length === 0 &&
-      operand.subscripts.length === 0 &&
-      !operand.isDereference
-        ? this.declaredVariableType(operand, scope)
-        : undefined;
-    const text =
-      declared === undefined || (declared.referenceKind ?? "none") !== "none"
-        ? undefined
-        : declaredShapeText(declared);
-    return text === undefined ? undefined : `POINTER TO ${text}`;
+    const args = stripEnEno([...inner.arguments]);
+    const operand = args.length === 1 ? args[0]!.value : undefined;
+    const type = operand?.resolvedType;
+    if (
+      operand?.kind !== "VariableExpression" ||
+      operand.isDereference ||
+      type?.typeKind !== "elementary"
+    ) {
+      return undefined;
+    }
+    const name = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(typeNameUtil(type))),
+    ).toUpperCase();
+    return ELEMENTARY_TYPES[name] === undefined || /^W?STRING$/.test(name)
+      ? undefined
+      : `POINTER TO ${name}`;
   }
 
   /**
@@ -23154,24 +23299,23 @@ function dereferenceCopyRunsWrong(to: string, from: string): boolean {
   return to === "LINT" && ["DT", "TIME", "TOD"].includes(from);
 }
 
-/** A STRING's declared length or an inline ARRAY's bounds and element, as written. */
-function declaredShapeText(ref: TypeReference): string | undefined {
-  const length = (n: number | string | undefined, dflt?: true): string =>
-    n === undefined || dflt === true ? "" : `(${String(n)})`;
-  if (ref.arrayDimensions !== undefined) {
-    if (
-      ref.elementTypeName === undefined ||
-      ref.elementReferenceChain !== undefined
-    ) {
-      return undefined;
-    }
-    const bounds = ref.arrayDimensions
-      .map((d) => `${d.start}..${d.end}`)
-      .join(", ");
-    return `ARRAY[${bounds}] OF ${ref.elementTypeName.toUpperCase()}${length(ref.elementMaxLength, ref.elementDefaultLength)}`;
-  }
-  const name = ref.name.toUpperCase();
-  return name === "STRING" || name === "WSTRING"
-    ? `${name}${length(ref.maxLength, ref.defaultLength)}`
-    : undefined;
+/** The reference levels of `type`, outermost first. */
+function accessLevels(
+  type: AccessType,
+): NonNullable<AccessType["referenceChain"]> {
+  if (type.referenceChain !== undefined) return type.referenceChain;
+  return type.referenceKind === undefined || type.referenceKind === "none"
+    ? []
+    : [type.referenceKind];
+}
+
+/** A call of the standard ADR (not a user FUNCTION of the name). */
+function isAdrCall(value: Expression, userAdr: boolean): boolean {
+  const inner = unparenthesized(value);
+  return (
+    !userAdr &&
+    inner.kind === "FunctionCallExpression" &&
+    inner.instance === undefined &&
+    inner.functionName.toUpperCase() === "ADR"
+  );
 }
