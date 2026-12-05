@@ -1482,7 +1482,7 @@ export class CodeGenerator {
     // Elementary types: use the canonical IECVar alias map so names whose
     // wrapper isn't simply `IEC_<NAME>` (e.g. __XWORD → IEC_XWORD) resolve
     // correctly; all standard types map to `IEC_<NAME>` as before.
-    return IEC_TO_CPP_VAR_TYPE[typeName.toUpperCase()] ?? `IEC_${typeName}`;
+    return this.iecValueType(typeName);
   }
 
   /**
@@ -9607,6 +9607,11 @@ export class CodeGenerator {
       : this.addressAsInteger(expr.addressInto, code);
   }
 
+  /** The C++ value type of elementary `typeName` (`__XWORD` is `IEC_XWORD`). */
+  private iecValueType(typeName: string): string {
+    return IEC_TO_CPP_VAR_TYPE[typeName.toUpperCase()] ?? `IEC_${typeName}`;
+  }
+
   /** An address (a pointer, a REF, a POINTER TO value) as the 64-bit integer type `typeName`. */
   private addressAsInteger(typeName: string, code: string): string {
     return `static_cast<${this.typeCodeGen.mapTypeToCpp(typeName)}>(strucpp::address_bits(${code}))`;
@@ -11951,7 +11956,7 @@ export class CodeGenerator {
         this.isBareLiteral(expr) ||
         this.canImplicitWiden(argType, paramType)
       ) {
-        args[i] = `static_cast<IEC_${paramType}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(paramType)}>(${args[i]})`;
       }
     }
   }
@@ -12180,7 +12185,7 @@ export class CodeGenerator {
     ) {
       return;
     }
-    args[i] = `static_cast<IEC_${type}>(${args[i]})`;
+    args[i] = `static_cast<${this.iecValueType(type)}>(${args[i]})`;
   }
 
   /**
@@ -12213,7 +12218,7 @@ export class CodeGenerator {
     if (typed.every((t) => t === typeName)) return false;
     expr.arguments.forEach((a, i) => {
       if (isEnEnoArgument(a) || a.isOutput) return;
-      args[i] = `static_cast<IEC_${typeName}>(${args[i]})`;
+      args[i] = `static_cast<${this.iecValueType(typeName)}>(${args[i]})`;
     });
     return true;
   }
@@ -12251,7 +12256,7 @@ export class CodeGenerator {
     for (const { index, type } of inputs) {
       const long = type !== undefined ? LONG_TEMPORAL_OF[type] : undefined;
       if (long !== undefined && types.has(long)) {
-        args[index] = `static_cast<IEC_${long}>(${args[index]})`;
+        args[index] = `static_cast<${this.iecValueType(long)}>(${args[index]})`;
       }
     }
   }
@@ -12306,7 +12311,7 @@ export class CodeGenerator {
     }
     for (let i = 1; i < args.length; i++) {
       if (types[i - 1] !== widest) {
-        args[i] = `static_cast<IEC_${widest}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(widest)}>(${args[i]})`;
       }
     }
   }
@@ -12335,8 +12340,18 @@ export class CodeGenerator {
     // Infer types for all arguments; a generic result left unrefined (ANY)
     // names no C++ type.
     const argTypes: (string | undefined)[] = argExprs.map((a) => {
+      // An address lowered to its integer value takes that type
+      if (a.value.addressInto !== undefined) return a.value.addressInto;
       const t = this.inferExprType(a.value);
       return t !== undefined && t.startsWith("ANY") ? undefined : t;
+    });
+
+    // A lowered address is a raw integer: as the IECVar its type names, T deduces
+    argExprs.forEach((a, i) => {
+      const into = a.value.addressInto;
+      if (into !== undefined && args[i] !== undefined) {
+        args[i] = `static_cast<${this.iecValueType(into)}>(${args[i]})`;
+      }
     });
 
     // Separate variable types from literal types
@@ -12415,7 +12430,7 @@ export class CodeGenerator {
         const fit = mixedOverloads
           ? this.literalHoldingType(expr, dominant)
           : dominant;
-        args[i] = `static_cast<IEC_${fit}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
         continue;
       }
       if (litType === dominant) continue;
@@ -12423,7 +12438,7 @@ export class CodeGenerator {
         this.isBareLiteral(expr) ||
         this.canImplicitWiden(litType, dominant)
       ) {
-        args[i] = `static_cast<IEC_${dominant}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
     }
 
@@ -12432,7 +12447,7 @@ export class CodeGenerator {
       if (literalIndices.includes(i)) continue;
       const t = argTypes[i];
       if (t && t !== dominant && this.canImplicitWiden(t, dominant)) {
-        args[i] = `static_cast<IEC_${dominant}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
     }
 
@@ -12448,7 +12463,7 @@ export class CodeGenerator {
           endsWithDereference(value) &&
           getTypeCategory(dominant) !== undefined
         ) {
-          args[i] = `static_cast<IEC_${dominant}>(${args[i]})`;
+          args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
         }
       }
     }
@@ -12481,7 +12496,7 @@ export class CodeGenerator {
         COMPUTED_ARGUMENT_KINDS.has(argExprs[i]!.value.kind) &&
         isVariable.some((v, j) => v && j !== i)
       ) {
-        args[i] = `static_cast<IEC_${dominant}>(${args[i]})`;
+        args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
     }
   }
