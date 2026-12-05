@@ -23440,7 +23440,6 @@ function article(name: string): string {
     : "a";
 }
 
-/** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
 /** Statement kinds: what a compound statement nests. */
 const STATEMENT_KINDS: ReadonlySet<string> = new Set<Statement["kind"]>([
   "AssignmentStatement",
@@ -23491,6 +23490,7 @@ function ownParts(stmt: Statement): Statement {
   return strip(stmt) as unknown as Statement;
 }
 
+/** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
 function containsDereference(node: unknown): boolean {
   if (typeof node !== "object" || node === null) return false;
   if (Array.isArray(node)) return (node as unknown[]).some(containsDereference);

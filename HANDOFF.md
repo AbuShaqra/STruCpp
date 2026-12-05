@@ -21,7 +21,8 @@ This file is the summary; that file is the detail.
     library declares its slot is named as written ("METHOD 'Start_' of 'Fb' has the C++ name…", was `'START_'` when
     the library spells it `start_`): `respellDiagnostics` reads the METHOD from the source line at the diagnostic
     (`METHOD_AT_POSITION` in `declared-spellings.ts`); a block named in two cases keeps the upper-cased form, as
-    every such name does. G9: the typed-`p^` re-check clones and re-checks a statement's own parts only (`ownParts`:
+    every such name does; an interface METHOD (no `nameSpan`, `buildInterfaceMethodDeclaration`) and an ACTION lowered
+    to a METHOD are reported at the keyword, so they keep `'FB_C'`/`'START_'` as before. G9: the typed-`p^` re-check clones and re-checks a statement's own parts only (`ownParts`:
     nested statements dropped, ELSIF/CASE conditions and labels kept); each nested statement is re-checked on its
     own. 3,000 statements under 30 nested `IF plt^` (`plt : POINTER TO LTIME`): 3.9 s → 2.0 s, under 60: 5.7 s →
     2.3 s (300 statements: ~1.0 s at any depth). Left: the re-check still copies the checker's sets and maps per
