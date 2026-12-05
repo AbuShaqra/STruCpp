@@ -1085,7 +1085,7 @@ inline Itf& itf_bind_target(U& obj, Itf& held) noexcept {
 
 /**
  * Marker base of an interface that EXTENDS __SYSTEM.IQueryInterface
- * (TwinCAT): the query operators cast through it.
+ * (TwinCAT). The query operators cast from the source interface itself.
  */
 class IQueryInterface {
 public:
@@ -1101,10 +1101,8 @@ template<typename I, typename J>
 inline bool query_interface(const IEC_ITF<I>& source,
                             IEC_ITF<J>& dest) noexcept {
     I* src = source.get();
-    auto* marker = src == nullptr
-        ? nullptr
-        : dynamic_cast<IQueryInterface*>(src);
-    J* target = marker == nullptr ? nullptr : dynamic_cast<J*>(marker);
+    // A cross cast from the source itself: a source without the marker works too
+    J* target = src == nullptr ? nullptr : dynamic_cast<J*>(src);
     if (target == nullptr) {
         dest = nullptr;
         return false;
@@ -1114,27 +1112,19 @@ inline bool query_interface(const IEC_ITF<I>& source,
 }
 
 namespace detail {
-/** The queryable object behind `source`, or nullptr. */
-template<typename I>
-inline IQueryInterface* query_marker(const IEC_ITF<I>& source) noexcept {
-    I* src = source.get();
-    return src == nullptr ? nullptr : dynamic_cast<IQueryInterface*>(src);
-}
 /** The instance's address as `P`, or nullptr for a NULL source. */
 template<typename P, typename I>
 inline P query_instance_address(const IEC_ITF<I>& source) noexcept {
-    IQueryInterface* marker = query_marker(source);
-    return marker == nullptr
-        ? nullptr
-        : static_cast<P>(dynamic_cast<void*>(marker));
+    I* src = source.get();
+    return src == nullptr ? nullptr : static_cast<P>(dynamic_cast<void*>(src));
 }
 /** The instance as an FB `T` it is or derives from, else its address. */
 template<typename T, typename I>
 inline T* query_function_block(const IEC_ITF<I>& source) noexcept {
-    IQueryInterface* marker = query_marker(source);
-    if (marker == nullptr) return nullptr;
-    if (T* typed = dynamic_cast<T*>(marker)) return typed;
-    return static_cast<T*>(dynamic_cast<void*>(marker));
+    I* src = source.get();
+    if (src == nullptr) return nullptr;
+    if (T* typed = dynamic_cast<T*>(src)) return typed;
+    return static_cast<T*>(dynamic_cast<void*>(src));
 }
 }  // namespace detail
 

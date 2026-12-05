@@ -75,6 +75,52 @@ END_PROGRAM`,
     expect(out).toBe("4342");
   });
 
+  it("selects ADR of a STRING, a STRUCT and a dereference beside a pointer", () => {
+    const { out, warnings } = run(
+      `TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR s1 : STRING := 'ab'; s2 : STRING := 'wxyz'; ps : POINTER TO STRING;
+  t1, t2 : ST; pt : POINTER TO ST;
+  x : DINT := 7; y : DINT := 9; px, pd : POINTER TO DINT;
+  out : DINT; END_VAR
+t1.b := 30; t2.b := 50;
+ps := ADR(s2); pt := ADR(t2); px := ADR(x); pd := ADR(y);
+out := LEN(SEL(TRUE, ps, ADR(s1))^) + LEN(SEL(FALSE, ps, ADR(s1))^) * 10;
+pt := SEL(TRUE, pt, ADR(t1)); out := out + pt^.b * 100;
+pd := MUX(0, ADR(px^), pd); out := out + pd^ * 10000;
+pd := ADR(y);
+pd := SEL(TRUE, pd, ADR(pt^.a)); out := out + pd^;
+END_PROGRAM`,
+      "s20_sel_adr_shapes",
+      { features: ["+call_result_access"] },
+    );
+    expect(warnings).toEqual([]);
+    // 2 + 4 * 10 + 30 * 100 + 7 * 10000 + t1.a (0)
+    expect(out).toBe("73042");
+  });
+
+  it("selects a REF_TO beside ADR into a REF_TO (a warning by default)", () => {
+    const { out, warnings } = run(
+      `FUNCTION FR : DWORD
+VAR_INPUT r : REF_TO DWORD; END_VAR
+FR := r^;
+END_FUNCTION
+PROGRAM MAIN
+VAR x : DWORD := 1; y : DWORD := 20; r, ro : REF_TO DWORD; out : DWORD; END_VAR
+r := REF(y);
+ro := SEL(TRUE, r, ADR(x)); out := ro^;
+ro := SEL(FALSE, r, ADR(x)); out := out + ro^;
+ro := MUX(0, ADR(x), r); out := out + ro^ * 100;
+out := out + FR(MUX(1, ADR(x), r)) * 1000;
+END_PROGRAM`,
+      "s20_sel_ref_to_adr",
+      { features: ["+ref_assign"] },
+    );
+    expect(warnings).toHaveLength(4);
+    // 1 + 20 + 1 * 100 + 20 * 1000
+    expect(out).toBe("20121");
+  });
+
   it("queries through a source interface that does not extend the marker", () => {
     const { out, warnings } = run(
       `INTERFACE IB EXTENDS __SYSTEM.IQueryInterface
@@ -124,5 +170,55 @@ END_PROGRAM`,
       "The source interface 'IPlain' of __QUERYPOINTER must EXTEND __SYSTEM.IQueryInterface; TwinCAT XAE refuses the query",
     ]);
     expect(out).toBe("1122");
+  });
+  it("queries an FB that implements only interfaces without the marker", () => {
+    const { out, warnings } = run(
+      `INTERFACE IPlain
+METHOD GetP : INT
+END_METHOD
+END_INTERFACE
+INTERFACE IPlain2
+METHOD GetQ : INT
+END_METHOD
+END_INTERFACE
+INTERFACE IOther
+METHOD GetO : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB2 IMPLEMENTS IPlain, IPlain2
+METHOD GetP : INT
+GetP := 1;
+END_METHOD
+METHOD GetQ : INT
+GetQ := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR f2 : FB2; plain : IPlain; p2 : IPlain2; o : IOther; q2 : POINTER TO FB2; r2 : REF_TO FB2;
+  ok1, ok2, ok3, ok4 : BOOL; out : INT; END_VAR
+plain := f2;
+ok1 := __QUERYINTERFACE(plain, p2);
+ok2 := __QUERYPOINTER(plain, q2);
+ok3 := __QUERYPOINTER(plain, r2);
+ok4 := __QUERYINTERFACE(plain, o);
+out := 0;
+IF ok1 THEN out := out + p2.GetQ(); END_IF;
+IF ok2 AND q2 = ADR(f2) THEN out := out + 10 * q2^.GetP(); END_IF;
+IF ok3 AND r2 <> 0 THEN out := out + 100 * r2^.GetQ(); END_IF;
+IF NOT ok4 AND o = 0 THEN out := out + 1000; END_IF;
+END_PROGRAM`,
+      "s20_query_unmarked_only",
+      {
+        features: [
+          "+reference_to",
+          "+query_interface",
+          "+query_pointer",
+          "+interface_zero",
+        ],
+      },
+    );
+    // Four queries from an unmarked source, two to an unmarked destination
+    expect(warnings).toHaveLength(6);
+    expect(out).toBe("1212");
   });
 });

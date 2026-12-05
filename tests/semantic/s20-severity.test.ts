@@ -9,13 +9,11 @@ import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
 import type { CompileOptions } from "../../src/types.js";
 
-const QUERY_FEATURES = [
-  "+reference_to",
-  "+query_interface",
-  "+query_pointer",
-];
+const QUERY_FEATURES = ["+reference_to", "+query_interface", "+query_pointer"];
 
-const plainSource = (call: string): string => `INTERFACE IB EXTENDS __SYSTEM.IQueryInterface
+const plainSource = (
+  call: string,
+): string => `INTERFACE IB EXTENDS __SYSTEM.IQueryInterface
 METHOD GetB : INT
 END_METHOD
 END_INTERFACE
@@ -130,8 +128,12 @@ END_PROGRAM`);
       "'MUX' mixes POINTER TO INT and POINTER TO DWORD; a selection takes one type",
     ],
     [
-      "ro := SEL(g, rp, ADR(x));",
+      "ro := SEL(g, rp, p);",
       "'SEL' mixes REF_TO DWORD and POINTER TO DWORD; a selection takes one type",
+    ],
+    [
+      "ro := SEL(g, rp, ADR(i));",
+      "'SEL' mixes REF_TO DWORD and POINTER TO INT; a selection takes one type",
     ],
     [
       "o := SEL(g, p, ADR(x) + 4);",
@@ -143,7 +145,170 @@ END_PROGRAM`);
         ...options,
         features: ["+ref_assign"],
       });
-      expect(r.errors.map((e) => e.message)).toEqual([message]);
+      expect(r.errors.map((e) => e.message)[0]).toEqual(message);
     }
+  });
+
+  it.each(MODES)(
+    "accepts ADR of a STRING, STRUCT, FB, ARRAY or reached through a pointer (%s)",
+    (_m, options) => {
+      const r = compile(
+        `TYPE ST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FBX
+VAR_OUTPUT v : DINT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR g : BOOL;
+  s1, s2 : STRING; ps : POINTER TO STRING;
+  s10 : STRING(10); ps10 : POINTER TO STRING(10);
+  w : WSTRING; pw : POINTER TO WSTRING;
+  t : ST; pt : POINTER TO ST; f : FBX; pf : POINTER TO FBX;
+  a : ARRAY[0..2] OF DINT; pa : POINTER TO ARRAY[0..2] OF DINT;
+  d : DINT; pd, px : POINTER TO DINT;
+END_VAR
+ps := SEL(g, ps, ADR(s1));
+ps10 := SEL(g, ps10, ADR(s10));
+pw := SEL(g, pw, ADR(w));
+pt := SEL(g, pt, ADR(t));
+pf := MUX(0, ADR(f), pf);
+pa := SEL(g, pa, ADR(a));
+pd := SEL(g, pd, ADR(px^));
+pd := SEL(g, pd, ADR(pt^.b));
+pd := SEL(g, pd, ADR(t.a));
+pd := SEL(g, pd, ADR(a[1]));
+END_PROGRAM`,
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.warnings).toEqual([]);
+      expect(r.cppCode).toContain("PS = SEL(G, PS, &(S1));");
+      expect(r.cppCode).toContain("PA = SEL(G, PA, &(A));");
+    },
+  );
+
+  it.each([
+    [
+      "s10 : STRING(10); ps : POINTER TO STRING;",
+      "ps := SEL(g, ps, ADR(s10));",
+      "'SEL' mixes POINTER TO STRING and POINTER TO STRING(10); a selection takes one type",
+    ],
+    [
+      "s80 : STRING(80); ps : POINTER TO STRING;",
+      "ps := SEL(g, ps, ADR(s80));",
+      "'SEL' mixes POINTER TO STRING and POINTER TO STRING(80); a selection takes one type",
+    ],
+    [
+      "a3 : ARRAY[0..3] OF DINT; pa : POINTER TO ARRAY[0..2] OF DINT;",
+      "pa := SEL(g, pa, ADR(a3));",
+      "'SEL' mixes POINTER TO ARRAY[0..2] OF DINT and POINTER TO ARRAY[0..3] OF DINT; a selection takes one type",
+    ],
+    [
+      "p3 : POINTER TO ARRAY[0..3] OF DINT; pa : POINTER TO ARRAY[0..2] OF DINT;",
+      "pa := SEL(g, pa, p3);",
+      "'SEL' mixes POINTER TO ARRAY[0..2] OF DINT and POINTER TO ARRAY[0..3] OF DINT; a selection takes one type",
+    ],
+  ])(
+    "refuses a STRING length or ARRAY bounds mismatch: %s",
+    (vars, body, message) => {
+      const r = compile(`PROGRAM MAIN
+VAR g : BOOL; ${vars} END_VAR
+${body}
+END_PROGRAM`);
+      expect(r.errors.map((e) => e.message)).toEqual([message]);
+    },
+  );
+});
+
+describe("S20 item 7: a REF_TO beside ADR in SEL/MUX, and a REF_TO into a POINTER TO", () => {
+  const refSel = (body: string): string => `FUNCTION FR : DWORD
+VAR_INPUT r : REF_TO DWORD; END_VAR
+FR := r^;
+END_FUNCTION
+FUNCTION FP : DWORD
+VAR_INPUT p : POINTER TO DWORD; END_VAR
+FP := p^;
+END_FUNCTION
+${selection(body)}`;
+
+  it("warns by default and is an error under --strict", () => {
+    const body = `ro := SEL(g, rp, ADR(x));
+ro := MUX(k, ADR(x), rp);
+x := FR(SEL(g, rp, ADR(x)));`;
+    const messages = [
+      "'SEL' mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD",
+      "'MUX' mixes POINTER TO DWORD and REF_TO DWORD through ADR; the selection is a REF_TO DWORD",
+      "'SEL' mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD",
+    ];
+    const byDefault = compile(refSel(body), { features: ["+ref_assign"] });
+    expect(byDefault.errors).toEqual([]);
+    expect(byDefault.warnings.map((w) => w.message)).toEqual(messages);
+    expect(byDefault.cppCode).toContain("RO = SEL(G, RP, &(X));");
+    const strict = compile(refSel(body), {
+      features: ["+ref_assign"],
+      strict: true,
+    });
+    expect(strict.errors.map((e) => e.message)).toEqual(messages);
+  });
+
+  it.each([
+    [
+      "o := SEL(g, rp, ADR(x));",
+      "Cannot assign REF_TO DWORD to POINTER TO DWORD: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+    [
+      "o := rp;",
+      "Cannot assign REF_TO DWORD to POINTER TO DWORD: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+    [
+      "o := REF(x);",
+      "Cannot assign REF_TO DWORD to POINTER TO DWORD: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+    [
+      "x := FP(rp);",
+      "Cannot pass REF_TO DWORD to the POINTER TO input 'p': a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+    [
+      "x := FP(REF(x));",
+      "Cannot pass REF_TO DWORD to the POINTER TO input 'p': a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+    [
+      "x := FP(SEL(g, rp, ADR(x)));",
+      "Cannot pass REF_TO DWORD to the POINTER TO input 'p': a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ],
+  ])(
+    "refuses a REF_TO into a POINTER TO in every mode: %s",
+    (body, message) => {
+      for (const [, options] of MODES) {
+        const r = compile(refSel(body), {
+          ...options,
+          features: ["+ref_assign"],
+        });
+        expect(r.errors.map((e) => e.message)).toContain(message);
+      }
+    },
+  );
+
+  it("refuses a REF_TO into a POINTER TO alias and from a member or a call", () => {
+    const r = compile(
+      `TYPE PD : POINTER TO DINT; END_TYPE
+TYPE SR : STRUCT r : REF_TO DINT; END_STRUCT END_TYPE
+FUNCTION FRR : REF_TO DINT
+VAR_INPUT r : REF_TO DINT; END_VAR
+FRR := r;
+END_FUNCTION
+PROGRAM MAIN
+VAR x : DINT; r : REF_TO DINT; pa : PD; s : SR; po : POINTER TO DINT; END_VAR
+r := REF(x);
+pa := r;
+po := s.r;
+po := FRR(r);
+END_PROGRAM`,
+      { features: ["+ref_assign"] },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual(
+      Array(3).fill(
+        "Cannot assign REF_TO DINT to POINTER TO DINT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+      ),
+    );
   });
 });

@@ -13760,6 +13760,9 @@ export class TypeChecker {
           break;
         }
         if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
+        if (this.refuseRefToIntoPointer(stmt.target, stmt.value, scope)) {
+          break;
+        }
         if (this.refuseValueIntoPointerAlias(stmt.target, stmt.value, scope)) {
           break;
         }
@@ -18694,7 +18697,10 @@ export class TypeChecker {
         );
     for (const arg of stripEnEno([...expr.arguments])) {
       if (arg.isOutput) continue;
-      if (beside && this.selectionAddressSignature(arg.value) !== undefined) {
+      if (
+        beside &&
+        this.selectionAddressSignature(arg.value, scope) !== undefined
+      ) {
         continue;
       }
       if (
@@ -18741,6 +18747,18 @@ export class TypeChecker {
         !this.isPointerAlias(input.type)
       ) {
         return;
+      }
+      if (level !== "ref_to") {
+        const ref = this.refToValueText(arg.value, scope);
+        if (ref !== undefined) {
+          this.addError(
+            `Cannot pass ${ref} to the POINTER TO input '${input.name}': a POINTER TO takes ADR(...) or a pointer, not a REF_TO`,
+            arg.value.sourceSpan.startLine,
+            arg.value.sourceSpan.startCol,
+            arg.value.sourceSpan.file,
+          );
+          return;
+        }
       }
       if (
         isUntypedZero(arg.value) ||
@@ -18916,6 +18934,60 @@ export class TypeChecker {
     } else {
       this.addError(message, span.startLine, span.startCol, span.file);
     }
+    return true;
+  }
+
+  /**
+   * The REF_TO type of `value` (a REF_TO variable or member, `REF(x)`, a
+   * call returning one, SEL/MUX selecting one), else undefined.
+   */
+  private refToValueText(value: Expression, scope: Scope): string | undefined {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind === "FunctionCallExpression" &&
+      (inner.functionName.toUpperCase() === "SEL" ||
+        inner.functionName.toUpperCase() === "MUX") &&
+      this.isStandardFunctionName(inner.functionName.toUpperCase())
+    ) {
+      return stripEnEno([...inner.arguments])
+        .filter((a) => !a.isOutput)
+        .slice(1)
+        .map((a) => this.selectionPointerSignature(a.value, scope))
+        .find((x) => x?.startsWith("REF_TO ") === true);
+    }
+    const declared = this.declaredReferenceShape(inner, scope);
+    const shape =
+      declared !== undefined && declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    return shape?.chain[0] === "ref_to"
+      ? describeReferenceShape(shape)
+      : undefined;
+  }
+
+  /**
+   * `p := r` with a POINTER TO (or its alias) `p` and a REF_TO value: no C++
+   * conversion, refused in every mode.
+   */
+  private refuseRefToIntoPointer(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const declared = this.declaredReferenceShape(target, scope);
+    const shape =
+      declared !== undefined && declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    if (shape?.chain[0] !== "pointer_to") return false;
+    const ref = this.refToValueText(value, scope);
+    if (ref === undefined) return false;
+    this.addError(
+      `Cannot assign ${ref} to ${describeReferenceShape(shape)}: a POINTER TO takes ADR(...) or a pointer, not a REF_TO`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
     return true;
   }
 
@@ -20908,11 +20980,31 @@ export class TypeChecker {
     const signatures = values.map(
       (value, i) =>
         pointerSignatures[i] ??
-        this.selectionAddressSignature(value) ??
+        this.selectionAddressSignature(value, scope) ??
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
     );
     if (signatures.every((x) => x === first)) return false;
+    // `SEL(g, r, ADR(x))`: C++ selects a REF_TO; only a REF_TO stores it
+    const refTo = signatures.find((x) => x.startsWith("REF_TO "));
+    if (
+      refTo !== undefined &&
+      signatures.every(
+        (x, i) =>
+          x === refTo ||
+          (pointerSignatures[i] === undefined &&
+            x === `POINTER TO ${refTo.slice("REF_TO ".length)}`),
+      )
+    ) {
+      const message = `'${nameUpper}' mixes ${signatures.join(" and ")} through ADR; the selection is a ${refTo}`;
+      const span = expr.sourceSpan;
+      if (this.strict) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+        return true;
+      }
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+      return false;
+    }
     this.addError(
       `'${nameUpper}' mixes ${signatures.join(" and ")}; a selection takes one type`,
       expr.sourceSpan.startLine,
@@ -20953,11 +21045,31 @@ export class TypeChecker {
       kind === "pointer_to" ||
       kind === "ref_to" ||
       (kind === "reference_to" && info.chain.length > 1);
-    return pointer ? info.targetSignature : undefined;
+    if (!pointer) return undefined;
+    // `POINTER TO ARRAY[0..2] OF INT`: the bounds, which the signature drops
+    const declared = this.declaredVariableType(inner, scope);
+    const levels = declared?.referenceChain ?? [declared?.referenceKind];
+    if (
+      declared?.arrayDimensions !== undefined &&
+      levels.length === 1 &&
+      (kind === "pointer_to" || kind === "ref_to")
+    ) {
+      const text = declaredShapeText(declared);
+      if (text !== undefined) {
+        return `${kind === "pointer_to" ? "POINTER TO" : "REF_TO"} ${text}`;
+      }
+    }
+    return info.targetSignature;
   }
 
-  /** `ADR(x)` of a direct elementary variable as `POINTER TO` its type, else undefined. */
-  private selectionAddressSignature(value: Expression): string | undefined {
+  /**
+   * `ADR(x)` as `POINTER TO` x's type, or undefined when that is not known. A
+   * STRING or inline ARRAY needs x's declaration for its length or bounds.
+   */
+  private selectionAddressSignature(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
     const inner = unparenthesized(value);
     if (
       inner.kind !== "FunctionCallExpression" ||
@@ -20968,21 +21080,26 @@ export class TypeChecker {
       return undefined;
     }
     const args = stripEnEno([...inner.arguments]);
-    const operand = args.length === 1 ? args[0]!.value : undefined;
-    const type = operand?.resolvedType;
-    if (
-      operand?.kind !== "VariableExpression" ||
-      operand.isDereference ||
-      type?.typeKind !== "elementary"
-    ) {
-      return undefined;
+    if (args.length !== 1) return undefined;
+    const operand = args[0]!.value;
+    if (operand.resolvedType === undefined) return undefined;
+    const signature = this.pointerOperandInfo(operand, scope).signature;
+    if (signature === undefined) return undefined;
+    if (!/STRING|^__INLINE_ARRAY_|^__VLA_/.test(signature)) {
+      return `POINTER TO ${signature}`;
     }
-    const name = canonicalElementaryName(
-      this.subrangeBase(this.aliasBase(typeNameUtil(type))),
-    ).toUpperCase();
-    return ELEMENTARY_TYPES[name] === undefined || /STRING/.test(name)
-      ? undefined
-      : `POINTER TO ${name}`;
+    const declared =
+      operand.kind === "VariableExpression" &&
+      operand.fieldAccess.length === 0 &&
+      operand.subscripts.length === 0 &&
+      !operand.isDereference
+        ? this.declaredVariableType(operand, scope)
+        : undefined;
+    const text =
+      declared === undefined || (declared.referenceKind ?? "none") !== "none"
+        ? undefined
+        : declaredShapeText(declared);
+    return text === undefined ? undefined : `POINTER TO ${text}`;
   }
 
   /**
@@ -23035,4 +23152,26 @@ function dereferenceCopyRunsWrong(to: string, from: string): boolean {
   if (from === "LDATE") return !["BOOL", "CHAR", "WCHAR", "LTOD"].includes(to);
   if (from === "DATE") return ["LDT", "LTIME", "LTOD", "LINT"].includes(to);
   return to === "LINT" && ["DT", "TIME", "TOD"].includes(from);
+}
+
+/** A STRING's declared length or an inline ARRAY's bounds and element, as written. */
+function declaredShapeText(ref: TypeReference): string | undefined {
+  const length = (n: number | string | undefined, dflt?: true): string =>
+    n === undefined || dflt === true ? "" : `(${String(n)})`;
+  if (ref.arrayDimensions !== undefined) {
+    if (
+      ref.elementTypeName === undefined ||
+      ref.elementReferenceChain !== undefined
+    ) {
+      return undefined;
+    }
+    const bounds = ref.arrayDimensions
+      .map((d) => `${d.start}..${d.end}`)
+      .join(", ");
+    return `ARRAY[${bounds}] OF ${ref.elementTypeName.toUpperCase()}${length(ref.elementMaxLength, ref.elementDefaultLength)}`;
+  }
+  const name = ref.name.toUpperCase();
+  return name === "STRING" || name === "WSTRING"
+    ? `${name}${length(ref.maxLength, ref.defaultLength)}`
+    : undefined;
 }

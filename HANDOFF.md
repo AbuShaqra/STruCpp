@@ -60,13 +60,24 @@ This file is the summary; that file is the detail.
     Audited and kept errors: `__QUERYINTERFACE`/`__QUERYPOINTER` "needs an interface variable", a pointer operand
     of AND/OR/XOR, SEL/MUX of a value, `0` or another pointer type beside a pointer (all fail g++). User decisions
     (2026-12-05): (1) a query source interface that does not EXTEND `__SYSTEM.IQueryInterface` warns ("…; TwinCAT
-    XAE refuses the query"), an error under --strict; the query runs as for a marked source. (2) `ADR(x)` of an
-    elementary variable beside a pointer in SEL/MUX is `POINTER TO` x's type (`selectionAddressSignature`), and
-    `markAddressValueArguments` leaves it `&(X)` (item 2's `XWORD_t` lowering broke `common_type` with `IEC_Ptr`).
-    `ADR(i)` of another type stays refused ("mixes POINTER TO DWORD and POINTER TO INT"; g++ builds it, reading
-    the INT as a DWORD); `REF_TO` beside `ADR` stays refused ("mixes REF_TO DWORD and POINTER TO DWORD"), though
-    g++ builds and runs it; `ADR(x) + n` beside a pointer stays "mixes … and __XWORD"; two ADRs stay `__XWORD`.
-    Tests: `tests/semantic/s20-severity.test.ts`, g++ `tests/integration/s20-severity-e2e.test.ts`.
+    XAE refuses the query"), an error under --strict. The runtime (`query_interface`, `detail::query_*` in
+    `iec_pointer.hpp`) now casts from the source interface itself, not through the marker base, so an FB with
+    only unmarked interfaces queries too (before: FALSE and NULL). (2) `ADR(...)` beside a pointer in SEL/MUX is
+    `POINTER TO` its operand's type (`selectionAddressSignature`): any variable, member, element or dereference;
+    a STRING's length and an inline ARRAY's bounds come from the declaration (`declaredShapeText`), so
+    `ADR(s10)` beside `POINTER TO STRING` stays refused (g++ builds it but reinterprets the length).
+    `markAddressValueArguments` leaves such an ADR `&(X)` (item 2's `XWORD_t` lowering broke `common_type`).
+    `ADR(i)` of another type stays refused. Side fix: two inline-ARRAY pointers of other bounds were accepted
+    (both "__INLINE_ARRAY_DINT") and failed g++; now refused with the bounds. (3) A `REF_TO` beside a same-type
+    `ADR` warns ("…mixes REF_TO DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD"), an error
+    under --strict; a `REF_TO` beside a `POINTER TO` variable stays an error (g++: no `common_type`). The hole
+    this exposed is closed: a REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection) into a
+    POINTER TO or its alias, or a POINTER TO input, is an error (`refuseRefToIntoPointer`, and
+    `refuseIntegerPointerArguments`; all failed g++ before). Tests: `tests/semantic/s20-severity.test.ts`, g++
+    `tests/integration/s20-severity-e2e.test.ts`. Open, predate item 7: `SEL(g, r, REF(x))` passes the checker
+    and fails g++ (the REF is lowered to `XWORD_t`; `common_type<IEC_REF_TO<int>, unsigned long>`);
+    `SEL(g, SEL(h, p, q), q)` is refused "mixes DINT and POINTER TO DINT"; `ADR(x) + n` beside a pointer is
+    refused "mixes … and __XWORD"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`).
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
