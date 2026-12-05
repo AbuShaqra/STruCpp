@@ -1047,6 +1047,8 @@ export class CodeGenerator {
 
   /** UPPER library FB name → its methods, from archives that list them. */
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
+  /** Library FB (upper case) → every member its archive lists (upper case); absent when the archive lists not all. */
+  private libraryFBMembers: Map<string, Set<string>> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
   /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
@@ -2280,6 +2282,27 @@ export class CodeGenerator {
         );
       }
       for (const fb of archive.manifest.functionBlocks) {
+        // An archive that lists locals, methods and properties lists every member
+        if (
+          Array.isArray(fb.locals) &&
+          Array.isArray(fb.methods) &&
+          Array.isArray(fb.properties)
+        ) {
+          this.libraryFBMembers.set(
+            fb.name.toUpperCase(),
+            new Set(
+              [
+                ...fb.inputs,
+                ...fb.outputs,
+                ...fb.inouts,
+                ...fb.locals,
+                ...(fb.temps ?? []),
+                ...fb.methods,
+                ...fb.properties,
+              ].map((m) => m.name.toUpperCase()),
+            ),
+          );
+        }
         // Its own members by upper-cased name, with the C++ name its archive records
         this.libraryMemberCppNames.set(
           fb.name.toUpperCase(),
@@ -10279,7 +10302,7 @@ export class CodeGenerator {
       expr.fieldAccess.length === 0 &&
       expr.subscripts.length === 0 &&
       (expr.accessChain?.length ?? 0) === 0 &&
-      this.inheritedMemberTypeName(upper) === undefined &&
+      !this.baseMayHide(upper) &&
       (this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to" ||
         this.isReferenceToAliasName(this.namespaceGlobalTypeRef(upper)?.name))
     );
@@ -10329,7 +10352,8 @@ export class CodeGenerator {
   private reachesThroughReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     if (
-      this.currentScopeVarRefKinds.get(upper) !== "reference_to" ||
+      (this.currentScopeVarRefKinds.get(upper) !== "reference_to" &&
+        !this.isGlobalReferenceRoot(upper)) ||
       this.isCurrentFunctionResult(upper) ||
       expr.isDereference
     ) {
@@ -10351,6 +10375,43 @@ export class CodeGenerator {
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
     );
+  }
+
+  /** `upper` names a file-level or library REFERENCE TO global, in a body, that nothing in scope hides. */
+  private isGlobalReferenceRoot(upper: string): boolean {
+    return (
+      !this.atNamespaceScope &&
+      this.initializerDepth === 0 &&
+      !this.baseMayHide(upper) &&
+      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+    );
+  }
+
+  /**
+   * A base of the current FB declares a member `upper`: a base of this unit,
+   * or a library base whose archive lists it. A library base whose archive
+   * does not list every member, or no archive at all, may declare it.
+   */
+  private baseMayHide(upper: string): boolean {
+    if (this.currentFBExtends === undefined) return false;
+    if (this.inheritedMemberTypeName(upper) !== undefined) return true;
+    const seen = new Set<string>();
+    let current: string | undefined = this.currentFBExtends.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const base: string = current;
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      if (own !== undefined) {
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const members = this.libraryFBMembers.get(base);
+      if (members === undefined || members.has(upper)) return true;
+      current = this.libraryFBExtends.get(base);
+    }
+    return false;
   }
 
   /**
@@ -12685,7 +12746,8 @@ export class CodeGenerator {
                       this.varInstMangledNames.has(prefix.toUpperCase()))
                   ? instance()
                   : this.currentScopeVarRefKinds.get(prefix.toUpperCase()) ===
-                      "reference_to"
+                        "reference_to" ||
+                      this.isGlobalReferenceRoot(prefix.toUpperCase())
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
         const hiddenOwner =
@@ -14253,7 +14315,11 @@ export class CodeGenerator {
           delete baseExpr.accessChain;
         }
       }
-      const base = this.generateVariableExpression(baseExpr);
+      const generated = this.generateVariableExpression(baseExpr);
+      // A global REFERENCE TO: the object it is bound to
+      const base = this.isPlainGlobalReference(baseExpr)
+        ? this.refTarget(generated, baseExpr.name, expr)
+        : generated;
       // Through an interface, on the instance it refers to
       objectCode = this.isInterfaceType(currentType)
         ? `itf_ref(${base}).`
@@ -14841,7 +14907,11 @@ export class CodeGenerator {
     if (this.currentScopeVarTypes.has(upper)) return undefined;
     if (this.namespaceGlobalType(upper) === undefined) return undefined;
     const sym = this._symbolTables?.globalScope.lookup(upper);
-    return sym?.kind === "variable" ? sym.declaration.type : undefined;
+    if (sym?.kind === "variable") return sym.declaration.type;
+    // A test main has no symbol tables: the AST's own declaration
+    return this._symbolTables === undefined
+      ? this.globalDeclType(upper)
+      : undefined;
   }
 
   /** The type of the variable an access path starts at: a local or member, else a file-level or library global. */
@@ -15049,7 +15119,8 @@ export class CodeGenerator {
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
             : this.currentScopeVarRefKinds.get(rawName.toUpperCase()) ===
-                "reference_to"
+                  "reference_to" ||
+                this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.memberMangledNames.get(rawName.toUpperCase()) ?? rawName,
                   rawName,

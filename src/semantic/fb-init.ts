@@ -393,8 +393,40 @@ export function validateFbInitArguments(
   isLibraryFB: (upperName: string) => boolean,
   error: FbInitReporter,
 ): void {
+  const check = fbInitArgumentChecker(ast, isLibraryFB, error);
+  for (const { block } of placedBlocks(ast)) {
+    for (const decl of block.declarations) check(decl, block.blockType);
+  }
+  for (const t of ast.types) {
+    if (t.definition.kind !== "StructDefinition") continue;
+    for (const field of t.definition.fields) check(field, undefined);
+  }
+}
+
+/**
+ * {@link validateFbInitArguments} for the VAR blocks of a test file's SETUP
+ * and TESTs, against the sources' unit `ast`.
+ */
+export function validateTestFbInitArguments(
+  ast: CompilationUnit,
+  blocks: readonly VarBlock[],
+  isLibraryFB: (upperName: string) => boolean,
+  error: FbInitReporter,
+): void {
+  const check = fbInitArgumentChecker(ast, isLibraryFB, error);
+  for (const block of blocks) {
+    for (const decl of block.declarations) check(decl, block.blockType);
+  }
+}
+
+/** The check of one declaration's init arguments, in the block it stands in. */
+function fbInitArgumentChecker(
+  ast: CompilationUnit,
+  isLibraryFB: (upperName: string) => boolean,
+  error: FbInitReporter,
+): (decl: VarDeclaration, blockType: string | undefined) => void {
   const fbs = fbIndex(ast);
-  const check = (decl: VarDeclaration, blockType: string | undefined): void => {
+  return (decl: VarDeclaration, blockType: string | undefined): void => {
     const args = decl.fbInitArguments;
     if (!args) return;
     const at = decl.fbInitSpan ?? decl.sourceSpan;
@@ -457,13 +489,6 @@ export function validateFbInitArguments(
       }
     }
   };
-  for (const { block } of placedBlocks(ast)) {
-    for (const decl of block.declarations) check(decl, block.blockType);
-  }
-  for (const t of ast.types) {
-    if (t.definition.kind !== "StructDefinition") continue;
-    for (const field of t.definition.fields) check(field, undefined);
-  }
 }
 
 /**
