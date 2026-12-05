@@ -4172,6 +4172,8 @@ export class TypeChecker {
       );
       return undefined;
     };
+    // A refused selection has its one error
+    if (this.refusedSelections.has(expr.call)) return undefined;
     let start = 0;
     const selection = this.selectionResultAccessType(expr.call, scope);
     if (selection !== undefined || this.callReturnsAddress(expr.call, scope)) {
@@ -4285,8 +4287,9 @@ export class TypeChecker {
   }
 
   /**
-   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer has that
-   * pointer's declared type (the library declares ANY). Else undefined.
+   * `SEL(g, p, ADR(x))^`: a standard SEL/MUX selecting a pointer or REF_TO
+   * has its declared type (the library declares ANY), a REF_TO input's when
+   * there is one, whatever the input order. Undefined for ADR-only or refused.
    */
   private selectionResultAccessType(
     call: Expression,
@@ -4303,15 +4306,32 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    const userAdr = this.findUserFunction("ADR") !== undefined;
+    let pointer: AccessType | undefined;
     for (const arg of stripEnEno([...call.arguments]).slice(1)) {
-      if (arg.isOutput) continue;
-      if (this.selectionPointerSignature(arg.value, scope) === undefined) {
+      if (arg.isOutput || isAdrCall(arg.value, userAdr)) continue;
+      if (
+        unparenthesized(arg.value).kind !== "RefExpression" &&
+        this.selectionPointerSignature(arg.value, scope) === undefined
+      ) {
         continue;
       }
-      const type = this.selectionAccessType(arg.value, scope);
-      if (type !== undefined && accessLevels(type).length > 0) return type;
+      let type = this.selectionAccessType(arg.value, scope);
+      if (type === undefined) continue;
+      // A REFERENCE TO a pointer is used as the pointer
+      const levels = accessLevels(type);
+      if (levels[0] === "reference_to" && levels.length > 1) {
+        type = {
+          ...type,
+          referenceKind: levels[1]!,
+          referenceChain: levels.slice(1),
+        };
+      }
+      const kind = accessLevels(type)[0];
+      if (kind === "ref_to") return type;
+      if (kind === "pointer_to") pointer ??= type;
     }
-    return undefined;
+    return pointer;
   }
 
   /** Variables already checked by refuseReferenceToCaret. */
@@ -12172,10 +12192,16 @@ export class TypeChecker {
     let v = value;
     while (v.kind === "ParenthesizedExpression") v = v.expression;
     const scope = inputScope ?? assignmentScope;
-    if (scope === undefined || v.kind !== "VariableExpression") return false;
-    const declared = this.declaredVariableType(v, scope);
-    if (declared === undefined) return false;
-    const type = resolveAccessType(declared, v, this.accessLookup);
+    if (scope === undefined) return false;
+    // `lw := SEL(g, r, ADR(x))`: the selection is its pointer or REF_TO
+    let type: AccessType | undefined;
+    if (v.kind === "FunctionCallExpression") {
+      type = this.selectionResultAccessType(v, scope);
+    } else if (v.kind === "VariableExpression") {
+      const declared = this.declaredVariableType(v, scope);
+      if (declared === undefined) return false;
+      type = resolveAccessType(declared, v, this.accessLookup);
+    }
     const kind = type?.referenceKind;
     // A POINTER TO ARRAY is a pointer too: its dimensions are its target's.
     if (
@@ -18732,7 +18758,8 @@ export class TypeChecker {
       if (arg.isOutput) continue;
       if (
         beside &&
-        this.selectionAddressSignature(arg.value, scope) !== undefined
+        (this.selectionAddressSignature(arg.value, scope) !== undefined ||
+          unparenthesized(arg.value).kind === "RefExpression")
       ) {
         continue;
       }
@@ -19448,7 +19475,10 @@ export class TypeChecker {
     }
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
-      return fn ? referenceShapeOf(fn.returnType) : undefined;
+      if (fn) return referenceShapeOf(fn.returnType);
+      // `SEL(g, p, ADR(x))`: the pointer or REF_TO it selects
+      const selected = this.selectionResultAccessType(expr, scope);
+      return selected ? referenceShapeOf(selected) : undefined;
     }
     if (expr.kind !== "VariableExpression") return undefined;
     // The METHOD / FUNCTION result or PROPERTY value itself, by its declared type
@@ -21091,17 +21121,36 @@ export class TypeChecker {
   private refusedSelections = new WeakSet<Expression>();
 
   /**
-   * The declared type of a variable access path (`p`, `s.p`, `ap[0]`, `pp^`)
-   * or of `ADR(...)` of one, else undefined.
+   * The declared type of a variable access path (`p`, `s.p`, `ap[0]`, `pp^`),
+   * of `ADR(...)` or `REF(...)` of one, or of a user FUNCTION's result.
    */
   private selectionAccessType(
     value: Expression,
     scope: Scope,
   ): AccessType | undefined {
     const inner = unparenthesized(value);
+    if (inner.kind === "RefExpression") {
+      const operand = unparenthesized(inner.operand);
+      if (operand.kind !== "VariableExpression") return undefined;
+      const target = this.selectionAccessType(operand, scope);
+      if (target === undefined) return undefined;
+      const levels = accessLevels(target);
+      const rest = levels[0] === "reference_to" ? levels.slice(1) : levels;
+      return {
+        ...target,
+        referenceKind: "ref_to",
+        referenceChain: ["ref_to", ...rest],
+      };
+    }
     if (inner.kind === "FunctionCallExpression") {
       if (!isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
-        return undefined;
+        const fn =
+          inner.instance === undefined
+            ? this.findUserFunction(inner.functionName)
+            : undefined;
+        return fn !== undefined && accessLevels(fn.returnType).length > 0
+          ? fn.returnType
+          : undefined;
       }
       const args = stripEnEno([...inner.arguments]);
       if (args.length !== 1) return undefined;
@@ -22321,7 +22370,11 @@ export class TypeChecker {
         if (
           expr.durationOperator !== undefined ||
           expr.resolvedType?.typeKind !== "elementary" ||
-          isGenericGroupType(expr.resolvedType)
+          isGenericGroupType(expr.resolvedType) ||
+          // A pointer selection is its pointer's target type, whatever the order
+          (this.lastResolvedScope !== undefined &&
+            this.selectionResultAccessType(expr, this.lastResolvedScope) !==
+              undefined)
         ) {
           return expr.resolvedType;
         }

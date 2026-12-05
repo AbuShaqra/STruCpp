@@ -10,7 +10,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "child_process";
-import { mkdtempSync, writeFileSync } from "fs";
+import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "fs";
 import { resolve, join } from "path";
 import { tmpdir } from "os";
 import {
@@ -141,12 +141,17 @@ function runMode(mode: "default" | "strict"): ModeResult {
 
   const file = join(DIR, `${mode}.st`);
   writeFileSync(file, HEADER + stmts.join("\n") + "\n" + FOOTER, "utf-8");
-  const r = spawnSync("node", [CLI_PATH, "--check", "--json", file, ...flags], {
-    encoding: "utf-8",
+  // The report goes to a file: the CLI exits before a large piped stdout drains.
+  const json = join(DIR, `${mode}.json`);
+  const fd = openSync(json, "w");
+  spawnSync("node", [CLI_PATH, "--check", "--json", file, ...flags], {
+    stdio: ["ignore", fd, "inherit"],
     timeout: 300000,
-    maxBuffer: 256 * 1024 * 1024,
   });
-  const report = JSON.parse(r.stdout) as { diagnostics: Diagnostic[] };
+  closeSync(fd);
+  const report = JSON.parse(readFileSync(json, "utf-8")) as {
+    diagnostics: Diagnostic[];
+  };
   const byLine = new Map<number, Diagnostic[]>();
   for (const d of report.diagnostics) {
     const idx = (d.line ?? 0) - HEADER_LINES - 1;
