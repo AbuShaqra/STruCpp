@@ -9149,34 +9149,89 @@ export class TypeChecker {
     }
     const dest = this.queryAccessType(args[1]!.value, scope);
     const kind = dest?.referenceKind ?? "none";
-    const pointee =
+    // `p : PFB` with `TYPE PFB : POINTER TO FB`: a typed pointer through its alias
+    const aliased =
       dest !== undefined &&
-      (kind === "pointer_to" || kind === "ref_to") &&
+      kind === "none" &&
+      dest.arrayDimensions === undefined
+        ? this.pointerAliasDefinition(dest.name)
+        : undefined;
+    if (aliased !== undefined) {
+      const single =
+        (aliased.referenceChain?.length ?? 1) === 1 &&
+        aliased.arrayDimensions === undefined;
+      this.checkQueryPointee(
+        expr,
+        single ? this.aliasBase(aliased.name) : undefined,
+        this.queryPointeeSpelling(aliased),
+        sourceItf,
+        report,
+      );
+      return;
+    }
+    if (dest === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
+      report(
+        `The destination of __QUERYPOINTER must be a typed POINTER TO or REF_TO, not ${dest === undefined ? "an expression" : "PVOID or a value"}`,
+      );
+      return;
+    }
+    // XAE does not check the pointee: any typed pointer builds and receives
+    // ADR(instance). A pointee the instance cannot be is a warning.
+    const pointee =
       (dest.referenceChain?.length ?? 1) === 1 &&
       dest.arrayDimensions === undefined
         ? this.aliasBase(dest.name)
         : undefined;
-    if (
-      pointee === undefined ||
-      this.symbolTables.lookupFunctionBlock(pointee) === undefined
-    ) {
-      report(
-        `The destination of __QUERYPOINTER must be a POINTER TO or REF_TO a FUNCTION_BLOCK, not ${dest === undefined ? "an expression" : kind === "none" ? "PVOID or a value" : dest.name}`,
-      );
-      return;
-    }
+    this.checkQueryPointee(
+      expr,
+      pointee,
+      this.queryPointeeSpelling(dest),
+      sourceItf,
+      report,
+    );
+  }
+
+  /** A `__QUERYPOINTER` pointee the source's instances cannot be: a warning, an error under --strict. */
+  private checkQueryPointee(
+    expr: FunctionCallExpression,
+    pointee: string | undefined,
+    spelling: string,
+    sourceItf: string,
+    report: (message: string, error?: boolean) => void,
+  ): void {
+    const isFb =
+      pointee !== undefined &&
+      this.symbolTables.lookupFunctionBlock(pointee) !== undefined;
+    if (isFb) delete expr.queryPointerAddress;
+    else expr.queryPointerAddress = true;
     const implementers = (this.ast?.functionBlocks ?? [])
       .filter((fb) => this.fbImplements(fb.name, sourceItf) === true)
       .map((fb) => fb.name);
     if (
-      implementers.length > 0 &&
-      !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb))
+      !isFb ||
+      (implementers.length > 0 &&
+        !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb)))
     ) {
       report(
-        `The destination '${dest?.name ?? "an expression"}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns FALSE`,
+        `The destination '${spelling}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns TRUE with a pointer of that type to the instance`,
         this.strict,
       );
     }
+  }
+
+  /** The pointee of a `__QUERYPOINTER` destination as the source declares it. */
+  private queryPointeeSpelling(dest: {
+    name: string;
+    referenceChain?: readonly string[];
+    arrayDimensions?: unknown;
+  }): string {
+    const inner = dest.arrayDimensions === undefined ? dest.name : "ARRAY";
+    return (
+      (dest.referenceChain ?? [])
+        .slice(1)
+        .map((k) => (k === "ref_to" ? "REF_TO " : "POINTER TO "))
+        .join("") + inner
+    );
   }
 
   /**
@@ -18947,6 +19002,18 @@ export class TypeChecker {
    * (through plain aliases) a single-level POINTER TO / REF_TO alias of a
    * scalar or named type; undefined otherwise.
    */
+  /** The POINTER TO / REF_TO a TYPE alias `name` declares (any depth, ARRAY pointees too). */
+  private pointerAliasDefinition(name: string): TypeReference | undefined {
+    const upper = this.aliasBase(name);
+    const def =
+      this.ast?.types.find((td) => td.name.toUpperCase() === upper)
+        ?.definition ?? this.libraryReferenceDefinition(upper);
+    return def?.kind === "TypeReference" &&
+      (def.referenceKind === "pointer_to" || def.referenceKind === "ref_to")
+      ? def
+      : undefined;
+  }
+
   private pointerAliasTarget(name: string | undefined): string | undefined {
     if (name === undefined) return undefined;
     const upper = this.aliasBase(name);

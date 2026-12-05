@@ -12754,7 +12754,11 @@ export class CodeGenerator {
         } finally {
           this.keepReferenceWrapper = kept;
         }
-        return vendorOperatorCpp(expr.vendorOperator, args);
+        return vendorOperatorCpp(
+          expr.vendorOperator,
+          args,
+          expr.queryPointerAddress === true,
+        );
       }
       // Table 35 date and time arithmetic: built as `*`, `/`, `+` or `-`
       if (expr.durationOperator !== undefined) {
