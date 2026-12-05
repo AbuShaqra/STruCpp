@@ -24,12 +24,17 @@ This file is the summary; that file is the detail.
   - **Toolkit:** R18 and R19 are merged as toolkit PR #71 (`dev` `131e656`), and this head is re-vendored
     there (`74773259`), so the bundled compiler supports `--test --json` and `--list-tests`. The toolkit's
     next release carries them; release only when the user asks. R19 needed no fork change.
-  - **Test-codegen fixes (2026-12-05, branch `bugfix/r18-test-codegen`, not merged):** a SETUP FB instance's
+  - **Test-codegen fixes (merged 2026-12-05, from `bugfix/r18-test-codegen`):** a SETUP FB instance's
     FB_init now runs in `setup()` (the struct declared the member with no init, so the references stayed
     unbound and the first `Extend()` faulted), and a member path through a file-level global
     (`GVL.machine.IsOn`) now reaches the class scope without symbol tables, so the property emits
     `get_ISON()` instead of `UNIT.ISON`. `generateTestMain` takes `fbInit`, which the CLI fills from the
-    run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts`.
+    run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts` (string checks; no g++ e2e yet).
+    Known limits found by the review: an FB instance declared in a TEST's own VAR block still gets no FB_init
+    (`generateVarDeclaration` in `test-main-gen.ts`: `lc : Counter(start := 9)` reads 0); init arguments in a
+    test file are never checked (`analyzeTestFile` skips `validateFbInitArguments`), so positional arguments
+    are dropped silently (wrong values, an unbound reference), a misspelled name compiles, an undeclared one
+    fails as a raw g++ error. A global `REFERENCE TO <FB>` read as `pr.Prop` in a test still emits a field.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
@@ -50,7 +55,7 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
-- **vitest's globalSetup fails to load on this Windows box.** `npx vitest run` dies in
+- **vitest's globalSetup fails to load on the user's Windows machine** (Node 26, CRLF checkout). `npx vitest run` dies in
   `scripts/rebuild-libs.mjs` with "SyntaxError: Invalid or unexpected token" (CRLF checkout through
   vite-node, Node 26); the script itself runs fine under `node`. Run it once by hand, then vitest with a
   `--config` that omits `globalSetup` (the libraries in `libs/` are then current).
