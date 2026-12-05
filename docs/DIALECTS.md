@@ -137,9 +137,10 @@ implements the destination interface, and returns `TRUE`; otherwise it sets `itf
 returns `FALSE`. `__QUERYPOINTER(itfSource, pDest)` binds a typed `POINTER TO` or `REF_TO` to the
 instance and returns `TRUE`; like TwinCAT it does not check the pointee type, so a pointer to another
 type receives the instance's address (`ADR` of the instance). A NULL source sets the destination to
-NULL and returns `FALSE`. The source must be an interface extending the marker (an error in every
-mode), and a destination that is no typed pointer (for example `PVOID` or a value) is an error. A
-destination interface that does not extend the marker is a warning by default and an error under
+NULL and returns `FALSE`. The source must be an interface variable; one whose interface does not
+extend the marker is a warning by default and an error under `--strict` (TwinCAT XAE refuses it; the
+query itself works as for a marked source). A destination that is no typed pointer (for example
+`PVOID` or a value) is an error. A destination interface that does not extend the marker is a warning by default and an error under
 `--strict`, as is a `__QUERYPOINTER` pointee that is no function block implementing the source
 interface or a base of one.
 

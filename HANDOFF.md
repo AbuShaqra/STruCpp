@@ -55,6 +55,69 @@ This file is the summary; that file is the detail.
     `Cannot compare X with Y` 3, PRIVATE access texts in `type-checker.ts` and `analyzer.ts`, "Output argument '…'
     should be a variable" `codegen.ts` ×2), each to be checked for same-rule vs distinct; a BOOL beside a date/time
     gets the plain text in `b / t`, the BOOL text in `t / b` (`refuseTemporalOperands` fires first).
+  - **Item 7 (severity audit; branch `bugfix/s20-severity`, in review):** the user's rule: a check is an error by
+    default only if without it g++ fails or the program runs wrong; otherwise a warning, an error under --strict.
+    Audited and kept errors: `__QUERYINTERFACE`/`__QUERYPOINTER` "needs an interface variable", a pointer operand
+    of AND/OR/XOR, SEL/MUX of a value, `0` or another pointer type beside a pointer (all fail g++). User decisions
+    (2026-12-05): (1) a query source interface that does not EXTEND `__SYSTEM.IQueryInterface` warns ("…; TwinCAT
+    XAE refuses the query"), an error under --strict. The runtime (`query_interface`, `detail::query_*` in
+    `iec_pointer.hpp`) now casts from the source interface itself, not through the marker base, so an FB with only
+    unmarked interfaces queries too (before: FALSE and NULL). (2) SEL/MUX compare declared types (`selectionKey`:
+    `resolveAccessType` over any access path, aliases expanded, a STRING's length with none written 254, or 80
+    under string_default_80, inline ARRAY bounds), and fall back to the expression shapes when an input has none.
+    `ADR(...)` of any variable, member, element or dereference is `POINTER TO` its type, and stays `&(X)` (not
+    item 2's `XWORD_t`) beside any pointer, a member/element/dereferenced one included (before: g++
+    "common_type<IEC_Ptr<int>, unsigned long>"). A mismatched pointee, a STRING length (`ADR(s10)` beside `POINTER
+    TO STRING`; g++ builds it but reinterprets the length) or ARRAY bounds stay refused; two inline-ARRAY pointers
+    of other bounds, accepted before and failing g++, are refused. An enumeration pointer beside ADR skips the
+    enum one-type check (`selectionEnumResult`). (3) A `REF_TO` beside a same-type `ADR` warns ("…mixes REF_TO
+    DWORD and POINTER TO DWORD through ADR; the selection is a REF_TO DWORD"), an error under --strict; a `REF_TO`
+    beside a `POINTER TO` variable stays an error (g++: no `common_type`). The hole this exposed is closed: a
+    REF_TO value (variable, member, `REF(x)`, call result, REF_TO selection, REF_TO-only `SEL(g, r, r2)` included)
+    into a POINTER TO or its alias, or a POINTER TO input, is an error (`refuseRefToIntoPointer`, run before
+    `warnIntegerIntoPointer`, and `refuseIntegerPointerArguments`; all failed g++ before). A refused selection
+    gives one diagnostic wherever it is stored or passed (`refusedSelections`, guarding `validateReferenceValue`,
+    `refuseRefToIntoPointer`, `warnIntegerIntoPointer`, `refuseIntegerIntoReference` and
+    `refuseIntegerPointerArguments`). A pointer selection is typed the same whatever the input order
+    (`selectedPointerType`: a REF_TO input's type when there is one, else the first POINTER TO input's; ADR inputs
+    never decide): its call-result dereference (`SEL(g, px, ADR(x))^`, `MUX(...)^.b`, feature call_result_access;
+    `selectionResultAccessType`), its reference shape (`declaredReferenceShape`, so `rr := SEL(TRUE, q, ADR(x))`
+    and `FRD(SEL(g, p, ADR(x)))` with a REF_TO target are refused as `rr := q` is), its value type
+    (`selectedInputsType`: the pointer's target, so `pi := SEL(TRUE, ADR(x), q)` narrows as `pi := q` does, an
+    error under --strict in both orders; `strictExprType` no longer takes the first argument's type) and its store
+    into an LWORD (`checkAddressStore` / `checkPointerValueStore`: a REF_TO selection is converted by
+    `address_bits`, as `lw := r` is). `REF(x)` beside a REF_TO input stays a REF (not lowered to `XWORD_t`), so
+    `SEL(g, r, REF(x))`, also dereferenced, builds (it failed g++ on development, `common_type<IEC_REF_TO<int>,
+    unsigned long>`). A REF_TO beside `ADR(px^)` (an ADR through a dereference, a raw `int*` C++ does not convert
+    to a REF_TO) is refused "mixes". A refused selection gives one error also when dereferenced or converted under
+    --strict. With the bundled libraries SEL/MUX return ANY; the selection types above replace it. Where an input
+    has no declared type, ADR is typed by its expression as before, a STRING or ARRAY by its declaration. Tests:
+    `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
+    `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
+    `tests/cli/cli-s20-severity.test.ts`, and the matrix `tests/cli/cli-s20-selection-matrix.test.ts` (below).
+    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Not fixed:
+    `SEL(g, pai, ADR(ai))^[1]` (POINTER TO an inline ARRAY) is refused "A dereference of a call result needs a
+    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predate item 7: `ADR(x) + n` beside a pointer is
+    refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
+    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic; `SEL(TRUE, FS(ADR(s2)),
+    ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
+    STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
+    length).
+  - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
+    3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
+    through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
+    one error per statement, (c) both orders agree. It is a ratchet: `cli-s20-selection-matrix.baseline.json`
+    lists the violations development already had (132 default, 132 strict; a subset of development 3f392f0's 834 /
+    876), and the test fails on a violation not listed or a listed one that no longer occurs
+    (`UPDATE_S20_MATRIX_BASELINE=1` rewrites it). Classes: (a) a selection of ADRs only, or ADR beside an integer,
+    is an `__XWORD` passed to a POINTER TO or REF_TO input, e.g. `FPD(SEL(g, ADR(x), ADR(s.x)))`, g++ "could not
+    convert 'SEL<long unsigned int>(...)' from unsigned long to IEC_Ptr<int>" (60 per mode into POINTER TO, 48
+    into REF_TO); (c) ADRs of different types into a REF_TO depend on the order, `rd := SEL(g, ADR(x), ADR(i))`
+    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode), and the accepted order type-puns: with
+    `i : INT := -1`, `rd^` reads 3342335. Not in the
+    matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
+    SEL involved; found by item 7's final check). The matrix checks only the
+    verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
