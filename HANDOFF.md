@@ -26,7 +26,7 @@ This file is the summary; that file is the detail.
     A `TYPE PFB : POINTER TO FB` alias is a typed pointer too (it was refused). A `REF_TO`
     destination stays accepted (XAE probe did not cover it).
   - **Found while testing item 1:** `TO_UDINT(<pointer>)` passes the checker but fails g++ (`invalid
-    'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); not yet in S20's list.
+    'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); S20 item 12, fixed with item 2 on `bugfix/s20-address-operands`.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
