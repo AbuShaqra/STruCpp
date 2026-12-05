@@ -1047,6 +1047,8 @@ export class CodeGenerator {
 
   /** UPPER library FB name → its methods, from archives that list them. */
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
+  /** Library FB (upper case) → every member its archive lists (upper case); absent when the archive lists not all. */
+  private libraryFBMembers: Map<string, Set<string>> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
   private libraryFBExtends: Map<string, string> = new Map();
   /** Upper-cased library FUNCTION_BLOCK → the interfaces its archive records it IMPLEMENTS (upper-cased). */
@@ -2280,6 +2282,27 @@ export class CodeGenerator {
         );
       }
       for (const fb of archive.manifest.functionBlocks) {
+        // An archive that lists locals, methods and properties lists every member
+        if (
+          fb.locals !== undefined &&
+          fb.methods !== undefined &&
+          fb.properties !== undefined
+        ) {
+          this.libraryFBMembers.set(
+            fb.name.toUpperCase(),
+            new Set(
+              [
+                ...fb.inputs,
+                ...fb.outputs,
+                ...fb.inouts,
+                ...fb.locals,
+                ...(fb.temps ?? []),
+                ...fb.methods,
+                ...fb.properties,
+              ].map((m) => m.name.toUpperCase()),
+            ),
+          );
+        }
         // Its own members by upper-cased name, with the C++ name its archive records
         this.libraryMemberCppNames.set(
           fb.name.toUpperCase(),
@@ -10364,13 +10387,31 @@ export class CodeGenerator {
     );
   }
 
-  /** A base of the current FB declares `upper`, or is not declared in this unit (a library FB), so may. */
+  /**
+   * A base of the current FB declares a member `upper`: a base of this unit,
+   * or a library base whose archive lists it. A library base whose archive
+   * does not list every member, or no archive at all, may declare it.
+   */
   private baseMayHide(upper: string): boolean {
     if (this.currentFBExtends === undefined) return false;
-    return (
-      this.inheritedMemberTypeName(upper) !== undefined ||
-      !this.baseChainDeclared()
-    );
+    if (this.inheritedMemberTypeName(upper) !== undefined) return true;
+    const seen = new Set<string>();
+    let current: string | undefined = this.currentFBExtends.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const base: string = current;
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      if (own !== undefined) {
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const members = this.libraryFBMembers.get(base);
+      if (members === undefined || members.has(upper)) return true;
+      current = this.libraryFBExtends.get(base);
+    }
+    return false;
   }
 
   /**

@@ -42,14 +42,16 @@ This file is the summary; that file is the detail.
   - **Item 5 (test codegen limits of #265): branch `bugfix/s20-test-codegen`, in review.** A TEST-local FB
     instance runs its FB_init (it read 0) after all the TEST's VARs, inside the TEARDOWN-protected lambda and the
     `TEST` fault site (`generateTestLocals`, `test-main-gen.ts`); TEST initial values moved with them, and SETUP's
-    FB_init now faults "in SETUP" (all three said "in ?" and skipped TEARDOWN).
+    FB_init and initial values now fault "in SETUP" (all said "in ?" and skipped TEARDOWN; a SETUP initial value's
+    fault still skips TEARDOWN, as SETUP never completed).
     SETUP/TEST init arguments are checked as a POU's (`validateTestFbInitArguments`, `fb-init.ts`, called from
     `analyzeTestFile`; values through `checkTestInitialValueNames`): positional (was silently dropped), misspelled
     (compiled) and undeclared (raw g++ error) now give the production messages at the test file's line; feature
     off refuses the list (only that, as in a POU). A file-level `REFERENCE TO` global reached with an access
     (`gr.Prop`, `gr.x`, `gr[i]`, `gr.M()`, `gr()`, `gr.Prop := v`) now goes through `strucpp::iec_ref`, unless a
-    base of the FB is a library FB (its members are unknown: `baseMayHide`); production was broken too
-    (`GR.get_ISON()` in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`;
+    base of the FB declares the name (`baseMayHide`: a library base by its archive's member list,
+    `libraryFBMembers`; an archive without locals/methods/properties counts as declaring it). Production was broken
+    too (`GR.get_ISON()` in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`;
     `namespaceGlobalTypeRef` falls back to the AST without symbol tables). Tests:
     `tests/semantic/s20-test-fbinit-args.test.ts`, `tests/backend/global-reference-access.test.ts`, two in
     `test-main-gen.test.ts`, g++ e2e `tests/cli/cli-test-codegen-s20.test.ts` (7). Open, predates item 5: a

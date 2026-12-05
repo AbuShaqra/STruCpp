@@ -197,9 +197,24 @@ END_TEST
         ),
       ),
     ).toEqual([["t", "Division by zero in SETUP, line 2, task TEST 't'"]]);
+    expect(
+      messages(
+        write(
+          "setup-init-fault.test.st",
+          `SETUP
+VAR sv : INT;
+q : INT := 10 / sv; END_VAR
+END_SETUP
+TEST 't'
+ASSERT_TRUE(TRUE);
+END_TEST
+`,
+        ),
+      ),
+    ).toEqual([["t", "Division by zero in SETUP, line 3, task TEST 't'"]]);
   });
 
-  it("leaves a member of a library base alone where a global REFERENCE TO has its name", () => {
+  it("reaches a global REFERENCE TO from a library base's subclass unless the base declares its name", () => {
     const libDir = join(DIR, "lib");
     const lib = spawnSync(
       "node",
@@ -211,6 +226,9 @@ END_TEST
           `TYPE Pt : STRUCT x : INT; END_STRUCT END_TYPE
 FUNCTION_BLOCK LibBase
 VAR_OUTPUT gr : Pt; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK LibNone
+VAR_OUTPUT y : INT; END_VAR
 END_FUNCTION_BLOCK
 `,
         ),
@@ -231,6 +249,12 @@ d();
 ASSERT_EQ(d.gr.x, 5);
 ASSERT_EQ(gp.x, 0);
 END_TEST
+TEST 'global'
+VAR dn : DN; END_VAR
+gr REF= gp;
+dn();
+ASSERT_EQ(gp.x, 7);
+END_TEST
 `,
       ),
       write(
@@ -239,12 +263,18 @@ END_TEST
 FUNCTION_BLOCK D EXTENDS LibBase
 gr.x := 5;
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK DN EXTENDS LibNone
+gr.x := 7;
+END_FUNCTION_BLOCK
 `,
       ),
       ["-L", libDir],
     );
     expect(report.diagnostics).toEqual([]);
-    expect(report.files[0]!.tests.map((t) => t.status)).toEqual(["passed"]);
+    expect(report.files[0]!.tests.map((t) => t.status)).toEqual([
+      "passed",
+      "passed",
+    ]);
     expect(status).toBe(0);
   });
 

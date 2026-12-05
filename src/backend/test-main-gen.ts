@@ -515,34 +515,36 @@ class TestFunctionGenerator {
     }
     this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
 
-    // Member variables from SETUP VAR blocks
-    for (const varBlock of setupVarBlocks) {
-      for (const decl of varBlock.declarations) {
-        const cppType = this.testCodegen.resolveType(decl.type);
-        const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
-        // A SETUP variable starts from its initial value, as a TEST local does
-        const init =
-          decl.initialValue !== undefined
-            ? ` = ${this.testCodegen.emitInitializer(
-                decl.initialValue,
-                cppType,
-                decl.type.name,
-              )}`
-            : "";
-        const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
-        for (const name of decl.names) {
-          lines.push(
-            shared !== undefined
-              ? `    ${cppType}& ${name} = ${shared};`
-              : ctorArgs !== undefined && decl.initialValue !== undefined
-                ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
-                : ctorArgs !== undefined
-                  ? `    ${cppType} ${name}{${ctorArgs}};`
-                  : `    ${cppType} ${name}${init};`,
-          );
+    // Member variables from SETUP VAR blocks; a fault in an initial value names SETUP
+    this.testCodegen.withTestFaultSite("SETUP", () => {
+      for (const varBlock of setupVarBlocks) {
+        for (const decl of varBlock.declarations) {
+          const cppType = this.testCodegen.resolveType(decl.type);
+          const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
+          // A SETUP variable starts from its initial value, as a TEST local does
+          const init =
+            decl.initialValue !== undefined
+              ? ` = ${this.testCodegen.emitInitializer(
+                  decl.initialValue,
+                  cppType,
+                  decl.type.name,
+                )}`
+              : "";
+          const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
+          for (const name of decl.names) {
+            lines.push(
+              shared !== undefined
+                ? `    ${cppType}& ${name} = ${shared};`
+                : ctorArgs !== undefined && decl.initialValue !== undefined
+                  ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
+                  : ctorArgs !== undefined
+                    ? `    ${cppType} ${name}{${ctorArgs}};`
+                    : `    ${cppType} ${name}${init};`,
+            );
+          }
         }
       }
-    }
+    });
     lines.push("");
 
     // setup() and teardown() return false when an assertion in them fails;

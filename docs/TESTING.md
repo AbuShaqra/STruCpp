@@ -106,8 +106,8 @@ The test name is a string in single or double quotes (`TEST 'name'` or `TEST "na
 
 Under the feature `fb_init`, a SETUP or TEST variable may carry init arguments (`c : Counter(start := 9);`). The
 instance's FB_init runs with them once all of the block's variables exist, so an argument may read a variable declared
-after the instance: in SETUP before its body, in a TEST before its body. A run-time fault in an FB_init or in a TEST
-variable's initial value names SETUP or TEST, and TEARDOWN still runs. The arguments are checked as in a POU: they must be named inputs of that FB_init, and their values may
+after the instance: in SETUP before its body, in a TEST before its body. A run-time fault in an FB_init or in a variable's initial
+value names SETUP or TEST, and TEARDOWN still runs, except after a fault in a SETUP variable's initial value. The arguments are checked as in a POU: they must be named inputs of that FB_init, and their values may
 name only what the test's scope declares (SETUP variables included). Without the feature, an init argument list is
 refused, as in a POU.
 
