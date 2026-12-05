@@ -17,6 +17,13 @@ This file is the summary; that file is the detail.
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Item 1 (`__QUERYPOINTER`), branch `bugfix/s20-querypointer`:** any typed `POINTER TO`/`REF_TO` destination
+    is accepted (`POINTER TO INT` was an error); a pointee that is no implementing FB or base of one warns (error
+    under --strict) and now returns TRUE with `ADR(instance)` as XAE does (was FALSE/NULL). Runtime:
+    `detail::query_pointer_target` in `iec_pointer.hpp` (dynamic_cast for a class it is, else the complete
+    object's address). A `REF_TO` destination stays accepted (XAE probe did not cover it).
+  - **Found while testing item 1:** `TO_UDINT(<pointer>)` passes the checker but fails g++ (`invalid
+    'static_cast' from type 'strucpp::FB*' to type 'unsigned int'`, `iec_std_lib.hpp:1205`); not yet in S20's list.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

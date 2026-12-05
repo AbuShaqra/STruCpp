@@ -9149,34 +9149,44 @@ export class TypeChecker {
     }
     const dest = this.queryAccessType(args[1]!.value, scope);
     const kind = dest?.referenceKind ?? "none";
+    if (dest === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
+      report(
+        `The destination of __QUERYPOINTER must be a typed POINTER TO or REF_TO, not ${dest === undefined ? "an expression" : "PVOID or a value"}`,
+      );
+      return;
+    }
+    // XAE does not check the pointee: any typed pointer builds and receives
+    // ADR(instance). A pointee the instance cannot be is a warning.
     const pointee =
-      dest !== undefined &&
-      (kind === "pointer_to" || kind === "ref_to") &&
       (dest.referenceChain?.length ?? 1) === 1 &&
       dest.arrayDimensions === undefined
         ? this.aliasBase(dest.name)
         : undefined;
-    if (
-      pointee === undefined ||
-      this.symbolTables.lookupFunctionBlock(pointee) === undefined
-    ) {
-      report(
-        `The destination of __QUERYPOINTER must be a POINTER TO or REF_TO a FUNCTION_BLOCK, not ${dest === undefined ? "an expression" : kind === "none" ? "PVOID or a value" : dest.name}`,
-      );
-      return;
-    }
+    const isFb =
+      pointee !== undefined &&
+      this.symbolTables.lookupFunctionBlock(pointee) !== undefined;
     const implementers = (this.ast?.functionBlocks ?? [])
       .filter((fb) => this.fbImplements(fb.name, sourceItf) === true)
       .map((fb) => fb.name);
     if (
-      implementers.length > 0 &&
-      !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb))
+      !isFb ||
+      (implementers.length > 0 &&
+        !implementers.some((fb) => this.pointerPointeeReaches(pointee, fb)))
     ) {
       report(
-        `The destination '${dest?.name ?? "an expression"}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns FALSE`,
+        `The destination '${this.queryPointeeSpelling(dest)}' of __QUERYPOINTER is no FUNCTION_BLOCK that implements '${sourceItf}' or a base of one; the query returns TRUE with a pointer of that type to the instance`,
         this.strict,
       );
     }
+  }
+
+  /** The pointee of a `__QUERYPOINTER` destination as the source declares it. */
+  private queryPointeeSpelling(dest: AccessType): string {
+    const depth = dest.referenceChain?.length ?? 1;
+    const prefix =
+      dest.referenceKind === "ref_to" ? "REF_TO " : "POINTER TO ";
+    const inner = dest.arrayDimensions === undefined ? dest.name : "ARRAY";
+    return depth > 1 ? prefix.repeat(depth - 1) + inner : inner;
   }
 
   /**

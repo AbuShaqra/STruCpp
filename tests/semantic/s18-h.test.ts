@@ -355,7 +355,7 @@ END_PROGRAM`,
 
   it("refuses a destination that is no typed pointer or no function block", () => {
     const message = (what: string): string =>
-      `The destination of __QUERYPOINTER must be a POINTER TO or REF_TO a FUNCTION_BLOCK, not ${what}`;
+      `The destination of __QUERYPOINTER must be a typed POINTER TO or REF_TO, not ${what}`;
     expect(
       compile(pointerOnly("n : INT;", "ok := __QUERYPOINTER(a, n);"), {
         features: QUERY_FEATURES,
@@ -368,13 +368,27 @@ END_PROGRAM`,
     ).toEqual([message("PVOID or a value")]);
   });
 
+  it("warns on a pointee that is no function block, an error under --strict", () => {
+    const src = pointerOnly("pi : POINTER TO INT;", "ok := __QUERYPOINTER(a, pi);");
+    const message =
+      "The destination 'INT' of __QUERYPOINTER is no FUNCTION_BLOCK that implements 'IA' or a base of one; the query returns TRUE with a pointer of that type to the instance";
+    const byDefault = compile(src, { features: QUERY_FEATURES });
+    expect(byDefault.errors).toEqual([]);
+    expect(byDefault.warnings.map((w) => w.message)).toContain(message);
+    expect(
+      compile(src, { features: QUERY_FEATURES, strict: true }).errors.map(
+        (e) => e.message,
+      ),
+    ).toContain(message);
+  });
+
   it("warns when the pointee is no implementing FB or its base, an error under --strict", () => {
     const src = pointerOnly(
       "plain : FB_Plain; r : REF_TO FB_Plain;",
       "ok := __QUERYPOINTER(a, r);",
     );
     const message =
-      "The destination 'FB_Plain' of __QUERYPOINTER is no FUNCTION_BLOCK that implements 'IA' or a base of one; the query returns FALSE";
+      "The destination 'FB_Plain' of __QUERYPOINTER is no FUNCTION_BLOCK that implements 'IA' or a base of one; the query returns TRUE with a pointer of that type to the instance";
     const byDefault = compile(src, { features: QUERY_FEATURES });
     expect(byDefault.errors).toEqual([]);
     expect(byDefault.warnings.map((w) => w.message)).toContain(message);

@@ -129,7 +129,7 @@ IF ok1 THEN out := out + 1; END_IF;
 IF NOT ok2 THEN out := out + 10; END_IF;
 IF c = 0 THEN out := out + 100; END_IF;
 IF ok3 THEN out := out + p^.GetA(); END_IF;
-IF NOT ok4 AND r = 0 THEN out := out + 1000; END_IF;
+IF ok4 AND r <> 0 THEN out := out + 1000; END_IF;
 END_PROGRAM`;
 
   it("queries interfaces and pointers, NULL on failure", () => {
@@ -142,5 +142,47 @@ END_PROGRAM`;
       ],
     });
     expect(out).toBe("1122");
+  });
+
+  it("binds any typed pointer to the instance, as TwinCAT does; NULL and FALSE for a NULL source", () => {
+    const out = run(
+      `INTERFACE IA EXTENDS __SYSTEM.IQueryInterface
+METHOD GetA : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Base
+VAR_OUTPUT tag : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS FB_Base IMPLEMENTS IA
+METHOD GetA : INT
+GetA := 11;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Plain
+VAR_OUTPUT p : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR f : FB; a, none : IA; r : POINTER TO FB_Plain; pi, pn : POINTER TO INT; ok1, ok2, ok3 : BOOL; out : INT; END_VAR
+a := f;
+pn := ADR(out);
+ok1 := __QUERYPOINTER(a, r);
+ok2 := __QUERYPOINTER(a, pi);
+ok3 := __QUERYPOINTER(none, pn);
+out := 0;
+IF ok1 AND r = ADR(f) THEN out := out + 1; END_IF;
+IF ok2 AND pi = ADR(f) THEN out := out + 10; END_IF;
+IF NOT ok3 AND pn = 0 THEN out := out + 100; END_IF;
+END_PROGRAM`,
+      "s18h_query_pointee",
+      {
+        features: [
+          "+reference_to",
+          "+query_interface",
+          "+query_pointer",
+          "+interface_zero",
+        ],
+      },
+    );
+    expect(out).toBe("111");
   });
 });
