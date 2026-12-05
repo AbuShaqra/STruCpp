@@ -286,6 +286,10 @@ const NAMED_AT_POSITION = [
   /' is a REFERENCE TO: assigning /,
 ];
 
+/** Messages reported at a METHOD's name whose first quoted name is that METHOD. */
+const METHOD_AT_POSITION =
+  /^METHOD '([A-Za-z_][A-Za-z0-9_]*)'(?= of '[^'\n]*' (?:has the C\+\+ name|is named like its block))/;
+
 /** A line of a source and the offsets of each word in it, upper-cased, read once. */
 interface LineText {
   text: string;
@@ -435,10 +439,24 @@ export function respellDiagnostics(
         if (written !== undefined) extra.set(upper, written);
       }
     }
-    if (spellings === undefined && extra.size === 0) continue;
-    d.message = withDeclaredSpelling(d.message, {
-      get: (upper: string): string | null | undefined =>
-        extra.has(upper) ? extra.get(upper) : spellings?.get(upper),
-    });
+    if (spellings !== undefined || extra.size > 0) {
+      d.message = withDeclaredSpelling(d.message, {
+        get: (upper: string): string | null | undefined =>
+          extra.has(upper) ? extra.get(upper) : spellings?.get(upper),
+      });
+    }
+    // The METHOD as written at its declaration, though a library spells it otherwise
+    const method = METHOD_AT_POSITION.exec(d.message);
+    if (method !== null && lines !== undefined && file !== undefined) {
+      const written = writtenOnLine(
+        method[1]!.toUpperCase(),
+        lines.line(file, d.line),
+        d.column,
+        true,
+      );
+      if (written !== undefined) {
+        d.message = `METHOD '${written}'${d.message.slice(method[0].length)}`;
+      }
+    }
   }
 }
