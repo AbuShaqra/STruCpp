@@ -24,6 +24,12 @@ This file is the summary; that file is the detail.
   - **Toolkit:** R18 and R19 are merged as toolkit PR #71 (`dev` `131e656`), and this head is re-vendored
     there (`74773259`), so the bundled compiler supports `--test --json` and `--list-tests`. The toolkit's
     next release carries them; release only when the user asks. R19 needed no fork change.
+  - **Test-codegen fixes (2026-12-05, branch `bugfix/r18-test-codegen`, not merged):** a SETUP FB instance's
+    FB_init now runs in `setup()` (the struct declared the member with no init, so the references stayed
+    unbound and the first `Extend()` faulted), and a member path through a file-level global
+    (`GVL.machine.IsOn`) now reaches the class scope without symbol tables, so the property emits
+    `get_ISON()` instead of `UNIT.ISON`. `generateTestMain` takes `fbInit`, which the CLI fills from the
+    run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts`.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only
@@ -44,6 +50,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
+- **vitest's globalSetup fails to load on this Windows box.** `npx vitest run` dies in
+  `scripts/rebuild-libs.mjs` with "SyntaxError: Invalid or unexpected token" (CRLF checkout through
+  vite-node, Node 26); the script itself runs fine under `node`. Run it once by hand, then vitest with a
+  `--config` that omits `globalSetup` (the libraries in `libs/` are then current).
 - **Two g++ tests fail on this box on clean HEAD.** `tests/integration/runtime-signatures.test.ts` derives no
   signatures from g++ 15's candidate text, and the `STRUCPP_NO_BOUNDS_CHECK` case of `array-index-fault-e2e`
   aborts because this libstdc++ enforces `std::array` assertions (a trivial out-of-bounds program aborts too).
