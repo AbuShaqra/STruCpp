@@ -11,13 +11,13 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `849d342` (S20 items 8 and 9, #278); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `8958ea1` (S20 item 10, #280); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
-  - **Item 10 (code health), branch `bugfix/s20-code-health`, unmerged:** refactor only, output identical to
+  - **Item 10 (code health) merged (#280, `8958ea1`):** refactor only, output identical to
     `d1a5fb3`. One REF_TO output-capture check (`checkRefToOutputCapture`), `ReferenceShape.chain` typed
     `ReferenceKind[]`, `XWORD_NAMES`, `respellParameters` shared by library functions and methods, `testRunSummary`
     and `isTestBinaryRun` in `cli.ts`, 5 comments over 256 chars shortened. Only malformed input behaves differently:
