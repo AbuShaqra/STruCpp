@@ -9154,9 +9154,10 @@ export class TypeChecker {
       !interfaceIsQueryable(sourceDecl, this.ast!)
     ) {
       report(
-        `The source interface '${sourceItf}' of ${op} must EXTEND __SYSTEM.IQueryInterface`,
+        `The source interface '${sourceItf}' of ${op} must EXTEND __SYSTEM.IQueryInterface; TwinCAT XAE refuses the query`,
+        this.strict,
       );
-      return;
+      if (this.strict) return;
     }
     if (op === "__QUERYINTERFACE") {
       const destItf = this.queryInterfaceName(args[1]!.value, scope);
@@ -18681,8 +18682,21 @@ export class TypeChecker {
     if (!ADDRESS_VALUE_FUNCTIONS.has(name) && !conversion) return;
     if (expr.instance || !this.isStandardFunctionName(name)) return;
     const user = (n: string): boolean => this.findUserFunction(n) !== undefined;
+    // `SEL(g, p, ADR(x))`: the ADR stays a pointer beside a pointer input
+    const selection = name === "SEL" || name === "MUX";
+    const beside =
+      selection &&
+      stripEnEno([...expr.arguments])
+        .filter((a) => !a.isOutput)
+        .slice(1)
+        .some(
+          (a) => this.selectionPointerSignature(a.value, scope) !== undefined,
+        );
     for (const arg of stripEnEno([...expr.arguments])) {
       if (arg.isOutput) continue;
+      if (beside && this.selectionAddressSignature(arg.value) !== undefined) {
+        continue;
+      }
       if (
         addressSource(arg.value, user, this.isPointerRead) !== undefined ||
         // `TO_UDINT(p)`: a POINTER TO or REF_TO variable converts by its address
@@ -20867,6 +20881,7 @@ export class TypeChecker {
   /**
    * SEL and MUX of POINTER TO values: one type only. Same-type pointers build;
    * mixing pointer types (or a pointer and a value) has no C++ common type.
+   * `ADR(x)` beside a pointer is `POINTER TO` x's type.
    */
   private refuseMixedPointerSelection(
     expr: FunctionCallExpression,
@@ -20884,42 +20899,16 @@ export class TypeChecker {
       .slice(1)
       .map((a) => a.value);
     if (values.length < 2) return false;
-    // A selection of one pointer type builds; a value beside it or another
-    // pointer type has no C++ common type. Only direct variables are judged:
-    // an alias member/element may build and is left alone.
-    const signature = (value: Expression): string | undefined => {
-      let inner = value;
-      while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
-      if (inner.kind !== "VariableExpression") {
-        // A pointer offset (`p + 2`) is the pointer's type
-        const info = this.pointerOperandInfo(inner, scope);
-        return info.pointerish || info.chain.length > 0
-          ? info.targetSignature
-          : undefined;
-      }
-      if (
-        inner.fieldAccess.length > 0 ||
-        inner.subscripts.length > 0 ||
-        inner.isDereference ||
-        this.declaredVariableType(inner, scope) === undefined
-      ) {
-        return undefined;
-      }
-      const info = this.pointerOperandInfo(inner, scope);
-      const kind = info.chain[0];
-      const pointer =
-        kind === "pointer_to" ||
-        kind === "ref_to" ||
-        (kind === "reference_to" && info.chain.length > 1);
-      return pointer ? info.targetSignature : undefined;
-    };
-    const pointerSignatures = values.map(signature);
+    const pointerSignatures = values.map((v) =>
+      this.selectionPointerSignature(v, scope),
+    );
     const first = pointerSignatures.find((x) => x !== undefined);
     if (first === undefined) return false;
     // Name the value beside a pointer by its type
     const signatures = values.map(
       (value, i) =>
         pointerSignatures[i] ??
+        this.selectionAddressSignature(value) ??
         this.pointerOperandInfo(value, scope).signature ??
         "a value",
     );
@@ -20931,6 +20920,69 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
     return true;
+  }
+
+  /**
+   * The pointer type of a SEL/MUX input, or undefined for a value. Only direct
+   * variables are judged: an alias member/element may build and is left alone.
+   */
+  private selectionPointerSignature(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    if (inner.kind !== "VariableExpression") {
+      // A pointer offset (`p + 2`) is the pointer's type
+      const info = this.pointerOperandInfo(inner, scope);
+      return info.pointerish || info.chain.length > 0
+        ? info.targetSignature
+        : undefined;
+    }
+    if (
+      inner.fieldAccess.length > 0 ||
+      inner.subscripts.length > 0 ||
+      inner.isDereference ||
+      this.declaredVariableType(inner, scope) === undefined
+    ) {
+      return undefined;
+    }
+    const info = this.pointerOperandInfo(inner, scope);
+    const kind = info.chain[0];
+    const pointer =
+      kind === "pointer_to" ||
+      kind === "ref_to" ||
+      (kind === "reference_to" && info.chain.length > 1);
+    return pointer ? info.targetSignature : undefined;
+  }
+
+  /** `ADR(x)` of a direct elementary variable as `POINTER TO` its type, else undefined. */
+  private selectionAddressSignature(value: Expression): string | undefined {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind !== "FunctionCallExpression" ||
+      inner.instance !== undefined ||
+      inner.functionName.toUpperCase() !== "ADR" ||
+      this.findUserFunction("ADR") !== undefined
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno([...inner.arguments]);
+    const operand = args.length === 1 ? args[0]!.value : undefined;
+    const type = operand?.resolvedType;
+    if (
+      operand?.kind !== "VariableExpression" ||
+      operand.isDereference ||
+      type?.typeKind !== "elementary"
+    ) {
+      return undefined;
+    }
+    const name = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(typeNameUtil(type))),
+    ).toUpperCase();
+    return ELEMENTARY_TYPES[name] === undefined || /STRING/.test(name)
+      ? undefined
+      : `POINTER TO ${name}`;
   }
 
   /**
