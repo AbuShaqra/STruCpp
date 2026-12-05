@@ -122,6 +122,15 @@ This file is the summary; that file is the detail.
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
     then g++ "redefinition of DIV_").
+  - **Item 8 (`sameReferenceShape` argument order; branch `bugfix/s20-ref-shape`): not a bug.** With
+    `allowDerived = false` the check is symmetric, so the order at the function/method output site did not matter;
+    it is now `(target, value)` as elsewhere, with a comment. The two sites differ on derived FBs on purpose: a
+    function or method output binds by C++ reference (`IEC_REF_TO<FDER>&`), so a base FB's REF_TO fails g++ ("invalid
+    initialization of reference of type 'IEC_REF_TO<FDER>&' from … IEC_REF_TO<FBASE>") and stays refused; an FB output
+    is copied after the call, so a base REF_TO takes it, as `rb := rd` does. Tests:
+    `tests/semantic/s20-ref-output-shape.test.ts`, g++ `tests/integration/s20-ref-output-e2e.test.ts`. Found on the
+    way (item 28, open): `REF(THIS^)` is a parse error ("Unexpected `THIS` after `(`"), and `o := ADR(THIS^)` into a
+    `REF_TO FDer` output reads "Cannot assign __XWORD to FDer".
   - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
     field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
