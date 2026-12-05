@@ -1482,7 +1482,7 @@ export class CodeGenerator {
     // Elementary types: use the canonical IECVar alias map so names whose
     // wrapper isn't simply `IEC_<NAME>` (e.g. __XWORD → IEC_XWORD) resolve
     // correctly; all standard types map to `IEC_<NAME>` as before.
-    return IEC_TO_CPP_VAR_TYPE[typeName.toUpperCase()] ?? `IEC_${typeName}`;
+    return this.iecValueType(typeName);
   }
 
   /**
@@ -12340,8 +12340,18 @@ export class CodeGenerator {
     // Infer types for all arguments; a generic result left unrefined (ANY)
     // names no C++ type.
     const argTypes: (string | undefined)[] = argExprs.map((a) => {
+      // An address lowered to its integer value takes that type
+      if (a.value.addressInto !== undefined) return a.value.addressInto;
       const t = this.inferExprType(a.value);
       return t !== undefined && t.startsWith("ANY") ? undefined : t;
+    });
+
+    // A lowered address is a raw integer: as the IECVar its type names, T deduces
+    argExprs.forEach((a, i) => {
+      const into = a.value.addressInto;
+      if (into !== undefined && args[i] !== undefined) {
+        args[i] = `static_cast<${this.iecValueType(into)}>(${args[i]})`;
+      }
     });
 
     // Separate variable types from literal types

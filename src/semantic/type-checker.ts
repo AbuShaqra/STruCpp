@@ -841,6 +841,21 @@ const ADDRESS_VALUE_FUNCTIONS: ReadonlySet<string> = new Set([
   "SHR",
   "ROL",
   "ROR",
+  "AND",
+  "OR",
+  "XOR",
+  "NOT",
+  "ADD",
+  "SUB",
+  "MUL",
+  "DIV",
+  "MOD",
+  "EQ",
+  "NE",
+  "GT",
+  "GE",
+  "LT",
+  "LE",
 ]);
 
 const COMPARISON_OPS: ReadonlySet<string> = new Set([
@@ -18598,9 +18613,9 @@ export class TypeChecker {
   }
 
   /**
-   * `MAX(ADR(x), 0)`, `SHL(ADR(x), 1)`, `TO_UDINT(ADR(x))`, `TO_LWORD(p)`: an
-   * address operand of a standard selection, shift or conversion function is
-   * its integer value.
+   * `MAX(ADR(x), 0)`, `SHL(ADR(x), 1)`, `AND(ADR(x), m)`, `TO_UDINT(ADR(x))`,
+   * `TO_LWORD(p)`: an address operand of a standard selection, shift, bitwise,
+   * arithmetic, comparison or conversion function is its integer value.
    */
   private markAddressValueArguments(
     expr: FunctionCallExpression,

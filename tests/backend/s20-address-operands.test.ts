@@ -27,6 +27,8 @@ describe("S20: address operands of standard functions", () => {
     "lw := SHL(ADR(x), 1);",
     "lw := ROR(ADR(x), 1);",
     "u := TO_UDINT(ADR(x));",
+    "lw := AND(ADR(x), 16#FF);",
+    "lw := ADD(ADR(x), 1);",
   ])("%s passes the address's integer value", (body) => {
     expect(cpp(body)).toContain(
       "static_cast<XWORD_t>(strucpp::address_bits(&(X)))",
