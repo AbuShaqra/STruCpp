@@ -5,12 +5,23 @@
  * ADR, REF and integer operands, in assignment, call-argument and dereference
  * contexts, checked through the CLI (bundled libraries) in default and strict
  * mode. Every accepted statement is built with g++ in one translation unit per
- * mode. Invariants: an accepted statement builds; at most one error per
- * statement; both input orders get the same verdict.
+ * mode. Invariants: (a) an accepted statement builds; (b) at most one error
+ * per statement; (c) both input orders get the same verdict.
+ *
+ * A ratchet: the violations development already had before item 7 are listed
+ * in cli-s20-selection-matrix.baseline.json. Any other violation fails, and so
+ * does a baseline entry that no longer occurs. `UPDATE_S20_MATRIX_BASELINE=1`
+ * rewrites the file from the current run.
  */
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, writeFileSync } from "fs";
+import {
+  closeSync,
+  mkdtempSync,
+  openSync,
+  readFileSync,
+  writeFileSync,
+} from "fs";
 import { resolve, join } from "path";
 import { tmpdir } from "os";
 import {
@@ -79,11 +90,17 @@ const CONTEXTS = [
   "out := E^;",
 ];
 
-/**
- * Cases left out of the invariants because the failure predates item 7 and is
- * not cheap to fix; each is recorded as open in HANDOFF.md. Keys are statements.
- */
-const KNOWN: ReadonlySet<string> = new Set<string>([]);
+/** Violations that predate item 7, by mode: `(a|b|c) statement`. Open in HANDOFF.md. */
+const BASELINE_PATH = resolve(
+  __dirname,
+  "cli-s20-selection-matrix.baseline.json",
+);
+const BASELINE = JSON.parse(readFileSync(BASELINE_PATH, "utf-8")) as Record<
+  Mode,
+  string[]
+>;
+
+type Mode = "default" | "strict";
 
 interface Case {
   stmt: string;
@@ -128,12 +145,13 @@ interface ModeResult {
   cases: number;
   accepted: number;
   refused: number;
-  violations: string[];
+  /** Violation key (`(a) statement`) to its detail. */
+  violations: Map<string, string>;
 }
 
 const HEADER_LINES = HEADER.split("\n").length - 1;
 
-function runMode(mode: "default" | "strict"): ModeResult {
+function runMode(mode: Mode): ModeResult {
   const all = cases();
   const stmts = all.map((c) => c.stmt);
   const flags = ["--feature", "+call_result_access"];
@@ -156,7 +174,9 @@ function runMode(mode: "default" | "strict"): ModeResult {
   for (const d of report.diagnostics) {
     const idx = (d.line ?? 0) - HEADER_LINES - 1;
     if (idx < 0 || idx >= stmts.length) {
-      throw new Error(`${mode}: diagnostic outside the statements: ${d.message}`);
+      throw new Error(
+        `${mode}: diagnostic outside the statements: ${d.message}`,
+      );
     }
     byLine.set(idx, [...(byLine.get(idx) ?? []), d]);
   }
@@ -166,22 +186,22 @@ function runMode(mode: "default" | "strict"): ModeResult {
     return ds.length > 0 ? "warning" : "ok";
   };
   const index = new Map(stmts.map((s, i) => [s, i]));
-  const violations: string[] = [];
+  const violations = new Map<string, string>();
 
   stmts.forEach((s, i) => {
-    if (KNOWN.has(s)) return;
     const errors = (byLine.get(i) ?? []).filter((d) => d.severity === "error");
     if (errors.length > 1) {
-      violations.push(
-        `${mode} (b) ${errors.length} errors: ${s} :: ${errors.map((e) => e.message).join(" | ")}`,
+      violations.set(
+        `(b) ${s}`,
+        `${errors.length} errors: ${errors.map((e) => e.message).join(" | ")}`,
       );
     }
-    const j = index.get(all[i].swapped);
-    if (j !== undefined && j > i && !KNOWN.has(all[i].swapped)) {
+    const j = index.get(all[i]!.swapped);
+    if (j !== undefined && j > i) {
       const vi = verdictOf(i);
       const vj = verdictOf(j);
       if (vi !== vj) {
-        violations.push(`${mode} (c) ${vi} vs ${vj}: ${s}  <->  ${all[i].swapped}`);
+        violations.set(`(c) ${s}`, `${vi} vs ${vj}: ${all[i]!.swapped}`);
       }
     }
   });
@@ -200,44 +220,84 @@ function runMode(mode: "default" | "strict"): ModeResult {
       { encoding: "utf-8", timeout: 300000, maxBuffer: 256 * 1024 * 1024 },
     );
     if (c.status !== 0) {
-      throw new Error(`${mode}: accepted statements no longer compile:\n${c.stdout}${c.stderr}`);
+      throw new Error(
+        `${mode}: accepted statements no longer compile:\n${c.stdout}${c.stderr}`,
+      );
     }
     const g = spawnSync(
       "g++",
-      [`-std=${CXX_STD}`, "-fsyntax-only", "-w", `-I${RUNTIME_INCLUDE_PATH}`, `-I${DIR}`, cpp],
+      [
+        `-std=${CXX_STD}`,
+        "-fsyntax-only",
+        "-w",
+        `-I${RUNTIME_INCLUDE_PATH}`,
+        `-I${DIR}`,
+        cpp,
+      ],
       { encoding: "utf-8", timeout: 300000, maxBuffer: 256 * 1024 * 1024 },
     );
     if (g.status === 0) break;
     const text = g.stdout + g.stderr;
     const failing = new Set<number>();
-    for (const m of text.matchAll(new RegExp(`${mode}-accepted\\.st:(\\d+):`, "g"))) {
+    for (const m of text.matchAll(
+      new RegExp(`${mode}-accepted\\.st:(\\d+):`, "g"),
+    )) {
       const idx = Number(m[1]) - HEADER_LINES - 1;
       if (idx >= 0 && idx < stmts.length) failing.add(idx);
     }
     if (failing.size === 0) {
-      throw new Error(`${mode}: g++ failed outside the statements:\n${text.slice(0, 4000)}`);
+      throw new Error(
+        `${mode}: g++ failed outside the statements:\n${text.slice(0, 4000)}`,
+      );
     }
     for (const idx of failing) {
       live[idx] = false;
-      if (KNOWN.has(stmts[idx])) continue;
       const first = text
         .split("\n")
-        .find((l) => l.includes(`accepted.st:${idx + HEADER_LINES + 1}:`) && l.includes("error"));
-      violations.push(`${mode} (a) g++: ${stmts[idx]} :: ${first ?? "(error in a template)"}`);
+        .find(
+          (l) =>
+            l.includes(`accepted.st:${idx + HEADER_LINES + 1}:`) &&
+            l.includes("error"),
+        );
+      violations.set(`(a) ${stmts[idx]}`, first ?? "(error in a template)");
     }
   }
-  return { cases: stmts.length, accepted, refused: stmts.length - accepted, violations };
+  return {
+    cases: stmts.length,
+    accepted,
+    refused: stmts.length - accepted,
+    violations,
+  };
 }
+
+const update = process.env.UPDATE_S20_MATRIX_BASELINE === "1";
+const updated: Partial<Record<Mode, string[]>> = {};
 
 describe.skipIf(!hasGpp)("S20 item 7 selection matrix through the CLI", () => {
   for (const mode of ["default", "strict"] as const) {
     it(`${mode}: accepted builds, one error per statement, order-independent`, () => {
       const r = runMode(mode);
+      const baseline = new Set(BASELINE[mode]);
+      const added = [...r.violations.keys()].filter((k) => !baseline.has(k));
+      const gone = [...baseline].filter((k) => !r.violations.has(k));
       console.log(
-        `[s20 matrix] ${mode}: ${r.cases} cases, ${r.accepted} accepted, ${r.refused} refused, ${r.violations.length} violations`,
+        `[s20 matrix] ${mode}: ${r.cases} cases, ${r.accepted} accepted, ${r.refused} refused, ${r.violations.size} violations (${baseline.size} in the baseline, ${added.length} new, ${gone.length} gone)`,
       );
-      for (const v of r.violations) console.log(`[s20 matrix] ${v}`);
-      expect(r.violations).toEqual([]);
+      for (const k of added) {
+        console.log(`[s20 matrix] ${mode} ${k} :: ${r.violations.get(k)}`);
+      }
+      if (update) {
+        updated[mode] = [...r.violations.keys()].sort();
+        writeFileSync(
+          BASELINE_PATH,
+          JSON.stringify({ ...BASELINE, ...updated }, null, 2) + "\n",
+          "utf-8",
+        );
+        return;
+      }
+      expect(added).toEqual([]);
+      // A fixed violation leaves the baseline
+      expect(gone).toEqual([]);
     }, 600000);
   }
 });

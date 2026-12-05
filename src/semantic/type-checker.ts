@@ -700,6 +700,20 @@ function referenceShapeOf(type: AccessType): ReferenceShape | undefined {
   };
 }
 
+/** `ADR(px^)`, `ADR(pp^.x)`: an ADR whose operand is reached through a dereference. */
+function adrThroughDereference(value: Expression): boolean {
+  const call = unparenthesized(value);
+  if (call.kind !== "FunctionCallExpression") return false;
+  const operand = stripEnEno([...call.arguments])[0]?.value;
+  if (operand === undefined) return false;
+  const inner = unparenthesized(operand);
+  return (
+    inner.kind === "VariableExpression" &&
+    (inner.isDereference ||
+      (inner.accessChain?.some((step) => step.kind === "dereference") ?? false))
+  );
+}
+
 /** Standard functions comparing or selecting their arguments, by leading arguments to skip. */
 const CHAR_COMPARE_FUNCTIONS: ReadonlyMap<string, number> = new Map([
   ["MAX", 0],
@@ -4306,9 +4320,20 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    return this.selectedPointerType(
+      stripEnEno([...call.arguments]).slice(1),
+      scope,
+    );
+  }
+
+  /** The pointer or REF_TO type SEL/MUX `inputs` select (a REF_TO input's first). */
+  private selectedPointerType(
+    inputs: readonly Argument[],
+    scope: Scope,
+  ): AccessType | undefined {
     const userAdr = this.findUserFunction("ADR") !== undefined;
     let pointer: AccessType | undefined;
-    for (const arg of stripEnEno([...call.arguments]).slice(1)) {
+    for (const arg of inputs) {
       if (arg.isOutput || isAdrCall(arg.value, userAdr)) continue;
       if (
         unparenthesized(arg.value).kind !== "RefExpression" &&
@@ -12101,7 +12126,13 @@ export class TypeChecker {
       return true;
     }
     if (chainError !== undefined) return true;
-    const source = addressSource(value, user, this.isPointerRead);
+    // `lw := SEL(g, r, ADR(x))`: the selected pointer or REF_TO, not the ADR
+    const selectionScope = scope ?? assignmentScope;
+    const source =
+      selectionScope !== undefined &&
+      this.selectionResultAccessType(top, selectionScope) !== undefined
+        ? undefined
+        : addressSource(value, user, this.isPointerRead);
     if (source === undefined) {
       return (
         this.checkPointerValueStore(typeName, value, scope, assignmentScope) ||
@@ -18810,6 +18841,14 @@ export class TypeChecker {
       }
       // One error for a selection already refused
       if (this.refusedSelections.has(unparenthesized(arg.value))) return;
+      // A pointer or REF_TO selection is checked as a reference value
+      if (
+        this.selectionResultAccessType(unparenthesized(arg.value), scope) !==
+          undefined &&
+        level === "ref_to"
+      ) {
+        return;
+      }
       if (level !== "ref_to") {
         const ref = this.refToValueText(arg.value, scope);
         if (ref !== undefined) {
@@ -19160,6 +19199,10 @@ export class TypeChecker {
     scope: Scope,
   ): string | undefined {
     if (this.isAddressArgument(value, scope)) return undefined;
+    // A pointer or REF_TO selection is typed by its target, not an integer
+    if (this.selectionResultAccessType(unparenthesized(value), scope)) {
+      return undefined;
+    }
     if (!this.isIntegerValue(value, scope)) {
       let v = value;
       while (v.kind === "ParenthesizedExpression") v = v.expression;
@@ -19410,8 +19453,11 @@ export class TypeChecker {
       this.findUserFunction("ADR") === undefined
         ? stripEnEno(inner.arguments)[0]?.value
         : undefined;
-    // `ADR(x) ± n` names the same variable as `ADR(x)`
-    if (adrOperand === undefined) {
+    // `ADR(x) ± n` names the same variable as `ADR(x)`; a selection is its pointer
+    if (
+      adrOperand === undefined &&
+      this.selectionResultAccessType(inner, scope) === undefined
+    ) {
       const user = (name: string): boolean =>
         this.findUserFunction(name) !== undefined;
       const source = addressSource(inner, user, this.isPointerRead);
@@ -20603,17 +20649,11 @@ export class TypeChecker {
     values: Argument[],
     scope: Scope,
   ): IECType | undefined {
-    // `SEL(g, p, ADR(x))`: a pointer's type, which ADR's `__XWORD` is not
-    const userAdr = this.findUserFunction("ADR") !== undefined;
-    if (values.some((a) => isAdrCall(a.value, userAdr))) {
-      const pointer = values.find(
-        (a) =>
-          !isAdrCall(a.value, userAdr) &&
-          this.selectionPointerSignature(a.value, scope) !== undefined,
-      );
-      if (pointer?.value.resolvedType !== undefined) {
-        return pointer.value.resolvedType;
-      }
+    // `SEL(g, p, ADR(x))`: typed as `p` is, by its target, whatever the order
+    const selected = this.selectedPointerType(values, scope);
+    if (selected !== undefined && accessLevels(selected).length === 1) {
+      const target = this.resolveNamedType(selected.name);
+      if (target !== undefined) return target;
     }
     const types = values.map((a) => a.value.resolvedType);
     // Strings and characters keep their own rules (checkCharStdArguments)
@@ -21094,7 +21134,9 @@ export class TypeChecker {
         (x, i) =>
           x === refTo ||
           (isAdrCall(values[i]!, this.findUserFunction("ADR") !== undefined) &&
-            x === `POINTER TO ${refTo.slice("REF_TO ".length)}`),
+            x === `POINTER TO ${refTo.slice("REF_TO ".length)}` &&
+            // `ADR(px^)` is a raw address C++ does not convert to a REF_TO
+            !adrThroughDereference(values[i]!)),
       )
     ) {
       const message = `'${nameUpper}' mixes ${signatures.join(" and ")} through ADR; the selection is a ${refTo}`;
