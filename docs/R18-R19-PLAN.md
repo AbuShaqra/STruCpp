@@ -6,34 +6,45 @@ Companion to the toolkit plans in `tc-plc-toolkit/docs/superpowers/specs/2026-12
 ## R18 — what the fork must add
 
 ### 1. Machine-readable test results: `--test --json`
-- One JSON document on stdout, no human text; diagnostics on stderr. No ANSI, stable ordering
-  (test-file order, TEST declaration order), UTF-8.
-- Schema (`schemaVersion: 1`):
+- One JSON document on stdout, no human text; the compiler's own messages on stderr. No ANSI, stable ordering
+  (test-file order, TEST declaration order), UTF-8. This section describes the shipped shape (aligned with the
+  output on 2026-12-05, user decision: the plan follows the output, which TC Toolkit already reads).
+- Schema (`version: 2`; `diagnostics` is always present, empty on a clean run):
   ```json
   {
-    "schemaVersion": 1,
+    "version": 2,
     "files": [{
       "path": "Tests/Counter.test.st",
       "tests": [{
         "name": "counts each call",
         "line": 6,
-        "status": "passed | failed | skipped | faulted",
+        "status": "passed | failed | faulted",
         "durationMs": 0,
-        "failures": [{ "line": 9, "message": "...", "assertion": "ASSERT_EQ(c.count, 2)" }]
+        "failures": [{ "line": 9, "message": "c.Count expected 2, got 1", "assertion": "ASSERT_EQ" }]
       }]
     }],
     "diagnostics": [{ "file": "src.st", "line": 3, "column": 5, "severity": "error", "message": "..." }],
     "summary": { "files": 1, "tests": 2, "passed": 1, "failed": 1, "skipped": 0, "faulted": 0 }
   }
   ```
-- Exit codes: `0` all passed (skips allowed), `1` a test failed or faulted, `2` compile/usage/link failure.
-- `durationMs` whole milliseconds; a run-time fault is `faulted` with the fault message and the TEST line.
+- `assertion` is the check's kind: `ASSERT_EQ`, `ASSERT_TRUE`, … as written, `ASSERT_TRUE` for a STRUCT
+  `ASSERT_EQ`/`ASSERT_NEQ` and for `MOCK_VERIFY_CALLED`, `ASSERT_EQ` for `MOCK_VERIFY_CALL_COUNT`, `EXCEPTION` for a
+  run-time fault. The operands are in `message`, spelled as written in the test file without its comments.
+- `durationMs` is `0` (not measured); `skipped` is counted but no test is skipped today.
+- Exit codes: `0` all passed, `1` a test failed or faulted, `2` compile/usage/link failure (then `files` is empty and
+  `diagnostics` says why).
+- A run-time fault is `faulted`, its failure's `line` the faulting statement, its message the fault text with its
+  site: `Division by zero in TEST, line 8, task TEST 'counts'` in a TEST body (`in SETUP`/`in TEARDOWN` in those),
+  where `line` is a line of the test file; or the POU (`in COUNTER, line 3`) in code the test calls, where `line`
+  is a line of that POU's source file, not of the test file. A TEST whose body and TEARDOWN both fault reports the
+  TEARDOWN's fault only.
 - The generated C++ test runner already knows every test and assertion location (`src/testing`, the CLI test
   path `runTestMode`); JSON emission is a reporting change, not a new runner.
 
 ### 2. Discovery: `--list-tests --json`
-- Parse and validate the given test files and sources without g++ or execution; same schema shape, tests without
-  status/duration, plus `diagnostics`.
+- Parse and validate the given test files and sources without g++ or execution; the same document with tests
+  holding only `name` and `line`, `diagnostics` (empty when the files check), and `summary` with `files` and
+  `tests` only.
 - Works with no C++ toolchain; exit `0` when the files parse, `2` on errors. This is what the toolkit's Test
   Explorer calls on open and on change.
 

@@ -12,6 +12,7 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
+import type { SourceSpan } from "../types.js";
 import { globalCppName, withGlobalCppNames } from "./global-naming.js";
 import {
   archivesWithCppNames,
@@ -337,6 +338,7 @@ function emitTestMain(
         testCodegen,
         testFile.fileName,
         astFunctionMap,
+        testFile.source,
       );
       const structCode = gen.generateSetupStruct(
         setupStructName,
@@ -354,6 +356,7 @@ function emitTestMain(
         testCodegen,
         testFile.fileName,
         astFunctionMap,
+        testFile.source,
       );
       const code = gen.generateTestFunction(
         funcName,
@@ -469,14 +472,18 @@ class TestFunctionGenerator {
   private returnValueCpp = " true";
   /** Names of variables from SETUP block (need s. prefix for mock paths) */
   private setupVarNames: Set<string> | undefined;
+  /** The test file's parsed text, by line: spells an assertion's operands as written. */
+  private readonly sourceLines: readonly string[] | undefined;
 
   constructor(
     testCodegen: TestCodeGenerator,
     fileName: string,
     astFunctionMap?: Map<string, FunctionDeclaration>,
+    source?: string,
   ) {
     this.testCodegen = testCodegen;
     this.fileName = fileName;
+    this.sourceLines = source?.split(/\r\n|\r|\n/);
     this.astFunctionMap =
       astFunctionMap ?? new Map<string, FunctionDeclaration>();
   }
@@ -561,9 +568,10 @@ class TestFunctionGenerator {
     }
     const savedIndent = this.indent;
     this.indent = "        ";
-    for (const stmt of setup?.body ?? []) {
-      this.generateTestStatement(lines, stmt);
-    }
+    this.testCodegen.withTestFaultSite("SETUP", () => {
+      for (const stmt of setup?.body ?? [])
+        this.generateTestStatement(lines, stmt);
+    });
     lines.push("        return true;");
     this.indent = savedIndent;
     lines.push("    }");
@@ -574,9 +582,10 @@ class TestFunctionGenerator {
     lines.push("        (void)ctx;");
     if (teardown) {
       this.indent = "        ";
-      for (const stmt of teardown.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite("TEARDOWN", () => {
+        for (const stmt of teardown.body)
+          this.generateTestStatement(lines, stmt);
+      });
       this.indent = savedIndent;
     }
     lines.push("        return true;");
@@ -681,9 +690,9 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}try { __passed = [&]() -> bool {`);
       const savedIndent = this.indent;
       this.indent += "    ";
-      for (const stmt of tc.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite("TEST", () => {
+        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+      });
       lines.push(`${this.indent}return true;`);
       this.indent = savedIndent;
       lines.push(
@@ -693,9 +702,9 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}return __passed && __torn_down;`);
     } else {
       // No teardown: generate body directly with early returns
-      for (const stmt of tc.body) {
-        this.generateTestStatement(lines, stmt);
-      }
+      this.testCodegen.withTestFaultSite("TEST", () => {
+        for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
+      });
       lines.push(`${this.indent}return true;`);
     }
     this.testCodegen.setReturnValue(undefined);
@@ -864,7 +873,7 @@ class TestFunctionGenerator {
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     lines.push(
-      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(stmt.instancePath.join("."))})", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
     );
   }
 
@@ -877,7 +886,7 @@ class TestFunctionGenerator {
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(stmt.instancePath.join("."))} call count", "${escapeString(expected)}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expected)}", ${line})) return false;`,
     );
   }
 
@@ -1011,6 +1020,49 @@ class TestFunctionGenerator {
    * Used for assertion failure messages (NOT for C++ generation).
    */
   private expressionToString(expr: Expression): string {
+    return this.writtenText(expr) ?? this.rebuiltText(expr);
+  }
+
+  /** An instance path as written in `stmt`, else joined from the AST's upper-case names. */
+  private writtenPath(
+    path: readonly string[],
+    stmt: { sourceSpan: SourceSpan },
+  ): string {
+    const joined = path.join(".");
+    const text = this.writtenText(stmt);
+    if (text === undefined) return joined;
+    const pattern = path
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s*\\.\\s*");
+    const found = new RegExp(
+      `(?<![A-Za-z0-9_])${pattern}(?![A-Za-z0-9_])`,
+      "i",
+    ).exec(text);
+    return found === null ? joined : found[0].replace(/\s+/g, "");
+  }
+
+  /** The text of `node` as written in the test file, comments dropped and whitespace runs as one space. */
+  private writtenText(node: { sourceSpan?: SourceSpan }): string | undefined {
+    const span = node.sourceSpan;
+    const lines = this.sourceLines;
+    if (lines === undefined || span === undefined) return undefined;
+    const { startLine, startCol, endLine, endCol } = span;
+    if (startLine < 1 || endLine < startLine || endLine > lines.length) {
+      return undefined;
+    }
+    const parts: string[] = [];
+    for (let n = startLine; n <= endLine; n++) {
+      const line = lines[n - 1]!;
+      const from = n === startLine ? startCol - 1 : 0;
+      const to = n === endLine ? endCol : line.length;
+      parts.push(line.slice(from, to));
+    }
+    const text = withoutComments(parts.join("\n")).replace(/\s+/g, " ").trim();
+    return text === "" ? undefined : text;
+  }
+
+  /** `expr` rebuilt from the AST, which spells names upper-case. */
+  private rebuiltText(expr: Expression): string {
     switch (expr.kind) {
       case "VariableExpression": {
         let result = expr.name;
@@ -1039,6 +1091,51 @@ class TestFunctionGenerator {
         return "?";
     }
   }
+}
+
+/**
+ * `text` with its ST comments (parenthesis-star, nested as the lexer nests
+ * them, and `//` to the end of the line) replaced by a space; string literals
+ * are kept whole.
+ */
+function withoutComments(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i]!;
+    const two = text.slice(i, i + 2);
+    if (c === "'" || c === '"') {
+      // A literal up to its closing quote; `$` escapes the next character
+      let j = i + 1;
+      while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (two === "(*") {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        const pair = text.slice(i, i + 2);
+        if (pair === "(*") {
+          depth++;
+          i += 2;
+        } else if (pair === "*)") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += " ";
+    } else if (two === "//") {
+      const end = text.indexOf("\n", i);
+      i = end < 0 ? text.length : end;
+      out += " ";
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
 /**

@@ -1155,6 +1155,35 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   };
 }
 
+/** One `--test --json` / `--list-tests --json` document; `diagnostics` is always present. */
+interface TestJsonDiagnostic {
+  file?: string | null;
+  line?: number;
+  column?: number;
+  severity: string;
+  message: string;
+}
+
+const NO_TESTS = {
+  files: 0,
+  tests: 0,
+  passed: 0,
+  failed: 0,
+  skipped: 0,
+  faulted: 0,
+};
+
+/** Print the JSON report of a test or list run (schema version 2). */
+function printTestJson(
+  files: readonly object[],
+  diagnostics: readonly TestJsonDiagnostic[],
+  summary: object,
+): void {
+  console.log(
+    JSON.stringify({ version: 2, files, diagnostics, summary }, null, 2),
+  );
+}
+
 /** A test/list mode failure: diagnostics on stderr (text) or one document (JSON), exit 2. */
 function failTestMode(
   options: CLIOptions,
@@ -1163,41 +1192,18 @@ function failTestMode(
   sources: DiagnosticSource[] = [],
 ): never {
   if (options.json) {
-    console.log(
-      JSON.stringify(
-        {
-          version: 2,
-          files: [],
-          diagnostics:
-            errors.length > 0
-              ? errors.map((e) => ({
-                  file: e.file ?? null,
-                  line: e.line ?? 0,
-                  column: e.column ?? 1,
-                  severity: e.severity,
-                  message: e.message,
-                }))
-              : [
-                  {
-                    file: null,
-                    line: 0,
-                    column: 1,
-                    severity: "error",
-                    message,
-                  },
-                ],
-          summary: {
-            files: 0,
-            tests: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-            faulted: 0,
-          },
-        },
-        null,
-        2,
-      ),
+    printTestJson(
+      [],
+      errors.length > 0
+        ? errors.map((e) => ({
+            file: e.file ?? null,
+            line: e.line ?? 0,
+            column: e.column ?? 1,
+            severity: e.severity,
+            message: e.message,
+          }))
+        : [{ file: null, line: 0, column: 1, severity: "error", message }],
+      NO_TESTS,
     );
   } else {
     console.error(message);
@@ -1236,29 +1242,10 @@ function testJsonReport(
     }
   }
   if (runs.length === 0) {
-    console.log(
-      JSON.stringify(
-        {
-          version: 2,
-          files: [],
-          diagnostics: [
-            {
-              severity: "error",
-              message: "the test runner produced no report",
-            },
-          ],
-          summary: {
-            files: 0,
-            tests: 0,
-            passed: 0,
-            failed: 0,
-            skipped: 0,
-            faulted: 0,
-          },
-        },
-        null,
-        2,
-      ),
+    printTestJson(
+      [],
+      [{ severity: "error", message: "the test runner produced no report" }],
+      NO_TESTS,
     );
     return false;
   }
@@ -1288,24 +1275,14 @@ function testJsonReport(
   const all = files.flatMap((f) => f.tests);
   const count = (status: string): number =>
     all.filter((t) => t.status === status).length;
-  console.log(
-    JSON.stringify(
-      {
-        version: 2,
-        files,
-        summary: {
-          files: files.length,
-          tests: all.length,
-          passed: count("passed"),
-          failed: count("failed"),
-          skipped: count("skipped"),
-          faulted: count("faulted"),
-        },
-      },
-      null,
-      2,
-    ),
-  );
+  printTestJson(files, [], {
+    files: files.length,
+    tests: all.length,
+    passed: count("passed"),
+    failed: count("failed"),
+    skipped: count("skipped"),
+    faulted: count("faulted"),
+  });
   return true;
 }
 
@@ -1320,20 +1297,10 @@ function runListTestsMode(options: CLIOptions): void {
     })),
   }));
   if (options.json) {
-    console.log(
-      JSON.stringify(
-        {
-          version: 2,
-          files,
-          summary: {
-            files: files.length,
-            tests: files.reduce((n, f) => n + f.tests.length, 0),
-          },
-        },
-        null,
-        2,
-      ),
-    );
+    printTestJson(files, [], {
+      files: files.length,
+      tests: files.reduce((n, f) => n + f.tests.length, 0),
+    });
     return;
   }
   for (const file of files) {
@@ -1388,29 +1355,15 @@ function runTestMode(options: CLIOptions): void {
     exitCode = outcome.exitCode;
     if (options.json) {
       if (!outcome.built) {
-        console.log(
-          JSON.stringify(
+        printTestJson(
+          [],
+          [
             {
-              version: 2,
-              files: [],
-              diagnostics: [
-                {
-                  severity: "error",
-                  message: "the test build or run failed; see stderr",
-                },
-              ],
-              summary: {
-                files: 0,
-                tests: 0,
-                passed: 0,
-                failed: 0,
-                skipped: 0,
-                faulted: 0,
-              },
+              severity: "error",
+              message: "the test build or run failed; see stderr",
             },
-            null,
-            2,
-          ),
+          ],
+          NO_TESTS,
         );
         exitCode = 2;
       } else if (!testJsonReport(testFiles, outcome.stdout)) {
