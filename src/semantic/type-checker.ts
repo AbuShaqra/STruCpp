@@ -9183,8 +9183,7 @@ export class TypeChecker {
   /** The pointee of a `__QUERYPOINTER` destination as the source declares it. */
   private queryPointeeSpelling(dest: AccessType): string {
     const depth = dest.referenceChain?.length ?? 1;
-    const prefix =
-      dest.referenceKind === "ref_to" ? "REF_TO " : "POINTER TO ";
+    const prefix = dest.referenceKind === "ref_to" ? "REF_TO " : "POINTER TO ";
     const inner = dest.arrayDimensions === undefined ? dest.name : "ARRAY";
     return depth > 1 ? prefix.repeat(depth - 1) + inner : inner;
   }

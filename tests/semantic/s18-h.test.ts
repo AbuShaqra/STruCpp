@@ -369,7 +369,10 @@ END_PROGRAM`,
   });
 
   it("warns on a pointee that is no function block, an error under --strict", () => {
-    const src = pointerOnly("pi : POINTER TO INT;", "ok := __QUERYPOINTER(a, pi);");
+    const src = pointerOnly(
+      "pi : POINTER TO INT;",
+      "ok := __QUERYPOINTER(a, pi);",
+    );
     const message =
       "The destination 'INT' of __QUERYPOINTER is no FUNCTION_BLOCK that implements 'IA' or a base of one; the query returns TRUE with a pointer of that type to the instance";
     const byDefault = compile(src, { features: QUERY_FEATURES });
