@@ -323,17 +323,21 @@ END_PROGRAM`,
     ]);
   });
 
-  it("refuses a source that does not extend the marker", () => {
-    const r = compile(
-      QUERY.replace(
-        "ok := __QUERYINTERFACE(a, b);",
-        "ok := __QUERYINTERFACE(plain, b);",
+  it("warns for a source that does not extend the marker, an error under --strict", () => {
+    const src = QUERY.replace(
+      "ok := __QUERYINTERFACE(a, b);",
+      "ok := __QUERYINTERFACE(plain, b);",
+    );
+    const message =
+      "The source interface 'IPlain' of __QUERYINTERFACE must EXTEND __SYSTEM.IQueryInterface; TwinCAT XAE refuses the query";
+    const byDefault = compile(src, { features: QUERY_FEATURES });
+    expect(byDefault.errors).toEqual([]);
+    expect(byDefault.warnings.map((w) => w.message)).toEqual([message]);
+    expect(
+      compile(src, { features: QUERY_FEATURES, strict: true }).errors.map(
+        (e) => e.message,
       ),
-      { features: QUERY_FEATURES },
-    );
-    expect(r.errors.map((e) => e.message)).toContain(
-      "The source interface 'IPlain' of __QUERYINTERFACE must EXTEND __SYSTEM.IQueryInterface",
-    );
+    ).toEqual([message]);
   });
 
   it("warns for a destination that does not extend the marker, an error under --strict", () => {
