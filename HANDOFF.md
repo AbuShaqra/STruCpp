@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `048feee` (S20 item 4, #270); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `f301154` (S20 item 5, #272); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -39,28 +39,27 @@ This file is the summary; that file is the detail.
     (`writtenText`/`writtenPath` slice `TestFile.source`, nested `(* *)` and `//` dropped); a body fault names
     `TEST`/`SETUP`/`TEARDOWN` (`withTestFaultSite`); `diagnostics` always present (`printTestJson`, `cli.ts`); a
     renamed FUNCTION faults under its ST name. Tests: `tests/cli/cli-test-json-s20.test.ts`.
-  - **Item 5 (test codegen limits of #265): branch `bugfix/s20-test-codegen`, in review.** A TEST-local FB
-    instance runs its FB_init (it read 0) after all the TEST's VARs, inside the TEARDOWN-protected lambda and the
-    `TEST` fault site (`generateTestLocals`, `test-main-gen.ts`); TEST initial values moved with them, and SETUP's
-    FB_init and initial values now fault "in SETUP" (all said "in ?" and skipped TEARDOWN; a SETUP initial value's
-    fault still skips TEARDOWN, as SETUP never completed).
-    SETUP/TEST init arguments are checked as a POU's (`validateTestFbInitArguments`, `fb-init.ts`, called from
-    `analyzeTestFile`; values through `checkTestInitialValueNames`): positional (was silently dropped), misspelled
-    (compiled) and undeclared (raw g++ error) now give the production messages at the test file's line; feature
-    off refuses the list (only that, as in a POU). A file-level `REFERENCE TO` global reached with an access
-    (`gr.Prop`, `gr.x`, `gr[i]`, `gr.M()`, `gr()`, `gr.Prop := v`) now goes through `strucpp::iec_ref`, unless a
-    base of the FB declares the name (`baseMayHide`: a library base by its archive's member list,
-    `libraryFBMembers`; an archive without locals/methods/properties counts as declaring it). Production was broken
-    too (`GR.get_ISON()` in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`;
-    `namespaceGlobalTypeRef` falls back to the AST without symbol tables). Tests:
-    `tests/semantic/s20-test-fbinit-args.test.ts`, `tests/backend/global-reference-access.test.ts`, two in
-    `test-main-gen.test.ts`, g++ e2e `tests/cli/cli-test-codegen-s20.test.ts` (7). Open, predates item 5: a
-    PROPERTY of a library FB reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, or
-    `d.pf.P` in a test) emits a field, g++ "'LIBFB' has no member named 'P'".
+  - **Item 5 (test codegen limits) merged (#272, `f301154`):** a TEST-local FB runs its FB_init after all the
+    TEST's VARs, inside the TEARDOWN-protected body and the `TEST` fault site; SETUP's FB_init and initial values
+    fault "in SETUP" (a SETUP initial value's fault still skips TEARDOWN: SETUP never completed). SETUP/TEST init
+    arguments get the production checks (`validateTestFbInitArguments`, `fb-init.ts`). A file-level `REFERENCE TO`
+    global reached with an access goes through `strucpp::iec_ref` in production and tests (`isGlobalReferenceRoot`,
+    `codegen.ts`) unless a base declares the name (`baseMayHide`; library bases by `libraryFBMembers`, an archive
+    without the member lists counts as declaring it). g++ e2e: `tests/cli/cli-test-codegen-s20.test.ts`.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
     then g++ "redefinition of DIV_").
+  - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
+    reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
+    field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
+    through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
+    there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
+    `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
+    in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
+    `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
+    acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
+    `inline const bool __fb_init_segment…`.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
