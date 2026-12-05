@@ -9,11 +9,15 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-04)
+## State (2026-12-05)
 
-- **`development`:** last code change `d688f737` (R18, #262). The TC Toolkit 0.13.0 release still bundles the
-  earlier `ff326fdd`; the next toolkit release must re-vendor this head.
-- **S18, S19 and R18's fork prerequisites are complete; no fork batch is open.** A–H merged (#241–#257); S19
+- **`development`:** last code change `8fccf71` (test codegen, #265). Toolkit `dev` pins this head (TC Toolkit
+  0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
+- **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
+  toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
+  S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
+  R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+- **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
   here). Suites: D 8927, E 8938, F 8973, G 8999, H 9020, S19 9054; R18 full 9061 passed, 1 skipped, and only
@@ -21,9 +25,8 @@ This file is the summary; that file is the detail.
   `status` passed/failed/faulted, all failures); setup/parse/analysis failures are a JSON diagnostics document
   with exit 2 (text mode stays 1); diagnostics name sources by the caller's path; TEST/SETUP/TEARDOWN read and
   write internal VAR/VAR_TEMP of same-project POUs, while library internals stay refused.
-  - **Toolkit:** R18 and R19 are merged as toolkit PR #71 (`dev` `131e656`), and this head is re-vendored
-    there (`74773259`), so the bundled compiler supports `--test --json` and `--list-tests`. The toolkit's
-    next release carries them; release only when the user asks. R19 needed no fork change.
+  - **Toolkit:** R18 and R19 are merged as toolkit PRs #71–#74, using `--test --json` and `--list-tests`. The
+    toolkit's next release carries them; release only when the user asks. R19 needed no fork change.
   - **Test-codegen fixes (merged 2026-12-05, from `bugfix/r18-test-codegen`):** a SETUP FB instance's
     FB_init now runs in `setup()` (the struct declared the member with no init, so the references stayed
     unbound and the first `Extend()` faulted), and a member path through a file-level global
