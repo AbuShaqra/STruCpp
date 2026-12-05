@@ -97,6 +97,8 @@ export interface TestMainGenOptions {
   isTestBuild?: boolean;
   /** Source AST — primary way to pass type and function info (preferred over `functions`) */
   ast?: CompilationUnit;
+  /** Feature fb_init is on: a SETUP instance's FB_init runs in setup(). */
+  fbInit?: boolean;
   /** Resolved library archives (stdlib + user) — used to register FB types */
   libraryArchives?: StlibArchive[];
   /**
@@ -207,7 +209,9 @@ function emitTestMain(
   const lines: string[] = [];
   // Test code names POUs as the program declares them in ST.
   if (options.ast) renamePouReferencesInTests(options.ast, testFiles);
-  const testCodegen = new TestCodeGenerator(options.pous);
+  const testCodegen = new TestCodeGenerator(options.pous, {
+    fbInit: options.fbInit === true,
+  });
   const inlineTypes = collectTestInlineTypes(testFiles);
 
   // Initialize type sets from AST if provided
@@ -540,6 +544,21 @@ class TestFunctionGenerator {
     this.testCodegen.setReturnValue("true");
     lines.push("    bool setup(strucpp::TestContext& ctx) {");
     lines.push("        (void)ctx;");
+    // The instances' FB_init, before the body: it binds what the tests use.
+    for (const varBlock of setupVarBlocks) {
+      for (const decl of varBlock.declarations) {
+        if (
+          this.testCodegen.sharedInstanceOfType(decl.type.name) !== undefined
+        ) {
+          continue;
+        }
+        for (const name of decl.names) {
+          for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+            lines.push(`        ${line}`);
+          }
+        }
+      }
+    }
     const savedIndent = this.indent;
     this.indent = "        ";
     for (const stmt of setup?.body ?? []) {

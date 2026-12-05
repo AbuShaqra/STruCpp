@@ -998,3 +998,89 @@ describe("ADVANCE_TIME nested in IF and loops", () => {
     expect(code).toContain(ADVANCE);
   });
 });
+
+describe("SETUP declarations of FB instances", () => {
+  const SOURCE = `
+    FUNCTION_BLOCK Counter
+      VAR n : INT; END_VAR
+      METHOD FB_init : BOOL
+        VAR_INPUT
+          bInitRetains : BOOL;
+          bInCopyCode : BOOL;
+          start : INT;
+        END_VAR
+        n := start;
+        FB_init := TRUE;
+      END_METHOD
+      n := n + 1;
+    END_FUNCTION_BLOCK
+    PROGRAM Main
+      VAR c : Counter; END_VAR
+      c();
+    END_PROGRAM
+  `;
+
+  it("runs the instance's FB_init in setup(), with the declared arguments", () => {
+    // The member used to be declared `COUNTER C;` with no FB_init call at all,
+    // so every reference it binds stayed unbound and the first test faulted.
+    const compiled = compile(SOURCE, { features: ["fb_init"] });
+    expect(compiled.errors.map((e) => e.message)).toEqual([]);
+    const parsed = parseTestFile(
+      "SETUP\n  VAR c : Counter(start := 3); END_VAR\nEND_SETUP\n" +
+        "TEST 'x'\n  ASSERT_EQ(c.n, 3);\nEND_TEST\n",
+      "t.stst",
+      { features: ["fb_init"] },
+    );
+    expect(parsed.errors).toEqual([]);
+    const { pous } = buildPOUInfoFromAST(compiled.ast!);
+    const code = generateTestMain([parsed.testFile!], {
+      headerFileName: "generated.hpp",
+      pous,
+      ast: compiled.ast!,
+      isTestBuild: true,
+      fbInit: true,
+    });
+    expect(code).toContain("COUNTER C;");
+    expect(code).toContain("C.COUNTER::FB_INIT(false, false, 3);");
+  });
+});
+
+describe("a property of a global instance read in a test", () => {
+  const SOURCE = `
+    FUNCTION_BLOCK Machine
+      VAR _on : BOOL; END_VAR
+      PROPERTY IsOn : BOOL
+        GET
+          IsOn := _on;
+        END_GET
+      END_PROPERTY
+    END_FUNCTION_BLOCK
+    VAR_GLOBAL
+      unit : Machine;
+    END_VAR
+    PROGRAM Main
+      VAR x : BOOL; END_VAR
+      x := unit.IsOn;
+    END_PROGRAM
+  `;
+
+  it("calls the getter, as a production compile does", () => {
+    // The test main has no symbol tables, so the global's type was unknown and
+    // `unit.IsOn` was emitted as `UNIT.ISON`; g++ rejected it.
+    const compiled = compile(SOURCE);
+    expect(compiled.errors.map((e) => e.message)).toEqual([]);
+    const parsed = parseTestFile(
+      "TEST 'x'\n  ASSERT_TRUE(unit.IsOn);\nEND_TEST\n",
+      "t.stst",
+    );
+    expect(parsed.errors).toEqual([]);
+    const { pous } = buildPOUInfoFromAST(compiled.ast!);
+    const code = generateTestMain([parsed.testFile!], {
+      headerFileName: "generated.hpp",
+      pous,
+      ast: compiled.ast!,
+      isTestBuild: true,
+    });
+    expect(code).toContain("UNIT.get_ISON()");
+  });
+});
