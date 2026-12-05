@@ -67,6 +67,7 @@ import type {
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
 import type { StdFunctionRegistry } from "./std-function-registry.js";
+import { conversionFunctionFor } from "./std-function-registry.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import {
   ELEMENTARY_TYPES,
@@ -1056,7 +1057,7 @@ function isLongFormOf(to: string, from: string): boolean {
 }
 
 function strictConversionMessage(from: string, to: string): string {
-  return `Implicit conversion from ${from} to ${to} is not allowed; use ${from}_TO_${to}`;
+  return `Implicit conversion from ${from} to ${to} is not allowed; use ${conversionFunctionFor(from, to)}`;
 }
 
 /**

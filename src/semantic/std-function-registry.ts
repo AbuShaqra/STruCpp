@@ -132,6 +132,19 @@ const ELEMENTARY_TYPE_NAMES = new Set([
 ]);
 
 /**
+ * The conversion function to name for `from` into `to`: `<from>_TO_<to>` when
+ * both are elementary type names (so the function resolves), else `TO_<to>`
+ * (`__XWORD` has no typed conversions).
+ */
+export function conversionFunctionFor(from: string, to: string): string {
+  const f = from.toUpperCase();
+  const t = to.toUpperCase();
+  return ELEMENTARY_TYPE_NAMES.has(f) && ELEMENTARY_TYPE_NAMES.has(t)
+    ? `${f}_TO_${t}`
+    : `TO_${t}`;
+}
+
+/**
  * The long spellings of the date and time types (IEC 61131-3 Ed. 3, Table 10)
  * and the short name each is an alias of. A conversion to one is the
  * conversion to its short form: same result type, same runtime function.
