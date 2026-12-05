@@ -17,6 +17,10 @@ This file is the summary; that file is the detail.
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
+  - **Item 10 (code health), branch `bugfix/s20-code-health`, unmerged:** refactor only, output identical to
+    `d1a5fb3`. One REF_TO output-capture check (`checkRefToOutputCapture`), `ReferenceShape.chain` typed
+    `ReferenceKind[]`, `XWORD_NAMES`, `respellParameters` for library functions, `testRunSummary` and
+    `isTestBinaryRun` in `cli.ts`. Left: splitting `type-checker.ts` (out of scope).
   - **Item 1 (`__QUERYPOINTER`) merged (#267, `ab459aa`):** any typed `POINTER TO`/`REF_TO` destination, alias
     included, returns TRUE with `ADR(instance)` as XAE does; a pointee that is no implementing FB or base of one
     warns (error under --strict). Non-FB pointees use `query_pointer_address` (`iec_pointer.hpp`).
