@@ -209,7 +209,8 @@ function runMode(mode: Mode): ModeResult {
   // Accepted statements only, at their original lines, built until g++ is clean.
   const live = stmts.map((s, i) => verdictOf(i) !== "error");
   const accepted = live.filter((v) => v).length;
-  for (let round = 0; round < 20; round++) {
+  let clean = false;
+  for (let round = 0; round < 20 && !clean; round++) {
     const body = stmts.map((s, i) => (live[i] ? s : "")).join("\n");
     const src = join(DIR, `${mode}-accepted.st`);
     const cpp = join(DIR, `${mode}-accepted.cpp`);
@@ -236,7 +237,10 @@ function runMode(mode: Mode): ModeResult {
       ],
       { encoding: "utf-8", timeout: 300000, maxBuffer: 256 * 1024 * 1024 },
     );
-    if (g.status === 0) break;
+    if (g.status === 0) {
+      clean = true;
+      break;
+    }
     const text = g.stdout + g.stderr;
     const failing = new Set<number>();
     for (const m of text.matchAll(
@@ -261,6 +265,9 @@ function runMode(mode: Mode): ModeResult {
         );
       violations.set(`(a) ${stmts[idx]}`, first ?? "(error in a template)");
     }
+  }
+  if (!clean) {
+    throw new Error(`${mode}: g++ still fails after 20 rounds`);
   }
   return {
     cases: stmts.length,

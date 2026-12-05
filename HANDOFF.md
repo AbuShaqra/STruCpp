@@ -113,7 +113,10 @@ This file is the summary; that file is the detail.
     is an `__XWORD` passed to a POINTER TO or REF_TO input, e.g. `FPD(SEL(g, ADR(x), ADR(s.x)))`, g++ "could not
     convert 'SEL<long unsigned int>(...)' from unsigned long to IEC_Ptr<int>" (60 per mode into POINTER TO, 48
     into REF_TO); (c) ADRs of different types into a REF_TO depend on the order, `rd := SEL(g, ADR(x), ADR(i))`
-    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode).
+    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode); the accepted order type-puns: with `i : INT := -1`, `rd^` reads 3342335). Not in the
+    matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
+    SEL involved; found by item 7's final check, probe in its scratch `rev-i7f/rt/`). The matrix checks only the
+    verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
