@@ -13555,12 +13555,14 @@ export class TypeChecker {
     const before = this.errors.length;
     // The statement as it is before this check, for untypedStatementErrors
     const copies = new Map<object, object>();
+    // Its own parts only: each nested statement is re-checked on its own
+    const own =
+      !this.strict && !this.inOutErrors && !this.untypedDereferences
+        ? ownParts(stmt)
+        : undefined;
     const pristine =
-      !this.strict &&
-      !this.inOutErrors &&
-      !this.untypedDereferences &&
-      containsDereference(stmt)
-        ? (cloneAstNode(stmt, copies) as Statement)
+      own !== undefined && containsDereference(own)
+        ? (cloneAstNode(own, copies) as Statement)
         : undefined;
     this.dereferenceFrames.push(frame);
     try {
@@ -23439,6 +23441,56 @@ function article(name: string): string {
 }
 
 /** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
+/** Statement kinds: what a compound statement nests. */
+const STATEMENT_KINDS: ReadonlySet<string> = new Set<Statement["kind"]>([
+  "AssignmentStatement",
+  "RefAssignStatement",
+  "IfStatement",
+  "CaseStatement",
+  "ForStatement",
+  "WhileStatement",
+  "RepeatStatement",
+  "ExitStatement",
+  "ContinueStatement",
+  "ReturnStatement",
+  "FunctionCallStatement",
+  "ExternalCodePragma",
+  "DeleteStatement",
+  "AssertCall",
+  "AdvanceTimeStatement",
+]);
+
+const isStatementNode = (node: unknown): boolean =>
+  typeof node === "object" &&
+  node !== null &&
+  STATEMENT_KINDS.has((node as { kind?: string }).kind ?? "");
+
+/**
+ * `stmt` without the statements it nests (ELSIF and CASE clauses keep their
+ * conditions and labels); its expressions are the original nodes.
+ */
+function ownParts(stmt: Statement): Statement {
+  const strip = (node: object): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(node)) {
+      if (Array.isArray(value)) {
+        out[key] = (value as unknown[])
+          .filter((v) => !isStatementNode(v))
+          .map((v) => {
+            const kind = (v as { kind?: string } | null)?.kind;
+            return kind === "ElsifClause" || kind === "CaseElement"
+              ? strip(v as object)
+              : v;
+          });
+      } else {
+        out[key] = isStatementNode(value) ? undefined : value;
+      }
+    }
+    return out;
+  };
+  return strip(stmt) as unknown as Statement;
+}
+
 function containsDereference(node: unknown): boolean {
   if (typeof node !== "object" || node === null) return false;
   if (Array.isArray(node)) return (node as unknown[]).some(containsDereference);
