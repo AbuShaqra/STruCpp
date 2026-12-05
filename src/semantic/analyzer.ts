@@ -91,6 +91,7 @@ import {
   fbInitInputs,
   prepareFbInit,
   validateFbInitArguments,
+  validateTestFbInitArguments,
 } from "./fb-init.js";
 import {
   DEFAULT_FEATURES,
@@ -8912,6 +8913,7 @@ export class SemanticAnalyzer {
     for (const tc of testFile.testCases) {
       this.validateTestVarBlocks(tc.varBlocks, `TEST '${tc.name}'`);
     }
+    this.validateTestFbInitArguments(testFile, sourceAst);
 
     // Build SETUP scope (parented to the test file's own types)
     const setupScope = this.buildTestScope(
@@ -9306,6 +9308,12 @@ export class SemanticAnalyzer {
     const ctx: UndeclaredVarContext = { checkContinue: true };
     for (const block of blocks) {
       for (const decl of block.declarations) {
+        // Init argument values name only what the test's scope declares (fb_init on)
+        if (this.features.has("fb_init")) {
+          for (const arg of decl.fbInitArguments ?? []) {
+            this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
+          }
+        }
         if (decl.initialValue === undefined) continue;
         if (sourceAst !== undefined) {
           this.checkInitialValueNames(
@@ -9531,6 +9539,38 @@ export class SemanticAnalyzer {
       this.testTypeNames.add(typeDecl.name.toUpperCase());
     }
     return scope;
+  }
+
+  /** Init arguments in SETUP and TEST VARs, checked as a POU's (feature fb_init). */
+  private validateTestFbInitArguments(
+    testFile: TestFile,
+    sourceAst: CompilationUnit | undefined,
+  ): void {
+    const blocks = [
+      ...(testFile.setup?.varBlocks ?? []),
+      ...testFile.testCases.flatMap((tc) => tc.varBlocks),
+    ];
+    if (!this.features.has("fb_init")) {
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          if (decl.fbInitArguments === undefined) continue;
+          this.requireFeature(
+            "fb_init",
+            `The init argument list of '${decl.names[0] ?? ""}'`,
+            decl.fbInitSpan ?? decl.sourceSpan,
+          );
+        }
+      }
+      return;
+    }
+    if (sourceAst === undefined) return;
+    validateTestFbInitArguments(
+      sourceAst,
+      blocks,
+      (upper) => this.symbolTables.lookupFunctionBlock(upper) !== undefined,
+      (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+    );
   }
 
   /**

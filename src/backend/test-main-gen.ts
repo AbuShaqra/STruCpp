@@ -515,34 +515,36 @@ class TestFunctionGenerator {
     }
     this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
 
-    // Member variables from SETUP VAR blocks
-    for (const varBlock of setupVarBlocks) {
-      for (const decl of varBlock.declarations) {
-        const cppType = this.testCodegen.resolveType(decl.type);
-        const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
-        // A SETUP variable starts from its initial value, as a TEST local does
-        const init =
-          decl.initialValue !== undefined
-            ? ` = ${this.testCodegen.emitInitializer(
-                decl.initialValue,
-                cppType,
-                decl.type.name,
-              )}`
-            : "";
-        const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
-        for (const name of decl.names) {
-          lines.push(
-            shared !== undefined
-              ? `    ${cppType}& ${name} = ${shared};`
-              : ctorArgs !== undefined && decl.initialValue !== undefined
-                ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
-                : ctorArgs !== undefined
-                  ? `    ${cppType} ${name}{${ctorArgs}};`
-                  : `    ${cppType} ${name}${init};`,
-          );
+    // Member variables from SETUP VAR blocks; a fault in an initial value names SETUP
+    this.testCodegen.withTestFaultSite("SETUP", () => {
+      for (const varBlock of setupVarBlocks) {
+        for (const decl of varBlock.declarations) {
+          const cppType = this.testCodegen.resolveType(decl.type);
+          const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
+          // A SETUP variable starts from its initial value, as a TEST local does
+          const init =
+            decl.initialValue !== undefined
+              ? ` = ${this.testCodegen.emitInitializer(
+                  decl.initialValue,
+                  cppType,
+                  decl.type.name,
+                )}`
+              : "";
+          const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
+          for (const name of decl.names) {
+            lines.push(
+              shared !== undefined
+                ? `    ${cppType}& ${name} = ${shared};`
+                : ctorArgs !== undefined && decl.initialValue !== undefined
+                  ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
+                  : ctorArgs !== undefined
+                    ? `    ${cppType} ${name}{${ctorArgs}};`
+                    : `    ${cppType} ${name}${init};`,
+            );
+          }
         }
       }
-    }
+    });
     lines.push("");
 
     // setup() and teardown() return false when an assertion in them fails;
@@ -551,24 +553,24 @@ class TestFunctionGenerator {
     this.testCodegen.setReturnValue("true");
     lines.push("    bool setup(strucpp::TestContext& ctx) {");
     lines.push("        (void)ctx;");
-    // The instances' FB_init, before the body: it binds what the tests use.
-    for (const varBlock of setupVarBlocks) {
-      for (const decl of varBlock.declarations) {
-        if (
-          this.testCodegen.sharedInstanceOfType(decl.type.name) !== undefined
-        ) {
-          continue;
-        }
-        for (const name of decl.names) {
-          for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
-            lines.push(`        ${line}`);
-          }
-        }
-      }
-    }
     const savedIndent = this.indent;
     this.indent = "        ";
     this.testCodegen.withTestFaultSite("SETUP", () => {
+      // The instances' FB_init, before the body: it binds what the tests use.
+      for (const varBlock of setupVarBlocks) {
+        for (const decl of varBlock.declarations) {
+          if (
+            this.testCodegen.sharedInstanceOfType(decl.type.name) !== undefined
+          ) {
+            continue;
+          }
+          for (const name of decl.names) {
+            for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+              lines.push(`        ${line}`);
+            }
+          }
+        }
+      }
       for (const stmt of setup?.body ?? [])
         this.generateTestStatement(lines, stmt);
     });
@@ -676,10 +678,6 @@ class TestFunctionGenerator {
       this.testCodegen.clearSetupVars();
     }
 
-    // Generate local variable declarations
-    for (const varBlock of tc.varBlocks) {
-      this.generateVarBlock(lines, varBlock);
-    }
     // A RETURN nested in the body (in an IF, a loop) ends the TEST, passing.
     this.testCodegen.setReturnValue("true");
 
@@ -690,7 +688,9 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}try { __passed = [&]() -> bool {`);
       const savedIndent = this.indent;
       this.indent += "    ";
+      // Locals inside the lambda: a fault in their initialization still runs TEARDOWN
       this.testCodegen.withTestFaultSite("TEST", () => {
+        this.generateTestLocals(lines, tc.varBlocks);
         for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
       });
       lines.push(`${this.indent}return true;`);
@@ -703,6 +703,7 @@ class TestFunctionGenerator {
     } else {
       // No teardown: generate body directly with early returns
       this.testCodegen.withTestFaultSite("TEST", () => {
+        this.generateTestLocals(lines, tc.varBlocks);
         for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
       });
       lines.push(`${this.indent}return true;`);
@@ -733,9 +734,26 @@ class TestFunctionGenerator {
       : init;
   }
 
-  private generateVarBlock(lines: string[], varBlock: VarBlock): void {
-    for (const decl of varBlock.declarations) {
-      this.generateVarDeclaration(lines, decl);
+  /** A TEST's VAR declarations, then each instance's FB_init, which may read any of them. */
+  private generateTestLocals(lines: string[], varBlocks: VarBlock[]): void {
+    for (const varBlock of varBlocks) {
+      for (const decl of varBlock.declarations) {
+        this.generateVarDeclaration(lines, decl);
+      }
+    }
+    for (const varBlock of varBlocks) {
+      for (const decl of varBlock.declarations) {
+        if (
+          this.testCodegen.sharedInstanceOfType(decl.type.name) !== undefined
+        ) {
+          continue;
+        }
+        for (const name of decl.names) {
+          for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+            lines.push(`${this.indent}${line}`);
+          }
+        }
+      }
     }
   }
 
