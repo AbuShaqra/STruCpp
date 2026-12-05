@@ -43,13 +43,16 @@ This file is the summary; that file is the detail.
     `MAX`/`MIN`/`LIMIT`/`SEL`/`MUX`, the shifts/rotations, the function forms `AND`…`MOD`/`EQ`…`LE`, and `TO_*` of a
     pointer is its integer value (`markAddressValueArguments`, `addressInto "__XWORD"`); generics name `IEC_XWORD`
     (`iecValueType`). `ABS(ADR(x))` and `MAX(p, 0)` stay refused.
-  - **Item 13 (found by item 2's review, open):** under --strict, `LWORD_TO_UDINT(ADR(x))` is refused with a hint
-    to use `__XWORD_TO_LWORD`, which is undeclared in every mode ("Undeclared function '__XWORD_TO_LWORD'").
+  - **Item 13 (branch `bugfix/s20-xword-hint`):** the --strict implicit-conversion hint names `TO_<T>` when the
+    source has no typed conversions (`__XWORD`; `conversionFunctionFor` in `std-function-registry.ts`), so
+    `LWORD_TO_UDINT(ADR(x))` now says "use TO_LWORD"; elementary sources keep `<S>_TO_<T>`. Only the message changes.
   - **Item 14 (found by item 2's re-review, open; predates S20):** the 64-bit address guard ("__XWORD gives a
     64-bit address, which DINT cannot hold") checks only a direct store: `d := xw + 1;`, `d := ADD(xw, 1) + 1;` and
     `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
     refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
     refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
+    Also (item 13's review): `TO_DINT(ADR(x))`, `TO_REAL(ADR(x))` and `TO_STRING(ADR(x))` pass the guard in every mode
+    (so `DINT_TO_UDINT(TO_DINT(ADR(x)))`, which the --strict hint leads to, truncates silently).
   - **Item 3 (FB_init order, direct globals) merged (#269, `8a151be`):** a store into a global an FB_init names
     directly counts as one through VAR_EXTERNAL (`globalNames`, `fb-init-stores.ts`); members, parameters, locals
     and PROPERTYs of that FB_init's block or its bases hide it, a METHOD name does not.
@@ -171,6 +174,9 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
+  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
+    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
+    it runs right is untested.
   - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
     field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
