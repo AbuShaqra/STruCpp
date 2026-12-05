@@ -19,8 +19,12 @@ This file is the summary; that file is the detail.
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
   - **Item 10 (code health), branch `bugfix/s20-code-health`, unmerged:** refactor only, output identical to
     `d1a5fb3`. One REF_TO output-capture check (`checkRefToOutputCapture`), `ReferenceShape.chain` typed
-    `ReferenceKind[]`, `XWORD_NAMES`, `respellParameters` for library functions, `testRunSummary` and
-    `isTestBinaryRun` in `cli.ts`. Left: splitting `type-checker.ts` (out of scope).
+    `ReferenceKind[]`, `XWORD_NAMES`, `respellParameters` shared by library functions and methods, `testRunSummary`
+    and `isTestBinaryRun` in `cli.ts`, 5 comments over 256 chars shortened. Only malformed input behaves differently:
+    a library METHOD manifest with two parameter names differing only in case keeps the first (was the last); a
+    runner line whose `file` is no string or `results` no array is skipped. Left as is (TC Toolkit reads it): the
+    `--list-tests --json` summary has only `files` and `tests`, and the `--test --json` "no report" / "build or run
+    failed" diagnostics have no `file`/`line`/`column`. Left: splitting `type-checker.ts` (out of scope).
   - **Item 1 (`__QUERYPOINTER`) merged (#267, `ab459aa`):** any typed `POINTER TO`/`REF_TO` destination, alias
     included, returns TRUE with `ADR(instance)` as XAE does; a pointee that is no implementing FB or base of one
     warns (error under --strict). Non-FB pointees use `query_pointer_address` (`iec_pointer.hpp`).
