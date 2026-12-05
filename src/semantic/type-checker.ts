@@ -9157,7 +9157,7 @@ export class TypeChecker {
         ? this.pointerAliasTarget(dest.name)
         : undefined;
     if (aliased !== undefined) {
-      this.checkQueryPointee(aliased, aliased, sourceItf, report);
+      this.checkQueryPointee(expr, aliased, aliased, sourceItf, report);
       return;
     }
     if (dest === undefined || (kind !== "pointer_to" && kind !== "ref_to")) {
@@ -9174,6 +9174,7 @@ export class TypeChecker {
         ? this.aliasBase(dest.name)
         : undefined;
     this.checkQueryPointee(
+      expr,
       pointee,
       this.queryPointeeSpelling(dest),
       sourceItf,
@@ -9183,6 +9184,7 @@ export class TypeChecker {
 
   /** A `__QUERYPOINTER` pointee the source's instances cannot be: a warning, an error under --strict. */
   private checkQueryPointee(
+    expr: FunctionCallExpression,
     pointee: string | undefined,
     spelling: string,
     sourceItf: string,
@@ -9191,6 +9193,8 @@ export class TypeChecker {
     const isFb =
       pointee !== undefined &&
       this.symbolTables.lookupFunctionBlock(pointee) !== undefined;
+    if (isFb) delete expr.queryPointerAddress;
+    else expr.queryPointerAddress = true;
     const implementers = (this.ast?.functionBlocks ?? [])
       .filter((fb) => this.fbImplements(fb.name, sourceItf) === true)
       .map((fb) => fb.name);
@@ -9208,10 +9212,13 @@ export class TypeChecker {
 
   /** The pointee of a `__QUERYPOINTER` destination as the source declares it. */
   private queryPointeeSpelling(dest: AccessType): string {
-    const depth = dest.referenceChain?.length ?? 1;
-    const prefix = dest.referenceKind === "ref_to" ? "REF_TO " : "POINTER TO ";
     const inner = dest.arrayDimensions === undefined ? dest.name : "ARRAY";
-    return depth > 1 ? prefix.repeat(depth - 1) + inner : inner;
+    return (
+      (dest.referenceChain ?? [])
+        .slice(1)
+        .map((k) => (k === "ref_to" ? "REF_TO " : "POINTER TO "))
+        .join("") + inner
+    );
   }
 
   /**

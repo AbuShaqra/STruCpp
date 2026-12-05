@@ -1114,38 +1114,38 @@ inline bool query_interface(const IEC_ITF<I>& source,
 }
 
 namespace detail {
-/** The instance as a `T`: a class `T` it is (or derives from) by cast. */
-template<typename T>
-inline T* query_pointee(IQueryInterface* marker, std::true_type) noexcept {
+/** The queryable object behind `source`, or nullptr. */
+template<typename I>
+inline IQueryInterface* query_marker(const IEC_ITF<I>& source) noexcept {
+    I* src = source.get();
+    return src == nullptr ? nullptr : dynamic_cast<IQueryInterface*>(src);
+}
+/** The instance's address as `P`, or nullptr for a NULL source. */
+template<typename P, typename I>
+inline P query_instance_address(const IEC_ITF<I>& source) noexcept {
+    IQueryInterface* marker = query_marker(source);
+    return marker == nullptr
+        ? nullptr
+        : static_cast<P>(dynamic_cast<void*>(marker));
+}
+/** The instance as an FB `T` it is or derives from, else its address. */
+template<typename T, typename I>
+inline T* query_function_block(const IEC_ITF<I>& source) noexcept {
+    IQueryInterface* marker = query_marker(source);
+    if (marker == nullptr) return nullptr;
     if (T* typed = dynamic_cast<T*>(marker)) return typed;
     return static_cast<T*>(dynamic_cast<void*>(marker));
-}
-/** Any other `T`: the instance's address, as TwinCAT binds it. */
-template<typename T>
-inline T* query_pointee(IQueryInterface* marker, std::false_type) noexcept {
-    return static_cast<T*>(dynamic_cast<void*>(marker));
-}
-template<typename I, typename T>
-inline T* query_pointer_target(const IEC_ITF<I>& source) noexcept {
-    I* src = source.get();
-    auto* marker = src == nullptr
-        ? nullptr
-        : dynamic_cast<IQueryInterface*>(src);
-    if (marker == nullptr) return nullptr;
-    return query_pointee<T>(
-        marker, std::integral_constant<bool, std::is_class<T>::value>{});
 }
 }  // namespace detail
 
 /**
- * `__QUERYPOINTER(itfSource, pDest)`: bind `pDest` to the instance behind
- * `itfSource` and return TRUE; a NULL source sets NULL and returns FALSE.
- * Like TwinCAT, a pointee type the instance is not still gets its address.
+ * `__QUERYPOINTER(itfSource, pDest)` with a function block pointee: bind
+ * `pDest` to the instance and return TRUE; a NULL source sets NULL, FALSE.
  */
 template<typename I, typename T>
 inline bool query_pointer(const IEC_ITF<I>& source,
                           IEC_REF_TO<T>& dest) noexcept {
-    T* target = detail::query_pointer_target<I, T>(source);
+    T* target = detail::query_function_block<T>(source);
     dest = target;
     return target != nullptr;
 }
@@ -1153,7 +1153,28 @@ inline bool query_pointer(const IEC_ITF<I>& source,
 template<typename I, typename T>
 inline bool query_pointer(const IEC_ITF<I>& source,
                           IEC_Ptr<T>& dest) noexcept {
-    T* target = detail::query_pointer_target<I, T>(source);
+    T* target = detail::query_function_block<T>(source);
+    dest = target;
+    return target != nullptr;
+}
+
+/**
+ * `__QUERYPOINTER` with any other pointee (an interface, an elementary type,
+ * an ARRAY): like TwinCAT, bind `pDest` to the instance's address.
+ */
+template<typename I, typename T>
+inline bool query_pointer_address(const IEC_ITF<I>& source,
+                                  IEC_REF_TO<T>& dest) noexcept {
+    using pointer = typename IEC_REF_TO<T>::pointer_type;
+    pointer target = detail::query_instance_address<pointer>(source);
+    dest = target;
+    return target != nullptr;
+}
+
+template<typename I, typename T>
+inline bool query_pointer_address(const IEC_ITF<I>& source,
+                                  IEC_Ptr<T>& dest) noexcept {
+    T* target = detail::query_instance_address<T*>(source);
     dest = target;
     return target != nullptr;
 }

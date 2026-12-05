@@ -368,6 +368,25 @@ END_PROGRAM`,
     ).toEqual([message("PVOID or a value")]);
   });
 
+  it("binds the instance's address to a pointee that is no function block", () => {
+    const code = (vars: string, dest: string): string =>
+      compile(pointerOnly(vars, `ok := __QUERYPOINTER(a, ${dest});`), {
+        features: QUERY_FEATURES,
+      }).cppCode;
+    expect(code("pi : POINTER TO INT;", "pi")).toContain(
+      "strucpp::query_pointer_address(A, PI)",
+    );
+    expect(code("pa : POINTER TO IA;", "pa")).toContain(
+      "strucpp::query_pointer_address(A, PA)",
+    );
+    expect(code("ri : REF_TO INT;", "ri")).toContain(
+      "strucpp::query_pointer_address(A, RI)",
+    );
+    expect(code("pf : POINTER TO FB;", "pf")).toContain(
+      "strucpp::query_pointer(A, PF)",
+    );
+  });
+
   it("accepts a TYPE alias of a typed pointer", () => {
     const src = `TYPE PFB : POINTER TO FB; END_TYPE
 ${pointerOnly("al : PFB;", "ok := __QUERYPOINTER(a, al);")}`;
