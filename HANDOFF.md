@@ -39,6 +39,17 @@ This file is the summary; that file is the detail.
     (`writtenText`/`writtenPath` slice `TestFile.source`, nested `(* *)` and `//` dropped); a body fault names
     `TEST`/`SETUP`/`TEARDOWN` (`withTestFaultSite`); `diagnostics` always present (`printTestJson`, `cli.ts`); a
     renamed FUNCTION faults under its ST name. Tests: `tests/cli/cli-test-json-s20.test.ts`.
+  - **Item 5 (test codegen limits of #265): branch `bugfix/s20-test-codegen`, in review.** A TEST-local FB
+    instance runs its FB_init after its declaration (`generateVarDeclaration`, `test-main-gen.ts`; it read 0).
+    SETUP/TEST init arguments are checked as a POU's (`validateTestFbInitArguments`, `fb-init.ts`, called from
+    `analyzeTestFile`; values through `checkTestInitialValueNames`): positional (was silently dropped), misspelled
+    (compiled) and undeclared (raw g++ error) now give the production messages at the test file's line; feature
+    off refuses the list. A file-level `REFERENCE TO` global reached with an access (`gr.Prop`, `gr.x`, `gr[i]`,
+    `gr.M()`, `gr()`, `gr.Prop := v`) now goes through `strucpp::iec_ref`; production was broken too (`GR.get_ISON()`
+    in a PROGRAM, g++ error), so the fix is in `codegen.ts` (`isGlobalReferenceRoot`; `namespaceGlobalTypeRef`
+    falls back to the AST without symbol tables). Tests: `tests/semantic/s20-test-fbinit-args.test.ts`,
+    `tests/backend/global-reference-access.test.ts`, two in `test-main-gen.test.ts`, g++ e2e
+    `tests/cli/cli-test-codegen-s20.test.ts`.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
@@ -58,12 +69,8 @@ This file is the summary; that file is the detail.
     unbound and the first `Extend()` faulted), and a member path through a file-level global
     (`GVL.machine.IsOn`) now reaches the class scope without symbol tables, so the property emits
     `get_ISON()` instead of `UNIT.ISON`. `generateTestMain` takes `fbInit`, which the CLI fills from the
-    run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts` (string checks; no g++ e2e yet).
-    Known limits found by the review: an FB instance declared in a TEST's own VAR block still gets no FB_init
-    (`generateVarDeclaration` in `test-main-gen.ts`: `lc : Counter(start := 9)` reads 0); init arguments in a
-    test file are never checked (`analyzeTestFile` skips `validateFbInitArguments`), so positional arguments
-    are dropped silently (wrong values, an unbound reference), a misspelled name compiles, an undeclared one
-    fails as a raw g++ error. A global `REFERENCE TO <FB>` read as `pr.Prop` in a test still emits a field.
+    run's `fb_init` feature. Tests: two in `tests/backend/test-main-gen.test.ts`. The review's limits are S20
+    item 5.
   - Known limits: an FB instance held only in a FUNCTION/METHOD local is not checked (call graph); alias-vs-alias
     of the same C++ target is refused; an exotic `THIS^.r` binding and a shared spelling map can misname a fault
     path; the CONFIGURATION global-initial-value branch of the FB_init order check still uses certain-only

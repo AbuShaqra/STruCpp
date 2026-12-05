@@ -1043,6 +1043,28 @@ describe("SETUP declarations of FB instances", () => {
     expect(code).toContain("COUNTER C;");
     expect(code).toContain("C.COUNTER::FB_INIT(false, false, 3);");
   });
+
+  it("runs a TEST-local instance's FB_init after its declaration", () => {
+    const compiled = compile(SOURCE, { features: ["fb_init"] });
+    expect(compiled.errors.map((e) => e.message)).toEqual([]);
+    const parsed = parseTestFile(
+      "TEST 'x'\n  VAR lc : Counter(start := 9); END_VAR\n  ASSERT_EQ(lc.n, 9);\nEND_TEST\n",
+      "t.stst",
+      { features: ["fb_init"] },
+    );
+    expect(parsed.errors).toEqual([]);
+    const { pous } = buildPOUInfoFromAST(compiled.ast!);
+    const code = generateTestMain([parsed.testFile!], {
+      headerFileName: "generated.hpp",
+      pous,
+      ast: compiled.ast!,
+      isTestBuild: true,
+      fbInit: true,
+    });
+    expect(code).toMatch(
+      /COUNTER LC;\n\s*LC\.COUNTER::FB_INIT\(false, false, 9\);/,
+    );
+  });
 });
 
 describe("a property of a global instance read in a test", () => {
@@ -1082,5 +1104,29 @@ describe("a property of a global instance read in a test", () => {
       isTestBuild: true,
     });
     expect(code).toContain("UNIT.get_ISON()");
+  });
+
+  it("reads it through a global REFERENCE TO on the bound instance", () => {
+    const compiled = compile(
+      SOURCE.replace(
+        "unit : Machine;",
+        "unit : Machine; pr : REFERENCE TO Machine;",
+      ),
+    );
+    expect(compiled.errors.map((e) => e.message)).toEqual([]);
+    const parsed = parseTestFile(
+      "TEST 'x'\n  pr REF= unit;\n  ASSERT_FALSE(pr.IsOn);\nEND_TEST\n",
+      "t.stst",
+    );
+    expect(parsed.errors).toEqual([]);
+    const { pous } = buildPOUInfoFromAST(compiled.ast!);
+    const code = generateTestMain([parsed.testFile!], {
+      headerFileName: "generated.hpp",
+      pous,
+      ast: compiled.ast!,
+      isTestBuild: true,
+    });
+    expect(code).toMatch(/strucpp::iec_ref\(PR, "\w+", [^)]*\)\.get_ISON\(\)/);
+    expect(code).not.toContain("PR.get_ISON()");
   });
 });

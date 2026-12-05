@@ -768,6 +768,12 @@ class TestFunctionGenerator {
       } else {
         lines.push(`${this.indent}${cppType} ${name};`);
       }
+      // Its FB_init, as a SETUP instance's in setup()
+      if (shared === undefined) {
+        for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+          lines.push(`${this.indent}${line}`);
+        }
+      }
     }
   }
 

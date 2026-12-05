@@ -104,6 +104,12 @@ END_TEST
 
 The test name is a string in single or double quotes (`TEST 'name'` or `TEST "name"`); both name the test the same way, and its `$` escapes are decoded as in any string literal (`TEST 'it$'s'` is the test `it's`). (Only the name takes either quote: an assertion message is single-quoted, see below.) Each TEST block is an isolated test case. Tests can declare local variables in a VAR block. Any ST statement is valid inside a test (assignments, function calls, FB invocations, control flow).
 
+Under the feature `fb_init`, a SETUP or TEST variable may carry init arguments (`c : Counter(start := 9);`). The
+instance's FB_init runs with them when the variable is created: in SETUP before its body, in a TEST right after its
+declaration. The arguments are checked as in a POU: they must be named inputs of that FB_init, and their values may
+name only what the test's scope declares (SETUP variables included). Without the feature, an init argument list is
+refused, as in a POU.
+
 `RETURN` ends a TEST there, and the test passes unless an assertion before it failed; this holds at the top
 level of the body and nested in an `IF`, `CASE` or loop. TEARDOWN still runs, with or without a SETUP. In SETUP or TEARDOWN a
 `RETURN` (or `RETURN (cond);` under the feature `conditional_return`) ends that block.

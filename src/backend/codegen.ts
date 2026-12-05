@@ -10329,7 +10329,8 @@ export class CodeGenerator {
   private reachesThroughReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     if (
-      this.currentScopeVarRefKinds.get(upper) !== "reference_to" ||
+      (this.currentScopeVarRefKinds.get(upper) !== "reference_to" &&
+        !this.isGlobalReferenceRoot(upper)) ||
       this.isCurrentFunctionResult(upper) ||
       expr.isDereference
     ) {
@@ -10350,6 +10351,16 @@ export class CodeGenerator {
       field !== undefined &&
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
+    );
+  }
+
+  /** `upper` names a file-level or library REFERENCE TO global, in a body, that nothing in scope hides. */
+  private isGlobalReferenceRoot(upper: string): boolean {
+    return (
+      !this.atNamespaceScope &&
+      this.initializerDepth === 0 &&
+      this.inheritedMemberTypeName(upper) === undefined &&
+      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
     );
   }
 
@@ -12685,7 +12696,8 @@ export class CodeGenerator {
                       this.varInstMangledNames.has(prefix.toUpperCase()))
                   ? instance()
                   : this.currentScopeVarRefKinds.get(prefix.toUpperCase()) ===
-                      "reference_to"
+                        "reference_to" ||
+                      this.isGlobalReferenceRoot(prefix.toUpperCase())
                     ? this.refTarget(instance(), prefix, expr)
                     : this.resolveVariableBaseName(prefix);
         const hiddenOwner =
@@ -14253,7 +14265,11 @@ export class CodeGenerator {
           delete baseExpr.accessChain;
         }
       }
-      const base = this.generateVariableExpression(baseExpr);
+      const generated = this.generateVariableExpression(baseExpr);
+      // A global REFERENCE TO: the object it is bound to
+      const base = this.isPlainGlobalReference(baseExpr)
+        ? this.refTarget(generated, baseExpr.name, expr)
+        : generated;
       // Through an interface, on the instance it refers to
       objectCode = this.isInterfaceType(currentType)
         ? `itf_ref(${base}).`
@@ -14841,7 +14857,11 @@ export class CodeGenerator {
     if (this.currentScopeVarTypes.has(upper)) return undefined;
     if (this.namespaceGlobalType(upper) === undefined) return undefined;
     const sym = this._symbolTables?.globalScope.lookup(upper);
-    return sym?.kind === "variable" ? sym.declaration.type : undefined;
+    if (sym?.kind === "variable") return sym.declaration.type;
+    // A test main has no symbol tables: the AST's own declaration
+    return this._symbolTables === undefined
+      ? this.globalDeclType(upper)
+      : undefined;
   }
 
   /** The type of the variable an access path starts at: a local or member, else a file-level or library global. */
@@ -15049,7 +15069,8 @@ export class CodeGenerator {
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
             : this.currentScopeVarRefKinds.get(rawName.toUpperCase()) ===
-                "reference_to"
+                  "reference_to" ||
+                this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.memberMangledNames.get(rawName.toUpperCase()) ?? rawName,
                   rawName,
