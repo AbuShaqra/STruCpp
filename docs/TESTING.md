@@ -59,8 +59,8 @@ strucpp counter.st --test test_counter.st
 
 `--test --json` prints one machine-readable report instead of text (for an IDE): each file's tests with
 `name`, declaration `line`, `status` (`passed`, `failed` or `faulted`), and every failure's line, assertion kind
-and message (operands spelled as written in the test file; a run-time fault names its site, `TEST 'name'`,
-`SETUP`, `TEARDOWN` or the POU); `diagnostics` is always present; `--list-tests --json` lists the tests without
+and message (operands spelled as written in the test file; a run-time fault names its site, `TEST`, `SETUP`,
+`TEARDOWN` or the POU, whose line is then in that POU's file); `diagnostics` is always present; `--list-tests --json` lists the tests without
 g++ or execution. The schema is in [R18-R19-PLAN.md](R18-R19-PLAN.md).
 
 A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU compiled from the same sources — the

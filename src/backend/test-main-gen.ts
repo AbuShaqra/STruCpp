@@ -12,6 +12,7 @@
  * logic (asserts, mocks, setup/teardown, runner registration) lives here.
  */
 
+import type { SourceSpan } from "../types.js";
 import { globalCppName, withGlobalCppNames } from "./global-naming.js";
 import {
   archivesWithCppNames,
@@ -689,7 +690,7 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}try { __passed = [&]() -> bool {`);
       const savedIndent = this.indent;
       this.indent += "    ";
-      this.testCodegen.withTestFaultSite(`TEST '${tc.name}'`, () => {
+      this.testCodegen.withTestFaultSite("TEST", () => {
         for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
       });
       lines.push(`${this.indent}return true;`);
@@ -701,7 +702,7 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}return __passed && __torn_down;`);
     } else {
       // No teardown: generate body directly with early returns
-      this.testCodegen.withTestFaultSite(`TEST '${tc.name}'`, () => {
+      this.testCodegen.withTestFaultSite("TEST", () => {
         for (const stmt of tc.body) this.generateTestStatement(lines, stmt);
       });
       lines.push(`${this.indent}return true;`);
@@ -872,7 +873,7 @@ class TestFunctionGenerator {
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     lines.push(
-      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(stmt.instancePath.join("."))})", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_true(${path}.__mock_state_.call_count > 0, "MOCK_VERIFY_CALLED(${escapeString(this.writtenPath(stmt.instancePath, stmt))})", ${line})) return false;`,
     );
   }
 
@@ -884,8 +885,9 @@ class TestFunctionGenerator {
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     const expected = this.testCodegen.emitExpression(stmt.expectedCount);
+    const expectedStr = this.expressionToString(stmt.expectedCount);
     lines.push(
-      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(stmt.instancePath.join("."))} call count", "${escapeString(expected)}", ${line})) return false;`,
+      `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expectedStr)}", ${line})) return false;`,
     );
   }
 
@@ -1022,9 +1024,27 @@ class TestFunctionGenerator {
     return this.writtenText(expr) ?? this.rebuiltText(expr);
   }
 
-  /** `expr` as written in the test file (whitespace runs as one space), when its span is known. */
-  private writtenText(expr: Expression): string | undefined {
-    const span = expr.sourceSpan;
+  /** An instance path as written in `stmt`, else joined from the AST's upper-case names. */
+  private writtenPath(
+    path: readonly string[],
+    stmt: { sourceSpan: SourceSpan },
+  ): string {
+    const joined = path.join(".");
+    const text = this.writtenText(stmt);
+    if (text === undefined) return joined;
+    const pattern = path
+      .map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\s*\\.\\s*");
+    const found = new RegExp(
+      `(?<![A-Za-z0-9_])${pattern}(?![A-Za-z0-9_])`,
+      "i",
+    ).exec(text);
+    return found === null ? joined : found[0].replace(/\s+/g, "");
+  }
+
+  /** The text of `node` as written in the test file, comments dropped and whitespace runs as one space. */
+  private writtenText(node: { sourceSpan?: SourceSpan }): string | undefined {
+    const span = node.sourceSpan;
     const lines = this.sourceLines;
     if (lines === undefined || span === undefined) return undefined;
     const { startLine, startCol, endLine, endCol } = span;
@@ -1038,7 +1058,7 @@ class TestFunctionGenerator {
       const to = n === endLine ? endCol : line.length;
       parts.push(line.slice(from, to));
     }
-    const text = parts.join(" ").replace(/\s+/g, " ").trim();
+    const text = withoutComments(parts.join("\n")).replace(/\s+/g, " ").trim();
     return text === "" ? undefined : text;
   }
 
@@ -1072,6 +1092,39 @@ class TestFunctionGenerator {
         return "?";
     }
   }
+}
+
+/**
+ * `text` with its ST comments (parenthesis-star, slash-star and `//` to the end
+ * of the line) replaced by a space; string literals are kept whole.
+ */
+function withoutComments(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const c = text[i]!;
+    const two = text.slice(i, i + 2);
+    if (c === "'" || c === '"') {
+      // A literal up to its closing quote; `$` escapes the next character
+      let j = i + 1;
+      while (j < text.length && text[j] !== c) j += text[j] === "$" ? 2 : 1;
+      out += text.slice(i, j + 1);
+      i = j + 1;
+    } else if (two === "(*" || two === "/*") {
+      const close = two === "(*" ? "*)" : "*/";
+      const end = text.indexOf(close, i + 2);
+      i = end < 0 ? text.length : end + 2;
+      out += " ";
+    } else if (two === "//") {
+      const end = text.indexOf("\n", i);
+      i = end < 0 ? text.length : end;
+      out += " ";
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
 }
 
 /**

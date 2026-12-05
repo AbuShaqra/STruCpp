@@ -55,17 +55,12 @@ export class TestCodeGenerator extends CodeGenerator {
     }
   }
 
-  /**
-   * Emit with run-time faults sited in `section` (`TEST 'name'`, `SETUP`),
-   * spelled for the C++ string literal of `iec_site`.
-   */
-  withTestFaultSite(section: string, emit: () => void): void {
-    const literal = section
-      .replace(/\\/g, "\\\\")
-      .replace(/"/g, '\\"')
-      .replace(/\?/g, "\\?")
-      .replace(/[\x00-\x1f\x7f]/g, " ");
-    this.withFaultPou(literal, undefined, emit);
+  /** Emit with run-time faults sited in `section` (`TEST`, `SETUP` or `TEARDOWN`; the task names the TEST). */
+  withTestFaultSite(
+    section: "TEST" | "SETUP" | "TEARDOWN",
+    emit: () => void,
+  ): void {
+    this.withFaultPou(section, undefined, emit);
   }
 
   /**

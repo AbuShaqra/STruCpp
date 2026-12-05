@@ -37,11 +37,15 @@ This file is the summary; that file is the detail.
   - **Item 4 (test JSON vs its plan), branch `bugfix/s20-test-json`:** decided (user, 2026-12-05): the plan follows
     the shipped output (`version: 2`, `assertion` = the kind), which TC Toolkit reads; `docs/R18-R19-PLAN.md`
     rewritten. Three real defects fixed: assertion operands spelled as written (`c.Count expected 2, got 1`, was
-    `C.COUNT`; `writtenText` slices `TestFile.source`, span end inclusive); a fault in a TEST/SETUP/TEARDOWN body
-    names it (`in TEST 'name', line 8`, was `in ?`; `withTestFaultSite`); `diagnostics` always present (one
+    `C.COUNT`; `writtenText` slices `TestFile.source`, span end inclusive, comments dropped; mock checks too via
+    `writtenPath`); a fault in a TEST/SETUP/TEARDOWN body names it (`in TEST, line 8, task TEST 'name'`, was
+    `in ?`; `withTestFaultSite`); `diagnostics` always present (one
     `printTestJson` in `cli.ts` replaces 5 hand-built documents). A FUNCTION renamed for a runtime clash faults
     under its ST name (`in DIV`, was `DIV_`; `pouDisplayNames` now feeds `faultSiteNames`). POU fault sites stay
-    upper-case, as before. Tests: `tests/cli/cli-test-json-s20.test.ts` (g++ runs).
+    upper-case, as before. Tests: `tests/cli/cli-test-json-s20.test.ts` (g++ runs). Found by its review, open:
+    a fault in a TEST body is lost when its TEARDOWN faults too (only TEARDOWN's is reported; predates S20); a
+    FUNCTION `Div` and a FUNCTION `Div_` both emit as `DIV_` ("Compilation successful!", then g++ "redefinition
+    of DIV_"; predates S20) — S20 items 15 and 16.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

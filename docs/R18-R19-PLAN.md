@@ -27,14 +27,17 @@ Companion to the toolkit plans in `tc-plc-toolkit/docs/superpowers/specs/2026-12
     "summary": { "files": 1, "tests": 2, "passed": 1, "failed": 1, "skipped": 0, "faulted": 0 }
   }
   ```
-- `assertion` is the assertion's kind (`ASSERT_EQ`, `ASSERT_TRUE`, …, `EXCEPTION` for a run-time fault); the
-  operands are in `message`, spelled as written in the test file.
+- `assertion` is the check's kind: `ASSERT_EQ`, `ASSERT_TRUE`, … as written, `ASSERT_TRUE` for a STRUCT
+  `ASSERT_EQ`/`ASSERT_NEQ` and for `MOCK_VERIFY_CALLED`, `ASSERT_EQ` for `MOCK_VERIFY_CALL_COUNT`, `EXCEPTION` for a
+  run-time fault. The operands are in `message`, spelled as written in the test file without its comments.
 - `durationMs` is `0` (not measured); `skipped` is counted but no test is skipped today.
 - Exit codes: `0` all passed, `1` a test failed or faulted, `2` compile/usage/link failure (then `files` is empty and
   `diagnostics` says why).
 - A run-time fault is `faulted`, its failure's `line` the faulting statement, its message the fault text with its
-  site: `Division by zero in TEST 'counts', line 8, task TEST 'counts'` in a TEST body (`SETUP`/`TEARDOWN` in
-  those), or the POU (`in COUNTER, line 3`) in code it calls.
+  site: `Division by zero in TEST, line 8, task TEST 'counts'` in a TEST body (`in SETUP`/`in TEARDOWN` in those),
+  where `line` is a line of the test file; or the POU (`in COUNTER, line 3`) in code the test calls, where `line`
+  is a line of that POU's source file, not of the test file. A TEST whose body and TEARDOWN both fault reports the
+  TEARDOWN's fault only.
 - The generated C++ test runner already knows every test and assertion location (`src/testing`, the CLI test
   path `runTestMode`); JSON emission is a reporting change, not a new runner.
 
