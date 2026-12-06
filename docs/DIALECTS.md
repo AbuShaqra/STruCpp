@@ -383,7 +383,8 @@ the run, which `--test` resolves for the test files too (and `-D`): conditional 
 are refused there as in a source. A PROPERTY, an ACTION, `VAR_INST` and the caret forms are declared in the
 sources, whose refusal stops the run.
 
-A `REFERENCE TO` declared with an initial value `r : REFERENCE TO INT := REF(x);` is bound to `x` when it
+A `REFERENCE TO` declared with an initial value `r : REFERENCE TO INT := REF(x);`, or the TwinCAT forms
+`r : REFERENCE TO INT REF= x;` and `r : REFERENCE TO INT := x;` with `x` a variable, is bound to `x` when it
 is created (a PROGRAM, FUNCTION_BLOCK, FUNCTION or METHOD variable, a global), and `x` is checked as the
 source of `r REF= x` (`REFERENCE TO INT cannot refer to a DINT variable`; an expression is `REFERENCE TO 'R'
 must be bound to a variable, not an expression`). Before, a PROGRAM dropped that initial value, leaving `r`
@@ -391,9 +392,10 @@ unbound, and the other places did not build. `x` may be a VAR_EXTERNAL CONFIGURA
 one, in a PROGRAM or an FB. The same holds through a TYPE alias of a REFERENCE TO, and `:= NULL` leaves the
 reference unbound. A copy of an FB whose `REFERENCE TO` or `POINTER TO` is bound by its initial value to one
 of its own members (`fb2 := fb1`, an ARRAY OF FB element initializer) points each such member that refers into
-the original to the same place in the copy. Refused: any other initial value than `REF(x)` or `NULL`
-(`REFERENCE TO 'R' is bound by its initial value only with REF(x); use REF(x)`, also in an FB, where `:= y`
-used to bind), a bit (`REFERENCE TO 'RB' cannot be bound to a bit of a variable: a bit has no address of its
+the original to the same place in the copy. Refused: any other initial value than a variable, `REF(x)` or `NULL`
+(`REFERENCE TO 'R' is bound by its initial value only to a variable: REF= x, := x or := REF(x)`), `REF=` on a
+declaration that is no REFERENCE TO (`REF= binds only a REFERENCE TO; 'P' is not one`; `REF=` needs the feature
+`ref_assign`), a bit (`REFERENCE TO 'RB' cannot be bound to a bit of a variable: a bit has no address of its
 own`, also for `REF=`), a constant (`REFERENCE TO 'RK' cannot be bound to the constant 'K'`, also for `REF=`)
 and an FB's VAR_IN_OUT, which only a call binds (`... cannot be bound to the VAR_IN_OUT 'IO' in its initial
 value: it is bound only by a call; use REF= in the body`; any other FB initial value reading or addressing it
