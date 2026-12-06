@@ -85,5 +85,24 @@ int main() {
       });
       expect(stdout).toBe("42 44 1");
     });
+
+    it("refuses an unknown named argument of the library method", () => {
+      const lib = compileStlib([{ source: LIB, fileName: "lib.st" }], {
+        name: "mg-lib",
+        version: "1.0.0",
+        namespace: "strucpp",
+      });
+      const result = compile(
+        MAIN.replace("w := GR(3) + 1;", "w := GR(zz := 3);"),
+        {
+          headerFileName: "generated.hpp",
+          libraries: [lib.archive!],
+        },
+      );
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]!.message).toMatch(
+        /^Method 'gr' of 'D' has no parameter named 'ZZ'$/i,
+      );
+    });
   },
 );

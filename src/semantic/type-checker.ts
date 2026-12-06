@@ -8586,14 +8586,17 @@ export class TypeChecker {
       methodName = parts[0]!;
       // A FUNCTION or a variable (an FB instance) of that name is called
       // instead, unless the enclosing block has a method of that name.
-      if (
-        this.ownMethod(methodName) === undefined &&
-        this.symbolTables.lookupFunction(methodName) !== undefined
-      ) {
+      // A method of the enclosing block hides a global of its name, not a local.
+      const own = this.ownMethod(methodName) !== undefined;
+      const sym = scope.lookup(methodName);
+      const global =
+        sym !== undefined &&
+        sym === this.symbolTables.globalScope.lookup(methodName);
+      if (!own && this.symbolTables.lookupFunction(methodName) !== undefined) {
         return;
       }
-      if (scope.lookup(methodName)?.kind === "variable") return;
-      if (this.calledInstance(methodName, scope)) return;
+      if (sym?.kind === "variable" && !(own && global)) return;
+      if (!own && this.calledInstance(methodName, scope)) return;
       owner = enclosing;
     } else if (parts.length === 2) {
       methodName = parts[1]!;
@@ -8636,7 +8639,8 @@ export class TypeChecker {
       ? this.methodsOfType(owner)?.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
         )
-      : this.lookupChainMethod(owner, methodName);
+      : (this.lookupChainMethod(owner, methodName) ??
+        this.libraryChainMethod(owner, methodName));
     if (found === undefined || typeof found === "string") return;
     const ownerName =
       [
@@ -9086,10 +9090,13 @@ export class TypeChecker {
       }
       const sym = this.symbolTables.lookupFunctionBlock(name);
       if (sym?.libraryName === undefined) return undefined;
-      const found = sym
-        .libraryMethods?.()
-        ?.find((m) => m.name.toUpperCase() === upper);
+      const methods = sym.libraryMethods?.();
+      const found = methods?.find((m) => m.name.toUpperCase() === upper);
       if (found !== undefined) return found;
+      // Listed by name only (no signature): this FB declares it, unresolved
+      if (sym.libraryMethodNames?.some((n) => n.toUpperCase() === upper)) {
+        return undefined;
+      }
       current = sym.declaration.extends?.toUpperCase();
     }
     return undefined;
