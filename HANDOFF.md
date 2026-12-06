@@ -240,7 +240,9 @@ This file is the summary; that file is the detail.
     instance, reached g++ "is private/protected within this context". `checkDottedFunctionCallAccess`
     (`src/semantic/analyzer.ts`) now checks bare, `THIS.` and `SUPER.` calls (a bare name a variable holds is
     skipped), and `validateAccessModifiers` adds library blocks with their archive's method visibility. Errors in
-    every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases).
+    every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases). Still
+    missed (review; fail g++ as before): a call inside an FB-call argument (`c(k := Pm())`, as `c(k := b.Pm())` was
+    before), a PROPERTY setter's body, and a library PRIVATE method through an array (`arr[0].Pm()`).
   - **Items 41, 42, 44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
     getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
     discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
