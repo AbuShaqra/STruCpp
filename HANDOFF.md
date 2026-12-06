@@ -225,9 +225,23 @@ This file is the summary; that file is the detail.
   - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
     (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
     (an FB reference names both).
-  - **Items 19–22 (open; found by item 5's work and reviews; all predate it):** 19, a library base's `METHOD GR : INT`
-    beside a global `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
-    in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
+  - **Item 19 (branch `bugfix/s20-lib-method-vs-global`):** a library base's `METHOD GR : INT` beside a global
+    `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
+    value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`
+    (`type-checker.ts`) now finds the METHOD a library base's archive lists (a base listing it by name only stops
+    the walk). Codegen already called the method. Beside it (review): `checkMethodCallArgumentNames` now checks a
+    library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
+    its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
+    `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
+  - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
+    getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
+    discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
+    (`v := gr(k := 2)`) reaches g++ "no match for 'operator=' … and 'void'" (archives list ACTIONs as methods); 43, a
+    PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
+    with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
+    ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
+  - **Items 20–22 (open; found by item 5's work and reviews; all predate it):** 20, the unbound-reference fault names
+    `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
     acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
     `inline const bool __fb_init_segment…`.
