@@ -11552,6 +11552,15 @@ export class TypeChecker {
       if (type.definition.kind !== "StructDefinition") continue;
       for (const field of type.definition.fields) {
         const value = field.initialValue;
+        if (
+          this.bindReferenceInitializer(
+            field,
+            field.type.referenceKind === "reference_to" ||
+              this.isReferenceToAlias(field.type),
+          )
+        ) {
+          continue;
+        }
         const kind = field.type.referenceChain?.[0] ?? field.type.referenceKind;
         const spelled = {
           pointer_to: "POINTER TO",
@@ -12011,22 +12020,41 @@ export class TypeChecker {
 
   /** Top-level and CONFIGURATION globals: a REFERENCE TO bound by a non-REF value. */
   private refuseGlobalReferenceToValues(ast: CompilationUnit): void {
-    for (const block of [
-      ...ast.globalVarBlocks,
-      ...ast.configurations.flatMap((c) => c.varBlocks),
-    ]) {
-      for (const decl of block.declarations) {
+    const lists: Array<{ blocks: readonly VarBlock[]; scope: Scope }> = [
+      { blocks: ast.globalVarBlocks, scope: this.symbolTables.globalScope },
+      ...ast.configurations.map((c) => ({
+        blocks: c.varBlocks,
+        scope: this.configurationGlobalScope(c.varBlocks),
+      })),
+    ];
+    for (const { blocks, scope } of lists) {
+      for (const decl of blocks.flatMap((b) => b.declarations)) {
         const referenceTo =
           decl.type.referenceKind === "reference_to" ||
           this.isReferenceToAlias(decl.type);
         if (this.bindReferenceInitializer(decl, referenceTo)) continue;
         if (referenceTo) {
-          if (decl.initialValue?.kind === "RefExpression") {
-            this.checkReferenceToInitializer(
-              decl,
-              decl.initialValue,
-              this.symbolTables.globalScope,
+          const operand =
+            decl.initialValue?.kind === "RefExpression"
+              ? decl.initialValue.operand
+              : undefined;
+          // The analyzer does not resolve a CONFIGURATION global's initial value
+          if (
+            scope !== this.symbolTables.globalScope &&
+            operand?.kind === "VariableExpression" &&
+            scope.lookup(operand.name) === undefined &&
+            !this.isEnumValueName(operand.name)
+          ) {
+            this.addError(
+              `Undeclared variable '${operand.name}'`,
+              operand.sourceSpan.startLine,
+              operand.sourceSpan.startCol,
+              operand.sourceSpan.file,
             );
+            continue;
+          }
+          if (decl.initialValue?.kind === "RefExpression") {
+            this.checkReferenceToInitializer(decl, decl.initialValue, scope);
           } else {
             this.refuseReferenceToValue(decl);
           }
@@ -12099,6 +12127,17 @@ export class TypeChecker {
     if (sym?.kind === "constant") {
       return fail(
         `${what} cannot be bound to the constant '${source.name.toUpperCase()}'`,
+      );
+    }
+    const enumValue =
+      sym?.kind === "type"
+        ? source.fieldAccess.length === 1
+        : sym?.kind === "enumValue" ||
+          (sym === undefined && this.isEnumValueName(source.name));
+    if (enumValue) {
+      const spelled = [source.name, ...source.fieldAccess].join(".");
+      return fail(
+        `${what} cannot be bound to the enumeration value '${spelled.toUpperCase()}'`,
       );
     }
     if (initialValue && sym?.kind === "variable" && sym.isInOut) {

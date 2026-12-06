@@ -6908,6 +6908,17 @@ export class SemanticAnalyzer {
     // Type definitions (struct fields, array element types, subrange base types, etc.)
     for (const typeDecl of ast.types) {
       this.validateTypeDefinitionReferences(typeDecl.name, typeDecl.definition);
+      if (typeDecl.definition.kind === "StructDefinition") {
+        for (const field of typeDecl.definition.fields) {
+          if (field.refAssign === true && field.initialValue !== undefined) {
+            this.requireFeature(
+              "ref_assign",
+              "REF=",
+              field.initialValue.sourceSpan,
+            );
+          }
+        }
+      }
     }
   }
 

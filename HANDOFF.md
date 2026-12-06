@@ -249,7 +249,9 @@ This file is the summary; that file is the detail.
     value"). The parser takes `REF=` in `varDeclaration`; `ast-builder.ts` `bindingInitialValue` rewrites a direct
     REFERENCE TO, `type-checker.ts` `bindReferenceInitializer` a TYPE alias of one and refuses `REF=` elsewhere
     ("REF= binds only a REFERENCE TO; 'P' is not one"); declaration `REF=` needs the feature `ref_assign`. A global's
-    `REF(x)` initial value is now checked as a local's (`REF= 5` in a VAR_GLOBAL compiled). Still refused: a struct
+    `REF(x)` initial value is now checked as a local's (`REF= 5` in a VAR_GLOBAL compiled), a CONFIGURATION's in its
+    own scope (a wrong type or undeclared target reached g++). From review: STRUCT fields get the `REF=` refusal and
+    gate too, and an enumeration value as the target is refused (it failed g++). Still refused: a struct
     initializer element `(r := x)` and STRUCT field defaults (unchanged). Test
     `tests/integration/s20-ref-decl-init-e2e.test.ts` ("2 12 14 9").
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
