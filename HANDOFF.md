@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `de7f55a` (S20 item 37, #310); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
+- **`development`:** last code change `b552b7c` (S20 item 38, #312); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
   39, 40; toolkit #101) (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -234,7 +234,7 @@ This file is the summary; that file is the detail.
     `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
     `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
     checks the scope only).
-  - **Item 38 (fixed on `bugfix/s20-lib-base-member-vs-global`, not merged):** with `VAR_GLOBAL pf : INT;` and
+  - **Item 38 merged (#312, `b552b7c`):** with `VAR_GLOBAL pf : INT;` and
     `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
     'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
     variables before the parent scope (`symbol-table.ts`: `Scope.setInheritedScope`, `lookupInheritedVariable`,
