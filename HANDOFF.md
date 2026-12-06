@@ -142,8 +142,13 @@ This file is the summary; that file is the detail.
     matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
     SEL involved; found by item 7's final check). The matrix checks only the
     verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
-  - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
-    is reported.
+  - **Item 15 (branch `bugfix/s20-teardown-fault`):** after a fault in SETUP or the body, TEARDOWN runs through
+    `strucpp::teardown_after_fault` (`iec_test.hpp`): a fault of its own is recorded (`record_fault`, an EXCEPTION
+    entry) and the first fault is rethrown and reported. The JSON runner now keeps the failure records on the
+    exception path too, so a failed assertion followed by a TEARDOWN fault is no longer dropped (the fault that
+    ended the test is listed first). Text mode prints "Fault: …" for the recorded one. TEARDOWN after a failed
+    SETUP now runs outside the `try` (it ran twice when it faulted). A fault inside a FUNCTION names only that
+    FUNCTION (`in DIV, line 3`), not whether TEST or TEARDOWN called it.
   - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
     then g++ "redefinition of DIV_").
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
