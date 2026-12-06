@@ -187,9 +187,16 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
-    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
-    it runs right is untested.
+  - **Item 32 (branch `bugfix/s20-array-conversion`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
+    failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
+    in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
+    conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
+    "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
+    (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
+    one). A name that is both a source enumeration's value and a library ARRAY global is the value there
+    (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
+    with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
+    passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
     can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
