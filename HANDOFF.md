@@ -248,9 +248,13 @@ This file is the summary; that file is the detail.
     ("no match for 'operator=='") when the pointer comes from a call or property (`GetP(ADR(x)) = 1.5`,
     `f.GetP() = 1.5`, `f.PP = 1.5`: the checker types the operand as its pointee), when the value is a SEL, MUX or
     LIMIT of REALs (typed ANY at that point), and for `THIS = 1.5` and `p * 2 = 1.5`.
-  - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
-    `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
-    inherited reference alike; `rf.P` without THIS builds.
+  - **Item 48 (fixed on `bugfix/s20-this-ref-property`, not merged):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
+    `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
+    inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
+    `detectPropertyWrite` and `generateVariableExpression` now pass a `REFERENCE TO` member to `refTarget`
+    (`strucpp::iec_ref(this->RF, "rf", …)`) before the next step. `memberReferenceKind` (`codegen.ts`) walks a block
+    and its bases, in-unit or library; item 37's `inheritedReferenceKind` now calls it. Test
+    `tests/integration/s20-this-ref-property-e2e.test.ts` (in-unit and library base).
   - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
     fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
     builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
