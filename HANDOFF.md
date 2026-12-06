@@ -11,8 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `e353954` (S20 items 39 and 40, #306); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
-  0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
+- **`development`:** last code change `eb2b5fb` (S20 item 32, #308); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
+  39, 40; toolkit #101) (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -187,7 +187,7 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 32 (branch `bugfix/s20-array-conversion`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
+  - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
     conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
