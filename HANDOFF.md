@@ -144,8 +144,10 @@ This file is the summary; that file is the detail.
     verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
   - **Item 15 (open, predates S20):** a fault in a TEST body is lost when its TEARDOWN faults too; only TEARDOWN's
     is reported.
-  - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
-    then g++ "redefinition of DIV_").
+  - **Item 16 (branch `bugfix/s20-cpp-name-clash`):** a declaration renamed `NAME_` for a runtime clash now takes
+    more underscores when another declaration already has `NAME_` (`ownCppNames`, `ownGlobalCppNames` in
+    `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
+    FB beside a TYPE and a global `Sqrt` beside `Sqrt_`. All failed g++; both calls of `Div`/`Div_` named `DIV_`.
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
