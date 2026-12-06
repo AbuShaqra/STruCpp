@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `1ab6320` (S20 item 36, #318); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `674c511` (S20 item 41, #320); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -337,7 +337,7 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
-  - **Item 41 (fixed on `bugfix/s20-getter-lib-method`, not merged):** a PROPERTY getter calling a library base
+  - **Item 41 merged (#320, `674c511`):** a PROPERTY getter calling a library base
     METHOD (`P := GR(k := 4)`) failed g++ "passing 'const D' as 'this' argument discards qualifiers":
     `getterChangesInstance` (`lower-accessor-locals.ts`) followed EXTENDS through in-unit FBs only, so the GET
     stayed a const member. It now follows library bases too (`lowerAccessorLocals`' `libraryBase`, given by
