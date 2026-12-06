@@ -17,8 +17,16 @@ const GVL_A = `VAR_GLOBAL
 END_VAR
 `;
 
+const GVL_B = `VAR_GLOBAL
+  ri : REFERENCE TO INT;
+END_VAR
+`;
+
 const MAIN = `FUNCTION_BLOCK FPt
 VAR_OUTPUT q : INT; END_VAR
+METHOD M : INT
+M := q;
+END_METHOD
 q := q + 1;
 END_FUNCTION_BLOCK
 PROGRAM Main
@@ -29,6 +37,8 @@ CASE step OF
   2: GVL_A.gr();
   3: a := GVL_A.ri + 1;
   4: GVL_A.ri := 2;
+  5: a := GVL_B.ri;
+  6: a := GVL_A.gr.M();
 END_CASE
 END_PROGRAM
 `;
@@ -44,10 +54,13 @@ describe.skipIf(!hasGpp)(
     });
     afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-    it("names GVL_A.gr and GVL_A.ri", () => {
+    it("names GVL_A.gr, GVL_A.ri and GVL_B.ri", () => {
       const result = compile(MAIN, {
         fileName: "main.st",
-        additionalSources: [{ source: GVL_A, fileName: "GVL_A.st" }],
+        additionalSources: [
+          { source: GVL_A, fileName: "GVL_A.st" },
+          { source: GVL_B, fileName: "GVL_B.st" },
+        ],
         features: ["+named_global_lists"],
       });
       expect(result.errors).toEqual([]);
@@ -61,7 +74,7 @@ describe.skipIf(!hasGpp)(
 #include <iostream>
 #include <exception>
 int main() {
-    for (int step = 1; step <= 4; ++step) {
+    for (int step = 1; step <= 6; ++step) {
         strucpp::Program_MAIN p;
         p.STEP = step;
         try { p.run(); std::cout << "no fault" << std::endl; }
@@ -73,10 +86,12 @@ int main() {
       });
       expect(stdout).toBe(
         [
-          "Unbound REFERENCE TO GVL_A.gr in MAIN, line 9",
-          "Unbound REFERENCE TO GVL_A.gr in MAIN, line 10",
-          "Unbound REFERENCE TO GVL_A.ri in MAIN, line 11",
-          "Unbound REFERENCE TO GVL_A.ri in MAIN, line 12",
+          "Unbound REFERENCE TO GVL_A.gr in MAIN, line 12",
+          "Unbound REFERENCE TO GVL_A.gr in MAIN, line 13",
+          "Unbound REFERENCE TO GVL_A.ri in MAIN, line 14",
+          "Unbound REFERENCE TO GVL_A.ri in MAIN, line 15",
+          "Unbound REFERENCE TO GVL_B.ri in MAIN, line 16",
+          "Unbound REFERENCE TO GVL_A.gr in MAIN, line 17",
         ].join("\n"),
       );
     });

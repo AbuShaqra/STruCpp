@@ -10244,15 +10244,17 @@ export class CodeGenerator {
     // Already the checked target (a plain reference renders as one)
     if (this.refWrapper(base) !== base) return base;
     const spell = this.options.spellings;
-    const spelled =
-      spell === undefined
-        ? name
-        : name
-            .split(".")
-            .map((part) => spell(part.toUpperCase()) ?? part)
-            .join(".");
-    // Written `LIST.gr`: named with its global list, as written
+    // Written `LIST.gr`: named with its global list, the member by its declared
+    // name (a member the list renames is held as `LIST__GR`)
     const list = (node as { globalList?: string }).globalList;
+    const internal = list === undefined ? "" : `${list.toUpperCase()}__`;
+    const parts = name.split(".");
+    if (internal !== "" && parts[0]!.toUpperCase().startsWith(internal)) {
+      parts[0] = parts[0]!.slice(internal.length);
+    }
+    const spelled = parts
+      .map((part) => spell?.(part.toUpperCase()) ?? part)
+      .join(".");
     const shown = list === undefined ? spelled : `${list}.${spelled}`;
     return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
   }
@@ -12734,6 +12736,9 @@ export class CodeGenerator {
             subscripts: [],
             fieldAccess: [],
             isDereference: false,
+            ...(expr.globalList !== undefined
+              ? { globalList: expr.globalList }
+              : {}),
           });
         // `PJ.M()`: the FB's own property, read through its getter
         const ownProperty =

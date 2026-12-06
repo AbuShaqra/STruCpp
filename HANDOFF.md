@@ -214,8 +214,13 @@ This file is the summary; that file is the detail.
     clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
     `GVL_A.ri := 2`) used the wrapper's own conversion, faulting "Null reference dereference in REFERENCE TO" with no
     name or line. `refTarget` (`codegen.ts`) now prefixes the list as written (`GVL_A.gr`), and a plain global
-    reference goes through `iec_ref` like a local one (`isPlainGlobalReference`). Test
-    `tests/integration/s20-ref-fault-name-e2e.test.ts`. The CONFIGURATION VAR_EXTERNAL form is item 40.
+    reference goes through `iec_ref` like a local one (`isPlainGlobalReference`); several such uses failed g++
+    before (`could not convert 'RI' from 'IEC_REFERENCE_TO<short int>'`, `LEN(IEC_REFERENCE_TO<IECString<254>>&)`).
+    A member the list renames (`GVL_A__RI`, when two lists declare it or a local hides it) is shown by its declared
+    name, and `GVL_A.gr.M()` keeps the list (`instance()` in the method-call path passes `globalList`). Test
+    `tests/integration/s20-ref-fault-name-e2e.test.ts`. Left: a library global and a global read from a test file
+    show the name upper-cased (`LR`, `RJ`: no spelling record there); names show the declared spelling, not the
+    use's. The CONFIGURATION VAR_EXTERNAL form is item 40.
   - **Items 18, 19, 21 and 22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
     through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
     there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
