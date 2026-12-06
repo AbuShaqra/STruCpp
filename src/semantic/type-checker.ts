@@ -9066,6 +9066,35 @@ export class TypeChecker {
     return false;
   }
 
+  /** The declaration of METHOD `method` of a library FB on the chain of `typeName`, when its archive lists it. */
+  private libraryChainMethod(
+    typeName: string,
+    method: string,
+  ): MethodDeclaration | undefined {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const name: string = current;
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name,
+      );
+      if (own !== undefined) {
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const sym = this.symbolTables.lookupFunctionBlock(name);
+      if (sym?.libraryName === undefined) return undefined;
+      const found = sym
+        .libraryMethods?.()
+        ?.find((m) => m.name.toUpperCase() === upper);
+      if (found !== undefined) return found;
+      current = sym.declaration.extends?.toUpperCase();
+    }
+    return undefined;
+  }
+
   /** `a.b[...].c^` as written, for messages. */
   private chainText(object: VariableExpression): string {
     const steps = object.accessChain ?? [
@@ -9495,7 +9524,11 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     if (this.currentFBName !== undefined) {
       const found = this.lookupChainMethod(this.currentFBName, name);
-      return typeof found === "object" ? found : undefined;
+      if (typeof found === "object") return found;
+      // A METHOD a library base declares
+      return found === undefined
+        ? this.libraryChainMethod(this.currentFBName, name)
+        : undefined;
     }
     return this.currentProgram?.methods.find(
       (m) => m.name.toUpperCase() === upper,

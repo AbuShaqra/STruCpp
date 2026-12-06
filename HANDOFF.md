@@ -209,11 +209,14 @@ This file is the summary; that file is the detail.
   - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
     library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
     resolves the global, codegen the base member.
-  - **Items 18–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
-    through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
-    there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
-    `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
-    in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
+  - **Item 19 (branch `bugfix/s20-lib-method-vs-global`):** a library base's `METHOD GR : INT` beside a global
+    `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
+    value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`
+    (`type-checker.ts`) now finds the METHOD a library base's archive lists. Codegen already called the method.
+    Test `tests/integration/s20-lib-method-vs-global-e2e.test.ts`.
+  - **Items 18 and 20–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE
+    TO` global used through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named
+    'set_P'"), and `gr(...)` there crashes ("Shared global … not yet supported"); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
     acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
     `inline const bool __fb_init_segment…`.
