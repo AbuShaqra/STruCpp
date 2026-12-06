@@ -64,16 +64,19 @@ describe("GET / SET as identifiers", () => {
       END_FUNCTION_BLOCK
       PROGRAM Main
       VAR r : INT; s : Set; set_b : BOOL; END_VAR
-        r := Get(3);
         s(x := r);
         Get();
       ACTION Get:
         r := r + 1;
       END_ACTION
+      END_PROGRAM
+      PROGRAM Other
+      VAR r : INT; END_VAR
+        r := Get(3);
       END_PROGRAM`;
     for (const d of [undefined, "iec-3"] as const) {
-      // Get() inside Main calls the action, which shadows nothing at top level.
-      expect(errorsIn(src.replace("Get();\n", ""), d), String(d)).toEqual([]);
+      // Get() inside Main calls the action; Get(3) in Other calls the FUNCTION.
+      expect(errorsIn(src, d), String(d)).toEqual([]);
     }
   });
 
