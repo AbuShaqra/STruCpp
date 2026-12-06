@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `9d1d4aa` (S20 item 20, #298); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `2cec099` (S20 item 22, #302); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -234,6 +234,8 @@ This file is the summary; that file is the detail.
   - **Item 39 (open, found by item 18's review):** a `REFERENCE TO` global bound to another shared CONFIGURATION
     global (`gr REF= s`, both globals) reaches `s` without `s`'s lock, while `s.a` takes it; `a := gr.q + gr.P`
     reads the binding twice, so a rebind by another task between them mixes targets. Threaded builds only.
+    **Decided (user, 2026-12-06, by card):** lock the target — a shared reference records which shared global it
+    is bound to, each access through it takes that global's lock, and the binding is read once per statement.
   - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
     (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
     (an FB reference names both).
@@ -264,10 +266,26 @@ This file is the summary; that file is the detail.
     `tests/integration/s20-ref-fault-name-e2e.test.ts`. Left: a library global and a global read from a test file
     show the name upper-cased (`LR`, `RJ`: no spelling record there); names show the declared spelling, not the
     use's. The CONFIGURATION VAR_EXTERNAL form is item 40.
-  - **Items 21 and 22 (open; found by item 5's work and reviews; all predate it):** 21,
-    `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
-    acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
-    `inline const bool __fb_init_segment…`.
+  - **Item 21 merged (#300, `a038eb9`):** a REFERENCE TO declaration binds by `REF= x` (was a parse
+    error) and by `:= x` of a variable (was refused "only with REF(x)"), both as `:= REF(x)` — user decision
+    2026-12-06, by card, after Beckhoff's docs ("REFERENCE TO INT REF= value behaves like REFERENCE TO INT :=
+    value"). The parser takes `REF=` in `varDeclaration`; `ast-builder.ts` `bindingInitialValue` rewrites a direct
+    REFERENCE TO, `type-checker.ts` `bindReferenceInitializer` a TYPE alias of one and refuses `REF=` elsewhere
+    ("REF= binds only a REFERENCE TO; 'P' is not one"); declaration `REF=` needs the feature `ref_assign`. A global's
+    `REF(x)` initial value is now checked as a local's (`REF= 5` in a VAR_GLOBAL compiled), a CONFIGURATION's in its
+    own scope (a wrong type or undeclared target reached g++). From review: STRUCT fields get the `REF=` refusal and
+    gate too, and an enumeration value as the target is refused (it failed g++). Still refused: a struct
+    initializer element `(r := x)` and STRUCT field defaults (unchanged). Test
+    `tests/integration/s20-ref-decl-init-e2e.test.ts` ("2 12 14 9").
+  - **Item 22 merged (#302, `2cec099`):** builds warned "inline variables are only available with
+    -std=c++17" (globals, CONFIGURATION globals, shared PROGRAM instances, `__fb_init_segment…` are inline
+    variables). The target is now C++17 (decision below): `GENERATED_CXX_STD` (`src/backend/cxx-standard.ts`)
+    sets both g++ calls in `cli.ts` and the tests' `CXX_STD`; hard-coded test flags follow, and
+    `integer-literal-exact-cpp` drops `-Wno-c++17-extensions`. README, CLI.md, REPL.md, ARCHITECTURE.md and
+    CLAUDE.md updated (the vscode-extension already built at c++17; the runtime's CMake too).
+    `runtime-signatures.test.ts` builds the runtime headers at `c++14 -pedantic-errors`. Test
+    `tests/integration/s20-cpp17-target-e2e.test.ts`: -pedantic at c++17 is clean and runs "23", and at c++14 the
+    only diagnostic is "inline variables", which guards the 14-safe rule.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
@@ -302,6 +320,8 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
   at a time per worktree; use a second worktree for a parallel run.
+- **`pkill -f vitest` kills every worktree's run.** Stopping a stale suite that way on 2026-12-06 also killed item
+  20's coverage gate in another worktree, costing a full rerun. Stop a run by its own task or PID.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
@@ -331,6 +351,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   ARRAY result warning is silenced by the `inline_array_result` feature.
 - **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
   compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).
+- **C++17 target (user, 2026-12-06, by card):** generated code is built and documented as C++17; the runtime headers
+  stay C++14-clean (the C/C++ function-block chain). Codegen must use no C++17 feature beyond the inline variable,
+  which g++ accepts under `-std=gnu++14` with a warning, while Arduino mbed cores may compile the output at gnu++14.
 - **Upstream sync (user, 2026-12-03): cherry-pick only, never a merge** from `Autonomy-Logic/STruCpp`
   `development` (`8221b679`; 62 commits past the divergence, 38 conflicts on a straight merge). Clean picks:
   `511727ca` (CI on development), `833d11c4` + `53df2b32` (SBOM dependency overrides; regenerate the lock),
