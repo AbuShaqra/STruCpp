@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `71de000` (S20 item 43, #324); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6701034` (S20 item 44, #326); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -359,7 +359,7 @@ This file is the summary; that file is the detail.
     review: a library METHOD through an array element or a pointer (`x := arr[0].Bump(k := 1)`, `p^.Bump(…)`) is
     still missed (fails g++ as before); two tests that expected no error for an ACTION used as a value now expect it
     (their source failed g++).
-  - **Item 44 (fixed on `bugfix/s20-function-vs-base-method`, not merged):** with a user `FUNCTION GR(z)` and a
+  - **Item 44 merged (#326, `6701034`):** with a user `FUNCTION GR(z)` and a
     library base block's `METHOD GR(k)`, the derived block's `GR(k := 5)` was checked against the FUNCTION ("missing
     required input: Z") though codegen calls the method. `hasOwnMethod` (`src/semantic/analyzer.ts`) now sees a
     library block's methods, as it saw an in-unit base's. Test `tests/integration/s20-function-vs-base-method-e2e.test.ts`.
