@@ -9094,7 +9094,9 @@ export class TypeChecker {
       const found = methods?.find((m) => m.name.toUpperCase() === upper);
       if (found !== undefined) return found;
       // Listed by name only (no signature): this FB declares it, unresolved
-      if (sym.libraryMethodNames?.some((n) => n.toUpperCase() === upper)) {
+      if (
+        sym.libraryMethodNames?.some((n) => n.toUpperCase() === upper) === true
+      ) {
         return undefined;
       }
       current = sym.declaration.extends?.toUpperCase();
