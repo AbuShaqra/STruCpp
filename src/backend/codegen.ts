@@ -12837,6 +12837,10 @@ export class CodeGenerator {
           expr.queryPointerAddress === true,
         );
       }
+      // EQ(ADR(x), p) and the like: built as the comparison operator
+      if (expr.comparisonOperator !== undefined) {
+        return `(${this.generateExpression(expr.comparisonOperator)})`;
+      }
       // Table 35 date and time arithmetic: built as `*`, `/`, `+` or `-`
       if (expr.durationOperator !== undefined) {
         // EN/ENO are wired around the statement

@@ -32,6 +32,7 @@ import type {
   DeleteStatement,
   Expression,
   BinaryExpression,
+  BinaryOperator,
   UnaryExpression,
   LiteralExpression,
   VariableExpression,
@@ -109,6 +110,7 @@ import {
   passThroughArguments,
   isNarrowInteger,
   narrowAddressMessage,
+  truncatesAddress,
   pointerReadTarget,
 } from "./address-store.js";
 import { DEFAULT_FEATURES, type FeatureId } from "../dialect.js";
@@ -918,6 +920,16 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 // =============================================================================
 
 /** Functions no C++ overload takes a pointer-like operand for (SEL/MUX have their own check). */
+/** The comparison functions and their operators: with a pointer or address operand, a call is built as the operator. */
+const COMPARISON_FUNCTION_OPERATORS: Readonly<Record<string, BinaryOperator>> =
+  {
+    EQ: "=",
+    NE: "<>",
+    GT: ">",
+    GE: ">=",
+    LT: "<",
+    LE: "<=",
+  };
 const POINTER_OPERAND_FUNCTIONS: ReadonlySet<string> = new Set([
   "SHL",
   "SHR",
@@ -4793,7 +4805,8 @@ export class TypeChecker {
       type =
         expr.addressArithmetic === true && this.isAddressValue(expr, scope)
           ? ELEMENTARY_TYPES["__XWORD"]
-          : (this.numberBesideLongTemporal(expr, leftType, rightType) ??
+          : (this.xwordOffsetType(expr, leftType, rightType) ??
+            this.numberBesideLongTemporal(expr, leftType, rightType) ??
             this.untypedWithBitString(expr, leftType, rightType) ??
             this.untypedWithInteger(expr, leftType, rightType) ??
             getCommonType(leftType, rightType) ??
@@ -5537,6 +5550,35 @@ export class TypeChecker {
    * `si + 3`: an untyped integer constant beside a typed integer operand
    * takes that operand's type when its value fits it; undefined otherwise.
    */
+  /**
+   * `xw + n`, `n + xw` or `xw - n` with `xw` an `__XWORD` (an address) and `n`
+   * an integer or bit string that is no `__XWORD`: still an address.
+   */
+  private xwordOffsetType(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): IECType | undefined {
+    const xword = (t: IECType): boolean =>
+      t.typeKind === "elementary" &&
+      this.aliasBase((t as ElementaryType).name).toUpperCase() === "__XWORD";
+    const offset = (t: IECType): boolean =>
+      !xword(t) &&
+      (this.isIntegerType(t) ||
+        (t.typeKind === "elementary" &&
+          STRICT_BIT_STRINGS.has(
+            this.aliasBase((t as ElementaryType).name).toUpperCase(),
+          )));
+    const left = xword(leftType) && offset(rightType);
+    const right = xword(rightType) && offset(leftType);
+    if (expr.operator === "+" && (left || right)) {
+      return ELEMENTARY_TYPES["__XWORD"];
+    }
+    return expr.operator === "-" && left
+      ? ELEMENTARY_TYPES["__XWORD"]
+      : undefined;
+  }
+
   private untypedWithInteger(
     expr: BinaryExpression,
     leftType: IECType,
@@ -7660,6 +7702,8 @@ export class TypeChecker {
     for (const arg of expr.arguments) {
       this.resolveExprType(arg.value, scope);
     }
+    const asOperator = this.comparisonAsOperator(expr, scope);
+    if (asOperator !== undefined) return asOperator;
     this.refuseNarrowAddressArguments(expr, scope);
     this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
@@ -7718,6 +7762,7 @@ export class TypeChecker {
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
+      this.checkAddressConversion(expr, scope);
     }
 
     const nameUpper = expr.functionName.toUpperCase();
@@ -22613,15 +22658,14 @@ export class TypeChecker {
   }
 
   /**
-   * `--strict`: the argument of a typed conversion `X_TO_Y` is an X, so it
-   * follows the strict conversion rules into X (`BYTE_TO_INT(w)` with a WORD).
+   * `expr` calls a standard function, not a user callable of the name (a
+   * FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted
+   * method call) or a library function.
    */
-  private checkStrictConversionArgument(
+  private isStandardFunctionCall(
     expr: FunctionCallExpression,
     scope: Scope,
-  ): void {
-    // A user callable of the name (a FUNCTION, a method of this POU, an FB
-    // instance or PROGRAM, a dotted method call) is not the conversion.
+  ): boolean {
     if (
       expr.instance !== undefined ||
       expr.functionName.includes(".") ||
@@ -22629,10 +22673,113 @@ export class TypeChecker {
       this.ownMethod(expr.functionName) !== undefined ||
       this.calledInstance(expr.functionName, scope)
     ) {
-      return;
+      return false;
     }
     const fn = this.symbolTables.lookupFunction(expr.functionName);
-    if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) return;
+    return fn === undefined || fn.libraryName === STD_FUNCTIONS_LIBRARY;
+  }
+
+  /**
+   * `EQ(ADR(x), p)` and the other comparison functions given two operands,
+   * one a pointer or address: checked and built as the operator (`ADR(x) =
+   * p`), on copies of the operands. BOOL when so; undefined otherwise (EN/ENO
+   * or a third operand keep the function's checks).
+   */
+  private comparisonAsOperator(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    delete expr.comparisonOperator;
+    const operator =
+      COMPARISON_FUNCTION_OPERATORS[expr.functionName.toUpperCase()];
+    if (
+      operator === undefined ||
+      expr.arguments.length !== 2 ||
+      expr.arguments.some(
+        (a) =>
+          a.isOutput || (a.name !== undefined && !/^IN[12]$/i.test(a.name)),
+      ) ||
+      !this.isStandardFunctionCall(expr, scope)
+    ) {
+      return undefined;
+    }
+    const named = (n: string): Expression | undefined =>
+      expr.arguments.find((a) => a.name?.toUpperCase() === n)?.value;
+    const positional = expr.arguments.filter((a) => a.name === undefined);
+    const left = named("IN1") ?? positional[0]?.value;
+    const right = named("IN2") ?? positional.at(-1)?.value;
+    if (
+      left === undefined ||
+      right === undefined ||
+      left === right ||
+      ![left, right].some((e) => this.isAddressArgument(e, scope))
+    ) {
+      return undefined;
+    }
+    const copies = new Map<object, object>();
+    const binary: BinaryExpression = {
+      kind: "BinaryExpression",
+      operator,
+      left: cloneAstNode(left, copies) as Expression,
+      right: cloneAstNode(right, copies) as Expression,
+      sourceSpan: expr.sourceSpan,
+    };
+    this.resolveExprType(binary, scope);
+    expr.comparisonOperator = binary;
+    const bool = ELEMENTARY_TYPES["BOOL"]!;
+    expr.resolvedType = bool;
+    return bool;
+  }
+
+  /**
+   * An address (ADR, REF, an `__XWORD`, a POINTER TO or REF_TO value)
+   * converted by `TO_Y` or `X_TO_Y` into an integer narrower than 64 bits,
+   * a REAL or a character: the conversion keeps part of it. A warning by
+   * default (the conversion is written out), an error under iec-3 and --strict.
+   */
+  private checkAddressConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    const typed = this.stdRegistry?.resolveConversion(upper);
+    const targets =
+      typed !== undefined
+        ? [typed.fromType, typed.toType]
+        : /^TO_(\w+)$/.exec(upper)?.slice(1);
+    if (targets === undefined) return;
+    const narrow = targets
+      .map((t) => canonicalElementaryName(t))
+      .find((t) => truncatesAddress(t));
+    if (narrow === undefined || !this.isStandardFunctionCall(expr, scope)) {
+      return;
+    }
+    const arg = stripEnEno(expr.arguments)[0];
+    if (
+      arg === undefined ||
+      this.isAddressOffset(arg.value) ||
+      !this.isAddressArgument(arg.value, scope)
+    ) {
+      return;
+    }
+    const message = `${upper} of an address keeps only part of it: ${narrow} cannot hold a 64-bit address; convert to __XWORD, LWORD or ULINT to keep it`;
+    const span = arg.value.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
+    }
+  }
+
+  /**
+   * `--strict`: the argument of a typed conversion `X_TO_Y` is an X, so it
+   * follows the strict conversion rules into X (`BYTE_TO_INT(w)` with a WORD).
+   */
+  private checkStrictConversionArgument(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (!this.isStandardFunctionCall(expr, scope)) return;
     const conv = this.stdRegistry?.resolveConversion(
       expr.functionName.toUpperCase(),
     );
@@ -22649,6 +22796,8 @@ export class TypeChecker {
     );
     const t = canonicalElementaryName(conv!.fromType);
     if (v === t || ELEMENTARY_TYPES[v] === undefined) return;
+    // An address into a narrower type: checkAddressConversion reports it
+    if (v === "__XWORD" && truncatesAddress(t)) return;
     if (strictKind(v) !== undefined && strictKind(t) !== undefined) return;
     if (_isAssignable(from, ELEMENTARY_TYPES[v]) && isLongFormOf(t, v)) return;
     this.addStrictError(strictConversionMessage(v, t), arg.value);
