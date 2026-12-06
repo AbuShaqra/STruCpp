@@ -13,7 +13,7 @@ import type { CompileOptions } from "../../src/types.js";
 const program = (body: string): string => `PROGRAM MAIN
 VAR x, y : INT; xw : __XWORD; d : DINT; u : ULINT; l : LWORD; r : REAL;
   s : STRING; lr : LREAL; b : BOOL; c : CHAR; dw : DWORD;
-  p, q : POINTER TO INT; rf : REF_TO INT; END_VAR
+  p, q : POINTER TO INT; rf : REF_TO INT; pr : POINTER TO REAL; END_VAR
 ${body}
 END_PROGRAM`;
 
@@ -125,5 +125,22 @@ b := LE(p, xw);
 b := EQ(rf, REF(x));
 b := NE(p, 0);`),
     ).toEqual({ errors: [], warnings: [] });
+  });
+
+  it("reports an operand's warning once", () => {
+    expect(diagnostics("b := EQ(p, TO_DINT(ADR(x)));")).toEqual({
+      errors: [],
+      warnings: [kept(5, "TO_DINT", "DINT")],
+    });
+  });
+
+  it("keeps refusing a pointer beside a REAL or STRING", () => {
+    expect(
+      diagnostics(`b := EQ(p, 1.5);
+b := GT(p, 'abc');`).errors,
+    ).toEqual([
+      "5: Argument 'IN1' of 'EQ' expects ANY_ELEMENTARY, got POINTER TO INT",
+      "6: Argument 'IN1' of 'GT' expects ANY_ELEMENTARY, got POINTER TO INT",
+    ]);
   });
 });

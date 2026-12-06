@@ -22708,11 +22708,26 @@ export class TypeChecker {
     const positional = expr.arguments.filter((a) => a.name === undefined);
     const left = named("IN1") ?? positional[0]?.value;
     const right = named("IN2") ?? positional.at(-1)?.value;
+    if (left === undefined || right === undefined || left === right) {
+      return undefined;
+    }
+    // The other operand an address, a pointer, an integer or a bit string;
+    // a REAL or STRING beside a pointer keeps the function's refusal.
+    const address = [left, right].map((e) => this.isAddressArgument(e, scope));
+    const integral = (e: Expression): boolean => {
+      const t = e.resolvedType;
+      return (
+        t !== undefined &&
+        (this.isIntegerType(t) ||
+          (t.typeKind === "elementary" &&
+            STRICT_BIT_STRINGS.has(
+              this.aliasBase((t as ElementaryType).name).toUpperCase(),
+            )))
+      );
+    };
     if (
-      left === undefined ||
-      right === undefined ||
-      left === right ||
-      ![left, right].some((e) => this.isAddressArgument(e, scope))
+      !(address[0] && (address[1] || integral(right))) &&
+      !(address[1] && integral(left))
     ) {
       return undefined;
     }
@@ -22724,7 +22739,20 @@ export class TypeChecker {
       right: cloneAstNode(right, copies) as Expression,
       sourceSpan: expr.sourceSpan,
     };
+    // The operands were checked as arguments: drop their warnings repeated
+    const seen = new Set(
+      this.warnings.map((w) => `${w.file}:${w.line}:${w.column}:${w.message}`),
+    );
+    const before = this.warnings.length;
     this.resolveExprType(binary, scope);
+    this.warnings = [
+      ...this.warnings.slice(0, before),
+      ...this.warnings
+        .slice(before)
+        .filter(
+          (w) => !seen.has(`${w.file}:${w.line}:${w.column}:${w.message}`),
+        ),
+    ];
     expr.comparisonOperator = binary;
     const bool = ELEMENTARY_TYPES["BOOL"]!;
     expr.resolvedType = bool;
