@@ -3257,10 +3257,16 @@ export class TypeChecker {
         return this.inferBinaryType(expr, scope);
       case "UnaryExpression":
         return this.inferUnaryType(expr, scope);
-      case "FunctionCallExpression":
-        return this.inferFunctionCallType(expr, scope);
-      case "MethodCallExpression":
-        return this.inferMethodCallType(expr, scope);
+      case "FunctionCallExpression": {
+        const type = this.inferFunctionCallType(expr, scope);
+        this.refuseValuelessMethodCall(expr, scope);
+        return type;
+      }
+      case "MethodCallExpression": {
+        const type = this.inferMethodCallType(expr, scope);
+        this.refuseValuelessMethodCall(expr, scope);
+        return type;
+      }
       case "CallResultAccessExpression":
         return this.inferCallResultAccessType(expr, scope);
       case "ParenthesizedExpression": {
@@ -14590,7 +14596,10 @@ export class TypeChecker {
       }
 
       case "FunctionCallStatement": {
-        if (stmt.call.kind === "FunctionCallExpression") {
+        if (
+          stmt.call.kind === "FunctionCallExpression" ||
+          stmt.call.kind === "MethodCallExpression"
+        ) {
           this.statementCalls.add(stmt.call);
         }
         // resolveExprType already validates function call args
@@ -20802,7 +20811,48 @@ export class TypeChecker {
   }
 
   /** Calls written as statements (their value, if any, is discarded). */
-  private statementCalls = new WeakSet<FunctionCallExpression>();
+  private statementCalls = new WeakSet<
+    FunctionCallExpression | MethodCallExpression
+  >();
+  /** Calls already checked by refuseValuelessMethodCall. */
+  private checkedValuelessCalls = new WeakSet<Expression>();
+
+  /**
+   * `x := M(k := 2)`: a METHOD without a result type, or an ACTION, called
+   * as a value (own, inherited, a library base's or an instance's); g++
+   * refused the `void`.
+   */
+  private refuseValuelessMethodCall(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    if (this.statementCalls.has(expr)) return;
+    if (this.checkedValuelessCalls.has(expr)) return;
+    this.checkedValuelessCalls.add(expr);
+    let method: MethodDeclaration | undefined;
+    let name: string;
+    if (expr.kind === "MethodCallExpression") {
+      method = this.calledMethods.get(expr);
+      name = expr.methodName;
+    } else {
+      if (expr.instance !== undefined) return;
+      name = expr.functionName;
+      const parts = name.split(".");
+      method =
+        parts.length === 2 && parts[0]!.toUpperCase() === "THIS"
+          ? this.ownMethod(parts[1]!)
+          : name.includes(".")
+            ? this.dottedMethodAnywhere(name, scope)
+            : this.ownMethod(name);
+    }
+    if (method === undefined || method.returnType !== undefined) return;
+    this.addError(
+      `${method.fromAction === true ? "ACTION" : "METHOD"} '${method.name}' returns no value: call it as a statement`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
   /** Calls already checked by refuseInstanceCallValue. */
   private checkedInstanceCallValues = new WeakSet<FunctionCallExpression>();
 
