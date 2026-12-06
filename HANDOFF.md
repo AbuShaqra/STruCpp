@@ -11,8 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `b552b7c` (S20 item 38, #312); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
-  39, 40; toolkit #101) (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
+- **`development`:** last code change `95fa9e7` (S20 item 56, #314); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
+  39, 40; toolkit #101), re-pin to `95fa9e7` in progress (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -284,7 +284,7 @@ This file is the summary; that file is the detail.
   - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
     binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
     through `rsr` is lost.
-  - **Item 56 (branch `bugfix/s20-test-private-access`, not merged):** test mode reaches more of the project's
+  - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
     main is a free function), and names a PROGRAM's members directly, internals included (`MAIN.m`, `MAIN.fa._x`,
