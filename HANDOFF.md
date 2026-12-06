@@ -240,11 +240,16 @@ This file is the summary; that file is the detail.
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
     ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
-  - **Items 20–22 (open; found by item 5's work and reviews; all predate it):** 20, the unbound-reference fault names
+  - **Items 20–21 (open; found by item 5's work and reviews; both predate it):** 20, the unbound-reference fault names
     `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
-    acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
-    `inline const bool __fb_init_segment…`.
+    acceptance unverified).
+  - **Item 22 (branch `bugfix/s20-inline-vars`):** builds warned "inline variables are only available with
+    -std=c++17" (globals, CONFIGURATION globals, shared PROGRAM instances, `__fb_init_segment…` are inline
+    variables). The target is now C++17 (decision below): `cli.ts` builds at `-std=c++17`, `CXX_STD` and the
+    hard-coded test flags follow, `integer-literal-exact-cpp` drops `-Wno-c++17-extensions`; README, CLI.md,
+    REPL.md, ARCHITECTURE.md, CLAUDE.md updated. `runtime-signatures.test.ts` still builds the runtime headers at
+    c++14. Test `tests/integration/s20-cpp17-target-e2e.test.ts` (-pedantic-errors at c++17, runs "23").
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
@@ -308,6 +313,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   ARRAY result warning is silenced by the `inline_array_result` feature.
 - **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
   compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).
+- **C++17 target (user, 2026-12-06, by card):** generated code is built and documented as C++17; the runtime headers
+  stay C++14-clean (the C/C++ function-block chain). Codegen must use no C++17 feature beyond the inline variable,
+  which g++ accepts under `-std=gnu++14` with a warning, while Arduino mbed cores may compile the output at gnu++14.
 - **Upstream sync (user, 2026-12-03): cherry-pick only, never a merge** from `Autonomy-Logic/STruCpp`
   `development` (`8221b679`; 62 commits past the divergence, 38 conflicts on a straight merge). Clean picks:
   `511727ca` (CI on development), `833d11c4` + `53df2b32` (SBOM dependency overrides; regenerate the lock),

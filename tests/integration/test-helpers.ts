@@ -22,11 +22,12 @@ export const RUNTIME_INCLUDE_PATH = path.resolve(__dirname, '../../src/runtime/i
 /**
  * The C++ standard every integration test compiles at.
  *
- * Pinned here rather than spelled out per call site: the runtime is C++14 and
- * `cli.ts` builds at c++14, so a site left at c++17 makes the suite green on
- * code the shipped compiler would reject.
+ * Pinned here rather than spelled out per call site: `cli.ts` builds the
+ * generated code at c++17, so a site at another standard tests code the shipped
+ * compiler never builds. The runtime headers alone stay C++14-clean
+ * (runtime-signatures.test.ts).
  */
-export const CXX_STD = 'c++14';
+export const CXX_STD = 'c++17';
 
 /** Resolved path to the REPL support files (isocline, etc.) */
 export const REPL_PATH = path.resolve(__dirname, '../../src/runtime/repl');
