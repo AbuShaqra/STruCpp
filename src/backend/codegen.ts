@@ -9882,7 +9882,9 @@ export class CodeGenerator {
     // the string functions' templates see a string (no conversion deduced).
     if (!this.keepReferenceWrapper && this.isPlainStringReference(expr)) {
       return this.refTarget(
-        this.resolveVariableBaseName(expr.name),
+        this.programExternals.has(nameUpper)
+          ? `${this.externalPointer(expr.name)}->read()`
+          : this.resolveVariableBaseName(expr.name),
         expr.name,
         expr,
       );
@@ -15599,11 +15601,16 @@ export class CodeGenerator {
   private renderInOutBound(value: VariableExpression): string {
     const upper = value.name.toUpperCase();
     if (this.programExternals.has(upper) && !value.isDereference) {
-      return this.renderAccessTail(
-        `${this.externalPointer(value.name)}->value`,
-        value,
-        upper,
-      );
+      const storage = `${this.externalPointer(value.name)}->value`;
+      // A REFERENCE TO global: the object it is bound to, as for a local reference
+      if (this.currentScopeVarRefKinds.get(upper) === "reference_to") {
+        return this.renderAccessTail(
+          this.refTarget(storage, value.name, value),
+          value,
+          upper,
+        );
+      }
+      return this.renderAccessTail(storage, value, upper);
     }
     if (
       this.currentScopeVarRefKinds.get(upper) === "reference_to" &&

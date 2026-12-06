@@ -76,6 +76,46 @@ END_RESOURCE
 END_CONFIGURATION
 `;
 
+const ACCESS = `FUNCTION_BLOCK FPt
+VAR_INPUT k : INT; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+q := q + k;
+END_FUNCTION_BLOCK
+FUNCTION TakeIO : INT
+VAR_IN_OUT r : FPt; END_VAR
+TakeIO := r.q;
+END_FUNCTION
+FUNCTION Bump : INT
+VAR_IN_OUT v : INT; END_VAR
+v := v + 1;
+Bump := v;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL gr : REFERENCE TO FPt; rs : REFERENCE TO STRING; s : STRING; END_VAR
+VAR f : FPt; p : POINTER TO FPt; a : INT; b : INT; c : INT; d : INT; x : INT; t : STRING; END_VAR
+gr REF= f;
+rs REF= s;
+f.k := 7;
+f();
+p := ADR(gr);
+a := p^.q;
+b := TakeIO(gr);
+c := Bump(gr.q);
+d := f.q;
+rs := 'hello';
+rs := CONCAT(rs, '!');
+x := LEN(rs);
+t := LEFT(rs, 3);
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL gr : REFERENCE TO FPt; rs : REFERENCE TO STRING; s : STRING; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
 describe.skipIf(!hasGpp)(
   "S20 item 18: CONFIGURATION REFERENCE TO globals",
   () => {
@@ -133,6 +173,30 @@ int main() {
 `,
       });
       expect(stdout).toBe("1 1 10 8");
+    });
+
+    it("takes the address of, binds in-outs to and passes strings through REFERENCE TO globals", () => {
+      const result = compile(ACCESS, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_config_ref_global_access",
+        mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Configuration_CFG cfg;
+    cfg.INST.run();
+    auto& p = cfg.INST;
+    std::cout << p.A.get() << " " << p.B.get() << " " << p.C.get() << " "
+              << p.D.get() << " " << p.X.get() << " " << p.T.get().c_str() << std::endl;
+    return 0;
+}
+`,
+      });
+      expect(stdout).toBe("7 7 8 8 6 hel");
     });
   },
 );
