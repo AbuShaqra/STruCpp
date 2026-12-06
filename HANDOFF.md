@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `9d1d4aa` (S20 item 20, #298); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `a038eb9` (S20 item 21, #300); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -252,7 +252,7 @@ This file is the summary; that file is the detail.
     `tests/integration/s20-ref-fault-name-e2e.test.ts`. Left: a library global and a global read from a test file
     show the name upper-cased (`LR`, `RJ`: no spelling record there); names show the declared spelling, not the
     use's. The CONFIGURATION VAR_EXTERNAL form is item 40.
-  - **Item 21 (branch `bugfix/s20-ref-decl-init`):** a REFERENCE TO declaration binds by `REF= x` (was a parse
+  - **Item 21 merged (#300, `a038eb9`):** a REFERENCE TO declaration binds by `REF= x` (was a parse
     error) and by `:= x` of a variable (was refused "only with REF(x)"), both as `:= REF(x)` — user decision
     2026-12-06, by card, after Beckhoff's docs ("REFERENCE TO INT REF= value behaves like REFERENCE TO INT :=
     value"). The parser takes `REF=` in `varDeclaration`; `ast-builder.ts` `bindingInitialValue` rewrites a direct
