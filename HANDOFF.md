@@ -11,8 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `95fa9e7` (S20 item 56, #314); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
-  39, 40; toolkit #101), re-pin to `95fa9e7` in progress (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
+- **`development`:** last code change `cc3688b` (S20 item 35, #316); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+  earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -209,7 +209,7 @@ This file is the summary; that file is the detail.
     of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
   - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
     compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
-  - **Item 35 (branch `bugfix/s20-pointer-compare`, not merged):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
+  - **Item 35 merged (#316, `cc3688b`):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
     compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
     error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
     integer" (`refuseAddressComparedWithValue`, type-checker.ts). NULL passed to EQ..LE, MAX, MIN or LIMIT failed
