@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `9ad6eb5` (S20 item 18, #294); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `17730ec` (S20 item 19, #296); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -225,7 +225,7 @@ This file is the summary; that file is the detail.
   - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
     (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
     (an FB reference names both).
-  - **Item 19 (branch `bugfix/s20-lib-method-vs-global`):** a library base's `METHOD GR : INT` beside a global
+  - **Item 19 merged (#296, `17730ec`):** a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
     value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`
     (`type-checker.ts`) now finds the METHOD a library base's archive lists (a base listing it by name only stops
