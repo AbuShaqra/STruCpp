@@ -441,15 +441,15 @@ END_FUNCTION_BLOCK`,
     return loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
   };
 
-  it("refuses an initial value that is not REF(x), as a local alias does", () => {
+  it("refuses an initial value that is no variable, as a local alias does", () => {
     const r = compile(
       `PROGRAM MAIN
-VAR i : INT; r : MR := i; END_VAR
+VAR i : INT; r : MR := i + 1; END_VAR
 END_PROGRAM`,
       { features: REFS, libraries: [library()] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "REFERENCE TO 'r' is bound by its initial value only with REF(x); use REF(x)",
+      "REFERENCE TO 'r' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
     ]);
   });
 

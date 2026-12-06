@@ -323,24 +323,24 @@ END_PROGRAM
 });
 
 describe("REFERENCE TO initial values that cannot bind", () => {
-  it("refuses a value other than REF(x) or NULL everywhere (#2)", () => {
+  it("refuses a value other than a variable, REF(x) or NULL everywhere (#2)", () => {
     expect(
-      errors(`VAR_GLOBAL g : INT := 6; gr : REFERENCE TO INT := g; END_VAR
+      errors(`VAR_GLOBAL g : INT := 6; gr : REFERENCE TO INT := 6; END_VAR
 FUNCTION F : INT
-VAR z : INT := 4; r : REFERENCE TO INT := z; END_VAR
+VAR z : INT := 4; r : REFERENCE TO INT := 4; END_VAR
 F := z;
 END_FUNCTION
 FUNCTION_BLOCK FB
-VAR y : INT; r : REFERENCE TO INT := y; n : REFERENCE TO INT := NULL; END_VAR
+VAR y : INT; r : REFERENCE TO INT := 0; n : REFERENCE TO INT := NULL; END_VAR
 END_FUNCTION_BLOCK
-PROGRAM MAIN VAR x : INT := 5; rp : REFERENCE TO INT := x; END_VAR END_PROGRAM
+PROGRAM MAIN VAR x : INT := 5; rp : REFERENCE TO INT := 5; END_VAR END_PROGRAM
 `).sort(),
     ).toEqual(
       [
-        "1:51: REFERENCE TO 'gr' is bound by its initial value only with REF(x); use REF(x)",
-        "3:43: REFERENCE TO 'r' is bound by its initial value only with REF(x); use REF(x)",
-        "7:38: REFERENCE TO 'r' is bound by its initial value only with REF(x); use REF(x)",
-        "9:57: REFERENCE TO 'rp' is bound by its initial value only with REF(x); use REF(x)",
+        "1:51: REFERENCE TO 'gr' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
+        "3:43: REFERENCE TO 'r' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
+        "7:38: REFERENCE TO 'r' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
+        "9:57: REFERENCE TO 'rp' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
       ].sort(),
     );
   });
@@ -379,15 +379,15 @@ END_PROGRAM
 });
 
 describe("REFERENCE TO initial values: recheck refusals", () => {
-  it("refuses a non-REF value through an alias (recheck #6)", () => {
+  it("refuses a value that is no variable through an alias (recheck #6)", () => {
     expect(
       errors(`TYPE T_R : REFERENCE TO INT; END_TYPE
 PROGRAM Main
-VAR x : INT := 1; r2 : T_R := x; END_VAR
+VAR x : INT := 1; r2 : T_R := 1; END_VAR
 END_PROGRAM
 `),
     ).toEqual([
-      "3:31: REFERENCE TO 'r2' is bound by its initial value only with REF(x); use REF(x)",
+      "3:31: REFERENCE TO 'r2' is bound by its initial value only to a variable: REF= x, := x or := REF(x)",
     ]);
   });
 
