@@ -237,8 +237,11 @@ This file is the summary; that file is the detail.
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
   - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
     getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
-    discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
-    (`v := gr(k := 2)`) reaches g++ "no match for 'operator=' … and 'void'" (archives list ACTIONs as methods); 43, a
+    discards qualifiers" (an in-unit base runs: library only); 42 is fixed on `bugfix/s20-valueless-call` (not
+    merged): a METHOD without a result type or an ACTION called as a value (`v := gr(k := 2)`, own, inherited, a
+    library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for 'operator=' … and 'void'"; the checker now
+    refuses it, "METHOD 'GR' returns no value: call it as a statement" (`refuseValuelessMethodCall`,
+    `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one); 43, a
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
     ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
