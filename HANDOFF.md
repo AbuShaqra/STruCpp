@@ -209,11 +209,18 @@ This file is the summary; that file is the detail.
   - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
     library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
     resolves the global, codegen the base member.
-  - **Items 18–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
+  - **Item 20 (branch `bugfix/s20-ref-fault-name`):** an unbound `REFERENCE TO` of a named global list faulted
+    "Unbound REFERENCE TO gr" (it named `GVL_A__GR` when found; the C++ name now matches the ST name unless it
+    clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
+    `GVL_A.ri := 2`) used the wrapper's own conversion, faulting "Null reference dereference in REFERENCE TO" with no
+    name or line. `refTarget` (`codegen.ts`) now prefixes the list as written (`GVL_A.gr`), and a plain global
+    reference goes through `iec_ref` like a local one (`isPlainGlobalReference`). Test
+    `tests/integration/s20-ref-fault-name-e2e.test.ts`. The CONFIGURATION VAR_EXTERNAL form is item 40.
+  - **Items 18, 19, 21 and 22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
     through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
     there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
-    in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
+    in-unit base compiles); 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
     acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
     `inline const bool __fb_init_segment…`.

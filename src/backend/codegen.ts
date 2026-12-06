@@ -10135,7 +10135,10 @@ export class CodeGenerator {
 
     if (this.reachesThroughReference(expr)) {
       result = this.refTarget(result, expr.name, expr);
-    } else if (!this.keepReferenceWrapper && this.isPlainReference(expr)) {
+    } else if (
+      !this.keepReferenceWrapper &&
+      (this.isPlainReference(expr) || this.isPlainGlobalReference(expr))
+    ) {
       // A REFERENCE TO read or written: its target, an unbound one a fault
       return this.refTarget(result, expr.name, expr);
     }
@@ -10241,13 +10244,16 @@ export class CodeGenerator {
     // Already the checked target (a plain reference renders as one)
     if (this.refWrapper(base) !== base) return base;
     const spell = this.options.spellings;
-    const shown =
+    const spelled =
       spell === undefined
         ? name
         : name
             .split(".")
             .map((part) => spell(part.toUpperCase()) ?? part)
             .join(".");
+    // Written `LIST.gr`: named with its global list, as written
+    const list = (node as { globalList?: string }).globalList;
+    const shown = list === undefined ? spelled : `${list}.${spelled}`;
     return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
   }
 
