@@ -8663,8 +8663,7 @@ export class CodeGenerator {
       e.kind === "VariableExpression" &&
       !e.isDereference &&
       (this.programExternals.has(e.name.toUpperCase()) ||
-        this.scopeRefKind(e.name.toUpperCase()) ===
-          "reference_to");
+        this.scopeRefKind(e.name.toUpperCase()) === "reference_to");
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -9225,8 +9224,7 @@ export class CodeGenerator {
       stmt.source.kind === "VariableExpression" &&
       !stmt.source.isDereference &&
       this.programExternals.has(stmt.source.name.toUpperCase()) &&
-      this.scopeRefKind(stmt.source.name.toUpperCase()) ===
-        undefined
+      this.scopeRefKind(stmt.source.name.toUpperCase()) === undefined
         ? this.externalPointer(stmt.source.name)
         : undefined;
     const bindTo = (ref: string): string =>
@@ -11862,8 +11860,7 @@ export class CodeGenerator {
   private structOperand(expr: Expression, generated: string): string {
     if (
       expr.kind === "VariableExpression" &&
-      this.scopeRefKind(expr.name.toUpperCase()) ===
-        "reference_to" &&
+      this.scopeRefKind(expr.name.toUpperCase()) === "reference_to" &&
       !expr.isDereference &&
       expr.fieldAccess.length === 0 &&
       expr.subscripts.length === 0 &&
@@ -15633,8 +15630,7 @@ export class CodeGenerator {
     // call, which is a follow-up phase. Fail loudly.
     if (
       this.compositeExternals.has(call.functionName.toUpperCase()) &&
-      this.scopeRefKind(call.functionName.toUpperCase()) !==
-        "reference_to"
+      this.scopeRefKind(call.functionName.toUpperCase()) !== "reference_to"
     ) {
       throw new Error(
         `Shared global '${call.functionName}' is a function-block instance and ` +
@@ -15656,8 +15652,7 @@ export class CodeGenerator {
           ? this.generateExpression(call.instance)
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
-            : this.scopeRefKind(rawName.toUpperCase()) ===
-                  "reference_to" ||
+            : this.scopeRefKind(rawName.toUpperCase()) === "reference_to" ||
                 this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.programExternals.has(rawName.toUpperCase())
