@@ -544,7 +544,7 @@ PROGRAM Main END_PROGRAM
       "Implicit narrowing conversion from DINT to INT",
     );
     expect(located(compile(narrowing, { strict: true }))).toEqual([
-      "4:6 Implicit conversion from DINT to INT is not allowed; use DINT_TO_INT",
+      "4:6 Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT",
     ]);
     expect(
       located(
