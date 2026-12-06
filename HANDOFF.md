@@ -219,11 +219,25 @@ This file is the summary; that file is the detail.
     VAR_IN_OUT failed g++, and string functions on a `REFERENCE TO STRING` global passed the `GlobalVar` pointer to
     `iec_ref` (`renderInOutBound` and the plain string reference read). Test
     `tests/integration/s20-config-ref-global-e2e.test.ts` (3 cases).
-  - **Item 39 (open, found by item 18's review):** a `REFERENCE TO` global bound to another shared CONFIGURATION
-    global (`gr REF= s`, both globals) reaches `s` without `s`'s lock, while `s.a` takes it; `a := gr.q + gr.P`
-    reads the binding twice, so a rebind by another task between them mixes targets. Threaded builds only.
-    **Decided (user, 2026-12-06, by card):** lock the target — a shared reference records which shared global it
-    is bound to, each access through it takes that global's lock, and the binding is read once per statement.
+  - **Item 39 (fixed on `bugfix/s20-shared-ref-lock`, not merged):** a `REFERENCE TO` global bound to another
+    shared CONFIGURATION global (`gr REF= s`) reached `s` without `s`'s lock, and `x := gr.q + gr.a` read the
+    binding twice, so a rebind by another task mixed targets. **Decided (user, 2026-12-06, by card):** lock the
+    target. Runtime: `IEC_REFERENCE_TO` keeps the bound global's lock under STRUCPP_THREADED (`bind_shared`,
+    `with_lock`, copied by `bind(other)`, cleared by `bind(var)`); `iec_bind_shared` (`iec_global.hpp`),
+    `iec_ref_lock` / `iec_ref_read` / `iec_ref_store` (`iec_fault.hpp`). Codegen: REF= from a shared global emits
+    `iec_bind_shared`; a VAR_EXTERNAL reference not to an FB or INTERFACE is read and written through
+    `iec_ref_lock` (`isLockedSharedReference`, `lockedReferenceAccess`, `externalScalarStore`); a simple statement
+    that reaches a shared reference twice reads its binding once into `__grb_N` (`generateStatement`,
+    `sharedReferencesReadTwice`). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
+    `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
+    threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
+    ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
+  - **Item 52 (open, found by item 39's work):** a local, FB-member or VAR_IN_OUT `REFERENCE TO` bound to a shared
+    global (`r REF= s`) keeps the lock (`iec_bind_shared`) but its accesses do not take it; only VAR_EXTERNAL
+    references do. A compound statement's condition (`IF gr.a = gr.q`) still reads the binding per access.
+  - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
+    takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
+    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Hoisting such indices before the lock would fix it.
   - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
     (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
     (an FB reference names both).
