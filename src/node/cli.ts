@@ -89,6 +89,7 @@ import {
 import type { CompileError, CompileOptions } from "../types.js";
 import type { LibraryCompileError } from "../library/library-manifest.js";
 import { importCodesysLibraryFromBytes } from "../library/codesys-import/index.js";
+import { GENERATED_CXX_STD } from "../backend/cxx-standard.js";
 
 interface CLIOptions {
   inputs: string[];
@@ -1442,7 +1443,7 @@ function buildAndRunTests(
     execFileSync(
       options.gpp,
       [
-        "-std=c++14",
+        `-std=${GENERATED_CXX_STD}`,
         // Pointer punning is valid IEC; the runtime marks its types
         // may_alias, and this covers anything it cannot mark.
         "-fno-strict-aliasing",
@@ -2057,7 +2058,7 @@ async function main(): Promise<void> {
 
     // Step 2: Compile C++ and link with isocline.o (uses execFileSync to avoid shell injection)
     const gppArgs = [
-      "-std=c++14",
+      `-std=${GENERATED_CXX_STD}`,
       // Pointer punning is valid IEC; the runtime marks its types
       // may_alias, and this covers anything it cannot mark.
       "-fno-strict-aliasing",

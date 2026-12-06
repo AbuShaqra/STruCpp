@@ -146,7 +146,7 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
     const tsan = hasTsan(dir);
     const exe = path.join(dir, "t");
     execSync(
-      `g++ -std=c++14 -DSTRUCPP_THREADED ${tsan ? "-fsanitize=thread -g -O1" : "-O1"} ` +
+      `g++ -std=c++17 -DSTRUCPP_THREADED ${tsan ? "-fsanitize=thread -g -O1" : "-O1"} ` +
         `-I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" "${path.join(dir, "generated.cpp")}" ` +
         `"${path.join(dir, "generated_debug.cpp")}" "${path.join(dir, "main.cpp")}" ` +
         `-o "${exe}" -pthread 2>&1`,
@@ -168,7 +168,7 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
     const exe = path.join(dir, "stale");
     fs.writeFileSync(src, STALE);
     execSync(
-      `g++ -std=c++14 -O1 -DSTRUCPP_THREADED -I"${RUNTIME_INCLUDE_PATH}" "${src}" -o "${exe}" -pthread 2>&1`,
+      `g++ -std=c++17 -O1 -DSTRUCPP_THREADED -I"${RUNTIME_INCLUDE_PATH}" "${src}" -o "${exe}" -pthread 2>&1`,
     );
     expect(execSync(`"${exe}"`, { encoding: "utf-8" }).trim()).toBe("0 0");
   }, 300000);

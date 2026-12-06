@@ -40,7 +40,7 @@ function gppErrors(dir: string, file: string, lines: string[]): string {
   fs.writeFileSync(p, lines.join("\n") + "\n");
   try {
     execSync(
-      `g++ -std=c++14 -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} -I${dir} ${p}`,
+      `g++ -std=c++14 -pedantic-errors -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} -I${dir} ${p}`,
       { encoding: "utf-8", stdio: "pipe" },
     );
     return "";

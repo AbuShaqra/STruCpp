@@ -65,7 +65,7 @@ describe.skipIf(!hasGpp)("global named like a runtime name — g++", () => {
     let output = "";
     try {
       execSync(
-        `g++ -std=c++14 -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} ${file}`,
+        `g++ -std=c++17 -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} ${file}`,
         { encoding: "utf-8", stdio: "pipe" },
       );
     } catch (e) {
