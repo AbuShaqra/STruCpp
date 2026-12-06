@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `2cec099` (S20 item 22, #302); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `e353954` (S20 items 39 and 40, #306); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -197,10 +197,18 @@ This file is the summary; that file is the detail.
     (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
     with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
     passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
-  - **Item 33 (open, found by item 14; predates it):** `xw - ADR(y)` (`xw : __XWORD`), a difference of two addresses,
-    is refused ("An address can only be offset by + or - an integer"), though `ADR(x) - ADR(y)` is accepted.
-  - **Item 34 (open, found by item 14's review; predates it):** `xw * 2`, `xw MOD 4` and `10 - xw` (`xw : __XWORD`)
-    are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
+  - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
+    can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
+    as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
+    `__XWORD` term). `xw * n`, `xw / n`, `xw MOD n` and `n - xw` of an `__XWORD` variable were typed INT (`i := xw *
+    2` truncated silently; `u := xw MOD 4` into a ULINT was refused): now ULINT (`xwordOffsetType`), so a narrower
+    target warns (an error under --strict). `ADR(x) * 2` and `(p - q) * 2` keep their checks. MIN, MAX, LIMIT and MUX
+    balance such a term by its old type (`xwordNumberBalance`, set by the checker, read by `harmonizeStdFuncArgs` and
+    `widenMuxInputs`): by ULINT, `MAX(xw * 2, l)` compared unsigned and gave -5 for 14 (review). Values unchanged.
+    Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `10 - mx` through an alias
+    of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
+  - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
+    compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
   - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
     or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
   - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
@@ -226,14 +234,42 @@ This file is the summary; that file is the detail.
     VAR_IN_OUT failed g++, and string functions on a `REFERENCE TO STRING` global passed the `GlobalVar` pointer to
     `iec_ref` (`renderInOutBound` and the plain string reference read). Test
     `tests/integration/s20-config-ref-global-e2e.test.ts` (3 cases).
-  - **Item 39 (open, found by item 18's review):** a `REFERENCE TO` global bound to another shared CONFIGURATION
-    global (`gr REF= s`, both globals) reaches `s` without `s`'s lock, while `s.a` takes it; `a := gr.q + gr.P`
-    reads the binding twice, so a rebind by another task between them mixes targets. Threaded builds only.
-    **Decided (user, 2026-12-06, by card):** lock the target — a shared reference records which shared global it
-    is bound to, each access through it takes that global's lock, and the binding is read once per statement.
-  - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
-    (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
-    (an FB reference names both).
+  - **Item 39 merged (#306, `e353954`):** a `REFERENCE TO` global bound to another
+    shared CONFIGURATION global (`gr REF= s`) reached `s` without `s`'s lock, and `x := gr.q + gr.a` read the
+    binding twice, so a rebind by another task mixed targets. **Decided (user, 2026-12-06, by card):** lock the
+    target. Runtime: `IEC_REFERENCE_TO` keeps the bound global's lock under STRUCPP_THREADED (`bind_shared`,
+    `with_lock`, copied by `bind(other)`, cleared by `bind(var)`); `iec_bind_shared` (`iec_global.hpp`),
+    `iec_ref_lock` / `iec_ref_read` / `iec_ref_store` (`iec_fault.hpp`). Codegen: REF= from a shared global emits
+    `iec_bind_shared`; a VAR_EXTERNAL reference not to an FB or INTERFACE is read and written through
+    `iec_ref_lock` (`isLockedSharedReference`, `lockedReferenceAccess`, `externalScalarStore`); a simple statement
+    that reaches a shared reference twice reads its binding once into `__grb_N` (`generateStatement`,
+    `sharedReferencesReadTwice`), and an index of its target that reads a shared global is read before the lock
+    (`__gri_N`, `sharedIndicesUnderLock`, innermost first, after the value where C++17 runs the value first, so
+    `gr.arr[n] := INCN()` still stores at the changed `n`): `gr.arr[gr2.a]` against `gr2.arr[gr.a]` in another task
+    deadlocked. A condition's such index (IF/WHILE/CASE/FOR) is read in a lambda before the lock. An
+    FB inside the target (`gr.f(k := 1)`, `ra[1]()`) is reached unlocked, in place; a whole-value store
+    (`gr := v`) goes through `iec_ref_store`; a subrange's reference binds as before (`iec_bind_shared` overload). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
+    `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
+    threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
+    ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
+  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
+    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
+    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
+    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
+    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
+    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
+    (as `s.a := s.a + 1` does).
+  - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
+    takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
+    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
+    shared reference's target; a plain composite global needs the same.
+  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
+    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
+    through `rsr` is lost.
+  - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
+    VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
+    nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
+    (`s20-shared-ref-lock-e2e.test.ts`). A plain VAR_GLOBAL reference already named both.
   - **Item 19 merged (#296, `17730ec`):** a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
     value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`
