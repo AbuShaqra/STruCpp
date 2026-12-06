@@ -196,6 +196,13 @@ This file is the summary; that file is the detail.
     EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
     for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
     variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
+  - **Item 37 (open, found by item 17's review; predates it):** a property write through an inherited `REFERENCE TO`
+    FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`) emits `RF.set_P(7)`, g++
+    "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'"; an own or method-local reference is wrapped in
+    `iec_ref(...)`. Library or local base alike. `libraryFBLocalTypes` keeps no reference or array shape.
+  - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
+    library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
+    resolves the global, codegen the base member.
   - **Items 18–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
     through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
     there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
