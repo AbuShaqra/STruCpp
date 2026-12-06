@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `03efe2f` (S20 item 15, #288); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `a4243c0` (S20 item 16, #290); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -149,8 +149,14 @@ This file is the summary; that file is the detail.
     ended the test is listed first). Text mode prints "Fault: …" for the recorded one. TEARDOWN after a failed
     SETUP now runs outside the `try` (it ran twice when it faulted). A fault inside a FUNCTION names only that
     FUNCTION (`in DIV, line 3`), not whether TEST or TEARDOWN called it.
-  - **Item 16 (open, predates S20):** FUNCTIONs `Div` and `Div_` both emit as `DIV_` ("Compilation successful!",
-    then g++ "redefinition of DIV_").
+  - **Item 16 merged (#290, `a4243c0`):** a declaration renamed `NAME_` for a runtime clash now takes
+    more underscores when another declaration already has `NAME_` (`ownCppNames`, `ownGlobalCppNames` in
+    `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
+    FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
+    failed g++; both calls of `Div`/`Div_` named `DIV_`.
+  - **Item 36 (open, found by item 16's review; predates it):** under `--compile-lib`, library globals `Sqrt` and
+    `Sqrt_` both emit `SQRT_` (manifest `{"name":"SQRT","cppName":"SQRT_"}`); `index.ts` skips `ownGlobalCppNames`
+    when `opts.ownCppNames` is set (the library recompile), so a program built with `-L` fails g++.
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
