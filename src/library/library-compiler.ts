@@ -34,8 +34,10 @@ import {
   splitCppParameters,
 } from "../backend/runtime-signatures.js";
 import {
+  globalCppNamesOf,
   libraryCppName,
   libraryDeclaredCppNames,
+  libraryGlobalCppNames,
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
@@ -1198,6 +1200,8 @@ export function compileLibrary(
       warnings,
     };
   }
+  // The globals' C++ names as the emitted code spells them
+  const globalCppNames = globalCppNamesOf(emitted.ast);
   const withCppName = <T extends { name: string; cppName?: string }>(
     entry: T,
   ): T => {
@@ -1485,9 +1489,7 @@ export function compileLibrary(
           return tagCategory(
             {
               name,
-              ...(RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
-                ? { cppName: `${name}_` }
-                : {}),
+              ...globalManifestCppName(name, globalCppNames),
               type: decl.type.name,
               ...((decl.type.referenceKind ?? "none") !== "none"
                 ? { referenceKind: decl.type.referenceKind }
@@ -1534,6 +1536,21 @@ export function compileLibrary(
     errors: [],
     warnings,
   };
+}
+
+/**
+ * The manifest's `cppName` for the library global `name`: the name its C++
+ * has when that is not the declared one (`Sqrt` → `Sqrt_`, or `Sqrt__` when a
+ * global `Sqrt_` is declared too).
+ */
+function globalManifestCppName(
+  name: string,
+  globalCppNames: ReadonlyMap<string, string>,
+): { cppName?: string } {
+  const cpp =
+    globalCppNames.get(name.toUpperCase()) ??
+    (RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : undefined);
+  return cpp !== undefined ? { cppName: cpp } : {};
 }
 
 /** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */
@@ -1701,7 +1718,8 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    formatVersion: 1,
+    // Version 2 makes an older compiler refuse globals it would misname
+    formatVersion: libraryGlobalCppNames([{ manifest }]).size > 0 ? 2 : 1,
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: (options.dependencies ?? []).map((d) => ({
