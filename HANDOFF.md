@@ -196,11 +196,15 @@ This file is the summary; that file is the detail.
     are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
   - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
     or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
-  - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
+  - **Item 18 (branch `bugfix/s20-config-ref-global`):** a CONFIGURATION `REFERENCE TO` global used through
+    VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
+    has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
+    yet supported". Now the binding is read under the lock (`GR->read()`) and the bound object is reached through
+    `iec_ref` outside it (`codegen.ts`: the external read path, `compositeGlobalStore`, `generateFBInvocation`):
+    the lock guards the binding, not the object. Test `tests/integration/s20-config-ref-global-e2e.test.ts`.
+  - **Items 17 and 19–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
-    field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
-    through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
-    there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
+    field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 19, a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
     in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
