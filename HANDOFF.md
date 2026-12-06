@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `28a2e45` (S20 item 49, #336); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `0d4554c` (S20 item 50, #338); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -171,7 +171,7 @@ This file is the summary; that file is the detail.
     'SQRT__' of library 'y' are both 'SQRT__' in C++, and this program needs each: they cannot share one C++ name".
     A program needing one library's globals builds and runs, as tree-shaking leaves the other out. Test
     `tests/integration/s20-lib-global-clash-e2e.test.ts`.
-  - **Item 50 (fixed on `bugfix/s20-test-lib-global`, not merged):** `--test` spelled a library global by its declared
+  - **Item 50 merged (#338, `0d4554c`):** `--test` spelled a library global by its declared
     name: `ASSERT_EQ(Sqrt, 4)` emitted `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded
     function type"). The names were in `globalCppNamesOf`, but the test code generator has no symbol tables, so
     `isNamespaceGlobal` (`codegen.ts`) said no. `registerLibraryArchives` now records the archives' global names,
