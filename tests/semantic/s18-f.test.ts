@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * S18 batch F: forms that passed the check and failed g++. MAX/MIN/LIMIT and
- * the comparison function forms with a POINTER TO operand, the all-BOOL
+ * the comparison function forms with EN/ENO and a POINTER TO operand, the all-BOOL
  * arithmetic function forms, and shift/rotate calls in enum values and CASE
  * labels are refused.
  */
@@ -30,7 +30,8 @@ describe("F1: a POINTER TO operand of a selection or comparison function", () =>
       ["p3 := MAX(p1, p2);", "IN1", "MAX"],
       ["p3 := MIN(p1, p2);", "IN1", "MIN"],
       ["p3 := LIMIT(p1, p2, p3);", "MN", "LIMIT"],
-      ["r := EQ(p1, p2);", "IN1", "EQ"],
+      // S20 item 14: EQ(p1, p2) is built as `p1 = p2`; with EN it stays refused
+      ["r := EQ(EN := TRUE, IN1 := p1, IN2 := p2);", "IN1", "EQ"],
     ] as const) {
       expect(errors(`${POINTERS}${call}\nEND_PROGRAM`, options)).toContain(
         `Argument '${param}' of '${fn}' expects ANY_ELEMENTARY, got POINTER TO INT`,

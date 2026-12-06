@@ -220,6 +220,14 @@ export function isNarrowInteger(baseName: string): boolean {
   return NARROW.has(baseName);
 }
 
+/**
+ * A conversion target that keeps only part of a 64-bit address: an integer
+ * or bit string narrower than 64 bits, a REAL or a character.
+ */
+export function truncatesAddress(baseName: string): boolean {
+  return NARROW.has(baseName) || ["REAL", "CHAR", "WCHAR"].includes(baseName);
+}
+
 /** The refusal of an address stored into a narrow integer. */
 export function narrowAddressMessage(what: string, narrow: string): string {
   return `${what} gives a 64-bit address, which ${narrow} cannot hold; use a POINTER TO or PVOID, or __XWORD, LWORD or ULINT`;
