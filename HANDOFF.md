@@ -213,6 +213,12 @@ This file is the summary; that file is the detail.
   - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike; `rf.P` without THIS builds.
+  - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
+    fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
+    builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
+    `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
+    `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
+    checks the scope only).
   - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
     library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
     resolves the global, codegen the base member.
