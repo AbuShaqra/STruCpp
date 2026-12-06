@@ -10694,6 +10694,19 @@ export class CodeGenerator {
     );
   }
 
+  /** `rf`, with no access, a REFERENCE TO member a base declares and the scope does not hide. */
+  private isPlainInheritedReference(expr: VariableExpression): boolean {
+    const upper = expr.name.toUpperCase();
+    return (
+      !this.currentScopeVarTypes.has(upper) &&
+      this.inheritedReferenceKind(upper) === "reference_to" &&
+      !expr.isDereference &&
+      expr.fieldAccess.length === 0 &&
+      expr.subscripts.length === 0 &&
+      (expr.accessChain?.length ?? 0) === 0
+    );
+  }
+
   /** `rr`, a REFERENCE TO STRING / WSTRING variable of the scope, with no access. */
   private isPlainStringReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
@@ -10721,9 +10734,11 @@ export class CodeGenerator {
    */
   private reachesThroughReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
+    const kind = this.currentScopeVarTypes.has(upper)
+      ? this.currentScopeVarRefKinds.get(upper)
+      : this.inheritedReferenceKind(upper);
     if (
-      (this.currentScopeVarRefKinds.get(upper) !== "reference_to" &&
-        !this.isGlobalReferenceRoot(upper)) ||
+      (kind !== "reference_to" && !this.isGlobalReferenceRoot(upper)) ||
       this.isCurrentFunctionResult(upper) ||
       expr.isDereference
     ) {
@@ -10745,6 +10760,40 @@ export class CodeGenerator {
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
     );
+  }
+
+  /**
+   * The reference kind of member `upper` a base of the current FB declares
+   * (`rf : REFERENCE TO LocFB` in `Mid`, read in `D EXTENDS Mid`): an in-unit
+   * base's declaration, or a library base's recorded field shape.
+   */
+  private inheritedReferenceKind(upper: string): ReferenceKind | undefined {
+    if (this.currentFBName === undefined) return undefined;
+    const own = this.currentFBName.toUpperCase();
+    let current = this.ast?.functionBlocks
+      .find((f) => f.name.toUpperCase() === own)
+      ?.extends?.toUpperCase();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      const owner: string = current;
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === owner,
+      );
+      if (!fb) {
+        const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
+        if (shape !== undefined) return shape.referenceKind;
+        if (this.libraryFBFieldTypes.has(`${owner}.${upper}`)) return undefined;
+        current = this.libraryFBExtends.get(owner);
+        continue;
+      }
+      for (const block of fb.varBlocks) {
+        const decl = block.declarations.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (decl !== undefined) return decl.type.referenceKind;
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    return undefined;
   }
 
   /** `upper` names a file-level or library REFERENCE TO global, in a body, that nothing in scope hides. */
@@ -14734,10 +14783,12 @@ export class CodeGenerator {
         }
       }
       const generated = this.generateVariableExpression(baseExpr);
-      // A global REFERENCE TO: the object it is bound to
-      const base = this.isPlainGlobalReference(baseExpr)
-        ? this.refTarget(generated, baseExpr.name, expr)
-        : generated;
+      // A global or inherited REFERENCE TO: the object it is bound to
+      const base =
+        this.isPlainGlobalReference(baseExpr) ||
+        this.isPlainInheritedReference(baseExpr)
+          ? this.refTarget(generated, baseExpr.name, expr)
+          : generated;
       // Through an interface, on the instance it refers to
       objectCode = this.isInterfaceType(currentType)
         ? `itf_ref(${base}).`
