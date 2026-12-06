@@ -406,7 +406,7 @@ END_CONFIGURATION`;
     );
     const runtime = path.resolve(__dirname, "../../src/runtime/include");
     execSync(
-      `g++ -std=c++14 -fsyntax-only -I"${runtime}" -I"${dir}" "${path.join(dir, "generated_debug.cpp")}"`,
+      `g++ -std=c++17 -fsyntax-only -I"${runtime}" -I"${dir}" "${path.join(dir, "generated_debug.cpp")}"`,
       { encoding: "utf-8" },
     );
     const out = compileAndRunStandalone({
