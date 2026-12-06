@@ -1126,6 +1126,26 @@ const REFERENCE_VALUE_KINDS: ReadonlySet<string> = new Set([
   "NewExpression",
 ]);
 
+/** Bits of the unsigned integers and bit strings MIN, MAX and LIMIT compare. */
+const UNSIGNED_BITS: Readonly<Record<string, number>> = {
+  USINT: 8,
+  UINT: 16,
+  UDINT: 32,
+  ULINT: 64,
+  BYTE: 8,
+  WORD: 16,
+  DWORD: 32,
+  LWORD: 64,
+};
+const BIT_STRING_NAMES = new Set(["BYTE", "WORD", "DWORD", "LWORD"]);
+/** Bits of the signed integers. */
+const SIGNED_BITS: Readonly<Record<string, number>> = {
+  SINT: 8,
+  INT: 16,
+  DINT: 32,
+  LINT: 64,
+};
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
@@ -7832,6 +7852,8 @@ export class TypeChecker {
     }
 
     this.checkBoundCall(expr, scope, false);
+
+    this.checkMixedSignSelection(expr);
 
     // SEL / MUX of values of one enumeration yield that enumeration.
     const selected = this.selectionEnumResult(expr);
@@ -20991,6 +21013,93 @@ export class TypeChecker {
       );
     }
     return refused;
+  }
+
+  /**
+   * MIN, MAX or LIMIT of an unsigned operand of 32 bits or more, or a bit
+   * string, beside a signed one no wider: the C++ compares them unsigned, so
+   * `MAX(ud, d)` with `d = -5` is the negative one. A warning for a signed
+   * variable (an error under --strict); an error for a negative constant
+   * beside 64 bits.
+   */
+  private checkMixedSignSelection(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (upper !== "MAX" && upper !== "MIN" && upper !== "LIMIT") return;
+    if (
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return;
+    }
+    const args = stripEnEno([...expr.arguments]).map((a) => a.value);
+    const nameOf = (e: Expression): string | undefined => {
+      const t = e.resolvedType;
+      return t?.typeKind === "elementary"
+        ? this.aliasBase(typeNameUtil(t)).toUpperCase()
+        : undefined;
+    };
+    const constant = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "LiteralExpression" ||
+        (inner.kind === "UnaryExpression" &&
+          unparenthesized(inner.operand).kind === "LiteralExpression")
+      );
+    };
+    const negative = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "UnaryExpression" &&
+        inner.operator === "-" &&
+        unparenthesized(inner.operand).kind === "LiteralExpression"
+      );
+    };
+    const first = args
+      .map((e, i) => {
+        const inner = unparenthesized(e);
+        // An __XWORD product balanced by its old type (xwordNumberBalance)
+        const balanced =
+          inner.kind === "BinaryExpression" &&
+          inner.xwordNumberBalance !== undefined;
+        return { e, i, n: constant(e) || balanced ? undefined : nameOf(e) };
+      })
+      .filter(
+        (o): o is { e: Expression; i: number; n: string } =>
+          o.n !== undefined &&
+          UNSIGNED_BITS[o.n] !== undefined &&
+          (UNSIGNED_BITS[o.n]! >= 32 || BIT_STRING_NAMES.has(o.n)),
+      )
+      .sort((a, b) => UNSIGNED_BITS[b.n]! - UNSIGNED_BITS[a.n]!)[0];
+    if (first === undefined) return;
+    const unsigned = first.n;
+    const bits = UNSIGNED_BITS[unsigned]!;
+    for (const [i, e] of args.entries()) {
+      if (constant(e)) {
+        if (!negative(e) || bits < 64) continue;
+      } else {
+        const n = nameOf(e);
+        if (n === undefined || SIGNED_BITS[n] === undefined) continue;
+        if (SIGNED_BITS[n] > bits) continue;
+        // Of one width, the first operand's type is the one compared in: a signed one before a bit string
+        if (
+          SIGNED_BITS[n] === bits &&
+          BIT_STRING_NAMES.has(unsigned) &&
+          i < first.i
+        ) {
+          continue;
+        }
+      }
+      const signedName = constant(e) ? "negative constant" : nameOf(e)!;
+      const message = `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
+      const at = e.sourceSpan;
+      if (constant(e) || this.strict || this.inOutErrors) {
+        this.addError(message, at.startLine, at.startCol, at.file);
+      } else {
+        this.addWarning(message, at.startLine, at.startCol, at.file);
+      }
+      return;
+    }
   }
 
   /**

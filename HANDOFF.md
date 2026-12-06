@@ -243,6 +243,17 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
+  - **Item 46 (fixed on `bugfix/s20-unsigned-minmax`, not merged):** MIN, MAX and LIMIT of an unsigned operand of 32
+    bits or more, or a bit string, beside a signed operand no wider compare unsigned in the C++ (`MAX(ud, d)` with
+    `ud := 14`, `d := -5` gave 4294967291; `MAX(w, i)` of WORD and INT gave 65531), wider than the ULINT case first
+    recorded. Values unchanged; `checkMixedSignSelection` (`src/semantic/type-checker.ts`) warns on a signed variable
+    (an error under --strict) and refuses a negative constant beside ULINT or LWORD (always wrong; beside UDINT it
+    gives the right value). A signed operand written before a bit string of its width is compared signed and is left
+    alone, as is an `__XWORD` product balanced by its old type (item 34). Test
+    `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
+    exactly where the value is wrong (66: 60 warnings, 6 errors).
+  - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
+    `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
   - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
     getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
     discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
