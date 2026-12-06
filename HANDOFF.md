@@ -164,9 +164,13 @@ This file is the summary; that file is the detail.
     `formatVersion: 2` (user decision, 2026-12-06: bump only those), so an older compiler, which accepts only 1,
     refuses it instead of reading `Sqrt` as `SQRT_` and printing a wrong value; the loader accepts 1 and 2. The
     bundled `.stlib`s are byte-identical. Test `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
-  - **Item 49 (open, found by item 36's review; predates it):** two independent libraries still collide: x declares
-    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y, not a dependency of x, declares `Sqrt__`; the program fails g++
-    "redefinition of `SQRT__`" with no "cannot share one C++ name" diagnostic. Before item 36 it was `SQRT_`.
+  - **Item 49 (fixed on `bugfix/s20-lib-global-clash`, not merged):** two independent libraries collided: x declares
+    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y declares `Sqrt__`; a program needing both failed g++
+    "redefinition of `SQRT__`" with no diagnostic. `shakeLibraryChunks` (`src/index.ts`) now groups the reachable
+    chunks by emitted C++ name (a global's manifest `cppName`), so it is refused: "'SQRT' of library 'x' and
+    'SQRT__' of library 'y' are both 'SQRT__' in C++, and this program needs each: they cannot share one C++ name".
+    A program needing one library's globals builds and runs, as tree-shaking leaves the other out. Test
+    `tests/integration/s20-lib-global-clash-e2e.test.ts`.
   - **Item 50 (open, found by item 36's review; predates it):** `--test` spells a library global by its declared name:
     `ASSERT_EQ(Sqrt, 4)` emits `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded function
     type"). `test-main-gen` uses `globalCppNamesOf`, which does not cover library globals in TEST bodies.
