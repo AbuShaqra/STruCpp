@@ -154,9 +154,14 @@ This file is the summary; that file is the detail.
     `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
     FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
     failed g++; both calls of `Div`/`Div_` named `DIV_`.
-  - **Item 36 (open, found by item 16's review; predates it):** under `--compile-lib`, library globals `Sqrt` and
-    `Sqrt_` both emit `SQRT_` (manifest `{"name":"SQRT","cppName":"SQRT_"}`); `index.ts` skips `ownGlobalCppNames`
-    when `opts.ownCppNames` is set (the library recompile), so a program built with `-L` fails g++.
+  - **Item 36 (branch `bugfix/s20-lib-global-names`, not merged):** under `--compile-lib`, library globals `Sqrt`
+    and `Sqrt_` both emitted `SQRT_` (g++ "redefinition of 'strucpp::IEC_INT strucpp::SQRT_'" in the program): the
+    library compile (`cppNamesAsDeclared`) never ran `ownGlobalCppNames`, and the manifest hard-coded `${name}_`.
+    Now `index.ts` runs `ownGlobalCppNames` on every compile that renames (not `keepNames`); the manifest records
+    the emitted name (`globalManifestCppName`, `SQRT` → `SQRT__`); and a program reads a library global through
+    its recorded name (`libraryGlobalCppNames`, `pou-naming.ts`, passed into `ownGlobalCppNames`). An archive built
+    before keeps working: its `SQRT_` equals the default rule. The bundled `.stlib`s are byte-identical. Test
+    `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on

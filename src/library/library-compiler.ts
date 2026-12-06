@@ -34,6 +34,7 @@ import {
   splitCppParameters,
 } from "../backend/runtime-signatures.js";
 import {
+  globalCppNamesOf,
   libraryCppName,
   libraryDeclaredCppNames,
 } from "../backend/pou-naming.js";
@@ -1198,6 +1199,8 @@ export function compileLibrary(
       warnings,
     };
   }
+  // The globals' C++ names as the emitted code spells them
+  const globalCppNames = globalCppNamesOf(emitted.ast);
   const withCppName = <T extends { name: string; cppName?: string }>(
     entry: T,
   ): T => {
@@ -1485,9 +1488,7 @@ export function compileLibrary(
           return tagCategory(
             {
               name,
-              ...(RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
-                ? { cppName: `${name}_` }
-                : {}),
+              ...globalManifestCppName(name, globalCppNames),
               type: decl.type.name,
               ...((decl.type.referenceKind ?? "none") !== "none"
                 ? { referenceKind: decl.type.referenceKind }
@@ -1537,6 +1538,21 @@ export function compileLibrary(
 }
 
 /** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */
+/**
+ * The manifest's `cppName` for the library global `name`: the name its C++
+ * has when that is not the declared one (`Sqrt` → `Sqrt_`, or `Sqrt__` when a
+ * global `Sqrt_` is declared too).
+ */
+function globalManifestCppName(
+  name: string,
+  globalCppNames: ReadonlyMap<string, string>,
+): { cppName?: string } {
+  const cpp =
+    globalCppNames.get(name.toUpperCase()) ??
+    (RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : undefined);
+  return cpp !== undefined ? { cppName: cpp } : {};
+}
+
 function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
   return ast.interfaces.filter((itf) => itf.library === undefined);
 }
