@@ -2276,6 +2276,11 @@ export class CodeGenerator {
    */
   registerLibraryArchives(archives: StlibArchive[]): void {
     this.methodArchives = [...this.methodArchives, ...archives];
+    for (const archive of archives) {
+      for (const g of archive.manifest.globals ?? []) {
+        this.libraryGlobalNames.add(g.name.toUpperCase());
+      }
+    }
     this.methodRenaming = undefined;
     this.collectEarlyCapableLibraryTypes(archives);
     for (const archive of archives) {
@@ -3460,6 +3465,9 @@ export class CodeGenerator {
     }
     return externals;
   }
+
+  /** Upper-case names of the registered archives' VAR_GLOBALs. */
+  private libraryGlobalNames = new Set<string>();
 
   /** Upper-case names of the compilation unit's file-level VAR_GLOBALs. */
   private fileScopeGlobalNames(): Set<string> {
@@ -16949,7 +16957,10 @@ export class CodeGenerator {
   private isNamespaceGlobal(upper: string): boolean {
     if (this.fileScopeGlobalNames().has(upper)) return true;
     const sym = this._symbolTables?.globalScope.lookup(upper);
-    if (sym?.kind !== "variable") return false;
+    // Test code has no symbol tables: a registered archive's global
+    const libraryGlobal =
+      sym === undefined && this.libraryGlobalNames.has(upper);
+    if (sym?.kind !== "variable" && !libraryGlobal) return false;
     return !(this.ast?.configurations ?? []).some((c) =>
       c.varBlocks.some((b) =>
         b.declarations.some((d) =>
