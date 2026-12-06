@@ -263,12 +263,14 @@ This file is the summary; that file is the detail.
     (`strucpp::iec_ref(this->RF, "rf", …)`) before the next step. `memberReferenceKind` (`codegen.ts`) walks a block
     and its bases, in-unit or library; item 37's `inheritedReferenceKind` now calls it. Test
     `tests/integration/s20-this-ref-property-e2e.test.ts` (in-unit and library base).
-  - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
-    fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
-    builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
-    `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
-    `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
-    checks the scope only).
+  - **Item 51 (fixed on `bugfix/s20-inherited-ref-uses`, not merged):** uses of a `REFERENCE TO` member a base
+    declares failed g++ where an own one built: `rf.M(5)` and `rf(i := 21)` ("IEC_REFERENCE_TO<LOCFB> has no member
+    'M'"), `tk.Take(t := rf)` to a VAR_IN_OUT ("cannot bind … to an rvalue"), `CONCAT(rstr, 'b')` of a REFERENCE TO
+    STRING, and a library base's private `VAR rp` (`rp.P`). Codegen's 17 reads of `currentScopeVarRefKinds` now go
+    through `scopeRefKind` (`codegen.ts`), which falls back to `inheritedReferenceKind` for a name the scope does not
+    declare; the library field shapes `registerLibraryArchives` records now include a block's `locals`.
+    `SUPER^.rf.P` already ran (item 48). Test `tests/integration/s20-inherited-ref-uses-e2e.test.ts` (6 forms, in-unit
+    and library base).
   - **Item 38 merged (#312, `b552b7c`):** with `VAR_GLOBAL pf : INT;` and
     `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
     'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
