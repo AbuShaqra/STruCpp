@@ -263,8 +263,15 @@ This file is the summary; that file is the detail.
     gate too, and an enumeration value as the target is refused (it failed g++). Still refused: a struct
     initializer element `(r := x)` and STRUCT field defaults (unchanged). Test
     `tests/integration/s20-ref-decl-init-e2e.test.ts` ("2 12 14 9").
-  - **Item 22 (open; found by item 5's work; predates it):** test builds warn "inline variables are only available
-    with -std=c++17" for `inline const bool __fb_init_segment…`.
+  - **Item 22 (branch `bugfix/s20-inline-vars`):** builds warned "inline variables are only available with
+    -std=c++17" (globals, CONFIGURATION globals, shared PROGRAM instances, `__fb_init_segment…` are inline
+    variables). The target is now C++17 (decision below): `GENERATED_CXX_STD` (`src/backend/cxx-standard.ts`)
+    sets both g++ calls in `cli.ts` and the tests' `CXX_STD`; hard-coded test flags follow, and
+    `integer-literal-exact-cpp` drops `-Wno-c++17-extensions`. README, CLI.md, REPL.md, ARCHITECTURE.md and
+    CLAUDE.md updated (the vscode-extension already built at c++17; the runtime's CMake too).
+    `runtime-signatures.test.ts` builds the runtime headers at `c++14 -pedantic-errors`. Test
+    `tests/integration/s20-cpp17-target-e2e.test.ts`: -pedantic at c++17 is clean and runs "23", and at c++14 the
+    only diagnostic is "inline variables", which guards the 14-safe rule.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done
@@ -330,6 +337,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   ARRAY result warning is silenced by the `inline_array_result` feature.
 - **Release note owed:** libraries built since #238/#240 carry `cppName`/`returnArray` manifest fields that older
   compilers ignore. Parked: a library METHOD slot mixing a renamed and an unrenamed name (no minimal repro).
+- **C++17 target (user, 2026-12-06, by card):** generated code is built and documented as C++17; the runtime headers
+  stay C++14-clean (the C/C++ function-block chain). Codegen must use no C++17 feature beyond the inline variable,
+  which g++ accepts under `-std=gnu++14` with a warning, while Arduino mbed cores may compile the output at gnu++14.
 - **Upstream sync (user, 2026-12-03): cherry-pick only, never a merge** from `Autonomy-Logic/STruCpp`
   `development` (`8221b679`; 62 commits past the divergence, 38 conflicts on a straight merge). Clean picks:
   `511727ca` (CI on development), `833d11c4` + `53df2b32` (SBOM dependency overrides; regenerate the lock),
