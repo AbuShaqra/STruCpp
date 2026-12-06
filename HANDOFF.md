@@ -228,16 +228,27 @@ This file is the summary; that file is the detail.
     `iec_bind_shared`; a VAR_EXTERNAL reference not to an FB or INTERFACE is read and written through
     `iec_ref_lock` (`isLockedSharedReference`, `lockedReferenceAccess`, `externalScalarStore`); a simple statement
     that reaches a shared reference twice reads its binding once into `__grb_N` (`generateStatement`,
-    `sharedReferencesReadTwice`). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
+    `sharedReferencesReadTwice`), and an index of its target that reads a shared global is read before the lock
+    (`__gri_N`, `sharedIndicesUnderLock`): `gr.arr[gr2.a]` against `gr2.arr[gr.a]` in another task deadlocked. An
+    FB inside the target (`gr.f(k := 1)`, `ra[1]()`) is reached unlocked, in place; a whole-value store
+    (`gr := v`) goes through `iec_ref_store`; a subrange's reference binds as before (`iec_bind_shared` overload). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
     threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
     ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
-  - **Item 52 (open, found by item 39's work):** a local, FB-member or VAR_IN_OUT `REFERENCE TO` bound to a shared
-    global (`r REF= s`) keeps the lock (`iec_bind_shared`) but its accesses do not take it; only VAR_EXTERNAL
-    references do. A compound statement's condition (`IF gr.a = gr.q`) still reads the binding per access.
+  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
+    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
+    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
+    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
+    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
+    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
+    (as `s.a := s.a + 1` does).
   - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
-    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Hoisting such indices before the lock would fix it.
+    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
+    shared reference's target; a plain composite global needs the same.
+  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
+    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
+    through `rsr` is lost.
   - **Item 40 (fixed by item 39's branch, not merged):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"

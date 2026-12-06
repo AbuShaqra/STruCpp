@@ -144,12 +144,17 @@ END_PROGRAM`);
     });
     afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
-    const build = (threaded: boolean, tsan: boolean): string => {
-      const r = compile(SOURCE, { headerFileName: "generated.hpp" });
+    const build = (
+      threaded: boolean,
+      tsan: boolean,
+      source = SOURCE,
+      main = MAIN,
+    ): string => {
+      const r = compile(source, { headerFileName: "generated.hpp" });
       expect(r.errors).toEqual([]);
       fs.writeFileSync(path.join(dir, "generated.hpp"), r.headerCode);
       fs.writeFileSync(path.join(dir, "generated.cpp"), r.cppCode);
-      fs.writeFileSync(path.join(dir, "main.cpp"), MAIN);
+      fs.writeFileSync(path.join(dir, "main.cpp"), main);
       const exe = path.join(dir, threaded ? "t" : "u");
       execSync(
         `g++ -std=c++17 ${threaded ? "-DSTRUCPP_THREADED" : ""} ${tsan ? "-fsanitize=thread -g -O1" : "-O1"} ` +
@@ -171,6 +176,94 @@ END_PROGRAM`);
       const out = build(true, hasTsan(dir));
       expect(out).not.toContain("ThreadSanitizer");
       expect(out.trim()).toBe("0 20001");
+    }, 300000);
+
+    it("reads an index that takes another lock before the target's", () => {
+      const source = `TYPE ST : STRUCT a : DINT; arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL s : ST := (a := 1); s2 : ST := (a := 2); gr : REFERENCE TO ST; gr2 : REFERENCE TO ST; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK T2(INTERVAL := T#10ms, PRIORITY := 2);
+PROGRAM ia WITH T1 : PA;
+PROGRAM ib WITH T2 : PB;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL s : ST; s2 : ST; gr : REFERENCE TO ST; gr2 : REFERENCE TO ST; END_VAR
+VAR runs : DINT; END_VAR
+IF runs = 0 THEN gr REF= s; gr2 REF= s2; END_IF
+runs := runs + 1;
+gr.arr[gr2.a] := runs;
+gr.arr[s2.a] := runs;
+END_PROGRAM
+PROGRAM PB
+VAR_EXTERNAL s2 : ST; gr : REFERENCE TO ST; gr2 : REFERENCE TO ST; END_VAR
+VAR runs : DINT; END_VAR
+runs := runs + 1;
+gr2.arr[gr.a] := runs;
+s2.arr[gr.a] := runs;
+END_PROGRAM`;
+      const main = `#include "generated.hpp"
+#include <cstdio>
+#include <thread>
+strucpp::Configuration_CFG g;
+int main() {
+    g.IA.run();
+    std::thread ta([&] { for (int i = 0; i < 50000; ++i) g.IA.run(); });
+    std::thread tb([&] { for (int i = 0; i < 50000; ++i) g.IB.run(); });
+    ta.join();
+    tb.join();
+    std::printf("%d %d\\n", (int)g.IA.RUNS.get(), (int)g.IB.RUNS.get());
+    return 0;
+}
+`;
+      expect(build(true, false, source, main).trim()).toBe("50001 50000");
+    }, 300000);
+
+    it("calls an FB inside the target in place, and binds a subrange's reference", () => {
+      const source = `FUNCTION_BLOCK FBC
+VAR_INPUT k : DINT; END_VAR
+VAR_OUTPUT q : DINT; END_VAR
+q := q + k;
+END_FUNCTION_BLOCK
+TYPE ST : STRUCT a : DINT; f : FBC; END_STRUCT END_TYPE
+TYPE SRT : INT (0..100); END_TYPE
+PROGRAM HOLD
+VAR_EXTERNAL gr : REFERENCE TO ST; END_VAR
+VAR s : ST; END_VAR
+gr REF= s;
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL gr : REFERENCE TO ST; sr : SRT := 5; rsr : REFERENCE TO SRT; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM ih WITH T1 : HOLD;
+PROGRAM ia WITH T1 : PA;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL gr : REFERENCE TO ST; sr : SRT; rsr : REFERENCE TO SRT; END_VAR
+VAR x : DINT; y : INT; END_VAR
+gr.f(k := gr.a + 2);
+gr.f(k := 1);
+x := gr.f.q + gr.f.q;
+rsr REF= sr;
+y := rsr + 1;
+END_PROGRAM`;
+      const main = `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g;
+int main() {
+    g.IH.run();
+    g.IA.run();
+    std::printf("%d\\n", (int)g.IA.X.get());
+    return 0;
+}
+`;
+      // The subrange's reference only has to build (item 54: it binds a copy)
+      expect(build(true, false, source, main).trim()).toBe("6");
+      expect(build(false, false, source, main).trim()).toBe("6");
     }, 300000);
 
     it("names an unbound shared reference and its line in the fault (item 40)", () => {

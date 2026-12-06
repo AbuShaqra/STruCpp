@@ -58,6 +58,7 @@
 
 #ifdef STRUCPP_THREADED
 #include <mutex>
+#include <type_traits>
 #endif
 
 namespace strucpp {
@@ -134,7 +135,9 @@ class GlobalVar {
  * STRUCPP_THREADED the reference keeps that global's lock, and every access
  * through it (iec_ref_lock) takes it.
  */
-template <typename R, typename T, typename V>
+template <typename R, typename T, typename V,
+          typename std::enable_if<
+              std::is_convertible<T*, typename R::target_type*>::value, int>::type = 0>
 inline void iec_bind_shared(R& ref, T& target, GlobalVar<V>& global) {
 #ifdef STRUCPP_THREADED
     ref.bind_shared(target, global.mutex());
@@ -142,6 +145,15 @@ inline void iec_bind_shared(R& ref, T& target, GlobalVar<V>& global) {
     (void)global;
     ref.bind(target);
 #endif
+}
+
+/** A target of another C++ type (a subrange's): bound as `bind` binds it, without the lock. */
+template <typename R, typename T, typename V,
+          typename std::enable_if<
+              !std::is_convertible<T*, typename R::target_type*>::value, int>::type = 0>
+inline void iec_bind_shared(R& ref, T& target, GlobalVar<V>& global) {
+    (void)global;
+    ref.bind(target);
 }
 
 }  // namespace strucpp

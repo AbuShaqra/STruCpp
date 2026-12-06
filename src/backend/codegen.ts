@@ -6125,12 +6125,13 @@ export class CodeGenerator {
   protected generateStatement(stmt: Statement, indent: string = "    "): void {
     // A shared reference reached twice: its binding is read once, before the statement
     if (
-      this.sharedReferenceBindings.size === 0 &&
+      !this.hoistingSharedReads &&
       stmt.kind !== "RefAssignStatement" &&
       !this.isCompoundStatement(stmt)
     ) {
       const names = this.sharedReferencesReadTwice(stmt);
-      if (names.length > 0) {
+      const indices = this.sharedIndicesUnderLock(stmt);
+      if (names.length > 0 || indices.length > 0) {
         const inner = indent + this.options.indent;
         this.emit(`${indent}{`);
         for (const name of names) {
@@ -6140,10 +6141,22 @@ export class CodeGenerator {
           );
           this.sharedReferenceBindings.set(name.toUpperCase(), tmp);
         }
+        // Read before the lock is taken: a lock taken inside another's could
+        // deadlock against a task taking them the other way round
+        for (const ix of indices) {
+          const tmp = `__gri_${this.tempVarCounter++}`;
+          this.emit(
+            `${inner}const auto ${tmp} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
+          );
+          this.argumentSnapshots.set(ix, tmp);
+        }
+        this.hoistingSharedReads = true;
         try {
           this.generateStatement(stmt, inner);
         } finally {
+          this.hoistingSharedReads = false;
           this.sharedReferenceBindings.clear();
+          for (const ix of indices) this.argumentSnapshots.delete(ix);
         }
         this.emit(`${indent}}`);
         return;
@@ -6762,6 +6775,15 @@ export class CodeGenerator {
     const viaReference =
       this.currentScopeVarRefKinds.get(nameUpper) === "reference_to" &&
       this.reachesThroughReference(target);
+    // A whole value through a shared reference: into the bound global
+    if (
+      !viaReference &&
+      lastField === undefined &&
+      this.isPlainReference(target) &&
+      this.isLockedSharedReference(nameUpper)
+    ) {
+      return this.externalScalarStore(target, tmp);
+    }
     // Into a shared global: under that global's lock, not the reference's
     const intoShared = viaReference && this.isLockedSharedReference(nameUpper);
     const base =
@@ -9940,8 +9962,14 @@ export class CodeGenerator {
       !this.keepReferenceWrapper &&
       !expr.isDereference
     ) {
-      // Under the lock of the shared global the reference is bound into
-      if (this.reachesThroughReference(expr)) {
+      // Under the lock of the shared global the reference is bound into; an
+      // FB inside it is used in place, not on the copy a lambda returns
+      const reached = this.inferExprType(expr);
+      if (
+        this.reachesThroughReference(expr) &&
+        (reached === undefined ||
+          (!this.isFBType(reached) && !this.isInterfaceType(reached)))
+      ) {
         const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
         return this.lockedReferenceAccess(expr.name, expr, `return ${inner};`);
       }
@@ -10456,6 +10484,54 @@ export class CodeGenerator {
     });
     return [...counts.values()].filter((c) => c.n > 1).map((c) => c.name);
   }
+
+  /**
+   * The subscripts of `stmt` that index a shared reference's target and read
+   * a shared global themselves (`gr.arr[gr2.a]`): evaluated inside the
+   * target's lock, they would take a second lock there.
+   */
+  private sharedIndicesUnderLock(stmt: Statement): Expression[] {
+    const readsShared = (ix: Expression): boolean => {
+      let found = false;
+      walkAST(ix, (node) => {
+        const e = node as Expression;
+        const name =
+          e.kind === "VariableExpression"
+            ? e.name
+            : e.kind === "FunctionCallExpression"
+              ? e.functionName.split(".")[0]!
+              : undefined;
+        if (
+          name !== undefined &&
+          this.programExternals.has(name.toUpperCase())
+        ) {
+          found = true;
+        }
+        return found ? false : undefined;
+      });
+      return found;
+    };
+    const indices: Expression[] = [];
+    walkAST(stmt, (node) => {
+      const e = node as Expression;
+      if (
+        e.kind !== "VariableExpression" ||
+        !this.isLockedSharedReference(e.name.toUpperCase())
+      ) {
+        return;
+      }
+      for (const step of this.accessSteps(e)) {
+        if (step.kind !== "subscript") continue;
+        for (const ix of step.indices) {
+          if (!indices.includes(ix) && readsShared(ix)) indices.push(ix);
+        }
+      }
+    });
+    return indices;
+  }
+
+  /** Set while a statement whose shared reads were hoisted is generated. */
+  private hoistingSharedReads = false;
 
   /** Shared references whose binding the current statement read into a temporary, by upper-cased name. */
   private sharedReferenceBindings = new Map<string, string>();
