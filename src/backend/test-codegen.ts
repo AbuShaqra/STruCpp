@@ -35,6 +35,8 @@ export class TestCodeGenerator extends CodeGenerator {
   private userFunctionNames = new Set<string>();
   /** Feature fb_init: a declared instance's FB_init runs at start-up. */
   private readonly fbInitEnabled: boolean;
+  /** The PROGRAMs the project's own code reaches by name: their one instance is the header's. */
+  private productionPrograms: ReadonlySet<string> = new Set();
 
   constructor(pous: POUInfo[], options: Partial<CodeGenOptions> = {}) {
     super(undefined, options);
@@ -53,6 +55,45 @@ export class TestCodeGenerator extends CodeGenerator {
         this.userFunctionNames.add(pou.name.toUpperCase());
       }
     }
+  }
+
+  /**
+   * PROGRAMs a TEST, SETUP or TEARDOWN names (`MAIN.x`) that the project's
+   * code does not: each gets one instance in the test main, named by
+   * {@link testProgramInstances}. Returns those names as declared.
+   */
+  reachProgramsFromTests(names: ReadonlySet<string>): string[] {
+    const added = (this.ast?.programs ?? [])
+      .map((p) => p.name)
+      .filter(
+        (name) =>
+          names.has(name.toUpperCase()) &&
+          !this.productionPrograms.has(name.toUpperCase()),
+      );
+    this.reachedPrograms = new Set([
+      ...this.productionPrograms,
+      ...added.map((n) => n.toUpperCase()),
+    ]);
+    return added;
+  }
+
+  /** C++ name of the test main's one instance of PROGRAM `name`, which the project's code does not reach. */
+  testProgramInstance(name: string): string {
+    return `__test_program_${name}`;
+  }
+
+  /** `MAIN.x` in a test: the header's instance when the project reaches MAIN by name, else the test main's. */
+  protected override sharedProgramInstance(name: string): string {
+    return this.productionPrograms.has(name.toUpperCase())
+      ? super.sharedProgramInstance(name)
+      : this.testProgramInstance(name);
+  }
+
+  /** `p : MAIN` names the header's instance only; a program reached only from tests stays fresh per variable. */
+  override sharedInstanceOfType(typeName: string): string | undefined {
+    return this.productionPrograms.has(typeName.toUpperCase())
+      ? super.sharedProgramInstance(typeName.toUpperCase())
+      : undefined;
   }
 
   /** Emit with run-time faults sited in `section` (`TEST`, `SETUP` or `TEARDOWN`; the task names the TEST). */
@@ -140,6 +181,7 @@ export class TestCodeGenerator extends CodeGenerator {
       this.knownProgramTypes.add(prog.name.toUpperCase());
     }
     this.reachedPrograms = programsReachedByName(ast);
+    this.productionPrograms = this.reachedPrograms;
     for (const func of ast.functions) {
       this.userFunctionNames.add(func.name.toUpperCase());
     }

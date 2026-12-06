@@ -41,6 +41,8 @@ import type {
   Statement,
   Expression,
   TypeDeclaration,
+  VariableExpression,
+  FunctionCallExpression,
 } from "../frontend/ast.js";
 import { translateIECString } from "./codegen-utils.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
@@ -255,6 +257,22 @@ function emitTestMain(
     lines.push("");
   }
 
+  // `MAIN.x` of a program the project's code never names: one instance for the run
+  const testPrograms = testCodegen.reachProgramsFromTests(
+    rootNamesInTests(testFiles),
+  );
+  if (testPrograms.length > 0) {
+    lines.push("namespace strucpp {");
+    for (const name of testPrograms) {
+      const args = testCodegen.programInstanceArgs(name);
+      lines.push(
+        `inline Program_${name} ${testCodegen.testProgramInstance(name)}${args !== undefined ? `(${args})` : ""};`,
+      );
+    }
+    lines.push("} // namespace strucpp");
+    lines.push("");
+  }
+
   if (inlineTypes.length > 0) {
     lines.push("namespace strucpp {");
     lines.push(new TypeCodeGenerator().generateTypes(inlineTypes));
@@ -443,6 +461,37 @@ function emitTestMain(
   }
 
   return lines.join("\n");
+}
+
+/**
+ * The upper-cased names a test file's SETUP, TEARDOWN and TEST bodies start a
+ * variable access or a qualified call with (`MAIN` of `MAIN.x`, `MAIN.fa.M()`).
+ */
+function rootNamesInTests(testFiles: readonly TestFile[]): Set<string> {
+  const names = new Set<string>();
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item);
+      return;
+    }
+    if (value === null || typeof value !== "object") return;
+    const node = value as { kind?: unknown };
+    if (node.kind === "VariableExpression") {
+      names.add((node as VariableExpression).name.toUpperCase());
+    } else if (node.kind === "FunctionCallExpression") {
+      const call = node as FunctionCallExpression;
+      names.add(call.functionName.split(".")[0]!.toUpperCase());
+    }
+    for (const [key, child] of Object.entries(value)) {
+      if (key !== "sourceSpan") visit(child);
+    }
+  };
+  for (const tf of testFiles) {
+    visit(tf.setup?.body);
+    visit(tf.teardown?.body);
+    for (const tc of tf.testCases) visit(tc.body);
+  }
+  return names;
 }
 
 /**
