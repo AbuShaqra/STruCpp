@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `f3a4238` (S20 item 45, #328); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `ed17749` (S20 item 46, #330); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -335,7 +335,7 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
-  - **Item 46 (fixed on `bugfix/s20-unsigned-minmax`, not merged):** MIN, MAX and LIMIT of an unsigned operand of 32
+  - **Item 46 merged (#330, `ed17749`):** MIN, MAX and LIMIT of an unsigned operand of 32
     bits or more, or a bit string, beside a signed operand no wider compare unsigned in the C++ (`MAX(ud, d)` with
     `ud := 14`, `d := -5` gave 4294967291; `MAX(w, i)` of WORD and INT gave 65531), wider than the ULINT case first
     recorded. Values unchanged; `checkMixedSignSelection` (`src/semantic/type-checker.ts`) warns on a signed variable
