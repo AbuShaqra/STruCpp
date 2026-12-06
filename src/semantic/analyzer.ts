@@ -5509,7 +5509,9 @@ export class SemanticAnalyzer {
       seen.add(fbName.toUpperCase());
       const fb = this.symbolTables.globalScope.lookup(fbName);
       if (fb?.kind !== "functionBlock") return false;
-      if (has(fb.declaration.methods)) return true;
+      if (has(fb.declaration.methods) || has(fb.libraryMethods?.())) {
+        return true;
+      }
       fbName = fb.declaration.extends;
     }
     return false;

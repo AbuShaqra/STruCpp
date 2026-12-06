@@ -351,16 +351,18 @@ This file is the summary; that file is the detail.
     every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases). Still
     missed (review; fail g++ as before): a call inside an FB-call argument (`c(k := Pm())`, as `c(k := b.Pm())` was
     before), a PROPERTY setter's body, and a library PRIVATE method through an array (`arr[0].Pm()`).
-  - **Items 42–44 (found by item 19's review; all predate it, in-unit bases alike unless said; 43 above, 44 open):** 42
+  - **Items 42–44 (found by item 19's review; all predate it, in-unit bases alike unless said; 43 and 44 have their own entries):** 42
     merged (#322, `6cb8f1f`): a METHOD without a result type or an ACTION called as a value
     (`v := gr(k := 2)`, own, inherited, a library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for
     'operator=' … and 'void'"; the checker now refuses it, "METHOD 'GR' returns no value: call it as a statement"
     (`refuseValuelessMethodCall`, `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one). Its
     review: a library METHOD through an array element or a pointer (`x := arr[0].Bump(k := 1)`, `p^.Bump(…)`) is
     still missed (fails g++ as before); two tests that expected no error for an ACTION used as a value now expect it
-    (their source failed g++); 43, its own entry above; 44,
-    with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
-    ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
+    (their source failed g++).
+  - **Item 44 (fixed on `bugfix/s20-function-vs-base-method`, not merged):** with a user `FUNCTION GR(z)` and a
+    library base block's `METHOD GR(k)`, the derived block's `GR(k := 5)` was checked against the FUNCTION ("missing
+    required input: Z") though codegen calls the method. `hasOwnMethod` (`src/semantic/analyzer.ts`) now sees a
+    library block's methods, as it saw an in-unit base's. Test `tests/integration/s20-function-vs-base-method-e2e.test.ts`.
   - **Item 20 merged (#298, `9d1d4aa`):** an unbound `REFERENCE TO` of a named global list faulted
     "Unbound REFERENCE TO gr" (it named `GVL_A__GR` when found; the C++ name now matches the ST name unless it
     clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
