@@ -235,9 +235,13 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
-  - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
-    getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
-    discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
+  - **Item 41 (fixed on `bugfix/s20-getter-lib-method`, not merged):** a PROPERTY getter calling a library base
+    METHOD (`P := GR(k := 4)`) failed g++ "passing 'const D' as 'this' argument discards qualifiers":
+    `getterChangesInstance` (`lower-accessor-locals.ts`) followed EXTENDS through in-unit FBs only, so the GET
+    stayed a const member. It now follows library bases too (`lowerAccessorLocals`' `libraryBase`, given by
+    `index.ts` from the manifests: inputs, outputs, inouts, locals, properties, methods, `extends`). Test
+    `s20-getter-lib-method-e2e.test.ts` ("7 11 3", library and one unit).
+  - **Items 42–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 42, a value-less METHOD or an ACTION used as a value
     (`v := gr(k := 2)`) reaches g++ "no match for 'operator=' … and 'void'" (archives list ACTIONs as methods); 43, a
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
