@@ -259,6 +259,22 @@ This file is the summary; that file is the detail.
   - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
     binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
     through `rsr` is lost.
+  - **Item 56 (branch `bugfix/s20-test-private-access`, not merged):** test mode reaches more of the project's
+    POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
+    blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
+    main is a free function), and names a PROGRAM's members directly, internals included (`MAIN.m`, `MAIN.fa._x`,
+    `MAIN.fa.M()`; was "Cannot access members of program 'MAIN' directly"). C++: a test build (`isTestBuild`)
+    declares every method public (`generateMethodDeclarations`); other builds are unchanged. `MAIN` is one instance
+    for the run, state carried across tests as globals' is (user, 2026-12-06; TESTING.md): the header's
+    `__program_MAIN` when a POU reaches MAIN (program_methods), else `__test_program_MAIN` declared in the test main
+    (`reachProgramsFromTests`, `test-codegen.ts`); `p : MAIN` is unchanged. Analysis: `checkInstanceAccess` and
+    `checkTestMemberAccess` take a program root, a VAR_EXTERNAL of it is refused; the TypeChecker's test-body checks
+    (`testBody`) let same-project internals and properties through. A library block's non-public method is refused
+    at analysis (`checkTestLibraryMethodCall`). Tests: `tests/semantic/s20-test-private-access.test.ts`,
+    `tests/backend/s20-test-private-access-codegen.test.ts`, `tests/integration/s20-test-private-access-e2e.test.ts`.
+    Left (all predate it): a library PROPERTY's visibility is not in the manifest, so a test reads a PRIVATE one;
+    production `l.LPriv()` on a library block passes `--check` and fails g++ (as item 43 for a derived block);
+    `p.g` of a `p : MAIN` VAR_EXTERNAL and an unknown member `a.zz` in a test reach g++.
   - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"

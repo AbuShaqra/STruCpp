@@ -4322,6 +4322,9 @@ export class CodeGenerator {
    * A PROGRAM's methods pass `nonVirtual`: plain members, so the program
    * class's vtable (the ProgramBase overrides) stays as it is (the analyzer
    * refuses ABSTRACT and OVERRIDE on them; FINAL needs no specifier).
+   * A test build declares them all public: a TEST calls PRIVATE and PROTECTED
+   * methods of the project's blocks from a free function (the analyzer checks
+   * access); other builds keep the declared C++ access.
    */
   private generateMethodDeclarations(
     methods: MethodDeclaration[],
@@ -4347,7 +4350,9 @@ export class CodeGenerator {
     ][]) {
       if (visMethods.length === 0) continue;
 
-      const cppVisibility = visibility.toLowerCase();
+      const cppVisibility = this.options.isTestBuild
+        ? "public"
+        : visibility.toLowerCase();
       if (cppVisibility !== currentVisibility) {
         this.emitHeader(`${cppVisibility}:`);
         currentVisibility = cppVisibility;
