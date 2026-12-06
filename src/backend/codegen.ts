@@ -6729,6 +6729,20 @@ export class CodeGenerator {
     const nameUpper = target.name.toUpperCase();
     const ptr = this.resolveVariableBaseName(target.name);
     const lastField = this.lastFieldBitIndex(target);
+    // Through a REFERENCE TO global: its binding is read under the lock, the
+    // store goes into the bound object outside it (the lock guards the binding).
+    const viaReference =
+      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to" &&
+      this.reachesThroughReference(target);
+    const base = viaReference
+      ? this.refTarget(
+          `${this.externalPointer(target.name)}->read()`,
+          target.name,
+          target,
+        )
+      : "(*__glk)";
+    const locked = (store: string): string =>
+      viaReference ? store : `${ptr}->with_lock([&](auto* __glk){ ${store} });`;
 
     if (lastField !== undefined) {
       // Base without the trailing bit index, rendered on the lock lambda param.
@@ -6741,12 +6755,14 @@ export class CodeGenerator {
         if (trimmed) baseVar.accessChain = trimmed;
         else delete baseVar.accessChain;
       }
-      const lv = this.renderAccessTail("(*__glk)", baseVar, nameUpper);
-      return `${ptr}->with_lock([&](auto* __glk){ ${lv} = (${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField}); });`;
+      const lv = this.renderAccessTail(base, baseVar, nameUpper);
+      return locked(
+        `${lv} = (${lv} & ~(1ULL << ${lastField})) | ((${tmp} ? 1ULL : 0ULL) << ${lastField});`,
+      );
     }
 
-    const lv = this.renderAccessTail("(*__glk)", target, nameUpper);
-    return `${ptr}->with_lock([&](auto* __glk){ ${lv} = ${tmp}; });`;
+    const lv = this.renderAccessTail(base, target, nameUpper);
+    return locked(`${lv} = ${tmp};`);
   }
 
   // ---------------------------------------------------------------------------
@@ -9874,7 +9890,9 @@ export class CodeGenerator {
     // the string functions' templates see a string (no conversion deduced).
     if (!this.keepReferenceWrapper && this.isPlainStringReference(expr)) {
       return this.refTarget(
-        this.resolveVariableBaseName(expr.name),
+        this.programExternals.has(nameUpper)
+          ? `${this.externalPointer(expr.name)}->read()`
+          : this.resolveVariableBaseName(expr.name),
         expr.name,
         expr,
       );
@@ -9941,6 +9959,24 @@ export class CodeGenerator {
     // GlobalVar::with_lock (compiled out when not STRUCPP_THREADED), and each
     // with_lock is self-contained (acquire → return → release), so several
     // composite-global reads in one expression are sequential, never nested.
+    // A REFERENCE TO shared global: the binding is read under the lock, the
+    // object it is bound to is reached outside it.
+    if (
+      this.programExternals.has(nameUpper) &&
+      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to"
+    ) {
+      const bound = `${this.externalPointer(expr.name)}->read()`;
+      if (this.reachesThroughReference(expr)) {
+        return this.renderAccessTail(
+          this.refTarget(bound, expr.name, expr),
+          expr,
+          nameUpper,
+        );
+      }
+      if (!this.keepReferenceWrapper && this.isPlainReference(expr)) {
+        return this.refTarget(bound, expr.name, expr);
+      }
+    }
     if (this.compositeExternals.has(nameUpper) && !expr.isDereference) {
       const ptr = this.externalPointer(expr.name);
       const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
@@ -15151,7 +15187,11 @@ export class CodeGenerator {
     // mutates instance state and reads its outputs across several emitted
     // lines; doing that safely needs a single with_lock() spanning the whole
     // call, which is a follow-up phase. Fail loudly.
-    if (this.compositeExternals.has(call.functionName.toUpperCase())) {
+    if (
+      this.compositeExternals.has(call.functionName.toUpperCase()) &&
+      this.currentScopeVarRefKinds.get(call.functionName.toUpperCase()) !==
+        "reference_to"
+    ) {
       throw new Error(
         `Shared global '${call.functionName}' is a function-block instance and ` +
           `is invoked in a program body. Calling a shared function-block global ` +
@@ -15176,7 +15216,10 @@ export class CodeGenerator {
                   "reference_to" ||
                 this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
-                  this.memberMangledNames.get(rawName.toUpperCase()) ?? rawName,
+                  this.programExternals.has(rawName.toUpperCase())
+                    ? `${this.externalPointer(rawName)}->read()`
+                    : (this.memberMangledNames.get(rawName.toUpperCase()) ??
+                        rawName),
                   rawName,
                   call,
                 )
@@ -15608,11 +15651,16 @@ export class CodeGenerator {
   private renderInOutBound(value: VariableExpression): string {
     const upper = value.name.toUpperCase();
     if (this.programExternals.has(upper) && !value.isDereference) {
-      return this.renderAccessTail(
-        `${this.externalPointer(value.name)}->value`,
-        value,
-        upper,
-      );
+      const storage = `${this.externalPointer(value.name)}->value`;
+      // A REFERENCE TO global: the object it is bound to, as for a local reference
+      if (this.currentScopeVarRefKinds.get(upper) === "reference_to") {
+        return this.renderAccessTail(
+          this.refTarget(storage, value.name, value),
+          value,
+          upper,
+        );
+      }
+      return this.renderAccessTail(storage, value, upper);
     }
     if (
       this.currentScopeVarRefKinds.get(upper) === "reference_to" &&
