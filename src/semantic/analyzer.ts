@@ -6045,6 +6045,20 @@ export class SemanticAnalyzer {
     for (const fb of ast.functionBlocks) {
       fbMap.set(fb.name.toUpperCase(), fb);
     }
+    // A library block's methods, as its archive records their visibility
+    for (const sym of this.symbolTables.globalScope.getSymbolsByKind(
+      "functionBlock",
+    )) {
+      const upper = sym.name.toUpperCase();
+      if (sym.libraryName === undefined || fbMap.has(upper)) continue;
+      fbMap.set(upper, sym.declaration);
+      for (const method of sym.libraryMethods?.() ?? []) {
+        const key = `${upper}.${method.name.toUpperCase()}`;
+        if (!methodVisibility.has(key)) {
+          methodVisibility.set(key, method.visibility);
+        }
+      }
+    }
 
     const getAncestors = (fbName: string): Set<string> => {
       const ancestors = new Set<string>();
@@ -6146,10 +6160,10 @@ export class SemanticAnalyzer {
             sourceSpan: { startLine: number; startCol: number; file?: string };
           };
         };
-        // Handle dotted FunctionCallExpression: m.Method() → functionName = "m.Method"
+        // m.Method() → functionName = "m.Method"; a bare M() in an FB
         if (
           fcStmt.call.kind === "FunctionCallExpression" &&
-          fcStmt.call.functionName?.includes(".")
+          fcStmt.call.functionName !== undefined
         ) {
           this.checkDottedFunctionCallAccess(
             fcStmt.call.functionName,
@@ -6240,7 +6254,7 @@ export class SemanticAnalyzer {
     } else if (expr.kind === "FunctionCallExpression") {
       // `x := inst.M()`: the method's visibility, as for a statement call.
       const call = expr;
-      if (call.instance === undefined && call.functionName.includes(".")) {
+      if (call.instance === undefined) {
         this.checkDottedFunctionCallAccess(
           call.functionName,
           call.sourceSpan,
@@ -6311,12 +6325,27 @@ export class SemanticAnalyzer {
     getAncestors: (fbName: string) => Set<string>,
   ): void {
     const dotIndex = functionName.indexOf(".");
-    if (dotIndex < 0) return;
-    const objName = functionName.substring(0, dotIndex);
+    // A bare `M()`, `THIS.M()` or `SUPER.M()` in an FB: a method of it or of a base
+    const objName = dotIndex < 0 ? "THIS" : functionName.substring(0, dotIndex);
     const methodName = functionName.substring(dotIndex + 1);
-
-    const calleeFBType = varTypeMap.get(objName.toUpperCase());
+    if (methodName.includes(".")) return;
+    const self = objName.toUpperCase();
+    const calleeFBType =
+      self === "THIS" && callerFB !== null
+        ? callerFB
+        : self === "SUPER" && callerFB !== null
+          ? [...getAncestors(callerFB)][0]
+          : dotIndex < 0
+            ? undefined
+            : varTypeMap.get(self);
     if (!calleeFBType) return;
+    // A bare name a variable of the FB holds is an instance call, not a method
+    if (
+      dotIndex < 0 &&
+      varTypeMap.has(self === "THIS" ? methodName.toUpperCase() : self)
+    ) {
+      return;
+    }
     this.checkMethodVisibility(
       calleeFBType,
       methodName,
