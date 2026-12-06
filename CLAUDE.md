@@ -1,6 +1,6 @@
 # STruC++
 
-STruC++ is an IEC 61131-3 Structured Text to C++14 compiler written in TypeScript.
+STruC++ is an IEC 61131-3 Structured Text to C++17 compiler written in TypeScript.
 
 ## Handoff file — read it first, keep it current
 
@@ -102,7 +102,7 @@ npm run test:watch                              # Watch mode
 
 ### C++ Compilation Tests
 
-Tests that compile generated code (for example `tests/integration/cpp-compile.test.ts`) require `g++` (C++14). A skip is not a pass: run them with g++ installed before a PR.
+Tests that compile generated code (for example `tests/integration/cpp-compile.test.ts`) require `g++` (C++17). A skip is not a pass: run them with g++ installed before a PR.
 
 ## Architecture
 
