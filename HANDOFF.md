@@ -241,7 +241,10 @@ This file is the summary; that file is the detail.
     merged): a METHOD without a result type or an ACTION called as a value (`v := gr(k := 2)`, own, inherited, a
     library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for 'operator=' … and 'void'"; the checker now
     refuses it, "METHOD 'GR' returns no value: call it as a statement" (`refuseValuelessMethodCall`,
-    `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one); 43, a
+    `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one). Its review: a library
+    METHOD through an array element or a pointer (`x := arr[0].Bump(k := 1)`, `p^.Bump(…)`) is still missed (fails
+    g++ as before); two tests that expected no error for an ACTION used as a value now expect it (their source failed
+    g++); 43, a
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
     ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
