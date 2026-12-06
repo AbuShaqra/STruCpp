@@ -194,8 +194,13 @@ This file is the summary; that file is the detail.
     is refused ("An address can only be offset by + or - an integer"), though `ADR(x) - ADR(y)` is accepted.
   - **Item 34 (open, found by item 14's review; predates it):** `xw * 2`, `xw MOD 4` and `10 - xw` (`xw : __XWORD`)
     are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
-  - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
-    or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
+  - **Item 35 (branch `bugfix/s20-pointer-compare`, not merged):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
+    compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
+    error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
+    integer" (`refuseAddressComparedWithValue`, type-checker.ts). NULL passed to EQ..LE, MAX, MIN or LIMIT failed
+    g++ (no template takes `std::nullptr_t`); now "NULL is not an argument of 'EQ'; compare a pointer with NULL by =
+    or <>" (`refuseNullCompareArgument`). `MUX(0, NULL, NULL)` builds and stays allowed. Test
+    `tests/integration/s20-pointer-compare-e2e.test.ts`.
   - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
     a library base's VAR of a library FB with PROPERTY `P`, emitted a field (g++ "'LIBFB' has no member named
     'P'"): codegen knew no type for a library base's members. `libraryBaseFieldType` (`codegen.ts`) walks the

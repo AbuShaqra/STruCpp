@@ -297,6 +297,23 @@ type ArrayShape =
   | { kind: "scalar"; text: string };
 
 /** The pointer-sized integer type names (`__XWORD` and its spellings). */
+/** Comparison functions whose C++ templates take no NULL argument. */
+const NULL_REFUSING_FUNCTIONS: ReadonlySet<string> = new Set([
+  "EQ",
+  "NE",
+  "GT",
+  "GE",
+  "LT",
+  "LE",
+  "MAX",
+  "MIN",
+  "LIMIT",
+]);
+
+/** Elementary operands a pointer or an address never compares with. */
+const NON_ADDRESS_OPERANDS =
+  /^(?:L?REAL|W?STRING\b.*|W?CHAR|BOOL|L?TIME|L?DATE|L?TIME_OF_DAY|L?TOD|L?DATE_AND_TIME|L?DT)$/;
+
 const XWORD_NAMES: readonly string[] = [
   "__XWORD",
   "XWORD",
@@ -4523,6 +4540,12 @@ export class TypeChecker {
     ) {
       expr.comparesReferences = true;
     }
+    if (
+      COMPARISON_OPS.has(expr.operator) &&
+      this.refuseAddressComparedWithValue(expr, scope)
+    ) {
+      return undefined;
+    }
     if (COMPARISON_OPS.has(expr.operator)) {
       this.markAddressComparison(expr, scope);
       this.widenComparedConstants(expr, leftType, rightType);
@@ -7707,6 +7730,7 @@ export class TypeChecker {
     }
     const asOperator = this.comparisonAsOperator(expr, scope);
     if (asOperator !== undefined) return asOperator;
+    if (this.refuseNullCompareArgument(expr)) return undefined;
     this.refuseNarrowAddressArguments(expr, scope);
     this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
@@ -18890,6 +18914,66 @@ export class TypeChecker {
    * `lw = ADR(x)`, `ps > 0`: an address compared with an integer is compared
    * as a 64-bit integer (`p = 0` / `p <> 0` stay a NULL test of the pointer).
    */
+  /**
+   * `EQ(NULL, 0)`, `MAX(NULL, 0)`: NULL is no number a comparison function
+   * compares. True when refused.
+   */
+  private refuseNullCompareArgument(expr: FunctionCallExpression): boolean {
+    const name = expr.functionName.toUpperCase();
+    if (
+      !NULL_REFUSING_FUNCTIONS.has(name) ||
+      expr.instance !== undefined ||
+      !this.isStandardFunctionName(name)
+    ) {
+      return false;
+    }
+    const arg = stripEnEno([...expr.arguments]).find(
+      (a) =>
+        unparenthesized(a.value).kind === "LiteralExpression" &&
+        (unparenthesized(a.value) as LiteralExpression).literalType === "NULL",
+    );
+    if (arg === undefined) return false;
+    this.addError(
+      `NULL is not an argument of '${name}'; compare a pointer with NULL by = or <>`,
+      arg.value.sourceSpan.startLine,
+      arg.value.sourceSpan.startCol,
+      arg.value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * `p = 1.5`, `ADR(x) > 'a'`, `p = TRUE`, `p < T#1s`: a pointer or an address
+   * compares only with another address or an integer. True when refused.
+   */
+  private refuseAddressComparedWithValue(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    const user = (name: string): boolean =>
+      this.findUserFunction(name) !== undefined;
+    const isAddress = (e: Expression): boolean =>
+      this.isReferenceValue(e, scope) ||
+      this.isPointerAliasTarget(e, scope) ||
+      addressSource(e, user, this.isPointerRead) !== undefined;
+    for (const [a, b] of [
+      [expr.left, expr.right],
+      [expr.right, expr.left],
+    ] as const) {
+      if (!isAddress(a) || isAddress(b)) continue;
+      const name = this.operandElementaryName(b, scope);
+      if (name === undefined || !NON_ADDRESS_OPERANDS.test(name)) continue;
+      this.addError(
+        `A pointer or an address cannot be compared with ${name}; it compares only with another address or an integer`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return true;
+    }
+    return false;
+  }
+
   private markAddressComparison(expr: BinaryExpression, scope: Scope): void {
     const user = (name: string): boolean =>
       this.findUserFunction(name) !== undefined;
