@@ -159,7 +159,7 @@ export function libraryDeclaredCppNames(
  * by upper-cased name.
  */
 export function libraryGlobalCppNames(
-  archives: readonly StlibArchive[],
+  archives: readonly Pick<StlibArchive, "manifest">[],
 ): Map<string, string> {
   const names = new Map<string, string>();
   for (const archive of archives) {

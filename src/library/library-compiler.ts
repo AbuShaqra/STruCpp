@@ -37,6 +37,7 @@ import {
   globalCppNamesOf,
   libraryCppName,
   libraryDeclaredCppNames,
+  libraryGlobalCppNames,
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
@@ -1537,7 +1538,6 @@ export function compileLibrary(
   };
 }
 
-/** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */
 /**
  * The manifest's `cppName` for the library global `name`: the name its C++
  * has when that is not the declared one (`Sqrt` → `Sqrt_`, or `Sqrt__` when a
@@ -1553,6 +1553,7 @@ function globalManifestCppName(
   return cpp !== undefined ? { cppName: cpp } : {};
 }
 
+/** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */
 function ownInterfaces(ast: CompilationUnit): InterfaceDeclaration[] {
   return ast.interfaces.filter((itf) => itf.library === undefined);
 }
@@ -1717,7 +1718,8 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    formatVersion: 1,
+    // Version 2 makes an older compiler refuse globals it would misname
+    formatVersion: libraryGlobalCppNames([{ manifest }]).size > 0 ? 2 : 1,
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: (options.dependencies ?? []).map((d) => ({

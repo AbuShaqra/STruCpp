@@ -4,7 +4,8 @@
  * E2E: a library's globals `Sqrt` and `Sqrt_` both were `SQRT_` in C++, so a
  * program built against the library failed g++. The library now names them
  * as a program does (`SQRT__` and `SQRT_`), its manifest records that name,
- * and the program reads each through it. Built and run.
+ * and the program reads each through it. Built and run. Such an archive is
+ * format version 2, which an older compiler refuses instead of misreading.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -32,8 +33,8 @@ r := LibF(1);
 s := Sqrt * 100 + Sqrt_;
 END_PROGRAM`;
 
-const library = (): StlibArchive => {
-  const lib = compileStlib([{ source: LIBRARY, fileName: "lib.st" }], {
+const library = (source = LIBRARY): StlibArchive => {
+  const lib = compileStlib([{ source, fileName: "lib.st" }], {
     name: "sq",
     version: "1.0.0",
     namespace: "sq",
@@ -48,6 +49,13 @@ describe("S20 item 36: library globals named like a runtime function", () => {
       expect.objectContaining({ name: "SQRT", cppName: "SQRT__" }),
       expect.not.objectContaining({ cppName: expect.anything() }),
     ]);
+  });
+
+  it("marks only an archive with such a global as format version 2", () => {
+    expect(library().formatVersion).toBe(2);
+    expect(library("VAR_GLOBAL Sqrt : INT := 4; END_VAR").formatVersion).toBe(
+      1,
+    );
   });
 
   it("reaches each global through its own C++ name", () => {
