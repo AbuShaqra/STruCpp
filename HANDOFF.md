@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `674c511` (S20 item 41, #320); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6cb8f1f` (S20 item 42, #322); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -343,8 +343,8 @@ This file is the summary; that file is the detail.
     stayed a const member. It now follows library bases too (`lowerAccessorLocals`' `libraryBase`, given by
     `index.ts` from the manifests: inputs, outputs, inouts, locals, properties, methods, `extends`). Test
     `s20-getter-lib-method-e2e.test.ts` ("7 11 3", library and one unit).
-  - **Items 42–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 42 is fixed
-    on `bugfix/s20-valueless-call` (not merged): a METHOD without a result type or an ACTION called as a value
+  - **Items 42–44 (found by item 19's review; all predate it, in-unit bases alike unless said; 43 and 44 open):** 42
+    merged (#322, `6cb8f1f`): a METHOD without a result type or an ACTION called as a value
     (`v := gr(k := 2)`, own, inherited, a library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for
     'operator=' … and 'void'"; the checker now refuses it, "METHOD 'GR' returns no value: call it as a statement"
     (`refuseValuelessMethodCall`, `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one). Its
