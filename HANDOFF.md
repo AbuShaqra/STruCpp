@@ -190,9 +190,13 @@ This file is the summary; that file is the detail.
     are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
   - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
     or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
-  - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
-    reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
-    field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used
+  - **Item 17 (branch `bugfix/s20-lib-property-member`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
+    a library base's VAR of a library FB with PROPERTY `P`, emitted a field (g++ "'LIBFB' has no member named
+    'P'"): codegen knew no type for a library base's members. `libraryBaseFieldType` (`codegen.ts`) walks the
+    EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
+    for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
+    variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
+  - **Items 18–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
     through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
     there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
