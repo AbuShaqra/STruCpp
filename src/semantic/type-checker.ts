@@ -5569,8 +5569,11 @@ export class TypeChecker {
           STRICT_BIT_STRINGS.has(
             this.aliasBase((t as ElementaryType).name).toUpperCase(),
           )));
-    const left = xword(leftType) && offset(rightType);
-    const right = xword(rightType) && offset(leftType);
+    // An address difference (`ADR(x) - ADR(y)`) is an offset, no address
+    const address = (e: Expression, t: IECType): boolean =>
+      xword(t) && !this.isAddressOffset(e);
+    const left = address(expr.left, leftType) && offset(rightType);
+    const right = address(expr.right, rightType) && offset(leftType);
     if (expr.operator === "+" && (left || right)) {
       return ELEMENTARY_TYPES["__XWORD"];
     }

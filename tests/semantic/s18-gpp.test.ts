@@ -255,7 +255,7 @@ END_PROGRAM
     expect(errors).toEqual([pointer, MSG, pointer, MSG]);
   });
 
-  it("leaves an __XWORD variable plus an integer as before", () => {
+  it("refuses an __XWORD variable plus an integer too (S20 item 14)", () => {
     const { errors } = diagnostics(
       `PROGRAM Main
 VAR R1 : DINT; xw : __XWORD := 5; END_VAR
@@ -263,7 +263,7 @@ R1 := xw + 1;
 END_PROGRAM
 `,
     );
-    expect(errors).toEqual([]);
+    expect(errors).toEqual([MSG.replace("INT cannot", "DINT cannot")]);
   });
 });
 
