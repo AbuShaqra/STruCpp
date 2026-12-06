@@ -8586,14 +8586,17 @@ export class TypeChecker {
       methodName = parts[0]!;
       // A FUNCTION or a variable (an FB instance) of that name is called
       // instead, unless the enclosing block has a method of that name.
-      if (
-        this.ownMethod(methodName) === undefined &&
-        this.symbolTables.lookupFunction(methodName) !== undefined
-      ) {
+      // A method of the enclosing block hides a global of its name, not a local.
+      const own = this.ownMethod(methodName) !== undefined;
+      const sym = scope.lookup(methodName);
+      const global =
+        sym !== undefined &&
+        sym === this.symbolTables.globalScope.lookup(methodName);
+      if (!own && this.symbolTables.lookupFunction(methodName) !== undefined) {
         return;
       }
-      if (scope.lookup(methodName)?.kind === "variable") return;
-      if (this.calledInstance(methodName, scope)) return;
+      if (sym?.kind === "variable" && !(own && global)) return;
+      if (!own && this.calledInstance(methodName, scope)) return;
       owner = enclosing;
     } else if (parts.length === 2) {
       methodName = parts[1]!;
@@ -8636,7 +8639,8 @@ export class TypeChecker {
       ? this.methodsOfType(owner)?.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
         )
-      : this.lookupChainMethod(owner, methodName);
+      : (this.lookupChainMethod(owner, methodName) ??
+        this.libraryChainMethod(owner, methodName));
     if (found === undefined || typeof found === "string") return;
     const ownerName =
       [
@@ -9064,6 +9068,40 @@ export class TypeChecker {
       current = sym.declaration.extends?.toUpperCase();
     }
     return false;
+  }
+
+  /** The declaration of METHOD `method` of a library FB on the chain of `typeName`, when its archive lists it. */
+  private libraryChainMethod(
+    typeName: string,
+    method: string,
+  ): MethodDeclaration | undefined {
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const name: string = current;
+      const own = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name,
+      );
+      if (own !== undefined) {
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const sym = this.symbolTables.lookupFunctionBlock(name);
+      if (sym?.libraryName === undefined) return undefined;
+      const methods = sym.libraryMethods?.();
+      const found = methods?.find((m) => m.name.toUpperCase() === upper);
+      if (found !== undefined) return found;
+      // Listed by name only (no signature): this FB declares it, unresolved
+      if (
+        sym.libraryMethodNames?.some((n) => n.toUpperCase() === upper) === true
+      ) {
+        return undefined;
+      }
+      current = sym.declaration.extends?.toUpperCase();
+    }
+    return undefined;
   }
 
   /** `a.b[...].c^` as written, for messages. */
@@ -9495,7 +9533,11 @@ export class TypeChecker {
     const upper = name.toUpperCase();
     if (this.currentFBName !== undefined) {
       const found = this.lookupChainMethod(this.currentFBName, name);
-      return typeof found === "object" ? found : undefined;
+      if (typeof found === "object") return found;
+      // A METHOD a library base declares
+      return found === undefined
+        ? this.libraryChainMethod(this.currentFBName, name)
+        : undefined;
     }
     return this.currentProgram?.methods.find(
       (m) => m.name.toUpperCase() === upper,
