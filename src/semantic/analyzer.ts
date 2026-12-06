@@ -2303,6 +2303,9 @@ export class SemanticAnalyzer {
       }
     }
 
+    // A base FB's members are in scope in the blocks that extend it
+    this.symbolTables.linkInheritedScopes(ast.functionBlocks);
+
     // Register interface declarations as types (so they can be used in IMPLEMENTS and var types)
     for (const ifaceDecl of ast.interfaces) {
       try {
@@ -8527,6 +8530,33 @@ export class SemanticAnalyzer {
     // `PRG_A.x` from another POU is validated by validateProgramAccess.
     if (sym.kind === "program" && this.reachedMemberNodes.has(expr)) return;
 
+    // `MAIN.x` in a TEST, SETUP or TEARDOWN: any member of the program's one instance
+    if (sym.kind === "program" && this.testInternalAccess) {
+      const member =
+        expr.accessChain?.[0]?.kind === "field"
+          ? expr.accessChain[0].name
+          : expr.fieldAccess[0];
+      if (member === undefined) return;
+      const found = programMember(sym.declaration, member);
+      const span = expr.sourceSpan;
+      if (found === undefined) {
+        this.addError(
+          `PROGRAM ${sym.declaration.name} has no variable '${member}'`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else if (found.blockType === "VAR_EXTERNAL") {
+        this.addError(
+          `'${member}' is a VAR_EXTERNAL of PROGRAM ${sym.declaration.name}; a test names the global itself`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
+      return;
+    }
+
     // `PRG_A.zz` inside PRG_A: its members were lowered, so this names none.
     if (
       sym.kind === "program" &&
@@ -9505,11 +9535,24 @@ export class SemanticAnalyzer {
         if (node.kind !== "VariableExpression") return;
         const expr = node as VariableExpression;
         const sym = scope.lookup(expr.name);
-        if (sym?.kind !== "variable") return;
-        let typeName: string | undefined = sym.declaration?.type?.name;
+        const steps =
+          expr.accessChain ??
+          expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+        let typeName: string | undefined;
+        let first = 0;
+        if (sym?.kind === "variable") {
+          typeName = sym.declaration?.type?.name;
+        } else if (sym?.kind === "program") {
+          // `MAIN.x`: any member of the program's one instance (checkInstanceAccess)
+          const head = steps[0];
+          if (head?.kind !== "field") return;
+          typeName = programMember(sym.declaration, head.name)?.type;
+          first = 1;
+        } else {
+          return;
+        }
         const path = [expr.name.toUpperCase()];
-        for (const step of expr.accessChain ??
-          expr.fieldAccess.map((name) => ({ kind: "field" as const, name }))) {
+        for (const step of steps.slice(first)) {
           if (step.kind !== "field" || typeName === undefined) return;
           const fb = this.symbolTables.lookupFunctionBlock(typeName);
           if (fb === undefined) return;
@@ -9548,6 +9591,86 @@ export class SemanticAnalyzer {
           typeName = found.type;
         }
       });
+    }
+    for (const stmt of roots) {
+      walkAST(stmt, (node) => this.checkTestLibraryMethodCall(node, scope));
+    }
+  }
+
+  /**
+   * A method a test calls on a library block must be PUBLIC: test access to
+   * PRIVATE and PROTECTED methods covers the project's own blocks only (the
+   * archive's C++ keeps the declared access).
+   */
+  private checkTestLibraryMethodCall(node: ASTNode, scope: Scope): void {
+    let path: string[];
+    let method: string;
+    let span: SourceSpan;
+    if (node.kind === "MethodCallExpression") {
+      const call = node as MethodCallExpression;
+      if (call.object.kind !== "VariableExpression") return;
+      const obj = call.object;
+      const steps =
+        obj.accessChain ??
+        obj.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+      if (obj.subscripts.length > 0 || steps.some((s) => s.kind !== "field")) {
+        return;
+      }
+      path = [obj.name, ...steps.map((s) => (s as { name: string }).name)];
+      method = call.methodName;
+      span = call.methodNameSpan ?? call.sourceSpan;
+    } else if (node.kind === "FunctionCallExpression") {
+      const call = node as FunctionCallExpression;
+      const parts = call.functionName.split(".");
+      if (parts.length < 2 || call.instance !== undefined) return;
+      path = parts.slice(0, -1);
+      method = parts[parts.length - 1]!;
+      span = call.sourceSpan;
+    } else {
+      return;
+    }
+    const sym = scope.lookup(path[0]!);
+    let typeName: string | undefined;
+    let rest = path.slice(1);
+    if (sym?.kind === "variable") {
+      typeName = sym.declaration?.type?.name;
+    } else if (sym?.kind === "program" && rest.length > 0) {
+      typeName = programMember(sym.declaration, rest[0]!)?.type;
+      rest = rest.slice(1);
+    } else {
+      return;
+    }
+    for (const field of rest) {
+      const fb =
+        typeName === undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(typeName);
+      if (fb === undefined) return;
+      typeName = testMemberOf(this.symbolTables, fb.name, field)?.type;
+    }
+    const upper = method.toUpperCase();
+    const seen = new Set<string>();
+    while (typeName !== undefined && !seen.has(typeName.toUpperCase())) {
+      seen.add(typeName.toUpperCase());
+      const fb = this.symbolTables.lookupFunctionBlock(typeName);
+      if (fb === undefined) return;
+      const library = fb.libraryName !== undefined;
+      const methods = library ? fb.libraryMethods?.() : fb.declaration.methods;
+      // An archive without method lists: the method is not known here
+      if (methods === undefined) return;
+      const found = methods.find((m) => m.name.toUpperCase() === upper);
+      if (found !== undefined) {
+        if (library && found.visibility !== "PUBLIC") {
+          this.addError(
+            `Cannot call ${found.visibility} method '${method}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test calls only the PUBLIC methods of a library block`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+        }
+        return;
+      }
+      typeName = fb.declaration.extends;
     }
   }
 
@@ -10038,6 +10161,22 @@ function typeText(type: TypeReference): string {
       ? type.name
       : `${type.name}(${String(type.maxLength)})`;
   return `${referencePrefix(chain)}${text}`;
+}
+
+/** Member `member` of PROGRAM `prog`: its declared type and block; undefined when it has none. */
+function programMember(
+  prog: ProgramDeclaration,
+  member: string,
+): { type: string; blockType: string } | undefined {
+  const upper = member.toUpperCase();
+  for (const block of prog.varBlocks) {
+    for (const decl of block.declarations) {
+      if (decl.names.some((n) => n.toUpperCase() === upper)) {
+        return { type: decl.type.name, blockType: block.blockType };
+      }
+    }
+  }
+  return undefined;
 }
 
 /** A member of function block `fbName` (or of a base): where and how it is declared. */
