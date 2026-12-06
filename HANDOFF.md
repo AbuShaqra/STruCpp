@@ -243,6 +243,11 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
+  - **Item 45 (fixed on `bugfix/s20-move-array-scalar`, not merged):** `i := MOVE(a)` (an ARRAY into a scalar) and
+    `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
+    (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
+    `isStandardMove`), so both are refused as `i := a` is. Errors in every mode. A user FUNCTION MOVE is left alone.
+    Test `tests/integration/s20-move-array-scalar-e2e.test.ts`.
   - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
     getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
     discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value

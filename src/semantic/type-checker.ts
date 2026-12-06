@@ -2127,6 +2127,20 @@ export class TypeChecker {
   ): boolean {
     const kind = (expr: Expression): "array" | "scalar" | undefined => {
       if (this.arrayCallResult(expr, scope) !== undefined) return "array";
+      // The standard MOVE returns its argument
+      if (
+        expr.kind === "FunctionCallExpression" &&
+        expr.instance === undefined &&
+        expr.functionName.toUpperCase() === "MOVE" &&
+        !this.findUserFunction("MOVE") &&
+        !this.ownMethod("MOVE") &&
+        this.isStandardMove(scope)
+      ) {
+        const args = stripEnEno(expr.arguments);
+        return args.length === 1 && args[0]!.isOutput !== true
+          ? kind(args[0]!.value)
+          : undefined;
+      }
       if (expr.kind === "LiteralExpression") {
         return expr.literalType === "INT" ||
           expr.literalType === "REAL" ||
@@ -19880,6 +19894,15 @@ export class TypeChecker {
     return (
       expr.subscripts.length > 0 ||
       (expr.accessChain?.some((step) => step.kind === "subscript") ?? false)
+    );
+  }
+
+  /** Whether `MOVE` names the standard function here: no symbol, or the bundled standard one. */
+  private isStandardMove(scope: Scope): boolean {
+    const sym = scope.lookup("MOVE");
+    return (
+      sym === undefined ||
+      (sym.kind === "function" && sym.libraryName === STD_FUNCTIONS_LIBRARY)
     );
   }
 
