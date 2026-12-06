@@ -220,8 +220,6 @@ This file is the summary; that file is the detail.
     `widenMuxInputs`): by ULINT, `MAX(xw * 2, l)` compared unsigned and gave -5 for 14 (review). Values unchanged.
     Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `10 - mx` through an alias
     of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
-  - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
-    compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
   - **Item 35 merged (#316, `cc3688b`):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
     compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
     error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
