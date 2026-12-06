@@ -113,7 +113,7 @@ int main() {
     for (const file of ["generated.cpp", "debug.cpp"]) {
       try {
         execSync(
-          `g++ -std=c++14 -fsyntax-only -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" "${path.join(dir, file)}" 2>&1`,
+          `g++ -std=c++17 -fsyntax-only -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" "${path.join(dir, file)}" 2>&1`,
           { encoding: "utf-8" },
         );
       } catch (e) {
