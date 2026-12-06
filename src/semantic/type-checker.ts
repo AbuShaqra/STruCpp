@@ -1151,6 +1151,9 @@ export class TypeChecker {
     private readonly inOutErrors = false,
   ) {}
 
+  /** Checking a TEST, SETUP or TEARDOWN body: the project's blocks' internals are open to it. */
+  private testBody = false;
+
   /**
    * The output bindings of the calls in TEST, SETUP and TEARDOWN bodies (see
    * checkOutputBindings), which are not otherwise type-checked.
@@ -1160,6 +1163,7 @@ export class TypeChecker {
     scope: Scope,
     ast: CompilationUnit | undefined,
   ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
@@ -1190,6 +1194,7 @@ export class TypeChecker {
     scope: Scope,
     ast: CompilationUnit | undefined,
   ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
@@ -1323,6 +1328,7 @@ export class TypeChecker {
     scope: Scope,
     ast: CompilationUnit | undefined,
   ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
@@ -1348,6 +1354,7 @@ export class TypeChecker {
     /** iec-3 or --strict: an ADVANCE_TIME operand that builds is refused too. */
     strictOperands = false,
   ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
@@ -1557,6 +1564,7 @@ export class TypeChecker {
     scope: Scope,
     ast: CompilationUnit | undefined,
   ): CompileError[] {
+    this.testBody = true;
     if (this.features.has("struct_compare")) return [];
     this.errors = [];
     this.warnings = [];
@@ -2265,6 +2273,8 @@ export class TypeChecker {
     expr: { sourceSpan: SourceSpan },
     context: string | undefined,
   ): void {
+    // A test body reaches every property of the project's own blocks
+    if (this.testBody) return;
     const upper = member.toUpperCase();
     const seen = new Set<string>();
     let current: string | undefined = typeName.toUpperCase();
@@ -2337,6 +2347,16 @@ export class TypeChecker {
     }
     if (owner.access === "PUBLIC") return;
     const ownerUpper = owner.name.toUpperCase();
+    // A test body reaches the internal storage of the project's own blocks, not a library's
+    if (
+      this.testBody &&
+      owner.kind === "internal" &&
+      this.ast?.functionBlocks.some(
+        (f) => f.name.toUpperCase() === ownerUpper,
+      ) === true
+    ) {
+      return;
+    }
     const inside =
       context !== undefined &&
       (owner.access === "PRIVATE"
