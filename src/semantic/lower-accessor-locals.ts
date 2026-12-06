@@ -112,12 +112,25 @@ function lowerOne(
   return name;
 }
 
+/** A library FUNCTION_BLOCK as a GET body sees it through EXTENDS. */
+export interface LibraryBaseShape {
+  /** Its variables and properties. */
+  members: string[];
+  methods: string[];
+  extends?: string;
+}
+
 /**
  * Move every accessor body that declares locals into a method of its FB.
  * Mutates `unit`. Returns the errors found; a refused accessor keeps its
- * body and loses its declarations.
+ * body and loses its declarations. `libraryBase` gives a library base by
+ * upper-cased name.
  */
-export function lowerAccessorLocals(unit: CompilationUnit): CompileError[] {
+export function lowerAccessorLocals(
+  unit: CompilationUnit,
+  libraryBase: (upper: string) => LibraryBaseShape | undefined = () =>
+    undefined,
+): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
     for (const prop of fb.properties) {
@@ -127,7 +140,7 @@ export function lowerAccessorLocals(unit: CompilationUnit): CompileError[] {
         prop.getterVarBlocks === undefined &&
         prop.getter !== undefined &&
         prop.getter.length > 0 &&
-        getterChangesInstance(unit, fb, prop)
+        getterChangesInstance(unit, fb, prop, libraryBase)
       ) {
         prop.getterVarBlocks = [];
       }
@@ -238,6 +251,7 @@ function getterChangesInstance(
   unit: CompilationUnit,
   fb: FunctionBlockDeclaration,
   prop: PropertyDeclaration,
+  libraryBase: (upper: string) => LibraryBaseShape | undefined,
 ): boolean {
   const members = new Set<string>();
   const methods = new Set<string>();
@@ -253,11 +267,24 @@ function getterChangesInstance(
     for (const m of current.methods) methods.add(m.name.toUpperCase());
     // Writing another property calls its (non-const) setter.
     for (const p of current.properties) members.add(p.name.toUpperCase());
-    const base: string | undefined = current.extends?.toUpperCase();
+    let base: string | undefined = current.extends?.toUpperCase();
     current =
       base === undefined
         ? undefined
         : unit.functionBlocks.find((f) => f.name.toUpperCase() === base);
+    // A library base, and its own bases
+    while (current === undefined && base !== undefined && !seen.has(base)) {
+      seen.add(base);
+      const shape = libraryBase(base);
+      if (shape === undefined) break;
+      for (const n of shape.members) members.add(n.toUpperCase());
+      for (const n of shape.methods) methods.add(n.toUpperCase());
+      base = shape.extends?.toUpperCase();
+      current =
+        base === undefined
+          ? undefined
+          : unit.functionBlocks.find((f) => f.name.toUpperCase() === base);
+    }
   }
   // An interface result refers to an instance: bound in a const getter, the
   // instance would be const (`PJ := inner`).
