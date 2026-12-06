@@ -243,13 +243,15 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
-  - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
+  - **Items 41–43 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
     getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
     discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
     (`v := gr(k := 2)`) reaches g++ "no match for 'operator=' … and 'void'" (archives list ACTIONs as methods); 43, a
-    PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
-    with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
-    ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
+    PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check).
+  - **Item 44 (fixed on `bugfix/s20-function-vs-base-method`, not merged):** with a user `FUNCTION GR(z)` and a
+    library base block's `METHOD GR(k)`, the derived block's `GR(k := 5)` was checked against the FUNCTION ("missing
+    required input: Z") though codegen calls the method. `hasOwnMethod` (`src/semantic/analyzer.ts`) now sees a
+    library block's methods, as it saw an in-unit base's. Test `tests/integration/s20-function-vs-base-method-e2e.test.ts`.
   - **Item 20 merged (#298, `9d1d4aa`):** an unbound `REFERENCE TO` of a named global list faulted
     "Unbound REFERENCE TO gr" (it named `GVL_A__GR` when found; the C++ name now matches the ST name unless it
     clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
