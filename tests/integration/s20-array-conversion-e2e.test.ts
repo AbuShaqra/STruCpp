@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const VLA = `FUNCTION F : INT
@@ -54,6 +54,37 @@ END_PROGRAM
     ];
     expect(errors(src).sort()).toEqual([...expected].sort());
     expect(errors(src, true).sort()).toEqual([...expected].sort());
+  });
+
+  it("refuses one through a pointer and of a library ARRAY type, once", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "TYPE LArr : ARRAY[1..3] OF DINT; END_TYPE",
+          fileName: "l.st",
+        },
+      ],
+      { name: "arrconv-lib", version: "1.0.0", namespace: "strucpp" },
+    );
+    expect(lib.success).toBe(true);
+    const r = compile(
+      `PROGRAM Main
+VAR a : LArr; i : INT; p : POINTER TO ARRAY[1..3] OF DINT; END_VAR
+i := DINT_TO_INT(a);
+i := DINT_TO_INT(p^);
+END_PROGRAM`,
+      { libraries: [lib.archive!] },
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
+      "3:18: Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a conversion takes one value; convert each element",
+      "4:18: Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a conversion takes one value; convert each element",
+    ]);
+    const twice = errors(`PROGRAM Main
+VAR a : ARRAY[1..3] OF DINT; i : INT; END_VAR
+i := DINT_TO_INT(a, 1);
+END_PROGRAM`);
+    expect(twice).toHaveLength(1);
+    expect(twice[0]).not.toMatch(/is an ARRAY/);
   });
 
   it("names the element conversion for an ARRAY[*] under --strict", () => {

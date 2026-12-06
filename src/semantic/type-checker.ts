@@ -22707,11 +22707,6 @@ export class TypeChecker {
   }
 
   /**
-   * `expr` calls a standard function, not a user callable of the name (a
-   * FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted
-   * method call) or a library function.
-   */
-  /**
    * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY: a conversion takes one
    * value, and did not build. An error in every mode.
    */
@@ -22727,20 +22722,11 @@ export class TypeChecker {
       return;
     }
     if (!this.isStandardFunctionCall(expr, scope)) return;
-    const arg = stripEnEno(expr.arguments)[0];
-    if (arg === undefined) return;
-    const type = this.resolveExprType(arg.value, scope);
-    const named =
-      type?.typeKind === "elementary"
-        ? (type as ElementaryType).name.toUpperCase()
-        : "";
-    const base = named === "" ? "" : this.aliasBase(named).toUpperCase();
-    const array =
-      type?.typeKind === "array" ||
-      /^__(INLINE_ARRAY_|VLA_)/.test(base) ||
-      this.ast?.types.find((t) => t.name.toUpperCase() === base)?.definition
-        .kind === "ArrayDefinition";
-    if (!array) return;
+    const args = stripEnEno(expr.arguments);
+    const arg = args[0];
+    // A wrong argument count is refused already
+    if (arg === undefined || args.length !== 1) return;
+    if (!this.isArrayValue(arg.value, scope)) return;
     this.addError(
       `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
       arg.value.sourceSpan.startLine,
@@ -22749,6 +22735,63 @@ export class TypeChecker {
     );
   }
 
+  /** `value` is a whole ARRAY: by its declaration (through `p^`, fields) or its resolved type. */
+  private isArrayValue(value: Expression, scope: Scope): boolean {
+    const type = this.resolveExprType(value, scope);
+    if (type?.typeKind === "array") return true;
+    let name =
+      type?.typeKind === "elementary"
+        ? (type as ElementaryType).name
+        : undefined;
+    if (value.kind === "VariableExpression") {
+      const sym = scope.lookup(value.name);
+      const declared =
+        sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      const access =
+        declared !== undefined && this.hasMemberAccess(value)
+          ? resolveAccessType(declared, value, this.accessLookup)
+          : declared;
+      if (access !== undefined) {
+        if (
+          access.referenceKind === "none" &&
+          access.referenceChain === undefined &&
+          access.arrayDimensions !== undefined
+        ) {
+          return true;
+        }
+        if (access.referenceKind === "none") name = access.name;
+      }
+    }
+    return name !== undefined && this.isArrayTypeName(name);
+  }
+
+  /** `name` names an ARRAY type: inline, variable-length, a TYPE of this compile or a library one. */
+  private isArrayTypeName(name: string): boolean {
+    let current = name.toUpperCase();
+    for (let depth = 0; depth < 16; depth++) {
+      if (/^__(INLINE_ARRAY_|VLA_)/.test(current)) return true;
+      const own =
+        this.ast?.types.find((t) => t.name.toUpperCase() === current)
+          ?.definition ??
+        (this.symbolTables.globalScope.definedByLibrary(current)
+          ? this.symbolTables.lookupType(current)?.declaration?.definition
+          : undefined);
+      if (own?.kind === "ArrayDefinition") return true;
+      const def = own?.kind === "TypeReference" ? own : undefined;
+      if (def === undefined || def.referenceKind !== "none") return false;
+      if (def.arrayDimensions !== undefined) return true;
+      current = def.name.toUpperCase();
+    }
+    return false;
+  }
+
+  /**
+   * `expr` calls a standard function, not a user callable of the name (a
+   * FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted
+   * method call) or a library function.
+   */
   private isStandardFunctionCall(
     expr: FunctionCallExpression,
     scope: Scope,

@@ -192,8 +192,10 @@ This file is the summary; that file is the detail.
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
     conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
     "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
-    (was the scalar hint). Default mode unchanged: a warning, each element narrowed. Test
-    `tests/integration/s20-array-conversion-e2e.test.ts`.
+    (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
+    one). From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
+    with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
+    passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Item 33 (open, found by item 14; predates it):** `xw - ADR(y)` (`xw : __XWORD`), a difference of two addresses,
     is refused ("An address can only be offset by + or - an integer"), though `ADR(x) - ADR(y)` is accepted.
   - **Item 34 (open, found by item 14's review; predates it):** `xw * 2`, `xw MOD 4` and `10 - xw` (`xw : __XWORD`)
