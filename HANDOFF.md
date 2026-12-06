@@ -209,8 +209,16 @@ This file is the summary; that file is the detail.
     of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
   - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
     compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
-  - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
-    or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
+  - **Item 35 (branch `bugfix/s20-pointer-compare`, not merged):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
+    compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
+    error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
+    integer" (`refuseAddressComparedWithValue`, type-checker.ts). NULL passed to EQ..LE, MAX, MIN or LIMIT failed
+    g++ (no template takes `std::nullptr_t`); now "NULL is not an argument of 'EQ'; compare a pointer with NULL by =
+    or <>" (`refuseNullCompareArgument`). `MUX(0, NULL, NULL)` builds and stays allowed. From review: an own METHOD
+    named EQ, MAX or MOVE is no standard function here; a STRUCT or FB beside a pointer is refused too (it failed
+    g++); `p = b` (a POINTER TO variable and a BOOL variable) built, so it warns (an error under iec-3 and --strict),
+    while `ADR(x) = b` failed g++ and is an error; `EQ(p, NULL)` keeps its "expects ANY_ELEMENTARY" refusal. Test
+    `tests/integration/s20-pointer-compare-e2e.test.ts`.
   - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
     a library base's VAR of a library FB with PROPERTY `P`, emitted a field (g++ "'LIBFB' has no member named
     'P'"): codegen knew no type for a library base's members. `libraryBaseFieldType` (`codegen.ts`) walks the
@@ -225,6 +233,10 @@ This file is the summary; that file is the detail.
     a name the scope declares (a method local `rf`) hides it. Plain inherited reads and writes (`ri := 5`) already
     built and are unchanged. A library base's reference is named upper-case in its fault (`RF`, as item 20's
     library globals). Test `tests/integration/s20-inherited-ref-property-e2e.test.ts` ("1223", unit and library).
+  - **Item 47 (open, found by item 35's review; predates it):** a pointer compared with a REAL still reaches g++
+    ("no match for 'operator=='") when the pointer comes from a call or property (`GetP(ADR(x)) = 1.5`,
+    `f.GetP() = 1.5`, `f.PP = 1.5`: the checker types the operand as its pointee), when the value is a SEL, MUX or
+    LIMIT of REALs (typed ANY at that point), and for `THIS = 1.5` and `p * 2 = 1.5`.
   - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike; `rf.P` without THIS builds.

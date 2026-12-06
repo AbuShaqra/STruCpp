@@ -296,6 +296,23 @@ type ArrayShape =
     }
   | { kind: "scalar"; text: string };
 
+/** Comparison functions whose C++ templates take no NULL argument. */
+const NULL_REFUSING_FUNCTIONS: ReadonlySet<string> = new Set([
+  "EQ",
+  "NE",
+  "GT",
+  "GE",
+  "LT",
+  "LE",
+  "MAX",
+  "MIN",
+  "LIMIT",
+]);
+
+/** Elementary operands a pointer or an address never compares with. */
+const NON_ADDRESS_OPERANDS =
+  /^(?:L?REAL|W?STRING\b.*|W?CHAR|BOOL|L?TIME|L?DATE|L?TIME_OF_DAY|L?TOD|L?DATE_AND_TIME|L?DT)$/;
+
 /** The pointer-sized integer type names (`__XWORD` and its spellings). */
 const XWORD_NAMES: readonly string[] = [
   "__XWORD",
@@ -4543,6 +4560,12 @@ export class TypeChecker {
     ) {
       expr.comparesReferences = true;
     }
+    if (
+      COMPARISON_OPS.has(expr.operator) &&
+      this.refuseAddressComparedWithValue(expr, leftType, rightType, scope)
+    ) {
+      return undefined;
+    }
     if (COMPARISON_OPS.has(expr.operator)) {
       this.markAddressComparison(expr, scope);
       this.widenComparedConstants(expr, leftType, rightType);
@@ -7754,6 +7777,7 @@ export class TypeChecker {
     }
     const asOperator = this.comparisonAsOperator(expr, scope);
     if (asOperator !== undefined) return asOperator;
+    if (this.refuseNullCompareArgument(expr, scope)) return undefined;
     this.refuseNarrowAddressArguments(expr, scope);
     this.markAddressValueArguments(expr, scope);
     this.refuseValueViewArguments(expr, scope);
@@ -19026,6 +19050,127 @@ export class TypeChecker {
     }
     if (isAddressOf(expr) && !this.isUserAdrCall(expr)) return true;
     return this.isReferenceItself(expr, scope);
+  }
+
+  /**
+   * `EQ(NULL, 0)`, `MAX(NULL, 0)`: NULL is no number a standard comparison
+   * function compares. True when refused. A pointer argument beside it keeps
+   * its own refusal.
+   */
+  private refuseNullCompareArgument(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    const name = expr.functionName.toUpperCase();
+    if (
+      !NULL_REFUSING_FUNCTIONS.has(name) ||
+      expr.instance !== undefined ||
+      !this.isStandardFunctionName(name) ||
+      this.findUserFunction(name) !== undefined ||
+      this.ownMethod(name) !== undefined
+    ) {
+      return false;
+    }
+    const isNull = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      return v.kind === "LiteralExpression" && v.literalType === "NULL";
+    };
+    const args = stripEnEno([...expr.arguments]);
+    const arg = args.find((a) => isNull(a.value));
+    if (arg === undefined) return false;
+    if (
+      args.some(
+        (a) =>
+          !isNull(a.value) &&
+          this.pointerOperandInfo(unparenthesized(a.value), scope).pointerish,
+      )
+    ) {
+      return false;
+    }
+    this.addError(
+      `NULL is not an argument of '${name}'; compare a pointer with NULL by = or <>`,
+      arg.value.sourceSpan.startLine,
+      arg.value.sourceSpan.startCol,
+      arg.value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * `p = 1.5`, `ADR(x) > 'a'`, `p = TRUE`, `p < T#1s`: a pointer or an address
+   * compares only with another address or an integer, not with a STRUCT or
+   * FB either. True when refused. A POINTER TO variable beside a BOOL
+   * variable (`p = b`) compares it as 0 or 1: a warning, an error under iec-3
+   * and --strict.
+   */
+  private refuseAddressComparedWithValue(
+    expr: BinaryExpression,
+    leftType: IECType | undefined,
+    rightType: IECType | undefined,
+    scope: Scope,
+  ): boolean {
+    const typeOf = (e: Expression): IECType | undefined =>
+      e === expr.left ? leftType : rightType;
+    const user = (name: string): boolean =>
+      this.findUserFunction(name) !== undefined ||
+      this.ownMethod(name) !== undefined;
+    const isAddress = (e: Expression): boolean => {
+      if (
+        this.isReferenceValue(e, scope) ||
+        this.isPointerAliasTarget(e, scope) ||
+        addressSource(e, user, this.isPointerRead) !== undefined
+      ) {
+        return true;
+      }
+      // A call giving a pointer, where its resolved type keeps the shape
+      const t = unparenthesized(e).resolvedType;
+      return (
+        t?.typeKind === "reference" && !(t as ReferenceType).isImplicitDeref
+      );
+    };
+    // A value no address compares with (`1.5`, `st`, `f`): its type's name
+    const valueName = (e: Expression): string | undefined => {
+      const t = typeOf(e);
+      const name =
+        this.operandElementaryName(e, scope) ??
+        (t?.typeKind === "elementary"
+          ? canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+          : undefined);
+      if (name === undefined) return undefined;
+      if (NON_ADDRESS_OPERANDS.test(name)) return name;
+      return this.isStructType(name) ||
+        this.isLibraryStructType(name) ||
+        this.isFunctionBlockName(name)
+        ? name
+        : undefined;
+    };
+    for (const [a, b] of [
+      [expr.left, expr.right],
+      [expr.right, expr.left],
+    ] as const) {
+      if (!isAddress(a) || isAddress(b)) continue;
+      const name = valueName(b);
+      if (name === undefined) continue;
+      const message = `A pointer or an address cannot be compared with ${name}; it compares only with another address or an integer`;
+      const at = expr.sourceSpan;
+      // `p = b` built (IEC_Ptr's operators take an integer); `ADR(x) = b` did not
+      const pointerVariable =
+        a === expr.left &&
+        unparenthesized(a).kind === "VariableExpression" &&
+        unparenthesized(b).kind !== "LiteralExpression";
+      if (
+        name === "BOOL" &&
+        pointerVariable &&
+        !this.strict &&
+        !this.inOutErrors
+      ) {
+        this.addWarning(message, at.startLine, at.startCol, at.file);
+        return false;
+      }
+      this.addError(message, at.startLine, at.startCol, at.file);
+      return true;
+    }
+    return false;
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
