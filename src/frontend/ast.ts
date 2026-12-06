@@ -344,6 +344,8 @@ export interface VarDeclaration extends ASTNode {
   listRenames?: Record<string, string>;
   type: TypeReference;
   initialValue?: Expression;
+  /** Initialised with `REF= x`; the builder stores it as `:= REF(x)`. */
+  refAssign?: true;
   /** A library STRUCT field's C++ name, where its archive records it renamed. */
   libraryCppName?: string;
   /** A field a STRUCT inherits from a library STRUCT: its default is that STRUCT's (`LS{}.A` in C++). */

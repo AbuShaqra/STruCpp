@@ -1678,6 +1678,27 @@ export class ASTBuilder {
    *
    * Returns undefined when there is no initialiser.
    */
+  /**
+   * A REFERENCE TO declaration binds its initial value: `REF= x`, and `:= x`
+   * when x is a variable, both stand for `:= REF(x)`. Any other value is kept
+   * for the checker, which also binds through a TYPE alias of a REFERENCE TO.
+   */
+  private bindingInitialValue(
+    value: Expression | undefined,
+    refAssign: boolean,
+    referenceTo: boolean,
+  ): Expression | undefined {
+    if (value === undefined || value.kind === "RefExpression") return value;
+    const variable =
+      value.kind === "VariableExpression" && value.typedLiteral !== true;
+    if (!referenceTo || !(refAssign || variable)) return value;
+    return {
+      kind: "RefExpression",
+      sourceSpan: value.sourceSpan,
+      operand: value,
+    };
+  }
+
   private buildInitializerExpression(
     initExprNode: CstNode | undefined,
   ): Expression | undefined {
@@ -1818,8 +1839,13 @@ export class ASTBuilder {
     }
 
     // Get initial value if present (from initializerExpression rule)
-    const initialValue = this.buildInitializerExpression(
-      getFirstNode(children.initializerExpression),
+    const refAssign = getFirstToken(children.RefAssign) !== undefined;
+    const initialValue = this.bindingInitialValue(
+      this.buildInitializerExpression(
+        getFirstNode(children.initializerExpression),
+      ),
+      refAssign,
+      type.referenceKind === "reference_to",
     );
 
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
@@ -1874,6 +1900,7 @@ export class ASTBuilder {
       names,
       type,
       ...(initialValue !== undefined ? { initialValue } : {}),
+      ...(refAssign ? { refAssign: true as const } : {}),
       ...(address !== undefined ? { address } : {}),
       ...(addressKind !== undefined ? { addressKind } : {}),
       ...(addressSpan !== undefined ? { addressSpan } : {}),
