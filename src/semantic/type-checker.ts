@@ -4528,6 +4528,7 @@ export class TypeChecker {
       this.widenComparedConstants(expr, leftType, rightType);
     }
     delete expr.addressArithmetic;
+    delete expr.xwordNumberBalance;
     if (
       (expr.operator === "+" || expr.operator === "-") &&
       [expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))
@@ -5588,9 +5589,14 @@ export class TypeChecker {
     const number =
       (variable(expr.left, leftType) && offset(rightType)) ||
       (variable(expr.right, rightType) && offset(leftType));
-    return number && ["*", "/", "MOD", "-"].includes(expr.operator)
-      ? ELEMENTARY_TYPES["ULINT"]
-      : undefined;
+    if (!number || !["*", "/", "MOD", "-"].includes(expr.operator)) {
+      return undefined;
+    }
+    const was = getCommonType(leftType, rightType) ?? leftType;
+    if (was.typeKind === "elementary") {
+      expr.xwordNumberBalance = (was as ElementaryType).name.toUpperCase();
+    }
+    return ELEMENTARY_TYPES["ULINT"];
   }
 
   private untypedWithInteger(

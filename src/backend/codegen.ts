@@ -12393,7 +12393,9 @@ export class CodeGenerator {
     if (all.some((a) => a.name !== undefined || isEnEnoArgument(a))) return;
     // A bare literal at the type that holds it (C++ gives `1` int, a wider one long)
     const types = all.slice(1).map((a) => {
-      const t = this.inferExprType(a.value)?.toUpperCase();
+      const t = (
+        this.xwordNumberBalance(a.value) ?? this.inferExprType(a.value)
+      )?.toUpperCase();
       return t !== undefined && this.isBareLiteral(a.value)
         ? this.literalHoldingType(a.value, t)
         : t;
@@ -12439,6 +12441,12 @@ export class CodeGenerator {
     }
   }
 
+  /** `xw * 2` (`xw : __XWORD`): the type a generic selection balances it as. */
+  private xwordNumberBalance(e: Expression): string | undefined {
+    while (e.kind === "ParenthesizedExpression") e = e.expression;
+    return e.kind === "BinaryExpression" ? e.xwordNumberBalance : undefined;
+  }
+
   private harmonizeStdFuncArgs(
     args: string[],
     argExprs: FunctionCallExpression["arguments"],
@@ -12465,6 +12473,8 @@ export class CodeGenerator {
     const argTypes: (string | undefined)[] = argExprs.map((a) => {
       // An address lowered to its integer value takes that type
       if (a.value.addressInto !== undefined) return a.value.addressInto;
+      const balance = this.xwordNumberBalance(a.value);
+      if (balance !== undefined) return balance;
       const t = this.inferExprType(a.value);
       return t !== undefined && t.startsWith("ANY") ? undefined : t;
     });

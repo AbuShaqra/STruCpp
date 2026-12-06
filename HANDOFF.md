@@ -195,8 +195,13 @@ This file is the summary; that file is the detail.
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
     `__XWORD` term). `xw * n`, `xw / n`, `xw MOD n` and `n - xw` of an `__XWORD` variable were typed INT (`i := xw *
     2` truncated silently; `u := xw MOD 4` into a ULINT was refused): now ULINT (`xwordOffsetType`), so a narrower
-    target warns (an error under --strict). `ADR(x) * 2` and `(p - q) * 2` keep their checks. Values unchanged. Test
-    `tests/integration/s20-xword-arith-e2e.test.ts`.
+    target warns (an error under --strict). `ADR(x) * 2` and `(p - q) * 2` keep their checks. MIN, MAX, LIMIT and MUX
+    balance such a term by its old type (`xwordNumberBalance`, set by the checker, read by `harmonizeStdFuncArgs` and
+    `widenMuxInputs`): by ULINT, `MAX(xw * 2, l)` compared unsigned and gave -5 for 14 (review). Values unchanged.
+    Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `10 - mx` through an alias
+    of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
+  - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
+    compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
   - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
     or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
   - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`

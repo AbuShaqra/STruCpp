@@ -83,5 +83,35 @@ int main() {
       });
       expect(stdout).toBe("1 200000 -99990 3392 25005 0");
     });
+
+    it("balances xw * n in MIN, MAX, LIMIT and MUX as before", () => {
+      const source = `PROGRAM Main
+VAR xw : __XWORD; l : LINT := -5; d : DINT := -4; r1 : LINT; r2 : LINT; r3 : LINT; r4 : LINT; END_VAR
+xw := 7;
+r1 := MAX(xw * 2, l);
+r2 := MIN(xw MOD 4, d);
+r3 := LIMIT(l, xw * 2, 100);
+r4 := MUX(1, xw * 2, l);
+END_PROGRAM`;
+      const result = compile(source, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_xword_balance",
+        mainCode: `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.R1.get() << " " << p.R2.get() << " " << p.R3.get() << " " << p.R4.get() << std::endl;
+    return 0;
+}
+`,
+      });
+      expect(stdout).toBe("14 -4 14 -5");
+    });
   });
 });

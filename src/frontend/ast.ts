@@ -859,6 +859,8 @@ export interface BinaryExpression extends TypedNode {
   comparesReferences?: true;
   /** Set by the type checker when `+` / `-` has a POINTER TO, REF_TO or ADR() operand: address arithmetic. */
   addressArithmetic?: true;
+  /** `xw * 2`: the type MIN, MAX, LIMIT and MUX balance it as (its pre-ULINT type). */
+  xwordNumberBalance?: string;
   /** Set by the type checker on AND/OR/XOR of a signed and an unsigned integer: the type both are widened to. */
   computeAs?: string;
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
