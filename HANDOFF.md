@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `17730ec` (S20 item 19, #296); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `9d1d4aa` (S20 item 20, #298); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -240,7 +240,7 @@ This file is the summary; that file is the detail.
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
     ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
-  - **Item 20 (branch `bugfix/s20-ref-fault-name`):** an unbound `REFERENCE TO` of a named global list faulted
+  - **Item 20 merged (#298, `9d1d4aa`):** an unbound `REFERENCE TO` of a named global list faulted
     "Unbound REFERENCE TO gr" (it named `GVL_A__GR` when found; the C++ name now matches the ST name unless it
     clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
     `GVL_A.ri := 2`) used the wrapper's own conversion, faulting "Null reference dereference in REFERENCE TO" with no
