@@ -6143,12 +6143,37 @@ export class CodeGenerator {
         }
         // Read before the lock is taken: a lock taken inside another's could
         // deadlock against a task taking them the other way round
-        for (const ix of indices) {
+        const snapshot = (ix: Expression): void => {
           const tmp = `__gri_${this.tempVarCounter++}`;
           this.emit(
             `${inner}const auto ${tmp} = strucpp::iec_snapshot(${this.generateExpression(ix)});`,
           );
           this.argumentSnapshots.set(ix, tmp);
+        };
+        // A value run before the target's indices (see indicesReadByBoundArguments) still is
+        const valueFirst =
+          stmt.kind === "AssignmentStatement" &&
+          this.indicesReadByBoundArguments(stmt) === "value first";
+        let value: Expression | undefined;
+        if (valueFirst) {
+          const inValue = (ix: Expression): boolean => {
+            let found = false;
+            walkAST(stmt.value, (n) => {
+              if (n === ix) found = true;
+              return found ? false : undefined;
+            });
+            return found;
+          };
+          indices.filter(inValue).forEach(snapshot);
+          value = stmt.value;
+          const tmp = `__asv_${this.tempVarCounter++}`;
+          this.emit(
+            `${inner}const auto ${tmp} = strucpp::iec_snapshot(${this.generateExpression(value)});`,
+          );
+          this.argumentSnapshots.set(value, tmp);
+          indices.filter((ix) => !inValue(ix)).forEach(snapshot);
+        } else {
+          indices.forEach(snapshot);
         }
         this.hoistingSharedReads = true;
         try {
@@ -6157,6 +6182,7 @@ export class CodeGenerator {
           this.hoistingSharedReads = false;
           this.sharedReferenceBindings.clear();
           for (const ix of indices) this.argumentSnapshots.delete(ix);
+          if (value !== undefined) this.argumentSnapshots.delete(value);
         }
         this.emit(`${indent}}`);
         return;
@@ -9970,8 +9996,37 @@ export class CodeGenerator {
         (reached === undefined ||
           (!this.isFBType(reached) && !this.isInterfaceType(reached)))
       ) {
-        const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
-        return this.lockedReferenceAccess(expr.name, expr, `return ${inner};`);
+        // An index reading a shared global not read before the statement
+        // (a condition's): read before the lock is taken, as one statement's are
+        const early = this.accessSteps(expr)
+          .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+          .filter(
+            (ix) =>
+              !this.argumentSnapshots.has(ix) && this.readsSharedGlobal(ix),
+          )
+          .map((ix) => ({
+            ix,
+            tmp: `__gri_${this.tempVarCounter++}`,
+            code: this.generateExpression(ix),
+          }));
+        for (const e of early) this.argumentSnapshots.set(e.ix, e.tmp);
+        try {
+          const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
+          const locked = this.lockedReferenceAccess(
+            expr.name,
+            expr,
+            `return ${inner};`,
+          );
+          if (early.length === 0) return locked;
+          const reads = early
+            .map(
+              (e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `,
+            )
+            .join("");
+          return `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+        } finally {
+          for (const e of early) this.argumentSnapshots.delete(e.ix);
+        }
       }
       if (this.isPlainReference(expr)) {
         const checked = this.refTarget(
@@ -10491,26 +10546,6 @@ export class CodeGenerator {
    * target's lock, they would take a second lock there.
    */
   private sharedIndicesUnderLock(stmt: Statement): Expression[] {
-    const readsShared = (ix: Expression): boolean => {
-      let found = false;
-      walkAST(ix, (node) => {
-        const e = node as Expression;
-        const name =
-          e.kind === "VariableExpression"
-            ? e.name
-            : e.kind === "FunctionCallExpression"
-              ? e.functionName.split(".")[0]!
-              : undefined;
-        if (
-          name !== undefined &&
-          this.programExternals.has(name.toUpperCase())
-        ) {
-          found = true;
-        }
-        return found ? false : undefined;
-      });
-      return found;
-    };
     const indices: Expression[] = [];
     walkAST(stmt, (node) => {
       const e = node as Expression;
@@ -10523,11 +10558,43 @@ export class CodeGenerator {
       for (const step of this.accessSteps(e)) {
         if (step.kind !== "subscript") continue;
         for (const ix of step.indices) {
-          if (!indices.includes(ix) && readsShared(ix)) indices.push(ix);
+          if (!indices.includes(ix) && this.readsSharedGlobal(ix)) {
+            indices.push(ix);
+          }
         }
       }
     });
-    return indices;
+    // Innermost first: an outer index then reads the inner one's copy
+    const nested = (ix: Expression): number => {
+      let n = 0;
+      walkAST(ix, (node) => {
+        if (node !== ix && indices.includes(node as Expression)) n++;
+      });
+      return n;
+    };
+    return indices
+      .map((ix) => ({ ix, n: nested(ix) }))
+      .sort((a, b) => a.n - b.n)
+      .map((e) => e.ix);
+  }
+
+  /** Whether `expr` reads a shared global (a VAR_EXTERNAL of the program). */
+  private readsSharedGlobal(expr: Expression): boolean {
+    let found = false;
+    walkAST(expr, (node) => {
+      const e = node as Expression;
+      const name =
+        e.kind === "VariableExpression"
+          ? e.name
+          : e.kind === "FunctionCallExpression"
+            ? e.functionName.split(".")[0]!
+            : undefined;
+      if (name !== undefined && this.programExternals.has(name.toUpperCase())) {
+        found = true;
+      }
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /** Set while a statement whose shared reads were hoisted is generated. */

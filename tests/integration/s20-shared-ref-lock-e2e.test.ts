@@ -178,6 +178,40 @@ END_PROGRAM`);
       expect(out.trim()).toBe("0 20001");
     }, 300000);
 
+    it("reads the value before the target's index when its call changes the index", () => {
+      const source = `TYPE ST : STRUCT arr : ARRAY[0..9] OF DINT; END_STRUCT END_TYPE
+FUNCTION INCN : DINT
+VAR_EXTERNAL n : DINT; END_VAR
+n := n + 1;
+INCN := n;
+END_FUNCTION
+CONFIGURATION Cfg
+VAR_GLOBAL s : ST; n : DINT := 1; gr : REFERENCE TO ST; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM ia WITH T1 : PA;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL s : ST; n : DINT; gr : REFERENCE TO ST; END_VAR
+gr REF= s;
+gr.arr[n MOD 10] := INCN();
+END_PROGRAM`;
+      const main = `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g;
+int main() {
+    g.IA.run();
+    auto s = strucpp::S.read();
+    std::printf("%d %d\\n", (int)s.ARR[1].get(), (int)s.ARR[2].get());
+    return 0;
+}
+`;
+      for (const threaded of [true, false]) {
+        expect(build(threaded, false, source, main).trim()).toBe("0 2");
+      }
+    }, 300000);
+
     it("reads an index that takes another lock before the target's", () => {
       const source = `TYPE ST : STRUCT a : DINT; arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
 CONFIGURATION Cfg
@@ -191,18 +225,24 @@ END_RESOURCE
 END_CONFIGURATION
 PROGRAM PA
 VAR_EXTERNAL s : ST; s2 : ST; gr : REFERENCE TO ST; gr2 : REFERENCE TO ST; END_VAR
-VAR runs : DINT; END_VAR
+VAR runs : DINT; x : DINT; END_VAR
 IF runs = 0 THEN gr REF= s; gr2 REF= s2; END_IF
 runs := runs + 1;
 gr.arr[gr2.a] := runs;
 gr.arr[s2.a] := runs;
+x := gr.arr[gr.arr[gr2.a] MOD 3];
+IF gr.arr[gr2.a] < 0 THEN runs := 0; END_IF
+WHILE gr.arr[gr2.a] < 0 DO runs := 0; END_WHILE
 END_PROGRAM
 PROGRAM PB
 VAR_EXTERNAL s2 : ST; gr : REFERENCE TO ST; gr2 : REFERENCE TO ST; END_VAR
-VAR runs : DINT; END_VAR
+VAR runs : DINT; x : DINT; END_VAR
 runs := runs + 1;
 gr2.arr[gr.a] := runs;
 s2.arr[gr.a] := runs;
+x := gr2.arr[gr2.arr[gr.a] MOD 3];
+IF gr2.arr[gr.a] < 0 THEN runs := 0; END_IF
+CASE gr2.arr[gr.a] OF -1: runs := 0; END_CASE
 END_PROGRAM`;
       const main = `#include "generated.hpp"
 #include <cstdio>

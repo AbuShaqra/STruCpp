@@ -229,7 +229,9 @@ This file is the summary; that file is the detail.
     `iec_ref_lock` (`isLockedSharedReference`, `lockedReferenceAccess`, `externalScalarStore`); a simple statement
     that reaches a shared reference twice reads its binding once into `__grb_N` (`generateStatement`,
     `sharedReferencesReadTwice`), and an index of its target that reads a shared global is read before the lock
-    (`__gri_N`, `sharedIndicesUnderLock`): `gr.arr[gr2.a]` against `gr2.arr[gr.a]` in another task deadlocked. An
+    (`__gri_N`, `sharedIndicesUnderLock`, innermost first, after the value where C++17 runs the value first, so
+    `gr.arr[n] := INCN()` still stores at the changed `n`): `gr.arr[gr2.a]` against `gr2.arr[gr.a]` in another task
+    deadlocked. A condition's such index (IF/WHILE/CASE/FOR) is read in a lambda before the lock. An
     FB inside the target (`gr.f(k := 1)`, `ra[1]()`) is reached unlocked, in place; a whole-value store
     (`gr := v`) goes through `iec_ref_store`; a subrange's reference binds as before (`iec_bind_shared` overload). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
