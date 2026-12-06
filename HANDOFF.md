@@ -46,13 +46,15 @@ This file is the summary; that file is the detail.
   - **Item 13 merged (#284, `a4d61a8`):** the --strict implicit-conversion hint names `TO_<T>` when the
     source has no typed conversions (`__XWORD`; `conversionFunctionFor` in `std-function-registry.ts`), so
     `LWORD_TO_UDINT(ADR(x))` now says "use TO_LWORD"; elementary sources keep `<S>_TO_<T>`. Only the message changes.
-  - **Item 14 (found by item 2's re-review, open; predates S20):** the 64-bit address guard ("__XWORD gives a
-    64-bit address, which DINT cannot hold") checks only a direct store: `d := xw + 1;`, `d := ADD(xw, 1) + 1;` and
-    `d := ADD(ADR(x), 1) + 1;` (d : DINT) are accepted and truncate, and `u := ADD(ADR(x), 1) + 1;` (u : ULINT) is
-    refused "Cannot assign INT to ULINT" (the call is typed INT inside a larger expression). `EQ(ADR(x), p)` is
-    refused ("expects ANY_ELEMENTARY, got POINTER TO INT"), safe but stricter than TwinCAT probably is.
-    Also (item 13's review): `TO_DINT(ADR(x))`, `TO_REAL(ADR(x))` and `TO_STRING(ADR(x))` pass the guard in every mode
-    (so `DINT_TO_UDINT(TO_DINT(ADR(x)))`, which the --strict hint leads to, truncates silently).
+  - **Item 14 (branch `bugfix/s20-address-guard`):** an `__XWORD` plus or minus an integer is typed `__XWORD`
+    (`xwordOffsetType`; it was the integer's type), so `d := xw + 1;`, `d := ADD(ADR(x), 1) + 1;` are refused like a
+    direct store and `u := ADD(ADR(x), 1) + 1;` (ULINT) is accepted. `TO_<T>`/`X_TO_Y` of an address into an integer
+    narrower than 64 bits, REAL or CHAR/WCHAR warns, an error under iec-3 and --strict (user 2026-12-05, by card;
+    `checkAddressConversion`); TO_STRING/LREAL/BOOL and differences stay accepted. EQ/NE/GT/GE/LT/LE with two
+    operands, one a pointer or address, are checked and built as the operator (`comparisonAsOperator`, user
+    2026-12-05) when the other operand is an address, a pointer, an integer or a bit string; EN/ENO, a third
+    operand or a REAL/STRING beside a pointer keep the refusal. `ADR(x) = p` with the ADR on the left failed g++ (only
+    `IEC_Ptr`'s member operators existed): `iec_ptr.hpp` gains reverse comparisons.
   - **Item 3 (FB_init order, direct globals) merged (#269, `8a151be`):** a store into a global an FB_init names
     directly counts as one through VAR_EXTERNAL (`globalNames`, `fb-init-stores.ts`); members, parameters, locals
     and PROPERTYs of that FB_init's block or its bases hide it, a METHOD name does not.
@@ -177,6 +179,12 @@ This file is the summary; that file is the detail.
   - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
     `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
     it runs right is untested.
+  - **Item 33 (open, found by item 14; predates it):** `xw - ADR(y)` (`xw : __XWORD`), a difference of two addresses,
+    is refused ("An address can only be offset by + or - an integer"), though `ADR(x) - ADR(y)` is accepted.
+  - **Item 34 (open, found by item 14's review; predates it):** `xw * 2`, `xw MOD 4` and `10 - xw` (`xw : __XWORD`)
+    are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
+  - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
+    or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
   - **Items 17–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
     reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
     field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 18, a CONFIGURATION `REFERENCE TO` global used

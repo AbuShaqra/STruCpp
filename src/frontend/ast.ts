@@ -913,6 +913,8 @@ export interface FunctionCallExpression extends TypedNode {
   queryPointerAddress?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
+  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, built as this comparison. */
+  comparisonOperator?: BinaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
   /** Set by the type checker: the conversion applied to IN1 first (a long Table 35 name given two short arguments). */
