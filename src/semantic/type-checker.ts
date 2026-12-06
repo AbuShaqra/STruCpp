@@ -22716,7 +22716,8 @@ export class TypeChecker {
     }
     // The other operand an address, a pointer, an integer or a bit string;
     // a REAL or STRING beside a pointer keeps the function's refusal.
-    const address = [left, right].map((e) => this.isAddressArgument(e, scope));
+    const leftAddress = this.isAddressArgument(left, scope);
+    const rightAddress = this.isAddressArgument(right, scope);
     const integral = (e: Expression): boolean => {
       const t = e.resolvedType;
       return (
@@ -22729,8 +22730,8 @@ export class TypeChecker {
       );
     };
     if (
-      !(address[0] && (address[1] || integral(right))) &&
-      !(address[1] && integral(left))
+      !(leftAddress && (rightAddress || integral(right))) &&
+      !(rightAddress && integral(left))
     ) {
       return undefined;
     }
