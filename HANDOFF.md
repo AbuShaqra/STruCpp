@@ -167,9 +167,12 @@ This file is the summary; that file is the detail.
   - **Item 49 (open, found by item 36's review; predates it):** two independent libraries still collide: x declares
     `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y, not a dependency of x, declares `Sqrt__`; the program fails g++
     "redefinition of `SQRT__`" with no "cannot share one C++ name" diagnostic. Before item 36 it was `SQRT_`.
-  - **Item 50 (open, found by item 36's review; predates it):** `--test` spells a library global by its declared name:
-    `ASSERT_EQ(Sqrt, 4)` emits `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded function
-    type"). `test-main-gen` uses `globalCppNamesOf`, which does not cover library globals in TEST bodies.
+  - **Item 50 (fixed on `bugfix/s20-test-lib-global`, not merged):** `--test` spelled a library global by its declared
+    name: `ASSERT_EQ(Sqrt, 4)` emitted `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded
+    function type"). The names were in `globalCppNamesOf`, but the test code generator has no symbol tables, so
+    `isNamespaceGlobal` (`codegen.ts`) said no. `registerLibraryArchives` now records the archives' global names,
+    which `isNamespaceGlobal` accepts when no symbol is found. Test `tests/integration/s20-test-lib-global-e2e.test.ts`
+    (reads and a write through `SQRT__`, beside `Sqrt_` and a plain global).
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
