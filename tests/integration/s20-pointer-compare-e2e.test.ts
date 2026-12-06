@@ -51,6 +51,67 @@ describe("S20 item 35: pointer and address comparisons", () => {
     ]);
   });
 
+  it("refuses a STRUCT or FB instance beside a pointer", () => {
+    const head = `TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB END_FUNCTION_BLOCK
+PROGRAM Main
+VAR p : POINTER TO INT; st : S; f : FB; b : BOOL; END_VAR
+`;
+    const errors = (body: string): string[] =>
+      compile(`${head}${body}\nEND_PROGRAM`).errors.map((e) => e.message);
+    expect(errors("b := p = st;")).toEqual([
+      "A pointer or an address cannot be compared with S; it compares only with another address or an integer",
+    ]);
+    expect(errors("b := p <> f;")).toEqual([
+      "A pointer or an address cannot be compared with FB; it compares only with another address or an integer",
+    ]);
+  });
+
+  it("warns on a POINTER TO variable beside a BOOL variable (an error under --strict)", () => {
+    const source = `PROGRAM Main\n${VARS}\nb := p = b;\nEND_PROGRAM`;
+    const message =
+      "A pointer or an address cannot be compared with BOOL; it compares only with another address or an integer";
+    const r = compile(source);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => w.message)).toEqual([message]);
+    expect(
+      compile(source, { strict: true }).errors.map((e) => e.message),
+    ).toContain(message);
+    expect(errorsOf("b := ADR(x) = b;")).toEqual([`3:6: ${message}`]);
+  });
+
+  it("keeps the pointer argument's refusal beside NULL", () => {
+    expect(errorsOf("b := EQ(p, NULL);")).toEqual([
+      "3:9: Argument 'IN1' of 'EQ' expects ANY_ELEMENTARY, got POINTER TO INT",
+    ]);
+  });
+
+  it("leaves an own METHOD named EQ, MAX or MOVE alone", () => {
+    const r = compile(`FUNCTION_BLOCK FB
+VAR v : REAL := 1.5; END_VAR
+METHOD EQ : BOOL
+VAR_INPUT a : POINTER TO REAL; END_VAR
+EQ := a = 0;
+END_METHOD
+METHOD MAX : BOOL
+VAR_INPUT a : POINTER TO REAL; END_VAR
+MAX := a = 0;
+END_METHOD
+METHOD MOVE : REAL
+VAR_INPUT a : POINTER TO REAL; END_VAR
+MOVE := a^;
+END_METHOD
+METHOD Chk : BOOL
+Chk := EQ(NULL) AND MAX(NULL) AND MOVE(ADR(v)) = 1.5;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; b : BOOL; END_VAR
+b := f.Chk();
+END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+  });
+
   describe.skipIf(!hasGpp)("built and run", () => {
     let tempDir: string;
     let pchPath: string;
