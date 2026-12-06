@@ -138,12 +138,22 @@ export function addressMisuse(
       const left = isAddress(value.left);
       const right = isAddress(value.right);
       if (value.operator === "+") return left && right;
-      if (value.operator === "-") return right && !left;
+      // `xw - ADR(y)`: a difference of two addresses, as `ADR(x) - ADR(y)`
+      if (value.operator === "-") return right && !left && !isXword(value.left);
       return left || right;
     }
     default:
       return false;
   }
+}
+
+/** A value typed `__XWORD` (an address held in an integer), as the checker resolved it. */
+function isXword(e: Expression): boolean {
+  const t = e.resolvedType;
+  return (
+    t?.typeKind === "elementary" &&
+    (t as { name?: string }).name?.toUpperCase() === "__XWORD"
+  );
 }
 
 /** Integer and bit-string types narrower than an address, by upper-case name. */
