@@ -1981,14 +1981,24 @@ export class CodeGenerator {
         const right = render(e.right, e.operator === "-" ? -sign : sign);
         return `${left} ${e.operator} ${right}`;
       }
+      if (
+        e.resolvedType !== undefined &&
+        typeNameUtil(e.resolvedType).toUpperCase() === "__XWORD"
+      ) {
+        xwordNet += sign;
+      }
       return `strucpp::iec_byte_offset(${this.generateExpression(e)})`;
     };
+    let xwordNet = 0;
     const total = render(expr, 1);
     if (net === 1 && proto !== undefined) {
       // decltype: the address is not evaluated a second time
       return `reinterpret_cast<decltype(${proto})>(${total})`;
     }
-    if (net === 0) return `static_cast<std::intptr_t>(${total})`;
+    // `xw - ADR(y)`: an __XWORD address balances the ADR terms
+    if (net === 0 || net + xwordNet === 0) {
+      return `static_cast<std::intptr_t>(${total})`;
+    }
     return undefined;
   }
 
