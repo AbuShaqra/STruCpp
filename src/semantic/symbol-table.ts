@@ -232,6 +232,36 @@ export class Scope {
     public readonly parent?: Scope,
   ) {}
 
+  /** The scope of the base FB, for an FB scope whose block EXTENDS one. */
+  private inheritedScope: Scope | undefined;
+
+  /** Make the variables of `base` (an FB's base) visible here, before the parent scopes. */
+  setInheritedScope(base: Scope | undefined): void {
+    this.inheritedScope = base;
+  }
+
+  /** Upper-cased names of the `VAR PRIVATE` variables, which a derived FB does not inherit. */
+  private privateNames: ReadonlySet<string> = new Set();
+
+  setPrivateNames(names: ReadonlySet<string>): void {
+    this.privateNames = names;
+  }
+
+  /** A variable this scope or its bases declare (not the parent scopes) that a derived FB sees. */
+  lookupInheritedVariable(
+    upper: string,
+    depth = 0,
+  ): VariableSymbol | undefined {
+    const symbol = this.symbols.get(upper);
+    if (symbol?.kind === "variable") {
+      return this.privateNames.has(upper) || symbol.access === "PRIVATE"
+        ? undefined
+        : symbol;
+    }
+    if (symbol !== undefined || depth > 32) return undefined;
+    return this.inheritedScope?.lookupInheritedVariable(upper, depth + 1);
+  }
+
   /**
    * Define a symbol in this scope.
    * @throws DuplicateSymbolError if symbol already exists in this scope
@@ -292,6 +322,10 @@ export class Scope {
     if (symbol !== undefined) {
       return symbol;
     }
+    // A base FB's variable hides a global of its name
+    const inherited =
+      this.inheritedScope?.lookupInheritedVariable(normalizedName);
+    if (inherited !== undefined) return inherited;
     if (this.parent !== undefined) {
       return this.parent.lookup(normalizedName);
     }
@@ -435,6 +469,67 @@ export class SymbolTables {
     const scope = new Scope(name, this.globalScope);
     this.fbScopes.set(name.toUpperCase(), scope);
     return scope;
+  }
+
+  /**
+   * Link each FB scope of `fbs` to its base's: an in-unit base's scope, or a
+   * scope of a library base's inputs, outputs, in-outs and VARs.
+   */
+  linkInheritedScopes(
+    fbs: ReadonlyArray<{
+      name: string;
+      extends?: string | undefined;
+      varBlocks: ReadonlyArray<{
+        blockType: string;
+        access?: readonly string[] | undefined;
+        declarations: ReadonlyArray<{ names: readonly string[] }>;
+      }>;
+    }>,
+  ): void {
+    for (const fb of fbs) {
+      const names = fb.varBlocks
+        .filter((b) => b.blockType === "VAR" && b.access?.[0] === "PRIVATE")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase());
+      if (names.length > 0) {
+        this.fbScopes
+          .get(fb.name.toUpperCase())
+          ?.setPrivateNames(new Set(names));
+      }
+    }
+    const libraryScopes = new Map<string, Scope>();
+    const baseScope = (base: string, depth: number): Scope | undefined => {
+      const upper = base.toUpperCase();
+      const own = this.fbScopes.get(upper);
+      if (own !== undefined) return own;
+      const cached = libraryScopes.get(upper);
+      if (cached !== undefined) return cached;
+      const sym = this.globalScope.lookupLocal(upper);
+      if (sym?.kind !== "functionBlock" || sym.libraryName === undefined) {
+        return undefined;
+      }
+      const scope = new Scope(sym.name);
+      libraryScopes.set(upper, scope);
+      for (const v of [
+        ...sym.inputs,
+        ...sym.outputs,
+        ...sym.inouts,
+        ...sym.locals,
+      ]) {
+        if (!scope.hasLocal(v.name)) scope.define(v);
+      }
+      const next = sym.declaration?.extends;
+      if (next !== undefined && depth < 32) {
+        scope.setInheritedScope(baseScope(next, depth + 1));
+      }
+      return scope;
+    };
+    for (const fb of fbs) {
+      if (fb.extends === undefined) continue;
+      this.fbScopes
+        .get(fb.name.toUpperCase())
+        ?.setInheritedScope(baseScope(fb.extends, 0));
+    }
   }
 
   /**

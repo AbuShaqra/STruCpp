@@ -11,8 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `e353954` (S20 items 39 and 40, #306); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
-  0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
+- **`development`:** last code change `b552b7c` (S20 item 38, #312); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
+  39, 40; toolkit #101) (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -187,9 +187,16 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
-    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
-    it runs right is untested.
+  - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
+    failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
+    in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
+    conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
+    "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
+    (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
+    one). A name that is both a source enumeration's value and a library ARRAY global is the value there
+    (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
+    with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
+    passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
     can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
@@ -210,13 +217,31 @@ This file is the summary; that file is the detail.
     EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
     for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
     variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
-  - **Item 37 (open, found by item 17's review; predates it):** a property write through an inherited `REFERENCE TO`
-    FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`) emits `RF.set_P(7)`, g++
-    "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'"; an own or method-local reference is wrapped in
-    `iec_ref(...)`. Library or local base alike. `libraryFBLocalTypes` keeps no reference or array shape.
-  - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
-    library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
-    resolves the global, codegen the base member.
+  - **Item 37 merged (#310, `de7f55a`):** a property read or write through an
+    inherited `REFERENCE TO` FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`)
+    emitted `RF.set_P(7)` / `RF.get_P()`, g++ "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'". Now
+    `inheritedReferenceKind` (`codegen.ts`) walks the EXTENDS chain (in-unit bases, then a library base's
+    `libraryFBFieldTypeRefs`), used by `reachesThroughReference` and, for the write, `isPlainInheritedReference`;
+    a name the scope declares (a method local `rf`) hides it. Plain inherited reads and writes (`ri := 5`) already
+    built and are unchanged. A library base's reference is named upper-case in its fault (`RF`, as item 20's
+    library globals). Test `tests/integration/s20-inherited-ref-property-e2e.test.ts` ("1223", unit and library).
+  - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
+    `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
+    inherited reference alike; `rf.P` without THIS builds.
+  - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
+    fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
+    builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
+    `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
+    `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
+    checks the scope only).
+  - **Item 38 merged (#312, `b552b7c`):** with `VAR_GLOBAL pf : INT;` and
+    `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
+    'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
+    variables before the parent scope (`symbol-table.ts`: `Scope.setInheritedScope`, `lookupInheritedVariable`,
+    `SymbolTables.linkInheritedScopes`, called from `analyzer.ts` after FB registration; a library base gets a
+    synthesized scope of its inputs, outputs, inouts and locals). A `VAR PRIVATE` variable is not inherited
+    (`Scope.setPrivateNames`, a library member's `access`), so "'priv' is a PRIVATE variable of …" still fires.
+    Test `s20-base-member-vs-global-e2e.test.ts`.
   - **Item 18 merged (#294, `9ad6eb5`):** a CONFIGURATION `REFERENCE TO` global used through
     VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
     has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
