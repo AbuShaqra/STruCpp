@@ -297,6 +297,9 @@ type ArrayShape =
   | { kind: "scalar"; text: string };
 
 /** Comparison functions whose C++ templates take no NULL argument. */
+/** Arithmetic whose result stays a pointer in the C++ when an operand is one. */
+const POINTER_ARITHMETIC_OPS = new Set(["+", "-", "*", "/", "MOD"]);
+
 const NULL_REFUSING_FUNCTIONS: ReadonlySet<string> = new Set([
   "EQ",
   "NE",
@@ -19169,9 +19172,13 @@ export class TypeChecker {
       }
       // A call giving a pointer, where its resolved type keeps the shape
       const t = unparenthesized(e).resolvedType;
-      return (
-        t?.typeKind === "reference" && !(t as ReferenceType).isImplicitDeref
-      );
+      if (
+        t?.typeKind === "reference" &&
+        !(t as ReferenceType).isImplicitDeref
+      ) {
+        return true;
+      }
+      return this.isPointerValued(e, scope);
     };
     // A value no address compares with (`1.5`, `st`, `f`): its type's name
     const valueName = (e: Expression): string | undefined => {
@@ -19216,6 +19223,47 @@ export class TypeChecker {
       return true;
     }
     return false;
+  }
+
+  /**
+   * `GetP(a)`, `f.GetP()`, `f.PP`, `THIS`, `p * 2`, `SEL(c, p, q)`: a value of
+   * POINTER TO or REF_TO type, though its expression type may be the target's.
+   * A REFERENCE TO is read as its target, so it is not one.
+   */
+  private isPointerValued(e: Expression, scope: Scope): boolean {
+    const v = unparenthesized(e);
+    const info = this.pointerOperandInfo(v, scope);
+    if (info.pointerish && info.chain[0] !== "reference_to") return true;
+    const pointer = (t: AccessType | undefined): boolean => {
+      const kind = t?.referenceChain?.[0] ?? t?.referenceKind ?? "none";
+      return kind === "pointer_to" || kind === "ref_to";
+    };
+    switch (v.kind) {
+      case "FunctionCallExpression":
+      case "MethodCallExpression":
+        return pointer(this.callResultType(v, scope));
+      case "VariableExpression": {
+        if (v.isDereference) return false;
+        if (!this.hasMemberAccess(v)) {
+          return (
+            v.name.toUpperCase() === "THIS" && this.currentFBName !== undefined
+          );
+        }
+        const declared = this.declaredVariableType(v, scope);
+        return (
+          declared !== undefined &&
+          pointer(resolveAccessType(declared, v, this.memberOrPropertyLookup))
+        );
+      }
+      case "BinaryExpression":
+        return (
+          POINTER_ARITHMETIC_OPS.has(v.operator) &&
+          (this.isPointerValued(v.left, scope) ||
+            this.isPointerValued(v.right, scope))
+        );
+      default:
+        return false;
+    }
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
