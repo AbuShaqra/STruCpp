@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ab711a4` (S20 items 33 and 34, #304); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `e353954` (S20 items 39 and 40, #306); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -227,7 +227,7 @@ This file is the summary; that file is the detail.
     VAR_IN_OUT failed g++, and string functions on a `REFERENCE TO STRING` global passed the `GlobalVar` pointer to
     `iec_ref` (`renderInOutBound` and the plain string reference read). Test
     `tests/integration/s20-config-ref-global-e2e.test.ts` (3 cases).
-  - **Item 39 (fixed on `bugfix/s20-shared-ref-lock`, not merged):** a `REFERENCE TO` global bound to another
+  - **Item 39 merged (#306, `e353954`):** a `REFERENCE TO` global bound to another
     shared CONFIGURATION global (`gr REF= s`) reached `s` without `s`'s lock, and `x := gr.q + gr.a` read the
     binding twice, so a rebind by another task mixed targets. **Decided (user, 2026-12-06, by card):** lock the
     target. Runtime: `IEC_REFERENCE_TO` keeps the bound global's lock under STRUCPP_THREADED (`bind_shared`,
@@ -259,7 +259,7 @@ This file is the summary; that file is the detail.
   - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
     binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
     through `rsr` is lost.
-  - **Item 40 (fixed by item 39's branch, not merged):** an unbound CONFIGURATION `REFERENCE TO INT` read through
+  - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
     (`s20-shared-ref-lock-e2e.test.ts`). A plain VAR_GLOBAL reference already named both.
