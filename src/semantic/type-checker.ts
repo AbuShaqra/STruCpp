@@ -4528,6 +4528,7 @@ export class TypeChecker {
       this.widenComparedConstants(expr, leftType, rightType);
     }
     delete expr.addressArithmetic;
+    delete expr.xwordNumberBalance;
     if (
       (expr.operator === "+" || expr.operator === "-") &&
       [expr.left, expr.right].some((e) => this.isAddressOperand(e, scope))
@@ -5552,7 +5553,8 @@ export class TypeChecker {
    */
   /**
    * `xw + n`, `n + xw` or `xw - n` with `xw` an `__XWORD` (an address) and `n`
-   * an integer or bit string that is no `__XWORD`: still an address.
+   * an integer or bit string that is no `__XWORD`: still an address. `xw * n`,
+   * `xw / n`, `xw MOD n` and `n - xw` are a ULINT.
    */
   private xwordOffsetType(
     expr: BinaryExpression,
@@ -5577,9 +5579,24 @@ export class TypeChecker {
     if (expr.operator === "+" && (left || right)) {
       return ELEMENTARY_TYPES["__XWORD"];
     }
-    return expr.operator === "-" && left
-      ? ELEMENTARY_TYPES["__XWORD"]
-      : undefined;
+    if (expr.operator === "-" && left) return ELEMENTARY_TYPES["__XWORD"];
+    // `xw * 2`, `xw MOD 4`, `10 - xw`: a 64-bit number, no address
+    // Only an __XWORD variable: ADR(x) * 2 and (p - q) * 2 are checked as before
+    const variable = (e: Expression, t: IECType): boolean =>
+      xword(t) &&
+      unparenthesized(e).kind === "VariableExpression" &&
+      !this.isPointerRead(unparenthesized(e));
+    const number =
+      (variable(expr.left, leftType) && offset(rightType)) ||
+      (variable(expr.right, rightType) && offset(leftType));
+    if (!number || !["*", "/", "MOD", "-"].includes(expr.operator)) {
+      return undefined;
+    }
+    const was = getCommonType(leftType, rightType) ?? leftType;
+    if (was.typeKind === "elementary") {
+      expr.xwordNumberBalance = (was as ElementaryType).name.toUpperCase();
+    }
+    return ELEMENTARY_TYPES["ULINT"];
   }
 
   private untypedWithInteger(
@@ -5975,6 +5992,16 @@ export class TypeChecker {
     const addresses = terms.filter((t) => this.isAddressTerm(t.expr, scope));
     const net = addresses.reduce((n, t) => n + t.sign, 0);
     if (addresses.length === 0 || net === 0 || net === 1) return;
+    // `xw - ADR(y)`: an __XWORD term is an address that balances the chain
+    const xwordNet = terms
+      .filter(
+        (t) =>
+          !addresses.includes(t) &&
+          t.expr.resolvedType !== undefined &&
+          typeNameUtil(t.expr.resolvedType).toUpperCase() === "__XWORD",
+      )
+      .reduce((n, t) => n + t.sign, net);
+    if (xwordNet === 0 || xwordNet === 1) return;
     const at = addresses[0]!.expr;
     this.addError(
       "An address is offset by + or - an integer, or subtracted from another address: it cannot be subtracted from a value or added to an address",
@@ -7765,6 +7792,7 @@ export class TypeChecker {
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
+      this.refuseArrayConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
 
@@ -17936,7 +17964,10 @@ export class TypeChecker {
         const t = (to as ElementaryType).name.toUpperCase();
         const v = (from as ElementaryType).name.toUpperCase();
         if (!strictIsExactWidening(v, t)) {
-          this.addStrictError(strictConversionMessage(v, t), value);
+          this.addStrictError(
+            `Implicit conversion of each element from ${v} to ${t} is not allowed; convert each element with ${conversionFunctionFor(v, t)}`,
+            value,
+          );
         }
       } else {
         this.validateAssignment(to, from, target, value);
@@ -22792,6 +22823,98 @@ export class TypeChecker {
         return;
       }
     }
+  }
+
+  /**
+   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY: a conversion takes one
+   * value, and did not build. An error in every mode.
+   */
+  private refuseArrayConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    if (
+      this.stdRegistry?.resolveConversion(upper) === undefined &&
+      !/^TO_\w+$/.test(upper)
+    ) {
+      return;
+    }
+    if (!this.isStandardFunctionCall(expr, scope)) return;
+    const args = stripEnEno(expr.arguments);
+    const arg = args[0];
+    // A wrong argument count is refused already
+    if (arg === undefined || args.length !== 1) return;
+    let value = arg.value;
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    // An enumeration's value of the name of a library ARRAY global (settleValueBesideNonElementaryGlobal)
+    if (
+      value.kind === "VariableExpression" &&
+      (value.enumType !== undefined ||
+        (this.isEnumGlobalName(value, scope) &&
+          this.sourceEnumOwning(value.name) !== undefined))
+    ) {
+      return;
+    }
+    if (!this.isArrayValue(arg.value, scope)) return;
+    this.addError(
+      `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
+      arg.value.sourceSpan.startLine,
+      arg.value.sourceSpan.startCol,
+      arg.value.sourceSpan.file,
+    );
+  }
+
+  /** `value` is a whole ARRAY: by its declaration (through `p^`, fields) or its resolved type. */
+  private isArrayValue(value: Expression, scope: Scope): boolean {
+    const type = this.resolveExprType(value, scope);
+    if (type?.typeKind === "array") return true;
+    let name =
+      type?.typeKind === "elementary"
+        ? (type as ElementaryType).name
+        : undefined;
+    if (value.kind === "VariableExpression") {
+      const sym = scope.lookup(value.name);
+      const declared =
+        sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      const access =
+        declared !== undefined && this.hasMemberAccess(value)
+          ? resolveAccessType(declared, value, this.accessLookup)
+          : declared;
+      if (access !== undefined) {
+        if (
+          access.referenceKind === "none" &&
+          access.referenceChain === undefined &&
+          access.arrayDimensions !== undefined
+        ) {
+          return true;
+        }
+        if (access.referenceKind === "none") name = access.name;
+      }
+    }
+    return name !== undefined && this.isArrayTypeName(name);
+  }
+
+  /** `name` names an ARRAY type: inline, variable-length, a TYPE of this compile or a library one. */
+  private isArrayTypeName(name: string): boolean {
+    let current = name.toUpperCase();
+    for (let depth = 0; depth < 16; depth++) {
+      if (/^__(INLINE_ARRAY_|VLA_)/.test(current)) return true;
+      const own =
+        this.ast?.types.find((t) => t.name.toUpperCase() === current)
+          ?.definition ??
+        (this.symbolTables.globalScope.definedByLibrary(current)
+          ? this.symbolTables.lookupType(current)?.declaration?.definition
+          : undefined);
+      if (own?.kind === "ArrayDefinition") return true;
+      const def = own?.kind === "TypeReference" ? own : undefined;
+      if (def === undefined || def.referenceKind !== "none") return false;
+      if (def.arrayDimensions !== undefined) return true;
+      current = def.name.toUpperCase();
+    }
+    return false;
   }
 
   /**
