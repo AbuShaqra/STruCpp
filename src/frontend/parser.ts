@@ -689,7 +689,11 @@ export class STParser extends CstParser {
       ]);
     });
     this.OPTION2(() => {
-      this.CONSUME(tokens.Assign);
+      this.OR4([
+        { ALT: (): IToken => this.CONSUME(tokens.Assign) },
+        // `pr : REFERENCE TO T REF= x;` binds the reference like `:= REF(x)`.
+        { ALT: (): IToken => this.CONSUME(tokens.RefAssign) },
+      ]);
       this.SUBRULE(this.initializerExpression);
     });
     this.CONSUME(tokens.Semicolon);
