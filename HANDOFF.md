@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `2037ddc` (S20 item 17, #292); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `9ad6eb5` (S20 item 18, #294); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -209,7 +209,7 @@ This file is the summary; that file is the detail.
   - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
     library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
     resolves the global, codegen the base member.
-  - **Item 18 (branch `bugfix/s20-config-ref-global`):** a CONFIGURATION `REFERENCE TO` global used through
+  - **Item 18 merged (#294, `9ad6eb5`):** a CONFIGURATION `REFERENCE TO` global used through
     VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
     has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
     yet supported". Now the binding is read under the lock (`GR->read()`) and the bound object is reached through
