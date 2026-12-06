@@ -66,7 +66,16 @@ g++ or execution. The schema is in [R18-R19-PLAN.md](R18-R19-PLAN.md).
 A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU compiled from the same sources — the
 `VAR`/`VAR_TEMP` members and the non-public `VAR` sections (`c._count := 5`, `ASSERT_EQ(c._count, 5)`) — as the
 original compiler allows. Normal source code and library FBs keep the usual access rules, as do the input/output
-and VAR_EXTERNAL rules.
+and VAR_EXTERNAL rules. Such a body also calls the PRIVATE and PROTECTED methods and properties of those POUs,
+inherited ones included (`ASSERT_EQ(a.Priv(), 6)`); a library FB's non-public methods are refused at analysis
+("Cannot call PRIVATE method … of library FUNCTION_BLOCK …"). The test build declares the project's methods public
+in C++; other builds keep their declared access.
+
+A body also names a PROGRAM's members directly, internal ones included: `MAIN.m`, `MAIN.fa._x`, `MAIN.fa.M()`,
+read and written, without the feature `program_methods`. `MAIN` is one instance for the whole run: the one the
+project's own code reaches by name (`program_methods`), or, when no POU names `MAIN`, one the test program
+declares. Its state carries from one test to the next, as a global's does (below). A VAR_EXTERNAL of the program
+is refused (name the global itself).
 
 ## Test File Syntax
 
@@ -115,7 +124,7 @@ refused, as in a POU.
 level of the body and nested in an `IF`, `CASE` or loop. TEARDOWN still runs, with or without a SETUP. In SETUP or TEARDOWN a
 `RETURN` (or `RETURN (cond);` under the feature `conditional_return`) ends that block.
 
-All TEST blocks of a run share one process, and nothing is reset between them: global variables keep the values the previous test left. So does a PROGRAM reached by name from another POU (feature `program_methods`, see [DIALECTS.md](DIALECTS.md)): it has one instance, a test's variable of its type (`p : PRG_A`) names that instance, and its state carries from one test to the next. Reset what a test depends on in SETUP or at the start of the test. A program nobody reaches by name is still a fresh instance per test variable. Such an instance is bound to the CONFIGURATION globals its VAR_EXTERNALs name, also when it has an initial value (`p : PExt := (k := 2)`).
+All TEST blocks of a run share one process, and nothing is reset between them: global variables keep the values the previous test left. So does a PROGRAM reached by name from another POU (feature `program_methods`, see [DIALECTS.md](DIALECTS.md)): it has one instance, a test's variable of its type (`p : PRG_A`) names that instance, and its state carries from one test to the next. The same holds for `MAIN.x` in a test, whether or not any POU reaches MAIN. Reset what a test depends on in SETUP or at the start of the test. A program nobody reaches by name is still a fresh instance per test variable, apart from the instance `MAIN.x` names. Such an instance is bound to the CONFIGURATION globals its VAR_EXTERNALs name, also when it has an initial value (`p : PExt := (k := 2)`).
 
 ## Assertions
 
