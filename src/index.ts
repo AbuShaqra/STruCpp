@@ -1562,7 +1562,26 @@ function runPipeline(
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
-      ...lowerAccessorLocals(ast),
+      ...lowerAccessorLocals(ast, (upper) => {
+        for (const a of mergedOptions.libraries ?? []) {
+          const fb = a.manifest.functionBlocks.find(
+            (f) => f.name.toUpperCase() === upper,
+          );
+          if (fb === undefined) continue;
+          return {
+            members: [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...(fb.locals ?? []),
+              ...(fb.properties ?? []),
+            ].map((m) => m.name),
+            methods: (fb.methods ?? []).map((m) => m.name),
+            ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+          };
+        }
+        return undefined;
+      }),
       ...lowerSuperCallArguments(
         ast,
         (upper) => {
