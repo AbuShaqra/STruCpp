@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `b0c0aa8` (S20 item 47, #332); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `aeab7a6` (S20 item 48, #334); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -256,7 +256,7 @@ This file is the summary; that file is the detail.
   - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
     `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
     `THIS` beside a REAL, STRING or BOOL.
-  - **Item 48 (fixed on `bugfix/s20-this-ref-property`, not merged):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
+  - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
     `detectPropertyWrite` and `generateVariableExpression` now pass a `REFERENCE TO` member to `refTarget`
