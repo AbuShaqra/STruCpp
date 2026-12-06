@@ -193,7 +193,8 @@ This file is the summary; that file is the detail.
     conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
     "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
     (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
-    one). From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
+    one). A name that is both a source enumeration's value and a library ARRAY global is the value there
+    (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
     with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
     passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Item 33 (open, found by item 14; predates it):** `xw - ADR(y)` (`xw : __XWORD`), a difference of two addresses,

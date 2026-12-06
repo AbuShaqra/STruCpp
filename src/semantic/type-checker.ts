@@ -22818,6 +22818,17 @@ export class TypeChecker {
     const arg = args[0];
     // A wrong argument count is refused already
     if (arg === undefined || args.length !== 1) return;
+    let value = arg.value;
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    // An enumeration's value of the name of a library ARRAY global (settleValueBesideNonElementaryGlobal)
+    if (
+      value.kind === "VariableExpression" &&
+      (value.enumType !== undefined ||
+        (this.isEnumGlobalName(value, scope) &&
+          this.sourceEnumOwning(value.name) !== undefined))
+    ) {
+      return;
+    }
     if (!this.isArrayValue(arg.value, scope)) return;
     this.addError(
       `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
