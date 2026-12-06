@@ -601,8 +601,13 @@ export interface LibraryCompileResult {
  * retired in Phase 4 of the function-level tree-shaking work.
  */
 export interface StlibArchive {
-  /** Format version for forward compatibility */
-  formatVersion: 1;
+  /**
+   * Format version for forward compatibility: 2 when a global's `cppName`
+   * differs from the one older compilers derive (`Sqrt` as `Sqrt__` beside a
+   * global `Sqrt_`), so that they refuse the archive instead of misreading it;
+   * 1 otherwise.
+   */
+  formatVersion: 1 | 2;
   /** Library metadata (function/FB/type signatures for symbol registration) */
   manifest: LibraryManifest;
   /** Per-symbol chunks. One entry per top-level declaration emitted

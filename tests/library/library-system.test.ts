@@ -6,13 +6,7 @@
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import {
-  mkdirSync,
-  writeFileSync,
-  existsSync,
-  rmSync,
-  mkdtempSync,
-} from "fs";
+import { mkdirSync, writeFileSync, existsSync, rmSync, mkdtempSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { compileLibrary } from "../../src/library/library-compiler.js";
@@ -148,7 +142,12 @@ describe("Library System", () => {
             fileName: "f.st",
           },
         ],
-        { name: "src-lib", version: "1.0.0", namespace: "src", noSource: false },
+        {
+          name: "src-lib",
+          version: "1.0.0",
+          namespace: "src",
+          noSource: false,
+        },
       );
 
       expect(result.success).toBe(true);
@@ -170,7 +169,12 @@ describe("Library System", () => {
             fileName: "f.st",
           },
         ],
-        { name: "nosrc-lib", version: "1.0.0", namespace: "nosrc", noSource: true },
+        {
+          name: "nosrc-lib",
+          version: "1.0.0",
+          namespace: "nosrc",
+          noSource: true,
+        },
       );
 
       expect(result.success).toBe(true);
@@ -212,7 +216,9 @@ describe("Library System", () => {
       // Chunks own each symbol's emit slice. Concat them and verify
       // the resulting text is pure namespace-body content — no
       // wrapper, no #include — but does contain the function.
-      const concatHeader = result.archive.chunks.map((c) => c.header).join("\n");
+      const concatHeader = result.archive.chunks
+        .map((c) => c.header)
+        .join("\n");
       expect(concatHeader).not.toContain("#pragma once");
       expect(concatHeader).not.toContain("#include");
       expect(concatHeader).not.toMatch(/^namespace\s/m);
@@ -360,9 +366,7 @@ describe("Library System", () => {
           namespace: "ns",
           types: [{ name: "T", kind: "invalid" }],
         }),
-      ).toThrow(
-        'types[0].kind must be "struct", "union", "enum", or "alias"',
-      );
+      ).toThrow('types[0].kind must be "struct", "union", "enum", or "alias"');
     });
 
     it("should load a UNION type entry", () => {
@@ -419,13 +423,13 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1");
+      ).toThrow("'formatVersion' must be 1 or 2");
     });
 
     it("should reject invalid formatVersion", () => {
       expect(() =>
         loadStlibArchive({
-          formatVersion: 2,
+          formatVersion: 3,
           manifest: {
             name: "lib",
             version: "1.0.0",
@@ -439,7 +443,7 @@ describe("Library System", () => {
           chunks: [],
           dependencies: [],
         }),
-      ).toThrow("'formatVersion' must be 1");
+      ).toThrow("'formatVersion' must be 1 or 2");
     });
 
     it("should reject missing manifest", () => {
@@ -1103,14 +1107,8 @@ describe("Library System", () => {
         headers: [],
         isBuiltin: false,
       };
-      writeFileSync(
-        join(dir, "lib-a.stlib.json"),
-        JSON.stringify(manifest1),
-      );
-      writeFileSync(
-        join(dir, "lib-b.stlib.json"),
-        JSON.stringify(manifest2),
-      );
+      writeFileSync(join(dir, "lib-a.stlib.json"), JSON.stringify(manifest1));
+      writeFileSync(join(dir, "lib-b.stlib.json"), JSON.stringify(manifest2));
       // Non-manifest file should be ignored
       writeFileSync(join(dir, "readme.txt"), "not a manifest");
 

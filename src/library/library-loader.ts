@@ -1375,11 +1375,12 @@ export function loadStlibArchive(json: unknown): StlibArchive {
   const obj = json as Record<string, unknown>;
 
   // Validate formatVersion
-  if (obj.formatVersion !== 1) {
+  if (obj.formatVersion !== 1 && obj.formatVersion !== 2) {
     throw new LibraryManifestError(
-      "Invalid stlib archive: 'formatVersion' must be 1",
+      "Invalid stlib archive: 'formatVersion' must be 1 or 2",
     );
   }
+  const formatVersion = obj.formatVersion;
 
   // Validate manifest
   if (
@@ -1417,7 +1418,7 @@ export function loadStlibArchive(json: unknown): StlibArchive {
   }
 
   const archive: StlibArchive = {
-    formatVersion: 1,
+    formatVersion,
     manifest,
     chunks: obj.chunks as StlibArchive["chunks"],
     dependencies: obj.dependencies as Array<{ name: string; version: string }>,
