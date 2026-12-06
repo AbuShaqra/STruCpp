@@ -4,7 +4,8 @@
  * S20 item 16, built with g++ and run: a declaration named like a runtime
  * function is emitted as NAME_; when another declaration is already named
  * NAME_ (a FUNCTION `Div` beside `Div_`, an FB `Max` beside a TYPE `Max_`, a
- * global `Sqrt` beside `Sqrt_`), the renamed one takes another underscore,
+ * global `Sqrt` beside `Sqrt_`, a global or PROGRAM `Div_` beside a FUNCTION
+ * `Div`), the renamed one takes another underscore,
  * and each call reaches its own declaration.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -67,6 +68,24 @@ describe("S20 item 16: C++ names", () => {
   });
 });
 
+const BESIDE_PROGRAM_AND_GLOBAL = `VAR_GLOBAL Div_ : INT := 11; END_VAR
+FUNCTION Div : INT
+VAR_INPUT a, b : INT; END_VAR
+Div := a / b;
+END_FUNCTION
+FUNCTION Max : INT
+VAR_INPUT a : INT; END_VAR
+Max := a * 3;
+END_FUNCTION
+PROGRAM Max_
+VAR v : INT := 5; END_VAR
+v := v + 1;
+END_PROGRAM
+PROGRAM MAIN
+VAR r1, r2, r3 : INT; END_VAR
+r1 := Div(8, 2); r2 := Div_; r3 := Max(2);
+END_PROGRAM`;
+
 describeIfGpp("S20 item 16 e2e", () => {
   let tempDir: string;
   let pchPath: string;
@@ -97,5 +116,29 @@ int main() {
 `,
     });
     expect(out.trim()).toBe("4 6 2 101 12 34");
+  });
+
+  it("takes another name beside a global or PROGRAM named NAME_", () => {
+    const result = compile(BESIDE_PROGRAM_AND_GLOBAL, {
+      headerFileName: "generated.hpp",
+    });
+    expect(result.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "name_clash_global",
+      mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.R1 << " " << p.R2 << " " << p.R3 << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(out.trim()).toBe("4 11 6");
   });
 });

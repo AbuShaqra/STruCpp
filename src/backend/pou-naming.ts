@@ -375,6 +375,14 @@ export function ownCppNames(
     ...libraryCppNames.keys(),
     ...libraryCppNames.values(),
     ...own.map((d) => d.name.toUpperCase()),
+    // A PROGRAM or global named like the rename (`Div_`) takes it too
+    ...ast.programs.map((p) => p.name.toUpperCase()),
+    ...[
+      ...ast.globalVarBlocks,
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+    ].flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
   ]);
   const names = new Map<string, string>();
   for (const d of own) {

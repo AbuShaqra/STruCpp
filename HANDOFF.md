@@ -147,7 +147,11 @@ This file is the summary; that file is the detail.
   - **Item 16 (branch `bugfix/s20-cpp-name-clash`):** a declaration renamed `NAME_` for a runtime clash now takes
     more underscores when another declaration already has `NAME_` (`ownCppNames`, `ownGlobalCppNames` in
     `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
-    FB beside a TYPE and a global `Sqrt` beside `Sqrt_`. All failed g++; both calls of `Div`/`Div_` named `DIV_`.
+    FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
+    failed g++; both calls of `Div`/`Div_` named `DIV_`.
+  - **Item 36 (open, found by item 16's review; predates it):** under `--compile-lib`, library globals `Sqrt` and
+    `Sqrt_` both emit `SQRT_` (manifest `{"name":"SQRT","cppName":"SQRT_"}`); `index.ts` skips `ownGlobalCppNames`
+    when `opts.ownCppNames` is set (the library recompile), so a program built with `-L` fails g++.
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
