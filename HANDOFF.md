@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `cc3688b` (S20 item 35, #316); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `1ab6320` (S20 item 36, #318); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -154,9 +154,22 @@ This file is the summary; that file is the detail.
     `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
     FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
     failed g++; both calls of `Div`/`Div_` named `DIV_`.
-  - **Item 36 (open, found by item 16's review; predates it):** under `--compile-lib`, library globals `Sqrt` and
-    `Sqrt_` both emit `SQRT_` (manifest `{"name":"SQRT","cppName":"SQRT_"}`); `index.ts` skips `ownGlobalCppNames`
-    when `opts.ownCppNames` is set (the library recompile), so a program built with `-L` fails g++.
+  - **Item 36 merged (#318, `1ab6320`):** under `--compile-lib`, library globals `Sqrt`
+    and `Sqrt_` both emitted `SQRT_` (g++ "redefinition of 'strucpp::IEC_INT strucpp::SQRT_'" in the program): the
+    library compile (`cppNamesAsDeclared`) never ran `ownGlobalCppNames`, and the manifest hard-coded `${name}_`.
+    Now `index.ts` runs `ownGlobalCppNames` on every compile that renames (not `keepNames`); the manifest records
+    the emitted name (`globalManifestCppName`, `SQRT` → `SQRT__`); and a program reads a library global through
+    its recorded name (`libraryGlobalCppNames`, `pou-naming.ts`, passed into `ownGlobalCppNames`). An archive built
+    before keeps working: its `SQRT_` equals the default rule. An archive with such a renamed global is written as
+    `formatVersion: 2` (user decision, 2026-12-06: bump only those), so an older compiler, which accepts only 1,
+    refuses it instead of reading `Sqrt` as `SQRT_` and printing a wrong value; the loader accepts 1 and 2. The
+    bundled `.stlib`s are byte-identical. Test `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
+  - **Item 49 (open, found by item 36's review; predates it):** two independent libraries still collide: x declares
+    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y, not a dependency of x, declares `Sqrt__`; the program fails g++
+    "redefinition of `SQRT__`" with no "cannot share one C++ name" diagnostic. Before item 36 it was `SQRT_`.
+  - **Item 50 (open, found by item 36's review; predates it):** `--test` spells a library global by its declared name:
+    `ASSERT_EQ(Sqrt, 4)` emits `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded function
+    type"). `test-main-gen` uses `globalCppNamesOf`, which does not cover library globals in TEST bodies.
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
