@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `6701034` (S20 item 44, #326); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `f3a4238` (S20 item 45, #328); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -337,7 +337,7 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
-  - **Item 45 (fixed on `bugfix/s20-move-array-scalar`, not merged):** `i := MOVE(a)` (an ARRAY into a scalar) and
+  - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
     `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
     (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
     `isStandardMove`), so both are refused as `i := a` is. Errors in every mode. A user FUNCTION MOVE is left alone.
