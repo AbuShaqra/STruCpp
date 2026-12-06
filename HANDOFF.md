@@ -240,11 +240,18 @@ This file is the summary; that file is the detail.
     PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
     with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
     ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
-  - **Items 20–22 (open; found by item 5's work and reviews; all predate it):** 20, the unbound-reference fault names
-    `GVL_A__GR`, not `GVL_A.gr`; 21,
-    `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
-    acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
-    `inline const bool __fb_init_segment…`.
+  - **Items 20 and 22 (open; found by item 5's work and reviews; both predate it):** 20, the unbound-reference fault
+    names `GVL_A__GR`, not `GVL_A.gr`; 22, test builds warn "inline variables are only available with -std=c++17"
+    for `inline const bool __fb_init_segment…`.
+  - **Item 21 (branch `bugfix/s20-ref-decl-init`):** a REFERENCE TO declaration binds by `REF= x` (was a parse
+    error) and by `:= x` of a variable (was refused "only with REF(x)"), both as `:= REF(x)` — user decision
+    2026-12-06, by card, after Beckhoff's docs ("REFERENCE TO INT REF= value behaves like REFERENCE TO INT :=
+    value"). The parser takes `REF=` in `varDeclaration`; `ast-builder.ts` `bindingInitialValue` rewrites a direct
+    REFERENCE TO, `type-checker.ts` `bindReferenceInitializer` a TYPE alias of one and refuses `REF=` elsewhere
+    ("REF= binds only a REFERENCE TO; 'P' is not one"); declaration `REF=` needs the feature `ref_assign`. A global's
+    `REF(x)` initial value is now checked as a local's (`REF= 5` in a VAR_GLOBAL compiled). Still refused: a struct
+    initializer element `(r := x)` and STRUCT field defaults (unchanged). Test
+    `tests/integration/s20-ref-decl-init-e2e.test.ts` ("2 12 14 9").
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

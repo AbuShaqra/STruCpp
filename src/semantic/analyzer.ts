@@ -6644,6 +6644,14 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The dialect features of a declaration's initial value: ADR, and `REF= x`. */
+  private requireInitialValueFeatures(decl: VarDeclaration): void {
+    if (decl.refAssign === true && decl.initialValue !== undefined) {
+      this.requireFeature("ref_assign", "REF=", decl.initialValue.sourceSpan);
+    }
+    this.requireAdrFeatureIn(decl.initialValue);
+  }
+
   /**
    * ADR is a dialect feature (pointer_to): refuse it in a declaration's
    * initial value too, where the statement walk does not reach.
@@ -6750,7 +6758,7 @@ export class SemanticAnalyzer {
       for (const block of varBlocks) {
         for (const decl of block.declarations) {
           this.validateSingleTypeReference(decl.type, context);
-          this.requireAdrFeatureIn(decl.initialValue);
+          this.requireInitialValueFeatures(decl);
           this.refuseInOutReferenceArray(block, decl.type, context);
         }
       }
@@ -6881,7 +6889,7 @@ export class SemanticAnalyzer {
     for (const block of ast.globalVarBlocks) {
       for (const decl of block.declarations) {
         this.validateSingleTypeReference(decl.type, "VAR_GLOBAL");
-        this.requireAdrFeatureIn(decl.initialValue);
+        this.requireInitialValueFeatures(decl);
       }
     }
 
@@ -6892,7 +6900,7 @@ export class SemanticAnalyzer {
       for (const block of config.varBlocks) {
         for (const decl of block.declarations) {
           this.requireReferenceFeatures(decl.type);
-          this.requireAdrFeatureIn(decl.initialValue);
+          this.requireInitialValueFeatures(decl);
         }
       }
     }

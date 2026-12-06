@@ -11643,6 +11643,15 @@ export class TypeChecker {
           this.checkFbInitArguments(decl, argumentScope);
         }
         if (!decl.initialValue) continue;
+        if (
+          this.bindReferenceInitializer(
+            decl,
+            decl.type.referenceKind === "reference_to" ||
+              this.isReferenceToAlias(decl.type),
+          )
+        ) {
+          continue;
+        }
         if (this.refuseInOutInInitialValue(blocks, decl, scope)) continue;
         if (
           this.refuseInterfaceAddress(decl.type, decl.initialValue, scope) ||
@@ -11838,6 +11847,41 @@ export class TypeChecker {
    * A REFERENCE TO initial value other than REF(x) or NULL would copy into the
    * reference, not bind it. True when refused.
    */
+  /**
+   * `REF= x` is refused on a declaration that is no REFERENCE TO; on a TYPE
+   * alias of one, `REF= x` and `:= x` of a variable bind as `:= REF(x)` (the
+   * builder does so for a direct REFERENCE TO). True when refused.
+   */
+  private bindReferenceInitializer(
+    decl: VarDeclaration,
+    referenceTo: boolean,
+  ): boolean {
+    const value = decl.initialValue;
+    if (value === undefined) return false;
+    if (decl.refAssign === true && !referenceTo) {
+      this.addError(
+        `REF= binds only a REFERENCE TO; '${(decl.names[0] ?? "").toUpperCase()}' is not one`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    if (
+      referenceTo &&
+      value.kind !== "RefExpression" &&
+      (decl.refAssign === true ||
+        (value.kind === "VariableExpression" && value.typedLiteral !== true))
+    ) {
+      decl.initialValue = {
+        kind: "RefExpression",
+        sourceSpan: value.sourceSpan,
+        operand: value,
+      };
+    }
+    return false;
+  }
+
   private refuseReferenceToValue(decl: VarDeclaration): boolean {
     const value = decl.initialValue;
     if (
@@ -11848,7 +11892,7 @@ export class TypeChecker {
       return false;
     }
     this.addError(
-      `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}' is bound by its initial value only with REF(x); use REF(x)`,
+      `REFERENCE TO '${(decl.names[0] ?? "").toUpperCase()}' is bound by its initial value only to a variable: REF= x, := x or := REF(x)`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
@@ -11972,11 +12016,20 @@ export class TypeChecker {
       ...ast.configurations.flatMap((c) => c.varBlocks),
     ]) {
       for (const decl of block.declarations) {
-        if (
+        const referenceTo =
           decl.type.referenceKind === "reference_to" ||
-          this.isReferenceToAlias(decl.type)
-        ) {
-          this.refuseReferenceToValue(decl);
+          this.isReferenceToAlias(decl.type);
+        if (this.bindReferenceInitializer(decl, referenceTo)) continue;
+        if (referenceTo) {
+          if (decl.initialValue?.kind === "RefExpression") {
+            this.checkReferenceToInitializer(
+              decl,
+              decl.initialValue,
+              this.symbolTables.globalScope,
+            );
+          } else {
+            this.refuseReferenceToValue(decl);
+          }
           continue;
         }
         const shape = this.aliasExpandedShape(
