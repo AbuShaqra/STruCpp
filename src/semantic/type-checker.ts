@@ -7765,6 +7765,7 @@ export class TypeChecker {
       );
       if (this.strict) this.checkStrictConversionArgument(expr, scope);
       this.checkConversionArgument(expr, scope);
+      this.refuseArrayConversion(expr, scope);
       this.checkAddressConversion(expr, scope);
     }
 
@@ -17844,7 +17845,10 @@ export class TypeChecker {
         const t = (to as ElementaryType).name.toUpperCase();
         const v = (from as ElementaryType).name.toUpperCase();
         if (!strictIsExactWidening(v, t)) {
-          this.addStrictError(strictConversionMessage(v, t), value);
+          this.addStrictError(
+            `Implicit conversion of each element from ${v} to ${t} is not allowed; convert each element with ${conversionFunctionFor(v, t)}`,
+            value,
+          );
         }
       } else {
         this.validateAssignment(to, from, target, value);
@@ -22707,6 +22711,44 @@ export class TypeChecker {
    * FUNCTION, a method of this POU, an FB instance or PROGRAM, a dotted
    * method call) or a library function.
    */
+  /**
+   * `DINT_TO_INT(a)` or `TO_LINT(a)` of an ARRAY: a conversion takes one
+   * value, and did not build. An error in every mode.
+   */
+  private refuseArrayConversion(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const upper = expr.functionName.toUpperCase();
+    if (
+      this.stdRegistry?.resolveConversion(upper) === undefined &&
+      !/^TO_\w+$/.test(upper)
+    ) {
+      return;
+    }
+    if (!this.isStandardFunctionCall(expr, scope)) return;
+    const arg = stripEnEno(expr.arguments)[0];
+    if (arg === undefined) return;
+    const type = this.resolveExprType(arg.value, scope);
+    const named =
+      type?.typeKind === "elementary"
+        ? (type as ElementaryType).name.toUpperCase()
+        : "";
+    const base = named === "" ? "" : this.aliasBase(named).toUpperCase();
+    const array =
+      type?.typeKind === "array" ||
+      /^__(INLINE_ARRAY_|VLA_)/.test(base) ||
+      this.ast?.types.find((t) => t.name.toUpperCase() === base)?.definition
+        .kind === "ArrayDefinition";
+    if (!array) return;
+    this.addError(
+      `Argument 'IN' of '${upper}' is an ARRAY: a conversion takes one value; convert each element`,
+      arg.value.sourceSpan.startLine,
+      arg.value.sourceSpan.startCol,
+      arg.value.sourceSpan.file,
+    );
+  }
+
   private isStandardFunctionCall(
     expr: FunctionCallExpression,
     scope: Scope,

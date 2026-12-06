@@ -187,9 +187,13 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
-    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
-    it runs right is untested.
+  - **Item 32 (branch `bugfix/s20-array-conversion`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
+    failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
+    in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
+    conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
+    "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
+    (was the scalar hint). Default mode unchanged: a warning, each element narrowed. Test
+    `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Item 33 (open, found by item 14; predates it):** `xw - ADR(y)` (`xw : __XWORD`), a difference of two addresses,
     is refused ("An address can only be offset by + or - an integer"), though `ADR(x) - ADR(y)` is accepted.
   - **Item 34 (open, found by item 14's review; predates it):** `xw * 2`, `xw MOD 4` and `10 - xw` (`xw : __XWORD`)
