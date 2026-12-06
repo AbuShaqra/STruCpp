@@ -220,8 +220,6 @@ This file is the summary; that file is the detail.
     `widenMuxInputs`): by ULINT, `MAX(xw * 2, l)` compared unsigned and gave -5 for 14 (review). Values unchanged.
     Test `tests/integration/s20-xword-arith-e2e.test.ts`. Left (review, not regressions): `10 - mx` through an alias
     of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
-  - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
-    compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
   - **Item 35 merged (#316, `cc3688b`):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
     compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
     error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
@@ -337,6 +335,17 @@ This file is the summary; that file is the detail.
     library base method's named arguments (`GR(zz := 1)` compiled and dropped `zz`), and a method hides a global of
     its name there, not a local (it skipped the check whenever any variable had the name, in-unit too). Test
     `tests/integration/s20-lib-method-vs-global-e2e.test.ts` (2 cases).
+  - **Item 46 (fixed on `bugfix/s20-unsigned-minmax`, not merged):** MIN, MAX and LIMIT of an unsigned operand of 32
+    bits or more, or a bit string, beside a signed operand no wider compare unsigned in the C++ (`MAX(ud, d)` with
+    `ud := 14`, `d := -5` gave 4294967291; `MAX(w, i)` of WORD and INT gave 65531), wider than the ULINT case first
+    recorded. Values unchanged; `checkMixedSignSelection` (`src/semantic/type-checker.ts`) warns on a signed variable
+    (an error under --strict) and refuses a negative constant beside ULINT or LWORD (always wrong; beside UDINT it
+    gives the right value). A signed operand written before a bit string of its width is compared signed and is left
+    alone, as is an `__XWORD` product balanced by its old type (item 34). Test
+    `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
+    exactly where the value is wrong (66: 60 warnings, 6 errors).
+  - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
+    `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
   - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
     `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
     (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
