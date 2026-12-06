@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ed17749` (S20 item 46, #330); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `28a2e45` (S20 item 49, #336); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -164,9 +164,13 @@ This file is the summary; that file is the detail.
     `formatVersion: 2` (user decision, 2026-12-06: bump only those), so an older compiler, which accepts only 1,
     refuses it instead of reading `Sqrt` as `SQRT_` and printing a wrong value; the loader accepts 1 and 2. The
     bundled `.stlib`s are byte-identical. Test `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
-  - **Item 49 (open, found by item 36's review; predates it):** two independent libraries still collide: x declares
-    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y, not a dependency of x, declares `Sqrt__`; the program fails g++
-    "redefinition of `SQRT__`" with no "cannot share one C++ name" diagnostic. Before item 36 it was `SQRT_`.
+  - **Item 49 merged (#336, `28a2e45`):** two independent libraries collided: x declares
+    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y declares `Sqrt__`; a program needing both failed g++
+    "redefinition of `SQRT__`" with no diagnostic. `shakeLibraryChunks` (`src/index.ts`) now groups the reachable
+    chunks by emitted C++ name (a global's manifest `cppName`), so it is refused: "'SQRT' of library 'x' and
+    'SQRT__' of library 'y' are both 'SQRT__' in C++, and this program needs each: they cannot share one C++ name".
+    A program needing one library's globals builds and runs, as tree-shaking leaves the other out. Test
+    `tests/integration/s20-lib-global-clash-e2e.test.ts`.
   - **Item 50 (fixed on `bugfix/s20-test-lib-global`, not merged):** `--test` spelled a library global by its declared
     name: `ASSERT_EQ(Sqrt, 4)` emitted `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded
     function type"). The names were in `globalCppNamesOf`, but the test code generator has no symbol tables, so
@@ -247,13 +251,25 @@ This file is the summary; that file is the detail.
     a name the scope declares (a method local `rf`) hides it. Plain inherited reads and writes (`ri := 5`) already
     built and are unchanged. A library base's reference is named upper-case in its fault (`RF`, as item 20's
     library globals). Test `tests/integration/s20-inherited-ref-property-e2e.test.ts` ("1223", unit and library).
-  - **Item 47 (open, found by item 35's review; predates it):** a pointer compared with a REAL still reaches g++
-    ("no match for 'operator=='") when the pointer comes from a call or property (`GetP(ADR(x)) = 1.5`,
-    `f.GetP() = 1.5`, `f.PP = 1.5`: the checker types the operand as its pointee), when the value is a SEL, MUX or
-    LIMIT of REALs (typed ANY at that point), and for `THIS = 1.5` and `p * 2 = 1.5`.
-  - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
-    `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
-    inherited reference alike; `rf.P` without THIS builds.
+  - **Item 47 merged (#332, `b0c0aa8`):** a pointer compared with a REAL, STRING
+    or BOOL reached g++ ("no match for 'operator=='") when it came from a call or property (`GetP(ADR(x)) = 1.5`,
+    `f.GetP() = 1.5`, `f.PP = 1.5`: the checker typed the operand as its pointee), from `SEL(c, p, p)` or `MUX`,
+    from pointer arithmetic (`p * 2 = 1.5`, `p + 1 = r`), or was `THIS = 1.5`. `refuseAddressComparedWithValue`
+    (`type-checker.ts`) now asks `isPointerValued`: a FUNCTION or METHOD result type, a member or PROPERTY reached
+    through `memberOrPropertyLookup`, `THIS`, and `+ - * / MOD` of a pointer. A SEL/MUX/LIMIT of REALs beside a
+    pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
+    Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
+    (item 58).
+  - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
+    `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
+    `THIS` beside a REAL, STRING or BOOL.
+  - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
+    `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
+    inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
+    `detectPropertyWrite` and `generateVariableExpression` now pass a `REFERENCE TO` member to `refTarget`
+    (`strucpp::iec_ref(this->RF, "rf", …)`) before the next step. `memberReferenceKind` (`codegen.ts`) walks a block
+    and its bases, in-unit or library; item 37's `inheritedReferenceKind` now calls it. Test
+    `tests/integration/s20-this-ref-property-e2e.test.ts` (in-unit and library base).
   - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
     fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
     builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;

@@ -345,8 +345,16 @@ function shakeLibraryChunks(
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
-  /** A name declared by more than one library that the program needs from each. */
-  clashes: Array<{ name: string; libraries: string[] }>;
+  /**
+   * A name declared by more than one library that the program needs from
+   * each; `declared` and `cppName` when different names share one C++ name.
+   */
+  clashes: Array<{
+    name: string;
+    libraries: string[];
+    declared?: string[];
+    cppName?: string;
+  }>;
 } {
   const conflicts: ShadowConflict[] = [];
 
@@ -519,17 +527,38 @@ function shakeLibraryChunks(
     set.add(name);
   }
 
-  // A chunk name reachable in two libraries: one C++ name for both
-  const owners = new Map<string, string[]>();
+  // A global emitted under its recorded `cppName` (`Sqrt` as `SQRT__`)
+  const globalCppName = new Map<string, string>();
+  for (const archive of archives) {
+    for (const g of archive.manifest.globals ?? []) {
+      if (g.cppName === undefined) continue;
+      globalCppName.set(
+        `${archive.manifest.name}:${g.name.toUpperCase()}`,
+        g.cppName.toUpperCase(),
+      );
+    }
+  }
+  // A C++ name reachable in two libraries: one definition for both
+  const owners = new Map<string, Array<{ library: string; name: string }>>();
   for (const [lib, names] of byLibrary) {
     for (const name of names) {
       const upper = name.toUpperCase();
-      owners.set(upper, [...(owners.get(upper) ?? []), lib]);
+      const emitted = globalCppName.get(`${lib}:${upper}`) ?? upper;
+      owners.set(emitted, [
+        ...(owners.get(emitted) ?? []),
+        { library: lib, name: upper },
+      ]);
     }
   }
   const clashes = [...owners]
-    .filter(([, libs]) => libs.length > 1)
-    .map(([name, libs]) => ({ name, libraries: libs }));
+    .filter(([, decls]) => decls.length > 1)
+    .map(([cppName, decls]) => ({
+      name: decls[0]!.name,
+      libraries: decls.map((d) => d.library),
+      ...(decls.some((d) => d.name !== cppName)
+        ? { declared: decls.map((d) => d.name), cppName }
+        : {}),
+    }));
 
   return { byLibrary, conflicts, clashes };
 }
@@ -612,8 +641,11 @@ function libraryShadowErrors(
     userDeclaredNames(ast, archives),
   ).clashes.map((c) => ({
     message:
-      `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
-      `and this program needs each one's: they cannot share one C++ name`,
+      c.declared !== undefined && c.cppName !== undefined
+        ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
+          `are both '${c.cppName}' in C++, and this program needs each: they cannot share one C++ name`
+        : `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
+          `and this program needs each one's: they cannot share one C++ name`,
     line: 0,
     column: 0,
     severity: "error" as const,

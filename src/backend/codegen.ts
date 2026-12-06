@@ -10220,6 +10220,13 @@ export class CodeGenerator {
             result = `(*${result})`;
           }
           if (!isLast) {
+            // `THIS.rf.P`, `THIS.rf.v`: past a REFERENCE TO member, the object it is bound to
+            if (
+              this.memberReferenceKind(currentType, field.toUpperCase()) ===
+              "reference_to"
+            ) {
+              result = this.refTarget(result, field, expr);
+            }
             currentType = fieldType;
           }
         }
@@ -10264,6 +10271,13 @@ export class CodeGenerator {
             result = `(*${result})`;
           }
           if (!isLast) {
+            // `THIS.rf.P`, `THIS.rf.v`: past a REFERENCE TO member, the object it is bound to
+            if (
+              this.memberReferenceKind(currentType, field.toUpperCase()) ===
+              "reference_to"
+            ) {
+              result = this.refTarget(result, field, expr);
+            }
             currentType = fieldType;
           }
         }
@@ -10783,9 +10797,24 @@ export class CodeGenerator {
   private inheritedReferenceKind(upper: string): ReferenceKind | undefined {
     if (this.currentFBName === undefined) return undefined;
     const own = this.currentFBName.toUpperCase();
-    let current = this.ast?.functionBlocks
-      .find((f) => f.name.toUpperCase() === own)
-      ?.extends?.toUpperCase();
+    return this.memberReferenceKind(
+      this.ast?.functionBlocks
+        .find((f) => f.name.toUpperCase() === own)
+        ?.extends?.toUpperCase(),
+      upper,
+    );
+  }
+
+  /**
+   * The reference kind of member `upper` as FB `owner` or a base of it
+   * declares it: an in-unit declaration, or a library block's recorded field
+   * shape. Undefined when no block of the chain declares it.
+   */
+  private memberReferenceKind(
+    owner: string | undefined,
+    upper: string,
+  ): ReferenceKind | undefined {
+    let current = owner?.toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
       const fb = this.ast?.functionBlocks.find(
@@ -14768,7 +14797,12 @@ export class CodeGenerator {
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
         const f = expr.fieldAccess[i]!;
         const ft = this.resolveMemberType(ct, f);
-        objectCode += (this.needsFieldMangling(f, ft, ct) ? `${f}_` : f) + ".";
+        const member = `${objectCode}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+        // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
+        objectCode =
+          (this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
+            ? this.refTarget(member, f, expr)
+            : member) + ".";
         ct = ft;
       }
     } else if (nameUpper === "SUPER" && this.currentFBExtends) {
@@ -14777,7 +14811,12 @@ export class CodeGenerator {
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
         const f = expr.fieldAccess[i]!;
         const ft = this.resolveMemberType(ct, f);
-        objectCode += (this.needsFieldMangling(f, ft, ct) ? `${f}_` : f) + ".";
+        const member = `${objectCode}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+        // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
+        objectCode =
+          (this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
+            ? this.refTarget(member, f, expr)
+            : member) + ".";
         ct = ft;
       }
     } else {
