@@ -85,6 +85,21 @@ END_TEST
 `,
 );
 
+const SETUP_ASSERT = write(
+  "setup-assert.test.st",
+  `SETUP
+VAR z, q : INT; END_VAR
+ASSERT_EQ(z, 1);
+END_SETUP
+TEARDOWN
+q := 10 / z;
+END_TEARDOWN
+TEST 'setup asserts'
+ASSERT_TRUE(TRUE);
+END_TEST
+`,
+);
+
 describe.skipIf(!hasGpp)("S20 item 15: a TEARDOWN fault after another", () => {
   it("keeps the body's fault first and lists TEARDOWN's after it", () => {
     const r = run([SOURCE, "--test", TESTS, "--json"]);
@@ -116,6 +131,17 @@ describe.skipIf(!hasGpp)("S20 item 15: a TEARDOWN fault after another", () => {
     ).toEqual([
       ["EXCEPTION", 3],
       ["EXCEPTION", 6],
+    ]);
+  });
+
+  it("runs TEARDOWN once after a failed SETUP assertion", () => {
+    const r = run([SOURCE, "--test", SETUP_ASSERT, "--json"]);
+    const report = JSON.parse(r.out) as Report;
+    expect(
+      report.files[0]!.tests[0]!.failures!.map((f) => [f.assertion, f.line]),
+    ).toEqual([
+      ["EXCEPTION", 6],
+      ["ASSERT_EQ", 3],
     ]);
   });
 
