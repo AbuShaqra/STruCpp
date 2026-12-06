@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `aeab7a6` (S20 item 48, #334); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `28a2e45` (S20 item 49, #336); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -164,7 +164,7 @@ This file is the summary; that file is the detail.
     `formatVersion: 2` (user decision, 2026-12-06: bump only those), so an older compiler, which accepts only 1,
     refuses it instead of reading `Sqrt` as `SQRT_` and printing a wrong value; the loader accepts 1 and 2. The
     bundled `.stlib`s are byte-identical. Test `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
-  - **Item 49 (fixed on `bugfix/s20-lib-global-clash`, not merged):** two independent libraries collided: x declares
+  - **Item 49 merged (#336, `28a2e45`):** two independent libraries collided: x declares
     `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y declares `Sqrt__`; a program needing both failed g++
     "redefinition of `SQRT__`" with no diagnostic. `shakeLibraryChunks` (`src/index.ts`) now groups the reachable
     chunks by emitted C++ name (a global's manifest `cppName`), so it is refused: "'SQRT' of library 'x' and
