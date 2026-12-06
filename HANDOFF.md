@@ -234,9 +234,14 @@ This file is the summary; that file is the detail.
     `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
     `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
     checks the scope only).
-  - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
-    library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
-    resolves the global, codegen the base member.
+  - **Item 38 (fixed on `bugfix/s20-lib-base-member-vs-global`, not merged):** with `VAR_GLOBAL pf : INT;` and
+    `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
+    'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
+    variables before the parent scope (`symbol-table.ts`: `Scope.setInheritedScope`, `lookupInheritedVariable`,
+    `SymbolTables.linkInheritedScopes`, called from `analyzer.ts` after FB registration; a library base gets a
+    synthesized scope of its inputs, outputs, inouts and locals). A `VAR PRIVATE` variable is not inherited
+    (`Scope.setPrivateNames`, a library member's `access`), so "'priv' is a PRIVATE variable of …" still fires.
+    Test `s20-base-member-vs-global-e2e.test.ts`.
   - **Item 18 merged (#294, `9ad6eb5`):** a CONFIGURATION `REFERENCE TO` global used through
     VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
     has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
