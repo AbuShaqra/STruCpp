@@ -10797,9 +10797,9 @@ export class CodeGenerator {
    */
   private scopeRefKind(upper: string): string | undefined {
     const key = upper.toUpperCase();
-    return this.currentScopeVarTypes.has(key)
-      ? this.currentScopeVarRefKinds.get(key)
-      : this.inheritedReferenceKind(key);
+    const own = this.currentScopeVarRefKinds.get(key);
+    if (own !== undefined || this.currentScopeVarTypes.has(key)) return own;
+    return this.inheritedReferenceKind(key);
   }
 
   /**
