@@ -123,7 +123,7 @@ variable:
 
 | Call | Purpose |
 |------|---------|
-| `set(ptr, bytes, size, flags, apply, lock)` | Force a variable; writes it now. `lock` (optional, used under `STRUCPP_THREADED`) is the `std::mutex` of the shared global the variable lives in. Returns `Ok`, `Full`, `TooLarge` or `BadArgument` |
+| `set(ptr, bytes, size, flags, apply, lock)` | Force a variable; writes it now. `lock` (optional, used under `STRUCPP_THREADED`) is the `std::recursive_mutex` of the shared global the variable lives in. Returns `Ok`, `Full`, `TooLarge` or `BadArgument` |
 | `set_bit(ptr, bit, value, flags, lock)` | Force bit `bit` (0..7, 0 the least significant) of the byte at `ptr`, a BIT member: only that bit is written, now and at every apply. The forced bits of one byte share one slot (`bytes[0]` values, `bytes[1]` mask) |
 | `clear_bit(ptr, bit)`, `read_bit(ptr, bit, &value)` | Stop forcing one bit (the slot is freed with its last bit); query a forced bit |
 | `clear(ptr)` / `clear_all()` | Stop forcing; the variable keeps its current value |

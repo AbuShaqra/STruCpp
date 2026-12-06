@@ -86,7 +86,7 @@ const STALE = `#include "iec_force.hpp"
 #include <mutex>
 #include <thread>
 using namespace strucpp;
-struct G { std::mutex m; int32_t v = 0; } g;
+struct G { std::recursive_mutex m; int32_t v = 0; } g;
 std::atomic<bool> stop{false};
 std::atomic<long> passes{0};
 int main() {
@@ -97,14 +97,14 @@ int main() {
     force::set(&g.v, &a, 4, force::FLAG_GLOBAL, nullptr, &g.m);
     force::set(&g.v, &b, 4, force::FLAG_GLOBAL, nullptr, &g.m);
     for (int k = 0; k < 20; ++k) {
-      std::lock_guard<std::mutex> l(g.m);
+      std::lock_guard<std::recursive_mutex> l(g.m);
       if (g.v == a) { staleReforce++; break; }
     }
     force::clear(&g.v);
-    { std::lock_guard<std::mutex> l(g.m); g.v = 999999; }
+    { std::lock_guard<std::recursive_mutex> l(g.m); g.v = 999999; }
     long p0 = passes.load();
     while (passes.load() < p0 + 2) {}
-    { std::lock_guard<std::mutex> l(g.m); if (g.v != 999999) staleUnforce++; }
+    { std::lock_guard<std::recursive_mutex> l(g.m); if (g.v != 999999) staleUnforce++; }
   }
   stop = true;
   t.join();

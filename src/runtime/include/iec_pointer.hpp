@@ -56,6 +56,9 @@
 #include <string>
 #endif
 #include "iec_var.hpp"
+#ifdef STRUCPP_THREADED
+#include <mutex>
+#endif
 
 namespace strucpp {
 
@@ -449,6 +452,10 @@ public:
 
 private:
     pointer_type ptr_;
+#ifdef STRUCPP_THREADED
+    /** The lock of the shared global the target lives in (bind_shared), or null. */
+    std::recursive_mutex* lock_ = nullptr;
+#endif
 
 public:
     /**
@@ -484,7 +491,11 @@ public:
         : ptr_(other.is_null()
               ? nullptr
               : const_cast<target_type*>(
-                    static_cast<const target_type*>(&other.target()))) {}
+                    static_cast<const target_type*>(&other.target()))) {
+#ifdef STRUCPP_THREADED
+        lock_ = other.shared_lock();
+#endif
+    }
 
     template<typename U,
              typename std::enable_if<std::is_base_of<target_type, U>::value, int>::type = 0>
@@ -493,6 +504,9 @@ public:
             ? nullptr
             : const_cast<target_type*>(
                   static_cast<const target_type*>(&other.target()));
+#ifdef STRUCPP_THREADED
+        lock_ = other.shared_lock();
+#endif
     }
 
     template<typename U,
@@ -505,16 +519,55 @@ public:
     /**
      * Bind to a new variable (REF= operator)
      */
-    void bind(target_type& var) noexcept { ptr_ = &var; }
+    void bind(target_type& var) noexcept {
+        ptr_ = &var;
+#ifdef STRUCPP_THREADED
+        lock_ = nullptr;
+#endif
+    }
     /** Bind to a member inside a property getter, which C++ sees as const. */
     void bind(const target_type& var) noexcept {
         ptr_ = const_cast<target_type*>(&var);
+#ifdef STRUCPP_THREADED
+        lock_ = nullptr;
+#endif
     }
 
     /**
      * Bind to what another reference is bound to (REF= from a reference).
      */
-    void bind(const IEC_REFERENCE_TO& other) noexcept { ptr_ = other.ptr_; }
+    void bind(const IEC_REFERENCE_TO& other) noexcept {
+        ptr_ = other.ptr_;
+#ifdef STRUCPP_THREADED
+        lock_ = other.lock_;
+#endif
+    }
+
+#ifdef STRUCPP_THREADED
+    /** Bind to `var`, which lives in the shared global whose lock is `lock`. */
+    void bind_shared(target_type& var, std::recursive_mutex& lock) noexcept {
+        ptr_ = &var;
+        lock_ = &lock;
+    }
+
+    /** The lock of the shared global the target lives in, or null. */
+    std::recursive_mutex* shared_lock() const noexcept { return lock_; }
+#endif
+
+    /**
+     * Run `f` on a pointer to the target, under the lock of the shared global
+     * it lives in when it was bound by bind_shared. Returns what `f` returns.
+     */
+    template<typename F>
+    auto with_lock(F&& f) const -> decltype(f(static_cast<target_type*>(nullptr))) {
+#ifdef STRUCPP_THREADED
+        if (lock_ != nullptr) {
+            std::lock_guard<std::recursive_mutex> lg(*lock_);
+            return f(&bound());
+        }
+#endif
+        return f(&bound());
+    }
 
     /**
      * Check if the reference is unbound
