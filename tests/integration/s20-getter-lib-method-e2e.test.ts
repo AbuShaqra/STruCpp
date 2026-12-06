@@ -5,7 +5,7 @@
  * or writes a variable of its instance runs as a method of its own. Only an
  * in-unit base was looked at: through a library base, `P := GR(k := 4)` failed
  * g++ ("passing 'const D' as 'this' argument discards qualifiers"). Library
- * bases are now followed too, two levels deep. Built and run.
+ * bases are now followed too, to any depth. Built and run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
