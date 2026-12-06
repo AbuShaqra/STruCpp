@@ -2303,6 +2303,9 @@ export class SemanticAnalyzer {
       }
     }
 
+    // A base FB's members are in scope in the blocks that extend it
+    this.symbolTables.linkInheritedScopes(ast.functionBlocks);
+
     // Register interface declarations as types (so they can be used in IMPLEMENTS and var types)
     for (const ifaceDecl of ast.interfaces) {
       try {
