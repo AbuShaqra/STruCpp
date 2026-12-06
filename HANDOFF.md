@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-05)
 
-- **`development`:** last code change `a4d61a8` (S20 item 13, #284); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `5b815cb` (S20 item 14, #286); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -46,7 +46,7 @@ This file is the summary; that file is the detail.
   - **Item 13 merged (#284, `a4d61a8`):** the --strict implicit-conversion hint names `TO_<T>` when the
     source has no typed conversions (`__XWORD`; `conversionFunctionFor` in `std-function-registry.ts`), so
     `LWORD_TO_UDINT(ADR(x))` now says "use TO_LWORD"; elementary sources keep `<S>_TO_<T>`. Only the message changes.
-  - **Item 14 (branch `bugfix/s20-address-guard`):** an `__XWORD` plus or minus an integer is typed `__XWORD`
+  - **Item 14 merged (#286, `5b815cb`):** an `__XWORD` plus or minus an integer is typed `__XWORD`
     (`xwordOffsetType`; it was the integer's type), so `d := xw + 1;`, `d := ADD(ADR(x), 1) + 1;` are refused like a
     direct store and `u := ADD(ADR(x), 1) + 1;` (ULINT) is accepted. `TO_<T>`/`X_TO_Y` of an address into an integer
     narrower than 64 bits, REAL or CHAR/WCHAR warns, an error under iec-3 and --strict (user 2026-12-05, by card;
