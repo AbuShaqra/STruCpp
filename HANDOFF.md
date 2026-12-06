@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `2cec099` (S20 item 22, #302); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `ab711a4` (S20 items 33 and 34, #304); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -190,7 +190,7 @@ This file is the summary; that file is the detail.
   - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
     `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
     it runs right is untested.
-  - **Items 33 and 34 (branch `bugfix/s20-xword-arith`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
+  - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
     can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
     `__XWORD` term). `xw * n`, `xw / n`, `xw MOD n` and `n - xw` of an `__XWORD` variable were typed INT (`i := xw *
