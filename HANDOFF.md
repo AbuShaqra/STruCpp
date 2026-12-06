@@ -9,9 +9,9 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-05)
+## State (2026-12-06)
 
-- **`development`:** last code change `5b815cb` (S20 item 14, #286); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `03efe2f` (S20 item 15, #288); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -142,7 +142,7 @@ This file is the summary; that file is the detail.
     matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
     SEL involved; found by item 7's final check). The matrix checks only the
     verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
-  - **Item 15 (branch `bugfix/s20-teardown-fault`):** after a fault in SETUP or the body, TEARDOWN runs through
+  - **Item 15 merged (#288, `03efe2f`):** after a fault in SETUP or the body, TEARDOWN runs through
     `strucpp::teardown_after_fault` (`iec_test.hpp`): a fault of its own is recorded (`record_fault`, an EXCEPTION
     entry) and the first fault is rethrown and reported. The JSON runner now keeps the failure records on the
     exception path too, so a failed assertion followed by a TEARDOWN fault is no longer dropped (the fault that
