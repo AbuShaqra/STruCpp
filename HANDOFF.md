@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ed17749` (S20 item 46, #330); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `b0c0aa8` (S20 item 47, #332); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -244,7 +244,7 @@ This file is the summary; that file is the detail.
     a name the scope declares (a method local `rf`) hides it. Plain inherited reads and writes (`ri := 5`) already
     built and are unchanged. A library base's reference is named upper-case in its fault (`RF`, as item 20's
     library globals). Test `tests/integration/s20-inherited-ref-property-e2e.test.ts` ("1223", unit and library).
-  - **Item 47 (fixed on `bugfix/s20-pointer-compare-calls`, not merged):** a pointer compared with a REAL, STRING
+  - **Item 47 merged (#332, `b0c0aa8`):** a pointer compared with a REAL, STRING
     or BOOL reached g++ ("no match for 'operator=='") when it came from a call or property (`GetP(ADR(x)) = 1.5`,
     `f.GetP() = 1.5`, `f.PP = 1.5`: the checker typed the operand as its pointee), from `SEL(c, p, p)` or `MUX`,
     from pointer arithmetic (`p * 2 = 1.5`, `p + 1 = r`), or was `THIS = 1.5`. `refuseAddressComparedWithValue`
@@ -253,6 +253,9 @@ This file is the summary; that file is the detail.
     pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
     Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
     (item 58).
+  - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
+    `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
+    `THIS` beside a REAL, STRING or BOOL.
   - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike; `rf.P` without THIS builds.
