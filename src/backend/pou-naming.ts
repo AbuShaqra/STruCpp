@@ -375,14 +375,24 @@ export function ownCppNames(
     ...libraryCppNames.keys(),
     ...libraryCppNames.values(),
     ...own.map((d) => d.name.toUpperCase()),
+    // A PROGRAM or global named like the rename (`Div_`) takes it too
+    ...ast.programs.map((p) => p.name.toUpperCase()),
+    ...[
+      ...ast.globalVarBlocks,
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+    ].flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
   ]);
   const names = new Map<string, string>();
   for (const d of own) {
     const upper = d.name.toUpperCase();
     if (names.has(upper)) continue;
-    let cpp = RUNTIME_NAMESPACE_NAMES.has(upper) ? renamed(d.name) : d.name;
+    const runtime = RUNTIME_NAMESPACE_NAMES.has(upper);
+    let cpp = runtime ? renamed(d.name) : d.name;
     const library = libraryCppNames.get(cpp.toUpperCase());
-    if (library !== undefined && library !== upper) {
+    // `Div` → `Div_` must not take a name another declaration has (`Div_`)
+    if (runtime || (library !== undefined && library !== upper)) {
       while (taken.has(cpp.toUpperCase())) cpp += "_";
     }
     taken.add(cpp.toUpperCase());
@@ -399,8 +409,9 @@ const globalNamesByUnit = new WeakMap<
 
 /**
  * The C++ names of `ast`'s own globals whose C++ name a library declaration
- * of another name, or a library global, already has, by upper-cased name:
- * the name with more trailing underscores. `ownPous` are the C++ names
+ * of another name, or a library global, already has, or whose runtime rename
+ * (`Sqrt` → `Sqrt_`) another declaration has, by upper-cased name: the name
+ * with more trailing underscores. `ownPous` are the C++ names
  * {@link ownCppNames} gave. Recorded for {@link globalCppNamesOf}.
  */
 export function ownGlobalCppNames(
@@ -413,31 +424,33 @@ export function ownGlobalCppNames(
     ...ast.configurations.flatMap((c) => c.varBlocks),
   ].flatMap((b) => b.declarations.flatMap((d) => d.names));
   const names = new Map<string, string>();
-  if (libraryCppNames.size > 0) {
-    const taken = new Set<string>([
-      ...RUNTIME_NAMESPACE_NAMES,
-      ...libraryCppNames.keys(),
-      ...libraryCppNames.values(),
-      ...globals.map((g) => g.toUpperCase()),
-      ...[
-        ...ast.functions,
-        ...ast.functionBlocks,
-        ...ast.interfaces,
-        ...ast.types,
-      ].map((d) => d.name.toUpperCase()),
-      ...[...ownPous.values()].map((n) => n.toUpperCase()),
-    ]);
-    for (const g of globals) {
-      const upper = g.toUpperCase();
-      let cpp = RUNTIME_NAMESPACE_NAMES.has(upper) ? `${g}_` : g;
-      const library = libraryCppNames.get(cpp.toUpperCase());
-      if (library === undefined || library === upper || names.has(upper)) {
-        continue;
-      }
-      while (taken.has(cpp.toUpperCase())) cpp += "_";
-      taken.add(cpp.toUpperCase());
-      names.set(upper, cpp);
+  const taken = new Set<string>([
+    ...RUNTIME_NAMESPACE_NAMES,
+    ...libraryCppNames.keys(),
+    ...libraryCppNames.values(),
+    ...globals.map((g) => g.toUpperCase()),
+    ...[
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.interfaces,
+      ...ast.types,
+    ].map((d) => d.name.toUpperCase()),
+    ...[...ownPous.values()].map((n) => n.toUpperCase()),
+  ]);
+  for (const g of globals) {
+    const upper = g.toUpperCase();
+    if (names.has(upper)) continue;
+    const runtime = RUNTIME_NAMESPACE_NAMES.has(upper);
+    let cpp = runtime ? `${g}_` : g;
+    const library = libraryCppNames.get(cpp.toUpperCase());
+    const libraryClash = library !== undefined && library !== upper;
+    // `Sqrt` → `Sqrt_` keeps that name unless another declaration has it
+    if (!libraryClash && !(runtime && taken.has(cpp.toUpperCase()))) {
+      continue;
     }
+    while (taken.has(cpp.toUpperCase())) cpp += "_";
+    taken.add(cpp.toUpperCase());
+    names.set(upper, cpp);
   }
   globalNamesByUnit.set(ast, names);
   return names;
