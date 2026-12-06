@@ -97,6 +97,7 @@ import {
   libraryDeclaredCppNames,
   ownCppNames,
   ownGlobalCppNames,
+  libraryGlobalCppNames,
   renameRuntimeCollidingPous,
 } from "./backend/pou-naming.js";
 import { withGlobalCppNames } from "./backend/global-naming.js";
@@ -1561,7 +1562,26 @@ function runPipeline(
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
-      ...lowerAccessorLocals(ast),
+      ...lowerAccessorLocals(ast, (upper) => {
+        for (const a of mergedOptions.libraries ?? []) {
+          const fb = a.manifest.functionBlocks.find(
+            (f) => f.name.toUpperCase() === upper,
+          );
+          if (fb === undefined) continue;
+          return {
+            members: [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...(fb.locals ?? []),
+              ...(fb.properties ?? []),
+            ].map((m) => m.name),
+            methods: (fb.methods ?? []).map((m) => m.name),
+            ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+          };
+        }
+        return undefined;
+      }),
       ...lowerSuperCallArguments(
         ast,
         (upper) => {
@@ -2151,13 +2171,21 @@ function generateCode(
   const opts = pipeline.mergedOptions;
   let own: ReadonlyMap<string, string> = new Map();
   let globalNames: ReadonlyMap<string, string> = new Map();
+  // A declaration whose C++ name a library declaration of another name has takes another.
+  const library = libraryDeclaredCppNames(pipeline.allArchives);
   if (opts.ownCppNames !== undefined) {
     own = new Map(Object.entries(opts.ownCppNames));
   } else if (opts.cppNamesAsDeclared !== true && !keepNames) {
-    // A declaration whose C++ name a library declaration of another name has takes another.
-    const library = libraryDeclaredCppNames(pipeline.allArchives);
     own = ownCppNames(ast, library);
-    globalNames = ownGlobalCppNames(ast, library, own);
+  }
+  // A library's globals too: `Sqrt` and `Sqrt_` must not both be `SQRT_`
+  if (!keepNames) {
+    globalNames = ownGlobalCppNames(
+      ast,
+      library,
+      own,
+      libraryGlobalCppNames(pipeline.allArchives),
+    );
   }
   const pouDisplayNames = keepNames
     ? new Map<string, string>()

@@ -133,17 +133,26 @@ END_PROGRAM
   });
 
   it("a METHOD or ACTION of the block named like a standard function may store a member", () => {
-    for (const callee of [
-      "METHOD CONCAT : STRING\nVAR_INPUT a : STRING; b : STRING; END_VAR\nm := 9; CONCAT := a;\nEND_METHOD",
-      "ACTION CONCAT:\nm := 9;\nEND_ACTION",
-    ]) {
+    for (const [callee, also] of [
+      [
+        "METHOD CONCAT : STRING\nVAR_INPUT a : STRING; b : STRING; END_VAR\nm := 9; CONCAT := a;\nEND_METHOD",
+        [],
+      ],
+      // An ACTION has no value either (S20 item 42): the C++ build failed
+      [
+        "ACTION CONCAT:\nm := 9;\nEND_ACTION",
+        ["ACTION 'CONCAT' returns no value: call it as a statement"],
+      ],
+    ] as const) {
       const source = FB("s := CONCAT('a', 'b');").replace(
         "END_FUNCTION_BLOCK",
         `${callee}\nEND_FUNCTION_BLOCK`,
       );
       expect(
-        diags(source, opts).errors.map((e) => e.replace(/^\d+: /, "")),
-      ).toEqual([refused]);
+        diags(source, opts)
+          .errors.map((e) => e.replace(/^\d+: /, ""))
+          .sort(),
+      ).toEqual([refused, ...also].sort());
     }
   });
 

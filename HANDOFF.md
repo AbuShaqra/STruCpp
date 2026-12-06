@@ -11,8 +11,8 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ab711a4` (S20 items 33 and 34, #304); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
-  0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
+- **`development`:** last code change `f3a4238` (S20 item 45, #328); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+  earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -154,9 +154,22 @@ This file is the summary; that file is the detail.
     `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
     FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
     failed g++; both calls of `Div`/`Div_` named `DIV_`.
-  - **Item 36 (open, found by item 16's review; predates it):** under `--compile-lib`, library globals `Sqrt` and
-    `Sqrt_` both emit `SQRT_` (manifest `{"name":"SQRT","cppName":"SQRT_"}`); `index.ts` skips `ownGlobalCppNames`
-    when `opts.ownCppNames` is set (the library recompile), so a program built with `-L` fails g++.
+  - **Item 36 merged (#318, `1ab6320`):** under `--compile-lib`, library globals `Sqrt`
+    and `Sqrt_` both emitted `SQRT_` (g++ "redefinition of 'strucpp::IEC_INT strucpp::SQRT_'" in the program): the
+    library compile (`cppNamesAsDeclared`) never ran `ownGlobalCppNames`, and the manifest hard-coded `${name}_`.
+    Now `index.ts` runs `ownGlobalCppNames` on every compile that renames (not `keepNames`); the manifest records
+    the emitted name (`globalManifestCppName`, `SQRT` → `SQRT__`); and a program reads a library global through
+    its recorded name (`libraryGlobalCppNames`, `pou-naming.ts`, passed into `ownGlobalCppNames`). An archive built
+    before keeps working: its `SQRT_` equals the default rule. An archive with such a renamed global is written as
+    `formatVersion: 2` (user decision, 2026-12-06: bump only those), so an older compiler, which accepts only 1,
+    refuses it instead of reading `Sqrt` as `SQRT_` and printing a wrong value; the loader accepts 1 and 2. The
+    bundled `.stlib`s are byte-identical. Test `tests/integration/s20-lib-global-names-e2e.test.ts` ("51 410").
+  - **Item 49 (open, found by item 36's review; predates it):** two independent libraries still collide: x declares
+    `Sqrt` and `Sqrt_` (x's `Sqrt` is `SQRT__`), y, not a dependency of x, declares `Sqrt__`; the program fails g++
+    "redefinition of `SQRT__`" with no "cannot share one C++ name" diagnostic. Before item 36 it was `SQRT_`.
+  - **Item 50 (open, found by item 36's review; predates it):** `--test` spells a library global by its declared name:
+    `ASSERT_EQ(Sqrt, 4)` emits `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded function
+    type"). `test-main-gen` uses `globalCppNamesOf`, which does not cover library globals in TEST bodies.
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
@@ -187,9 +200,16 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 32 (open, found by item 13's review; predates it):** an array assignment `x := a` (`x : ARRAY[*] OF INT`,
-    `a : ARRAY OF DINT`) under --strict hints the scalar `DINT_TO_INT`, and `x := DINT_TO_INT(a);` compiles; whether
-    it runs right is untested.
+  - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
+    failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
+    in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
+    conversion takes one value; convert each element". Under --strict, `x := a` into an `ARRAY[*] OF INT` now says
+    "Implicit conversion of each element from DINT to INT is not allowed; convert each element with DINT_TO_INT"
+    (was the scalar hint). Default mode unchanged: a warning, each element narrowed (its text still the scalar
+    one). A name that is both a source enumeration's value and a library ARRAY global is the value there
+    (`TO_INT(GA)`, `library-types-e2e`), so it is not refused. From review: also through `p^` and of a library ARRAY type (`isArrayValue`/`isArrayTypeName`); a call
+    with a wrong argument count gets no second error. Found beside it, open: `i := MOVE(a)` of an ARRAY into an INT
+    passes and fails g++ (item 45). Test `tests/integration/s20-array-conversion-e2e.test.ts`.
   - **Items 33 and 34 merged (#304, `ab711a4`):** `xw - ADR(y)` (`xw : __XWORD`) was refused ("An address
     can only be offset by + or - an integer") and, once allowed, failed g++; it is now a difference of two addresses
     as `ADR(x) - ADR(y)` is (`addressMisuse`, `refuseAddressArithmetic`, codegen `adrArithmetic` balance an
@@ -202,21 +222,51 @@ This file is the summary; that file is the detail.
     of __XWORD keeps no ULINT typing; `ADR(y) - xw + ADR(y) - ADR(y)` stays refused.
   - **Item 46 (open, found by item 34's review; predates it):** MIN, MAX and LIMIT of a ULINT beside a signed operand
     compare unsigned: `MAX(u, l)` (`u : ULINT := 14`, `l : LINT := -5`) gives -5, with only a narrowing warning.
-  - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
-    or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
+  - **Item 35 merged (#316, `cc3688b`):** a pointer or an address (`p`, `ADR(x)`, `REF(x)`)
+    compared with a REAL, STRING, CHAR, BOOL or a date/time failed g++ (`p > 'abc'` built and gave FALSE). Now an
+    error, "A pointer or an address cannot be compared with REAL; it compares only with another address or an
+    integer" (`refuseAddressComparedWithValue`, type-checker.ts). NULL passed to EQ..LE, MAX, MIN or LIMIT failed
+    g++ (no template takes `std::nullptr_t`); now "NULL is not an argument of 'EQ'; compare a pointer with NULL by =
+    or <>" (`refuseNullCompareArgument`). `MUX(0, NULL, NULL)` builds and stays allowed. From review: an own METHOD
+    named EQ, MAX or MOVE is no standard function here; a STRUCT or FB beside a pointer is refused too (it failed
+    g++); `p = b` (a POINTER TO variable and a BOOL variable) built, so it warns (an error under iec-3 and --strict),
+    while `ADR(x) = b` failed g++ and is an error; `EQ(p, NULL)` keeps its "expects ANY_ELEMENTARY" refusal. Test
+    `tests/integration/s20-pointer-compare-e2e.test.ts`.
   - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
     a library base's VAR of a library FB with PROPERTY `P`, emitted a field (g++ "'LIBFB' has no member named
     'P'"): codegen knew no type for a library base's members. `libraryBaseFieldType` (`codegen.ts`) walks the
     EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
     for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
     variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
-  - **Item 37 (open, found by item 17's review; predates it):** a property write through an inherited `REFERENCE TO`
-    FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`) emits `RF.set_P(7)`, g++
-    "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'"; an own or method-local reference is wrapped in
-    `iec_ref(...)`. Library or local base alike. `libraryFBLocalTypes` keeps no reference or array shape.
-  - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
-    library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
-    resolves the global, codegen the base member.
+  - **Item 37 merged (#310, `de7f55a`):** a property read or write through an
+    inherited `REFERENCE TO` FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`)
+    emitted `RF.set_P(7)` / `RF.get_P()`, g++ "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'". Now
+    `inheritedReferenceKind` (`codegen.ts`) walks the EXTENDS chain (in-unit bases, then a library base's
+    `libraryFBFieldTypeRefs`), used by `reachesThroughReference` and, for the write, `isPlainInheritedReference`;
+    a name the scope declares (a method local `rf`) hides it. Plain inherited reads and writes (`ri := 5`) already
+    built and are unchanged. A library base's reference is named upper-case in its fault (`RF`, as item 20's
+    library globals). Test `tests/integration/s20-inherited-ref-property-e2e.test.ts` ("1223", unit and library).
+  - **Item 47 (open, found by item 35's review; predates it):** a pointer compared with a REAL still reaches g++
+    ("no match for 'operator=='") when the pointer comes from a call or property (`GetP(ADR(x)) = 1.5`,
+    `f.GetP() = 1.5`, `f.PP = 1.5`: the checker types the operand as its pointee), when the value is a SEL, MUX or
+    LIMIT of REALs (typed ANY at that point), and for `THIS = 1.5` and `p * 2 = 1.5`.
+  - **Item 48 (open, found by item 37's work; predates it):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
+    `rf : REFERENCE TO LocFB` emit `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
+    inherited reference alike; `rf.P` without THIS builds.
+  - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
+    fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
+    builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
+    `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
+    `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
+    checks the scope only).
+  - **Item 38 merged (#312, `b552b7c`):** with `VAR_GLOBAL pf : INT;` and
+    `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
+    'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
+    variables before the parent scope (`symbol-table.ts`: `Scope.setInheritedScope`, `lookupInheritedVariable`,
+    `SymbolTables.linkInheritedScopes`, called from `analyzer.ts` after FB registration; a library base gets a
+    synthesized scope of its inputs, outputs, inouts and locals). A `VAR PRIVATE` variable is not inherited
+    (`Scope.setPrivateNames`, a library member's `access`), so "'priv' is a PRIVATE variable of …" still fires.
+    Test `s20-base-member-vs-global-e2e.test.ts`.
   - **Item 18 merged (#294, `9ad6eb5`):** a CONFIGURATION `REFERENCE TO` global used through
     VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
     has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
@@ -227,14 +277,58 @@ This file is the summary; that file is the detail.
     VAR_IN_OUT failed g++, and string functions on a `REFERENCE TO STRING` global passed the `GlobalVar` pointer to
     `iec_ref` (`renderInOutBound` and the plain string reference read). Test
     `tests/integration/s20-config-ref-global-e2e.test.ts` (3 cases).
-  - **Item 39 (open, found by item 18's review):** a `REFERENCE TO` global bound to another shared CONFIGURATION
-    global (`gr REF= s`, both globals) reaches `s` without `s`'s lock, while `s.a` takes it; `a := gr.q + gr.P`
-    reads the binding twice, so a rebind by another task between them mixes targets. Threaded builds only.
-    **Decided (user, 2026-12-06, by card):** lock the target — a shared reference records which shared global it
-    is bound to, each access through it takes that global's lock, and the binding is read once per statement.
-  - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
-    (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
-    (an FB reference names both).
+  - **Item 39 merged (#306, `e353954`):** a `REFERENCE TO` global bound to another
+    shared CONFIGURATION global (`gr REF= s`) reached `s` without `s`'s lock, and `x := gr.q + gr.a` read the
+    binding twice, so a rebind by another task mixed targets. **Decided (user, 2026-12-06, by card):** lock the
+    target. Runtime: `IEC_REFERENCE_TO` keeps the bound global's lock under STRUCPP_THREADED (`bind_shared`,
+    `with_lock`, copied by `bind(other)`, cleared by `bind(var)`); `iec_bind_shared` (`iec_global.hpp`),
+    `iec_ref_lock` / `iec_ref_read` / `iec_ref_store` (`iec_fault.hpp`). Codegen: REF= from a shared global emits
+    `iec_bind_shared`; a VAR_EXTERNAL reference not to an FB or INTERFACE is read and written through
+    `iec_ref_lock` (`isLockedSharedReference`, `lockedReferenceAccess`, `externalScalarStore`); a simple statement
+    that reaches a shared reference twice reads its binding once into `__grb_N` (`generateStatement`,
+    `sharedReferencesReadTwice`), and an index of its target that reads a shared global is read before the lock
+    (`__gri_N`, `sharedIndicesUnderLock`, innermost first, after the value where C++17 runs the value first, so
+    `gr.arr[n] := INCN()` still stores at the changed `n`): `gr.arr[gr2.a]` against `gr2.arr[gr.a]` in another task
+    deadlocked. A condition's such index (IF/WHILE/CASE/FOR) is read in a lambda before the lock. An
+    FB inside the target (`gr.f(k := 1)`, `ra[1]()`) is reached unlocked, in place; a whole-value store
+    (`gr := v`) goes through `iec_ref_store`; a subrange's reference binds as before (`iec_bind_shared` overload). A shared global's lock is now `std::recursive_mutex` (`iec_global.hpp`,
+    `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
+    threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
+    ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
+  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
+    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
+    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
+    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
+    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
+    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
+    (as `s.a := s.a + 1` does).
+  - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
+    takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
+    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
+    shared reference's target; a plain composite global needs the same.
+  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
+    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
+    through `rsr` is lost.
+  - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
+    POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
+    blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
+    main is a free function), and names a PROGRAM's members directly, internals included (`MAIN.m`, `MAIN.fa._x`,
+    `MAIN.fa.M()`; was "Cannot access members of program 'MAIN' directly"). C++: a test build (`isTestBuild`)
+    declares every method public (`generateMethodDeclarations`); other builds are unchanged. `MAIN` is one instance
+    for the run, state carried across tests as globals' is (user, 2026-12-06; TESTING.md): the header's
+    `__program_MAIN` when a POU reaches MAIN (program_methods), else `__test_program_MAIN` declared in the test main
+    (`reachProgramsFromTests`, `test-codegen.ts`); `p : MAIN` is unchanged. Analysis: `checkInstanceAccess` and
+    `checkTestMemberAccess` take a program root, a VAR_EXTERNAL of it is refused; the TypeChecker's test-body checks
+    (`testBody`) let same-project internals and properties through. A library block's non-public method is refused
+    at analysis (`checkTestLibraryMethodCall`). Tests: `tests/semantic/s20-test-private-access.test.ts`,
+    `tests/backend/s20-test-private-access-codegen.test.ts`, `tests/integration/s20-test-private-access-e2e.test.ts`.
+    Left (all predate it): a library PROPERTY's visibility is not in the manifest, so a test reads a PRIVATE one;
+    production `l.LPriv()` on a library block passes `--check` and fails g++ (as item 43 for a derived block);
+    `p.g` of a `p : MAIN` VAR_EXTERNAL and an unknown member `a.zz` in a test reach g++.
+  - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
+    VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
+    nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
+    (`s20-shared-ref-lock-e2e.test.ts`). A plain VAR_GLOBAL reference already named both.
   - **Item 19 merged (#296, `17730ec`):** a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
     value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`
@@ -254,13 +348,37 @@ This file is the summary; that file is the detail.
     exactly where the value is wrong (66: 60 warnings, 6 errors).
   - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
     `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
-  - **Items 41–44 (open, found by item 19's review; all predate it, in-unit bases alike unless said):** 41, a PROPERTY
-    getter calling a library base METHOD (`P := GR(k := 4)`) fails g++ "passing 'const D' as 'this' argument
-    discards qualifiers" (an in-unit base runs: library only); 42, a value-less METHOD or an ACTION used as a value
-    (`v := gr(k := 2)`) reaches g++ "no match for 'operator=' … and 'void'" (archives list ACTIONs as methods); 43, a
-    PRIVATE base METHOD called from a derived FB reaches g++ "is private within this context" (no access check); 44,
-    with a user `FUNCTION GR(z)` and a base METHOD `GR(k)`, the analyzer checks `GR(k := 5)` against the FUNCTION
-    ("missing required input: Z") while codegen calls the method (`GR(z := 5)` runs the method; library base only).
+  - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
+    `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
+    (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
+    `isStandardMove`), so both are refused as `i := a` is. Errors in every mode. A user FUNCTION MOVE is left alone.
+    Test `tests/integration/s20-move-array-scalar-e2e.test.ts`.
+  - **Item 41 merged (#320, `674c511`):** a PROPERTY getter calling a library base
+    METHOD (`P := GR(k := 4)`) failed g++ "passing 'const D' as 'this' argument discards qualifiers":
+    `getterChangesInstance` (`lower-accessor-locals.ts`) followed EXTENDS through in-unit FBs only, so the GET
+    stayed a const member. It now follows library bases too (`lowerAccessorLocals`' `libraryBase`, given by
+    `index.ts` from the manifests: inputs, outputs, inouts, locals, properties, methods, `extends`). Test
+    `s20-getter-lib-method-e2e.test.ts` ("7 11 3", library and one unit).
+  - **Item 43 merged (#324, `71de000`):** a derived FB calling its base's PRIVATE
+    METHOD as `Pm()`, `THIS.Pm()` or `SUPER.Pm()`, and a library block's PRIVATE or PROTECTED METHOD called on an
+    instance, reached g++ "is private/protected within this context". `checkDottedFunctionCallAccess`
+    (`src/semantic/analyzer.ts`) now checks bare, `THIS.` and `SUPER.` calls (a bare name a variable holds is
+    skipped), and `validateAccessModifiers` adds library blocks with their archive's method visibility. Errors in
+    every mode (g++ failed before). Test `tests/integration/s20-private-base-method-e2e.test.ts` (3 cases). Still
+    missed (review; fail g++ as before): a call inside an FB-call argument (`c(k := Pm())`, as `c(k := b.Pm())` was
+    before), a PROPERTY setter's body, and a library PRIVATE method through an array (`arr[0].Pm()`).
+  - **Items 42–44 (found by item 19's review; all predate it, in-unit bases alike unless said; 43 and 44 have their own entries):** 42
+    merged (#322, `6cb8f1f`): a METHOD without a result type or an ACTION called as a value
+    (`v := gr(k := 2)`, own, inherited, a library base's, `THIS.gr`, `inst.gr`) reached g++ "no match for
+    'operator=' … and 'void'"; the checker now refuses it, "METHOD 'GR' returns no value: call it as a statement"
+    (`refuseValuelessMethodCall`, `type-checker.ts`; an archive lists an ACTION as a METHOD, so it is named one). Its
+    review: a library METHOD through an array element or a pointer (`x := arr[0].Bump(k := 1)`, `p^.Bump(…)`) is
+    still missed (fails g++ as before); two tests that expected no error for an ACTION used as a value now expect it
+    (their source failed g++).
+  - **Item 44 merged (#326, `6701034`):** with a user `FUNCTION GR(z)` and a
+    library base block's `METHOD GR(k)`, the derived block's `GR(k := 5)` was checked against the FUNCTION ("missing
+    required input: Z") though codegen calls the method. `hasOwnMethod` (`src/semantic/analyzer.ts`) now sees a
+    library block's methods, as it saw an in-unit base's. Test `tests/integration/s20-function-vs-base-method-e2e.test.ts`.
   - **Item 20 merged (#298, `9d1d4aa`):** an unbound `REFERENCE TO` of a named global list faulted
     "Unbound REFERENCE TO gr" (it named `GVL_A__GR` when found; the C++ name now matches the ST name unless it
     clashes), and a plain read or write of a namespace-level `REFERENCE TO INT` global (`GVL_A.ri + 1`,
