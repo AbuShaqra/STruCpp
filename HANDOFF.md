@@ -209,10 +209,24 @@ This file is the summary; that file is the detail.
   - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
     library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
     resolves the global, codegen the base member.
-  - **Items 18–22 (open; found by item 5's work and reviews; all predate it):** 18, a CONFIGURATION `REFERENCE TO` global used
-    through VAR_EXTERNAL emits `with_lock(...)` on the reference (g++ "has no member named 'set_P'"), and `gr(...)`
-    there crashes ("Shared global … not yet supported"); 19, a library base's `METHOD GR : INT` beside a global
-    `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
+  - **Item 18 (branch `bugfix/s20-config-ref-global`):** a CONFIGURATION `REFERENCE TO` global used through
+    VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
+    has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
+    yet supported". Now the binding is read under the lock (`GR->read()`) and the bound object is reached through
+    `iec_ref` outside it (`codegen.ts`: the external read path, `compositeGlobalStore`, `generateFBInvocation`):
+    the lock guards the binding, not the object. Fixed beside it (review; all predated it): `ADR(gr)` gave the
+    address of the reference wrapper (`&(GR->value)`; `p^.q` read 0, not 7), `TakeIO(gr)` / `Bump(gr.q)` into a
+    VAR_IN_OUT failed g++, and string functions on a `REFERENCE TO STRING` global passed the `GlobalVar` pointer to
+    `iec_ref` (`renderInOutBound` and the plain string reference read). Test
+    `tests/integration/s20-config-ref-global-e2e.test.ts` (3 cases).
+  - **Item 39 (open, found by item 18's review):** a `REFERENCE TO` global bound to another shared CONFIGURATION
+    global (`gr REF= s`, both globals) reaches `s` without `s`'s lock, while `s.a` takes it; `a := gr.q + gr.P`
+    reads the binding twice, so a rebind by another task between them mixes targets. Threaded builds only.
+  - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
+    (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
+    (an FB reference names both).
+  - **Items 19–22 (open; found by item 5's work and reviews; all predate it):** 19, a library base's `METHOD GR : INT`
+    beside a global `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
     in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
     acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for
