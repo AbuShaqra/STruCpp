@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { compile } from '../../src/index.js';
+import { GENERATED_CXX_STD } from '../../src/backend/cxx-standard.js';
 import { parseTestFile } from '../../src/testing/test-parser.js';
 import { generateTestMain, buildPOUInfoFromAST } from '../../src/backend/test-main-gen.js';
 import { uppercaseSource } from '../../src/frontend/lexer.js';
@@ -27,7 +28,7 @@ export const RUNTIME_INCLUDE_PATH = path.resolve(__dirname, '../../src/runtime/i
  * compiler never builds. The runtime headers alone stay C++14-clean
  * (runtime-signatures.test.ts).
  */
-export const CXX_STD = 'c++17';
+export const CXX_STD = GENERATED_CXX_STD;
 
 /** Resolved path to the REPL support files (isocline, etc.) */
 export const REPL_PATH = path.resolve(__dirname, '../../src/runtime/repl');

@@ -246,10 +246,13 @@ This file is the summary; that file is the detail.
     acceptance unverified).
   - **Item 22 (branch `bugfix/s20-inline-vars`):** builds warned "inline variables are only available with
     -std=c++17" (globals, CONFIGURATION globals, shared PROGRAM instances, `__fb_init_segment…` are inline
-    variables). The target is now C++17 (decision below): `cli.ts` builds at `-std=c++17`, `CXX_STD` and the
-    hard-coded test flags follow, `integer-literal-exact-cpp` drops `-Wno-c++17-extensions`; README, CLI.md,
-    REPL.md, ARCHITECTURE.md, CLAUDE.md updated. `runtime-signatures.test.ts` still builds the runtime headers at
-    c++14. Test `tests/integration/s20-cpp17-target-e2e.test.ts` (-pedantic-errors at c++17, runs "23").
+    variables). The target is now C++17 (decision below): `GENERATED_CXX_STD` (`src/backend/cxx-standard.ts`)
+    sets both g++ calls in `cli.ts` and the tests' `CXX_STD`; hard-coded test flags follow, and
+    `integer-literal-exact-cpp` drops `-Wno-c++17-extensions`. README, CLI.md, REPL.md, ARCHITECTURE.md and
+    CLAUDE.md updated (the vscode-extension already built at c++17; the runtime's CMake too).
+    `runtime-signatures.test.ts` builds the runtime headers at `c++14 -pedantic-errors`. Test
+    `tests/integration/s20-cpp17-target-e2e.test.ts`: -pedantic at c++17 is clean and runs "23", and at c++14 the
+    only diagnostic is "inline variables", which guards the 14-safe rule.
 - **S18, S19 and R18's fork prerequisites are complete.** A–H merged (#241–#257); S19
   (#259) closed four follow-ups; R18 (#262) added `--test --json`, `--list-tests [--json]` and test-mode
   internal access. Reviewer rounds are required for every task and their follow-ups (see How work is done

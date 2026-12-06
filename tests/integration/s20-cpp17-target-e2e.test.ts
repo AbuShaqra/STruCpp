@@ -2,8 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * E2E: generated code is C++17 (its globals, CONFIGURATION globals, shared
- * PROGRAM instances and FB_init segments are inline variables). It builds
- * with -pedantic-errors at the standard the CLI uses, and runs.
+ * PROGRAM instances and FB_init segments are inline variables, its only C++17
+ * feature). It builds with -pedantic at the standard the CLI uses, and runs.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -12,9 +12,9 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
+import { GENERATED_CXX_STD } from "../../src/backend/cxx-standard.js";
 import {
   hasGpp,
-  CXX_STD,
   RUNTIME_INCLUDE_PATH,
   createPCH,
   compileAndRunStandalone,
@@ -54,27 +54,43 @@ describe.skipIf(!hasGpp)("S20 item 22: generated code targets C++17", () => {
   afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
   it("builds with -pedantic-errors at c++17 and runs", () => {
-    expect(CXX_STD).toBe("c++17");
-    const cli = fs.readFileSync(
-      path.resolve(__dirname, "../../src/node/cli.ts"),
-      "utf-8",
-    );
-    expect(cli.match(/"-std=c\+\+\d+"/g)).toEqual([
-      '"-std=c++17"',
-      '"-std=c++17"',
-    ]);
+    expect(GENERATED_CXX_STD).toBe("c++17");
     const result = compile(SOURCE, {
       headerFileName: "generated.hpp",
       features: ["+fb_init"],
     });
     expect(result.errors).toEqual([]);
-    expect(result.headerCode).toMatch(/^inline .*__fb_init_segment/m);
+    for (const decl of [
+      /^inline IEC_INT G = 5;$/m,
+      /^inline GlobalVar<IEC_INT> CG\{7\};$/m,
+      /^inline FB_A F\{\};$/m,
+      /^inline const bool __fb_init_segment\d+ = /m,
+    ]) {
+      expect(result.headerCode).toMatch(decl);
+    }
     fs.writeFileSync(path.join(tempDir, "generated.hpp"), result.headerCode);
     fs.writeFileSync(path.join(tempDir, "generated.cpp"), result.cppCode);
-    execSync(
-      `g++ -std=${CXX_STD} -pedantic-errors -fsyntax-only -I"${RUNTIME_INCLUDE_PATH}" -I"${tempDir}" "${path.join(tempDir, "generated.cpp")}" 2>&1`,
-      { encoding: "utf-8" },
-    );
+    const gpp = (std: string): string => {
+      try {
+        return execSync(
+          `g++ -std=${std} -pedantic -fsyntax-only -I"${RUNTIME_INCLUDE_PATH}" -I"${tempDir}" "${path.join(tempDir, "generated.cpp")}" 2>&1`,
+          { encoding: "utf-8" },
+        );
+      } catch (e) {
+        return String((e as { stdout?: unknown }).stdout ?? e);
+      }
+    };
+    expect(gpp(GENERATED_CXX_STD)).toBe("");
+    // At c++14 the only C++17 feature reported is the inline variable.
+    const diagnostics = gpp("c++14")
+      .split("\n")
+      .filter((l) => /(warning|error):/.test(l));
+    expect(diagnostics.length).toBeGreaterThan(0);
+    expect(
+      diagnostics.filter(
+        (l) => !l.includes("inline variables are only available with"),
+      ),
+    ).toEqual([]);
     const stdout = compileAndRunStandalone({
       tempDir,
       pchPath,
