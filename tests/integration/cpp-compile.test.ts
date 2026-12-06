@@ -1725,15 +1725,9 @@ int main() {
 
 /**
  * Pin the cross-sign-class semantics of the comparison templates in
- * iec_std_lib.hpp. C++ usual arithmetic conversions promote the signed
- * operand to unsigned when the unsigned operand is wider-or-equal — so
- * `EQ(IEC_UINT(0xFFFF), -1)` is TRUE because -1 wraps to 0xFFFF before
- * the compare. The templates intentionally don't insert a guard against
- * this: see the doc comment on `enable_if_two_elementary` for why.
- *
- * If anyone tightens the comparators (e.g. adds a `same-sign-class`
- * static_assert), these expectations flip and the change becomes a
- * deliberate one rather than a silent behavior shift.
+ * iec_std_lib.hpp: a signed and an unsigned integer compare by value
+ * (`iec_cmp_*`), so `EQ(IEC_UDINT(0xFFFFFFFFu), -1)` is FALSE, where C++'s
+ * usual arithmetic conversions would wrap -1 to 0xFFFFFFFF.
  */
 describeIfGpp('iec_std_lib comparison sign-class semantics', () => {
   let tempDir: string;
@@ -1750,11 +1744,8 @@ describeIfGpp('iec_std_lib comparison sign-class semantics', () => {
     }
   });
 
-  it('mixed-sign comparisons follow C++ usual arithmetic conversions', () => {
-    // Wrapping is only observable when the unsigned operand has rank >=
-    // int, since otherwise both sides promote up to int and the compare
-    // happens in signed land. Use UDINT (uint32_t) where the rank ties
-    // and the signed operand converts to unsigned.
+  it('mixed-sign comparisons compare by value', () => {
+    // UDINT (uint32_t) beside DINT: C++ would convert -1 to 0xFFFFFFFF.
     const mainCode = `
 int main() {
     using namespace strucpp;
@@ -1762,13 +1753,11 @@ int main() {
     IEC_DINT  neg_one = -1;
     IEC_UDINT zero_u = 0;
 
-    // -1 promotes to UDINT (uint32_t) = 0xFFFFFFFF, so EQ is TRUE.
+    // -1 is below every UDINT, so EQ is FALSE.
     std::cout << "eq_max_neg=" << static_cast<int>(EQ(u_max, neg_one)) << std::endl;
     std::cout << "ne_max_neg=" << static_cast<int>(NE(u_max, neg_one)) << std::endl;
 
-    // For (zero_u, -1): -1 -> 0xFFFFFFFF, so 0 < 0xFFFFFFFF -> LT is TRUE,
-    // 0 > 0xFFFFFFFF -> GT is FALSE. Counterintuitive vs. mathematical
-    // ordering, which is exactly the foot-gun the doc warns about.
+    // 0 > -1: GT is TRUE, LT is FALSE.
     std::cout << "lt_zero_neg=" << static_cast<int>(LT(zero_u, neg_one)) << std::endl;
     std::cout << "gt_zero_neg=" << static_cast<int>(GT(zero_u, neg_one)) << std::endl;
 
@@ -1788,11 +1777,11 @@ int main() {
       testName: 'cmp_sign_class',
       mainCode,
     });
-    // Wrapping cases (UDINT vs signed)
-    expect(stdout).toContain('eq_max_neg=1');
-    expect(stdout).toContain('ne_max_neg=0');
-    expect(stdout).toContain('lt_zero_neg=1');
-    expect(stdout).toContain('gt_zero_neg=0');
+    // UDINT vs signed, by value
+    expect(stdout).toContain('eq_max_neg=0');
+    expect(stdout).toContain('ne_max_neg=1');
+    expect(stdout).toContain('lt_zero_neg=0');
+    expect(stdout).toContain('gt_zero_neg=1');
     // Non-wrapping case (UINT vs INT — both promote to int)
     expect(stdout).toContain('eq_uint_neg=0');
   });

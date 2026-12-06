@@ -806,6 +806,39 @@ const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "NE",
 ]);
 
+/** The standard comparison functions, which the runtime evaluates by value. */
+const COMPARISON_STD_FUNCTIONS: ReadonlySet<string> = new Set([
+  "GT",
+  "GE",
+  "EQ",
+  "LE",
+  "LT",
+  "NE",
+]);
+
+/** The signed integers and the unsigned integers and bit strings above BOOL. */
+const SIGNED_INTEGER_NAMES = new Set(["SINT", "INT", "DINT", "LINT"]);
+const UNSIGNED_INTEGER_NAMES = new Set([
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
+/** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
+function mixesSign(a: string, b: string): boolean {
+  const ua = a.toUpperCase();
+  const ub = b.toUpperCase();
+  return (
+    (SIGNED_INTEGER_NAMES.has(ua) && UNSIGNED_INTEGER_NAMES.has(ub)) ||
+    (UNSIGNED_INTEGER_NAMES.has(ua) && SIGNED_INTEGER_NAMES.has(ub))
+  );
+}
+
 /** The runtime helper that computes +, - or * so that it wraps instead of overflowing. */
 const WRAPPING_ARITHMETIC: Readonly<Record<string, string>> = {
   "+": "iec_add",
@@ -11362,6 +11395,11 @@ export class CodeGenerator {
               (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
+      // An unsigned and a signed integer: compared by value in a wider signed type
+      if (expr.compareAs !== undefined) {
+        const t = `${expr.compareAs}_t`;
+        return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
+      }
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;
@@ -12970,6 +13008,14 @@ export class CodeGenerator {
     for (let i = 0; i < args.length && i < argExprs.length; i++) {
       if (literalIndices.includes(i)) continue;
       const t = argTypes[i];
+      // GT, GE, EQ, LE, LT and NE compare a signed and an unsigned integer by value
+      if (
+        t !== undefined &&
+        COMPARISON_STD_FUNCTIONS.has(name) &&
+        mixesSign(t, dominant)
+      ) {
+        continue;
+      }
       if (t && t !== dominant && this.canImplicitWiden(t, dominant)) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }

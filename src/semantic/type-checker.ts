@@ -4613,6 +4613,10 @@ export class TypeChecker {
       this.markAddressComparison(expr, scope);
       this.widenComparedConstants(expr, leftType, rightType);
     }
+    delete expr.compareAs;
+    if (COMPARISON_OPS.has(expr.operator)) {
+      this.checkMixedSignComparison(expr);
+    }
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
     if (
@@ -7922,6 +7926,7 @@ export class TypeChecker {
     this.checkBoundCall(expr, scope, false);
 
     this.checkMixedSignSelection(expr);
+    this.checkMixedSignCompareCall(expr);
 
     // SEL / MUX of values of one enumeration yield that enumeration.
     const selected = this.selectionEnumResult(expr);
@@ -21384,6 +21389,153 @@ export class TypeChecker {
       const message = `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
       const at = e.sourceSpan;
       if (constant(e) || this.strict || this.inOutErrors) {
+        this.addError(message, at.startLine, at.startCol, at.file);
+      } else {
+        this.addWarning(message, at.startLine, at.startCol, at.file);
+      }
+      return;
+    }
+  }
+
+  /** Comparisons already reported by {@link checkMixedSignComparison}. */
+  private mixedSignCompareReported = new WeakSet<Expression>();
+
+  /**
+   * Two compared operands mixing an unsigned integer of 32 bits or more
+   * (DWORD and LWORD among them) and a signed one no wider, or a negative
+   * constant: the unsigned type, the other operand's description and node.
+   */
+  private mixedSignPair(
+    a: Expression,
+    b: Expression,
+  ): { unsigned: string; signed: string; at: Expression } | undefined {
+    const nameOf = (e: Expression): string | undefined => {
+      const t = e.resolvedType;
+      return t?.typeKind === "elementary"
+        ? this.aliasBase(typeNameUtil(t)).toUpperCase()
+        : undefined;
+    };
+    const constant = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "LiteralExpression" ||
+        (inner.kind === "UnaryExpression" &&
+          unparenthesized(inner.operand).kind === "LiteralExpression")
+      );
+    };
+    const negative = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      if (inner.kind === "LiteralExpression") {
+        return typeof inner.value === "number" && inner.value < 0;
+      }
+      return (
+        inner.kind === "UnaryExpression" &&
+        inner.operator === "-" &&
+        unparenthesized(inner.operand).kind === "LiteralExpression"
+      );
+    };
+    // An __XWORD product balanced by its old type (xwordNumberBalance)
+    const balanced = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "BinaryExpression" &&
+        inner.xwordNumberBalance !== undefined
+      );
+    };
+    for (const [one, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      // An untyped constant expression (`SHL(1, 40)`) takes the other operand's type
+      if (
+        constant(one) ||
+        balanced(one) ||
+        this.untypedConstantKind(one) !== undefined
+      ) {
+        continue;
+      }
+      const unsigned = nameOf(one);
+      if (unsigned === undefined || (UNSIGNED_BITS[unsigned] ?? 0) < 32) {
+        continue;
+      }
+      if (constant(other)) {
+        return negative(other)
+          ? { unsigned, signed: "a negative constant", at: other }
+          : undefined;
+      }
+      if (balanced(other) || this.untypedConstantKind(other) !== undefined) {
+        return undefined;
+      }
+      const n = nameOf(other);
+      if (n === undefined || SIGNED_BITS[n] === undefined) return undefined;
+      if (SIGNED_BITS[n] > UNSIGNED_BITS[unsigned]!) return undefined;
+      return { unsigned, signed: `signed ${n}`, at: other };
+    }
+    return undefined;
+  }
+
+  /**
+   * A comparison operator of an unsigned integer of 32 bits or more and a
+   * signed one, or a negative constant: C++ compares them unsigned. Of 32
+   * bits, both are compared as LINT (`compareAs`), which gives the value, and
+   * it warns; of 64 bits no wider type holds both, so it warns. An error
+   * under --strict, and always for a negative constant beside 64 bits.
+   */
+  private checkMixedSignComparison(expr: BinaryExpression): void {
+    const pair = this.mixedSignPair(expr.left, expr.right);
+    if (pair === undefined) return;
+    const wide = UNSIGNED_BITS[pair.unsigned]! < 64;
+    if (wide) expr.compareAs = "LINT";
+    if (this.mixedSignCompareReported.has(expr)) return;
+    this.mixedSignCompareReported.add(expr);
+    const head = `'${expr.operator}' mixes unsigned ${pair.unsigned} and ${pair.signed}`;
+    const message = wide
+      ? `${head}: compared by value as LINT; convert one of them`
+      : `${head}: compared as unsigned, a negative value counts as a large ${pair.unsigned}; convert one of them`;
+    const at = pair.at.sourceSpan;
+    const negativeConstant = pair.signed === "a negative constant";
+    if ((!wide && negativeConstant) || this.strict || this.inOutErrors) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
+    }
+  }
+
+  /**
+   * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
+   * unsigned integer of 32 bits or more and a signed one: the runtime
+   * compares them by value, and it warns as the operators do (an error
+   * under --strict). A negative constant beside 64 bits is converted to the
+   * unsigned type before the call: always an error.
+   */
+  private checkMixedSignCompareCall(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (!["GT", "GE", "EQ", "LE", "LT", "NE"].includes(upper)) return;
+    if (
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return;
+    }
+    const args = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .map((a) => a.value);
+    for (let k = 0; k + 1 < args.length; k++) {
+      const pair = this.mixedSignPair(args[k]!, args[k + 1]!);
+      if (pair === undefined) continue;
+      if (this.mixedSignCompareReported.has(expr)) return;
+      this.mixedSignCompareReported.add(expr);
+      // A negative constant beside 64 bits is converted to the unsigned type
+      const converted =
+        pair.signed === "a negative constant" &&
+        UNSIGNED_BITS[pair.unsigned]! >= 64;
+      const head = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}`;
+      const message = converted
+        ? `${head}: compared as unsigned, a negative value counts as a large ${pair.unsigned}; convert one of them`
+        : `${head}: compared by value; convert one of them`;
+      const at = pair.at.sourceSpan;
+      if (converted || this.strict || this.inOutErrors) {
         this.addError(message, at.startLine, at.startCol, at.file);
       } else {
         this.addWarning(message, at.startLine, at.startCol, at.file);

@@ -865,6 +865,8 @@ export interface BinaryExpression extends TypedNode {
   xwordNumberBalance?: string;
   /** Set by the type checker on AND/OR/XOR of a signed and an unsigned integer: the type both are widened to. */
   computeAs?: string;
+  /** Set by the type checker on a comparison of a 32-bit unsigned integer and a signed one: the wider signed type both are compared in. */
+  compareAs?: string;
   /** Set by the type checker on an integer `**` stored as an integer: the integer type its exact power is computed in, not `pow`. */
   integerPower?: string;
   /** Set by the type checker on an integer `**` stored in a REAL or LREAL: a real power (`pow`), not folded as an integer. */
