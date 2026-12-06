@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `a4243c0` (S20 item 16, #290); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
+- **`development`:** last code change `2037ddc` (S20 item 17, #292); toolkit `dev` pins `8fccf71` (test codegen, #265) (TC Toolkit
   0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries `8fccf71`).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -196,6 +196,19 @@ This file is the summary; that file is the detail.
     are typed INT: into a DINT they truncate silently, into a ULINT "Cannot assign INT to ULINT".
   - **Item 35 (open, found by item 14's review; predates it):** the comparison operators take a pointer beside a REAL
     or STRING (`p = 1.5` fails g++; `p > 'abc'` builds and gives FALSE), and `EQ(NULL, 0)` fails g++.
+  - **Item 17 merged (#292, `2037ddc`):** `pf.P := 3` and `THIS.pf.P` in `D EXTENDS LibBase`, `pf`
+    a library base's VAR of a library FB with PROPERTY `P`, emitted a field (g++ "'LIBFB' has no member named
+    'P'"): codegen knew no type for a library base's members. `libraryBaseFieldType` (`codegen.ts`) walks the
+    EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
+    for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
+    variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
+  - **Item 37 (open, found by item 17's review; predates it):** a property write through an inherited `REFERENCE TO`
+    FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`) emits `RF.set_P(7)`, g++
+    "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'"; an own or method-local reference is wrapped in
+    `iec_ref(...)`. Library or local base alike. `libraryFBLocalTypes` keeps no reference or array shape.
+  - **Item 38 (open, found by item 17's review; predates it):** with `VAR_GLOBAL pf : INT;` and `pf : LibFB` in a
+    library base, `pf.P := 3` in a derived FB is refused ("A value of type 'INT' has no member 'P'"): the checker
+    resolves the global, codegen the base member.
   - **Item 18 (branch `bugfix/s20-config-ref-global`):** a CONFIGURATION `REFERENCE TO` global used through
     VAR_EXTERNAL applied `.set_P`, `.Q` and `.K =` to the reference inside `with_lock` (g++ "'IEC_REFERENCE_TO<FPT>'
     has no member named 'set_P'"), and `gr(k := 2)` threw "Shared global 'GR' is a function-block instance … not
@@ -212,10 +225,8 @@ This file is the summary; that file is the detail.
   - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
     (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
     (an FB reference names both).
-  - **Items 17 and 19–22 (open; found by item 5's work and reviews; all predate it):** 17, a PROPERTY of a library FB
-    reached through a library base's member (`pf.P := 3` in `D EXTENDS LibBase`, `d.pf.P` in a test) emits a
-    field, g++ "'LIBFB' has no member named 'P'" (near S3b 20d); 19, a library base's `METHOD GR : INT` beside a global
-    `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
+  - **Items 19–22 (open; found by item 5's work and reviews; all predate it):** 19, a library base's `METHOD GR : INT`
+    beside a global `gr : REFERENCE TO FPt` refuses `v := gr();` ("'gr' is a FUNCTION_BLOCK instance: its call has no value"; an
     in-unit base compiles); 20, the unbound-reference fault names `GVL_A__GR`, not `GVL_A.gr`; 21,
     `pr : REFERENCE TO Counter REF= g;` in a declaration is a parse error ("Symbol 'g' already defined"; TwinCAT
     acceptance unverified); 22, test builds warn "inline variables are only available with -std=c++17" for

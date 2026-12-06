@@ -1074,6 +1074,8 @@ export class CodeGenerator {
 
   /** Library FB field type map: "FBNAME.FIELDNAME" → type name (for field mangling in test codegen) */
   private libraryFBFieldTypes: Map<string, string> = new Map();
+  /** `FB.LOCAL` (upper case) → the type name of a library FB's VAR member. */
+  private libraryFBLocalTypes: Map<string, string> = new Map();
   /** `TYPE.FIELD` → field type name of a library STRUCT, for member chains (`s.f.M()`). */
   private libraryStructFieldTypes: Map<string, string> = new Map();
   /** Upper-cased names of the types library manifests declare. */
@@ -2301,6 +2303,12 @@ export class CodeGenerator {
                 ...fb.properties,
               ].map((m) => m.name.toUpperCase()),
             ),
+          );
+        }
+        for (const v of fb.locals ?? []) {
+          this.libraryFBLocalTypes.set(
+            `${fb.name.toUpperCase()}.${v.name.toUpperCase()}`,
+            v.type,
           );
         }
         // Its own members by upper-cased name, with the C++ name its archive records
@@ -14260,11 +14268,42 @@ export class CodeGenerator {
       const result = resolveFieldTypeUtil(typeName, memberName, this.ast);
       if (result) return result;
     }
-    // Fallback: check library FB field types, then library STRUCT fields
+    // Fallback: a field of a library FB or of a library base, then a library STRUCT field
     const key = `${typeName.toUpperCase()}.${memberName.toUpperCase()}`;
     return (
-      this.libraryFBFieldTypes.get(key) ?? this.libraryStructFieldTypes.get(key)
+      this.libraryBaseFieldType(typeName, memberName) ??
+      this.libraryStructFieldTypes.get(key)
     );
+  }
+
+  /**
+   * The type of field `member` that a library FB in the EXTENDS chain of
+   * `typeName` declares; local FBs on the chain are passed through.
+   */
+  private libraryBaseFieldType(
+    typeName: string,
+    member: string,
+  ): string | undefined {
+    const field = member.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const owner: string = current;
+      const local = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === owner,
+      );
+      if (local !== undefined) {
+        current = local.extends?.toUpperCase();
+        continue;
+      }
+      const key = `${owner}.${field}`;
+      const type =
+        this.libraryFBFieldTypes.get(key) ?? this.libraryFBLocalTypes.get(key);
+      if (type !== undefined) return type;
+      current = this.libraryFBExtends.get(owner);
+    }
+    return undefined;
   }
 
   /**
@@ -14929,7 +14968,7 @@ export class CodeGenerator {
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === base,
       );
-      if (!fb) return undefined;
+      if (!fb) return this.libraryBaseFieldType(base, upper);
       for (const block of fb.varBlocks) {
         for (const d of block.declarations) {
           if (d.names.some((n) => n.toUpperCase() === upper)) {
