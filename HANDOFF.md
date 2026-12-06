@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `cc3688b` (S20 item 35, #316); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `1ab6320` (S20 item 36, #318); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -154,7 +154,7 @@ This file is the summary; that file is the detail.
     `pou-naming.ts`; the global one ran only with a library loaded): `Div` beside `Div_` → `DIV__`, the same for an
     FB beside a TYPE, a global `Sqrt` beside `Sqrt_`, and a global or PROGRAM `Div_` beside a FUNCTION `Div`. All
     failed g++; both calls of `Div`/`Div_` named `DIV_`.
-  - **Item 36 (branch `bugfix/s20-lib-global-names`, not merged):** under `--compile-lib`, library globals `Sqrt`
+  - **Item 36 merged (#318, `1ab6320`):** under `--compile-lib`, library globals `Sqrt`
     and `Sqrt_` both emitted `SQRT_` (g++ "redefinition of 'strucpp::IEC_INT strucpp::SQRT_'" in the program): the
     library compile (`cppNamesAsDeclared`) never ran `ownGlobalCppNames`, and the manifest hard-coded `${name}_`.
     Now `index.ts` runs `ownGlobalCppNames` on every compile that renames (not `keepNames`); the manifest records
