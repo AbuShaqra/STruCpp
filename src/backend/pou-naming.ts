@@ -153,6 +153,31 @@ export function libraryDeclaredCppNames(
   return names;
 }
 
+/**
+ * The library globals whose recorded C++ name is not the one
+ * `globalCppName` would give (`Sqrt` as `Sqrt__` beside a global `Sqrt_`),
+ * by upper-cased name.
+ */
+export function libraryGlobalCppNames(
+  archives: readonly Pick<StlibArchive, "manifest">[],
+): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const archive of archives) {
+    for (const g of archive.manifest.globals ?? []) {
+      const upper = g.name.toUpperCase();
+      const rule = RUNTIME_NAMESPACE_NAMES.has(upper) ? `${g.name}_` : g.name;
+      if (
+        g.cppName !== undefined &&
+        g.cppName.toUpperCase() !== rule.toUpperCase() &&
+        !names.has(upper)
+      ) {
+        names.set(upper, g.cppName);
+      }
+    }
+  }
+  return names;
+}
+
 /** Manifest keys whose string value names a type. */
 const MANIFEST_TYPE_KEYS: ReadonlySet<string> = new Set([
   "type",
@@ -412,18 +437,25 @@ const globalNamesByUnit = new WeakMap<
  * of another name, or a library global, already has, or whose runtime rename
  * (`Sqrt` → `Sqrt_`) another declaration has, by upper-cased name: the name
  * with more trailing underscores. `ownPous` are the C++ names
- * {@link ownCppNames} gave. Recorded for {@link globalCppNamesOf}.
+ * {@link ownCppNames} gave. `libraryGlobals` (see {@link libraryGlobalCppNames})
+ * are included unless an own global of that name hides one. Recorded for
+ * {@link globalCppNamesOf}.
  */
 export function ownGlobalCppNames(
   ast: CompilationUnit,
   libraryCppNames: ReadonlyMap<string, string>,
   ownPous: ReadonlyMap<string, string>,
+  libraryGlobals: ReadonlyMap<string, string> = new Map(),
 ): ReadonlyMap<string, string> {
   const globals = [
     ...ast.globalVarBlocks,
     ...ast.configurations.flatMap((c) => c.varBlocks),
   ].flatMap((b) => b.declarations.flatMap((d) => d.names));
-  const names = new Map<string, string>();
+  // A library global under its recorded C++ name, unless an own global hides it
+  const own = new Set(globals.map((g) => g.toUpperCase()));
+  const names = new Map<string, string>(
+    [...libraryGlobals].filter(([upper]) => !own.has(upper)),
+  );
   const taken = new Set<string>([
     ...RUNTIME_NAMESPACE_NAMES,
     ...libraryCppNames.keys(),
