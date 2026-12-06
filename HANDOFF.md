@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `eb2b5fb` (S20 item 32, #308); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
+- **`development`:** last code change `de7f55a` (S20 item 37, #310); toolkit `dev` pins `22c26b0` (S20 items 1–22, 33, 34,
   39, 40; toolkit #101) (TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin).
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -217,7 +217,7 @@ This file is the summary; that file is the detail.
     EXTENDS chain into library FBs and reads their inputs, outputs, in-outs and now VARs (`libraryFBLocalTypes`),
     for `rootVariableType` and `resolveMemberType`. `d.pf.P` in a test stays refused ("'PF' is an internal
     variable"): a test reaches only same-project storage, never a library's (`testMemberOf`, by design).
-  - **Item 37 (branch `bugfix/s20-inherited-ref-property`, not merged):** a property read or write through an
+  - **Item 37 merged (#310, `de7f55a`):** a property read or write through an
     inherited `REFERENCE TO` FB member (`rf : REFERENCE TO LocFB` in base `Mid`; `rf.P := 7` in `D EXTENDS Mid`)
     emitted `RF.set_P(7)` / `RF.get_P()`, g++ "'IEC_REFERENCE_TO<LOCFB>' has no member named 'set_P'". Now
     `inheritedReferenceKind` (`codegen.ts`) walks the EXTENDS chain (in-unit bases, then a library base's
