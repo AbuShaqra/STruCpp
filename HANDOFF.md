@@ -238,9 +238,10 @@ This file is the summary; that file is the detail.
   - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Hoisting such indices before the lock would fix it.
-  - **Item 40 (open, found by item 18's review; predates it):** an unbound `REFERENCE TO INT` global read
-    (`x := ri + 1`) faults "Null reference dereference in REFERENCE TO", naming neither the reference nor the line
-    (an FB reference names both).
+  - **Item 40 (fixed by item 39's branch, not merged):** an unbound CONFIGURATION `REFERENCE TO INT` read through
+    VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
+    nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
+    (`s20-shared-ref-lock-e2e.test.ts`). A plain VAR_GLOBAL reference already named both.
   - **Item 19 merged (#296, `17730ec`):** a library base's `METHOD GR : INT` beside a global
     `gr : REFERENCE TO FPt` refused `v := gr();` in a derived FB ("'gr' is a FUNCTION_BLOCK instance: its call has no
     value"; an in-unit base compiled). The checker's `ownMethod` walked only in-unit bases; `libraryChainMethod`

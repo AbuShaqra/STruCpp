@@ -173,6 +173,43 @@ END_PROGRAM`);
       expect(out.trim()).toBe("0 20001");
     }, 300000);
 
+    it("names an unbound shared reference and its line in the fault (item 40)", () => {
+      const r = compile(
+        `CONFIGURATION C
+VAR_GLOBAL ri : REFERENCE TO INT; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P1 WITH T : P;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM P
+VAR_EXTERNAL ri : REFERENCE TO INT; END_VAR
+VAR x : INT; END_VAR
+x := ri + 1;
+END_PROGRAM`,
+        { headerFileName: "unbound.hpp" },
+      );
+      expect(r.errors).toEqual([]);
+      fs.writeFileSync(path.join(dir, "unbound.hpp"), r.headerCode);
+      fs.writeFileSync(path.join(dir, "unbound.cpp"), r.cppCode);
+      fs.writeFileSync(
+        path.join(dir, "unbound_main.cpp"),
+        `#include "unbound.hpp"\nstrucpp::Configuration_C g;\nint main() { g.P1.run(); return 0; }\n`,
+      );
+      const exe = path.join(dir, "unbound");
+      execSync(
+        `g++ -std=c++17 -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" "${path.join(dir, "unbound.cpp")}" ` +
+          `"${path.join(dir, "unbound_main.cpp")}" -o "${exe}" 2>&1`,
+      );
+      let output = "";
+      try {
+        execSync(`"${exe}" 2>&1`, { encoding: "utf-8", stdio: "pipe" });
+      } catch (e) {
+        output = String((e as { stdout?: string }).stdout);
+      }
+      expect(output).toMatch(/Unbound REFERENCE TO ri in P, line 11/);
+    }, 300000);
+
     it("builds and runs without STRUCPP_THREADED", () => {
       expect(build(false, false).trim()).toBe("0 20001");
     }, 300000);
