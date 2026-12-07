@@ -204,6 +204,9 @@ export interface LibraryPropertyEntry {
   get?: true;
   /** The property has a SET accessor. */
   set?: true;
+  /** Declared visibility when not PUBLIC. Optional, no format bump: absent
+   *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
+  visibility?: "PRIVATE" | "PROTECTED";
 }
 
 /**

@@ -9014,7 +9014,7 @@ export class SemanticAnalyzer {
         sourceAst,
       );
       this.walkTestStatementsForUndeclaredVars(testFile.setup.body, setupScope);
-      this.checkTestMemberAccess(testFile.setup.body, setupScope);
+      this.checkTestMemberAccess(testFile.setup.body, setupScope, sourceAst);
     }
 
     // Walk TEARDOWN body (runs in setup context)
@@ -9023,7 +9023,7 @@ export class SemanticAnalyzer {
         testFile.teardown.body,
         setupScope,
       );
-      this.checkTestMemberAccess(testFile.teardown.body, setupScope);
+      this.checkTestMemberAccess(testFile.teardown.body, setupScope, sourceAst);
     }
 
     const testRoots = [
@@ -9148,6 +9148,7 @@ export class SemanticAnalyzer {
       this.checkTestMemberAccess(
         tc.body,
         testScope,
+        sourceAst,
         testFile.setup?.body ?? [],
       );
       this.checkTestOutputBindings(tc.body, testScope, sourceAst);
@@ -9486,10 +9487,13 @@ export class SemanticAnalyzer {
    * rule as in a PROGRAM (inputs written, outputs read, PUBLIC sections; no
    * internal variable, in-out or VAR_EXTERNAL), except on the path to an
    * instance the test or its SETUP MOCKs; from the mock down the rule holds.
+   * A variable of a PROGRAM type (`p.x`) reaches its members as `MAIN.x`
+   * does, and an array element (`arr[1].x`) its element type's.
    */
   private checkTestMemberAccess(
     stmts: TestStatement[],
     scope: Scope,
+    sourceAst: CompilationUnit | undefined,
     inherited: readonly TestStatement[] = [],
   ): void {
     // The instances this test (or its SETUP) MOCKs, and the path to them, may be private.
@@ -9544,6 +9548,37 @@ export class SemanticAnalyzer {
         let first = 0;
         if (sym?.kind === "variable") {
           typeName = sym.declaration?.type?.name;
+          const program =
+            typeName === undefined
+              ? undefined
+              : this.symbolTables.globalScope.lookup(typeName);
+          if (program?.kind === "program") {
+            // `p.x` of `p : MAIN`: a member of that instance, as `MAIN.x`
+            const head = steps[0];
+            if (head?.kind !== "field") return;
+            const member = programMember(program.declaration, head.name);
+            const span = expr.sourceSpan;
+            if (member === undefined) {
+              this.addError(
+                `PROGRAM ${program.declaration.name} has no variable '${head.name}'`,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+              return;
+            }
+            if (member.blockType === "VAR_EXTERNAL") {
+              this.addError(
+                `'${head.name}' is a VAR_EXTERNAL of PROGRAM ${program.declaration.name}; a test names the global itself`,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+              return;
+            }
+            typeName = member.type;
+            first = 1;
+          }
         } else if (sym?.kind === "program") {
           // `MAIN.x`: any member of the program's one instance (checkInstanceAccess)
           const head = steps[0];
@@ -9555,7 +9590,14 @@ export class SemanticAnalyzer {
         }
         const path = [expr.name.toUpperCase()];
         for (const step of steps.slice(first)) {
-          if (step.kind !== "field" || typeName === undefined) return;
+          if (typeName === undefined || step.kind === "dereference") return;
+          if (step.kind === "subscript") {
+            // An element is no instance a MOCK names
+            if (sourceAst === undefined) return;
+            typeName = resolveArrayElementType(typeName, sourceAst);
+            path.push("[]");
+            continue;
+          }
           const fb = this.symbolTables.lookupFunctionBlock(typeName);
           if (fb === undefined) return;
           const found = testMemberOf(this.symbolTables, fb.name, step.name);
@@ -9595,8 +9637,21 @@ export class SemanticAnalyzer {
       });
     }
     for (const stmt of roots) {
-      walkAST(stmt, (node) => this.checkTestLibraryMethodCall(node, scope));
+      walkAST(stmt, (node) =>
+        this.checkTestLibraryMethodCall(node, scope, sourceAst),
+      );
     }
+    // Unknown members and a library block's hidden properties, as in a POU
+    const checker = new TypeChecker(
+      this.symbolTables,
+      this.stdRegistry,
+      false,
+      this.features,
+      (feature, construct) => this.featureMessage(feature, construct),
+    );
+    const found = checker.checkTestMemberPaths(roots, scope, sourceAst);
+    this.errors.push(...found.errors);
+    this.warnings.push(...found.warnings);
   }
 
   /**
@@ -9604,7 +9659,12 @@ export class SemanticAnalyzer {
    * PRIVATE and PROTECTED methods covers the project's own blocks only (the
    * archive's C++ keeps the declared access).
    */
-  private checkTestLibraryMethodCall(node: ASTNode, scope: Scope): void {
+  private checkTestLibraryMethodCall(
+    node: ASTNode,
+    scope: Scope,
+    sourceAst: CompilationUnit | undefined,
+  ): void {
+    // Field names, and "[]" for an array subscript
     let path: string[];
     let method: string;
     let span: SourceSpan;
@@ -9614,11 +9674,16 @@ export class SemanticAnalyzer {
       const obj = call.object;
       const steps =
         obj.accessChain ??
-        obj.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-      if (obj.subscripts.length > 0 || steps.some((s) => s.kind !== "field")) {
+        (obj.subscripts.length > 0
+          ? undefined
+          : obj.fieldAccess.map((name) => ({ kind: "field" as const, name })));
+      if (steps === undefined || steps.some((s) => s.kind === "dereference")) {
         return;
       }
-      path = [obj.name, ...steps.map((s) => (s as { name: string }).name)];
+      path = [
+        obj.name,
+        ...steps.map((s) => (s.kind === "field" ? s.name : "[]")),
+      ];
       method = call.methodName;
       span = call.methodNameSpan ?? call.sourceSpan;
     } else if (node.kind === "FunctionCallExpression") {
@@ -9634,15 +9699,30 @@ export class SemanticAnalyzer {
     const sym = scope.lookup(path[0]!);
     let typeName: string | undefined;
     let rest = path.slice(1);
-    if (sym?.kind === "variable") {
-      typeName = sym.declaration?.type?.name;
-    } else if (sym?.kind === "program" && rest.length > 0) {
-      typeName = programMember(sym.declaration, rest[0]!)?.type;
+    // `p.fb.M()` of `p : MAIN` steps into the program as `MAIN.fb.M()`
+    const program =
+      sym?.kind === "program"
+        ? sym
+        : sym?.kind === "variable" && sym.declaration?.type?.name !== undefined
+          ? this.symbolTables.globalScope.lookup(sym.declaration.type.name)
+          : undefined;
+    if (program?.kind === "program") {
+      if (rest.length === 0 || rest[0] === "[]") return;
+      typeName = programMember(program.declaration, rest[0]!)?.type;
       rest = rest.slice(1);
+    } else if (sym?.kind === "variable") {
+      typeName = sym.declaration?.type?.name;
     } else {
       return;
     }
     for (const field of rest) {
+      if (field === "[]") {
+        typeName =
+          typeName === undefined || sourceAst === undefined
+            ? undefined
+            : resolveArrayElementType(typeName, sourceAst);
+        continue;
+      }
       const fb =
         typeName === undefined
           ? undefined
