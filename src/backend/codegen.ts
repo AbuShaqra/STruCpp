@@ -2130,10 +2130,13 @@ export class CodeGenerator {
           : typeRef.maxLength !== undefined
             ? this.typeCodeGen.mapTypeRefToCpp(typeRef)
             : this.rawReferencedType(typeRef.name);
-      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first.
+      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first; a
+      // subrange variable is held raw, so a REFERENCE TO binds it via IEC_RAW.
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
+        !typeRef.arrayDimensions &&
+          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -6580,10 +6583,16 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
-    const type = this.declaredStoreType(target);
-    if (type === undefined || target.kind !== "VariableExpression") {
+    const declared = this.declaredStoreType(target);
+    if (declared === undefined || target.kind !== "VariableExpression") {
       return undefined;
     }
+    // A store through a REFERENCE TO lands in its target: checked as a store into it
+    const type =
+      declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+        ? { ...declared, referenceKind: "none" }
+        : declared;
     const shown = [target.name, ...target.fieldAccess].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;

@@ -404,6 +404,14 @@ export class TypeCodeGenerator {
     return undefined;
   }
 
+  /** A subrange TYPE of the unit, through aliases: its variables are held as the raw number. */
+  private isSubrangeType(name: string): boolean {
+    return (
+      this.typesByName.get(this.comparedAliasBase(name))?.definition.kind ===
+      "SubrangeDefinition"
+    );
+  }
+
   /** A type name through the unit's aliases, upper case, stopping at a POINTER TO or REFERENCE TO alias. */
   private comparedAliasBase(name: string): string {
     let upper = name.toUpperCase();
@@ -608,7 +616,11 @@ export class TypeCodeGenerator {
     const rawType = type.arrayDimensions ? cppType : this.mapTypeRefToCpp(type);
     // POINTER TO / REF_TO / REFERENCE TO: the same wrapper a variable gets.
     return (type.referenceKind ?? "none") !== "none"
-      ? wrapReferenceChain(type.referenceChain ?? [type.referenceKind], rawType)
+      ? wrapReferenceChain(
+          type.referenceChain ?? [type.referenceKind],
+          rawType,
+          !type.arrayDimensions && this.isSubrangeType(type.name),
+        )
       : cppType;
   }
 
@@ -924,6 +936,7 @@ export class TypeCodeGenerator {
       cppType = wrapReferenceChain(
         def.referenceChain ?? [def.referenceKind],
         rawType,
+        !def.arrayDimensions && this.isSubrangeType(def.name),
       );
     }
     this.emit(`using ${name} = ${cppType};`);

@@ -323,9 +323,13 @@ This file is the summary; that file is the detail.
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
     shared reference's target; a plain composite global needs the same.
-  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
-    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
-    through `rsr` is lost.
+  - **Item 54 (fixed on `bugfix/s20-subrange-ref`, not merged):** a subrange variable is held as its raw number, so
+    `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
+    `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
+    `heldRaw` in `reference-types.ts`, set by `codegen.ts` / `type-codegen.ts`); a store through it is range-checked as
+    a direct one is (`subrangeStore`); `bind` of another C++ type is a deleted overload, never a temporary. Test:
+    `tests/integration/s20-subrange-ref-e2e.test.ts`. Still open: `REF_TO SRT` (`REF(sr)` fails g++) and a REFERENCE
+    TO an alias of a subrange (refused as "not supported yet").
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
