@@ -754,6 +754,9 @@ function literalBound(expr: Expression | undefined): number | undefined {
   return undefined;
 }
 
+/** Binary operators refuseReferenceArithmetic refuses beside a REF_TO. */
+const REFERENCE_ARITHMETIC_OPS = new Set(["+", "-", "*", "/", "MOD", "**"]);
+
 /** `ADR(px^)`, `ADR(pp^.x)`: an ADR whose operand is reached through a dereference. */
 function adrThroughDereference(value: Expression): boolean {
   const call = unparenthesized(value);
@@ -4759,8 +4762,10 @@ export class TypeChecker {
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
     if (
-      ARRAY_REFUSING_OPERATORS.has(expr.operator) &&
-      this.refuseArrayOperand(expr.operator, [expr.left, expr.right], scope)
+      (REFERENCE_ARITHMETIC_OPS.has(expr.operator) &&
+        this.refuseReferenceArithmetic(expr, scope)) ||
+      (ARRAY_REFUSING_OPERATORS.has(expr.operator) &&
+        this.refuseArrayOperand(expr.operator, [expr.left, expr.right], scope))
     ) {
       return undefined;
     }
@@ -6245,6 +6250,64 @@ export class TypeChecker {
     while (v.kind === "ParenthesizedExpression") v = v.expression;
     return this.pointerAddressReads.has(v);
   };
+
+  /**
+   * `r + 1`, `REF(x) - 4`, `r - r2`, `r * 2`: a REF_TO is no address to
+   * compute with (IEC 61131-3 has no reference arithmetic, and C++ has no
+   * operator for it). True when refused; the error is the only one for the chain.
+   */
+  private refuseReferenceArithmetic(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    const operand = [expr.left, expr.right].find((side) =>
+      this.isRefToValue(unparenthesized(side), scope),
+    );
+    if (operand === undefined) return false;
+    this.addError(
+      "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...) for address arithmetic",
+      operand.sourceSpan.startLine,
+      operand.sourceSpan.startCol,
+      operand.sourceSpan.file,
+    );
+    this.refusedReferenceArithmetic.add(expr);
+    return true;
+  }
+
+  /** Binary arithmetic refused by refuseReferenceArithmetic. */
+  private refusedReferenceArithmetic = new WeakSet<Expression>();
+
+  /** Whether `e` is, or holds through parentheses and operators, arithmetic refuseReferenceArithmetic refused. */
+  private holdsRefusedReferenceArithmetic(e: Expression): boolean {
+    switch (e.kind) {
+      case "ParenthesizedExpression":
+        return this.holdsRefusedReferenceArithmetic(e.expression);
+      case "UnaryExpression":
+        return this.holdsRefusedReferenceArithmetic(e.operand);
+      case "BinaryExpression":
+        return (
+          this.refusedReferenceArithmetic.has(e) ||
+          this.holdsRefusedReferenceArithmetic(e.left) ||
+          this.holdsRefusedReferenceArithmetic(e.right)
+        );
+      default:
+        return false;
+    }
+  }
+
+  /** A REF_TO value: `REF(x)`, or a REF_TO variable, member, call result or selection (a REFERENCE TO one included). */
+  private isRefToValue(e: Expression, scope: Scope): boolean {
+    if (e.kind === "RefExpression") return true;
+    const declared = this.declaredReferenceShape(e, scope);
+    if (declared === undefined) return false;
+    const shape =
+      declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    const chain =
+      shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
+    return chain[0] === "ref_to";
+  }
 
   /** + / - chains refused by refuseAddressArithmetic, with the error; a store's own refusal replaces it. */
   private addressArithmeticRefused = new WeakMap<Expression, CompileError>();
@@ -12844,6 +12907,7 @@ export class TypeChecker {
     while (top.kind === "ParenthesizedExpression") top = top.expression;
     // `i := __NEW(INT)`: the pointer __NEW returns is an address too.
     if (top.kind === "NewExpression") return this.checkNewStore(typeName, top);
+    if (this.holdsRefusedReferenceArithmetic(top)) return true;
     const chainError = this.addressArithmeticRefused.get(top);
     // `ADR(x) * 2` into an integer: no address, no offset of one.
     if (
@@ -15673,6 +15737,8 @@ export class TypeChecker {
   ): boolean {
     const scope = this.lastResolvedScope;
     if (scope === undefined) return false;
+    // `r2 := r + 0`: the arithmetic's own error is the only one
+    if (this.holdsRefusedReferenceArithmetic(value)) return true;
     const declared = this.declaredReferenceShape(
       unparenthesized(target),
       scope,
@@ -15771,6 +15837,47 @@ export class TypeChecker {
     return true;
   }
 
+  /**
+   * `pi := pp^` with `pp : POINTER TO POINTER TO DINT`: the dereferenced
+   * POINTER TO stored into a POINTER TO is typed by its elementary pointee,
+   * as `pi := pd` is (a POINTER TO variable is typed so). Undefined otherwise.
+   */
+  private dereferencedPointerPointee(
+    target: Expression,
+    value: Expression,
+  ): IECType | undefined {
+    const scope = this.lastResolvedScope;
+    const inner = unparenthesized(value);
+    if (
+      scope === undefined ||
+      inner.kind !== "VariableExpression" ||
+      !(
+        inner.isDereference ||
+        (inner.accessChain?.some((s) => s.kind === "dereference") ?? false)
+      )
+    ) {
+      return undefined;
+    }
+    const isPointer = (shape: ReferenceShape | undefined): boolean =>
+      shape !== undefined &&
+      shape.chain.length === 1 &&
+      shape.chain[0] === "pointer_to";
+    const targetShape = this.declaredReferenceShape(
+      unparenthesized(target),
+      scope,
+    );
+    const shape = this.declaredReferenceShape(inner, scope);
+    if (!isPointer(targetShape) || !isPointer(shape)) return undefined;
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(shape!.base)),
+    ).toUpperCase();
+    // A STRING pointee's length is not compared here
+    if (ELEMENTARY_TYPES[base] === undefined || isStringBase(base)) {
+      return undefined;
+    }
+    return ELEMENTARY_TYPES[base];
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
@@ -15832,6 +15939,12 @@ export class TypeChecker {
         );
         return;
       }
+    }
+    if (targetType !== undefined && valueType === undefined) {
+      valueType = this.dereferencedPointerPointee(target, value);
+      // --strict judges it by that pointee too
+      if (valueType !== undefined)
+        this.dereferencedStores.set(value, valueType);
     }
     if (!targetType || !valueType) return;
     // A target of an alias of an elementary type (`TYPE TB : BOOL`) is checked
@@ -22692,6 +22805,8 @@ export class TypeChecker {
       while (value.kind === "ParenthesizedExpression") {
         value = value.expression;
       }
+      // `MAX(r + 4, 0)`: the arithmetic's own error is the only one
+      if (this.holdsRefusedReferenceArithmetic(value)) return true;
       const info = this.pointerOperandInfo(value, scope);
       const user = (name: string): boolean =>
         this.findUserFunction(name) !== undefined;
@@ -22757,6 +22872,11 @@ export class TypeChecker {
       .slice(1)
       .map((a) => a.value);
     if (values.length < 2) return false;
+    // `SEL(g, p, r + 4)`: the arithmetic's own error is the only one
+    if (values.some((v) => this.holdsRefusedReferenceArithmetic(v))) {
+      this.refusedSelections.add(expr);
+      return true;
+    }
     // Declared types where every input has one, else the expression shapes
     const exact = values.map((v) => this.selectionKey(v, scope));
     const legacy = exact.every((k) => k !== undefined) ? undefined : true;
@@ -22870,6 +22990,39 @@ export class TypeChecker {
     );
     this.refusedSelections.add(expr);
     return true;
+  }
+
+  /**
+   * The standard `ADR(x)` of an address offset by an integer (`ADR(x) + n`,
+   * `n + ADR(x)`, `ADR(x) - n`, at any depth); undefined for anything else,
+   * a plain `ADR(x)` included. The offset keeps x's pointer type in C++.
+   */
+  private adrOffsetCall(
+    value: Expression,
+    scope: Scope,
+  ): Expression | undefined {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind !== "BinaryExpression" ||
+      (inner.operator !== "+" && inner.operator !== "-")
+    ) {
+      return undefined;
+    }
+    const userAdr = this.findUserFunction("ADR") !== undefined;
+    const address = (e: Expression): Expression | undefined =>
+      isAdrCall(e, userAdr) ? unparenthesized(e) : this.adrOffsetCall(e, scope);
+    // A POINTER TO read is typed by its pointee: no offset
+    const integer = (e: Expression): boolean =>
+      e.resolvedType !== undefined &&
+      this.isIntegerType(e.resolvedType) &&
+      !this.isAddressOperand(e, scope) &&
+      !this.isPointerRead(e) &&
+      address(e) === undefined;
+    const left = address(inner.left);
+    if (left !== undefined && integer(inner.right)) return left;
+    if (inner.operator !== "+") return undefined;
+    const right = address(inner.right);
+    return right !== undefined && integer(inner.left) ? right : undefined;
   }
 
   /**
@@ -23007,6 +23160,8 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): AccessType | undefined {
+    const offset = this.adrOffsetCall(value, scope);
+    if (offset !== undefined) return this.selectionAccessType(offset, scope);
     const inner = unparenthesized(value);
     if (inner.kind === "RefExpression") {
       const operand = unparenthesized(inner.operand);
@@ -23243,6 +23398,10 @@ export class TypeChecker {
     scope: Scope,
     legacy?: true,
   ): string | undefined {
+    const offset = this.adrOffsetCall(value, scope);
+    if (offset !== undefined) {
+      return this.selectionAddressSignature(offset, scope, legacy);
+    }
     const inner = unparenthesized(value);
     if (
       inner.kind !== "FunctionCallExpression" ||
