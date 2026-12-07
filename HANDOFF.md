@@ -197,9 +197,20 @@ This file is the summary; that file is the detail.
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
-  - **Items 28–30 (open; found by item 8 and its reviews; predate it):** 28, `REF(THIS^)` is a parse error
-    ("Unexpected `THIS` after `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD
-    to FDer"; 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
+  - **Item 28 (fixed on `bugfix/s20-this-deref-operand`, not merged):** `REF(THIS^)`, `REF(THIS.x)` and
+    `r REF= THIS^` (also `THIS.r`/`SUPER.r REF=`) were parse errors; they now parse (`refSource`, `parser.ts`) and
+    build as `REF(fb)` does into a REF_TO of the block or a base. `r := ADR(THIS^)`, `ADR(THIS)` and `ADR(fb)` into
+    a REF_TO of an FB read "Cannot assign __XWORD to FDer"; as `ADR(x)` into a REF_TO INT already was, they are
+    taken as `REF(...)` and checked by type (`isAddressIntoRefTo`, `type-checker.ts`). THIS operands now have a
+    reference shape (`selfShape`: bare THIS a POINTER TO the block, the block under `iec-3`), so a bare THIS given
+    to a REF_TO input (accepted, failed g++), `r := THIS`, `REF(THIS)` and `r REF= THIS` are refused like a POINTER
+    TO, with "; THIS is a pointer to the instance, use REF(THIS^)" (`THIS^` for REF=). `THIS^.member` and THIS^ into
+    a VAR_IN_OUT or REFERENCE TO input already built. Tests `tests/frontend/this-ref-operand-parse.test.ts`,
+    `tests/integration/s20-this-deref-operand-e2e.test.ts`; 165 corpus files identical in 3 modes. Left (predate it):
+    an FB instance (`t(rt := f)`, and THIS under `iec-3`) given to a REF_TO input is accepted and fails g++;
+    `rb = ADR(d)` (a base REF_TO against a derived address) fails g++; a METHOD call on a VAR_IN_OUT FB
+    (`io.Add(1)`) fails g++ ("IEC_INOUT<FBASE> has no member named 'ADD'").
+  - **Items 29–30 (open; found by item 8 and its reviews; predate it):** 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
     initialization of reference of type 'IEC_REFERENCE_TO<FDER>&' from … 'FDER'"; accepted, so it breaks the severity
     rule); 30, a REF_TO alias output (`o : RI`, `TYPE RI : REF_TO DINT`) is refused even into an `RI` ("Cannot
     assign RI to REF_TO DINT: a REF_TO takes REF(...), another reference or 0"; the alias skips the `ref_to` branch),
