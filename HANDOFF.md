@@ -281,9 +281,22 @@ This file is the summary; that file is the detail.
     `TN : (N, K)` gave 1), and so does an ADR/REF operand (`PE(&(TE::E2))` failed g++). `TO_DINT(e)` in arithmetic
     was a cascade of that. Tests `tests/semantic/s20-enum-name-clash.test.ts`,
     `tests/integration/s20-enum-name-clash-e2e.test.ts`; six older test fixtures that clashed by accident rename a
-    variable or value. Left: a value of two enumerations, a library enumeration, a global variable and an inherited
-    member get no warning; in an `EXTENDS` FB a base member named like an enumerator is the enumerator in a
-    statement too; a CASE label naming such a variable (`CASE x OF E2:`) is accepted and fails g++.
+    variable or value. Left: see item 79 (two enumerations, library values, globals, inherited members, CASE labels).
+  - **Item 79 (fixed on `bugfix/s20-enum-clash-scope`, stacked on item 25, not merged):** item 25's rule now reaches
+    a value of two enumerations (an initial value took the variable: `I(E2)`; now the variable's enumeration's
+    value), a library enumeration's value, a CONFIGURATION global (VAR_EXTERNAL use; another global's initial
+    value, which `--strict` misread as "reads global 'E2', which is no CONSTANT"), and an inherited member (own or
+    library base: it was the enumerator in a derived FB's statements, now the member). **Decided (coordinator,
+    2026-12-07):** a CASE label of an enumeration selector whose enumeration has the name is the enumerator (any
+    variable type) and warns "in a CASE label it means the enumerator" (`E2:` failed g++, `E0..E1:` silently read
+    the variable); a file-level VAR_GLOBAL named like an enumerator stays refused ("Symbol 'E2' already defined in
+    scope 'global'"), so it cannot clash. Mechanism: `enumNameClashes` (`src/semantic/enum-name-clash.ts`) takes
+    `LibraryNames` callbacks; the checker sets `expr.enumType` on enumerator-meaning hits (codegen and
+    `global-order.ts` honour it); codegen's bare-name path treats a known inherited member as the variable. Tests
+    `tests/semantic/s20-enum-clash-scope.test.ts`, `tests/integration/s20-enum-clash-scope-e2e.test.ts`. Corpus
+    (165 files × default/strict/iec-3) unchanged against `b9027a9`. Left: a CASE label naming a non-constant
+    variable (`CASE i OF k:`, no enumeration involved) is accepted and fails g++ (predates it); a library value is
+    spelled in the message as the sources declare the name (`'lk' names both the variable 'lk'…`).
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
