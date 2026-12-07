@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `7d209dd` (S20 item 63, #362); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `bad5e77` (S20 item 64, #364); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -364,7 +364,7 @@ This file is the summary; that file is the detail.
     `generateVariableExpression`), `src/backend/codegen.ts`. Target-only and scalar-global indices unchanged.
     Test `tests/integration/s20-index-lock-order-e2e.test.ts`. **Left:** a user function index reaching a global
     inside its body (no argument naming it): item 64.
-  - **Item 64 (fixed on `bugfix/s20-index-function-locks`, not merged):** `s.arr[F()]`, F a user FUNCTION reading
+  - **Item 64 merged (#364, `bad5e77`):** `s.arr[F()]`, F a user FUNCTION reading
     `s2` through VAR_EXTERNAL (or through G it calls), took S2's lock inside S's (old compiler, two tasks: TSan
     lock-order-inversion). Such a call is now read before the target's lock, as item 53's direct mention
     (`codegen.ts`: `callGlobals`, `lockCallee`, `calleeGlobals`, `lockPou`, `directCalleeGlobals`, used by
