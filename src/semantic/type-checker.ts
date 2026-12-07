@@ -103,6 +103,7 @@ import {
   orderGlobals,
 } from "./global-order.js";
 import { staleFbInitReads } from "./fb-init-order.js";
+import { enumNameClashes, type SpelledName } from "./enum-name-clash.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
 import {
   addressFit,
@@ -1764,6 +1765,7 @@ export class TypeChecker {
       }
     });
     this.checkAllInitializerElements(ast);
+    this.warnEnumNameClashes(ast);
 
     this.checkGlobalInitialCycles(ast);
     this.refuseNarrowAddressInGlobals(ast);
@@ -10622,6 +10624,30 @@ export class TypeChecker {
       }
       if (message !== undefined) {
         this.addError(message, span.startLine, span.startCol, span.file);
+      }
+    }
+  }
+
+  /**
+   * A bare name that is both a variable of the POU and an enumerator: the
+   * variable in a statement, the enumerator in an initial value. A warning,
+   * an error under iec-3 and --strict.
+   */
+  private warnEnumNameClashes(ast: CompilationUnit): void {
+    const spell = (n: SpelledName): string =>
+      this.nameLocator?.(n.name, n.span).spelling ?? n.name;
+    for (const hit of enumNameClashes(ast)) {
+      const name = spell(hit.name);
+      const variable = spell(hit.variable);
+      const literal = `${spell(hit.enumType)}#${spell(hit.member)}`;
+      const message = hit.initialValue
+        ? `'${name}' names both the variable '${variable}' and the enumerator ${literal}; in an initial value it means the enumerator — write ${literal} to say so, or rename the variable`
+        : `'${name}' names both the variable '${variable}' and the enumerator ${literal}; it means the variable here — write ${literal} for the enumerator, or rename the variable`;
+      const span = hit.span;
+      if (this.strict || this.inOutErrors) {
+        this.addError(message, span.startLine, span.startCol, span.file);
+      } else {
+        this.addWarning(message, span.startLine, span.startCol, span.file);
       }
     }
   }

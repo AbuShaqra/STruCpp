@@ -5493,8 +5493,8 @@ export class CodeGenerator {
 
   /**
    * Type a PROGRAM's members for its initial values, as its body sees them
-   * (a REFERENCE TO member read through), all but one named like an
-   * enumeration value, which a bare name there keeps meaning. Returns the undo.
+   * (a REFERENCE TO member read through). A bare name of a member of an
+   * enumeration that is also its value names the value. Returns the undo.
    */
   private withProgramMemberTypes(
     prog: CompilationUnit["programs"][0] | undefined,
@@ -5512,7 +5512,6 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         for (const n of decl.names) {
           const upper = n.toUpperCase();
-          if (this.enumMemberToType.has(upper)) continue;
           this.currentScopeVarTypes.set(upper, decl.type.name);
           this.currentScopeVarTypeRefs.set(upper, decl.type);
           const kind = decl.type.referenceKind ?? "none";
@@ -10552,12 +10551,16 @@ export class CodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
-    // (a local variable named RED should not be rewritten as Color::RED).
-    // Nor the return variable of the function or method being generated.
+    // (a local variable named RED should not be rewritten as Color::RED),
+    // except in an initial value naming a variable of that enumeration, where
+    // it names the enumerator. Never an ADR/REF operand, nor the return
+    // variable of the POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
-      !this.currentScopeVarTypes.has(nameUpper) &&
+      this.addressOperandDepth === 0 &&
+      (!this.currentScopeVarTypes.has(nameUpper) ||
+        (this.initializerDepth > 0 && this.isVariableOfItsEnum(nameUpper))) &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true &&
       !this.isCurrentFunctionResult(nameUpper) &&
@@ -10610,6 +10613,33 @@ export class CodeGenerator {
    * operand as an lvalue.
    */
   private addressedOperand(
+    operand: Expression,
+    what: string,
+    at: { sourceSpan: SourceSpan },
+  ): string {
+    this.addressOperandDepth++;
+    try {
+      return this.addressedOperandBody(operand, what, at);
+    } finally {
+      this.addressOperandDepth--;
+    }
+  }
+
+  /** The variable `upper` of the scope is of an enumeration (or alias) that has a value `upper`. */
+  private isVariableOfItsEnum(upper: string): boolean {
+    const type = this.currentScopeVarTypeRefs.get(upper);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      type.arrayDimensions === undefined &&
+      (this.enumTypeMembers.get(type.name.toUpperCase())?.has(upper) ?? false)
+    );
+  }
+
+  /** REF / ADR / REF= operands being generated: a bare name is the variable. */
+  private addressOperandDepth = 0;
+
+  private addressedOperandBody(
     operand: Expression,
     what: string,
     at: { sourceSpan: SourceSpan },

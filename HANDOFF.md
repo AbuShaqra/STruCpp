@@ -272,6 +272,18 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
+  - **Item 25 (re-scoped; fixed on `bugfix/s20-enum-init-shared-line`, not merged):** initial values were never
+    lost. **Decided (user, 2026-12-07):** a bare name that is a POU's variable and an enumerator keeps its meaning
+    (the variable in a statement, the enumerator in an initial value) and now warns, an error under iec-3 /
+    `--strict` (`src/semantic/enum-name-clash.ts`). Codegen: in every initial value a variable of that enumeration
+    (or an alias) names the enumerator (FUNCTION/METHOD `IEC_TE E2 = E3;` failed g++; `FB() : E1(E2)` read an
+    unbuilt member); a variable of another type stays the variable, also in a PROGRAM (`m : INT := n + 1` beside
+    `TN : (N, K)` gave 1), and so does an ADR/REF operand (`PE(&(TE::E2))` failed g++). `TO_DINT(e)` in arithmetic
+    was a cascade of that. Tests `tests/semantic/s20-enum-name-clash.test.ts`,
+    `tests/integration/s20-enum-name-clash-e2e.test.ts`; six older test fixtures that clashed by accident rename a
+    variable or value. Left: a value of two enumerations, a library enumeration, a global variable and an inherited
+    member get no warning; in an `EXTENDS` FB a base member named like an enumerator is the enumerator in a
+    statement too; a CASE label naming such a variable (`CASE x OF E2:`) is accepted and fails g++.
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);

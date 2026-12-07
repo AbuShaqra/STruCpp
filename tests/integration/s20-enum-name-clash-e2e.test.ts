@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E: S20 item 25. A local of a FUNCTION or METHOD named like an enumerator
+ * (`e1 : TE := E2; e2, e3 : TE := E3;`) had its initial values emitted bare
+ * (`IEC_TE E2 = E3;`), which failed g++ or copied another local; a FUNCTION_BLOCK
+ * member's (`E1(E2)`) read a member not yet constructed. In an initial value
+ * a variable of that enumeration now names the enumerator everywhere, as in a
+ * PROGRAM; a variable of another type stays the variable (a PROGRAM's
+ * `m : INT := n + 1` beside `TN : (N, K)` read TN::N and gave 1), as in a
+ * statement; an ADR operand stays the variable. `TO_DINT` of such a local
+ * inside arithmetic builds and gives the enumerator's value.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile } from "../../src/index.js";
+import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+const SOURCE = `TYPE TE : (E1, E2, E3); END_TYPE
+TYPE TN : (N, K); END_TYPE
+FUNCTION G : INT
+VAR n : INT := 3; m : INT := n + 1; END_VAR
+G := m;
+END_FUNCTION
+FUNCTION F : DINT
+VAR a, b : INT; e1 : TE := E2; e2, e3 : TE := E3; END_VAR
+F := TO_DINT(e1) * 100 + TO_DINT(e2) * 10 + TO_DINT(e3);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT e1 : TE := E3; END_VAR
+VAR e2 : TE := E1; e3 : TE := E2; pe : POINTER TO TE := ADR(e2); END_VAR
+VAR_OUTPUT r : DINT; viaPtr : DINT; same : BOOL; END_VAR
+r := TO_DINT(e1) * 100 + TO_DINT(e2) * 10 + TO_DINT(e3);
+viaPtr := TO_DINT(pe^);
+same := e1 = E2;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FM
+METHOD M : DINT
+VAR a, b : INT; e1 : TE := E2; e2, e3 : TE := E3; END_VAR
+M := TO_DINT(e1) * 100 + TO_DINT(e2) * 10 + TO_DINT(e3);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR e1 : TE := E2; e2 : TE := E1; pe : POINTER TO TE := ADR(e2);
+  inst : FB; mi : FM; rf : DINT; rm : DINT; rp : DINT; viaPtr : DINT;
+  n : INT := 3; m : INT := n + 1; rg : INT; END_VAR
+rf := F();
+rm := mi.M();
+inst();
+rp := TO_DINT(e1) * 100 + TO_DINT(e2) * 10;
+viaPtr := TO_DINT(pe^);
+rg := G();
+END_PROGRAM`;
+
+describe("S20 item 25: initial values of locals named like enumerators", () => {
+  it("names the enumerator in FUNCTION, METHOD and FUNCTION_BLOCK initial values", () => {
+    const result = compile(SOURCE);
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("IEC_TE E1 = TE::E2;");
+    expect(result.cppCode).toContain("IEC_TE E2 = TE::E3;");
+    expect(result.cppCode).toContain("E1(TE::E3), E2(TE::E1), E3(TE::E2)");
+    expect(result.cppCode).not.toMatch(/IEC_TE E\d = E\d;/);
+    expect(result.cppCode).toContain("PE(&(E2))");
+  });
+
+  describe.skipIf(!hasGpp)("built and run", () => {
+    let tempDir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "strucpp-s20-enumclash-"),
+      );
+      pchPath = createPCH(tempDir);
+    });
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+    it("computes each local's enumerator value", () => {
+      const result = compile(SOURCE, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_enum_name_clash",
+        mainCode: `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::cout << m.RF.get() << " " << m.RM.get() << " " << m.INST.R.get() << " "
+              << m.INST.VIAPTR.get() << " " << m.INST.SAME.get() << " "
+              << m.RP.get() << " " << m.VIAPTR.get() << " " << m.M.get() << " "
+              << m.RG.get() << std::endl;
+    return 0;
+}
+`,
+      });
+      console.log(
+        `enum name clash rf rm inst.r inst.viaPtr inst.same rp viaPtr m rg: ${stdout}`,
+      );
+      // F: E2,E3,E3 = 1,2,2; FB: E3,E1,E2 = 2,0,1, e1 = e2 (E3 = E1) FALSE;
+      // Main: E2,E1 = 1,0; pe points at e2; m and G() read n = 3.
+      expect(stdout).toBe("122 122 201 0 0 100 0 4 4");
+    });
+  });
+});
