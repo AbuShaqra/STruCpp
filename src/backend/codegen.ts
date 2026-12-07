@@ -1004,6 +1004,39 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * The CONFIGURATION globals a test main's body reaches, by name: each is
+   * accessed as a VAR_EXTERNAL, through the local pointer
+   * {@link sharedGlobalPointerDeclaration} declares. Replaces the previous set.
+   */
+  protected setTestSharedGlobals(
+    globals: ReadonlyArray<{ name: string; type: TypeReference }>,
+  ): void {
+    for (const name of this.programExternals) {
+      this.currentScopeVarRefKinds.delete(name);
+    }
+    this.programExternals = new Set();
+    this.compositeExternals = new Set();
+    this.scopeExternalNames = new Set();
+    for (const { name, type } of globals) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      this.scopeExternalNames.add(upper);
+      if (!isElementaryType(type.name)) this.compositeExternals.add(upper);
+      this.currentScopeVarTypes.set(upper, type.name);
+      this.currentScopeVarTypeRefs.set(upper, type);
+      if (type.referenceKind !== undefined && type.referenceKind !== "none") {
+        this.currentScopeVarRefKinds.set(upper, type.referenceKind);
+      }
+    }
+  }
+
+  /** The C++ local pointer to the GlobalVar of CONFIGURATION global `name`, as a FUNCTION's VAR_EXTERNAL declares it. */
+  protected sharedGlobalPointerDeclaration(name: string): string {
+    const global = `::strucpp::${globalCppName(name)}`;
+    return `decltype(${global})* const ${this.externalPointer(name)} = &${global};`;
+  }
+
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
 
@@ -1013,6 +1046,12 @@ export class CodeGenerator {
    * library's references may be bound by any program, so are always lock-capable.
    */
   private unitBindsSharedGlobals = false;
+
+  /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
+  private calleeGlobalsCache = new Map<
+    string,
+    { globals: Set<string>; callees: Set<string> }
+  >();
 
   /** UPPER(names) of the current PROGRAM's VAR_EXTERNAL globals whose type is
    *  NOT elementary (struct / array / function-block). Subset of
@@ -2222,8 +2261,7 @@ export class CodeGenerator {
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
-        !typeRef.arrayDimensions &&
-          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
+        !typeRef.arrayDimensions && this.heldAsSubrange(typeRef.name),
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -2667,6 +2705,7 @@ export class CodeGenerator {
     this.ast = ast; // Store AST for looking up program bodies
     this.unitBindsSharedGlobals =
       this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
+    this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
@@ -3052,6 +3091,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       callToCpp: (call): string => this.generateExpression(call),
+      isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
         [...this.libraryTypeNames].filter(
           (n) =>
@@ -6818,6 +6858,38 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /**
+   * A subrange TYPE, this unit's or a library's, through aliases: C++ holds
+   * its variables as the raw number. A library subrange is one its archive
+   * records a `subrangeLow` for.
+   */
+  private heldAsSubrange(name: string): boolean {
+    if (this.subrangeTypeOf({ name }) !== undefined) return true;
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def !== undefined) {
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none"
+        ) {
+          return false;
+        }
+        upper = def.name.toUpperCase();
+        continue;
+      }
+      if (this.librarySubrangeLows.has(upper)) return true;
+      const base = this.libraryAliasBases.get(upper);
+      if (base === undefined || base === upper) return false;
+      upper = base;
+    }
+    return false;
+  }
+
   /** The subrange TYPE a declared type is, through aliases; undefined for any other. */
   private subrangeTypeOf(
     type: TypeShape | undefined,
@@ -6837,9 +6909,13 @@ export class CodeGenerator {
       );
       if (decl === undefined) return undefined;
       if (decl.definition.kind === "SubrangeDefinition") return decl;
+      // A REFERENCE TO alias stores into its target; a REF_TO / POINTER TO one does not
       if (
         decl.definition.kind !== "TypeReference" ||
-        decl.definition.arrayDimensions !== undefined
+        decl.definition.arrayDimensions !== undefined ||
+        (decl.definition.referenceKind ?? "none") === "ref_to" ||
+        decl.definition.referenceKind === "pointer_to" ||
+        (decl.definition.referenceChain?.length ?? 1) > 1
       ) {
         return undefined;
       }
@@ -10980,6 +11056,14 @@ export class CodeGenerator {
       ) {
         found = true;
       }
+      // A call whose body takes such a lock (`s.arr[F()]`, F reading s2)
+      const reached = this.callGlobals(e);
+      if (
+        reached !== undefined &&
+        [...reached].some((g) => g !== target && !g.startsWith("~"))
+      ) {
+        found = true;
+      }
       return found ? false : undefined;
     });
     return found;
@@ -10999,9 +11083,272 @@ export class CodeGenerator {
       if (name !== undefined && this.programExternals.has(name.toUpperCase())) {
         found = true;
       }
+      if ((this.callGlobals(e)?.size ?? 0) > 0) found = true;
       return found ? false : undefined;
     });
     return found;
+  }
+
+  /**
+   * The shared globals the call `node` may reach through its callee's body
+   * (see calleeGlobals); undefined when `node` is no call or calls nothing
+   * that can (a standard or library function, a library block).
+   */
+  private callGlobals(node: Expression): Set<string> | undefined {
+    if (
+      node.kind !== "FunctionCallExpression" &&
+      node.kind !== "MethodCallExpression"
+    ) {
+      return undefined;
+    }
+    const owner =
+      this.currentProgramName !== undefined
+        ? `P:${this.currentProgramName.toUpperCase()}`
+        : this.currentFBName !== undefined
+          ? `B:${this.currentFBName.toUpperCase()}`
+          : undefined;
+    const key = this.lockCallee(
+      node,
+      (upper) => this.currentScopeVarTypes.get(upper),
+      owner,
+    );
+    return key === undefined ? undefined : this.calleeGlobals(key);
+  }
+
+  /**
+   * The callable of the unit `call` runs: `F:NAME` (a FUNCTION), `B:NAME` (a
+   * FUNCTION_BLOCK: its body, METHODs, properties and ACTIONs), `P:NAME` (a
+   * PROGRAM's), "*" when it cannot be resolved (an INTERFACE, a longer path);
+   * undefined for a standard or library function or a library block, whose
+   * bodies cannot name the unit's CONFIGURATION globals. `owner` is the block
+   * or PROGRAM whose METHODs a bare name calls; `typeOf` gives a variable's type.
+   */
+  private lockCallee(
+    call: FunctionCallExpression | MethodCallExpression,
+    typeOf: (upper: string) => string | undefined,
+    owner: string | undefined,
+  ): string | undefined {
+    if (call.kind === "MethodCallExpression") {
+      const obj = call.object;
+      return obj.kind === "VariableExpression" &&
+        this.accessSteps(obj).length === 0
+        ? this.lockCalleeOfVariable(obj.name, typeOf, owner)
+        : "*";
+    }
+    if (
+      call.vendorOperator !== undefined ||
+      call.namespaceLibrary !== undefined ||
+      call.libraryFunction !== undefined
+    ) {
+      return undefined;
+    }
+    const parts = call.functionName.split(".");
+    if (parts.length > 2) return "*";
+    if (parts.length === 2 || call.instance !== undefined) {
+      return this.lockCalleeOfVariable(parts[0]!, typeOf, owner);
+    }
+    const upper = parts[0]!.toUpperCase();
+    if (
+      owner !== undefined &&
+      this.lockPou(owner)?.methods.has(upper) === true
+    ) {
+      return owner;
+    }
+    if (
+      this.ast?.functions.some((f) => f.name.toUpperCase() === upper) === true
+    ) {
+      return `F:${upper}`;
+    }
+    const type = typeOf(upper);
+    return type !== undefined && this.isFBType(type)
+      ? this.lockCalleeOfType(type)
+      : undefined;
+  }
+
+  /** The callable (see lockCallee) a call through variable `name` runs. */
+  private lockCalleeOfVariable(
+    name: string,
+    typeOf: (upper: string) => string | undefined,
+    owner: string | undefined,
+  ): string | undefined {
+    const upper = name.toUpperCase();
+    if (upper === "THIS" || upper === "SUPER") return owner ?? "*";
+    const type = typeOf(upper);
+    if (type !== undefined) return this.lockCalleeOfType(type);
+    return this.ast?.programs.some((p) => p.name.toUpperCase() === upper) ===
+      true
+      ? `P:${upper}`
+      : "*";
+  }
+
+  /** The callable (see lockCallee) a call on an instance of `typeName` runs. */
+  private lockCalleeOfType(typeName: string): string | undefined {
+    const upper = typeName.toUpperCase();
+    if (this.isInterfaceType(upper)) return "*";
+    if (
+      this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
+      true
+    ) {
+      return `B:${upper}`;
+    }
+    if (
+      this.ast?.programs.some((p) => p.name.toUpperCase() === upper) === true
+    ) {
+      return `P:${upper}`;
+    }
+    return this.isFBType(upper) ? undefined : "*";
+  }
+
+  /**
+   * The shared globals calling `root` (see lockCallee) may reach, through
+   * every callable it calls in turn (a cycle is walked once), by upper-cased
+   * name: "~NAME" for a scalar one, whose lock is never held while another is
+   * taken, and "*" for an unknown one (an unresolved callee, or a local
+   * reference when the unit binds references into CONFIGURATION globals).
+   */
+  private calleeGlobals(root: string): Set<string> {
+    const globals = new Set<string>();
+    const seen = new Set<string>();
+    const pending = [root];
+    while (pending.length > 0) {
+      const key = pending.pop()!;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const direct = this.directCalleeGlobals(key);
+      for (const g of direct.globals) globals.add(g);
+      for (const c of direct.callees) pending.push(c);
+    }
+    return globals;
+  }
+
+  /**
+   * A unit callable's declarations, bodies (each with its own blocks) and
+   * METHOD and ACTION names, from its key (see lockCallee).
+   */
+  private lockPou(key: string):
+    | {
+        varBlocks: VarBlock[];
+        bodies: Array<{ blocks: VarBlock[]; body: Statement[] }>;
+        methods: Set<string>;
+        related: string[];
+      }
+    | undefined {
+    const ast = this.ast;
+    if (ast === undefined) return undefined;
+    const upper = key.slice(2);
+    const named = (n: string): boolean => n.toUpperCase() === upper;
+    if (key.startsWith("F:")) {
+      const f = ast.functions.find((x) => named(x.name));
+      return f === undefined
+        ? undefined
+        : {
+            varBlocks: f.varBlocks,
+            bodies: [{ blocks: [], body: f.body }],
+            methods: new Set(),
+            related: [],
+          };
+    }
+    const pou = key.startsWith("B:")
+      ? ast.functionBlocks.find((x) => named(x.name))
+      : key.startsWith("P:")
+        ? ast.programs.find((x) => named(x.name))
+        : undefined;
+    if (pou === undefined) return undefined;
+    const actions = [
+      ...pou.actions,
+      ...ast.actions.filter((a) => a.owner !== undefined && named(a.owner)),
+    ];
+    const bodies = [
+      { blocks: [] as VarBlock[], body: pou.body },
+      ...pou.methods.map((m) => ({ blocks: m.varBlocks, body: m.body })),
+      ...actions.map((a) => ({ blocks: [] as VarBlock[], body: a.body })),
+    ];
+    const related: string[] = [];
+    if (pou.kind === "FunctionBlockDeclaration") {
+      for (const p of pou.properties) {
+        bodies.push(
+          { blocks: p.getterVarBlocks ?? [], body: p.getter ?? [] },
+          { blocks: p.setterVarBlocks ?? [], body: p.setter ?? [] },
+        );
+      }
+      // An inherited METHOD, or an override reached through a VAR_IN_OUT or pointer
+      const base =
+        pou.extends === undefined
+          ? undefined
+          : this.lockCalleeOfType(pou.extends);
+      if (base !== undefined) related.push(base);
+      for (const d of ast.functionBlocks) {
+        if (d.extends !== undefined && named(d.extends)) {
+          related.push(`B:${d.name.toUpperCase()}`);
+        }
+      }
+    }
+    return {
+      varBlocks: pou.varBlocks,
+      bodies,
+      methods: new Set([
+        ...pou.methods.map((m) => m.name.toUpperCase()),
+        ...actions.map((a) => a.name.toUpperCase()),
+      ]),
+      related,
+    };
+  }
+
+  /** The shared globals a callable's own declarations name and the callables its bodies call (see calleeGlobals). */
+  private directCalleeGlobals(key: string): {
+    globals: Set<string>;
+    callees: Set<string>;
+  } {
+    const cached = this.calleeGlobalsCache.get(key);
+    if (cached !== undefined) return cached;
+    const pou = key === "*" ? undefined : this.lockPou(key);
+    const result = {
+      globals: new Set<string>(pou === undefined ? ["*"] : []),
+      callees: new Set<string>(pou?.related ?? []),
+    };
+    this.calleeGlobalsCache.set(key, result);
+    if (pou === undefined) return result;
+    const fileScope = this.fileScopeGlobalNames();
+    const owner = key.startsWith("F:") ? undefined : key;
+    for (const { blocks, body } of pou.bodies) {
+      const types = new Map<string, string>();
+      for (const block of [...pou.varBlocks, ...blocks]) {
+        for (const decl of block.declarations) {
+          const lockedRef =
+            decl.type.referenceKind === "reference_to" &&
+            !this.isFBType(decl.type.name) &&
+            !this.isInterfaceType(decl.type.name);
+          for (const name of decl.names) {
+            const upper = name.toUpperCase();
+            types.set(upper, decl.type.name);
+            if (block.blockType === "VAR_EXTERNAL") {
+              if (fileScope.has(upper)) continue;
+              result.globals.add(
+                lockedRef || !isElementaryType(decl.type.name)
+                  ? upper
+                  : `~${upper}`,
+              );
+            } else if (lockedRef && this.unitBindsSharedGlobals) {
+              result.globals.add("*");
+            }
+          }
+        }
+      }
+      for (const stmt of body) {
+        walkAST(stmt, (node) => {
+          const e = node as Expression;
+          if (
+            e.kind !== "FunctionCallExpression" &&
+            e.kind !== "MethodCallExpression"
+          ) {
+            return;
+          }
+          const callee = this.lockCallee(e, (u) => types.get(u), owner);
+          if (callee !== undefined) result.callees.add(callee);
+        });
+      }
+    }
+    return result;
   }
 
   /** Set while a statement whose shared reads were hoisted is generated. */
