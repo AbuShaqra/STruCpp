@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `bad5e77` (S20 item 64, #364); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `54cb8ab` (S20 item 65, #366); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -277,7 +277,7 @@ This file is the summary; that file is the detail.
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
     POINTER TO/REF_TO and other FB/STRUCT types are refused; library METHOD REFERENCE TO in-outs are now checked.
     Tests `tests/semantic/s20-inout-ref-arg.test.ts`, `tests/integration/s20-inout-ref-arg-e2e.test.ts`.
-  - **Item 65 (fixed on `bugfix/s20-shared-field-ref-bind`, not merged):** `gs.r REF= g` and `gs.arr[i].r REF= g`
+  - **Item 65 merged (#366, `54cb8ab`):** `gs.r REF= g` and `gs.arr[i].r REF= g`
     (`gs` a composite CONFIGURATION global, `r` a `REFERENCE TO` member) failed g++ (`iec_bind_shared` of the copy
     `with_lock` returns); `gs.r REF= lv` built and bound that copy, so did nothing. The bind now runs inside gs's
     `with_lock` on the member itself (`compositeRefAssignTarget`, `codegen.ts`); an index reading another global is
