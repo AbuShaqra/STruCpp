@@ -325,26 +325,6 @@ const XWORD_NAMES: readonly string[] = [
   "__XINT",
 ];
 
-/**
- * Elementary types C++ holds in one storage type (`DWORD_t` and `UDINT_t` are
- * both `uint32_t`): REF_TOs of two of them compare in C++.
- */
-const SHARED_STORAGE: Readonly<Record<string, string>> = {
-  BYTE: "U8",
-  USINT: "U8",
-  WORD: "U16",
-  UINT: "U16",
-  DWORD: "U32",
-  UDINT: "U32",
-  LWORD: "U64",
-  ULINT: "U64",
-  LINT: "I64",
-  LTIME: "I64",
-  LDATE: "I64",
-  LTOD: "I64",
-  LDT: "I64",
-};
-
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
   reference_to: "REFERENCE TO",
@@ -19816,12 +19796,12 @@ export class TypeChecker {
   /**
    * `rb = ro`, `rd = ADR(f)`, `rb = pb`, `EQ(rb, REF(i))`: a REF_TO compared
    * by = or <> with another REF_TO, a POINTER TO, ADR(...) or REF(...) whose
-   * target is neither the same type (or one C++ holds alike: DWORD and UDINT,
-   * a subrange and its base, an alias and its base) nor a block derived from,
-   * or a base of, its own; an ARRAY of other bounds or elements; or another
-   * number of reference levels (`rb = REF(rb)`). Below the first level the
-   * targets must be one C++ type. True when refused (C++ has no comparison of
-   * the two pointers).
+   * target is neither the same type (an alias of it, a subrange and its
+   * base) nor a block derived from, or a base of, its own; an ARRAY of other
+   * bounds or elements; or another number of reference levels
+   * (`rb = REF(rb)`). Types C++ holds alike but IEC names apart
+   * (`rdw = rud`, DWORD and UDINT) are refused, as `rdw := rud` is. Below the
+   * first level the targets must be one C++ type. True when refused.
    */
   private refuseUnrelatedAddressComparison(
     expr: BinaryExpression,
@@ -19860,10 +19840,9 @@ export class TypeChecker {
   }
 
   /**
-   * How C++ holds the target of a compared address: `storage` is what a
-   * first-level comparison needs alike (`U32` for DWORD and UDINT, a
-   * subrange's base), `exact` the one C++ type a deeper level needs (a
-   * subrange is held raw). Undefined when the target is not known exactly
+   * The target of a compared address: `storage` is what a first-level
+   * comparison needs alike (the IEC type, a subrange's base), `exact` the one
+   * C++ type a deeper level needs (a subrange is held raw). Undefined when the target is not known exactly
    * (a library subrange, an interface, a pointer-sized integer).
    */
   private comparedTargetKey(
@@ -19872,12 +19851,12 @@ export class TypeChecker {
     if (shape.arrayKey !== undefined) {
       return { storage: shape.arrayKey, exact: shape.arrayKey };
     }
-    const storage = (c: string): string => SHARED_STORAGE[c] ?? c;
     const subrange = this.subrangeThroughAliases(shape.base);
     if (subrange !== undefined) {
       const base = this.subrangeBase(subrange).toUpperCase();
       if (ELEMENTARY_TYPES[base] === undefined) return undefined;
-      return { storage: storage(base), exact: `RAW ${storage(base)}` };
+      const canonical = canonicalElementaryName(base).toUpperCase();
+      return { storage: canonical, exact: `RAW ${canonical}` };
     }
     const name = this.aliasBase(shape.base);
     const array = this.arrayTargetKey(name);
@@ -19886,13 +19865,12 @@ export class TypeChecker {
     const canonical = canonicalElementaryName(name).toUpperCase();
     // A pointer-sized integer's width is the target's
     if (XWORD_NAMES.includes(canonical)) return undefined;
-    return { storage: storage(canonical), exact: storage(canonical) };
+    return { storage: canonical, exact: canonical };
   }
 
   /**
    * `ARRAY[1..3] OF INT` for an ARRAY TYPE of this unit with literal bounds
-   * and an elementary or STRING(n) element (one C++ storage type per
-   * element: DWORD and UDINT alike); undefined for anything else.
+   * and an elementary or STRING(n) element; undefined for anything else.
    */
   private arrayTargetKey(name: string): string | undefined {
     const upper = name.toUpperCase();
@@ -19936,7 +19914,7 @@ export class TypeChecker {
         (this.features.has("string_default_80") ? undefined : 254);
       return typeof length === "number" ? `${upper}(${length})` : undefined;
     }
-    return SHARED_STORAGE[upper] ?? upper;
+    return upper;
   }
 
   /**

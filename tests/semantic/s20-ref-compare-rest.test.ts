@@ -10,7 +10,10 @@
  * number of reference levels (`rb = REF(rb)`) are refused in every mode. A
  * REF_TO given the address of a subrange beside its base, or of an ARRAY of
  * other bounds (`ri := REF(s)`, `rai := REF(ai4)`), is refused as its REF_TO
- * store is. Built and run: tests/integration/s20-ref-compare-rest-e2e.test.ts.
+ * store is. Targets of one C++ storage but other IEC types (a subrange of
+ * WORD beside UINT, ARRAY OF WORD beside ARRAY OF UINT, REF_TO REF_TO DWORD
+ * beside REF_TO REF_TO UDINT) are refused, as `rdw := rud` is. Built and run:
+ * tests/integration/s20-ref-compare-rest-e2e.test.ts.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -27,6 +30,8 @@ TYPE A3B : ARRAY[1..3] OF INT; END_TYPE
 TYPE A3X : A3; END_TYPE
 TYPE A3D : ARRAY[1..3] OF DINT; END_TYPE
 TYPE A4 : ARRAY[1..4] OF INT; END_TYPE
+TYPE A3W : ARRAY[1..3] OF WORD; END_TYPE
+TYPE A3U : ARRAY[1..3] OF UINT; END_TYPE
 TYPE M2 : ARRAY[1..2, 1..3] OF INT; END_TYPE
 INTERFACE ITF
 END_INTERFACE
@@ -59,7 +64,8 @@ VAR i : INT; s : SR; s8 : SR8; sa : SRA; mi : MI; b : BOOL;
   prb : POINTER TO REF_TO FBBase; rpb : REF_TO POINTER TO FBBase;
   rri : REF_TO REF_TO INT; rali : REF_TO RI; ali : RI;
   rrdw : REF_TO REF_TO DWORD; rrud : REF_TO REF_TO UDINT;
-  rrsr : REF_TO REF_TO SR; END_VAR
+  rrsr : REF_TO REF_TO SR; aw : A3W; au : A3U; raw : REF_TO A3W;
+  au3 : ARRAY[1..3] OF UINT; END_VAR
 ${body}
 END_PROGRAM`;
 
@@ -85,6 +91,8 @@ for (const strict of [false, true]) {
       ["b := rs8 = rsr;", "REF_TO SR8", "REF_TO SR"],
       ["b := rsw = ri;", "REF_TO SRW", "REF_TO INT"],
       ["b := rsr = rdi;", "REF_TO SR", "REF_TO DINT"],
+      // A subrange of WORD beside UINT (one C++ storage, other IEC types)
+      ["b := rsw = ru;", "REF_TO SRW", "REF_TO UINT"],
       // ARRAY targets of other bounds or elements
       ["b := rai = REF(ai4);", "REF_TO A3", "REF_TO A4"],
       ["b := rai = REF(a4);", "REF_TO A3", "REF_TO ARRAY[1..4] OF INT"],
@@ -96,6 +104,9 @@ for (const strict of [false, true]) {
       ["b := rm = rai;", "REF_TO M2", "REF_TO A3"],
       ["b := pai = REF(ai4);", "POINTER TO A3", "REF_TO A4"],
       ["b := NE(rai, REF(ai4));", "REF_TO A3", "REF_TO A4"],
+      // Elements of one C++ storage, other IEC types (WORD and UINT)
+      ["b := raw = REF(au);", "REF_TO A3W", "REF_TO A3U"],
+      ["b := raw = REF(au3);", "REF_TO A3W", "REF_TO ARRAY[1..3] OF UINT"],
       // Another number of reference levels, or other targets below the first
       ["b := rb = REF(rb);", "REF_TO FBBase", "REF_TO REF_TO FBBase"],
       ["b := REF(rb) <> rb;", "REF_TO REF_TO FBBase", "REF_TO FBBase"],
@@ -113,6 +124,7 @@ for (const strict of [false, true]) {
       ["b := ri = REF(ali);", "REF_TO INT", "REF_TO REF_TO INT"],
       ["b := rali = ri;", "REF_TO REF_TO INT", "REF_TO INT"],
       ["b := rrsr = rri;", "REF_TO REF_TO SR", "REF_TO REF_TO INT"],
+      ["b := rrdw = rrud;", "REF_TO REF_TO DWORD", "REF_TO REF_TO UDINT"],
     ])("refuses %s", (body, left, right) => {
       const found = errors(body);
       expect(found).toHaveLength(1);
@@ -150,6 +162,8 @@ for (const strict of [false, true]) {
       ["rai := REF(ai4);", "REF_TO A4", "REF_TO A3"],
       ["rai := ADR(ai4);", "REF_TO A4", "REF_TO A3"],
       ["rai := REF(a4);", "REF_TO ARRAY[1..4] OF INT", "REF_TO A3"],
+      ["raw := REF(au);", "REF_TO A3U", "REF_TO A3W"],
+      ["raw := REF(au3);", "REF_TO ARRAY[1..3] OF UINT", "REF_TO A3W"],
     ])("refuses the store %s", (body, value, target) => {
       const found = errors(body);
       expect(found).toHaveLength(1);
@@ -177,7 +191,6 @@ for (const strict of [false, true]) {
       "b := rs2 = rsr;",
       "b := rsa = ri;",
       "b := ri = REF(sa);",
-      "b := rsw = ru;",
       // An INT alias beside INT
       "b := ri = REF(mi);",
       "b := rmi = ri;",
@@ -207,13 +220,14 @@ for (const strict of [false, true]) {
       "b := rri = REF(ali);",
       "b := rali = rri;",
       "b := ri = ali;",
-      "b := rrdw = rrud;",
       "b := rrsr = REF(rsr);",
       // Stores that build
       "rsr := REF(sa);",
       "rs2 := REF(s);",
       "rai := REF(a3);",
       "rai := REF(ai3x);",
+      "raw := REF(aw);",
+      "b := raw = REF(aw);",
     ])("accepts %s", (body) => {
       expect(errors(body)).toEqual([]);
     });

@@ -235,16 +235,15 @@ This file is the summary; that file is the detail.
     touched (operands taken as integers are skipped): item 71's `selectsAddressBits` builds it. REF_TO `<` `>` stay
     item 76's. A REF_TO of an enum or WSTRING beside another type (`re1 = re2`, `rs = rws`) was refused as "Cannot
     compare E1 with E2" and now gets this message. Corpus (165 files x 3 modes) differ=0. Tests
-    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:**
-    `REF_TO DWORD = REF_TO UDINT` (and BYTE/USINT, WORD/UINT, LWORD/ULINT, LINT/LTIME/LDATE/LTOD/LDT: one C++ type)
-    is accepted although the assignment `rdw := rud` is refused (coordinator ruling: it built and ran; the user
-    decides); a derived STRUCT (struct_extends) is refused as "unrelated" (no C++ inheritance), as its store is.
+    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. Targets of
+    one C++ storage but other IEC types (`rdw = rud`) are refused since item 85's follow-up (user, 2026-12-07).
+    **Left:** a derived STRUCT (struct_extends) is refused as "unrelated" (no C++ inheritance), as its store is.
     The subrange, ARRAY, interface, two-level and alias comparisons it left: item 85.
   - **Item 85 comparisons (fixed on `bugfix/s20-ref-compare-rest`, stacked on item 78, not merged):** REF_TO `=`,
     `<>`, `EQ`, `NE` that passed and failed g++. **Build now** (`iec_pointer.hpp`): a subrange's REF_TO beside a
     REF_TO, POINTER TO, `ADR` or `REF` of its base (`rsr = ri`, `ri = REF(s)`, `rsr = pi`, `ADR(i) = rsr`; the
     subrange is held raw, the base in an `IECVar` of the same layout, compared as addresses under `iec_var_at`'s
-    layout asserts, `raw_and_wrapped`), two subranges of one base (`rs2 = rsr`, `SRW` vs `UINT`), and REF_TOs of two
+    layout asserts, `raw_and_wrapped`), two subranges of one base (`rs2 = rsr`), and REF_TOs of two
     interfaces (`ritf = ritf2`, by the instance, as `IEC_ITF` compares; `unrelated_polymorphic`). `IEC_REF_TO`'s
     derived-block constructor now judges U's target, so an `IEC_REF_TO<IEC_RAW<T>>` no longer hard-errors
     ("incomplete type IEC_RAW") in overload resolution. **Refused in every mode** (`refuseUnrelatedAddressComparison`
@@ -261,8 +260,17 @@ This file is the summary; that file is the detail.
     `rai := REF(a4)` passed and failed g++; refused, "Cannot assign REF_TO SR to REF_TO INT: a REF_TO can only be given
     REF(...), ADR(...) or a REF_TO of its declared type". `rsr := ri` / `ri := rsr` were refused already and are
     unchanged. Every refusal was checked to fail g++ at `f5370bf` and every accepted row to build (4 matrices, 120
-    rows). Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-ref-compare-rest.test.ts`,
-    `tests/integration/s20-ref-compare-rest-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** `rf = ADR(itf)`
+    rows). Corpus (165 files x 3 modes) differ=0. **Same storage, other IEC types refused** (user decision
+    2026-12-07, reversing item 78's acceptance): `rdw = rud`, `rdw = REF(ud)`, `rdw = ADR(ud)`, `rdw = pud`, WORD/UINT,
+    BYTE/USINT, LWORD/ULINT, LINT/LTIME, an alias of DWORD beside UDINT, a subrange of WORD beside UINT, ARRAY OF WORD
+    beside ARRAY OF UINT, `rrdw = rrud` ("Cannot compare REF_TO DWORD with REF_TO UDINT: the targets are unrelated
+    types"; `comparedTargetKey` keys by the canonical IEC name, the `SHARED_STORAGE` table is gone). Still accepted and
+    built: an alias of DWORD beside DWORD (`rdw = REF(dwa)`), a subrange of UDINT beside UDINT (`ruds <> rud`).
+    Side effect on stores (same keys, `refuseHeldApartReferenceValue`): `raw := REF(au)` (REF_TO ARRAY OF WORD given
+    ARRAY OF UINT) was accepted and is now refused, as `rdw := REF(ud)` already was; corpus not re-run for this
+    follow-up (coordinator gate). POINTER TO beside POINTER TO is not judged. Tests
+    `tests/semantic/s20-ref-compare-rest.test.ts`, `tests/semantic/s20-ref-compare-types.test.ts`,
+    `tests/integration/s20-ref-compare-rest-e2e.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** `rf = ADR(itf)`
     (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
     subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
     refused although both are one C++ type (predates it).
