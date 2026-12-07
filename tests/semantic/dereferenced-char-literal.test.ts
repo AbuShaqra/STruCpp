@@ -89,10 +89,10 @@ describe("one-character literals through ^", () => {
           "Cannot assign WSTRING to CHAR",
         ]);
         expect(errors("x := p^ = 'bc';", options)).toEqual([
-          "Cannot compare CHAR with STRING",
+          "Cannot compare CHAR with STRING; a CHAR compares only with a CHAR",
         ]);
         expect(errors("x := s <> p^;", options)).toEqual([
-          "Cannot compare STRING with CHAR",
+          "Cannot compare STRING with CHAR; a CHAR compares only with a CHAR",
         ]);
         expect(errors("p^ := wc;", options)).toEqual([
           "Cannot assign WCHAR to CHAR",

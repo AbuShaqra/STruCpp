@@ -100,13 +100,13 @@ describe("CHAR and WCHAR", () => {
 
       it("refuses CHAR beside a number, a WCHAR or a STRING variable, and arithmetic", () => {
         expect(errors("b := 1; x := c = b;", options)).toContain(
-          "Cannot compare CHAR with BYTE",
+          "Cannot compare CHAR with BYTE; a CHAR compares only with a CHAR",
         );
         expect(errors("x := c = w;", options)).toEqual([
-          "Cannot compare CHAR with WCHAR",
+          "Cannot compare CHAR with WCHAR; a CHAR compares only with a CHAR",
         ]);
         expect(errors("x := c = s;", options)).toEqual([
-          "Cannot compare CHAR with STRING",
+          "Cannot compare CHAR with STRING; a CHAR compares only with a CHAR",
         ]);
         expect(errors("c := c + CHAR#'a';", options)).toEqual([
           "Operator '+' does not apply to CHAR",
