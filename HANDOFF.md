@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `d336680` (S20 item 24, #380); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `a9d9472` (S20 item 26, #382); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -132,7 +132,7 @@ This file is the summary; that file is the detail.
     ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
     STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
     length).
-  - **Item 26 (fixed on `bugfix/s20-pointer-arith-conversions`, not merged):** (1) `+ - * / MOD **` with a
+  - **Item 26 merged (#382, `a9d9472`):** (1) `+ - * / MOD **` with a
     REF_TO operand (`r`, `REF(x)`, a member, alias, call result, `rr^`) failed g++ (`IEC_REF_TO` has no arithmetic;
     IEC has none on references): now one error, "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...)
     …" (`refuseReferenceArithmetic`; store, SEL/MUX and argument checks add none). (2) `pi := pp^` (a dereferenced
