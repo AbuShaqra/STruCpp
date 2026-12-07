@@ -1046,6 +1046,8 @@ export class CodeGenerator {
   private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
   private pointeeBinding = new Set<VariableExpression>();
+  /** Aliased in-out references being rendered (see renderAliasedReference). */
+  private aliasedReferenceBinding = new Set<VariableExpression>();
 
   /** Store AST for looking up program bodies when using project model */
   protected ast?: CompilationUnit;
@@ -8786,9 +8788,10 @@ export class CodeGenerator {
       e.kind === "VariableExpression" && e.unionMember === true;
     const rendersBound = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
-      !e.isDereference &&
-      (this.programExternals.has(e.name.toUpperCase()) ||
-        this.scopeRefKind(e.name.toUpperCase()) === "reference_to");
+      (e.inOutReference === true ||
+        (!e.isDereference &&
+          (this.programExternals.has(e.name.toUpperCase()) ||
+            this.scopeRefKind(e.name.toUpperCase()) === "reference_to")));
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -8801,6 +8804,8 @@ export class CodeGenerator {
         (a) =>
           a.inOutCopy === true ||
           a.inOutBindsTarget === true ||
+          (a.value.kind === "VariableExpression" &&
+            a.value.inOutReference === true) ||
           (a.isOutput && isProperty(a.value)),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
@@ -10139,6 +10144,13 @@ export class CodeGenerator {
         this.pointeeBinding.delete(expr);
       }
     }
+    // A REFERENCE TO given to an in-out REFERENCE TO: the reference itself
+    if (
+      expr.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(expr)
+    ) {
+      return this.renderAliasedReference(expr);
+    }
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
     const selfProperty = this.selfPropertyAccess(expr);
@@ -10305,8 +10317,34 @@ export class CodeGenerator {
     }
     if (this.compositeExternals.has(nameUpper) && !expr.isDereference) {
       const ptr = this.externalPointer(expr.name);
-      const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
-      return `${ptr}->with_lock([&](auto* __glk){ return ${inner}; })`;
+      // An index taking another global's lock, not read before the statement
+      // (a condition's): read before this lock is taken, as one statement's are
+      const early = this.accessSteps(expr)
+        .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+        .filter(
+          (ix) =>
+            !this.argumentSnapshots.has(ix) &&
+            this.indexTakesOtherLock(ix, nameUpper),
+        )
+        .map((ix) => ({
+          ix,
+          tmp: `__gri_${this.tempVarCounter++}`,
+          code: this.generateExpression(ix),
+        }));
+      for (const e of early) this.argumentSnapshots.set(e.ix, e.tmp);
+      try {
+        const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
+        const locked = `${ptr}->with_lock([&](auto* __glk){ return ${inner}; })`;
+        if (early.length === 0) return locked;
+        const reads = early
+          .map(
+            (e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `,
+          )
+          .join("");
+        return `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+      } finally {
+        for (const e of early) this.argumentSnapshots.delete(e.ix);
+      }
     }
 
     // `THIS.a[i]`, `SUPER.p^.x`: a path with subscripts or dereferences
@@ -10806,23 +10844,32 @@ export class CodeGenerator {
 
   /**
    * The subscripts of `stmt` that index a shared reference's target and read
-   * a shared global themselves (`gr.arr[gr2.a]`): evaluated inside the
-   * target's lock, they would take a second lock there.
+   * a shared global themselves (`gr.arr[gr2.a]`), or index a composite shared
+   * global and read another one (`s.arr[s2.a]`, see indexTakesOtherLock):
+   * evaluated inside the target's lock, they would take a second lock there.
    */
   private sharedIndicesUnderLock(stmt: Statement): Expression[] {
     const indices: Expression[] = [];
     walkAST(stmt, (node) => {
       const e = node as Expression;
+      if (e.kind !== "VariableExpression") return;
+      const upper = e.name.toUpperCase();
+      const viaReference = this.isLockedSharedReference(upper);
       if (
-        e.kind !== "VariableExpression" ||
-        !this.isLockedSharedReference(e.name.toUpperCase())
+        !viaReference &&
+        (!this.compositeExternals.has(upper) || e.isDereference)
       ) {
         return;
       }
       for (const step of this.accessSteps(e)) {
         if (step.kind !== "subscript") continue;
         for (const ix of step.indices) {
-          if (!indices.includes(ix) && this.readsSharedGlobal(ix)) {
+          if (
+            !indices.includes(ix) &&
+            (viaReference
+              ? this.readsSharedGlobal(ix)
+              : this.indexTakesOtherLock(ix, upper))
+          ) {
             indices.push(ix);
           }
         }
@@ -10840,6 +10887,36 @@ export class CodeGenerator {
       .map((ix) => ({ ix, n: nested(ix) }))
       .sort((a, b) => a.n - b.n)
       .map((e) => e.ix);
+  }
+
+  /**
+   * Whether `ix`, an index of the composite shared global `target`, reads
+   * another composite shared global or a shared reference, whose lock it would
+   * take inside the target's. A scalar global's lock is never held while
+   * another is taken, and the target's own lock is recursive.
+   */
+  private indexTakesOtherLock(ix: Expression, target: string): boolean {
+    let found = false;
+    walkAST(ix, (node) => {
+      const e = node as Expression;
+      const name =
+        e.kind === "VariableExpression"
+          ? e.name
+          : e.kind === "FunctionCallExpression"
+            ? e.functionName.split(".")[0]!
+            : undefined;
+      const upper = name?.toUpperCase();
+      if (
+        upper !== undefined &&
+        upper !== target &&
+        (this.compositeExternals.has(upper) ||
+          this.isLockedSharedReference(upper))
+      ) {
+        found = true;
+      }
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /** Whether `expr` reads a shared global (a VAR_EXTERNAL of the program). */
@@ -16366,6 +16443,12 @@ export class CodeGenerator {
    */
   private renderInOutBound(value: VariableExpression): string {
     const upper = value.name.toUpperCase();
+    if (
+      value.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(value)
+    ) {
+      return this.renderAliasedReference(value);
+    }
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local
@@ -16400,6 +16483,33 @@ export class CodeGenerator {
     const rendered = this.generateLvalue(value);
     if (saved) this.inOutBindExprs.add(value);
     return rendered;
+  }
+
+  /**
+   * A REFERENCE TO bound to an in-out REFERENCE TO of its type
+   * (VariableExpression.inOutReference): the reference object itself; a
+   * shared global's canonical storage, unlocked as in renderInOutBound.
+   */
+  private renderAliasedReference(value: VariableExpression): string {
+    const upper = value.name.toUpperCase();
+    const saved = this.keepReferenceWrapper;
+    const bound = this.inOutBindExprs.delete(value);
+    this.keepReferenceWrapper = true;
+    this.aliasedReferenceBinding.add(value);
+    try {
+      if (this.programExternals.has(upper)) {
+        return this.renderAccessTail(
+          `${this.externalPointer(value.name)}->value`,
+          value,
+          upper,
+        );
+      }
+      return this.generateExpression(value);
+    } finally {
+      this.keepReferenceWrapper = saved;
+      this.aliasedReferenceBinding.delete(value);
+      if (bound) this.inOutBindExprs.add(value);
+    }
   }
 
   /**
