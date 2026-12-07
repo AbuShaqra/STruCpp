@@ -593,13 +593,14 @@ function parameterDirection(
   }
 }
 
-/** A property of a library FB for the manifest: its type and accessors. */
+/** A property of a library FB for the manifest: its type, accessors and visibility when not PUBLIC. */
 function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
   return {
     name: prop.name,
     type: serializeVarType(prop.name, prop.type),
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
+    ...(prop.visibility !== "PUBLIC" ? { visibility: prop.visibility } : {}),
   };
 }
 

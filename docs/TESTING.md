@@ -67,15 +67,17 @@ A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU comp
 `VAR`/`VAR_TEMP` members and the non-public `VAR` sections (`c._count := 5`, `ASSERT_EQ(c._count, 5)`) — as the
 original compiler allows. Normal source code and library FBs keep the usual access rules, as do the input/output
 and VAR_EXTERNAL rules. Such a body also calls the PRIVATE and PROTECTED methods and properties of those POUs,
-inherited ones included (`ASSERT_EQ(a.Priv(), 6)`); a library FB's non-public methods are refused at analysis
-("Cannot call PRIVATE method … of library FUNCTION_BLOCK …"). The test build declares the project's methods public
+inherited ones included (`ASSERT_EQ(a.Priv(), 6)`); a library FB's non-public methods and properties are refused
+at analysis ("Cannot call PRIVATE method … of library FUNCTION_BLOCK …", "Cannot access PRIVATE property … of
+library FUNCTION_BLOCK …"; an archive that does not record a property's visibility reads it as PUBLIC), as is a
+member no block or STRUCT on the path declares (`a.zz`, `MAIN.fa.zz`, `arr[1].zz`). The test build declares the project's methods public
 in C++; other builds keep their declared access.
 
 A body also names a PROGRAM's members directly, internal ones included: `MAIN.m`, `MAIN.fa._x`, `MAIN.fa.M()`,
 read and written, without the feature `program_methods`. `MAIN` is one instance for the whole run: the one the
 project's own code reaches by name (`program_methods`), or, when no POU names `MAIN`, one the test program
 declares. Its state carries from one test to the next, as a global's does (below). A VAR_EXTERNAL of the program
-is refused (name the global itself).
+is refused (name the global itself), also through a test variable of its type (`p.g` of `p : MAIN`).
 
 ## Test File Syntax
 

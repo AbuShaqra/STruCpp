@@ -364,9 +364,21 @@ This file is the summary; that file is the detail.
     (`testBody`) let same-project internals and properties through. A library block's non-public method is refused
     at analysis (`checkTestLibraryMethodCall`). Tests: `tests/semantic/s20-test-private-access.test.ts`,
     `tests/backend/s20-test-private-access-codegen.test.ts`, `tests/integration/s20-test-private-access-e2e.test.ts`.
-    Left (all predate it): a library PROPERTY's visibility is not in the manifest, so a test reads a PRIVATE one;
-    production `l.LPriv()` on a library block passes `--check` and fails g++ (as item 43 for a derived block);
-    `p.g` of a `p : MAIN` VAR_EXTERNAL and an unknown member `a.zz` in a test reach g++.
+    The gaps it left are item 57.
+  - **Item 57 (fixed on `bugfix/s20-test-mode-gaps`, not merged):** test-mode gaps left by item 56. **Decided (user,
+    2026-12-07):** an archive records a property's visibility as an optional field, no format bump; absent (older
+    archive) reads as PUBLIC, older compilers ignore it. `serializeProperty` writes `visibility` only when not PUBLIC
+    (bundled `.stlib` byte-identical; corpus differ=0); the loader reads it. `refuseHiddenProperty`
+    (`type-checker.ts`) now walks library blocks: production `l.PPriv`/`l.PProt` and a derived block's bare `PPriv`
+    are refused as a project block's (they compiled and ran: the archive's accessors are public C++); a test is
+    refused a library block's PRIVATE/PROTECTED property, as its methods. New `checkTestMemberPaths` runs the
+    unknown-member check on test bodies (`a.zz`, `MAIN.fa.zz`, `arr[1].zz` reached g++); `checkTestMemberAccess`
+    (`analyzer.ts`) refuses `p.g`/`p.zz` of `p : MAIN` as `MAIN.g`, and it and `checkTestLibraryMethodCall` step
+    through array subscripts (`arr[1].LPriv()` reached g++). Production `l.LPriv()` was already refused at `--check`
+    (item 56's note said otherwise). Test-only `MAIN` start-up (item 4): no visible difference: its members' FB_init
+    runs in its constructor after the globals' FB_init segments, as the configuration's instance does (measured).
+    Left: a test cannot name a CONFIGURATION global, so "a test names the global itself" does not help there.
+    Test `tests/integration/s20-test-mode-gaps-e2e.test.ts`.
   - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
