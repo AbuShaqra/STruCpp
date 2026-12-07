@@ -16895,6 +16895,7 @@ export class TypeChecker {
     const value = arg.value;
     if (value.kind === "VariableExpression") {
       delete value.inOutInterfaceHold;
+      delete value.inOutReference;
       // An interface in-out given anything not known to be that interface's
       // variable (an instance by any path, THIS^, another interface): the
       // C++ binds the variable itself, or a temporary referring to the instance
@@ -17017,6 +17018,7 @@ export class TypeChecker {
       );
       return;
     }
+    if (this.checkReferenceInOut(input, argType, value)) return;
     const mismatch = this.inOutTypeMismatch(
       input.type,
       argType,
@@ -17066,6 +17068,65 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * A VAR_IN_OUT REFERENCE TO T given a reference or a pointer: a REFERENCE TO
+   * T is aliased (the callee's REF= rebinds it); a POINTER TO or REF_TO, or a
+   * FUNCTION_BLOCK or STRUCT of another type (a derived one included), is
+   * refused. Returns true when it decided the argument.
+   */
+  private checkReferenceInOut(
+    input: CallInput,
+    argType: AccessType,
+    value: VariableExpression,
+  ): boolean {
+    const single = (t: AccessType): boolean =>
+      (t.referenceChain?.length ?? 1) === 1 && t.arrayDimensions === undefined;
+    if (input.type.referenceKind !== "reference_to" || !single(input.type)) {
+      return false;
+    }
+    const target = input.type.name.toUpperCase();
+    const kind = argType.referenceKind ?? "none";
+    const refuse = (what: string): true => {
+      this.addError(
+        `VAR_IN_OUT '${input.name}' of type REFERENCE TO ${target} cannot be bound to '${value.name}', ${what}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    };
+    if (kind === "pointer_to" || kind === "ref_to") {
+      return refuse(
+        `a ${kind === "ref_to" ? "REF_TO" : "POINTER TO"}: pass the variable it points to`,
+      );
+    }
+    if (argType.arrayDimensions !== undefined) return false;
+    const argTarget = argType.name.toUpperCase();
+    if (
+      kind === "reference_to" &&
+      single(argType) &&
+      argTarget === target &&
+      (input.type.maxLength ?? "") === (argType.maxLength ?? "")
+    ) {
+      // The parameter refers to the argument's reference itself
+      value.inOutReference = true;
+      return true;
+    }
+    if (kind !== "none" && kind !== "reference_to") return false;
+    const composite = (name: string): boolean =>
+      this.isFbTypeName(this.aliasBase(name)) ||
+      this.isStructType(this.aliasBase(name));
+    if (
+      argTarget !== target &&
+      (composite(input.type.name) || composite(argType.name))
+    ) {
+      return refuse(
+        `of type ${kind === "reference_to" ? "REFERENCE TO " : ""}${argTarget}: it refers only to a ${target}`,
+      );
+    }
+    return false;
   }
 
   /** `v` ends in a dereference (`p^`, `s.p^`). */
@@ -20854,12 +20915,20 @@ export class TypeChecker {
     return method === undefined ? undefined : { method, recorded };
   }
 
-  /** `inputs` with only its elementary (STRING included) and library alias in-outs marked; undefined without one. */
+  /** `inputs` with only its elementary (STRING included), library alias and REFERENCE TO in-outs marked; undefined without one. */
   private onlyStringInOuts(
     inputs: CallInput[] | undefined,
   ): CallInput[] | undefined {
     const checked = (input: CallInput): boolean => {
       if (!input.inOut) return false;
+      // REFERENCE TO T: bound as checkReferenceInOut and inOutBindsTarget say
+      if (
+        input.type.referenceKind === "reference_to" &&
+        (input.type.referenceChain?.length ?? 1) === 1 &&
+        input.type.arrayDimensions === undefined
+      ) {
+        return true;
+      }
       if ((input.type.referenceKind ?? "none") !== "none") return false;
       if (input.type.arrayDimensions !== undefined) return false;
       const upper = input.type.name.toUpperCase();
