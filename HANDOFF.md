@@ -119,14 +119,21 @@ This file is the summary; that file is the detail.
     `tests/semantic/s20-severity.test.ts` (with and without the bundled libraries), g++
     `tests/integration/s20-severity-e2e.test.ts`, CLI with default libraries and g++
     `tests/cli/cli-s20-severity.test.ts`, and the matrix `tests/cli/cli-s20-selection-matrix.test.ts` (below).
-    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Not fixed:
-    `SEL(g, pai, ADR(ai))^[1]` (POINTER TO an inline ARRAY) is refused "A dereference of a call result needs a
-    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predate item 7: `ADR(x) + n` beside a pointer is
+    Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Open, predate
+    item 7: `ADR(x) + n` beside a pointer is
     refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
-    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic; `SEL(TRUE, FS(ADR(s2)),
-    ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
-    STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
-    length).
+    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic.
+  - **Item 27 (fixed on `bugfix/s20-selection-limits`, not merged):** `SEL(g, pai, ADR(ai))^[1]` (pai POINTER TO
+    an inline ARRAY) builds and reads/writes the selected element: after `^` one subscript with an index per
+    dimension takes the element type (`inlineArrayPointeeIndexed`). Other bounds or element types stay one "mixes"
+    error; `^` alone, fewer indices or `^[1][0]` on a 2-D array stay one "needs a … named type" error.
+    `SEL(TRUE, FS(ADR(s2)), ADR(s))` (FS returns POINTER TO STRING) builds: a user FUNCTION's result is keyed by its
+    declared type in `selectionPointerSignature` (STRING with none written 254, 80 under string_default_80), and a
+    call returning POINTER TO/REF_TO is no STRING argument in `checkStringStdArguments` (`callReturnsPointer`), so
+    a length mismatch is one error (was two). Corpus and matrix unchanged. Tests:
+    `tests/semantic/s20-selection-limits.test.ts`, g++ `tests/integration/s20-selection-limits-e2e.test.ts`. Left:
+    `REF_TO ARRAY[..] OF T` does not parse ("Expected Identifier, found ARRAY"), so a REF_TO inline-ARRAY selection
+    is untested; a whole-array read `arr := SEL(g, pai, ADR(ai))^` stays refused.
   - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
     3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
     through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
