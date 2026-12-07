@@ -16,7 +16,7 @@ const MODES: Array<[string, Options]> = [
   ["vendor features", { strict: true, features: ["+program_methods"] }],
 ];
 
-const DECLS = `TYPE Col : (A, B, C); END_TYPE
+const DECLS = `TYPE Col : (A, B, C3); END_TYPE
 TYPE E2 : (X, Y); END_TYPE
 TYPE EA : Col; END_TYPE
 FUNCTION FI : INT
@@ -35,7 +35,7 @@ END_FUNCTION_BLOCK
 const errors = (body: string, options: Options) =>
   compile(
     `${DECLS}PROGRAM Main
-VAR c : Col := Col#B; ca : EA := Col#C; ez : E2; arr : ARRAY[0..2] OF INT;
+VAR c : Col := Col#B; ca : EA := Col#C3; ez : E2; arr : ARRAY[0..2] OF INT;
   f : FBI; i : INT; END_VAR
 ${body}
 END_PROGRAM
