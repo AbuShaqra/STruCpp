@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `5e3af63` (S20 item 62, #360); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `7d209dd` (S20 item 63, #362); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -405,7 +405,7 @@ This file is the summary; that file is the detail.
     runs in its constructor after the globals' FB_init segments, as the configuration's instance does (measured).
     Left: a test could not name a CONFIGURATION global (item 63).
     Test `tests/integration/s20-test-mode-gaps-e2e.test.ts`.
-  - **Item 63 (fixed on `bugfix/s20-test-config-globals`, not merged):** a TEST/SETUP/TEARDOWN names a
+  - **Item 63 merged (#362, `7d209dd`):** a TEST/SETUP/TEARDOWN names a
     CONFIGURATION or RESOURCE `VAR_GLOBAL` (was "Undeclared variable"). Analysis: `buildTestConfigurationScope`
     (`analyzer.ts`, needs the source AST, which the CLI passes); a test writing any CONSTANT global is refused (g++ error before).
     Codegen: a named one is a VAR_EXTERNAL, through a local `decltype(::strucpp::G)* const G` (`reachConfigurationGlobals`,
