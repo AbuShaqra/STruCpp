@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `8e43b4a` (S20 item 59, #354); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `2dc47ae` (S20 item 60, #356); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -344,7 +344,7 @@ This file is the summary; that file is the detail.
     "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
     of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
     related); a library compiled on its own: item 60.
-  - **Item 60 (fixed on `bugfix/s20-library-ref-locks`, not merged):** a library FB's local, member, input and
+  - **Item 60 merged (#356, `2dc47ae`):** a library FB's local, member, input and
     VAR_IN_OUT `REFERENCE TO`s now always use `iec_ref_lock` (decision "always lock-capable", user, 2026-12-07):
     a library compile (`emitChunkMarkers`) sets `unitBindsSharedGlobals` in `codegen.ts`. An unlocked reference costs
     a null check; non-threaded behaviour is unchanged. The bundled `.stlib`s are byte-identical (none has such a
