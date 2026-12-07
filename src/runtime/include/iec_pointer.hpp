@@ -1318,4 +1318,21 @@ inline IEC_REFERENCE_TO<IECWString<N>> ref_bind(IECWStringVar<N>& var) noexcept 
     return IEC_REFERENCE_TO<IECWString<N>>(var);
 }
 
+/**
+ * The binding a REFERENCE TO receives for a part of what `r` is bound to
+ * (`g.r.a`, `ls.r.arr[i]`): `f` gives that part from a pointer to the
+ * target. Under STRUCPP_THREADED it keeps the lock of the shared global
+ * `r`'s target lives in (bind_shared), as `r` does.
+ */
+template<typename R, typename F>
+inline auto iec_ref_member(const R& r, const char* name, iec_site site, F&& f)
+    -> decltype(ref_bind(f(static_cast<typename R::target_type*>(nullptr)))) {
+    auto& target = const_cast<typename R::target_type&>(iec_ref(r, name, site));
+    auto out = ref_bind(f(&target));
+#ifdef STRUCPP_THREADED
+    if (r.shared_lock() != nullptr) out.bind_shared(out.target(), *r.shared_lock());
+#endif
+    return out;
+}
+
 }  // namespace strucpp

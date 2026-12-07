@@ -284,17 +284,38 @@ This file is the summary; that file is the detail.
     read into `__gri_` before the lock (item 53). Item 67 (reproduced): `gr REF= g` and `lr REF= g` warned "…not
     serialized" although every access through them takes g's lock; a REF= into a plain reference that
     `isLockedSharedReference` covers no longer warns (`addressedOperand`'s `serialized`). Corpus byte-identical.
-    Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. **Left:** reads and writes through `gs.r` or a
-    local struct's `ls.r` reach g without g's lock (`x := gs.r` converts the copy outside any lock), so those REF=
-    keep the warning.
+    Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. Its Left (accesses through `gs.r`/`ls.r` skip
+    g's lock, so those REF= warn): item 72.
   - **Item 68 merged (#368, `6148df4`):** a CONFIGURATION
     global given straight to a `REFERENCE TO` input failed g++ (`ref_bind` of the copy `with_lock` returns):
     `f(r := s)`, `f(ri := s.inner)`, `f(ri := s.arr[i])`, scalar `f(rn := gn)`, FUNCTION/METHOD and library FB/METHOD
     inputs, named or positional. `referenceInputArgument` (`codegen.ts`) now emits `iec_shared_ref<R>(storage, *G)`,
     as `lr REF= s` binds; `bindsSharedGlobals` also counts a global argument that may land on a REFERENCE TO input,
     so the callee's accesses take the lock. `f(p := REF(s))` already built. Corpus byte-identical. Test
-    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. **Left:** an argument reached through a reference
-    member of the global (`f(rd := g.r.a)`) still fails g++; `lr REF= g.r.a` binds with g's lock, not the target's.
+    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. Its Left (`f(rd := g.r.a)`, `lr REF= g.r.a`): item 73.
+  - **Item 72 (fixed on `bugfix/s20-ref-member-locks`, not merged):** an access through a `REFERENCE TO` member or
+    element (`gs.r`, `gs.arr[i].r`, `ls.r`, `gs.ri.a`; not to an FB or INTERFACE) reached the shared global it is
+    bound into under its owner's lock (`gs.r := 7`) or none (`x := gs.r`, `ls.r`). In a unit that binds references
+    into CONFIGURATION globals (or a library), `sharedMemberReference` (`codegen.ts`) splits the access at the first
+    such reference: its binding is read (under gs's lock), then `iec_ref_read`/`iec_ref_store`/`iec_ref_lock` take
+    the target's lock (`memberReferenceRead`/`memberReferenceStore`, bits included); an index on the target reading a
+    shared global is read first (`sharedIndicesUnderLock`). VAR_IN_OUT, VAR_OUTPUT and `ADR` use the target in place,
+    unlocked, as for plain references; `ADR(lr)` of a locked plain reference, which failed g++ (`&(iec_ref_read…)`),
+    now builds (`unlockedAccess`). `gs.r REF= g`/`ls.r REF= g` no longer warn "not serialized" (item 65's test now
+    expects only `ADR(g)`). Corpus (165 x 3 modes) differ=0; `.stlib`s byte-identical. Tests
+    `tests/integration/s20-ref-member-locks-e2e.test.ts` (two tasks under TSan clean; the base compiler on the same
+    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** a statement
+    reaching one member reference twice (`gs.r := gs.r + 1`) reads its binding twice (a rebind by another task in
+    between mixes targets, as item 39 fixed for VAR_EXTERNAL references); a reference inside the target
+    (`gs.ri.r2.x`) is reached under the first target's lock only; item 64's callee analysis does not count a
+    callee's struct local with a reference member as taking a lock; `THIS.r`/`SUPER.r` paths unchanged.
+  - **Item 73 (fixed on `bugfix/s20-ref-member-locks`, not merged):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
+    member, given to a `REFERENCE TO` input) failed g++ (`ref_bind` of the copy `with_lock` returns); `lr REF= g.r.a`
+    bound with g's lock, not that of the global the target lives in. Both now bind through new runtime
+    `iec_ref_member` (`iec_pointer.hpp`): a REFERENCE TO the part of `g.r`'s target, keeping `g.r`'s lock, which is
+    known at run time (`lockedMemberBinding`, `codegen.ts`; `referenceInputArgument`, `generateRefAssignStatement`).
+    Into a composite global's member (`gs.arr[0].r REF= gt.ri.arr[1]`) the source is bound before gs's lock is
+    taken. A part of a plain locked local reference (`f(rd := lr.a)`) now keeps lr's lock too. Same tests as item 72.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
