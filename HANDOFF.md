@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `0bcef31` (S20 item 57, #350); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `1f78879` (S20 item 53, #352); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -340,7 +340,7 @@ This file is the summary; that file is the detail.
     of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
     related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
     its local references.
-  - **Item 53 (fixed on `bugfix/s20-index-lock-order`, not merged):** `s.arr[s2.a]` took S2's lock inside S's;
+  - **Item 53 merged (#352, `1f78879`):** `s.arr[s2.a]` took S2's lock inside S's;
     two tasks doing it both ways deadlocked (reproduced: hang, TSan lock-order-inversion). An index of a composite
     shared global that reads another composite global or a shared reference is now read into `__gri_` before the
     target's lock (`sharedIndicesUnderLock`, `indexTakesOtherLock`; a condition's in a lambda, composite read in
