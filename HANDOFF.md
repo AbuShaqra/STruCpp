@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `6186c14` (S20 item 54, #346); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `2ba17a2` (S20 item 58, #348); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -260,7 +260,7 @@ This file is the summary; that file is the detail.
     pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
     Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
     (item 58).
-  - **Item 58 (fixed on `bugfix/s20-this-compare`, not merged):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
+  - **Item 58 merged (#348, `2ba17a2`):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
     every other comparison of a bare `THIS` failed g++ (emitted `(*this)`). `src/semantic/type-checker.ts` now
     rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
     builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
