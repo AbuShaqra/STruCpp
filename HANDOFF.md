@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `2ba17a2` (S20 item 58, #348); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `0bcef31` (S20 item 57, #350); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -365,7 +365,7 @@ This file is the summary; that file is the detail.
     at analysis (`checkTestLibraryMethodCall`). Tests: `tests/semantic/s20-test-private-access.test.ts`,
     `tests/backend/s20-test-private-access-codegen.test.ts`, `tests/integration/s20-test-private-access-e2e.test.ts`.
     The gaps it left are item 57.
-  - **Item 57 (fixed on `bugfix/s20-test-mode-gaps`, not merged):** test-mode gaps left by item 56. **Decided (user,
+  - **Item 57 merged (#350, `0bcef31`):** test-mode gaps left by item 56. **Decided (user,
     2026-12-07):** an archive records a property's visibility as an optional field, no format bump; absent (older
     archive) reads as PUBLIC, older compilers ignore it. `serializeProperty` writes `visibility` only when not PUBLIC
     (bundled `.stlib` byte-identical; corpus differ=0); the loader reads it. `refuseHiddenProperty`
