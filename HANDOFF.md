@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ed11ef7` (S20 item 71, #376); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `303fd77` (S20 item 23, #378); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -75,7 +75,7 @@ This file is the summary; that file is the detail.
     REF(...), ADR(...) or a REF_TO of its declared type") and the function/method vs FB REF_TO output captures each
     have their own text; assignments keep "…can only hold a reference to its declared type", a TYPE alias of REF_TO
     keeps the inline initial-value text (same rule). Tests: `tests/semantic/s20-distinct-texts.test.ts`.
-  - **Item 23 (fixed on `bugfix/s20-shared-diagnostic-texts`, not merged):** text only (`type-checker.ts`).
+  - **Item 23 merged (#378, `303fd77`):** text only (`type-checker.ts`).
     `Cannot compare X with Y` names its rule per site (CHAR, STRING, enumeration, date/time error; the LTIME raw-value
     warning keeps its text); an enumeration to MAX/MIN/LIMIT/EQ… adds "; an enumeration is not ANY_ELEMENTARY…";
     a PROTECTED method through a member chain from a derived block says "on another instance…"; a BOOL beside a
