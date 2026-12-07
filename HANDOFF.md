@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `0d4554c` (S20 item 50, #338); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `db3798f` (S20 item 51, #340); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -270,7 +270,7 @@ This file is the summary; that file is the detail.
     (`strucpp::iec_ref(this->RF, "rf", …)`) before the next step. `memberReferenceKind` (`codegen.ts`) walks a block
     and its bases, in-unit or library; item 37's `inheritedReferenceKind` now calls it. Test
     `tests/integration/s20-this-ref-property-e2e.test.ts` (in-unit and library base).
-  - **Item 51 (fixed on `bugfix/s20-inherited-ref-uses`, not merged):** uses of a `REFERENCE TO` member a base
+  - **Item 51 merged (#340, `db3798f`):** uses of a `REFERENCE TO` member a base
     declares failed g++ where an own one built: `rf.M(5)` and `rf(i := 21)` ("IEC_REFERENCE_TO<LOCFB> has no member
     'M'"), `tk.Take(t := rf)` to a VAR_IN_OUT ("cannot bind … to an rvalue"), `CONCAT(rstr, 'b')` of a REFERENCE TO
     STRING, and a library base's private `VAR rp` (`rp.P`). Codegen's 17 reads of `currentScopeVarRefKinds` now go
