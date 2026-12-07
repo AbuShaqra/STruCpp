@@ -2,9 +2,8 @@
  * A REFERENCE TO input is bound to its argument for the call, so the argument
  * must be a variable of exactly the referenced type (or a REFERENCE TO it):
  * an expression, a constant, another type or a subrange variable is refused
- * at analysis. An alias of the referenced type is accepted; compile binds
- * a variable of an elementary alias, and refuses one of a STRING alias as
- * not supported yet.
+ * at analysis. An alias of the referenced type is accepted, and compile
+ * binds a variable of an elementary, STRING or enumeration alias.
  */
 
 import { describe, it, expect } from "vitest";
@@ -127,11 +126,9 @@ describe("REFERENCE TO input arguments", () => {
     expect(compileErrors(body)).toEqual([]);
   });
 
-  it("a STRING alias variable passes analysis and compile refuses it as not supported yet", () => {
+  it("a STRING alias variable binds", () => {
     expect(analysisErrors("rs REF= ms;")).toEqual([]);
-    expect(compileErrors("rs REF= ms;")).toEqual([
-      "binding a REFERENCE TO STRING to a variable of alias type 'MyStr' is not supported yet",
-    ]);
+    expect(compileErrors("rs REF= ms;")).toEqual([]);
   });
 
   it("a function call without its REFERENCE TO input is still an error", () => {

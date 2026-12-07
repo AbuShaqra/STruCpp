@@ -10669,8 +10669,9 @@ export class CodeGenerator {
   }
 
   /**
-   * `v` is a variable of an alias of an elementary number, bit string or time
-   * (`TYPE MI : INT`), held raw: a reference binds it as its IECVar.
+   * `v` is a variable of an alias of an elementary number, bit string, time or
+   * string (`TYPE MI : INT`, `TYPE S : STRING(10)`), held raw: a reference binds
+   * it as its IECVar / IECStringVar / IECWStringVar.
    */
   private heldAsElementaryAlias(operand: Expression): boolean {
     if (
@@ -10699,7 +10700,6 @@ export class CodeGenerator {
           ? this.libraryAliasBases.get(upper)
           : def.kind === "TypeReference" &&
               def.arrayDimensions === undefined &&
-              def.maxLength === undefined &&
               (def.referenceKind ?? "none") === "none"
             ? def.name.toUpperCase()
             : undefined;

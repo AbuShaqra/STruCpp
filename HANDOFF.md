@@ -377,7 +377,17 @@ This file is the summary; that file is the detail.
     (`pointeeOfWrapper`). A plain alias of an elementary type (`TYPE MI : INT`, held raw) binds `REFERENCE TO` /
     `REF_TO` MI or its base through the runtime's `iec_var_at` (`heldAsElementaryAlias`, `aliasVarBound`; refusal lifted
     for `REFERABLE_ALIAS_BASES`, `type-utils.ts`); `REF(mi)` failed g++ unrefused before. Test
-    `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: a STRING or enumeration alias stays refused.
+    `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: STRING / enumeration aliases, item 81.
+  - **Item 81 (fixed on `bugfix/s20-ref-string-enum-alias`, stacked on item 70, not merged):** a REFERENCE TO /
+    REF_TO binds a variable of a STRING / WSTRING alias (`TYPE S10 : STRING(10)`, held as the raw `IECString<N>`)
+    through `iec_var_at` (STRING/WSTRING in `REFERABLE_ALIAS_BASES`; `heldAsElementaryAlias` follows a `STRING(n)`
+    alias), and one of an enumeration alias (`TYPE TA : TE`, already `IEC_ENUM_Var`) as it is (`markAliasReferenceBinding`,
+    `isEnumerationTypeName`). `REF(ta)`, `REF(s10)` and REF= of the enum itself already compiled; `REF(IECString&)` now
+    goes through `iec_var_at` (was an unchecked reinterpret), and the string / wstring / enum `iec_var_at` assert
+    alignof and standard layout too. Other length / string kind / type stays refused at analysis. Tests
+    `s20-ref-string-enum-alias.test.ts`, `-e2e.test.ts` (local, STRUCT, ARRAY, global, library, inputs; g++ run);
+    corpus differ=0. Left: a CHAR / WCHAR or STRUCT alias is still refused "not supported yet"; unrelated g++ failure
+    `CONCAT(ar[i]^, 'k')` with `ar : ARRAY OF REF_TO STRING(n)` (literal cast to `IEC___INLINE_ARRAY_STRING`).
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
