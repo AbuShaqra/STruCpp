@@ -438,6 +438,8 @@ interface CallInput {
   lengthUnrecorded?: boolean;
   /** Declared by a library, whose archive may not record a STRING's length. */
   fromLibrary?: boolean;
+  /** A library's POINTER TO / REF_TO in-out left unchecked but for checkPointerInOut. */
+  pointerInOutOnly?: boolean;
 }
 
 /** Standard functions that measure their argument without reading its value. */
@@ -16841,7 +16843,9 @@ export class TypeChecker {
     fbCall: boolean,
     call: { sourceSpan: SourceSpan },
   ): void {
-    if (inputs?.some((p) => p.inOut) !== true) return;
+    if (inputs?.some((p) => p.inOut || p.pointerInOutOnly === true) !== true) {
+      return;
+    }
     const userArgs = stripEnEno([...args]);
     const bound = new Set<string>();
     userArgs.forEach((arg, i) => {
@@ -16852,6 +16856,9 @@ export class TypeChecker {
           : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input) return;
       bound.add(input.name.toUpperCase());
+      if (input.pointerInOutOnly === true && !arg.isOutput) {
+        this.refusePointerInOutValue(input, arg.value, scope);
+      }
       if (!input.inOut || arg.isOutput) return;
       if (
         this.refuseStringElement(
@@ -17019,6 +17026,7 @@ export class TypeChecker {
       return;
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
+    if (this.checkPointerInOut(input, argType, value)) return;
     const mismatch = this.inOutTypeMismatch(
       input.type,
       argType,
@@ -17127,6 +17135,85 @@ export class TypeChecker {
       );
     }
     return false;
+  }
+
+  /** checkPointerInOut for a library's in-out not otherwise checked: a variable argument only. */
+  private refusePointerInOutValue(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (value.kind !== "VariableExpression") return;
+    const sym = scope.lookup(value.name);
+    if (sym?.kind !== "variable") return;
+    const declared = sym.declaration as VarDeclaration | undefined;
+    if (!declared) return;
+    const argType = this.hasMemberAccess(value)
+      ? resolveAccessType(declared.type, value, this.accessLookup)
+      : declared.type;
+    if (argType) this.checkPointerInOut(input, argType, value);
+  }
+
+  /**
+   * A VAR_IN_OUT POINTER TO T or REF_TO T given a value, not an address: a
+   * REFERENCE TO or a variable of a known type that is no address-width
+   * integer (its value would be copied into the pointer), or a pointer to
+   * another known type that is not derived from T. Refused; a REF_TO in-out
+   * given a reference or pointer is left to validateReferenceValue. Returns
+   * true when it refused the argument.
+   */
+  private checkPointerInOut(
+    input: CallInput,
+    argType: AccessType,
+    value: VariableExpression,
+  ): boolean {
+    const kind = input.type.referenceKind ?? "none";
+    if (
+      (kind !== "pointer_to" && kind !== "ref_to") ||
+      (input.type.referenceChain?.length ?? 1) !== 1 ||
+      input.type.arrayDimensions !== undefined ||
+      argType.arrayDimensions !== undefined ||
+      (argType.referenceChain?.length ?? 1) !== 1
+    ) {
+      return false;
+    }
+    const known = (name: string): boolean =>
+      this.isExactlyKnownType(this.aliasBase(name));
+    if (!known(input.type.name) || !known(argType.name)) return false;
+    const level = kind === "ref_to" ? "REF_TO" : "POINTER TO";
+    const target = input.type.name.toUpperCase();
+    const argKind = argType.referenceKind ?? "none";
+    const argBase = this.aliasBase(argType.name).toUpperCase();
+    let what: string;
+    if (argKind === "none") {
+      if (
+        addressFit(argBase, this.ast?.types ?? []) === "wide" ||
+        XWORD_NAMES.includes(argBase)
+      ) {
+        return false;
+      }
+      what = `of type ${argType.name.toUpperCase()}`;
+    } else if (kind === "ref_to") {
+      return false;
+    } else if (argKind === "reference_to") {
+      if (addressFit(argBase, this.ast?.types ?? []) === "wide") return false;
+      what = `a REFERENCE TO ${argType.name.toUpperCase()}`;
+    } else if (
+      canonicalElementaryName(this.aliasBase(target)) ===
+        canonicalElementaryName(argBase) ||
+      this.fbReferenceDerived(target, argType.name)
+    ) {
+      return false;
+    } else {
+      what = `a ${argKind === "ref_to" ? "REF_TO" : "POINTER TO"} ${argType.name.toUpperCase()}`;
+    }
+    this.addError(
+      `VAR_IN_OUT '${input.name}' of type ${level} ${target} cannot be bound to '${this.chainText(value)}', ${what}: pass a ${level} ${target} variable, set with ${kind === "ref_to" ? "REF" : "ADR"}(...)`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /** `v` ends in a dereference (`p^`, `s.p^`). */
@@ -20938,9 +21025,19 @@ export class TypeChecker {
         this.libraryAliasDefinition(upper) !== undefined
       );
     };
-    if (inputs?.some(checked) !== true) return undefined;
+    const pointer = (input: CallInput): boolean =>
+      input.inOut &&
+      (input.type.referenceKind === "pointer_to" ||
+        input.type.referenceKind === "ref_to");
+    if (inputs?.some((i) => checked(i) || pointer(i)) !== true) {
+      return undefined;
+    }
     return inputs.map((input) =>
-      checked(input) ? input : { ...input, inOut: false },
+      checked(input)
+        ? input
+        : pointer(input)
+          ? { ...input, inOut: false, pointerInOutOnly: true }
+          : { ...input, inOut: false },
     );
   }
 
