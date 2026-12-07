@@ -156,6 +156,7 @@ import {
   typesHoldingFunctionBlocks,
   ELEMENTARY_TYPES,
   canonicalElementaryName,
+  REFERABLE_ALIAS_BASES,
   enumBehindAlias,
 } from "../semantic/type-utils.js";
 import {
@@ -2239,6 +2240,7 @@ export class CodeGenerator {
                   maxLength: elementLength,
                 })
               : this.rawReferencedType(typeRef.elementTypeName),
+            this.heldAsSubrange(typeRef.elementTypeName),
           )
         : elementLength !== undefined
           ? this.typeCodeGen.mapStructFieldTypeToCpp(
@@ -2261,6 +2263,7 @@ export class CodeGenerator {
       const elemCpp = wrapReferenceChain(
         typeRef.elementReferenceChain,
         this.rawReferencedType(elem!),
+        this.heldAsSubrange(elem!),
       );
       baseType = `ArrayView${ndims}D<${elemCpp}>`;
     } else if (
@@ -10908,10 +10911,86 @@ export class CodeGenerator {
     }
     const code = this.unlockedAccess(this.generateExpression(operand));
     // `REF(p^)`, `r REF= p^`: the variable the pointer points to
-    return operand.kind === "VariableExpression" &&
-      this.endsWithDereference(operand)
-      ? `strucpp::iec_pointee_var(${code})`
+    if (this.pointeeOfWrapper(operand)) {
+      return `strucpp::iec_pointee_var(${code})`;
+    }
+    return this.heldAsElementaryAlias(operand)
+      ? `strucpp::iec_var_at(${code})`
       : code;
+  }
+
+  /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
+  private aliasVarBound(
+    operand: Expression | undefined,
+    bound: string,
+  ): string {
+    return operand !== undefined && this.heldAsElementaryAlias(operand)
+      ? `strucpp::iec_var_at(${bound})`
+      : bound;
+  }
+
+  /**
+   * `v` is a variable of an alias of an elementary number, bit string or time
+   * (`TYPE MI : INT`), held raw: a reference binds it as its IECVar.
+   */
+  private heldAsElementaryAlias(operand: Expression): boolean {
+    if (
+      operand.kind !== "VariableExpression" ||
+      this.endsWithDereference(operand)
+    ) {
+      return false;
+    }
+    const type = this.declaredStoreType(operand);
+    if (
+      type === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined ||
+      this.heldAsSubrange(type.name)
+    ) {
+      return false;
+    }
+    let upper = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      const next =
+        def === undefined
+          ? this.libraryAliasBases.get(upper)
+          : def.kind === "TypeReference" &&
+              def.arrayDimensions === undefined &&
+              def.maxLength === undefined &&
+              (def.referenceKind ?? "none") === "none"
+            ? def.name.toUpperCase()
+            : undefined;
+      if (next === undefined || next === upper) break;
+      upper = next;
+      if (REFERABLE_ALIAS_BASES.has(canonicalElementaryName(upper))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * `p^` reaches a value inside its variable's wrapper, which a binding takes
+   * (`iec_pointee_var`); a subrange's variable is held raw, so `p^` is it.
+   */
+  private pointeeOfWrapper(operand: Expression): boolean {
+    if (
+      operand.kind !== "VariableExpression" ||
+      !this.endsWithDereference(operand)
+    ) {
+      return false;
+    }
+    const pointee = this.declaredStoreType(operand);
+    return (
+      pointee === undefined ||
+      (pointee.referenceKind ?? "none") !== "none" ||
+      pointee.arrayDimensions !== undefined ||
+      !this.heldAsSubrange(pointee.name)
+    );
   }
 
   /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
@@ -17206,11 +17285,11 @@ export class CodeGenerator {
       // storage, nor under its lock
       if (/strucpp::iec_(ref|deref)\(/.test(storage)) {
         this.codegenWarnings.length = warned;
-        return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+        return `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`;
       }
       return `strucpp::iec_shared_ref<${refCpp}>(${storage}, *${this.externalPointer(value.name)})`;
     }
-    return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+    return `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`;
   }
 
   /** The type a REFERENCE TO declared `type` refers to, unless it is a TYPE alias. */
@@ -18298,10 +18377,11 @@ export class CodeGenerator {
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
       emitBindTarget: (operand: Expression): string =>
-        operand.kind === "VariableExpression" &&
-        this.endsWithDereference(operand)
+        this.pointeeOfWrapper(operand)
           ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
-          : this.generateExpression(operand),
+          : this.heldAsElementaryAlias(operand)
+            ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
+            : this.generateExpression(operand),
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,
