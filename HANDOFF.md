@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `1f5fd60` (S20 item 61, #358); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fee2626` (S20 item 66, #370); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -265,12 +265,46 @@ This file is the summary; that file is the detail.
     rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
     builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
     `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
-    instance and its comparisons, like `fb = fb2`, still fail g++.
+    instance and its comparisons, like `fb = fb2`, still fail g++ (item 62).
+  - **Item 62 merged (#360, `5e3af63`):** `xw := THIS`/`lw := THIS` and THIS in
+    MAX/MIN/LIMIT/SEL/MUX now build as `ADR(THIS)`; refused: `o = o2`/`o = 0`/`EQ(o, o2)` of an FB instance (hint
+    `ADR(o) = ADR(o2)`), `a1 = a2` of ARRAYs, SEL/MUX of an instance beside a value, and under `iec-3` a compared,
+    selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
+    `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
+    and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
     POINTER TO/REF_TO and other FB/STRUCT types are refused; library METHOD REFERENCE TO in-outs are now checked.
     Tests `tests/semantic/s20-inout-ref-arg.test.ts`, `tests/integration/s20-inout-ref-arg-e2e.test.ts`.
+  - **Item 66 merged (#370, `fee2626`):** a VAR_IN_OUT `POINTER TO T` given a
+    `REFERENCE TO T` (or a `T`) only warned and copied the target's value into the pointer. `checkPointerInOut`
+    (`type-checker.ts`, beside `checkReferenceInOut`) now refuses, for `POINTER TO`/`REF_TO` in-outs with both types
+    known: a `REFERENCE TO`, a variable of a type that is no address-width integer, a pointer to another type not
+    derived from T (a REF_TO in-out's reference/pointer arguments stay with `validateReferenceValue`). Library
+    METHOD/FUNCTION pointer in-outs get only this check (`pointerInOutOnly`, `onlyStringInOuts`). Corpus
+    byte-identical. Tests `tests/semantic/s20-pointer-inout-arg.test.ts`,
+    `tests/integration/s20-pointer-inout-arg-e2e.test.ts`. Left: an `LWORD`/`__XWORD` variable, or a `REF_TO T` into
+    a `POINTER TO T`, is still copied in/out with the warning; a library FUNCTION/METHOD pointer in-out given a
+    `REF_TO` or `LWORD` still emits a direct bind (unchecked, as before); library-declared pointee types are skipped.
+  - **Item 65 merged (#366, `54cb8ab`):** `gs.r REF= g` and `gs.arr[i].r REF= g`
+    (`gs` a composite CONFIGURATION global, `r` a `REFERENCE TO` member) failed g++ (`iec_bind_shared` of the copy
+    `with_lock` returns); `gs.r REF= lv` built and bound that copy, so did nothing. The bind now runs inside gs's
+    `with_lock` on the member itself (`compositeRefAssignTarget`, `codegen.ts`); an index reading another global is
+    read into `__gri_` before the lock (item 53). Item 67 (reproduced): `gr REF= g` and `lr REF= g` warned "…not
+    serialized" although every access through them takes g's lock; a REF= into a plain reference that
+    `isLockedSharedReference` covers no longer warns (`addressedOperand`'s `serialized`). Corpus byte-identical.
+    Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. **Left:** reads and writes through `gs.r` or a
+    local struct's `ls.r` reach g without g's lock (`x := gs.r` converts the copy outside any lock), so those REF=
+    keep the warning.
+  - **Item 68 merged (#368, `6148df4`):** a CONFIGURATION
+    global given straight to a `REFERENCE TO` input failed g++ (`ref_bind` of the copy `with_lock` returns):
+    `f(r := s)`, `f(ri := s.inner)`, `f(ri := s.arr[i])`, scalar `f(rn := gn)`, FUNCTION/METHOD and library FB/METHOD
+    inputs, named or positional. `referenceInputArgument` (`codegen.ts`) now emits `iec_shared_ref<R>(storage, *G)`,
+    as `lr REF= s` binds; `bindsSharedGlobals` also counts a global argument that may land on a REFERENCE TO input,
+    so the callee's accesses take the lock. `f(p := REF(s))` already built. Corpus byte-identical. Test
+    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. **Left:** an argument reached through a reference
+    member of the global (`f(rd := g.r.a)`) still fails g++; `lr REF= g.r.a` binds with g's lock, not the target's.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
@@ -357,7 +391,20 @@ This file is the summary; that file is the detail.
     target's lock (`sharedIndicesUnderLock`, `indexTakesOtherLock`; a condition's in a lambda, composite read in
     `generateVariableExpression`), `src/backend/codegen.ts`. Target-only and scalar-global indices unchanged.
     Test `tests/integration/s20-index-lock-order-e2e.test.ts`. **Left:** a user function index reaching a global
-    inside its body (no argument naming it) still runs under the target's lock.
+    inside its body (no argument naming it): item 64.
+  - **Item 64 merged (#364, `bad5e77`):** `s.arr[F()]`, F a user FUNCTION reading
+    `s2` through VAR_EXTERNAL (or through G it calls), took S2's lock inside S's (old compiler, two tasks: TSan
+    lock-order-inversion). Such a call is now read before the target's lock, as item 53's direct mention
+    (`codegen.ts`: `callGlobals`, `lockCallee`, `calleeGlobals`, `lockPou`, `directCalleeGlobals`, used by
+    `indexTakesOtherLock` and, for `gr.arr[F()]`, `readsSharedGlobal`). The callee's VAR_EXTERNALs are collected
+    through every unit FUNCTION, block (body, METHODs, properties, ACTIONs, bases and derived blocks) and PROGRAM
+    METHOD it calls; a cycle is walked once. Unresolved (INTERFACE call, `a.b.M()`, an inherited member's call, a
+    local REFERENCE TO when the unit binds references into CONFIGURATION globals) counts as reaching another
+    global (hoisted). A standard or library function or library block counts as none: a library cannot name a
+    CONFIGURATION global ("has no matching VAR_GLOBAL") and its own globals are plain objects, never locked. A
+    call reaching only the target or scalar globals stays in place. Corpus (165 files x 3 modes) differ=0. Test
+    `tests/integration/s20-index-function-locks-e2e.test.ts` (TSan clean). **Left:** the over-approximation
+    hoists some calls that take no other lock (an unresolved callee, a whole block counted for one METHOD).
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
@@ -407,8 +454,14 @@ This file is the summary; that file is the detail.
     through array subscripts (`arr[1].LPriv()` reached g++). Production `l.LPriv()` was already refused at `--check`
     (item 56's note said otherwise). Test-only `MAIN` start-up (item 4): no visible difference: its members' FB_init
     runs in its constructor after the globals' FB_init segments, as the configuration's instance does (measured).
-    Left: a test cannot name a CONFIGURATION global, so "a test names the global itself" does not help there.
+    Left: a test could not name a CONFIGURATION global (item 63).
     Test `tests/integration/s20-test-mode-gaps-e2e.test.ts`.
+  - **Item 63 merged (#362, `7d209dd`):** a TEST/SETUP/TEARDOWN names a
+    CONFIGURATION or RESOURCE `VAR_GLOBAL` (was "Undeclared variable"). Analysis: `buildTestConfigurationScope`
+    (`analyzer.ts`, needs the source AST, which the CLI passes); a test writing any CONSTANT global is refused (g++ error before).
+    Codegen: a named one is a VAR_EXTERNAL, through a local `decltype(::strucpp::G)* const G` (`reachConfigurationGlobals`,
+    `test-codegen.ts`; `setTestSharedGlobals`, `codegen.ts`). Corpus and test-mode output unchanged. Test
+    `tests/integration/s20-test-config-globals-e2e.test.ts` (plain and `-DSTRUCPP_THREADED`).
   - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
