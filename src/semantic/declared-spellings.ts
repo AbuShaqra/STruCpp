@@ -7,8 +7,8 @@
  * `FB_MOTOR` for a block declared `Fb_Motor`. This pass re-spells a quoted
  * name in a message (`'FB_MOTOR'`, `'FB_MOTOR.NCNT'`, ``identifier `R2` ``)
  * with its declared spelling, and the unquoted type names and paths of a few
- * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`). Only names
- * the sources declare are re-spelled;
+ * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`, a suggested
+ * `ADR(O) = ADR(O2)`). Only names the sources declare are re-spelled;
  * elementary type names, keywords, library names and names declared twice
  * in different cases keep the message's spelling.
  */
@@ -219,6 +219,8 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /depend on each other \(([^()]*)\)$/d,
   /^Circular EXTENDS in STRUCT '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
+  /; compare their addresses instead: (.+)$/d,
+  /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
 
 /** The [start, end) offsets of the unquoted name parts of `message`. */

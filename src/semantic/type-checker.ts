@@ -46,6 +46,7 @@ import type {
   ReferenceType,
   EnumType,
   StructType,
+  FunctionBlockType,
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionDeclaration,
@@ -816,7 +817,7 @@ const ENUM_REFUSING_CONSTRAINTS: ReadonlySet<string> = new Set([
   "ANY_MAGNITUDE",
 ]);
 
-/** Standard functions whose result is one of their CHAR arguments. */
+/** Standard functions whose result is one of their arguments (CHAR ones, THIS). */
 const CHAR_SELECTION_FUNCTIONS: ReadonlySet<string> = new Set([
   "MAX",
   "MIN",
@@ -938,6 +939,18 @@ function enumOperatorMessage(operator: string, enumType: IECType): string {
 // =============================================================================
 // Strict mode helpers
 // =============================================================================
+
+/** A bare `THIS`: no member, subscript or dereference. */
+function isBareThis(e: Expression): e is VariableExpression {
+  return (
+    e.kind === "VariableExpression" &&
+    e.name.toUpperCase() === "THIS" &&
+    e.fieldAccess.length === 0 &&
+    e.subscripts.length === 0 &&
+    !e.isDereference &&
+    (e.accessChain?.length ?? 0) === 0
+  );
+}
 
 /** Functions no C++ overload takes a pointer-like operand for (SEL/MUX have their own check). */
 /** The comparison functions and their operators: with a pointer or address operand, a call is built as the operator. */
@@ -4713,6 +4726,13 @@ export class TypeChecker {
     }
     if (
       COMPARISON_OPS.has(expr.operator) &&
+      expr.comparesReferences !== true &&
+      this.refuseComparedInstance(expr.operator, [expr.left, expr.right], scope)
+    ) {
+      return undefined;
+    }
+    if (
+      COMPARISON_OPS.has(expr.operator) &&
       this.refuseAddressComparedWithValue(expr, leftType, rightType, scope)
     ) {
       return undefined;
@@ -7939,12 +7959,43 @@ export class TypeChecker {
           this.thisOperandAsAddress(unparenthesized(arg.value));
       }
     }
+    // `MAX(THIS, xw)`, `SEL(g, THIS, p)`: a selected THIS is its address too
+    const selection = expr.functionName.toUpperCase();
+    if (
+      CHAR_SELECTION_FUNCTIONS.has(selection) &&
+      this.currentFBName !== undefined &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      const inputs = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+      // SEL's G and MUX's K select; they are no selected value
+      const selector = selection === "SEL" || selection === "MUX";
+      for (const arg of selector ? inputs.slice(1) : inputs) {
+        this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
     // Resolve argument expressions
     for (const arg of expr.arguments) {
       this.resolveExprType(arg.value, scope);
     }
     const asOperator = this.comparisonAsOperator(expr, scope);
     if (asOperator !== undefined) return asOperator;
+    // `EQ(o, o2)`: refused as `o = o2` is, in place of the argument checks
+    const comparison =
+      COMPARISON_FUNCTION_OPERATORS[expr.functionName.toUpperCase()];
+    if (
+      comparison !== undefined &&
+      this.isStandardFunctionCall(expr, scope) &&
+      this.refuseComparedInstance(
+        comparison,
+        stripEnEno([...expr.arguments])
+          .filter((a) => !a.isOutput)
+          .map((a) => a.value),
+        scope,
+        expr.functionName.toUpperCase(),
+      )
+    ) {
+      return undefined;
+    }
     if (this.refuseNullCompareArgument(expr, scope)) return undefined;
     this.refuseNarrowAddressArguments(expr, scope);
     this.markAddressValueArguments(expr, scope);
@@ -10147,15 +10198,42 @@ export class TypeChecker {
   /**
    * A bare `THIS` stored in, or passed to, a POINTER TO is the own instance's
    * address (`p := THIS`, `RD(THIS)`): the node becomes `ADR(THIS)` in place.
+   * So also into an elementary type (`xw := THIS`, `lw := THIS`), which then
+   * takes or refuses it as it does `ADR(THIS)`.
    */
   private thisAsAddress(
-    type: Pick<AccessType, "referenceKind" | "referenceChain"> | undefined,
+    type:
+      | Pick<
+          AccessType,
+          "name" | "referenceKind" | "referenceChain" | "arrayDimensions"
+        >
+      | undefined,
     value: Expression,
   ): void {
+    if (type === undefined) return;
+    const pointer =
+      type.referenceKind === "pointer_to" &&
+      (type.referenceChain?.length ?? 1) === 1;
+    const elementary =
+      (type.referenceKind ?? "none") === "none" &&
+      type.arrayDimensions === undefined &&
+      ELEMENTARY_TYPES[canonicalElementaryName(this.aliasBase(type.name))] !==
+        undefined;
+    if (!pointer && !elementary) return;
+    // Without pointer_to THIS stays the instance, which no elementary type holds
+    const bare = unparenthesized(value);
     if (
-      type?.referenceKind !== "pointer_to" ||
-      (type.referenceChain?.length ?? 1) !== 1
+      elementary &&
+      !this.features.has("pointer_to") &&
+      this.currentFBName !== undefined &&
+      isBareThis(bare)
     ) {
+      this.addError(
+        `THIS is the instance of FUNCTION_BLOCK '${this.currentFBName}', which ${type.name} cannot hold; its address needs the feature pointer_to`,
+        bare.sourceSpan.startLine,
+        bare.sourceSpan.startCol,
+        bare.sourceSpan.file,
+      );
       return;
     }
     this.thisOperandAsAddress(value);
@@ -10167,17 +10245,7 @@ export class TypeChecker {
    * (`THIS <> 0`, `THIS = p`, `EQ(THIS, p)`), which then compares as an address.
    */
   private thisOperandAsAddress(value: Expression): void {
-    if (
-      !this.features.has("pointer_to") ||
-      value.kind !== "VariableExpression" ||
-      value.name.toUpperCase() !== "THIS" ||
-      value.fieldAccess.length > 0 ||
-      value.subscripts.length > 0 ||
-      value.isDereference ||
-      (value.accessChain?.length ?? 0) > 0
-    ) {
-      return;
-    }
+    if (!this.features.has("pointer_to") || !isBareThis(value)) return;
     const span = value.sourceSpan;
     const original = { ...value } as Expression;
     const node = value as unknown as Record<string, unknown>;
@@ -10196,6 +10264,117 @@ export class TypeChecker {
       ],
     };
     Object.assign(node, call);
+  }
+
+  /**
+   * What a compared operand is that no comparison takes: an instance of a
+   * FUNCTION_BLOCK (`o`, `THIS` where it stays one, `THIS.o`) or an ARRAY.
+   */
+  private uncomparableOperand(
+    operand: Expression,
+    scope: Scope,
+  ): { fb: string } | { array: true } | undefined {
+    const e = unparenthesized(operand);
+    if (isBareThis(e) && this.currentFBName !== undefined) {
+      return { fb: this.currentFBName };
+    }
+    // Only a variable access; a pointer (often typed as its pointee) is none
+    if (e.kind !== "VariableExpression" || this.isPointerValued(e, scope)) {
+      return undefined;
+    }
+    // A typed operand by its type (`GF` an enumeration value, not a global)
+    const type = e.resolvedType;
+    if (type !== undefined) {
+      if (type.typeKind === "array") return { array: true };
+      if (type.typeKind === "functionBlock") {
+        return { fb: (type as FunctionBlockType).name };
+      }
+      if (type.typeKind !== "elementary") return undefined;
+      const name = this.aliasBase((type as ElementaryType).name);
+      if (this.isFbTypeName(name)) return { fb: name };
+    }
+    // `THIS.o`: the member `o` of the own block
+    const own =
+      e.name.toUpperCase() === "THIS" &&
+      e.fieldAccess.length > 0 &&
+      e.subscripts.length === 0 &&
+      !e.isDereference &&
+      e.accessChain === undefined
+        ? { ...e, name: e.fieldAccess[0]!, fieldAccess: e.fieldAccess.slice(1) }
+        : e;
+    const access = this.accessedType(own, scope);
+    if (access !== undefined) {
+      const kind = access.referenceKind ?? "none";
+      // A REFERENCE TO compares what it refers to; a POINTER TO, an address
+      if (kind !== "none" && kind !== "reference_to") return undefined;
+      if (access.arrayDimensions !== undefined) return { array: true };
+      const name = this.aliasBase(access.name);
+      // Typed as no instance (an enumeration value of that name), it is none
+      if (type === undefined && this.isFbTypeName(name)) return { fb: name };
+    }
+    return undefined;
+  }
+
+  /**
+   * `o = o2`, `o <> 0`, `EQ(o, o2)`, `a1 = a2`: a FUNCTION_BLOCK instance or
+   * an ARRAY has no comparison (C++ has none either). Refused at the first
+   * such operand; true when refused.
+   */
+  private refuseComparedInstance(
+    operator: string,
+    operands: readonly Expression[],
+    scope: Scope,
+    functionName?: string,
+  ): boolean {
+    const kinds = operands.map((o) => this.uncomparableOperand(o, scope));
+    const at = kinds.findIndex((k) => k !== undefined);
+    if (at < 0) return false;
+    // Only beside operands of known kinds: `itf = fb` compares the instance
+    const known = operands.every((o, i) => {
+      if (kinds[i] !== undefined) return true;
+      const inner = unparenthesized(o);
+      const t = inner.resolvedType;
+      return (
+        inner.kind === "LiteralExpression" ||
+        t?.typeKind === "reference" ||
+        (t?.typeKind === "elementary" &&
+          this.interfaceTypeOf(t) === undefined &&
+          ELEMENTARY_TYPES[
+            canonicalElementaryName(this.aliasBase((t as ElementaryType).name))
+          ] !== undefined)
+      );
+    });
+    if (!known) return false;
+    const kind = kinds[at]!;
+    const operand = operands[at]!;
+    const text = (e: Expression): string => {
+      const inner = unparenthesized(e);
+      if (inner.kind === "LiteralExpression") return inner.rawValue;
+      return inner.kind === "VariableExpression"
+        ? this.chainText(inner)
+        : this.callText(inner);
+    };
+    let message: string;
+    if ("array" in kind) {
+      message = `'${text(operand)}' is an ARRAY, which ${functionName ?? operator} cannot compare; compare its elements`;
+    } else {
+      message = `'${text(operand)}' is an instance of FUNCTION_BLOCK '${kind.fb}', which ${functionName ?? operator} cannot compare`;
+      if (this.features.has("pointer_to") && operands.length === 2) {
+        const [l, r] = operands.map((o, i) => {
+          const k = kinds[i];
+          return k !== undefined && !("array" in k)
+            ? `ADR(${text(o)})`
+            : text(o);
+        });
+        message +=
+          functionName === undefined
+            ? `; compare their addresses instead: ${l} ${operator} ${r}`
+            : `; compare their addresses instead: ${functionName}(${l}, ${r})`;
+      }
+    }
+    const span = operand.sourceSpan;
+    this.addError(message, span.startLine, span.startCol, span.file);
+    return true;
   }
 
   /** {@link thisAsAddress} for the inputs of a call. */
@@ -22194,6 +22373,71 @@ export class TypeChecker {
     return true;
   }
 
+  /**
+   * SEL and MUX of a FUNCTION_BLOCK instance: only beside instances of that
+   * same block (`SEL(g, o, o2)`); beside a value or another block's instance
+   * (`SEL(g, o, xw)`) there is no C++ common type. MAX, MIN and LIMIT take
+   * none: `MAX(THIS, xw)` where THIS stays an instance (the argument check
+   * refuses a declared instance).
+   */
+  private refuseInstanceSelection(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    desc: { params: ReadonlyArray<{ name: string; constraint: string }> },
+    scope: Scope,
+  ): boolean {
+    if (nameUpper === "MAX" || nameUpper === "MIN" || nameUpper === "LIMIT") {
+      let refused = false;
+      stripEnEno(expr.arguments).forEach((arg, i) => {
+        const kind = arg.isOutput
+          ? undefined
+          : this.uncomparableOperand(arg.value, scope);
+        if (
+          kind === undefined ||
+          !("fb" in kind) ||
+          arg.value.resolvedType?.typeKind === "elementary"
+        ) {
+          return;
+        }
+        const param = desc.params[i];
+        this.addError(
+          `Argument '${param?.name ?? `IN${i + 1}`}' of '${nameUpper}' expects ${param?.constraint ?? "ANY_ELEMENTARY"}, got ${kind.fb}`,
+          arg.value.sourceSpan.startLine,
+          arg.value.sourceSpan.startCol,
+          arg.value.sourceSpan.file,
+        );
+        refused = true;
+      });
+      return refused;
+    }
+    if (nameUpper !== "SEL" && nameUpper !== "MUX") return false;
+    const values = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .slice(1)
+      .map((a) => a.value);
+    const kinds = values.map((v) => this.uncomparableOperand(v, scope));
+    const blocks = kinds.map((k) =>
+      k !== undefined && "fb" in k ? k.fb.toUpperCase() : undefined,
+    );
+    const first = blocks.find((b) => b !== undefined);
+    if (first === undefined || blocks.every((b) => b === first)) return false;
+    const signatures = values.map((v, i) => {
+      const k = kinds[i];
+      if (k !== undefined && "fb" in k) return k.fb;
+      return v.resolvedType !== undefined
+        ? typeNameUtil(v.resolvedType)
+        : "a value";
+    });
+    this.addError(
+      `'${nameUpper}' mixes ${[...new Set(signatures)].join(" and ")}; a selection of an instance takes instances of its FUNCTION_BLOCK only`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    this.refusedSelections.add(expr);
+    return true;
+  }
+
   /** SEL/MUX calls refuseMixedPointerSelection refused. */
   private refusedSelections = new WeakSet<Expression>();
 
@@ -22646,6 +22890,7 @@ export class TypeChecker {
     this.refuseEnumOrderingArguments(expr, desc.params);
     if (this.refusePointerOperandArguments(expr, nameUpper, desc, scope))
       return;
+    if (this.refuseInstanceSelection(expr, nameUpper, desc, scope)) return;
     if (this.refuseMixedPointerSelection(expr, nameUpper, scope)) return;
     if (this.refuseBoolArithmeticCall(expr, nameUpper, desc, scope)) return;
     this.refuseIntegerBitwiseCall(expr, nameUpper);

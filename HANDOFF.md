@@ -265,7 +265,13 @@ This file is the summary; that file is the detail.
     rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
     builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
     `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
-    instance and its comparisons, like `fb = fb2`, still fail g++.
+    instance and its comparisons, like `fb = fb2`, still fail g++ (item 62).
+  - **Item 62 (fixed on `bugfix/s20-this-instance-operands`, not merged):** `xw := THIS`/`lw := THIS` and THIS in
+    MAX/MIN/LIMIT/SEL/MUX now build as `ADR(THIS)`; refused: `o = o2`/`o = 0`/`EQ(o, o2)` of an FB instance (hint
+    `ADR(o) = ADR(o2)`), `a1 = a2` of ARRAYs, SEL/MUX of an instance beside a value, and under `iec-3` a compared,
+    selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
+    `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
+    and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
