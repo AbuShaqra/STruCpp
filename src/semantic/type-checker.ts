@@ -15335,6 +15335,42 @@ export class TypeChecker {
     });
   }
 
+  /**
+   * `SEL(g, ADR(x), ADR(y))`, `MUX(k, ADR(x), n, ...)`: a standard SEL/MUX
+   * with an ADR among the inputs it may return and no pointer, REF_TO or REF
+   * input. The ADRs' operands (`ADR(x) + n` too) and the other inputs.
+   */
+  private addressSelectionInputs(
+    value: Expression,
+    scope: Scope,
+  ): { addresses: Expression[]; others: Expression[] } | undefined {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind !== "FunctionCallExpression" ||
+      inner.instance !== undefined ||
+      !["SEL", "MUX"].includes(inner.functionName.toUpperCase()) ||
+      !this.isStandardFunctionName(inner.functionName.toUpperCase()) ||
+      this.refusedSelections.has(inner) ||
+      this.selectionResultAccessType(inner, scope) !== undefined
+    ) {
+      return undefined;
+    }
+    const user = (n: string): boolean => this.findUserFunction(n) !== undefined;
+    const addresses: Expression[] = [];
+    const others: Expression[] = [];
+    for (const input of this.selectedInputs(inner)) {
+      const source = addressSource(input, user, this.isPointerRead);
+      if (source === undefined) {
+        others.push(input);
+      } else if (source.op === "ADR" && source.operand !== undefined) {
+        addresses.push(source.operand);
+      } else {
+        return undefined;
+      }
+    }
+    return addresses.length > 0 ? { addresses, others } : undefined;
+  }
+
   /** Stored values (statements, initial values) an LTIME into TIME converts in. */
   private ltimeStores = new WeakSet<Expression>();
   /** FB outputs captured with `=>`, which codegen converts from LTIME into TIME. */
@@ -19639,6 +19675,11 @@ export class TypeChecker {
       }
       // One error for a selection already refused
       if (this.refusedSelections.has(unparenthesized(arg.value))) return;
+      const selected = this.addressSelectionInputs(arg.value, scope);
+      if (selected !== undefined) {
+        this.passAddressSelection(input, arg.value, selected, scope);
+        return;
+      }
       // A pointer or REF_TO selection is checked as a reference value
       if (
         this.selectionResultAccessType(unparenthesized(arg.value), scope) !==
@@ -19676,6 +19717,68 @@ export class TypeChecker {
         arg.value.sourceSpan.file,
       );
     });
+  }
+
+  /**
+   * `F(SEL(g, ADR(x), ADR(y)))` into a POINTER TO or REF_TO `input`: built
+   * as the input's pointer when every ADR is of its target type. An integer
+   * beside an ADR (0 aside), or an ADR of another type, is refused.
+   */
+  private passAddressSelection(
+    input: CallInput,
+    value: Expression,
+    selected: { addresses: Expression[]; others: Expression[] },
+    scope: Scope,
+  ): void {
+    const selection = unparenthesized(value);
+    const name =
+      selection.kind === "FunctionCallExpression"
+        ? selection.functionName.toUpperCase()
+        : "SEL";
+    const target = this.aliasExpandedShape(
+      referenceShapeOf(input.type) ?? { chain: [], base: input.type.name },
+    );
+    const level = target.chain[0];
+    if (level !== "pointer_to" && level !== "ref_to") return;
+    const levelText = level === "ref_to" ? "REF_TO" : "POINTER TO";
+    const span = value.sourceSpan;
+    const others = selected.others.filter((o) => !isUntypedZero(o));
+    if (others.length > 0) {
+      if (
+        others.some(
+          (o) =>
+            this.isIntegerValue(o, scope) ||
+            this.integerValueBase(o, scope) !== undefined,
+        )
+      ) {
+        this.addError(
+          `'${name}' selects an address or an integer: an integer cannot be passed to the ${levelText} input '${input.name}'; select addresses (ADR) only`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        this.refusedSelections.add(selection);
+      }
+      return;
+    }
+    for (const operand of selected.addresses) {
+      const shape = this.declaredReferenceShape(operand, scope);
+      if (shape === undefined) continue;
+      const v = this.referenceShapeMismatch(target, {
+        ...shape,
+        chain: [level, ...shape.chain],
+      });
+      if (v === undefined) continue;
+      this.addError(
+        `Cannot pass ${describeReferenceShape(v)} to the ${describeReferenceShape(this.stringAliasResolved(target))} input '${input.name}': every address '${name}' selects must be of the input's type`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      this.refusedSelections.add(selection);
+      return;
+    }
+    value.selectedAddress = true;
   }
 
   /**
@@ -20233,12 +20336,29 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): void {
-    let t = declaredTarget;
+    const t = declaredTarget;
     const inner = unparenthesized(value);
     // One error for a selection already refused
     if (this.refusedSelections.has(inner)) return;
     if (this.refuseAdrLevelMismatch(t, value, scope)) return;
     if (t.chain[0] !== "ref_to") return;
+    // `SEL(g, ADR(x), ADR(i))`: every ADR is checked, whatever the order
+    const selected = this.addressSelectionInputs(inner, scope);
+    if (selected !== undefined) {
+      for (const operand of selected.addresses) {
+        const shape = this.declaredReferenceShape(operand, scope);
+        if (shape === undefined) continue;
+        const v: ReferenceShape = {
+          ...shape,
+          chain: ["ref_to", ...shape.chain],
+        };
+        if (this.reportReferenceMismatch(t, v, value)) {
+          this.refusedSelections.add(inner);
+          return;
+        }
+      }
+      return;
+    }
     // `__NEW(T)` returns a POINTER TO T.
     // `ADR(x)` into a REF_TO is taken as `REF(x)`: C++ converts only that.
     let adrOperand =
@@ -20270,11 +20390,39 @@ export class TypeChecker {
           ? { ...adrShape, chain: ["ref_to", ...adrShape.chain] }
           : this.declaredReferenceShape(value, scope);
     if (!declaredValue || declaredValue.chain.length === 0) return;
+    this.reportReferenceMismatch(t, declaredValue, value);
+  }
+
+  /** Report `value` of shape `declared` into a REF_TO of shape `target` when they differ. True when reported. */
+  private reportReferenceMismatch(
+    target: ReferenceShape,
+    declared: ReferenceShape,
+    value: Expression,
+  ): boolean {
+    const v = this.referenceShapeMismatch(target, declared);
+    if (v === undefined) return false;
+    this.addError(
+      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(this.stringAliasResolved(target))}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * `declared`, string aliases resolved, when it is not the shape `target`
+   * holds; undefined when they match or either type is not exactly known.
+   */
+  private referenceShapeMismatch(
+    target: ReferenceShape,
+    declared: ReferenceShape,
+  ): ReferenceShape | undefined {
     // An alias of a STRING(n) is that STRING(n).
-    t = this.stringAliasResolved(t);
-    const v = this.stringAliasResolved(declaredValue);
+    const t = this.stringAliasResolved(target);
+    const v = this.stringAliasResolved(declared);
     if (!this.isExactlyKnownType(t.base) || !this.isExactlyKnownType(v.base)) {
-      return;
+      return undefined;
     }
     const sameLevels =
       t.chain.length === v.chain.length &&
@@ -20283,13 +20431,7 @@ export class TypeChecker {
       canonicalElementaryName(t.base.toUpperCase()) ===
         canonicalElementaryName(v.base.toUpperCase()) ||
       this.fbReferenceDerived(t.base, v.base);
-    if (sameLevels && sameBase && !stringLengthsDiffer(t, v)) return;
-    this.addError(
-      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
-      value.sourceSpan.startLine,
-      value.sourceSpan.startCol,
-      value.sourceSpan.file,
-    );
+    return sameLevels && sameBase && !stringLengthsDiffer(t, v) ? undefined : v;
   }
 
   /**

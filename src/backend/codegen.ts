@@ -9949,6 +9949,9 @@ export class CodeGenerator {
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
+    if (expr.selectedAddress === true) {
+      return `strucpp::selected_address(${code})`;
+    }
     return expr.addressInto === undefined
       ? code
       : this.addressAsInteger(expr.addressInto, code);
