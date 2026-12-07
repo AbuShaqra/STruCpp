@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `5baa4b9` (S20 item 27, #384); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `11f93e1` (S20 item 25, #386); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -317,7 +317,7 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
-  - **Item 25 (re-scoped; fixed on `bugfix/s20-enum-init-shared-line`, not merged):** initial values were never
+  - **Item 25 merged (#386, `11f93e1`; re-scoped):** initial values were never
     lost. **Decided (user, 2026-12-07):** a bare name that is a POU's variable and an enumerator keeps its meaning
     (the variable in a statement, the enumerator in an initial value) and now warns, an error under iec-3 /
     `--strict` (`src/semantic/enum-name-clash.ts`). Codegen: in every initial value a variable of that enumeration
