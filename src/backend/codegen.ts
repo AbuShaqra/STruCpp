@@ -1042,6 +1042,8 @@ export class CodeGenerator {
   private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
   private pointeeBinding = new Set<VariableExpression>();
+  /** Aliased in-out references being rendered (see renderAliasedReference). */
+  private aliasedReferenceBinding = new Set<VariableExpression>();
 
   /** Store AST for looking up program bodies when using project model */
   protected ast?: CompilationUnit;
@@ -8772,9 +8774,10 @@ export class CodeGenerator {
       e.kind === "VariableExpression" && e.unionMember === true;
     const rendersBound = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
-      !e.isDereference &&
-      (this.programExternals.has(e.name.toUpperCase()) ||
-        this.scopeRefKind(e.name.toUpperCase()) === "reference_to");
+      (e.inOutReference === true ||
+        (!e.isDereference &&
+          (this.programExternals.has(e.name.toUpperCase()) ||
+            this.scopeRefKind(e.name.toUpperCase()) === "reference_to")));
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -8787,6 +8790,8 @@ export class CodeGenerator {
         (a) =>
           a.inOutCopy === true ||
           a.inOutBindsTarget === true ||
+          (a.value.kind === "VariableExpression" &&
+            a.value.inOutReference === true) ||
           (a.isOutput && isProperty(a.value)),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
@@ -10124,6 +10129,13 @@ export class CodeGenerator {
       } finally {
         this.pointeeBinding.delete(expr);
       }
+    }
+    // A REFERENCE TO given to an in-out REFERENCE TO: the reference itself
+    if (
+      expr.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(expr)
+    ) {
+      return this.renderAliasedReference(expr);
     }
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
@@ -16352,6 +16364,12 @@ export class CodeGenerator {
    */
   private renderInOutBound(value: VariableExpression): string {
     const upper = value.name.toUpperCase();
+    if (
+      value.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(value)
+    ) {
+      return this.renderAliasedReference(value);
+    }
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local
@@ -16386,6 +16404,33 @@ export class CodeGenerator {
     const rendered = this.generateLvalue(value);
     if (saved) this.inOutBindExprs.add(value);
     return rendered;
+  }
+
+  /**
+   * A REFERENCE TO bound to an in-out REFERENCE TO of its type
+   * (VariableExpression.inOutReference): the reference object itself; a
+   * shared global's canonical storage, unlocked as in renderInOutBound.
+   */
+  private renderAliasedReference(value: VariableExpression): string {
+    const upper = value.name.toUpperCase();
+    const saved = this.keepReferenceWrapper;
+    const bound = this.inOutBindExprs.delete(value);
+    this.keepReferenceWrapper = true;
+    this.aliasedReferenceBinding.add(value);
+    try {
+      if (this.programExternals.has(upper)) {
+        return this.renderAccessTail(
+          `${this.externalPointer(value.name)}->value`,
+          value,
+          upper,
+        );
+      }
+      return this.generateExpression(value);
+    } finally {
+      this.keepReferenceWrapper = saved;
+      this.aliasedReferenceBinding.delete(value);
+      if (bound) this.inOutBindExprs.add(value);
+    }
   }
 
   /**

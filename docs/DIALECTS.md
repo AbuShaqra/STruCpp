@@ -411,6 +411,13 @@ reference would not be checked against the subrange). A variable of an alias of 
 the check, and compile refuses it as not supported yet (`binding a REFERENCE TO INT to a variable of alias
 type 'MYINT' is not supported yet`), as it does for `r REF= x` with `x` of an alias type.
 
+A `REFERENCE TO T` VAR_IN_OUT given a `REFERENCE TO T` (local, member or global) aliases that reference: a
+write goes to its target and a `REF=` in the callee rebinds the caller's reference. Given a variable of `T`, it
+refers to a temporary reference bound to the variable, which a `REF=` in the callee rebinds alone. A POINTER TO
+or REF_TO argument is refused (`VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot be bound to 'p', a REF_TO:
+pass the variable it points to`), and so is a FUNCTION_BLOCK or STRUCT of another type, a derived one
+included (`... cannot be bound to 'd', of type FDER: it refers only to a FBASE`).
+
 `self_caret` is in neither the default set nor `iec-3`. IEC writes THIS and SUPER with a dot: `THIS.x`,
 `THIS.M()`, `SUPER.x` and `SUPER.M()` need no feature, and `SUPER.M()` reaches the nearest base that
 declares `M`. `THIS^.x` means the same as `THIS.x`. `REF=` on a THIS member (`THIS.r REF= x`) needs
