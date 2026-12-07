@@ -79,6 +79,12 @@ project's own code reaches by name (`program_methods`), or, when no POU names `M
 declares. Its state carries from one test to the next, as a global's does (below). A VAR_EXTERNAL of the program
 is refused (name the global itself), also through a test variable of its type (`p.g` of `p : MAIN`).
 
+A body names a global by its name, wherever the sources declare it: a global variable list, a top-level
+`VAR_GLOBAL`, or a `VAR_GLOBAL` inside a CONFIGURATION or RESOURCE. A CONFIGURATION global is the one instance the
+program's VAR_EXTERNALs reach, read and written through the same accessors, under its lock in a
+`STRUCPP_THREADED` build; a scalar, a STRUCT, an array or a `REFERENCE TO` (`ri REF= g`). A SETUP or TEST variable
+of the name hides it. A CONSTANT global is not written ("Cannot assign to CONSTANT variable").
+
 ## Test File Syntax
 
 A test file contains an optional SETUP block, an optional TEARDOWN block, and one or more TEST blocks.

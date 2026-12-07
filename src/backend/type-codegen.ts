@@ -98,6 +98,8 @@ export interface TypeCodeGenOptions {
   isInterfaceType?: ((typeName: string) => boolean) | undefined;
   /** Upper-cased names of library enumerations: a field of one gets its `IEC_` wrapper. */
   libraryEnumNames?: ReadonlySet<string> | undefined;
+  /** Whether a type name this unit does not declare is a library subrange, held as its raw number. */
+  isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
   /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
   callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
 }
@@ -404,12 +406,12 @@ export class TypeCodeGenerator {
     return undefined;
   }
 
-  /** A subrange TYPE of the unit, through aliases: its variables are held as the raw number. */
+  /** A subrange TYPE of the unit or a library, through aliases: its variables are held as the raw number. */
   private isSubrangeType(name: string): boolean {
-    return (
-      this.typesByName.get(this.comparedAliasBase(name))?.definition.kind ===
-      "SubrangeDefinition"
-    );
+    const base = this.comparedAliasBase(name);
+    const def = this.typesByName.get(base)?.definition;
+    if (def !== undefined) return def.kind === "SubrangeDefinition";
+    return this.options.isLibrarySubrange?.(base) ?? false;
   }
 
   /** A type name through the unit's aliases, upper case, stopping at a POINTER TO or REFERENCE TO alias. */
