@@ -10886,7 +10886,7 @@ export class CodeGenerator {
   ): string {
     this.addressOperandDepth++;
     try {
-      return this.addressedOperandBody(operand, what, at);
+      return this.addressedOperandBody(operand, what, at, serialized);
     } finally {
       this.addressOperandDepth--;
     }
@@ -10910,6 +10910,7 @@ export class CodeGenerator {
     operand: Expression,
     what: string,
     at: { sourceSpan: SourceSpan },
+    serialized: boolean,
   ): string {
     if (
       operand.kind === "VariableExpression" &&
