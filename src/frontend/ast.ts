@@ -40,6 +40,12 @@ export interface TypedNode extends ASTNode {
    * stored in any 64-bit integer: that integer's type name, converted to.
    */
   addressInto?: string;
+  /**
+   * Set by the type checker on a SEL/MUX of addresses (`ADR(x)`) passed to a
+   * POINTER TO or REF_TO input of that type: codegen converts the selected
+   * address to the input's pointer type.
+   */
+  selectedAddress?: true;
 }
 
 // =============================================================================

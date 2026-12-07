@@ -111,8 +111,7 @@ END_PROGRAM
       src.replace("VAR bad : REFERENCE TO INT := REF(d); END_VAR\n", ""),
       {},
     );
-    expect(r2.errors.map((e) => e.message)).toEqual([
-      "binding a REFERENCE TO INT to a variable of alias type 'MYINT' is not supported yet",
-    ]);
+    // A variable of an elementary alias binds (S20 item 70)
+    expect(r2.errors.map((e) => e.message)).toEqual([]);
   });
 });
