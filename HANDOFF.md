@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `28a2e45` (S20 item 49, #336); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `db3798f` (S20 item 51, #340); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -171,9 +171,12 @@ This file is the summary; that file is the detail.
     'SQRT__' of library 'y' are both 'SQRT__' in C++, and this program needs each: they cannot share one C++ name".
     A program needing one library's globals builds and runs, as tree-shaking leaves the other out. Test
     `tests/integration/s20-lib-global-clash-e2e.test.ts`.
-  - **Item 50 (open, found by item 36's review; predates it):** `--test` spells a library global by its declared name:
-    `ASSERT_EQ(Sqrt, 4)` emits `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded function
-    type"). `test-main-gen` uses `globalCppNamesOf`, which does not cover library globals in TEST bodies.
+  - **Item 50 merged (#338, `0d4554c`):** `--test` spelled a library global by its declared
+    name: `ASSERT_EQ(Sqrt, 4)` emitted `ctx.assert_eq(SQRT, …)`, the runtime function (g++ "unresolved overloaded
+    function type"). The names were in `globalCppNamesOf`, but the test code generator has no symbol tables, so
+    `isNamespaceGlobal` (`codegen.ts`) said no. `registerLibraryArchives` now records the archives' global names,
+    which `isNamespaceGlobal` accepts when no symbol is found. Test `tests/integration/s20-test-lib-global-e2e.test.ts`
+    (reads and a write through `SQRT__`, beside `Sqrt_` and a plain global).
   - **Item 8 (`sameReferenceShape` argument order) merged (#278, `849d342`): the order was not a bug; holes
     beside it fixed.** With `allowDerived = false` the check is symmetric, so the order at the
     function/method output site did not matter; it is now `(target, value)` as elsewhere. The two sites differ on
@@ -267,12 +270,14 @@ This file is the summary; that file is the detail.
     (`strucpp::iec_ref(this->RF, "rf", …)`) before the next step. `memberReferenceKind` (`codegen.ts`) walks a block
     and its bases, in-unit or library; item 37's `inheritedReferenceKind` now calls it. Test
     `tests/integration/s20-this-ref-property-e2e.test.ts` (in-unit and library base).
-  - **Item 51 (open, found by item 37's review; predates it):** other uses of an inherited `REFERENCE TO` still
-    fail g++ where an own one builds: a library base's private `VAR rp` (`registerLibraryArchives`, codegen ~2372,
-    builds `fields` from inputs, outputs and inouts only, so `inheritedReferenceKind` misses locals); `rf.M(5)`;
-    `rf(i := 21)`; `tk.Take(t := rf)` to a VAR_IN_OUT (emits `TAKE(RF)`, "cannot bind … to an rvalue");
-    `SUPER^.rf.P := 6`; and `CONCAT(rstr, 'b')` for an inherited REFERENCE TO STRING (`isPlainStringReference`
-    checks the scope only).
+  - **Item 51 merged (#340, `db3798f`):** uses of a `REFERENCE TO` member a base
+    declares failed g++ where an own one built: `rf.M(5)` and `rf(i := 21)` ("IEC_REFERENCE_TO<LOCFB> has no member
+    'M'"), `tk.Take(t := rf)` to a VAR_IN_OUT ("cannot bind … to an rvalue"), `CONCAT(rstr, 'b')` of a REFERENCE TO
+    STRING, and a library base's private `VAR rp` (`rp.P`). Codegen's 17 reads of `currentScopeVarRefKinds` now go
+    through `scopeRefKind` (`codegen.ts`), which falls back to `inheritedReferenceKind` for a name the scope does not
+    declare; the library field shapes `registerLibraryArchives` records now include a block's `locals`.
+    `SUPER^.rf.P` already ran (item 48). Test `tests/integration/s20-inherited-ref-uses-e2e.test.ts` (6 forms, in-unit
+    and library base).
   - **Item 38 merged (#312, `b552b7c`):** with `VAR_GLOBAL pf : INT;` and
     `pf : LibFB` in a library base, `pf.P := 3` in a derived FB was refused ("A value of type 'INT' has no member
     'P'"): the checker resolved the global, codegen the base member. Now a FUNCTION_BLOCK scope looks up its bases'
@@ -309,13 +314,29 @@ This file is the summary; that file is the detail.
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
     threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
     ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
-  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
-    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
-    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
-    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
-    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
-    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
-    (as `s.a := s.a + 1` does).
+  - **Item 52 (fixed on `bugfix/s20-shared-ref-lock-gaps`, not merged):** the gaps item 39 left in the
+    shared-reference lock (`codegen.ts` unless named). (1) A local, FB-member or FB-input/VAR_IN_OUT `REFERENCE TO`
+    bound into a shared global kept the lock but its accesses did not take it: `isLockedSharedReference` now also
+    covers them when the unit binds a reference into a CONFIGURATION global (`bindsSharedGlobals`, a REF=/REF()
+    naming one; other units are byte-identical: 163 `.st` files of `tests/`+`examples/` diff-clean against
+    `development`); `sharedReferenceBinding` gives the reference itself; stores, output captures and copy-outs go
+    through `compositeGlobalStore` (`isLockedLocalReferenceStore`); a binding (REF=, REF(), ADR, `ref_bind`, a
+    function's VAR_OUTPUT/VAR_IN_OUT, `generateLvalue`) of a member reached through one uses it unlocked, in place
+    (`unlockedAccess`), as a plain shared global's in-out is. (2) An IF/ELSIF/WHILE/REPEAT condition, CASE
+    selector or FOR bound that reaches a shared reference twice reads its binding once, in a lambda
+    (`sharedReadsOnce`). (3) `ri.1 := b` takes
+    the target's lock (`bitStore`), `ri.3` reads through `iec_ref_read` (`isBitOfReference`). (4) An initial
+    `gr : REFERENCE TO ST := REF(s)` (CONFIGURATION global or program local) binds with the lock: new runtime
+    `iec_shared_ref` (`iec_global.hpp`), `sharedRootOf`, `generateInitializerBody`. (5) `ADR(gr.q)`, a VAR_IN_OUT
+    argument `gr.a` and `lr REF= gr` read gr's binding under its lock (`renderInOutBound`); the target is then
+    reached unlocked, as `ADR(s.q)` / `Bump(s.a)` of a plain shared global are (warned). `gr2 REF= gr` reads gr's
+    binding before gr2's lock (`generateRefAssignStatement`). **Decided (user, 2026-12-06):** `gr.a := gr.a + 1`
+    stays two locked steps (two tasks can lose an update), as `s.a := s.a + 1`; documented in
+    `docs/ARCHITECTURE.md`. Test `s20-shared-ref-lock-gaps-e2e.test.ts` (6 cases; two tasks under ThreadSanitizer:
+    "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
+    of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
+    related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
+    its local references.
   - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
