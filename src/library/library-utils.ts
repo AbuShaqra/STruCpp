@@ -52,3 +52,79 @@ export function extractNamespaceBody(code: string): string {
 
   return bodyLines.join("\n");
 }
+
+/**
+ * The text of the `_MIN` / `_MAX` constants a library header chunk declares
+ * for the subrange TYPE emitted as `cppName`. Undefined when the header does
+ * not declare both.
+ */
+export function headerSubrangeBoundTexts(
+  header: string | undefined,
+  cppName: string,
+): { min: string; max: string } | undefined {
+  if (header === undefined || !/^\w+$/.test(cppName)) return undefined;
+  const bound = (suffix: string): string | undefined =>
+    new RegExp(`^constexpr [\\w:]+ ${cppName}_${suffix} = (.+);$`, "m").exec(
+      header,
+    )?.[1];
+  const min = bound("MIN");
+  const max = bound("MAX");
+  return min === undefined || max === undefined ? undefined : { min, max };
+}
+
+/**
+ * The value of a header bound's text when it is integer arithmetic
+ * (`+ - * /`, unary `-` / `+`, parentheses) on decimal literals, which C++
+ * and IEC evaluate alike; undefined for any other text or a division by 0.
+ */
+export function headerBoundValue(text: string): bigint | undefined {
+  const tokens = text.match(/\d+|[-+*/()]|\S/g) ?? [];
+  let at = 0;
+  const primary = (): bigint | undefined => {
+    const token = tokens[at++];
+    if (token === undefined) return undefined;
+    if (/^\d+$/.test(token)) return BigInt(token);
+    if (token === "-" || token === "+") {
+      const operand = primary();
+      return operand === undefined || token === "+" ? operand : -operand;
+    }
+    if (token !== "(") return undefined;
+    const inner = sum();
+    return tokens[at++] === ")" ? inner : undefined;
+  };
+  const product = (): bigint | undefined => {
+    let value = primary();
+    while (value !== undefined && (tokens[at] === "*" || tokens[at] === "/")) {
+      const op = tokens[at++];
+      const right = primary();
+      if (right === undefined || (op === "/" && right === 0n)) return undefined;
+      value = op === "*" ? value * right : value / right;
+    }
+    return value;
+  };
+  const sum = (): bigint | undefined => {
+    let value = product();
+    while (value !== undefined && (tokens[at] === "+" || tokens[at] === "-")) {
+      const op = tokens[at++];
+      const right = product();
+      if (right === undefined) return undefined;
+      value = op === "+" ? value + right : value - right;
+    }
+    return value;
+  };
+  const value = sum();
+  return at === tokens.length ? value : undefined;
+}
+
+/**
+ * The lower bound a library header chunk's `_MIN` constant writes for the
+ * subrange TYPE emitted as `cppName`, when its text is a value
+ * (`headerBoundValue`). Undefined otherwise.
+ */
+export function headerSubrangeLow(
+  header: string | undefined,
+  cppName: string,
+): bigint | undefined {
+  const min = headerSubrangeBoundTexts(header, cppName)?.min;
+  return min === undefined ? undefined : headerBoundValue(min);
+}
