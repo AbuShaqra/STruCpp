@@ -841,6 +841,23 @@ inline std::uintptr_t address_bits(T v) noexcept {
     return static_cast<std::uintptr_t>(v);
 }
 
+/**
+ * `F(SEL(g, ADR(x), ADR(y)))` into a POINTER TO or REF_TO input: the
+ * selected address converts to the input's type. The compiler checks that
+ * every ADR into a REF_TO is of its type; a POINTER TO takes any address.
+ */
+struct selected_address_value {
+    std::uintptr_t addr;
+    template<typename T>
+    operator IEC_Ptr<T>() const noexcept { return IEC_Ptr<T>(addr); }
+    template<typename T>
+    operator IEC_REF_TO<T>() const noexcept { return IEC_REF_TO<T>(addr); }
+};
+template<typename T>
+inline selected_address_value selected_address(const T& x) noexcept {
+    return selected_address_value{address_bits(x)};
+}
+
 /** `0 = r`, `NULL <> r`: a REF_TO compared with NULL on the right. */
 template<typename T>
 inline bool operator==(std::nullptr_t, const IEC_REF_TO<T>& r) noexcept { return r.is_null(); }
