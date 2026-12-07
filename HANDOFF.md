@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `b93d8ba` (S20 item 55, #344); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `0bcef31` (S20 item 57, #350); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -260,9 +260,12 @@ This file is the summary; that file is the detail.
     pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
     Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
     (item 58).
-  - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
-    `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
-    `THIS` beside a REAL, STRING or BOOL.
+  - **Item 58 merged (#348, `2ba17a2`):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
+    every other comparison of a bare `THIS` failed g++ (emitted `(*this)`). `src/semantic/type-checker.ts` now
+    rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
+    builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
+    `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
+    instance and its comparisons, like `fb = fb2`, still fail g++.
   - **Item 59 (fixed on `bugfix/s20-inout-ref-arg`, not merged):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
@@ -342,13 +345,20 @@ This file is the summary; that file is the detail.
     of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
     related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
     its local references.
-  - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
-    takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
-    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
-    shared reference's target; a plain composite global needs the same.
-  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
-    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
-    through `rsr` is lost.
+  - **Item 53 (fixed on `bugfix/s20-index-lock-order`, not merged):** `s.arr[s2.a]` took S2's lock inside S's;
+    two tasks doing it both ways deadlocked (reproduced: hang, TSan lock-order-inversion). An index of a composite
+    shared global that reads another composite global or a shared reference is now read into `__gri_` before the
+    target's lock (`sharedIndicesUnderLock`, `indexTakesOtherLock`; a condition's in a lambda, composite read in
+    `generateVariableExpression`), `src/backend/codegen.ts`. Target-only and scalar-global indices unchanged.
+    Test `tests/integration/s20-index-lock-order-e2e.test.ts`. **Left:** a user function index reaching a global
+    inside its body (no argument naming it) still runs under the target's lock.
+  - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
+    `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
+    `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
+    `heldRaw` in `reference-types.ts`, set by `codegen.ts` / `type-codegen.ts`); a store through it is range-checked as
+    a direct one is (`subrangeStore`); `bind` of another C++ type is a deleted overload, never a temporary. Test:
+    `tests/integration/s20-subrange-ref-e2e.test.ts`. Still open: `REF_TO SRT` (`REF(sr)` fails g++) and a REFERENCE
+    TO an alias of a subrange (refused as "not supported yet").
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
@@ -362,9 +372,21 @@ This file is the summary; that file is the detail.
     (`testBody`) let same-project internals and properties through. A library block's non-public method is refused
     at analysis (`checkTestLibraryMethodCall`). Tests: `tests/semantic/s20-test-private-access.test.ts`,
     `tests/backend/s20-test-private-access-codegen.test.ts`, `tests/integration/s20-test-private-access-e2e.test.ts`.
-    Left (all predate it): a library PROPERTY's visibility is not in the manifest, so a test reads a PRIVATE one;
-    production `l.LPriv()` on a library block passes `--check` and fails g++ (as item 43 for a derived block);
-    `p.g` of a `p : MAIN` VAR_EXTERNAL and an unknown member `a.zz` in a test reach g++.
+    The gaps it left are item 57.
+  - **Item 57 merged (#350, `0bcef31`):** test-mode gaps left by item 56. **Decided (user,
+    2026-12-07):** an archive records a property's visibility as an optional field, no format bump; absent (older
+    archive) reads as PUBLIC, older compilers ignore it. `serializeProperty` writes `visibility` only when not PUBLIC
+    (bundled `.stlib` byte-identical; corpus differ=0); the loader reads it. `refuseHiddenProperty`
+    (`type-checker.ts`) now walks library blocks: production `l.PPriv`/`l.PProt` and a derived block's bare `PPriv`
+    are refused as a project block's (they compiled and ran: the archive's accessors are public C++); a test is
+    refused a library block's PRIVATE/PROTECTED property, as its methods. New `checkTestMemberPaths` runs the
+    unknown-member check on test bodies (`a.zz`, `MAIN.fa.zz`, `arr[1].zz` reached g++); `checkTestMemberAccess`
+    (`analyzer.ts`) refuses `p.g`/`p.zz` of `p : MAIN` as `MAIN.g`, and it and `checkTestLibraryMethodCall` step
+    through array subscripts (`arr[1].LPriv()` reached g++). Production `l.LPriv()` was already refused at `--check`
+    (item 56's note said otherwise). Test-only `MAIN` start-up (item 4): no visible difference: its members' FB_init
+    runs in its constructor after the globals' FB_init segments, as the configuration's instance does (measured).
+    Left: a test cannot name a CONFIGURATION global, so "a test names the global itself" does not help there.
+    Test `tests/integration/s20-test-mode-gaps-e2e.test.ts`.
   - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"

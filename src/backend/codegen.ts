@@ -2213,10 +2213,13 @@ export class CodeGenerator {
           : typeRef.maxLength !== undefined
             ? this.typeCodeGen.mapTypeRefToCpp(typeRef)
             : this.rawReferencedType(typeRef.name);
-      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first.
+      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first; a
+      // subrange variable is held raw, so a REFERENCE TO binds it via IEC_RAW.
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
+        !typeRef.arrayDimensions &&
+          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -6676,10 +6679,16 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
-    const type = this.declaredStoreType(target);
-    if (type === undefined || target.kind !== "VariableExpression") {
+    const declared = this.declaredStoreType(target);
+    if (declared === undefined || target.kind !== "VariableExpression") {
       return undefined;
     }
+    // A store through a REFERENCE TO lands in its target: checked as a store into it
+    const type =
+      declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+        ? { ...declared, referenceKind: "none" }
+        : declared;
     const shown = [target.name, ...target.fieldAccess].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
@@ -10303,8 +10312,34 @@ export class CodeGenerator {
     }
     if (this.compositeExternals.has(nameUpper) && !expr.isDereference) {
       const ptr = this.externalPointer(expr.name);
-      const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
-      return `${ptr}->with_lock([&](auto* __glk){ return ${inner}; })`;
+      // An index taking another global's lock, not read before the statement
+      // (a condition's): read before this lock is taken, as one statement's are
+      const early = this.accessSteps(expr)
+        .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+        .filter(
+          (ix) =>
+            !this.argumentSnapshots.has(ix) &&
+            this.indexTakesOtherLock(ix, nameUpper),
+        )
+        .map((ix) => ({
+          ix,
+          tmp: `__gri_${this.tempVarCounter++}`,
+          code: this.generateExpression(ix),
+        }));
+      for (const e of early) this.argumentSnapshots.set(e.ix, e.tmp);
+      try {
+        const inner = this.renderAccessTail("(*__glk)", expr, nameUpper);
+        const locked = `${ptr}->with_lock([&](auto* __glk){ return ${inner}; })`;
+        if (early.length === 0) return locked;
+        const reads = early
+          .map(
+            (e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `,
+          )
+          .join("");
+        return `[&]() -> decltype(auto) { ${reads}return ${locked}; }()`;
+      } finally {
+        for (const e of early) this.argumentSnapshots.delete(e.ix);
+      }
     }
 
     // `THIS.a[i]`, `SUPER.p^.x`: a path with subscripts or dereferences
@@ -10804,23 +10839,32 @@ export class CodeGenerator {
 
   /**
    * The subscripts of `stmt` that index a shared reference's target and read
-   * a shared global themselves (`gr.arr[gr2.a]`): evaluated inside the
-   * target's lock, they would take a second lock there.
+   * a shared global themselves (`gr.arr[gr2.a]`), or index a composite shared
+   * global and read another one (`s.arr[s2.a]`, see indexTakesOtherLock):
+   * evaluated inside the target's lock, they would take a second lock there.
    */
   private sharedIndicesUnderLock(stmt: Statement): Expression[] {
     const indices: Expression[] = [];
     walkAST(stmt, (node) => {
       const e = node as Expression;
+      if (e.kind !== "VariableExpression") return;
+      const upper = e.name.toUpperCase();
+      const viaReference = this.isLockedSharedReference(upper);
       if (
-        e.kind !== "VariableExpression" ||
-        !this.isLockedSharedReference(e.name.toUpperCase())
+        !viaReference &&
+        (!this.compositeExternals.has(upper) || e.isDereference)
       ) {
         return;
       }
       for (const step of this.accessSteps(e)) {
         if (step.kind !== "subscript") continue;
         for (const ix of step.indices) {
-          if (!indices.includes(ix) && this.readsSharedGlobal(ix)) {
+          if (
+            !indices.includes(ix) &&
+            (viaReference
+              ? this.readsSharedGlobal(ix)
+              : this.indexTakesOtherLock(ix, upper))
+          ) {
             indices.push(ix);
           }
         }
@@ -10838,6 +10882,36 @@ export class CodeGenerator {
       .map((ix) => ({ ix, n: nested(ix) }))
       .sort((a, b) => a.n - b.n)
       .map((e) => e.ix);
+  }
+
+  /**
+   * Whether `ix`, an index of the composite shared global `target`, reads
+   * another composite shared global or a shared reference, whose lock it would
+   * take inside the target's. A scalar global's lock is never held while
+   * another is taken, and the target's own lock is recursive.
+   */
+  private indexTakesOtherLock(ix: Expression, target: string): boolean {
+    let found = false;
+    walkAST(ix, (node) => {
+      const e = node as Expression;
+      const name =
+        e.kind === "VariableExpression"
+          ? e.name
+          : e.kind === "FunctionCallExpression"
+            ? e.functionName.split(".")[0]!
+            : undefined;
+      const upper = name?.toUpperCase();
+      if (
+        upper !== undefined &&
+        upper !== target &&
+        (this.compositeExternals.has(upper) ||
+          this.isLockedSharedReference(upper))
+      ) {
+        found = true;
+      }
+      return found ? false : undefined;
+    });
+    return found;
   }
 
   /** Whether `expr` reads a shared global (a VAR_EXTERNAL of the program). */

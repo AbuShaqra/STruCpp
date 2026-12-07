@@ -1225,6 +1225,96 @@ export class TypeChecker {
   }
 
   /**
+   * The member paths of TEST, SETUP and TEARDOWN bodies (`a.x`, `arr[1].x`,
+   * `MAIN.fa.x`), which are not otherwise type-checked: an unknown member of
+   * a block or STRUCT is refused, as is a library block's PRIVATE or
+   * PROTECTED property. A path through a reference or pointer is left alone.
+   */
+  checkTestMemberPaths(
+    roots: readonly ASTNode[],
+    scope: Scope,
+    ast: CompilationUnit | undefined,
+  ): { errors: CompileError[]; warnings: CompileError[] } {
+    this.testBody = true;
+    this.errors = [];
+    this.warnings = [];
+    this.ast = ast;
+    for (const root of roots) {
+      walkAST(root, (node) => {
+        if (node.kind === "VariableExpression") {
+          this.checkTestMemberPath(node as VariableExpression, scope);
+        }
+      });
+    }
+    return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** One test member path, step by step from its variable or `PROGRAM.member`. */
+  private checkTestMemberPath(expr: VariableExpression, scope: Scope): void {
+    if (!this.ast || expr.typedLiteral || expr.enumType !== undefined) return;
+    const steps =
+      expr.accessChain ??
+      (expr.subscripts.length > 0
+        ? undefined
+        : expr.fieldAccess.map((name) => ({ kind: "field" as const, name })));
+    if (steps === undefined || steps.length === 0) return;
+    const sym = scope.lookup(expr.name);
+    let declared: TypeReference | undefined;
+    let rest = steps;
+    if (sym?.kind === "variable") {
+      declared = sym.declaration?.type;
+    } else if (sym?.kind === "program") {
+      // `MAIN.x`: an unknown x or a VAR_EXTERNAL is the analyzer's to refuse
+      const head = steps[0];
+      if (head?.kind !== "field") return;
+      const upper = head.name.toUpperCase();
+      declared = sym.declaration.varBlocks
+        .filter((b) => b.blockType !== "VAR_EXTERNAL")
+        .flatMap((b) => b.declarations)
+        .find((d) => d.names.some((n) => n.toUpperCase() === upper))?.type;
+      rest = steps.slice(1);
+    } else {
+      return;
+    }
+    if (declared === undefined || (declared.referenceKind ?? "none") !== "none")
+      return;
+    let type: string | undefined = declared.name;
+    for (const step of rest) {
+      if (type === undefined || step.kind === "dereference") return;
+      if (step.kind === "subscript") {
+        type = resolveArrayElementType(this.aliasBase(type), this.ast);
+        continue;
+      }
+      const owner = this.aliasBase(type);
+      // A PROGRAM type's members (`p.x` of `p : MAIN`) are the analyzer's
+      if (this.symbolTables.globalScope.lookup(owner)?.kind === "program") {
+        return;
+      }
+      if (
+        !/^[A-Za-z_][A-Za-z0-9_]*$/.test(step.name) ||
+        ELEMENTARY_TYPES[canonicalElementaryName(owner)] !== undefined
+      ) {
+        return;
+      }
+      this.refuseHiddenProperty(owner, step.name, expr, undefined);
+      const field = resolveFieldDeclaration(owner, step.name, this.ast);
+      if (
+        field !== undefined &&
+        (field.type.referenceKind ?? "none") !== "none"
+      )
+        return;
+      const fieldType =
+        this.resolveFieldTypeAnywhere(owner, step.name) ??
+        this.numericPropertyType(owner, step.name);
+      if (fieldType === undefined) {
+        this.reportUnknownMember(owner, step.name, expr, scope);
+        return;
+      }
+      type = fieldType;
+    }
+  }
+
+  /**
    * The address stores of a test file's VAR blocks and statements (see
    * checkAddressStore): initial values, assignments and call arguments.
    */
@@ -2319,7 +2409,10 @@ export class TypeChecker {
   /**
    * Refuse `inst.P` where P is a PRIVATE property of another block, or a
    * PROTECTED one outside its block and the blocks derived from it, as for
-   * methods (`context`: the current block).
+   * methods (`context`: the current block). A library block's property
+   * carries the visibility its archive records (PUBLIC when absent); a test
+   * reaches every property of the project's own blocks, a library block's
+   * PUBLIC ones only.
    */
   private refuseHiddenProperty(
     typeName: string,
@@ -2327,35 +2420,46 @@ export class TypeChecker {
     expr: { sourceSpan: SourceSpan },
     context: string | undefined,
   ): void {
-    // A test body reaches every property of the project's own blocks
-    if (this.testBody) return;
     const upper = member.toUpperCase();
     const seen = new Set<string>();
     let current: string | undefined = typeName.toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const name: string = current;
-      const fb = this.ast?.functionBlocks.find(
+      const local = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
       );
+      const libFb =
+        local === undefined
+          ? this.symbolTables.lookupFunctionBlock(name)
+          : undefined;
+      const fb =
+        local ??
+        (libFb?.libraryName !== undefined ? libFb.declaration : undefined);
       if (fb === undefined) return;
+      const library = local === undefined;
       const prop = fb.properties.find((p) => p.name.toUpperCase() === upper);
       if (prop !== undefined) {
+        if (prop.visibility === "PUBLIC") return;
+        if (this.testBody && !library) return;
         const owner = fb.name.toUpperCase();
         const inside =
+          !this.testBody &&
           context !== undefined &&
           (prop.visibility === "PRIVATE"
             ? context.toUpperCase() === owner
             : this.fbLineage(context).has(owner));
-        if (prop.visibility === "PUBLIC" || inside) return;
+        if (inside) return;
         const span = expr.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:property:${upper}`;
         if (this.unknownMemberReported.has(key)) return;
         this.unknownMemberReported.add(key);
         this.addError(
-          prop.visibility === "PRIVATE"
-            ? `Cannot access PRIVATE property '${member}' of '${fb.name}' from outside '${fb.name}'.`
-            : `Cannot access PROTECTED property '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`,
+          this.testBody
+            ? `Cannot access ${prop.visibility} property '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
+            : prop.visibility === "PRIVATE"
+              ? `Cannot access PRIVATE property '${member}' of '${fb.name}' from outside '${fb.name}'.`
+              : `Cannot access PROTECTED property '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`,
           span.startLine,
           span.startCol,
           span.file,
@@ -4583,6 +4687,10 @@ export class TypeChecker {
           this.innerChainNodes.add(side);
         }
       }
+    }
+    if (COMPARISON_OPS.has(expr.operator) && this.currentFBName !== undefined) {
+      this.thisOperandAsAddress(unparenthesized(expr.left));
+      this.thisOperandAsAddress(unparenthesized(expr.right));
     }
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
@@ -7819,6 +7927,18 @@ export class TypeChecker {
       }
     }
     this.thisAsAddressArguments(expr, scope);
+    // `EQ(THIS, p)`: THIS is the own instance's address, as in `THIS = p`
+    if (
+      COMPARISON_FUNCTION_OPERATORS[expr.functionName.toUpperCase()] !==
+        undefined &&
+      this.currentFBName !== undefined &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      for (const arg of expr.arguments) {
+        if (!arg.isOutput)
+          this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
     // Resolve argument expressions
     for (const arg of expr.arguments) {
       this.resolveExprType(arg.value, scope);
@@ -10033,9 +10153,22 @@ export class TypeChecker {
     value: Expression,
   ): void {
     if (
-      !this.features.has("pointer_to") ||
       type?.referenceKind !== "pointer_to" ||
-      (type.referenceChain?.length ?? 1) !== 1 ||
+      (type.referenceChain?.length ?? 1) !== 1
+    ) {
+      return;
+    }
+    this.thisOperandAsAddress(value);
+  }
+
+  /**
+   * A bare `THIS` in a block becomes `ADR(THIS)` in place: the own instance's
+   * address, a POINTER TO the block. Also for a comparison operand
+   * (`THIS <> 0`, `THIS = p`, `EQ(THIS, p)`), which then compares as an address.
+   */
+  private thisOperandAsAddress(value: Expression): void {
+    if (
+      !this.features.has("pointer_to") ||
       value.kind !== "VariableExpression" ||
       value.name.toUpperCase() !== "THIS" ||
       value.fieldAccess.length > 0 ||
