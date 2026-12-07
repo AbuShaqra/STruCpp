@@ -871,7 +871,7 @@ export function registerLibrarySymbols(
             sourceSpan: createDefaultSourceSpan(),
             name: p.name,
             type: makeTypeRef(p.type, manifest.stringDefaultLength),
-            visibility: "PUBLIC" as const,
+            visibility: p.visibility ?? ("PUBLIC" as const),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
           })),
