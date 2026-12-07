@@ -412,6 +412,8 @@ export interface TypeDeclaration extends ASTNode {
   inline?: InlineTypeOrigin;
   /** The STRUCT keyword of `TYPE X STRUCT`, written without the colon; needs the feature type_colon_optional. */
   colonOmittedSpan?: SourceSpan;
+  /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
+  librarySubrange?: true;
 }
 
 /** Where a hoisted inline type was written. */
