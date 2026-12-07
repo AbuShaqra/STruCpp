@@ -1413,7 +1413,7 @@ export class STParser extends CstParser {
         // Reference assignment: THIS.member REF= variable; (feature ref_assign)
         ALT: () => {
           this.CONSUME(tokens.RefAssign);
-          this.SUBRULE(this.variable);
+          this.refSource(1);
           this.CONSUME4(tokens.Semicolon);
         },
       },
@@ -1886,7 +1886,7 @@ export class STParser extends CstParser {
         {
           ALT: (): void => {
             this.CONSUME(tokens.RefAssign);
-            this.SUBRULE(this.variable);
+            this.refSource(1);
           },
         },
       ]);
@@ -1972,6 +1972,29 @@ export class STParser extends CstParser {
   /**
    * Lookahead helper to detect if we're parsing a refAssign statement (has REF=)
    */
+  /**
+   * The source of `REF=`: a variable, or `THIS^` / `THIS.x` (the own instance
+   * or one of its members). `idx` is the caller's next free SUBRULE index.
+   */
+  private refSource(idx: 1 | 2): void {
+    let viaThis = false;
+    const self = {
+      GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
+      DEF: (): void => {
+        if (idx === 1) this.SUBRULE(this.thisAccess);
+        else this.SUBRULE2(this.thisAccess);
+        viaThis = true;
+      },
+    };
+    // A source other than THIS keeps the variable's own parse errors
+    if (idx === 1) this.OPTION9(self);
+    else this.OPTION8(self);
+    if (this.RECORDING_PHASE || !viaThis) {
+      if (idx === 1) this.SUBRULE(this.variable);
+      else this.SUBRULE2(this.variable);
+    }
+  }
+
   private isRefAssignAhead(): boolean {
     // Look ahead to see if there's a RefAssign token before Semicolon or Assign
     const MAX_LOOKAHEAD = 50;
@@ -2148,7 +2171,7 @@ export class STParser extends CstParser {
         callResult = true;
       },
     });
-    if (this.RECORDING_PHASE || !callResult) this.SUBRULE2(this.variable);
+    if (this.RECORDING_PHASE || !callResult) this.refSource(2);
     this.CONSUME(tokens.Semicolon);
   });
 
@@ -2799,6 +2822,11 @@ export class STParser extends CstParser {
         // `REF(F().a)`: parsed so the type checker refuses it (a temporary).
         GATE: (): boolean => this.isCallResultOperandAhead(),
         ALT: (): CstNode => this.SUBRULE(this.callResultTarget),
+      },
+      // `REF(THIS^)`, `REF(THIS.x)`: the own instance or one of its members
+      {
+        GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
+        ALT: (): CstNode => this.SUBRULE(this.thisAccess),
       },
       { ALT: () => this.SUBRULE(this.variable) },
     ]);

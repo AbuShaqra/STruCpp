@@ -174,14 +174,8 @@ describe("parse errors near the new forms read as before", () => {
         "3:8: Unexpected integer literal `5` after `REF=` while parsing an identifier.",
       ],
     ],
-    [
-      "r REF= THIS^;",
-      [
-        "3:8: Unexpected `THIS` after `REF=` while parsing an identifier.",
-        "3:8: Unexpected `THIS` after `REF=` while parsing a statement.",
-        "3:8: Expected `END_PROGRAM`, found `THIS`.",
-      ],
-    ],
+    // Parses since S20 item 28; a PROGRAM has no THIS
+    ["r REF= THIS^;", ["3:8: Undeclared variable 'THIS'"]],
     ["x := F(1).;", ["3:10: Expected `Semicolon`, found `.`."]],
     ["x := F().[1];", ["3:9: Expected `Semicolon`, found `.`."]],
     [
