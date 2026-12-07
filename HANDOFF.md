@@ -314,13 +314,29 @@ This file is the summary; that file is the detail.
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
     threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
     ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
-  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
-    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
-    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
-    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
-    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
-    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
-    (as `s.a := s.a + 1` does).
+  - **Item 52 (fixed on `bugfix/s20-shared-ref-lock-gaps`, not merged):** the gaps item 39 left in the
+    shared-reference lock (`codegen.ts` unless named). (1) A local, FB-member or FB-input/VAR_IN_OUT `REFERENCE TO`
+    bound into a shared global kept the lock but its accesses did not take it: `isLockedSharedReference` now also
+    covers them when the unit binds a reference into a CONFIGURATION global (`bindsSharedGlobals`, a REF=/REF()
+    naming one; other units are byte-identical: 163 `.st` files of `tests/`+`examples/` diff-clean against
+    `development`); `sharedReferenceBinding` gives the reference itself; stores, output captures and copy-outs go
+    through `compositeGlobalStore` (`isLockedLocalReferenceStore`); a binding (REF=, REF(), ADR, `ref_bind`, a
+    function's VAR_OUTPUT/VAR_IN_OUT, `generateLvalue`) of a member reached through one uses it unlocked, in place
+    (`unlockedAccess`), as a plain shared global's in-out is. (2) An IF/ELSIF/WHILE/REPEAT condition, CASE
+    selector or FOR bound that reaches a shared reference twice reads its binding once, in a lambda
+    (`sharedReadsOnce`). (3) `ri.1 := b` takes
+    the target's lock (`bitStore`), `ri.3` reads through `iec_ref_read` (`isBitOfReference`). (4) An initial
+    `gr : REFERENCE TO ST := REF(s)` (CONFIGURATION global or program local) binds with the lock: new runtime
+    `iec_shared_ref` (`iec_global.hpp`), `sharedRootOf`, `generateInitializerBody`. (5) `ADR(gr.q)`, a VAR_IN_OUT
+    argument `gr.a` and `lr REF= gr` read gr's binding under its lock (`renderInOutBound`); the target is then
+    reached unlocked, as `ADR(s.q)` / `Bump(s.a)` of a plain shared global are (warned). `gr2 REF= gr` reads gr's
+    binding before gr2's lock (`generateRefAssignStatement`). **Decided (user, 2026-12-06):** `gr.a := gr.a + 1`
+    stays two locked steps (two tasks can lose an update), as `s.a := s.a + 1`; documented in
+    `docs/ARCHITECTURE.md`. Test `s20-shared-ref-lock-gaps-e2e.test.ts` (6 cases; two tasks under ThreadSanitizer:
+    "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
+    of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
+    related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
+    its local references.
   - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
