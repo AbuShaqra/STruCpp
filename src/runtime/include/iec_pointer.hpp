@@ -214,11 +214,15 @@ public:
     explicit IEC_REF_TO(pointer_type p) noexcept : ptr_(p) {}
 
     /**
-     * `ADR(x)` passed to a REF_TO input: exactly a pointer_type converts
-     * implicitly, so a literal 0 still reaches only the nullptr constructor.
+     * `ADR(x)` passed to a REF_TO input or compared with a REF_TO: a pointer
+     * converting to pointer_type (its own, or a derived function block's)
+     * converts implicitly, so a literal 0 still reaches only the nullptr
+     * constructor.
      */
     template<typename P,
-             typename std::enable_if<std::is_same<P, pointer_type>::value, int>::type = 0>
+             typename std::enable_if<std::is_pointer<P>::value &&
+                                         std::is_convertible<P, pointer_type>::value,
+                                     int>::type = 0>
     IEC_REF_TO(P p) noexcept : ptr_(p) {}
 
     /**
@@ -846,6 +850,18 @@ template<typename T>
 inline bool operator==(std::nullptr_t, const IEC_REF_TO<T>& r) noexcept { return r.is_null(); }
 template<typename T>
 inline bool operator!=(std::nullptr_t, const IEC_REF_TO<T>& r) noexcept { return !r.is_null(); }
+
+/** `ADR(x) = r`, `ADR(d) <> rb`: an address on the left of a REF_TO it converts to. */
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value,
+                                 int>::type = 0>
+inline bool operator==(P p, const IEC_REF_TO<T>& r) noexcept { return r == IEC_REF_TO<T>(p); }
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value,
+                                 int>::type = 0>
+inline bool operator!=(P p, const IEC_REF_TO<T>& r) noexcept { return r != IEC_REF_TO<T>(p); }
 
 namespace detail {
 /** The address a MEMCPY argument holds: a pointer's, or an integer's value. */
