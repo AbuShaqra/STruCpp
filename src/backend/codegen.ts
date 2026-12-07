@@ -816,6 +816,16 @@ const COMPARISON_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "NE",
 ]);
 
+/** The runtime's by-value compare of a signed and an unsigned integer, by operator. */
+const BY_VALUE_COMPARE: Readonly<Record<string, string>> = {
+  ">": "iec_cmp_gt",
+  ">=": "iec_cmp_ge",
+  "=": "iec_cmp_eq",
+  "<=": "iec_cmp_le",
+  "<": "iec_cmp_lt",
+  "<>": "iec_cmp_ne",
+};
+
 /** The signed integers and the unsigned integers and bit strings above BOOL. */
 const SIGNED_INTEGER_NAMES = new Set(["SINT", "INT", "DINT", "LINT"]);
 const UNSIGNED_INTEGER_NAMES = new Set([
@@ -11400,6 +11410,15 @@ export class CodeGenerator {
         const t = `${expr.compareAs}_t`;
         return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
       }
+      // A 64-bit unsigned and a signed integer: no wider type, the runtime's by-value compare
+      if (expr.compareByValue !== undefined) {
+        const fn = BY_VALUE_COMPARE[expr.operator]!;
+        const [lt, rt] =
+          expr.compareByValue === "left"
+            ? ["ULINT", "LINT"]
+            : ["LINT", "ULINT"];
+        return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
+      }
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;
@@ -12989,9 +13008,18 @@ export class CodeGenerator {
           args[i] = stringLiteralValue(sized, args[i]!);
           continue;
         }
-        const fit = mixedOverloads
+        let fit = mixedOverloads
           ? this.literalHoldingType(expr, dominant)
           : dominant;
+        // A negative constant beside ULINT or LWORD: a LINT, compared by value
+        if (
+          COMPARISON_STD_FUNCTIONS.has(name) &&
+          (fit === "ULINT" || fit === "LWORD") &&
+          expr.kind === "UnaryExpression" &&
+          expr.operator === "-"
+        ) {
+          fit = "LINT";
+        }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
         continue;
       }

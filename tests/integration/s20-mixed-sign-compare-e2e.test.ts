@@ -7,8 +7,9 @@
  * compares by value as LINT, and the standard GT, GE, EQ, LE, LT and NE
  * compare by value in the runtime; both still warn (an error under
  * --strict). A 64-bit unsigned operand (ULINT, LWORD) beside a signed one has
- * no wider type: the operator stays unsigned and warns, and a negative
- * constant there is an error. Every pairing is built and run.
+ * no wider type: the operator compares through the runtime's by-value
+ * `iec_cmp_*`, and a negative constant beside it is a LINT; both warn too.
+ * Every pairing is built and run, and every one gives the value.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -40,46 +41,34 @@ const OPERATORS: Array<[string, string, (u: number, s: number) => boolean]> = [
 const bits = (t: string): number =>
   ({ USINT: 8, BYTE: 8, UINT: 16, WORD: 16, UDINT: 32, DWORD: 32 })[t] ?? 64;
 
-/** Every pairing (u = 14, s = -5): its value, and whether it must warn or stay unsigned. */
+/** Every pairing (u = 14, s = -5): its value, and whether it must warn. */
 interface Case {
   expr: string;
   expected: boolean;
   warns: boolean;
-  unsigned: boolean;
 }
 const CASES: Case[] = [];
 for (const u of UNSIGNED) {
   for (const s of SIGNED) {
-    const mixed = bits(u) >= 32 && (s !== "LINT" || bits(u) === 64);
+    const warns = bits(u) >= 32 && (s !== "LINT" || bits(u) === 64);
     for (const [op, fn, value] of OPERATORS) {
-      const operatorUnsigned = mixed && bits(u) === 64;
       CASES.push(
-        {
-          expr: `u_${u} ${op} s_${s}`,
-          expected: value(14, -5),
-          warns: mixed,
-          unsigned: operatorUnsigned,
-        },
-        {
-          expr: `s_${s} ${op} u_${u}`,
-          expected: value(-5, 14),
-          warns: mixed,
-          unsigned: operatorUnsigned,
-        },
-        {
-          expr: `${fn}(u_${u}, s_${s})`,
-          expected: value(14, -5),
-          warns: mixed,
-          unsigned: false,
-        },
-        {
-          expr: `${fn}(s_${s}, u_${u})`,
-          expected: value(-5, 14),
-          warns: mixed,
-          unsigned: false,
-        },
+        { expr: `u_${u} ${op} s_${s}`, expected: value(14, -5), warns },
+        { expr: `s_${s} ${op} u_${u}`, expected: value(-5, 14), warns },
+        { expr: `${fn}(u_${u}, s_${s})`, expected: value(14, -5), warns },
+        { expr: `${fn}(s_${s}, u_${u})`, expected: value(-5, 14), warns },
       );
     }
+  }
+  // A negative constant: a mix beside 32 bits or more
+  const warns = bits(u) >= 32;
+  for (const [op, fn, value] of OPERATORS) {
+    CASES.push(
+      { expr: `u_${u} ${op} -5`, expected: value(14, -5), warns },
+      { expr: `-5 ${op} u_${u}`, expected: value(-5, 14), warns },
+      { expr: `${fn}(u_${u}, -5)`, expected: value(14, -5), warns },
+      { expr: `${fn}(-5, u_${u})`, expected: value(-5, 14), warns },
+    );
   }
 }
 
@@ -125,15 +114,24 @@ END_PROGRAM`);
     expect(at("b := GT(ud, d);", true)).toEqual([`error ${message}`]);
   });
 
-  it("warns on ULINT and LINT, which stay unsigned, and refuses a negative constant there", () => {
-    expect(at("b := u > l;")).toEqual([
-      "warning '>' mixes unsigned ULINT and signed LINT: compared as unsigned, a negative value counts as a large ULINT; convert one of them",
-    ]);
+  it("compares ULINT and LINT by value through the runtime, and warns (an error under --strict)", () => {
+    const message =
+      "'>' mixes unsigned ULINT and signed LINT: compared by value; convert one of them";
+    expect(at("b := u > l;")).toEqual([`warning ${message}`]);
+    expect(at("b := u > l;", true)).toEqual([`error ${message}`]);
+    expect(
+      compile(`PROGRAM Main
+VAR u : ULINT := 14; l : LINT := -5; b : BOOL; END_VAR
+b := u > l;
+END_PROGRAM`).cppCode,
+    ).toContain(
+      "B = strucpp::iec_cmp_gt(static_cast<ULINT_t>(U), static_cast<LINT_t>(L));",
+    );
     expect(at("b := u > -5;")).toEqual([
-      "error '>' mixes unsigned ULINT and a negative constant: compared as unsigned, a negative value counts as a large ULINT; convert one of them",
+      "warning '>' mixes unsigned ULINT and a negative constant: compared by value; convert one of them",
     ]);
     expect(at("b := GT(u, -5);")).toEqual([
-      "error GT mixes unsigned ULINT and a negative constant: compared as unsigned, a negative value counts as a large ULINT; convert one of them",
+      "warning GT mixes unsigned ULINT and a negative constant: compared by value; convert one of them",
     ]);
     expect(at("b := ud > -5;")).toEqual([
       "warning '>' mixes unsigned UDINT and a negative constant: compared by value as LINT; convert one of them",
@@ -167,7 +165,7 @@ END_PROGRAM`);
     });
     afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
 
-    it("gives the value except ULINT and LWORD operators, and warns exactly on the mixes", () => {
+    it("gives the value of every pairing, and warns exactly on the mixes", () => {
       const result = compile(sourceOf(CASES), {
         headerFileName: "generated.hpp",
       });
@@ -204,25 +202,18 @@ int main() {
       const wrong = CASES.flatMap((c, k) =>
         values[k] !== c.expected ? [c.expr] : [],
       );
-      // UDINT and DINT, DWORD and INT, and the functions on ULINT give the value
+      expect(wrong).toEqual([]);
       for (const expr of [
         "u_UDINT > s_DINT",
-        "u_UDINT >= s_SINT",
         "s_INT < u_DWORD",
-        "GT(u_UDINT, s_DINT)",
+        "u_ULINT > s_LINT",
+        "s_DINT < u_LWORD",
+        "u_ULINT > -5",
+        "GT(u_LWORD, -5)",
         "LT(s_LINT, u_ULINT)",
-        "NE(u_LWORD, s_LINT)",
       ]) {
         expect(CASES.some((c) => c.expr === expr)).toBe(true);
-        expect(wrong).not.toContain(expr);
       }
-      // Only the ULINT and LWORD ordering operators beside a signed operand stay wrong
-      expect(wrong).toEqual(
-        CASES.filter((c) => c.unsigned && !/ (=|<>) /.test(c.expr)).map(
-          (c) => c.expr,
-        ),
-      );
-      expect(wrong).toContain("u_ULINT > s_LINT");
     });
   });
 });

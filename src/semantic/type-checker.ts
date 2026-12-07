@@ -4614,6 +4614,7 @@ export class TypeChecker {
       this.widenComparedConstants(expr, leftType, rightType);
     }
     delete expr.compareAs;
+    delete expr.compareByValue;
     if (COMPARISON_OPS.has(expr.operator)) {
       this.checkMixedSignComparison(expr);
     }
@@ -21477,24 +21478,21 @@ export class TypeChecker {
   /**
    * A comparison operator of an unsigned integer of 32 bits or more and a
    * signed one, or a negative constant: C++ compares them unsigned. Of 32
-   * bits, both are compared as LINT (`compareAs`), which gives the value, and
-   * it warns; of 64 bits no wider type holds both, so it warns. An error
-   * under --strict, and always for a negative constant beside 64 bits.
+   * bits, both are compared as LINT (`compareAs`); of 64 bits, through the
+   * runtime's by-value `iec_cmp_*` (`compareByValue`). Either gives the value,
+   * and it warns (an error under --strict).
    */
   private checkMixedSignComparison(expr: BinaryExpression): void {
     const pair = this.mixedSignPair(expr.left, expr.right);
     if (pair === undefined) return;
     const wide = UNSIGNED_BITS[pair.unsigned]! < 64;
     if (wide) expr.compareAs = "LINT";
+    else expr.compareByValue = pair.at === expr.left ? "right" : "left";
     if (this.mixedSignCompareReported.has(expr)) return;
     this.mixedSignCompareReported.add(expr);
-    const head = `'${expr.operator}' mixes unsigned ${pair.unsigned} and ${pair.signed}`;
-    const message = wide
-      ? `${head}: compared by value as LINT; convert one of them`
-      : `${head}: compared as unsigned, a negative value counts as a large ${pair.unsigned}; convert one of them`;
+    const message = `'${expr.operator}' mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value${wide ? " as LINT" : ""}; convert one of them`;
     const at = pair.at.sourceSpan;
-    const negativeConstant = pair.signed === "a negative constant";
-    if ((!wide && negativeConstant) || this.strict || this.inOutErrors) {
+    if (this.strict || this.inOutErrors) {
       this.addError(message, at.startLine, at.startCol, at.file);
     } else {
       this.addWarning(message, at.startLine, at.startCol, at.file);
@@ -21505,8 +21503,7 @@ export class TypeChecker {
    * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
    * unsigned integer of 32 bits or more and a signed one: the runtime
    * compares them by value, and it warns as the operators do (an error
-   * under --strict). A negative constant beside 64 bits is converted to the
-   * unsigned type before the call: always an error.
+   * under --strict).
    */
   private checkMixedSignCompareCall(expr: FunctionCallExpression): void {
     const upper = expr.functionName.toUpperCase();
@@ -21526,16 +21523,9 @@ export class TypeChecker {
       if (pair === undefined) continue;
       if (this.mixedSignCompareReported.has(expr)) return;
       this.mixedSignCompareReported.add(expr);
-      // A negative constant beside 64 bits is converted to the unsigned type
-      const converted =
-        pair.signed === "a negative constant" &&
-        UNSIGNED_BITS[pair.unsigned]! >= 64;
-      const head = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}`;
-      const message = converted
-        ? `${head}: compared as unsigned, a negative value counts as a large ${pair.unsigned}; convert one of them`
-        : `${head}: compared by value; convert one of them`;
+      const message = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value; convert one of them`;
       const at = pair.at.sourceSpan;
-      if (converted || this.strict || this.inOutErrors) {
+      if (this.strict || this.inOutErrors) {
         this.addError(message, at.startLine, at.startCol, at.file);
       } else {
         this.addWarning(message, at.startLine, at.startCol, at.file);
