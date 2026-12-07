@@ -381,8 +381,26 @@ This file is the summary; that file is the detail.
     alone, as is an `__XWORD` product balanced by its old type (item 34). Test
     `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
     exactly where the value is wrong (66: 60 warnings, 6 errors).
-  - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
-    `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
+  - **Item 55 (fixed on `bugfix/s20-mixed-sign-compare`, not merged):** a comparison of UDINT and DINT compared
+    unsigned (`ud > d` with `ud := 14`, `d := -5` gave FALSE, no diagnostic). User decisions: "Compare by value and
+    warn" (user, 2026-12-06), and later the same day that ULINT/LWORD beside a signed operand also compares by value
+    through the runtime helpers, still a warning (error under --strict) (user, 2026-12-06). `checkMixedSignComparison`
+    (`src/semantic/type-checker.ts`, beside item 46's check, sharing `mixedSignPair`) marks `=, <>, <, <=, >, >=` of an
+    unsigned operand of 32 bits or more beside SINT, INT, DINT, LINT (no wider than it) or a negative constant:
+    UDINT/DWORD get `compareAs = "LINT"` (`codegen.ts`: `static_cast<LINT_t>(l) op static_cast<LINT_t>(r)`),
+    ULINT/LWORD get `compareByValue` (`strucpp::iec_cmp_gt(static_cast<ULINT_t>(u), static_cast<LINT_t>(s))` and
+    siblings). Every case warns, "compared by value", an error under --strict or `inOutErrors`; a negative constant
+    beside ULINT/LWORD now gets the value too (my call), so it is a warning, not item 46's error. Constants that fit
+    (`ud > 5`), untyped constant expressions (`SHL(1, 40)`) and item 34's `__XWORD` products are left alone. Bit
+    strings (my call, item 46's rule "a diagnostic exactly where the value was wrong"): DWORD and LWORD count as UDINT
+    and ULINT; BYTE, WORD, USINT and UINT promote to `int` in C++ and were always right, so no warning. GT/GE/EQ/LE/
+    LT/NE: the runtime templates (`iec_std_lib.hpp`, `iec_cmp_gt` and siblings) compare a signed and an unsigned
+    integer by value; `harmonizeStdFuncArgs` (`codegen.ts`) no longer casts a signed argument to a bit string for them
+    (`GT(w, i)` cast INT to WORD, wrong even for BYTE/WORD) and casts a negative constant beside ULINT/LWORD to LINT,
+    not to the unsigned type. They warn as the operators (`checkMixedSignCompareCall`). `cpp-compile.test.ts`' pin of
+    the old unsigned EQ/LT semantics is flipped. Test `tests/integration/s20-mixed-sign-compare-e2e.test.ts` (5 cases;
+    builds 960 operator and function pairings, variables and negative constants, and requires the value from every
+    one). Corpus (default, strict, iec-3): differ=0; bundled `.stlib`s byte-identical.
   - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
     `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
     (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
