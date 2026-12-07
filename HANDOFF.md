@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `331f1b0` (S20 item 52, #342); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `b93d8ba` (S20 item 55, #344); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -381,7 +381,7 @@ This file is the summary; that file is the detail.
     alone, as is an `__XWORD` product balanced by its old type (item 34). Test
     `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
     exactly where the value is wrong (66: 60 warnings, 6 errors).
-  - **Item 55 (fixed on `bugfix/s20-mixed-sign-compare`, not merged):** a comparison of UDINT and DINT compared
+  - **Item 55 merged (#344, `b93d8ba`):** a comparison of UDINT and DINT compared
     unsigned (`ud > d` with `ud := 14`, `d := -5` gave FALSE, no diagnostic). User decisions: "Compare by value and
     warn" (user, 2026-12-06), and later the same day that ULINT/LWORD beside a signed operand also compares by value
     through the runtime helpers, still a warning (error under --strict) (user, 2026-12-06). `checkMixedSignComparison`
