@@ -277,6 +277,16 @@ This file is the summary; that file is the detail.
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
     POINTER TO/REF_TO and other FB/STRUCT types are refused; library METHOD REFERENCE TO in-outs are now checked.
     Tests `tests/semantic/s20-inout-ref-arg.test.ts`, `tests/integration/s20-inout-ref-arg-e2e.test.ts`.
+  - **Item 66 (fixed on `bugfix/s20-pointer-inout-ref-arg`, not merged):** a VAR_IN_OUT `POINTER TO T` given a
+    `REFERENCE TO T` (or a `T`) only warned and copied the target's value into the pointer. `checkPointerInOut`
+    (`type-checker.ts`, beside `checkReferenceInOut`) now refuses, for `POINTER TO`/`REF_TO` in-outs with both types
+    known: a `REFERENCE TO`, a variable of a type that is no address-width integer, a pointer to another type not
+    derived from T (a REF_TO in-out's reference/pointer arguments stay with `validateReferenceValue`). Library
+    METHOD/FUNCTION pointer in-outs get only this check (`pointerInOutOnly`, `onlyStringInOuts`). Corpus
+    byte-identical. Tests `tests/semantic/s20-pointer-inout-arg.test.ts`,
+    `tests/integration/s20-pointer-inout-arg-e2e.test.ts`. Left: an `LWORD`/`__XWORD` variable, or a `REF_TO T` into
+    a `POINTER TO T`, is still copied in/out with the warning; a library FUNCTION/METHOD pointer in-out given a
+    `REF_TO` or `LWORD` still emits a direct bind (unchecked, as before); library-declared pointee types are skipped.
   - **Item 65 merged (#366, `54cb8ab`):** `gs.r REF= g` and `gs.arr[i].r REF= g`
     (`gs` a composite CONFIGURATION global, `r` a `REFERENCE TO` member) failed g++ (`iec_bind_shared` of the copy
     `with_lock` returns); `gs.r REF= lv` built and bound that copy, so did nothing. The bind now runs inside gs's

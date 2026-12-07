@@ -418,6 +418,12 @@ or REF_TO argument is refused (`VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot 
 pass the variable it points to`), and so is a FUNCTION_BLOCK or STRUCT of another type, a derived one
 included (`... cannot be bound to 'd', of type FDER: it refers only to a FBASE`).
 
+A `POINTER TO T` or `REF_TO T` VAR_IN_OUT takes a pointer variable. Given a value it is refused: a
+`REFERENCE TO`, a variable of `T` or of another known type that is no address-width integer, or a pointer
+to another type that is not derived from `T` (`VAR_IN_OUT 'io' of type POINTER TO DINT cannot be bound to
+'x', of type DINT: pass a POINTER TO DINT variable, set with ADR(...)`). A `LWORD`/`__XWORD` variable and a
+`REF_TO T` into a `POINTER TO T` are still passed by copy-in / copy-out, with the warning.
+
 `self_caret` is in neither the default set nor `iec-3`. IEC writes THIS and SUPER with a dot: `THIS.x`,
 `THIS.M()`, `SUPER.x` and `SUPER.M()` need no feature, and `SUPER.M()` reaches the nearest base that
 declares `M`. `THIS^.x` means the same as `THIS.x`. `REF=` on a THIS member (`THIS.r REF= x`) needs
