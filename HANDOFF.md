@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `a9d9472` (S20 item 26, #382); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `5baa4b9` (S20 item 27, #384); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -129,7 +129,7 @@ This file is the summary; that file is the detail.
     item 7: `ADR(x) + n` beside a pointer is
     refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
     `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic.
-  - **Item 27 (fixed on `bugfix/s20-selection-limits`, not merged):** `SEL(g, pai, ADR(ai))^[1]` (pai POINTER TO
+  - **Item 27 merged (#384, `5baa4b9`):** `SEL(g, pai, ADR(ai))^[1]` (pai POINTER TO
     an inline ARRAY) builds and reads/writes the selected element: after `^` one subscript with an index per
     dimension takes the element type (`inlineArrayPointeeIndexed`). Other bounds or element types stay one "mixes"
     error; `^` alone, fewer indices or `^[1][0]` on a 2-D array stay one "needs a … named type" error.
