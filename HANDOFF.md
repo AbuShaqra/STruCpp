@@ -415,9 +415,19 @@ This file is the summary; that file is the detail.
     `REF()` of a raw variable points at it (`iec_pointer.hpp`, `reference-types.ts`); a REFERENCE TO an alias of a
     subrange binds (`subrangeThroughAliases`, `type-checker.ts`); a library subrange (archive `subrangeLow`, flagged
     `librarySubrange` by `library-loader.ts`) is held raw (`heldAsSubrange`, `codegen.ts` / `type-codegen.ts`). Still
-    refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. Not
-    range-checked: a program's store into a library subrange variable, direct or through a reference. Test:
+    refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. A
+    program's store into a library subrange variable: item 69. Test:
     `tests/integration/s20-subrange-ref-rest-e2e.test.ts`.
+  - **Item 69 (fixed on `bugfix/s20-library-subrange-store`, not merged):** a program's store into a library
+    subrange variable (direct, alias, library FB member, library global, library STRUCT field, array element or
+    whole array, through REFERENCE TO / REF_TO) is now `iec_subrange_store` against `::strucpp::<T>_MIN/_MAX`, as a
+    local one (`subrangeChecked` / `librarySubrangeOf`, `storeLookup`, `libraryGlobalTypes`, `codegen.ts`). No
+    manifest change: every archive with `subrangeLow` ships a header with `_MIN`/`_MAX` (emitted since `04dd74f`,
+    `subrangeLow` since `7cee3b5`), so `subrangeLow` gates it; without it, unchecked as before. Bundled `.stlib`s
+    byte-identical, corpus differ=0. Tests `tests/integration/s20-library-subrange-store-e2e.test.ts`,
+    `tests/backend/s20-library-subrange-store-codegen.test.ts`. **Left:** an in-range constant store still gets a
+    runtime check (the archive has no upper bound); an ARRAY field of a library STRUCT is not resolved (unchecked);
+    a library subrange whose low bound is not an integer literal has no `subrangeLow` (unchecked).
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test

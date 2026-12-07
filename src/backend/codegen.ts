@@ -143,6 +143,7 @@ import {
   resolveFieldDeclaration as resolveFieldDeclarationUtil,
   undeclaredFbAncestor,
   type AccessLookup,
+  type AccessType,
   resolveArrayElementType as resolveArrayElementTypeUtil,
   resolveArrayShapeByName,
   typeName as typeNameUtil,
@@ -1239,10 +1240,14 @@ export class CodeGenerator {
   private libraryFBLocalTypes: Map<string, string> = new Map();
   /** `TYPE.FIELD` → field type name of a library STRUCT, for member chains (`s.f.M()`). */
   private libraryStructFieldTypes: Map<string, string> = new Map();
+  /** `TYPE.FIELD` → the type of a library STRUCT's non-ARRAY field, for a store's declared type. */
+  private libraryStructFieldShapes = new Map<string, AccessType>();
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
   /** Lower bound of each library subrange TYPE whose archive records it. */
   private librarySubrangeLows = new Map<string, string>();
+  /** The declared name of each of those subranges, which its `_MIN` / `_MAX` constants carry. */
+  private librarySubrangeNames = new Map<string, string>();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -2382,7 +2387,14 @@ export class CodeGenerator {
     types: Array<{
       name: string;
       kind: string;
-      fields?: Array<{ name: string; type: string; cppName?: string }>;
+      fields?: Array<{
+        name: string;
+        type: string;
+        cppName?: string;
+        arrayDimensions?: unknown;
+        referenceKind?: ReferenceKind;
+        referenceChain?: ReferenceKind[];
+      }>;
       members?: Array<{ name: string }>;
       baseType?: string;
       subrangeLow?: string;
@@ -2392,12 +2404,25 @@ export class CodeGenerator {
       const nameUpper = t.name.toUpperCase();
       if (typeof t.subrangeLow === "string") {
         this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
+        this.librarySubrangeNames.set(nameUpper, t.name);
       }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
           f.type,
         );
+        if (f.arrayDimensions === undefined) {
+          this.libraryStructFieldShapes.set(
+            `${nameUpper}.${f.name.toUpperCase()}`,
+            {
+              name: f.type,
+              referenceKind: f.referenceKind ?? "none",
+              ...(f.referenceChain !== undefined
+                ? { referenceChain: f.referenceChain }
+                : {}),
+            },
+          );
+        }
       }
       // A field its STRUCT renamed (a member named like a type): its C++ name
       for (const f of t.fields ?? []) {
@@ -2442,6 +2467,13 @@ export class CodeGenerator {
     for (const archive of archives) {
       for (const g of archive.manifest.globals ?? []) {
         this.libraryGlobalNames.add(g.name.toUpperCase());
+        this.libraryGlobalTypes.set(g.name.toUpperCase(), {
+          name: g.type,
+          referenceKind: g.referenceKind ?? "none",
+          ...(g.referenceChain !== undefined
+            ? { referenceChain: g.referenceChain }
+            : {}),
+        });
       }
     }
     this.methodRenaming = undefined;
@@ -3635,6 +3667,8 @@ export class CodeGenerator {
 
   /** Upper-case names of the registered archives' VAR_GLOBALs. */
   private libraryGlobalNames = new Set<string>();
+  /** The declared type of each of those globals, by upper-case name. */
+  private libraryGlobalTypes = new Map<string, AccessType>();
 
   /** Upper-case names of the compilation unit's file-level VAR_GLOBALs. */
   private fileScopeGlobalNames(): Set<string> {
@@ -6773,7 +6807,7 @@ export class CodeGenerator {
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
     // A whole ARRAY OF a subrange from an array of another element type: each element checked
-    const element = this.subrangeTypeOf(this.arrayElementShape(type));
+    const element = this.subrangeName(this.arrayElementShape(type));
     if (
       element === undefined ||
       valueExpr === undefined ||
@@ -6786,11 +6820,11 @@ export class CodeGenerator {
     const sourceElement = this.arrayElementShape(source);
     if (
       sourceElement === undefined ||
-      this.subrangeTypeOf(sourceElement) === element
+      this.subrangeName(sourceElement) === element
     ) {
       return undefined;
     }
-    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element.name}_MIN, ::strucpp::${element.name}_MAX, "${shown}", ${this.faultSite(target)})`;
+    return `strucpp::iec_subrange_store_each(${value}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${shown}", ${this.faultSite(target)})`;
   }
 
   /** The element type of an inline or named ARRAY type (through aliases); undefined for any other. */
@@ -6841,11 +6875,45 @@ export class CodeGenerator {
             referenceKind: "none" as const,
           }
         : undefined) ??
-      this.globalVarTypeRef(upper);
+      this.globalVarTypeRef(upper) ??
+      this.libraryGlobalTypes.get(upper);
     if (root === undefined) return undefined;
-    return hasAccess
-      ? resolveAccessType(root, target, this.accessLookup)
-      : root;
+    return hasAccess ? resolveAccessType(root, target, this.storeLookup) : root;
+  }
+
+  /** `accessLookup`, which also reaches a library STRUCT's fields: for a store's declared type only. */
+  private readonly storeLookup: AccessLookup = {
+    field: (type, field) =>
+      this.accessLookup.field(type, field) ??
+      this.libraryStructShapeField(type, field),
+    arrayElement: (type) => this.accessLookup.arrayElement(type),
+  };
+
+  /** A library STRUCT's non-ARRAY field, through this unit's aliases of the STRUCT. */
+  private libraryStructShapeField(
+    type: string,
+    field: string,
+  ): { type: AccessType } | undefined {
+    let name = type.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const shape = this.libraryStructFieldShapes.get(
+        `${name}.${field.toUpperCase()}`,
+      );
+      if (shape !== undefined) return { type: shape };
+      const current = name;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      const next =
+        def?.kind === "TypeReference" &&
+        def.arrayDimensions === undefined &&
+        (def.referenceKind ?? "none") === "none"
+          ? def.name.toUpperCase()
+          : this.libraryAliasBases.get(name);
+      if (next === undefined || next === name) return undefined;
+      name = next;
+    }
+    return undefined;
   }
 
   /**
@@ -6857,7 +6925,7 @@ export class CodeGenerator {
     for (const block of blocks) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
-        const element = this.subrangeTypeOf(this.arrayElementShape(decl.type));
+        const element = this.subrangeName(this.arrayElementShape(decl.type));
         for (const name of decl.names) {
           const member = this.localCppName(name);
           const checked = this.subrangeChecked(
@@ -6871,7 +6939,7 @@ export class CodeGenerator {
             this.emit(`    ${member} = ${checked};`);
           } else if (element !== undefined) {
             this.emit(
-              `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element.name}_MIN, ::strucpp::${element.name}_MAX, "${name}", ${this.faultSite(decl)});`,
+              `    (void)strucpp::iec_subrange_store_each(${member}, ::strucpp::${element}_MIN, ::strucpp::${element}_MAX, "${name}", ${this.faultSite(decl)});`,
             );
           }
         }
@@ -6959,6 +7027,53 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The C++ name of the subrange TYPE a declared type is, this unit's or a library's; undefined for any other. */
+  private subrangeName(type: TypeShape | undefined): string | undefined {
+    return this.subrangeTypeOf(type)?.name ?? this.librarySubrangeOf(type);
+  }
+
+  /**
+   * The declared name of the library subrange TYPE a declared type is,
+   * through this unit's aliases (as `subrangeTypeOf` walks them) and the
+   * library's: one its archive records a `subrangeLow` for, whose header
+   * then declares its `_MIN` / `_MAX`. Undefined for any other type.
+   */
+  private librarySubrangeOf(type: TypeShape | undefined): string | undefined {
+    if (
+      type === undefined ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    let name = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = name;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def !== undefined) {
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") === "ref_to" ||
+          def.referenceKind === "pointer_to" ||
+          (def.referenceChain?.length ?? 1) > 1
+        ) {
+          return undefined;
+        }
+        name = def.name.toUpperCase();
+        continue;
+      }
+      const lib = this.librarySubrangeNames.get(name);
+      if (lib !== undefined) return lib;
+      const base = this.libraryAliasBases.get(name);
+      if (base === undefined || base === name) return undefined;
+      name = base;
+    }
+    return undefined;
+  }
+
   /**
    * `value`, stored into `shown` of declared type `type`, checked against
    * its range when that is a subrange: undefined for any other type. An
@@ -6972,9 +7087,14 @@ export class CodeGenerator {
     site: { sourceSpan: SourceSpan },
   ): string | undefined {
     const decl = this.subrangeTypeOf(type);
-    if (decl === undefined || decl.definition.kind !== "SubrangeDefinition") {
-      return undefined;
+    if (decl === undefined) {
+      // A library subrange: checked against the constants its archive's header declares
+      const lib = this.librarySubrangeOf(type);
+      return lib === undefined
+        ? undefined
+        : `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
+    if (decl.definition.kind !== "SubrangeDefinition") return undefined;
     const constant =
       valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
     const lo = exactIntegerValue(decl.definition.lowerBound);
