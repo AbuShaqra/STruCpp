@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `331f1b0` (S20 item 52, #342); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6186c14` (S20 item 54, #346); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -260,9 +260,12 @@ This file is the summary; that file is the detail.
     pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
     Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
     (item 58).
-  - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
-    `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
-    `THIS` beside a REAL, STRING or BOOL.
+  - **Item 58 (fixed on `bugfix/s20-this-compare`, not merged):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
+    every other comparison of a bare `THIS` failed g++ (emitted `(*this)`). `src/semantic/type-checker.ts` now
+    rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
+    builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
+    `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
+    instance and its comparisons, like `fb = fb2`, still fail g++.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
@@ -341,9 +344,13 @@ This file is the summary; that file is the detail.
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
     shared reference's target; a plain composite global needs the same.
-  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
-    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
-    through `rsr` is lost.
+  - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
+    `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
+    `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
+    `heldRaw` in `reference-types.ts`, set by `codegen.ts` / `type-codegen.ts`); a store through it is range-checked as
+    a direct one is (`subrangeStore`); `bind` of another C++ type is a deleted overload, never a temporary. Test:
+    `tests/integration/s20-subrange-ref-e2e.test.ts`. Still open: `REF_TO SRT` (`REF(sr)` fails g++) and a REFERENCE
+    TO an alias of a subrange (refused as "not supported yet").
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
@@ -393,8 +400,26 @@ This file is the summary; that file is the detail.
     alone, as is an `__XWORD` product balanced by its old type (item 34). Test
     `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
     exactly where the value is wrong (66: 60 warnings, 6 errors).
-  - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
-    `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
+  - **Item 55 merged (#344, `b93d8ba`):** a comparison of UDINT and DINT compared
+    unsigned (`ud > d` with `ud := 14`, `d := -5` gave FALSE, no diagnostic). User decisions: "Compare by value and
+    warn" (user, 2026-12-06), and later the same day that ULINT/LWORD beside a signed operand also compares by value
+    through the runtime helpers, still a warning (error under --strict) (user, 2026-12-06). `checkMixedSignComparison`
+    (`src/semantic/type-checker.ts`, beside item 46's check, sharing `mixedSignPair`) marks `=, <>, <, <=, >, >=` of an
+    unsigned operand of 32 bits or more beside SINT, INT, DINT, LINT (no wider than it) or a negative constant:
+    UDINT/DWORD get `compareAs = "LINT"` (`codegen.ts`: `static_cast<LINT_t>(l) op static_cast<LINT_t>(r)`),
+    ULINT/LWORD get `compareByValue` (`strucpp::iec_cmp_gt(static_cast<ULINT_t>(u), static_cast<LINT_t>(s))` and
+    siblings). Every case warns, "compared by value", an error under --strict or `inOutErrors`; a negative constant
+    beside ULINT/LWORD now gets the value too (my call), so it is a warning, not item 46's error. Constants that fit
+    (`ud > 5`), untyped constant expressions (`SHL(1, 40)`) and item 34's `__XWORD` products are left alone. Bit
+    strings (my call, item 46's rule "a diagnostic exactly where the value was wrong"): DWORD and LWORD count as UDINT
+    and ULINT; BYTE, WORD, USINT and UINT promote to `int` in C++ and were always right, so no warning. GT/GE/EQ/LE/
+    LT/NE: the runtime templates (`iec_std_lib.hpp`, `iec_cmp_gt` and siblings) compare a signed and an unsigned
+    integer by value; `harmonizeStdFuncArgs` (`codegen.ts`) no longer casts a signed argument to a bit string for them
+    (`GT(w, i)` cast INT to WORD, wrong even for BYTE/WORD) and casts a negative constant beside ULINT/LWORD to LINT,
+    not to the unsigned type. They warn as the operators (`checkMixedSignCompareCall`). `cpp-compile.test.ts`' pin of
+    the old unsigned EQ/LT semantics is flipped. Test `tests/integration/s20-mixed-sign-compare-e2e.test.ts` (5 cases;
+    builds 960 operator and function pairings, variables and negative constants, and requires the value from every
+    one). Corpus (default, strict, iec-3): differ=0; bundled `.stlib`s byte-identical.
   - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
     `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
     (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;

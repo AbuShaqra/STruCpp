@@ -4688,6 +4688,10 @@ export class TypeChecker {
         }
       }
     }
+    if (COMPARISON_OPS.has(expr.operator) && this.currentFBName !== undefined) {
+      this.thisOperandAsAddress(unparenthesized(expr.left));
+      this.thisOperandAsAddress(unparenthesized(expr.right));
+    }
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
     // `w = NOT 16#00F0`: the NOT takes the other operand's type
@@ -4716,6 +4720,11 @@ export class TypeChecker {
     if (COMPARISON_OPS.has(expr.operator)) {
       this.markAddressComparison(expr, scope);
       this.widenComparedConstants(expr, leftType, rightType);
+    }
+    delete expr.compareAs;
+    delete expr.compareByValue;
+    if (COMPARISON_OPS.has(expr.operator)) {
+      this.checkMixedSignComparison(expr);
     }
     delete expr.addressArithmetic;
     delete expr.xwordNumberBalance;
@@ -7918,6 +7927,18 @@ export class TypeChecker {
       }
     }
     this.thisAsAddressArguments(expr, scope);
+    // `EQ(THIS, p)`: THIS is the own instance's address, as in `THIS = p`
+    if (
+      COMPARISON_FUNCTION_OPERATORS[expr.functionName.toUpperCase()] !==
+        undefined &&
+      this.currentFBName !== undefined &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      for (const arg of expr.arguments) {
+        if (!arg.isOutput)
+          this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
     // Resolve argument expressions
     for (const arg of expr.arguments) {
       this.resolveExprType(arg.value, scope);
@@ -8026,6 +8047,7 @@ export class TypeChecker {
     this.checkBoundCall(expr, scope, false);
 
     this.checkMixedSignSelection(expr);
+    this.checkMixedSignCompareCall(expr);
 
     // SEL / MUX of values of one enumeration yield that enumeration.
     const selected = this.selectionEnumResult(expr);
@@ -10131,9 +10153,22 @@ export class TypeChecker {
     value: Expression,
   ): void {
     if (
-      !this.features.has("pointer_to") ||
       type?.referenceKind !== "pointer_to" ||
-      (type.referenceChain?.length ?? 1) !== 1 ||
+      (type.referenceChain?.length ?? 1) !== 1
+    ) {
+      return;
+    }
+    this.thisOperandAsAddress(value);
+  }
+
+  /**
+   * A bare `THIS` in a block becomes `ADR(THIS)` in place: the own instance's
+   * address, a POINTER TO the block. Also for a comparison operand
+   * (`THIS <> 0`, `THIS = p`, `EQ(THIS, p)`), which then compares as an address.
+   */
+  private thisOperandAsAddress(value: Expression): void {
+    if (
+      !this.features.has("pointer_to") ||
       value.kind !== "VariableExpression" ||
       value.name.toUpperCase() !== "THIS" ||
       value.fieldAccess.length > 0 ||
@@ -21488,6 +21523,142 @@ export class TypeChecker {
       const message = `${upper} compares ${unsigned} and ${signedName} as unsigned: a negative value counts as a large ${unsigned}; convert one of them`;
       const at = e.sourceSpan;
       if (constant(e) || this.strict || this.inOutErrors) {
+        this.addError(message, at.startLine, at.startCol, at.file);
+      } else {
+        this.addWarning(message, at.startLine, at.startCol, at.file);
+      }
+      return;
+    }
+  }
+
+  /** Comparisons already reported by {@link checkMixedSignComparison}. */
+  private mixedSignCompareReported = new WeakSet<Expression>();
+
+  /**
+   * Two compared operands mixing an unsigned integer of 32 bits or more
+   * (DWORD and LWORD among them) and a signed one no wider, or a negative
+   * constant: the unsigned type, the other operand's description and node.
+   */
+  private mixedSignPair(
+    a: Expression,
+    b: Expression,
+  ): { unsigned: string; signed: string; at: Expression } | undefined {
+    const nameOf = (e: Expression): string | undefined => {
+      const t = e.resolvedType;
+      return t?.typeKind === "elementary"
+        ? this.aliasBase(typeNameUtil(t)).toUpperCase()
+        : undefined;
+    };
+    const constant = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "LiteralExpression" ||
+        (inner.kind === "UnaryExpression" &&
+          unparenthesized(inner.operand).kind === "LiteralExpression")
+      );
+    };
+    const negative = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      if (inner.kind === "LiteralExpression") {
+        return typeof inner.value === "number" && inner.value < 0;
+      }
+      return (
+        inner.kind === "UnaryExpression" &&
+        inner.operator === "-" &&
+        unparenthesized(inner.operand).kind === "LiteralExpression"
+      );
+    };
+    // An __XWORD product balanced by its old type (xwordNumberBalance)
+    const balanced = (e: Expression): boolean => {
+      const inner = unparenthesized(e);
+      return (
+        inner.kind === "BinaryExpression" &&
+        inner.xwordNumberBalance !== undefined
+      );
+    };
+    for (const [one, other] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      // An untyped constant expression (`SHL(1, 40)`) takes the other operand's type
+      if (
+        constant(one) ||
+        balanced(one) ||
+        this.untypedConstantKind(one) !== undefined
+      ) {
+        continue;
+      }
+      const unsigned = nameOf(one);
+      if (unsigned === undefined || (UNSIGNED_BITS[unsigned] ?? 0) < 32) {
+        continue;
+      }
+      if (constant(other)) {
+        return negative(other)
+          ? { unsigned, signed: "a negative constant", at: other }
+          : undefined;
+      }
+      if (balanced(other) || this.untypedConstantKind(other) !== undefined) {
+        return undefined;
+      }
+      const n = nameOf(other);
+      if (n === undefined || SIGNED_BITS[n] === undefined) return undefined;
+      if (SIGNED_BITS[n] > UNSIGNED_BITS[unsigned]!) return undefined;
+      return { unsigned, signed: `signed ${n}`, at: other };
+    }
+    return undefined;
+  }
+
+  /**
+   * A comparison operator of an unsigned integer of 32 bits or more and a
+   * signed one, or a negative constant: C++ compares them unsigned. Of 32
+   * bits, both are compared as LINT (`compareAs`); of 64 bits, through the
+   * runtime's by-value `iec_cmp_*` (`compareByValue`). Either gives the value,
+   * and it warns (an error under --strict).
+   */
+  private checkMixedSignComparison(expr: BinaryExpression): void {
+    const pair = this.mixedSignPair(expr.left, expr.right);
+    if (pair === undefined) return;
+    const wide = UNSIGNED_BITS[pair.unsigned]! < 64;
+    if (wide) expr.compareAs = "LINT";
+    else expr.compareByValue = pair.at === expr.left ? "right" : "left";
+    if (this.mixedSignCompareReported.has(expr)) return;
+    this.mixedSignCompareReported.add(expr);
+    const message = `'${expr.operator}' mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value${wide ? " as LINT" : ""}; convert one of them`;
+    const at = pair.at.sourceSpan;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, at.startLine, at.startCol, at.file);
+    } else {
+      this.addWarning(message, at.startLine, at.startCol, at.file);
+    }
+  }
+
+  /**
+   * The standard GT, GE, EQ, LE, LT or NE of adjacent operands that mix an
+   * unsigned integer of 32 bits or more and a signed one: the runtime
+   * compares them by value, and it warns as the operators do (an error
+   * under --strict).
+   */
+  private checkMixedSignCompareCall(expr: FunctionCallExpression): void {
+    const upper = expr.functionName.toUpperCase();
+    if (!["GT", "GE", "EQ", "LE", "LT", "NE"].includes(upper)) return;
+    if (
+      expr.instance ||
+      this.findUserFunction(upper) ||
+      this.ownMethod(upper)
+    ) {
+      return;
+    }
+    const args = stripEnEno([...expr.arguments])
+      .filter((a) => !a.isOutput)
+      .map((a) => a.value);
+    for (let k = 0; k + 1 < args.length; k++) {
+      const pair = this.mixedSignPair(args[k]!, args[k + 1]!);
+      if (pair === undefined) continue;
+      if (this.mixedSignCompareReported.has(expr)) return;
+      this.mixedSignCompareReported.add(expr);
+      const message = `${upper} mixes unsigned ${pair.unsigned} and ${pair.signed}: compared by value; convert one of them`;
+      const at = pair.at.sourceSpan;
+      if (this.strict || this.inOutErrors) {
         this.addError(message, at.startLine, at.startCol, at.file);
       } else {
         this.addWarning(message, at.startLine, at.startCol, at.file);

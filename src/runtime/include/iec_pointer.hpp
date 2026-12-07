@@ -113,6 +113,13 @@ struct null_deref<IEC_REF_TO<T>> {
 template<typename T> class IEC_REFERENCE_TO;
 template<typename T> class IEC_Ptr;
 
+/**
+ * Marks the target of a REFERENCE TO as a variable C++ holds as its raw T, not
+ * in an IECVar<T> (a subrange's): `IEC_REFERENCE_TO<IEC_RAW<SRT>>` binds the
+ * `SRT` variable itself. Never instantiated.
+ */
+template<typename T> struct IEC_RAW;
+
 template<size_t MaxLen> class IECString;
 template<size_t MaxLen> class IECWString;
 template<size_t MaxLen> class IECStringVar;
@@ -158,6 +165,15 @@ template<typename T> struct ref_target { using type = typename value_target<T>::
 template<typename U> struct ref_target<IEC_REF_TO<U>> { using type = IEC_REF_TO<U>; };
 template<typename U> struct ref_target<IEC_REFERENCE_TO<U>> { using type = IEC_REFERENCE_TO<U>; };
 template<typename U> struct ref_target<IEC_Ptr<U>> { using type = IEC_Ptr<U>; };
+template<typename U> struct ref_target<IEC_RAW<U>> { using type = U; };
+
+/** The value a REFERENCE TO T reads and writes: T, or U for IEC_RAW<U>. */
+template<typename T> struct ref_value { using type = T; };
+template<typename U> struct ref_value<IEC_RAW<U>> { using type = U; };
+
+/** T is an IEC_REFERENCE_TO, which bind() takes by what it is bound to. */
+template<typename T> struct is_reference_to : std::false_type {};
+template<typename U> struct is_reference_to<IEC_REFERENCE_TO<U>> : std::true_type {};
 }  // namespace detail
 
 /**
@@ -440,13 +456,18 @@ public:
  * write — accessing it unbound raises the NullReference fault, as a NULL
  * REF_TO dereference does.
  *
- * @tparam T The underlying value type (e.g., INT_t, REAL_t)
+ * @tparam T The underlying value type (e.g., INT_t, REAL_t), or IEC_RAW<U>
+ *           for a variable C++ holds as its raw U, as a subrange is
  */
 template<typename T>
 class IEC_REFERENCE_TO {
 public:
-    using value_type = T;
-    /** What the reference is bound to: IECVar<T>, a STRUCT / function block itself, or a pointer variable itself. */
+    /** The value read and written through the reference (U for IEC_RAW<U>). */
+    using value_type = typename detail::ref_value<T>::type;
+    /**
+     * What the reference is bound to: IECVar<T>, a STRUCT / function block
+     * itself, a pointer variable itself, or the raw U of IEC_RAW<U>.
+     */
     using target_type = typename detail::ref_target<T>::type;
     using pointer_type = target_type*;
 
@@ -532,6 +553,17 @@ public:
         lock_ = nullptr;
 #endif
     }
+    /**
+     * A variable of another C++ type would bind a converted temporary, so reads
+     * and writes would miss the variable: refused at compile time instead.
+     */
+    template<typename U,
+             typename std::enable_if<
+                 !std::is_same<U, target_type>::value &&
+                 !std::is_base_of<target_type, U>::value &&
+                 !std::is_convertible<U&, target_type&>::value &&
+                 !detail::is_reference_to<U>::value, int>::type = 0>
+    void bind(const U& var) = delete;
 
     /**
      * Bind to what another reference is bound to (REF= from a reference).
@@ -577,13 +609,13 @@ public:
     /**
      * Implicit value access (get) - reads from target
      */
-    T get() const { return read(holds_itself{}); }
+    value_type get() const { return read(holds_itself{}); }
 
     /**
      * Implicit value assignment (set) - writes to target
      * Writes the target, as any write does
      */
-    void set(const T& value) { write(value, holds_itself{}); }
+    void set(const value_type& value) { write(value, holds_itself{}); }
 
     /**
      * Get underlying IECVar reference
@@ -593,11 +625,11 @@ public:
 
 private:
     /** The target is the T itself (a pointer, STRUCT or FB), not an IECVar<T> around it. */
-    using holds_itself = std::is_same<target_type, T>;
-    T read(std::true_type) const { return bound(); }
-    T read(std::false_type) const { return bound().get(); }
-    void write(const T& value, std::true_type) { bound() = value; }
-    void write(const T& value, std::false_type) { bound().set(value); }
+    using holds_itself = std::is_same<target_type, value_type>;
+    value_type read(std::true_type) const { return bound(); }
+    value_type read(std::false_type) const { return bound().get(); }
+    void write(const value_type& value, std::true_type) { bound() = value; }
+    void write(const value_type& value, std::false_type) { bound().set(value); }
 
     /**
      * The bound target; an unbound reference raises the NullReference fault
@@ -624,7 +656,7 @@ public:
     /**
      * Assignment operator writes through to target
      */
-    IEC_REFERENCE_TO& operator=(const T& value) {
+    IEC_REFERENCE_TO& operator=(const value_type& value) {
         set(value);
         return *this;
     }
@@ -632,7 +664,7 @@ public:
     /**
      * Implicit conversion to value type for reading
      */
-    operator T() const { return get(); }
+    operator value_type() const { return get(); }
 
     /**
      * A REFERENCE TO a pointer (`REFERENCE TO POINTER TO INT`): `r^` reaches
@@ -651,22 +683,22 @@ public:
     }
 
     // Arithmetic compound assignment operators (write through to target)
-    IEC_REFERENCE_TO& operator+=(const T& v) {
+    IEC_REFERENCE_TO& operator+=(const value_type& v) {
         set(get() + v);
         return *this;
     }
 
-    IEC_REFERENCE_TO& operator-=(const T& v) {
+    IEC_REFERENCE_TO& operator-=(const value_type& v) {
         set(get() - v);
         return *this;
     }
 
-    IEC_REFERENCE_TO& operator*=(const T& v) {
+    IEC_REFERENCE_TO& operator*=(const value_type& v) {
         set(get() * v);
         return *this;
     }
 
-    IEC_REFERENCE_TO& operator/=(const T& v) {
+    IEC_REFERENCE_TO& operator/=(const value_type& v) {
         set(get() / v);
         return *this;
     }
@@ -1251,6 +1283,12 @@ template<typename T,
          typename std::enable_if<detail::binds_itself<T>::value, int>::type = 0>
 inline IEC_REFERENCE_TO<T> ref_bind(T& var) noexcept {
     return IEC_REFERENCE_TO<T>(var);
+}
+/** A variable held as its raw number (a subrange's) binds as itself, through IEC_RAW. */
+template<typename T,
+         typename std::enable_if<std::is_arithmetic<T>::value, int>::type = 0>
+inline IEC_REFERENCE_TO<IEC_RAW<T>> ref_bind(T& var) noexcept {
+    return IEC_REFERENCE_TO<IEC_RAW<T>>(var);
 }
 template<typename E>
 inline IEC_REFERENCE_TO<E> ref_bind(IEC_ENUM_Var<E>& var) noexcept {

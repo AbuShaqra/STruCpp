@@ -841,6 +841,49 @@ const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "NE",
 ]);
 
+/** The standard comparison functions, which the runtime evaluates by value. */
+const COMPARISON_STD_FUNCTIONS: ReadonlySet<string> = new Set([
+  "GT",
+  "GE",
+  "EQ",
+  "LE",
+  "LT",
+  "NE",
+]);
+
+/** The runtime's by-value compare of a signed and an unsigned integer, by operator. */
+const BY_VALUE_COMPARE: Readonly<Record<string, string>> = {
+  ">": "iec_cmp_gt",
+  ">=": "iec_cmp_ge",
+  "=": "iec_cmp_eq",
+  "<=": "iec_cmp_le",
+  "<": "iec_cmp_lt",
+  "<>": "iec_cmp_ne",
+};
+
+/** The signed integers and the unsigned integers and bit strings above BOOL. */
+const SIGNED_INTEGER_NAMES = new Set(["SINT", "INT", "DINT", "LINT"]);
+const UNSIGNED_INTEGER_NAMES = new Set([
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
+/** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
+function mixesSign(a: string, b: string): boolean {
+  const ua = a.toUpperCase();
+  const ub = b.toUpperCase();
+  return (
+    (SIGNED_INTEGER_NAMES.has(ua) && UNSIGNED_INTEGER_NAMES.has(ub)) ||
+    (UNSIGNED_INTEGER_NAMES.has(ua) && SIGNED_INTEGER_NAMES.has(ub))
+  );
+}
+
 /** The runtime helper that computes +, - or * so that it wraps instead of overflowing. */
 const WRAPPING_ARITHMETIC: Readonly<Record<string, string>> = {
   "+": "iec_add",
@@ -2168,10 +2211,13 @@ export class CodeGenerator {
           : typeRef.maxLength !== undefined
             ? this.typeCodeGen.mapTypeRefToCpp(typeRef)
             : this.rawReferencedType(typeRef.name);
-      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first.
+      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first; a
+      // subrange variable is held raw, so a REFERENCE TO binds it via IEC_RAW.
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
+        !typeRef.arrayDimensions &&
+          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -6631,10 +6677,16 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
-    const type = this.declaredStoreType(target);
-    if (type === undefined || target.kind !== "VariableExpression") {
+    const declared = this.declaredStoreType(target);
+    if (declared === undefined || target.kind !== "VariableExpression") {
       return undefined;
     }
+    // A store through a REFERENCE TO lands in its target: checked as a store into it
+    const type =
+      declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+        ? { ...declared, referenceKind: "none" }
+        : declared;
     const shown = [target.name, ...target.fieldAccess].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
@@ -11568,6 +11620,20 @@ export class CodeGenerator {
               (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
+      // An unsigned and a signed integer: compared by value in a wider signed type
+      if (expr.compareAs !== undefined) {
+        const t = `${expr.compareAs}_t`;
+        return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
+      }
+      // A 64-bit unsigned and a signed integer: no wider type, the runtime's by-value compare
+      if (expr.compareByValue !== undefined) {
+        const fn = BY_VALUE_COMPARE[expr.operator]!;
+        const [lt, rt] =
+          expr.compareByValue === "left"
+            ? ["ULINT", "LINT"]
+            : ["LINT", "ULINT"];
+        return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
+      }
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;
@@ -13156,9 +13222,18 @@ export class CodeGenerator {
           args[i] = stringLiteralValue(sized, args[i]!);
           continue;
         }
-        const fit = mixedOverloads
+        let fit = mixedOverloads
           ? this.literalHoldingType(expr, dominant)
           : dominant;
+        // A negative constant beside ULINT or LWORD: a LINT, compared by value
+        if (
+          COMPARISON_STD_FUNCTIONS.has(name) &&
+          (fit === "ULINT" || fit === "LWORD") &&
+          expr.kind === "UnaryExpression" &&
+          expr.operator === "-"
+        ) {
+          fit = "LINT";
+        }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
         continue;
       }
@@ -13175,6 +13250,14 @@ export class CodeGenerator {
     for (let i = 0; i < args.length && i < argExprs.length; i++) {
       if (literalIndices.includes(i)) continue;
       const t = argTypes[i];
+      // GT, GE, EQ, LE, LT and NE compare a signed and an unsigned integer by value
+      if (
+        t !== undefined &&
+        COMPARISON_STD_FUNCTIONS.has(name) &&
+        mixesSign(t, dominant)
+      ) {
+        continue;
+      }
       if (t && t !== dominant && this.canImplicitWiden(t, dominant)) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
