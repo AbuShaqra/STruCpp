@@ -9335,25 +9335,23 @@ export class CodeGenerator {
     stmt: RefAssignStatement,
     indent: string,
   ): void {
+    // A member or element of a composite shared global: bound in place under
+    // that global's lock, not in the copy with_lock returns
+    const composite = this.compositeRefAssignTarget(stmt.target);
     // The target is the reference itself, not the variable it is bound to.
     this.keepReferenceWrapper = true;
-    let target: string;
+    let target = "";
     try {
-      target = this.generateExpression(stmt.target);
+      if (composite === undefined) {
+        target = this.generateExpression(stmt.target);
+      }
     } finally {
       this.keepReferenceWrapper = false;
     }
-    // Bound from another REFERENCE TO: the reference itself, unchecked
-    const source = this.refWrapper(
-      this.addressedOperand(stmt.source, "REF=", stmt),
-    );
     const targetKind =
       stmt.target.kind === "VariableExpression"
         ? this.refAssignTargetKind(stmt.target)
         : undefined;
-    // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
-    // itself under its lock, not the copy read() returns.
-    const external = this.externalRefAssignTarget(stmt.target);
     // Bound into a shared global: the reference keeps that global's lock
     const sharedRoot =
       targetKind !== "ref_to" &&
@@ -9363,27 +9361,43 @@ export class CodeGenerator {
       this.scopeRefKind(stmt.source.name.toUpperCase()) === undefined
         ? this.externalPointer(stmt.source.name)
         : undefined;
+    // Every access through a plain shared-capable reference takes that lock
+    const serialized =
+      sharedRoot !== undefined &&
+      stmt.target.kind === "VariableExpression" &&
+      this.isPlainReference(stmt.target) &&
+      this.isLockedSharedReference(stmt.target.name.toUpperCase());
+    // Bound from another REFERENCE TO: the reference itself, unchecked
+    const source = this.refWrapper(
+      this.addressedOperand(stmt.source, "REF=", stmt, serialized),
+    );
+    // A CONFIGURATION global reached through VAR_EXTERNAL: rebind the global
+    // itself under its lock, not the copy read() returns.
+    const external = this.externalRefAssignTarget(stmt.target);
     const bindTo = (ref: string): string =>
       sharedRoot !== undefined
         ? `strucpp::iec_bind_shared(${ref}, ${source}, *${sharedRoot})`
         : `${ref}.bind(${source})`;
-    if (external !== undefined) {
+    const locked = external ?? composite?.ptr;
+    if (locked !== undefined) {
+      const ref = composite?.ref ?? "(*__glk)";
       const rebind =
-        targetKind === "ref_to"
-          ? `(*__glk) = REF(${source})`
-          : bindTo("(*__glk)");
+        targetKind === "ref_to" ? `${ref} = REF(${source})` : bindTo(ref);
+      const reads = composite?.reads ?? "";
       // `gr2 REF= gr`: gr's binding read before gr2's lock is taken, as a
       // lock taken inside another's could deadlock
       const read = /^\w+->read\(\)$/.exec(source);
       if (read !== null) {
         const tmp = `__grb_${this.tempVarCounter++}`;
         this.emit(
-          `${indent}{ auto ${tmp} = ${source}; ${external}->with_lock([&](auto* __glk) { ${rebind.replace(source, tmp)}; }); }`,
+          `${indent}{ ${reads}auto ${tmp} = ${source}; ${locked}->with_lock([&](auto* __glk) { ${rebind.replace(source, tmp)}; }); }`,
         );
         return;
       }
       this.emit(
-        `${indent}${external}->with_lock([&](auto* __glk) { ${rebind}; });`,
+        reads === ""
+          ? `${indent}${locked}->with_lock([&](auto* __glk) { ${rebind}; });`
+          : `${indent}{ ${reads}${locked}->with_lock([&](auto* __glk) { ${rebind}; }); }`,
       );
       return;
     }
@@ -9392,6 +9406,56 @@ export class CodeGenerator {
     } else {
       // REFERENCE_TO (and the default) rebind via bind().
       this.emit(`${indent}${bindTo(target)};`);
+    }
+  }
+
+  /**
+   * A REF= target that is a member or element of a composite VAR_EXTERNAL
+   * (`gs.r`, `gs.arr[i].r`): its global's pointer, the reference on `__glk`,
+   * and the reads of indices that take another global's lock, run before it.
+   */
+  private compositeRefAssignTarget(
+    target: Expression,
+  ): { ptr: string; ref: string; reads: string } | undefined {
+    if (target.kind !== "VariableExpression" || target.isDereference) {
+      return undefined;
+    }
+    const upper = target.name.toUpperCase();
+    const steps = this.accessSteps(target);
+    if (
+      steps.length === 0 ||
+      !this.compositeExternals.has(upper) ||
+      this.scopeRefKind(upper) === "reference_to"
+    ) {
+      return undefined;
+    }
+    const early = steps
+      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+      .filter(
+        (ix) =>
+          !this.argumentSnapshots.has(ix) &&
+          this.indexTakesOtherLock(ix, upper),
+      )
+      .map((ix) => ({
+        ix,
+        tmp: `__gri_${this.tempVarCounter++}`,
+        code: this.generateExpression(ix),
+      }));
+    for (const e of early) this.argumentSnapshots.set(e.ix, e.tmp);
+    this.keepReferenceWrapper = true;
+    try {
+      return {
+        ptr: this.externalPointer(target.name),
+        ref: this.renderAccessTail("(*__glk)", target, upper),
+        reads: early
+          .map(
+            (e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `,
+          )
+          .join(""),
+      };
+    } finally {
+      this.keepReferenceWrapper = false;
+      for (const e of early) this.argumentSnapshots.delete(e.ix);
     }
   }
 
@@ -10570,20 +10634,22 @@ export class CodeGenerator {
 
   /**
    * The object REF / ADR / REF= takes the address of: a shared global's
-   * canonical storage (`g->value`, unlocked, with a warning), else the
-   * operand as an lvalue.
+   * canonical storage (`g->value`, unlocked, with a warning unless every
+   * access through the result takes the global's lock: `serialized`), else
+   * the operand as an lvalue.
    */
   private addressedOperand(
     operand: Expression,
     what: string,
     at: { sourceSpan: SourceSpan },
+    serialized = false,
   ): string {
     if (
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
       this.programExternals.has(operand.name.toUpperCase())
     ) {
-      if (this.tasksMayRace()) {
+      if (this.tasksMayRace() && !serialized) {
         this.codegenWarnings.push({
           message:
             `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
