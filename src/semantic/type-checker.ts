@@ -883,8 +883,13 @@ function accessIndices(expr: VariableExpression): Expression[] {
   );
 }
 
-/** A call's parameters in declaration order, outputs marked. */
-type OutputParams = Array<{ name: string; type: AccessType; output: boolean }>;
+/** A call's parameters in declaration order, outputs marked; a library METHOD's flagged. */
+type OutputParams = Array<{
+  name: string;
+  type: AccessType;
+  output: boolean;
+  fromLibrary?: boolean;
+}>;
 
 /** A METHOD's or FUNCTION's VAR_INPUT, VAR_IN_OUT and VAR_OUTPUT, in order. */
 type MethodParams = Array<{
@@ -1771,6 +1776,7 @@ export class TypeChecker {
     this.checkStructReferenceDefaults(ast);
     this.checkStructDefaultOverflow(ast);
     this.markGlobalVendorOperators(ast);
+    this.warnReferenceOutputs(ast);
 
     // Init arguments of global FB instances (feature fb_init)
     if (this.features.has("fb_init")) {
@@ -8406,7 +8412,7 @@ export class TypeChecker {
       }
       if (owner?.name !== undefined) {
         this.bindOutputs(
-          this.methodParametersOf(owner.name, expr.methodName),
+          this.callMethodParametersOf(owner.name, expr.methodName),
           expr.arguments,
           scope,
         );
@@ -12400,6 +12406,50 @@ export class TypeChecker {
     return undefined;
   }
 
+  /**
+   * A FUNCTION's or METHOD's VAR_OUTPUT of type REFERENCE TO (TwinCAT and
+   * CODESYS refuse any such output): capturing it is refused in
+   * checkOutputBinding, so it warns here, an error under iec-3 and --strict.
+   * An FB's or PROGRAM's builds and is read as a member, so it is left alone.
+   */
+  private warnReferenceOutputs(ast: CompilationUnit): void {
+    if (!this.features.has("reference_to")) return;
+    const pous: Array<{ name: string; varBlocks: readonly VarBlock[] }> = [
+      ...ast.functions,
+      ...ast.functionBlocks.flatMap((fb) =>
+        fb.methods.map((m) => ({ ...m, name: `${fb.name}.${m.name}` })),
+      ),
+      ...ast.programs.flatMap((p) =>
+        p.methods.map((m) => ({ ...m, name: `${p.name}.${m.name}` })),
+      ),
+      ...ast.interfaces
+        .filter((i) => i.library === undefined)
+        .flatMap((i) =>
+          i.methods.map((m) => ({ ...m, name: `${i.name}.${m.name}` })),
+        ),
+    ];
+    for (const pou of pous) {
+      for (const block of pou.varBlocks) {
+        if (block.blockType !== "VAR_OUTPUT") continue;
+        for (const decl of block.declarations) {
+          if (
+            decl.type.referenceKind !== "reference_to" &&
+            !this.isReferenceToAlias(decl.type)
+          ) {
+            continue;
+          }
+          const message = `VAR_OUTPUT '${decl.names[0]}' of '${pou.name}' is a REFERENCE TO, which an output cannot be; declare it REF_TO or POINTER TO`;
+          const span = decl.sourceSpan;
+          if (this.strict || this.inOutErrors) {
+            this.addError(message, span.startLine, span.startCol, span.file);
+          } else {
+            this.addWarning(message, span.startLine, span.startCol, span.file);
+          }
+        }
+      }
+    }
+  }
+
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAlias(type: TypeReference): boolean {
     if ((type.referenceKind ?? "none") !== "none") return false;
@@ -15522,13 +15572,14 @@ export class TypeChecker {
   /**
    * A REF_TO target takes `REF(...)`, another reference or 0, never a value:
    * a STRUCT, FB, UNION, ARRAY or STRING stored into it fails g++. Integers and
-   * addresses keep their own checks. True when reported.
+   * addresses keep their own checks. True when reported; "alias" for a store
+   * of the same reference shape where either side is a TYPE alias of it.
    */
   private refuseValueIntoReference(
     target: Expression,
     value: Expression,
     valueType: IECType | undefined,
-  ): boolean {
+  ): boolean | "alias" {
     const scope = this.lastResolvedScope;
     if (scope === undefined) return false;
     const declared = this.declaredReferenceShape(
@@ -15570,7 +15621,12 @@ export class TypeChecker {
     if (valueShape !== undefined) {
       const expanded = this.aliasExpandedShape(valueShape);
       if (expanded.chain.length > 0) {
-        if (this.sameReferenceShape(shape, expanded)) return false;
+        if (this.sameReferenceShape(shape, expanded)) {
+          // `RFD` vs `REF_TO FDer` resolve to different names but one C++ type
+          return declared!.chain.length === 0 || valueShape.chain.length === 0
+            ? "alias"
+            : false;
+        }
         this.addError(
           `Cannot assign ${describeReferenceShape(expanded)} to ${describeReferenceShape(shape)}: a REF_TO can only hold a reference to its declared type`,
           value.sourceSpan.startLine,
@@ -15636,7 +15692,7 @@ export class TypeChecker {
     value: Expression,
     argument?: ArgumentAssignment,
   ): void {
-    if (this.refuseValueIntoReference(target, value, valueType)) {
+    if (this.refuseValueIntoReference(target, value, valueType) !== false) {
       return;
     }
     if (this.adaptCharLiteral(value, this.charTypeOf(targetType))) {
@@ -18095,7 +18151,7 @@ export class TypeChecker {
   ): void {
     if (objType?.typeKind !== "elementary") return;
     this.bindOutputs(
-      this.methodParametersOf(
+      this.callMethodParametersOf(
         (objType as ElementaryType).name,
         expr.methodName,
       ),
@@ -18114,7 +18170,25 @@ export class TypeChecker {
     const owner = this.callOwnerType(parts[0]!, scope);
     return owner === undefined
       ? undefined
-      : this.methodParametersOf(owner, parts[1]!);
+      : this.callMethodParametersOf(owner, parts[1]!);
+  }
+
+  /**
+   * methodParametersOf, else the parameters of a library block's METHOD whose
+   * archive records its parameter shapes (flagged `fromLibrary`).
+   */
+  private callMethodParametersOf(
+    fbType: string,
+    methodName: string,
+  ): OutputParams | undefined {
+    const local = this.methodParametersOf(fbType, methodName);
+    if (local !== undefined) return local;
+    const found = this.libraryMethodOf(this.aliasBase(fbType), methodName);
+    if (found === undefined || !found.recorded) return undefined;
+    return this.parametersOfBlocks(found.method.varBlocks).map((p) => ({
+      ...p,
+      fromLibrary: true,
+    }));
   }
 
   /** The parameters of method `methodName` of FB or interface `fbType` or a base; undefined otherwise. */
@@ -18179,13 +18253,16 @@ export class TypeChecker {
             );
       if (param?.output !== true) continue;
       if (arg.name !== undefined && !arg.isOutput) continue;
-      this.refuseArrayBinding(
-        `VAR_OUTPUT '${param.name}'`,
-        param.type,
-        arg.value,
-        scope,
-        false,
-      );
+      // A library METHOD's ARRAY outputs: refuseLibraryArrayArguments
+      if (param.fromLibrary !== true) {
+        this.refuseArrayBinding(
+          `VAR_OUTPUT '${param.name}'`,
+          param.type,
+          arg.value,
+          scope,
+          false,
+        );
+      }
       this.checkOutputBinding(param.type, arg, scope);
     }
   }
@@ -18927,6 +19004,49 @@ export class TypeChecker {
     }
   }
 
+  /** A plain type naming (through aliases) a REF_TO: `RI` of `TYPE RI : REF_TO DINT`. */
+  private isRefToAliasType(type: AccessType): boolean {
+    if ((type.referenceKind ?? "none") !== "none") return false;
+    if (type.arrayDimensions !== undefined) return false;
+    return (
+      this.aliasExpandedShape({ chain: [], base: type.name }).chain[0] ===
+      "ref_to"
+    );
+  }
+
+  /**
+   * `o => v` with `o` of a REF_TO alias type: `v` must be a REF_TO (or an
+   * alias of one) of the same target; an integer cannot take it (no copy).
+   */
+  private checkRefToAliasCapture(
+    declared: AccessType,
+    value: VariableExpression,
+    scope: Scope,
+    producer: string,
+    allowDerived: boolean,
+  ): void {
+    const target = this.declaredReferenceShape(value, scope);
+    const shape =
+      target === undefined ? undefined : this.aliasExpandedShape(target);
+    if (shape?.chain[0] !== "ref_to") {
+      this.addError(
+        `Cannot assign ${declared.name} to '${value.name}': ${producer} output of the REF_TO type ${declared.name} can only be captured into a REF_TO of its target`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
+    this.checkRefToOutputCapture(
+      declared,
+      declared.name,
+      value,
+      scope,
+      producer,
+      allowDerived,
+    );
+  }
+
   /** One output binding (see checkOutputBindings). */
   private checkOutputBinding(
     param: AccessType,
@@ -18940,6 +19060,30 @@ export class TypeChecker {
       param.arrayDimensions !== undefined &&
       param.referenceKind !== "pointer_to"
     ) {
+      return;
+    }
+    // Bound by C++ reference to the caller's REFERENCE TO's target: fails g++
+    if (
+      param.referenceKind === "reference_to" ||
+      this.isReferenceToAlias(param as TypeReference)
+    ) {
+      this.addError(
+        `Cannot capture '${value.name}' from a REFERENCE TO output: a function or method's REFERENCE TO output cannot be captured with =>; declare it REF_TO or POINTER TO`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
+    // A TYPE alias of a REF_TO (`o : RI`) is captured as the REF_TO it names
+    if (this.isRefToAliasType(param)) {
+      this.checkRefToAliasCapture(
+        param,
+        value,
+        scope,
+        "a function or method's",
+        false,
+      );
       return;
     }
     if (param.referenceKind !== undefined && param.referenceKind !== "none") {
@@ -20712,6 +20856,16 @@ export class TypeChecker {
           "a function block's",
           true,
           `REF_TO ${out.typeName}`,
+        );
+        continue;
+      }
+      if (out !== undefined && this.isRefToAliasType(out.type)) {
+        this.checkRefToAliasCapture(
+          out.type,
+          arg.value,
+          scope,
+          "a function block's",
+          true,
         );
         continue;
       }

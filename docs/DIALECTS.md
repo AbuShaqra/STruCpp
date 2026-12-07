@@ -418,6 +418,18 @@ or REF_TO argument is refused (`VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot 
 pass the variable it points to`), and so is a FUNCTION_BLOCK or STRUCT of another type, a derived one
 included (`... cannot be bound to 'd', of type FDER: it refers only to a FBASE`).
 
+A `REFERENCE TO` VAR_OUTPUT (or one of a TYPE alias of a REFERENCE TO) is not allowed in TwinCAT or CODESYS,
+and IEC has no REFERENCE TO. A FUNCTION's or METHOD's is passed by C++ reference, so capturing it with `=>` is
+refused (`Cannot capture 'r' from a REFERENCE TO output: a function or method's REFERENCE TO output cannot be
+captured with =>; declare it REF_TO or POINTER TO`), and its declaration warns, an error under `--strict`
+(`VAR_OUTPUT 'o' of 'F' is a REFERENCE TO, which an output cannot be; declare it REF_TO or POINTER TO`). A
+function block's or PROGRAM's builds and is accepted: it is read as a member, and `fb(o => v)` copies the
+value it refers to. An output of a TYPE alias of a REF_TO
+is captured as the REF_TO it names, into the alias or that REF_TO; into an integer it is refused (`Cannot
+assign RI to 'lw': a function or method's output of the REF_TO type RI can only be captured into a REF_TO of
+its target`). A library block METHOD's outputs get the checks an in-unit METHOD's get, where the archive records
+parameter shapes.
+
 `self_caret` is in neither the default set nor `iec-3`. IEC writes THIS and SUPER with a dot: `THIS.x`,
 `THIS.M()`, `SUPER.x` and `SUPER.M()` need no feature, and `SUPER.M()` reaches the nearest base that
 declares `M`. `THIS^.x` means the same as `THIS.x`. `REF=` on a THIS member (`THIS.r REF= x`) needs
