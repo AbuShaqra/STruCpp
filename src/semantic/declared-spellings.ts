@@ -220,6 +220,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Circular EXTENDS in STRUCT '[^'\n]*': (.+)$/d,
   /^Circular dependency detected: (.+)$/d,
   /; compare their addresses instead: (.+)$/d,
+  /^Cannot compare (.+?) with (.+?): the targets are unrelated types$/d,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
 

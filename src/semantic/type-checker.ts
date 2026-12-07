@@ -325,6 +325,26 @@ const XWORD_NAMES: readonly string[] = [
   "__XINT",
 ];
 
+/**
+ * Elementary types C++ holds in one storage type (`DWORD_t` and `UDINT_t` are
+ * both `uint32_t`): REF_TOs of two of them compare in C++.
+ */
+const SHARED_STORAGE: Readonly<Record<string, string>> = {
+  BYTE: "U8",
+  USINT: "U8",
+  WORD: "U16",
+  UINT: "U16",
+  DWORD: "U32",
+  UDINT: "U32",
+  LWORD: "U64",
+  ULINT: "U64",
+  LINT: "I64",
+  LTIME: "I64",
+  LDATE: "I64",
+  LTOD: "I64",
+  LDT: "I64",
+};
+
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
   reference_to: "REFERENCE TO",
@@ -4734,6 +4754,12 @@ export class TypeChecker {
     if (
       COMPARISON_OPS.has(expr.operator) &&
       this.refuseAddressComparedWithValue(expr, leftType, rightType, scope)
+    ) {
+      return undefined;
+    }
+    if (
+      (expr.operator === "=" || expr.operator === "<>") &&
+      this.refuseUnrelatedAddressComparison(expr, scope)
     ) {
       return undefined;
     }
@@ -19783,6 +19809,92 @@ export class TypeChecker {
       default:
         return false;
     }
+  }
+
+  /**
+   * `rb = ro`, `rd = ADR(f)`, `rb = pb`, `EQ(rb, REF(i))`: a REF_TO compared
+   * by = or <> with another REF_TO, a POINTER TO, ADR(...) or REF(...) whose
+   * target is neither the same type (or one C++ holds alike, DWORD and UDINT)
+   * nor a block derived from, or a base of, its own. True when refused (C++
+   * has no comparison of the two pointers).
+   */
+  private refuseUnrelatedAddressComparison(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    const left = this.comparedAddressShape(expr.left, scope);
+    const right = this.comparedAddressShape(expr.right, scope);
+    if (left === undefined || right === undefined) return false;
+    if (left.chain[0] !== "ref_to" && right.chain[0] !== "ref_to") return false;
+    const a = this.stringAliasResolved(left);
+    const b = this.stringAliasResolved(right);
+    if (!this.isExactlyKnownType(a.base) || !this.isExactlyKnownType(b.base)) {
+      return false;
+    }
+    const ca = canonicalElementaryName(a.base.toUpperCase()).toUpperCase();
+    const cb = canonicalElementaryName(b.base.toUpperCase()).toUpperCase();
+    // A pointer-sized integer's width is the target's
+    if (XWORD_NAMES.includes(ca) || XWORD_NAMES.includes(cb)) return false;
+    // `REF_TO DWORD = REF_TO UDINT` builds (one C++ type); its store is refused
+    const storage = (c: string): string => SHARED_STORAGE[c] ?? c;
+    const related =
+      storage(ca) === storage(cb) ||
+      this.fbReferenceDerived(a.base, b.base) ||
+      this.fbReferenceDerived(b.base, a.base);
+    if (related && !stringLengthsDiffer(a, b)) return false;
+    this.addError(
+      `Cannot compare ${describeReferenceShape(a)} with ${describeReferenceShape(b)}: the targets are unrelated types`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The one-level address an = or <> operand is: a REF_TO or POINTER TO
+   * variable, member, call result or selection, `REF(x)`, or `ADR(x)` as a
+   * POINTER TO x's type. Undefined for anything else, for an operand compared
+   * as an integer (`SEL(c, ADR(x), ADR(y))`) and for more levels.
+   */
+  private comparedAddressShape(
+    e: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const inner = unparenthesized(e);
+    if (inner.addressInto !== undefined) return undefined;
+    if (inner.kind === "FunctionCallExpression") {
+      // A selection whose ADR inputs were taken as integers yields an integer
+      if (
+        stripEnEno([...inner.arguments]).some(
+          (a) => unparenthesized(a.value).addressInto !== undefined,
+        )
+      ) {
+        return undefined;
+      }
+      if (isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
+        const args = stripEnEno([...inner.arguments]);
+        if (args.length !== 1) return undefined;
+        const operand = this.declaredReferenceShape(args[0]!.value, scope);
+        if (operand === undefined || operand.chain.length !== 0) {
+          return undefined;
+        }
+        return { ...operand, chain: ["pointer_to"] };
+      }
+    }
+    let shape = this.declaredReferenceShape(inner, scope);
+    if (shape === undefined) return undefined;
+    if (shape.chain.length === 0) shape = this.aliasExpandedShape(shape);
+    // A REFERENCE TO a pointer is read as that pointer
+    const chain =
+      shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
+    if (
+      chain.length !== 1 ||
+      (chain[0] !== "ref_to" && chain[0] !== "pointer_to")
+    ) {
+      return undefined;
+    }
+    return { ...shape, chain };
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
