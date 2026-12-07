@@ -1004,6 +1004,39 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * The CONFIGURATION globals a test main's body reaches, by name: each is
+   * accessed as a VAR_EXTERNAL, through the local pointer
+   * {@link sharedGlobalPointerDeclaration} declares. Replaces the previous set.
+   */
+  protected setTestSharedGlobals(
+    globals: ReadonlyArray<{ name: string; type: TypeReference }>,
+  ): void {
+    for (const name of this.programExternals) {
+      this.currentScopeVarRefKinds.delete(name);
+    }
+    this.programExternals = new Set();
+    this.compositeExternals = new Set();
+    this.scopeExternalNames = new Set();
+    for (const { name, type } of globals) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      this.scopeExternalNames.add(upper);
+      if (!isElementaryType(type.name)) this.compositeExternals.add(upper);
+      this.currentScopeVarTypes.set(upper, type.name);
+      this.currentScopeVarTypeRefs.set(upper, type);
+      if (type.referenceKind !== undefined && type.referenceKind !== "none") {
+        this.currentScopeVarRefKinds.set(upper, type.referenceKind);
+      }
+    }
+  }
+
+  /** The C++ local pointer to the GlobalVar of CONFIGURATION global `name`, as a FUNCTION's VAR_EXTERNAL declares it. */
+  protected sharedGlobalPointerDeclaration(name: string): string {
+    const global = `::strucpp::${globalCppName(name)}`;
+    return `decltype(${global})* const ${this.externalPointer(name)} = &${global};`;
+  }
+
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
 

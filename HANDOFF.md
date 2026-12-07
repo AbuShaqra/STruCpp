@@ -403,8 +403,14 @@ This file is the summary; that file is the detail.
     through array subscripts (`arr[1].LPriv()` reached g++). Production `l.LPriv()` was already refused at `--check`
     (item 56's note said otherwise). Test-only `MAIN` start-up (item 4): no visible difference: its members' FB_init
     runs in its constructor after the globals' FB_init segments, as the configuration's instance does (measured).
-    Left: a test cannot name a CONFIGURATION global, so "a test names the global itself" does not help there.
+    Left: a test could not name a CONFIGURATION global (item 63).
     Test `tests/integration/s20-test-mode-gaps-e2e.test.ts`.
+  - **Item 63 (fixed on `bugfix/s20-test-config-globals`, not merged):** a TEST/SETUP/TEARDOWN names a
+    CONFIGURATION or RESOURCE `VAR_GLOBAL` (was "Undeclared variable"). Analysis: `buildTestConfigurationScope`
+    (`analyzer.ts`, needs the source AST, which the CLI passes); a test writing any CONSTANT global is refused (g++ error before).
+    Codegen: a named one is a VAR_EXTERNAL, through a local `decltype(::strucpp::G)* const G` (`reachConfigurationGlobals`,
+    `test-codegen.ts`; `setTestSharedGlobals`, `codegen.ts`). Corpus and test-mode output unchanged. Test
+    `tests/integration/s20-test-config-globals-e2e.test.ts` (plain and `-DSTRUCPP_THREADED`).
   - **Item 40 merged with item 39 (#306):** an unbound CONFIGURATION `REFERENCE TO INT` read through
     VAR_EXTERNAL (`x := ri + 1`) faulted "Null reference dereference in REFERENCE TO", naming neither the reference
     nor the line. `iec_ref_read` / `iec_ref_store` now check it first: "Unbound REFERENCE TO ri in P, line 11"
