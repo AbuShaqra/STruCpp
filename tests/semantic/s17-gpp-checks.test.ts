@@ -448,7 +448,7 @@ END_PROGRAM
     ]);
   });
 
-  it("refuses REF(x) of a variable of an alias type, as a REF(x) initial value", () => {
+  it("binds REF(x) of a variable of an elementary alias, as a REF(x) initial value", () => {
     expect(
       diagnostics(`TYPE MyInt : INT; END_TYPE
 ${S}PROGRAM Main
@@ -456,9 +456,7 @@ VAR ma : MyInt := 5; s1 : S := (r := REF(ma)); END_VAR
 ma := s1.k;
 END_PROGRAM
 `).errors,
-    ).toEqual([
-      "binding a REFERENCE TO INT to a variable of alias type 'MyInt' is not supported yet",
-    ]);
+    ).toEqual([]);
   });
 
   it("checks REF(p^) by the pointer's target type", () => {

@@ -45,6 +45,37 @@ export function canonicalElementaryName(name: string): string {
   return lookupBaseType(name)?.name ?? name.toUpperCase();
 }
 
+/**
+ * Canonical elementary types whose aliases (`TYPE MI : INT`) a REFERENCE TO or
+ * REF_TO binds: C++ holds such a variable as the raw value, which a reference
+ * reaches as the IECVar a variable of the base is (`iec_var_at`).
+ */
+export const REFERABLE_ALIAS_BASES: ReadonlySet<string> = new Set([
+  "BOOL",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+  "SINT",
+  "INT",
+  "DINT",
+  "LINT",
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "REAL",
+  "LREAL",
+  "TIME",
+  "LTIME",
+  "DATE",
+  "TOD",
+  "DT",
+  "LDATE",
+  "LTOD",
+  "LDT",
+]);
+
 // =============================================================================
 // Elementary Type Data
 // =============================================================================

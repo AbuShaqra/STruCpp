@@ -163,14 +163,14 @@ describe("S20 item 61: subrange references item 54 left", () => {
 
   it("still refuses a REFERENCE TO an alias that is not a subrange's", () => {
     expect(
-      errorsOf(`TYPE MI : INT; END_TYPE
+      errorsOf(`TYPE MS : STRING; END_TYPE
 PROGRAM Main
-VAR mi : MI; rm : REFERENCE TO MI; END_VAR
-rm REF= mi;
+VAR ms : MS; rm : REFERENCE TO MS; END_VAR
+rm REF= ms;
 END_PROGRAM
 `),
     ).toEqual([
-      "4:9: binding a REFERENCE TO MI to a variable of alias type 'MI' is not supported yet",
+      "4:9: binding a REFERENCE TO MS to a variable of alias type 'MS' is not supported yet",
     ]);
     expect(
       errorsOf(`TYPE SRT : INT (0..100); END_TYPE

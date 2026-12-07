@@ -962,6 +962,7 @@ export class TypeCodeGenerator {
             name: typeName,
             ...(maxLength !== undefined ? { maxLength } : {}),
           }),
+          this.isSubrangeType(typeName),
         )
       : this.mapStructFieldTypeToCpp(typeName, maxLength);
   }
