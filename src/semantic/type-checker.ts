@@ -82,6 +82,7 @@ import {
   typeName as typeNameUtil,
   isGenericGroupType,
   canonicalElementaryName,
+  REFERABLE_ALIAS_BASES,
   getBitAccessWidth,
   resolveAccessType,
   resolveArrayElementAccessType,
@@ -19124,6 +19125,15 @@ export class TypeChecker {
       subrange !== undefined &&
       target.chain.length === 1 &&
       this.subrangeThroughAliases(target.base) === subrange
+    ) {
+      return;
+    }
+    // An elementary alias's variable is held raw: a reference binds it as its base's (`iec_var_at`)
+    if (
+      subrange === undefined &&
+      target.chain.length === 1 &&
+      this.subrangeThroughAliases(target.base) === undefined &&
+      REFERABLE_ALIAS_BASES.has(canonicalElementaryName(this.aliasBase(alias)))
     ) {
       return;
     }

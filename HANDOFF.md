@@ -371,6 +371,13 @@ This file is the summary; that file is the detail.
     refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. Not
     range-checked: a program's store into a library subrange variable, direct or through a reference. Test:
     `tests/integration/s20-subrange-ref-rest-e2e.test.ts`.
+  - **Item 70 (fixed on `bugfix/s20-ref-arrays-plain-alias`, not merged):** an ARRAY OF REF_TO / REFERENCE
+    TO a subrange holds its elements over `IEC_RAW` (`heldAsSubrange` / `isSubrangeType` at the three array-element
+    `wrapReferenceChain` sites); `r REF= q^` / `REF(q^)` of a raw subrange pointer skips `iec_pointee_var`
+    (`pointeeOfWrapper`). A plain alias of an elementary type (`TYPE MI : INT`, held raw) binds `REFERENCE TO` /
+    `REF_TO` MI or its base through the runtime's `iec_var_at` (`heldAsElementaryAlias`, `aliasVarBound`; refusal lifted
+    for `REFERABLE_ALIAS_BASES`, `type-utils.ts`); `REF(mi)` failed g++ unrefused before. Test
+    `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: a STRING or enumeration alias stays refused.
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
