@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `50442b2` (S20 item 69, #372); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `a3436ba` (S20 item 70, #374); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -418,7 +418,7 @@ This file is the summary; that file is the detail.
     refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. A
     program's store into a library subrange variable: item 69. Test:
     `tests/integration/s20-subrange-ref-rest-e2e.test.ts`.
-  - **Item 70 (fixed on `bugfix/s20-ref-arrays-plain-alias`, not merged):** an ARRAY OF REF_TO / REFERENCE
+  - **Item 70 merged (#374, `a3436ba`):** an ARRAY OF REF_TO / REFERENCE
     TO a subrange holds its elements over `IEC_RAW` (`heldAsSubrange` / `isSubrangeType` at the three array-element
     `wrapReferenceChain` sites); `r REF= q^` / `REF(q^)` of a raw subrange pointer skips `iec_pointee_var`
     (`pointeeOfWrapper`). A plain alias of an elementary type (`TYPE MI : INT`, held raw) binds `REFERENCE TO` /
