@@ -133,21 +133,22 @@ This file is the summary; that file is the detail.
     ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
     STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
     length).
-  - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
-    3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
-    through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
-    one error per statement, (c) both orders agree. It is a ratchet: `cli-s20-selection-matrix.baseline.json`
-    lists the violations development already had (132 default, 132 strict; a subset of development 3f392f0's 834 /
-    876), and the test fails on a violation not listed or a listed one that no longer occurs
-    (`UPDATE_S20_MATRIX_BASELINE=1` rewrites it). Classes: (a) a selection of ADRs only, or ADR beside an integer,
-    is an `__XWORD` passed to a POINTER TO or REF_TO input, e.g. `FPD(SEL(g, ADR(x), ADR(s.x)))`, g++ "could not
-    convert 'SEL<long unsigned int>(...)' from unsigned long to IEC_Ptr<int>" (60 per mode into POINTER TO, 48
-    into REF_TO); (c) ADRs of different types into a REF_TO depend on the order, `rd := SEL(g, ADR(x), ADR(i))`
-    accepted, `rd := SEL(g, ADR(i), ADR(x))` refused (the reference check reads only the first ADR; 24 per mode), and the accepted order type-puns: with
-    `i : INT := -1`, `rd^` reads 3342335. Not in the
-    matrix: an enum declared `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (no
-    SEL involved; found by item 7's final check). The matrix checks only the
-    verdict for (c), not g++ or run-time values; write, member, STRING/STRUCT/enum contexts are probed by hand.
+  - **Item 24 (fixed on `bugfix/s20-selection-matrix`, not merged):** the selection matrix
+    (`tests/cli/cli-s20-selection-matrix.test.ts`: 3,360 SEL/MUX statements per mode, accepted ones built with
+    g++; checks (a) accepted builds, (b) one error per statement, (c) both orders agree; ratchet
+    `cli-s20-selection-matrix.baseline.json`, `UPDATE_S20_MATRIX_BASELINE=1`) went from 132 default / 132 strict
+    violations to 0 / 0. A SEL/MUX whose inputs are ADRs (`ADR(x) + n` and `0` too) passed to a POINTER TO
+    input, or a REF_TO input of their type, converts through `strucpp::selected_address` (`iec_pointer.hpp`;
+    `passAddressSelection`, AST `selectedAddress`); an ADR of another type into a REF_TO input or target is
+    refused in either order (`addressSelectionInputs` checks every ADR: `rd := SEL(g, ADR(x), ADR(i))` type-punned,
+    `rd^` read 3342335), and an integer beside an ADR into a POINTER TO or REF_TO input is refused ("'SEL' selects
+    an address or an integer: …"). Decided (user, 2026-12-07): option A — an ADR of another type into a POINTER
+    TO *input* (`FPD(SEL(g, ADR(x), ADR(i)))`) is accepted and builds, as `FPD(ADR(i))` is; REF_TO stays typed.
+    Tests: `tests/integration/s20-selection-pointers-e2e.test.ts`. Left: assignments keep their
+    rules (`pd := SEL(g, ADR(x), ADR(i))`, `pd := ADR(i)` and `FPD(ADR(i))` accepted: POINTER TO takes any
+    address; `rd := SEL(g, ADR(x), n)` accepted silently while `rd := n` warns); `FPD(MAX(ADR(x), ADR(y)))`
+    (MAX/MIN/LIMIT) and `FRD(ADR(px^))` / `rd := ADR(px^)` pass and fail g++. Not in the matrix: an enum declared
+    `e1 : TE := E2` on a line with other declarations does not read as E2 at run time (found by item 7's check).
   - **Item 15 merged (#288, `03efe2f`):** after a fault in SETUP or the body, TEARDOWN runs through
     `strucpp::teardown_after_fault` (`iec_test.hpp`): a fault of its own is recorded (`record_fault`, an EXCEPTION
     entry) and the first fault is rethrown and reported. The JSON runner now keeps the failure records on the
