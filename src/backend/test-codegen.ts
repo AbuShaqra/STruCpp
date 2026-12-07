@@ -27,6 +27,7 @@ import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { charLiteralUnits } from "../literal-utils.js";
+import { collectFileScopeGlobals } from "../project-model.js";
 
 export class TestCodeGenerator extends CodeGenerator {
   private pouMap: Map<string, POUInfo>;
@@ -37,6 +38,11 @@ export class TestCodeGenerator extends CodeGenerator {
   private readonly fbInitEnabled: boolean;
   /** The PROGRAMs the project's own code reaches by name: their one instance is the header's. */
   private productionPrograms: ReadonlySet<string> = new Set();
+  /** CONFIGURATION (and RESOURCE) VAR_GLOBALs by upper-case name, one per name; not a file-level global's name. */
+  private configurationGlobals = new Map<
+    string,
+    { name: string; type: TypeReference }
+  >();
 
   constructor(pous: POUInfo[], options: Partial<CodeGenOptions> = {}) {
     super(undefined, options);
@@ -185,6 +191,43 @@ export class TestCodeGenerator extends CodeGenerator {
     for (const func of ast.functions) {
       this.userFunctionNames.add(func.name.toUpperCase());
     }
+    this.configurationGlobals.clear();
+    // A partial unit (no CONFIGURATION) has no file-level globals to read
+    const configurations = ast.configurations ?? [];
+    const fileScope =
+      configurations.length > 0 ? collectFileScopeGlobals(ast) : new Map();
+    for (const config of configurations) {
+      for (const block of config.varBlocks) {
+        if (block.blockType !== "VAR_GLOBAL") continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            const upper = name.toUpperCase();
+            if (fileScope.has(upper) || this.configurationGlobals.has(upper)) {
+              continue;
+            }
+            this.configurationGlobals.set(upper, { name, type: decl.type });
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * Reach the CONFIGURATION globals among `names` (upper case) that no test
+   * variable in `hidden` hides, as a VAR_EXTERNAL reaches them: under the
+   * global's lock. Returns the pointer declarations to emit before any use;
+   * an empty `names` clears the previous set.
+   */
+  reachConfigurationGlobals(
+    names: ReadonlySet<string>,
+    hidden: ReadonlySet<string>,
+  ): string[] {
+    const reached = [...names]
+      .filter((n) => !hidden.has(n))
+      .map((n) => this.configurationGlobals.get(n))
+      .filter((g) => g !== undefined);
+    this.setTestSharedGlobals(reached);
+    return reached.map((g) => this.sharedGlobalPointerDeclaration(g.name));
   }
 
   /**

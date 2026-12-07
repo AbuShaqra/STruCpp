@@ -28,8 +28,8 @@ export function wrapReferenceLevel(kind: string, elemType: string): string {
  * Wrap `elemType` in the given levels, innermost first, as a variable of that
  * type is declared: `["pointer_to", "ref_to"]` over `INT_t` is
  * `IEC_Ptr<IEC_REF_TO<INT_t>>`. With `heldRaw` (a subrange, whose variable C++
- * holds as its raw number), an innermost REFERENCE TO binds it through
- * `IEC_RAW`: `IEC_REFERENCE_TO<IEC_RAW<SRT>>`.
+ * holds as its raw number), an innermost REFERENCE TO or REF_TO reaches it
+ * through `IEC_RAW`: `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, `IEC_REF_TO<IEC_RAW<SRT>>`.
  */
 export function wrapReferenceChain(
   chain: readonly string[],
@@ -37,7 +37,9 @@ export function wrapReferenceChain(
   heldRaw = false,
 ): string {
   let result =
-    heldRaw && chain[chain.length - 1] === "reference_to"
+    heldRaw &&
+    (chain[chain.length - 1] === "reference_to" ||
+      chain[chain.length - 1] === "ref_to")
       ? `IEC_RAW<${elemType}>`
       : elemType;
   for (let i = chain.length - 1; i >= 0; i--) {

@@ -1004,10 +1004,47 @@ export class CodeGenerator {
     );
   }
 
+  /**
+   * The CONFIGURATION globals a test main's body reaches, by name: each is
+   * accessed as a VAR_EXTERNAL, through the local pointer
+   * {@link sharedGlobalPointerDeclaration} declares. Replaces the previous set.
+   */
+  protected setTestSharedGlobals(
+    globals: ReadonlyArray<{ name: string; type: TypeReference }>,
+  ): void {
+    for (const name of this.programExternals) {
+      this.currentScopeVarRefKinds.delete(name);
+    }
+    this.programExternals = new Set();
+    this.compositeExternals = new Set();
+    this.scopeExternalNames = new Set();
+    for (const { name, type } of globals) {
+      const upper = name.toUpperCase();
+      this.programExternals.add(upper);
+      this.scopeExternalNames.add(upper);
+      if (!isElementaryType(type.name)) this.compositeExternals.add(upper);
+      this.currentScopeVarTypes.set(upper, type.name);
+      this.currentScopeVarTypeRefs.set(upper, type);
+      if (type.referenceKind !== undefined && type.referenceKind !== "none") {
+        this.currentScopeVarRefKinds.set(upper, type.referenceKind);
+      }
+    }
+  }
+
+  /** The C++ local pointer to the GlobalVar of CONFIGURATION global `name`, as a FUNCTION's VAR_EXTERNAL declares it. */
+  protected sharedGlobalPointerDeclaration(name: string): string {
+    const global = `::strucpp::${globalCppName(name)}`;
+    return `decltype(${global})* const ${this.externalPointer(name)} = &${global};`;
+  }
+
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
 
-  /** Whether a REF= or REF() of the unit names a CONFIGURATION global (see bindsSharedGlobals). */
+  /**
+   * Whether a REF= or REF() of the unit names a CONFIGURATION global (see
+   * bindsSharedGlobals), or the unit is a library (emitChunkMarkers): a
+   * library's references may be bound by any program, so are always lock-capable.
+   */
   private unitBindsSharedGlobals = false;
 
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
@@ -2224,8 +2261,7 @@ export class CodeGenerator {
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
-        !typeRef.arrayDimensions &&
-          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
+        !typeRef.arrayDimensions && this.heldAsSubrange(typeRef.name),
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -2667,7 +2703,8 @@ export class CodeGenerator {
     this.codegenErrors = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
-    this.unitBindsSharedGlobals = bindsSharedGlobals(ast);
+    this.unitBindsSharedGlobals =
+      this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
@@ -3054,6 +3091,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       callToCpp: (call): string => this.generateExpression(call),
+      isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
         [...this.libraryTypeNames].filter(
           (n) =>
@@ -6820,6 +6858,38 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /**
+   * A subrange TYPE, this unit's or a library's, through aliases: C++ holds
+   * its variables as the raw number. A library subrange is one its archive
+   * records a `subrangeLow` for.
+   */
+  private heldAsSubrange(name: string): boolean {
+    if (this.subrangeTypeOf({ name }) !== undefined) return true;
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def !== undefined) {
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none"
+        ) {
+          return false;
+        }
+        upper = def.name.toUpperCase();
+        continue;
+      }
+      if (this.librarySubrangeLows.has(upper)) return true;
+      const base = this.libraryAliasBases.get(upper);
+      if (base === undefined || base === upper) return false;
+      upper = base;
+    }
+    return false;
+  }
+
   /** The subrange TYPE a declared type is, through aliases; undefined for any other. */
   private subrangeTypeOf(
     type: TypeShape | undefined,
@@ -6839,9 +6909,13 @@ export class CodeGenerator {
       );
       if (decl === undefined) return undefined;
       if (decl.definition.kind === "SubrangeDefinition") return decl;
+      // A REFERENCE TO alias stores into its target; a REF_TO / POINTER TO one does not
       if (
         decl.definition.kind !== "TypeReference" ||
-        decl.definition.arrayDimensions !== undefined
+        decl.definition.arrayDimensions !== undefined ||
+        (decl.definition.referenceKind ?? "none") === "ref_to" ||
+        decl.definition.referenceKind === "pointer_to" ||
+        (decl.definition.referenceChain?.length ?? 1) > 1
       ) {
         return undefined;
       }
@@ -10680,7 +10754,7 @@ export class CodeGenerator {
    * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
    * holds): each access through it takes that global's lock. A VAR_EXTERNAL
    * one always; a local, member or VAR_IN_OUT one when the unit binds a
-   * reference into a CONFIGURATION global (bindsSharedGlobals).
+   * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
    */
   private isLockedSharedReference(upper: string): boolean {
     if (
