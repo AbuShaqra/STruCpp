@@ -195,8 +195,8 @@ END_PROGRAM
     it(`is an error with ${t} in every mode, as INT is`, () => {
       for (const [, options] of MODES) {
         expect(diagnostics(src(t, v), options).errors).toEqual([
-          `Cannot compare INT with ${t}`,
-          `Cannot compare ${t} with INT`,
+          `Cannot compare INT with ${t}; a date or time compares only with a date or time of its own kind`,
+          `Cannot compare ${t} with INT; a date or time compares only with a date or time of its own kind`,
         ]);
       }
     });
@@ -209,8 +209,8 @@ END_PROGRAM
       "Cannot compare LTIME with INT; it compares the raw values (in their units); refused under iec-3 and --strict",
     ]);
     expect(diagnostics(s, MODES[2]![1]).errors).toEqual([
-      "Cannot compare INT with LTIME",
-      "Cannot compare LTIME with INT",
+      "Cannot compare INT with LTIME; a date or time compares only with a date or time of its own kind",
+      "Cannot compare LTIME with INT; a date or time compares only with a date or time of its own kind",
     ]);
   });
 });

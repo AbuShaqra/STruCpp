@@ -5330,7 +5330,7 @@ export class TypeChecker {
     }
     if (this.charTypeOf(leftType) !== this.charTypeOf(rightType)) {
       fail(
-        `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}`,
+        `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; a ${charType} compares only with a ${charType}`,
       );
     }
     const type = ELEMENTARY_TYPES["BOOL"]!;
@@ -6535,8 +6535,9 @@ export class TypeChecker {
     if (l !== undefined && r !== undefined) return false;
     const other = l === undefined ? leftType : rightType;
     if (isGenericGroupType(other)) return false;
+    const kind = l ?? r;
     return fail(
-      `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}`,
+      `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; a ${kind} compares only with a ${kind}`,
     );
   }
 
@@ -7300,7 +7301,7 @@ export class TypeChecker {
             undefined;
     if (differs) {
       fail(
-        `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}`,
+        `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; an enumeration compares only with a value of its own enumeration`,
       );
     }
     return false;
@@ -7549,6 +7550,9 @@ export class TypeChecker {
     let message: string | undefined;
     if (op === "**") {
       message = `Operator '**' does not apply to ${is32(l) ? l! : r!}`;
+    } else if ((l === "BOOL" && rt) || (r === "BOOL" && lt)) {
+      // Same text in either order as refuseTable35Operands gives
+      message = `Operator '${op}' does not apply to ${l} and ${r}; a BOOL has no arithmetic with a date or time`;
     } else if (op === "*") {
       if (lt && rt) {
         message = `Operator '*' does not apply to ${l} and ${r}; multiply a duration by a number`;
@@ -7701,7 +7705,12 @@ export class TypeChecker {
     const span = expr.sourceSpan;
     this.refusedTemporalOperands.add(expr);
     if (verdict === "error" || this.strict || this.inOutErrors) {
-      this.addError(message, span.startLine, span.startCol, span.file);
+      this.addError(
+        `${message}; a date or time compares only with a date or time of its own kind`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
     } else {
       this.addWarning(
         `${message}; it compares the raw values (in their units); refused under iec-3 and --strict`,
@@ -9220,7 +9229,8 @@ export class TypeChecker {
   /**
    * A PRIVATE or PROTECTED method reached through a member chain is called on
    * another instance, which only the declaring function block may do (a
-   * derived block may not; the C++ would not build). Same messages as `inst.M()`.
+   * derived block may not; the C++ would not build). Same messages as `inst.M()`,
+   * but a PROTECTED one called from a derived block names the other instance.
    */
   private checkChainMethodAccess(
     method: MethodDeclaration,
@@ -9235,10 +9245,16 @@ export class TypeChecker {
     if (this.currentFBName?.toUpperCase() === declaring.name.toUpperCase()) {
       return;
     }
+    // A derived block may call it on itself, not on another instance
+    const derived =
+      this.currentFBName !== undefined &&
+      this.fbLineage(this.currentFBName).has(declaring.name.toUpperCase());
     error(
       method.visibility === "PRIVATE"
         ? `Cannot call PRIVATE method '${method.name}' of '${declaring.name}' from outside '${declaring.name}'.`
-        : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+        : derived
+          ? `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' on another instance from '${this.currentFBName!}'; a derived block calls it on itself only`
+          : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
       span,
     );
   }
@@ -22619,7 +22635,7 @@ export class TypeChecker {
       }
       refused = true;
       this.addError(
-        `Argument '${param.name}' of '${expr.functionName.toUpperCase()}' expects ${param.constraint}, got ${typeNameUtil(argType)}`,
+        `Argument '${param.name}' of '${expr.functionName.toUpperCase()}' expects ${param.constraint}, got ${typeNameUtil(argType)}; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
