@@ -776,9 +776,10 @@ const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
 };
 
 /**
- * Whether a REF= or REF() in `ast` names a CONFIGURATION global: only then
- * can a REFERENCE TO hold a shared global's lock, and a local, member or
- * VAR_IN_OUT one is reached through it (iec_ref_lock).
+ * Whether a REF= or REF() in `ast` names a CONFIGURATION global, or one is an
+ * argument that may land on a REFERENCE TO input: only then can a REFERENCE
+ * TO hold a shared global's lock, and a local, member or VAR_IN_OUT one is
+ * reached through it (iec_ref_lock).
  */
 function bindsSharedGlobals(ast: CompilationUnit): boolean {
   const names = new Set(
@@ -789,15 +790,49 @@ function bindsSharedGlobals(ast: CompilationUnit): boolean {
     ),
   );
   if (names.size === 0) return false;
+  const refTypes = new Set(
+    ast.types
+      .filter(
+        (t) =>
+          t.definition.kind === "TypeReference" &&
+          t.definition.referenceKind === "reference_to",
+      )
+      .map((t) => t.name.toUpperCase()),
+  );
+  // VAR_INPUT names declared REFERENCE TO (or a TYPE naming one) in the unit
+  const refInputs = new Set<string>();
+  walkAST(ast, (node) => {
+    if (
+      node.kind !== "VarBlock" ||
+      (node as VarBlock).blockType !== "VAR_INPUT"
+    ) {
+      return undefined;
+    }
+    for (const d of (node as VarBlock).declarations) {
+      if (
+        d.type.referenceKind === "reference_to" ||
+        refTypes.has(d.type.name.toUpperCase())
+      ) {
+        for (const n of d.names) refInputs.add(n.toUpperCase());
+      }
+    }
+    return false;
+  });
   let found = false;
   walkAST(ast, (node) => {
     if (found) return false;
+    const arg = node.kind === "Argument" ? (node as Argument) : undefined;
     const operand =
       node.kind === "RefAssignStatement"
         ? (node as RefAssignStatement).source
         : node.kind === "RefExpression"
           ? (node as RefExpression).operand
-          : undefined;
+          : arg !== undefined &&
+              !arg.isOutput &&
+              refInputs.size > 0 &&
+              (arg.name === undefined || refInputs.has(arg.name.toUpperCase()))
+            ? arg.value
+            : undefined;
     if (
       operand?.kind === "VariableExpression" &&
       names.has(operand.name.toUpperCase())
@@ -14120,7 +14155,11 @@ export class CodeGenerator {
     if (calleeBlocks) {
       this.ltimeIntoTimeInputs(args, expr.arguments, calleeBlocks);
       const supplied = args.slice(0, suppliedArgs);
-      this.bindPositionalReferenceInputs(supplied, calleeBlocks);
+      this.bindPositionalReferenceInputs(
+        supplied,
+        calleeBlocks,
+        expr.arguments,
+      );
       args.splice(0, suppliedArgs, ...supplied);
     }
 
@@ -14370,7 +14409,7 @@ export class CodeGenerator {
     const args = callArgs.map((a) => this.generateExpression(a.value));
     if (method) {
       this.ltimeIntoTimeInputs(args, callArgs, method.varBlocks);
-      this.bindPositionalReferenceInputs(args, method.varBlocks);
+      this.bindPositionalReferenceInputs(args, method.varBlocks, callArgs);
       this.padOmittedArguments(args, method.varBlocks);
     }
     return args;
@@ -14436,11 +14475,13 @@ export class CodeGenerator {
   /**
    * Wrap the positional arguments that land on a REFERENCE TO input in
    * `ref_bind(...)`, so the input refers to the argument for the call.
-   * `varBlocks` is the callee's declaration (its C++ parameter order).
+   * `varBlocks` is the callee's declaration (its C++ parameter order);
+   * `callArgs` the call's arguments, in the order of `args`.
    */
   private bindPositionalReferenceInputs(
     args: string[],
     varBlocks: VarBlock[],
+    callArgs: Argument[],
   ): void {
     let index = 0;
     for (const block of varBlocks) {
@@ -14454,8 +14495,12 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         for (let n = 0; n < decl.names.length; n++, index++) {
           if (index < args.length && this.isReferenceInput(block, decl)) {
-            args[index] =
-              `ref_bind(${this.refWrapper(this.unlockedAccess(args[index]!))})`;
+            args[index] = this.referenceInputArgument(
+              callArgs[index]?.value,
+              args[index]!,
+              this.mapTypeRefToCpp(decl.type),
+              this.referenceTargetName(decl.type),
+            );
           }
         }
       }
@@ -14520,7 +14565,10 @@ export class CodeGenerator {
 
     // Build set of parameter slots claimed by named arguments
     // (skip implicit EN/ENO — handled separately by EN/ENO codegen logic)
-    const namedArgs = new Map<string, { expr: string; isOutput: boolean }>();
+    const namedArgs = new Map<
+      string,
+      { expr: string; isOutput: boolean; value: Expression }
+    >();
     const claimedSlots = new Set<string>();
     for (const arg of callArgs) {
       if (arg.name !== undefined) {
@@ -14534,6 +14582,7 @@ export class CodeGenerator {
               ? this.ltimeIntoTimeInput(param.type, arg.value, generated)
               : generated,
           isOutput: arg.isOutput,
+          value: arg.value,
         });
         claimedSlots.add(upperName);
 
@@ -14575,9 +14624,11 @@ export class CodeGenerator {
 
     // Collect positional args (preserving source order)
     const positionalArgs: string[] = [];
+    const positionalValues: Expression[] = [];
     for (const arg of callArgs) {
       if (arg.name === undefined) {
         positionalArgs.push(this.generateExpression(arg.value));
+        positionalValues.push(arg.value);
       }
     }
 
@@ -14585,6 +14636,9 @@ export class CodeGenerator {
     const result: (string | undefined)[] = new Array<string | undefined>(
       params.length,
     );
+    const values: (Expression | undefined)[] = new Array<
+      Expression | undefined
+    >(params.length);
     let positionalIdx = 0;
     for (let i = 0; i < params.length; i++) {
       const param = params[i]!;
@@ -14594,6 +14648,7 @@ export class CodeGenerator {
       }
       if (positionalIdx < positionalArgs.length) {
         result[i] = positionalArgs[positionalIdx]!;
+        values[i] = positionalValues[positionalIdx];
         positionalIdx++;
       }
     }
@@ -14604,6 +14659,7 @@ export class CodeGenerator {
       const named = namedArgs.get(param.name);
       if (named !== undefined) {
         result[i] = named.expr;
+        values[i] = named.value;
       }
     }
 
@@ -14612,8 +14668,12 @@ export class CodeGenerator {
       const refType = params[i]!.refInput;
       if (refType === undefined) continue;
       if (result[i] !== undefined) {
-        result[i] =
-          `ref_bind(${this.refWrapper(this.unlockedAccess(result[i]!))})`;
+        result[i] = this.referenceInputArgument(
+          values[i],
+          result[i]!,
+          this.mapTypeRefToCpp(refType),
+          this.referenceTargetName(refType),
+        );
       } else if (params[i]!.defaultExpr === undefined) {
         result[i] = `${this.mapTypeRefToCpp(refType)}()`;
       }
@@ -16266,7 +16326,7 @@ export class CodeGenerator {
         if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else {
         this.emit(
-          `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value)};`,
+          `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value, member)};`,
         );
       }
     }
@@ -16643,14 +16703,64 @@ export class CodeGenerator {
   }
 
   /**
+   * The `ref_bind` of an argument to a REFERENCE TO input whose C++ type is
+   * `refCpp` (a REFERENCE TO `target`, when known). A shared global or a part
+   * of its storage (`s`, `s.inner`, `gs.arr[i]`) is bound to that storage,
+   * keeping the global's lock as REF= does (iec_bind_shared), not to the copy
+   * its locked read returns.
+   */
+  private referenceInputArgument(
+    value: Expression | undefined,
+    generated: string,
+    refCpp: string,
+    target: string | undefined,
+  ): string {
+    if (
+      value?.kind === "VariableExpression" &&
+      !value.isDereference &&
+      !(value.accessChain ?? []).some((st) => st.kind === "dereference") &&
+      this.programExternals.has(value.name.toUpperCase()) &&
+      this.scopeRefKind(value.name.toUpperCase()) === undefined &&
+      !this.accessEndsInReference(value)
+    ) {
+      // Accesses through a REFERENCE TO an FB or INTERFACE take no lock
+      const serialized =
+        target !== undefined &&
+        !this.isFBType(target) &&
+        !this.isInterfaceType(target);
+      const warned = this.codegenWarnings.length;
+      const storage = this.addressedOperand(
+        value,
+        "REFERENCE TO argument",
+        value,
+        serialized,
+      );
+      // Reached through a reference or pointer member: not in the global's
+      // storage, nor under its lock
+      if (/strucpp::iec_(ref|deref)\(/.test(storage)) {
+        this.codegenWarnings.length = warned;
+        return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+      }
+      return `strucpp::iec_shared_ref<${refCpp}>(${storage}, *${this.externalPointer(value.name)})`;
+    }
+    return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+  }
+
+  /** The type a REFERENCE TO declared `type` refers to, unless it is a TYPE alias. */
+  private referenceTargetName(type: TypeReference): string | undefined {
+    return type.referenceKind === "reference_to" ? type.name : undefined;
+  }
+
+  /**
    * The C++ value an FB call assigns to input `paramName`: the argument, or
    * for a REFERENCE TO input `ref_bind(arg)`, so the assignment rebinds the
-   * input to the argument instead of writing through it.
+   * input (the C++ `member`) to the argument instead of writing through it.
    */
   private fbInputArgument(
     fbTypeName: string | undefined,
     paramName: string,
     value: Expression,
+    member: string,
   ): string {
     let generated = this.generateExpression(value);
     if (fbTypeName === undefined) return generated;
@@ -16664,7 +16774,14 @@ export class CodeGenerator {
       (field !== undefined &&
         (field.type.referenceKind ?? "none") === "none" &&
         this.aliasReferenceKind(field.type.name) === "reference_to")
-      ? `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`
+      ? this.referenceInputArgument(
+          value,
+          generated,
+          `decltype(${member})`,
+          field?.type.referenceKind === "reference_to"
+            ? field.type.name
+            : undefined,
+        )
       : generated;
   }
 
