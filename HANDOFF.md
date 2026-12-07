@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `a3436ba` (S20 item 70, #374); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `ed11ef7` (S20 item 71, #376); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -272,7 +272,7 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
-  - **Item 71 (fixed on `bugfix/s20-address-instance-operands`, not merged):** a SEL/MUX/MAX/MIN/LIMIT whose
+  - **Item 71 merged (#376, `ed11ef7`):** a SEL/MUX/MAX/MIN/LIMIT whose
     ADR operands became integers, compared with an address or pointer, now compares both sides as LWORD
     (`selectsAddressBits` in `markAddressComparison`). Refused (`type-checker.ts`): an FB instance given to a
     non-pointer elementary input of a FUNCTION, FB or METHOD (`refuseInstanceArguments`, hint `ADR(o)` for a
