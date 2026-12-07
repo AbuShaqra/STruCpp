@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `303fd77` (S20 item 23, #378); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `d336680` (S20 item 24, #380); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -133,7 +133,7 @@ This file is the summary; that file is the detail.
     ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
     STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
     length).
-  - **Item 24 (fixed on `bugfix/s20-selection-matrix`, not merged):** the selection matrix
+  - **Item 24 merged (#380, `d336680`):** the selection matrix
     (`tests/cli/cli-s20-selection-matrix.test.ts`: 3,360 SEL/MUX statements per mode, accepted ones built with
     g++; checks (a) accepted builds, (b) one error per statement, (c) both orders agree; ratchet
     `cli-s20-selection-matrix.baseline.json`, `UPDATE_S20_MATRIX_BASELINE=1`) went from 132 default / 132 strict
