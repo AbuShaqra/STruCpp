@@ -131,13 +131,14 @@ This file is the summary; that file is the detail.
     (`tests/cli/cli-s20-selection-matrix.test.ts`: 3,360 SEL/MUX statements per mode, accepted ones built with
     g++; checks (a) accepted builds, (b) one error per statement, (c) both orders agree; ratchet
     `cli-s20-selection-matrix.baseline.json`, `UPDATE_S20_MATRIX_BASELINE=1`) went from 132 default / 132 strict
-    violations to 0 / 0. A SEL/MUX whose inputs are ADRs (`ADR(x) + n` and `0` too) passed to a POINTER TO or
-    REF_TO input of their type converts through `strucpp::selected_address` (`iec_pointer.hpp`;
-    `passAddressSelection`, AST `selectedAddress`); an ADR of another type there, or into a REF_TO target, is
+    violations to 0 / 0. A SEL/MUX whose inputs are ADRs (`ADR(x) + n` and `0` too) passed to a POINTER TO
+    input, or a REF_TO input of their type, converts through `strucpp::selected_address` (`iec_pointer.hpp`;
+    `passAddressSelection`, AST `selectedAddress`); an ADR of another type into a REF_TO input or target is
     refused in either order (`addressSelectionInputs` checks every ADR: `rd := SEL(g, ADR(x), ADR(i))` type-punned,
-    `rd^` read 3342335), and an integer beside an ADR into such an input is refused ("'SEL' selects an address or
-    an integer: …"). Open for the user: an ADR of another type into a POINTER TO *input* is refused (brief's
-    policy) although `FPD(ADR(i))` and `pd := SEL(g, ADR(x), ADR(i))` are accepted. Tests: `tests/integration/s20-selection-pointers-e2e.test.ts`. Left: assignments keep their
+    `rd^` read 3342335), and an integer beside an ADR into a POINTER TO or REF_TO input is refused ("'SEL' selects
+    an address or an integer: …"). Decided (user, 2026-12-07): option A — an ADR of another type into a POINTER
+    TO *input* (`FPD(SEL(g, ADR(x), ADR(i)))`) is accepted and builds, as `FPD(ADR(i))` is; REF_TO stays typed.
+    Tests: `tests/integration/s20-selection-pointers-e2e.test.ts`. Left: assignments keep their
     rules (`pd := SEL(g, ADR(x), ADR(i))`, `pd := ADR(i)` and `FPD(ADR(i))` accepted: POINTER TO takes any
     address; `rd := SEL(g, ADR(x), n)` accepted silently while `rd := n` warns); `FPD(MAX(ADR(x), ADR(y)))`
     (MAX/MIN/LIMIT) and `FRD(ADR(px^))` / `rd := ADR(px^)` pass and fail g++. Not in the matrix: an enum declared

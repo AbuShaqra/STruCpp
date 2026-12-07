@@ -19721,8 +19721,9 @@ export class TypeChecker {
 
   /**
    * `F(SEL(g, ADR(x), ADR(y)))` into a POINTER TO or REF_TO `input`: built
-   * as the input's pointer when every ADR is of its target type. An integer
-   * beside an ADR (0 aside), or an ADR of another type, is refused.
+   * as the input's pointer. An integer beside an ADR (0 aside) is refused;
+   * into a REF_TO, so is an ADR of another type. A POINTER TO takes any
+   * address, as `F(ADR(i))` does.
    */
   private passAddressSelection(
     input: CallInput,
@@ -19761,7 +19762,7 @@ export class TypeChecker {
       }
       return;
     }
-    for (const operand of selected.addresses) {
+    for (const operand of level === "ref_to" ? selected.addresses : []) {
       const shape = this.declaredReferenceShape(operand, scope);
       if (shape === undefined) continue;
       const v = this.referenceShapeMismatch(target, {

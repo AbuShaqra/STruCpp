@@ -844,7 +844,7 @@ inline std::uintptr_t address_bits(T v) noexcept {
 /**
  * `F(SEL(g, ADR(x), ADR(y)))` into a POINTER TO or REF_TO input: the
  * selected address converts to the input's type. The compiler checks that
- * every ADR is of that type.
+ * every ADR into a REF_TO is of its type; a POINTER TO takes any address.
  */
 struct selected_address_value {
     std::uintptr_t addr;

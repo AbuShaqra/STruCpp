@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * S20 item 24, built with g++ and run: a SEL or MUX of ADRs of one type
- * passed to a POINTER TO or REF_TO input of that type reads the selected
- * variable. ADRs of another type, or an integer beside an ADR, are refused
- * into a typed pointer in either input order.
+ * S20 item 24, built with g++ and run: a SEL or MUX of ADRs passed to a
+ * POINTER TO input (of any type, as `F(ADR(i))`) or a REF_TO input of their
+ * type reads the selected variable. ADRs of another type into a REF_TO, or an
+ * integer beside an ADR, are refused in either input order.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -28,7 +28,7 @@ END_FUNCTION
 
 const VARS = `VAR x : DINT := 1; s : SP; ax : ARRAY[0..2] OF DINT; px : POINTER TO DINT;
   i : INT := -1; n : LWORD; g : BOOL; k : INT; out : DINT;
-  pd : POINTER TO DINT; rd : REF_TO DINT; END_VAR
+  pd : POINTER TO DINT; rd : REF_TO DINT; w : DWORD; END_VAR
 `;
 
 describeIfGpp("S20 item 24 selections of addresses into typed pointers", () => {
@@ -92,6 +92,21 @@ out := out + FPD(SEL(TRUE, ADR(x), 0));`,
       expect(out).toBe("4920");
     });
 
+    it(`${mode}: a POINTER TO input takes addresses of other types`, () => {
+      const out = run(
+        `x := 7; i := 3; w := 5;
+out := FPD(SEL(FALSE, ADR(x), ADR(i)));
+out := out * 10 + FPD(SEL(TRUE, ADR(i), ADR(x)));
+k := 0; out := out * 10 + FPD(MUX(k, ADR(x), ADR(i), ADR(s.x)));
+out := out * 10 + FPD(SEL(TRUE, ADR(x), ADR(w)));
+out := out * 10 + FPD(SEL(TRUE, ADR(i), 0));`,
+        `s20_selptr_mixed_${mode}`,
+        { strict },
+      );
+      // 7, 7, 7, w's 5, then NULL (-1): the selected address is the one read
+      expect(out).toBe("77749");
+    });
+
     it(`${mode}: a REF_TO input reads the selected address`, () => {
       const out = run(
         `s.x := 20; ax[1] := 300; px := ADR(ax[2]); ax[2] := 4000;
@@ -108,14 +123,6 @@ out := out + FRD(SEL(G := TRUE, IN0 := ADR(s.x), IN1 := (ADR(x))));`,
     });
 
     const refused: Array<[string, string]> = [
-      [
-        "out := FPD(SEL(g, ADR(x), ADR(i)));",
-        "Cannot pass POINTER TO INT to the POINTER TO DINT input 'a': every address 'SEL' selects must be of the input's type",
-      ],
-      [
-        "out := FPD(MUX(k, ADR(x), ADR(i), ADR(s.x)));",
-        "Cannot pass POINTER TO INT to the POINTER TO DINT input 'a': every address 'MUX' selects must be of the input's type",
-      ],
       [
         "out := FRD(SEL(g, ADR(x), ADR(i)));",
         "Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",

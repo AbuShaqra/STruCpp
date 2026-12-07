@@ -1011,8 +1011,9 @@ This compiler generates C++ for a 64-bit target, so under `platform_types` each 
   `EQ`, `NE`, `GT`, `GE`, `LT`, `LE`, or a `TO_*` conversion is its integer value (`MAX(ADR(x), 0)`,
   `AND(ADR(x), 16#FF)`, `TO_UDINT(ADR(x))`), and a `TO_*` conversion of a `POINTER TO` or `REF_TO` variable
   converts its address. A selection of addresses only (`p := SEL(c, ADR(x), ADR(y))`) is still an address.
-  Passed to a POINTER TO or REF_TO input (`F(SEL(c, ADR(x), ADR(y)))`), every ADR must be of the input's
-  target type and no integer other than 0 may be selected beside them; a REF_TO target checks every ADR too.
+  Passed to a POINTER TO or REF_TO input (`F(SEL(c, ADR(x), ADR(y)))`), no integer other than 0 may be
+  selected beside them. A POINTER TO input takes an ADR of any type, as `F(ADR(i))` does; into a REF_TO
+  input or target, every ADR must be of its target type.
 - A TYPE, FUNCTION_BLOCK, PROGRAM or INTERFACE of the same name, in the sources or in a library, wins and
   the name means that declaration in every dialect. A variable named `xint` is unaffected.
 - With the feature off, each use is refused at the type, instead of `Undefined type`.
