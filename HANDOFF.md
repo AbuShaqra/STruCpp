@@ -363,7 +363,20 @@ This file is the summary; that file is the detail.
     target's lock (`sharedIndicesUnderLock`, `indexTakesOtherLock`; a condition's in a lambda, composite read in
     `generateVariableExpression`), `src/backend/codegen.ts`. Target-only and scalar-global indices unchanged.
     Test `tests/integration/s20-index-lock-order-e2e.test.ts`. **Left:** a user function index reaching a global
-    inside its body (no argument naming it) still runs under the target's lock.
+    inside its body (no argument naming it): item 64.
+  - **Item 64 (fixed on `bugfix/s20-index-function-locks`, not merged):** `s.arr[F()]`, F a user FUNCTION reading
+    `s2` through VAR_EXTERNAL (or through G it calls), took S2's lock inside S's (old compiler, two tasks: TSan
+    lock-order-inversion). Such a call is now read before the target's lock, as item 53's direct mention
+    (`codegen.ts`: `callGlobals`, `lockCallee`, `calleeGlobals`, `lockPou`, `directCalleeGlobals`, used by
+    `indexTakesOtherLock` and, for `gr.arr[F()]`, `readsSharedGlobal`). The callee's VAR_EXTERNALs are collected
+    through every unit FUNCTION, block (body, METHODs, properties, ACTIONs, bases and derived blocks) and PROGRAM
+    METHOD it calls; a cycle is walked once. Unresolved (INTERFACE call, `a.b.M()`, an inherited member's call, a
+    local REFERENCE TO when the unit binds references into CONFIGURATION globals) counts as reaching another
+    global (hoisted). A standard or library function or library block counts as none: a library cannot name a
+    CONFIGURATION global ("has no matching VAR_GLOBAL") and its own globals are plain objects, never locked. A
+    call reaching only the target or scalar globals stays in place. Corpus (165 files x 3 modes) differ=0. Test
+    `tests/integration/s20-index-function-locks-e2e.test.ts` (TSan clean). **Left:** the over-approximation
+    hoists some calls that take no other lock (an unresolved callee, a whole block counted for one METHOD).
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
