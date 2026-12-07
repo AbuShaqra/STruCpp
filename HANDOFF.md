@@ -238,10 +238,34 @@ This file is the summary; that file is the detail.
     `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:**
     `REF_TO DWORD = REF_TO UDINT` (and BYTE/USINT, WORD/UINT, LWORD/ULINT, LINT/LTIME/LDATE/LTOD/LDT: one C++ type)
     is accepted although the assignment `rdw := rud` is refused (coordinator ruling: it built and ran; the user
-    decides); fail g++ unrefused, as the assignment does: a subrange REF_TO against its base (`rsr = ri`), named ARRAY
-    types of other bounds (`rai = REF(ai4)`), `REF(itf)` of an interface variable, two-level `rb = REF(rb)`,
-    `ri = REF(mi)` (MI an INT alias: "incomplete type IEC_RAW"); a derived STRUCT (struct_extends) is refused as
-    "unrelated" (no C++ inheritance), as its store is.
+    decides); a derived STRUCT (struct_extends) is refused as "unrelated" (no C++ inheritance), as its store is.
+    The subrange, ARRAY, interface, two-level and alias comparisons it left: item 85.
+  - **Item 85 comparisons (fixed on `bugfix/s20-ref-compare-rest`, stacked on item 78, not merged):** REF_TO `=`,
+    `<>`, `EQ`, `NE` that passed and failed g++. **Build now** (`iec_pointer.hpp`): a subrange's REF_TO beside a
+    REF_TO, POINTER TO, `ADR` or `REF` of its base (`rsr = ri`, `ri = REF(s)`, `rsr = pi`, `ADR(i) = rsr`; the
+    subrange is held raw, the base in an `IECVar` of the same layout, compared as addresses under `iec_var_at`'s
+    layout asserts, `raw_and_wrapped`), two subranges of one base (`rs2 = rsr`, `SRW` vs `UINT`), and REF_TOs of two
+    interfaces (`ritf = ritf2`, by the instance, as `IEC_ITF` compares; `unrelated_polymorphic`). `IEC_REF_TO`'s
+    derived-block constructor now judges U's target, so an `IEC_REF_TO<IEC_RAW<T>>` no longer hard-errors
+    ("incomplete type IEC_RAW") in overload resolution. **Refused in every mode** (`refuseUnrelatedAddressComparison`
+    with `comparedTargetKey`, `arrayTargetKey`, `inlineArrayKey`; `type-checker.ts`): a subrange of another base
+    (`rs8 = ri`, "Cannot compare REF_TO SR8 with REF_TO INT: the targets are unrelated types"); ARRAY targets of other
+    bounds or elements, named or inline (`rai = REF(ai4)`, `rai = REF(a4)`, `rai = rad`); another number of levels or
+    other targets below the first (`rb = REF(rb)`, `rrb = rrd`, `rrb = rpb`); REF of an interface variable beside any
+    address but REF/ADR of a variable of the same interface (`ritf = REF(itf)`, `REF(itf) = REF(it2)`; the existing
+    "REF of a variable of interface ITF cannot give a REF_TO…", `refuseInterfaceVariableComparison`). **Case 5**
+    (`ri = REF(mi)`, MI an INT alias) builds here through `raw_and_wrapped`; its stores (`ri := REF(mi)`,
+    `rmi := REF(mi)`) build only with item 70 (`bugfix/s20-ref-arrays-plain-alias`, `iec_var_at`), which this branch
+    does not contain, and the comparison builds there too. **Stores** (`refuseHeldApartReferenceValue` in
+    `validateReferenceValue`): `ri := REF(s)`, `ri := ADR(s)`, `rsr := REF(i)`, `rsr := REF(s8)`, `rai := REF(ai4)`,
+    `rai := REF(a4)` passed and failed g++; refused, "Cannot assign REF_TO SR to REF_TO INT: a REF_TO can only be given
+    REF(...), ADR(...) or a REF_TO of its declared type". `rsr := ri` / `ri := rsr` were refused already and are
+    unchanged. Every refusal was checked to fail g++ at `f5370bf` and every accepted row to build (4 matrices, 120
+    rows). Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-ref-compare-rest.test.ts`,
+    `tests/integration/s20-ref-compare-rest-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** `rf = ADR(itf)`
+    (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
+    subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
+    refused although both are one C++ type (predates it).
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
