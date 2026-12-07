@@ -2388,6 +2388,8 @@ export class CodeGenerator {
               ...fb.inputs.map(mapVar),
               ...fb.outputs.map(mapVar),
               ...fb.inouts.map(mapVar),
+              // A derived block reads a base's VAR too (`rp.P` of a REFERENCE TO)
+              ...(fb.locals ?? []).map(mapVar),
             ],
           };
         }),
@@ -6822,7 +6824,7 @@ export class CodeGenerator {
     // Through a REFERENCE TO global: its binding is read under the lock, the
     // store goes into the bound object outside it (the lock guards the binding).
     const viaReference =
-      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to" &&
+      this.scopeRefKind(nameUpper) === "reference_to" &&
       this.reachesThroughReference(target);
     // A whole value through a shared reference: into the bound global
     if (
@@ -7004,7 +7006,7 @@ export class CodeGenerator {
       bitStore === undefined &&
       !arg.isDereference &&
       arg.accessChain?.some((s) => s.kind === "dereference") !== true &&
-      this.currentScopeVarRefKinds.get(upper) !== "reference_to";
+      this.scopeRefKind(upper) !== "reference_to";
     const copyOut =
       bitStore !== undefined
         ? bitStore
@@ -8661,8 +8663,7 @@ export class CodeGenerator {
       e.kind === "VariableExpression" &&
       !e.isDereference &&
       (this.programExternals.has(e.name.toUpperCase()) ||
-        this.currentScopeVarRefKinds.get(e.name.toUpperCase()) ===
-          "reference_to");
+        this.scopeRefKind(e.name.toUpperCase()) === "reference_to");
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -9223,8 +9224,7 @@ export class CodeGenerator {
       stmt.source.kind === "VariableExpression" &&
       !stmt.source.isDereference &&
       this.programExternals.has(stmt.source.name.toUpperCase()) &&
-      this.currentScopeVarRefKinds.get(stmt.source.name.toUpperCase()) ===
-        undefined
+      this.scopeRefKind(stmt.source.name.toUpperCase()) === undefined
         ? this.externalPointer(stmt.source.name)
         : undefined;
     const bindTo = (ref: string): string =>
@@ -9284,7 +9284,7 @@ export class CodeGenerator {
         ? undefined
         : resolveAccessType(base, target, this.accessLookup);
     const own = !hasAccess
-      ? this.currentScopeVarRefKinds.get(nameUpper)
+      ? this.scopeRefKind(nameUpper)
       : reached?.referenceKind;
     // A TYPE alias of REF_TO / REFERENCE TO: the kind it names
     if ((own === undefined || own === "none") && reached !== undefined) {
@@ -10137,7 +10137,7 @@ export class CodeGenerator {
     // object it is bound to is reached outside it.
     if (
       this.programExternals.has(nameUpper) &&
-      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to"
+      this.scopeRefKind(nameUpper) === "reference_to"
     ) {
       const bound = this.sharedReferenceBinding(expr.name);
       if (this.reachesThroughReference(expr)) {
@@ -10491,7 +10491,7 @@ export class CodeGenerator {
   private isLockedSharedReference(upper: string): boolean {
     if (
       !this.programExternals.has(upper) ||
-      this.currentScopeVarRefKinds.get(upper) !== "reference_to"
+      this.scopeRefKind(upper) !== "reference_to"
     ) {
       return false;
     }
@@ -10560,7 +10560,7 @@ export class CodeGenerator {
       const upper = name.toUpperCase();
       if (
         !this.programExternals.has(upper) ||
-        this.currentScopeVarRefKinds.get(upper) !== "reference_to"
+        this.scopeRefKind(upper) !== "reference_to"
       ) {
         return;
       }
@@ -10709,7 +10709,7 @@ export class CodeGenerator {
   private isPlainReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     return (
-      (this.currentScopeVarRefKinds.get(upper) === "reference_to" ||
+      (this.scopeRefKind(upper) === "reference_to" ||
         this.isReferenceToAliasName(
           this.currentScopeVarTypeRefs.get(upper)?.name,
         )) &&
@@ -10738,7 +10738,7 @@ export class CodeGenerator {
   private isPlainStringReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     if (
-      this.currentScopeVarRefKinds.get(upper) !== "reference_to" ||
+      this.scopeRefKind(upper) !== "reference_to" ||
       this.isCurrentFunctionResult(upper) ||
       expr.isDereference ||
       expr.fieldAccess.length > 0 ||
@@ -10762,7 +10762,7 @@ export class CodeGenerator {
   private reachesThroughReference(expr: VariableExpression): boolean {
     const upper = expr.name.toUpperCase();
     const kind = this.currentScopeVarTypes.has(upper)
-      ? this.currentScopeVarRefKinds.get(upper)
+      ? this.scopeRefKind(upper)
       : this.inheritedReferenceKind(upper);
     if (
       (kind !== "reference_to" && !this.isGlobalReferenceRoot(upper)) ||
@@ -10787,6 +10787,17 @@ export class CodeGenerator {
       !/^\d+$/.test(field) &&
       !(expr.namedBitIndex === true && expr.fieldAccess.length === 1)
     );
+  }
+
+  /**
+   * The reference kind of `upper` as the current scope reads it: its own
+   * declaration, or else the member a base of the current FB declares.
+   */
+  private scopeRefKind(upper: string): string | undefined {
+    const key = upper.toUpperCase();
+    const own = this.currentScopeVarRefKinds.get(key);
+    if (own !== undefined || this.currentScopeVarTypes.has(key)) return own;
+    return this.inheritedReferenceKind(key);
   }
 
   /**
@@ -11849,8 +11860,7 @@ export class CodeGenerator {
   private structOperand(expr: Expression, generated: string): string {
     if (
       expr.kind === "VariableExpression" &&
-      this.currentScopeVarRefKinds.get(expr.name.toUpperCase()) ===
-        "reference_to" &&
+      this.scopeRefKind(expr.name.toUpperCase()) === "reference_to" &&
       !expr.isDereference &&
       expr.fieldAccess.length === 0 &&
       expr.subscripts.length === 0 &&
@@ -13219,7 +13229,7 @@ export class CodeGenerator {
                     (this.memberMangledNames.has(prefix.toUpperCase()) ||
                       this.varInstMangledNames.has(prefix.toUpperCase()))
                   ? instance()
-                  : this.currentScopeVarRefKinds.get(prefix.toUpperCase()) ===
+                  : this.scopeRefKind(prefix.toUpperCase()) ===
                         "reference_to" ||
                       this.isGlobalReferenceRoot(prefix.toUpperCase())
                     ? this.refTarget(instance(), prefix, expr)
@@ -15620,8 +15630,7 @@ export class CodeGenerator {
     // call, which is a follow-up phase. Fail loudly.
     if (
       this.compositeExternals.has(call.functionName.toUpperCase()) &&
-      this.currentScopeVarRefKinds.get(call.functionName.toUpperCase()) !==
-        "reference_to"
+      this.scopeRefKind(call.functionName.toUpperCase()) !== "reference_to"
     ) {
       throw new Error(
         `Shared global '${call.functionName}' is a function-block instance and ` +
@@ -15643,8 +15652,7 @@ export class CodeGenerator {
           ? this.generateExpression(call.instance)
           : rawName.includes(".")
             ? this.generateExpression(this.dottedInstanceExpression(call))
-            : this.currentScopeVarRefKinds.get(rawName.toUpperCase()) ===
-                  "reference_to" ||
+            : this.scopeRefKind(rawName.toUpperCase()) === "reference_to" ||
                 this.isGlobalReferenceRoot(rawName.toUpperCase())
               ? this.refTarget(
                   this.programExternals.has(rawName.toUpperCase())
@@ -16084,7 +16092,7 @@ export class CodeGenerator {
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local reference
-      if (this.currentScopeVarRefKinds.get(upper) === "reference_to") {
+      if (this.scopeRefKind(upper) === "reference_to") {
         return this.renderAccessTail(
           this.refTarget(storage, value.name, value),
           value,
@@ -16094,7 +16102,7 @@ export class CodeGenerator {
       return this.renderAccessTail(storage, value, upper);
     }
     if (
-      this.currentScopeVarRefKinds.get(upper) === "reference_to" &&
+      this.scopeRefKind(upper) === "reference_to" &&
       value.fieldAccess.length === 0 &&
       value.subscripts.length === 0 &&
       (value.accessChain?.length ?? 0) === 0 &&
