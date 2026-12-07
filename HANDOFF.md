@@ -423,11 +423,23 @@ This file is the summary; that file is the detail.
     whole array, through REFERENCE TO / REF_TO) is now `iec_subrange_store` against `::strucpp::<T>_MIN/_MAX`, as a
     local one (`subrangeChecked` / `librarySubrangeOf`, `storeLookup`, `libraryGlobalTypes`, `codegen.ts`). No
     manifest change: every archive with `subrangeLow` ships a header with `_MIN`/`_MAX` (emitted since `04dd74f`,
-    `subrangeLow` since `7cee3b5`), so `subrangeLow` gates it; without it, unchecked as before. Bundled `.stlib`s
+    `subrangeLow` since `7cee3b5`), so `subrangeLow` gated it (item 80 gates on the header's `_MIN`/`_MAX` too). Bundled `.stlib`s
     byte-identical, corpus differ=0. Tests `tests/integration/s20-library-subrange-store-e2e.test.ts`,
-    `tests/backend/s20-library-subrange-store-codegen.test.ts`. **Left:** an in-range constant store still gets a
-    runtime check (the archive has no upper bound); an ARRAY field of a library STRUCT is not resolved (unchecked);
-    a library subrange whose low bound is not an integer literal has no `subrangeLow` (unchecked).
+    `tests/backend/s20-library-subrange-store-codegen.test.ts`. **Left:** see item 80.
+  - **Item 80 (fixed on `bugfix/s20-library-subrange-fields`, not merged):** the three gaps item 69 left. (1) An
+    element of a library STRUCT's ARRAY field (`ls.arr[i] := v`, 2-D too) and the whole field (`ls.arr := ai`) are
+    checked: `registerLibraryTypes` records ARRAY fields in `libraryStructFieldShapes` with their shape. (2) A
+    library subrange whose bound is a literal-only expression (`INT(1 + 1..2 * 5)`) or a named constant past 2^53
+    gets no `subrangeLow`, but its header still declares `<T>_MIN`/`_MAX` (always has, `generateSubrangeType`). New
+    marker, no format change: the type's own chunk header holds both `constexpr … <cppName>_MIN/_MAX = …;` lines
+    (`headerSubrangeBounds`, `codegen.ts`); such a subrange is checked. (3) When the header writes both bounds as
+    decimal literals, an integer literal inside them is not checked (`librarySubrangeBounds`), as for a local
+    subrange; hex or expression bounds stay a runtime check. An archive with no header bounds stays unchecked.
+    Bundled `.stlib`s byte-identical, corpus differ=0. Item 69's tests now strip the header lines too to model an
+    old archive. Tests `tests/integration/s20-library-subrange-fields-e2e.test.ts`,
+    `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** a consumer variable of a subrange with
+    no `subrangeLow` still starts at 0, not its low bound (`LSRX C{};`: `scalarTypeInit` needs `subrangeLow`);
+    a library ARRAY alias of a subrange (`x : LARR; x[1] := v`, or a field of one) is not stepped into (unchecked).
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
