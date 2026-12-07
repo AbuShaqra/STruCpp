@@ -349,8 +349,14 @@ This file is the summary; that file is the detail.
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
     `heldRaw` in `reference-types.ts`, set by `codegen.ts` / `type-codegen.ts`); a store through it is range-checked as
     a direct one is (`subrangeStore`); `bind` of another C++ type is a deleted overload, never a temporary. Test:
-    `tests/integration/s20-subrange-ref-e2e.test.ts`. Still open: `REF_TO SRT` (`REF(sr)` fails g++) and a REFERENCE
-    TO an alias of a subrange (refused as "not supported yet").
+    `tests/integration/s20-subrange-ref-e2e.test.ts`. `REF_TO SRT` and aliases: item 61.
+  - **Item 61 (fixed on `bugfix/s20-subrange-ref-rest`, not merged):** `REF_TO SRT` is `IEC_REF_TO<IEC_RAW<SRT>>` and
+    `REF()` of a raw variable points at it (`iec_pointer.hpp`, `reference-types.ts`); a REFERENCE TO an alias of a
+    subrange binds (`subrangeThroughAliases`, `type-checker.ts`); a library subrange (archive `subrangeLow`, flagged
+    `librarySubrange` by `library-loader.ts`) is held raw (`heldAsSubrange`, `codegen.ts` / `type-codegen.ts`). Still
+    refused: an alias of a non-subrange (`TYPE MI : INT`), and a library subrange with no `subrangeLow`. Not
+    range-checked: a program's store into a library subrange variable, direct or through a reference. Test:
+    `tests/integration/s20-subrange-ref-rest-e2e.test.ts`.
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test

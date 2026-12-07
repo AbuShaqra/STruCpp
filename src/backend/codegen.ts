@@ -2216,8 +2216,7 @@ export class CodeGenerator {
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
-        !typeRef.arrayDimensions &&
-          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
+        !typeRef.arrayDimensions && this.heldAsSubrange(typeRef.name),
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -3045,6 +3044,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       callToCpp: (call): string => this.generateExpression(call),
+      isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
         [...this.libraryTypeNames].filter(
           (n) =>
@@ -6811,6 +6811,38 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /**
+   * A subrange TYPE, this unit's or a library's, through aliases: C++ holds
+   * its variables as the raw number. A library subrange is one its archive
+   * records a `subrangeLow` for.
+   */
+  private heldAsSubrange(name: string): boolean {
+    if (this.subrangeTypeOf({ name }) !== undefined) return true;
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def !== undefined) {
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none"
+        ) {
+          return false;
+        }
+        upper = def.name.toUpperCase();
+        continue;
+      }
+      if (this.librarySubrangeLows.has(upper)) return true;
+      const base = this.libraryAliasBases.get(upper);
+      if (base === undefined || base === upper) return false;
+      upper = base;
+    }
+    return false;
+  }
+
   /** The subrange TYPE a declared type is, through aliases; undefined for any other. */
   private subrangeTypeOf(
     type: TypeShape | undefined,
@@ -6830,9 +6862,13 @@ export class CodeGenerator {
       );
       if (decl === undefined) return undefined;
       if (decl.definition.kind === "SubrangeDefinition") return decl;
+      // A REFERENCE TO alias stores into its target; a REF_TO / POINTER TO one does not
       if (
         decl.definition.kind !== "TypeReference" ||
-        decl.definition.arrayDimensions !== undefined
+        decl.definition.arrayDimensions !== undefined ||
+        (decl.definition.referenceKind ?? "none") === "ref_to" ||
+        decl.definition.referenceKind === "pointer_to" ||
+        (decl.definition.referenceChain?.length ?? 1) > 1
       ) {
         return undefined;
       }

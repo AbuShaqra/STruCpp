@@ -18953,7 +18953,49 @@ export class TypeChecker {
     if (source.chain.length !== 0) return;
     const alias = source.base.toUpperCase();
     if (this.aliasBase(alias) === alias) return;
+    // An alias of a subrange is held as the subrange is: a reference to that subrange binds it
+    const subrange = this.subrangeThroughAliases(alias);
+    if (
+      subrange !== undefined &&
+      target.chain.length === 1 &&
+      this.subrangeThroughAliases(target.base) === subrange
+    ) {
+      return;
+    }
     value.aliasReferenceBinding = `binding a ${describeReferenceShape(target)} to a variable of alias type '${alias}' is not supported yet`;
+  }
+
+  /**
+   * The subrange TYPE `name` is, upper case, through aliases: this unit's, or a
+   * library's whose archive records its lower bound; undefined for any other.
+   */
+  private subrangeThroughAliases(name: string): string | undefined {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const local = this.ast?.types.find(
+        (td) => td.name.toUpperCase() === current,
+      )?.definition;
+      if (local?.kind === "SubrangeDefinition") return upper;
+      if (
+        local === undefined &&
+        this.symbolTables.globalScope.definedByLibrary(upper) &&
+        this.symbolTables.lookupType(upper)?.declaration?.librarySubrange ===
+          true
+      ) {
+        return upper;
+      }
+      const def = local ?? this.libraryAliasDefinition(upper);
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind !== undefined && def.referenceKind !== "none")
+      ) {
+        return undefined;
+      }
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** Why a variable of declared type `name` cannot back a REFERENCE TO of another name. */
