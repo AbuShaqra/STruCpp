@@ -287,6 +287,14 @@ This file is the summary; that file is the detail.
     Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. **Left:** reads and writes through `gs.r` or a
     local struct's `ls.r` reach g without g's lock (`x := gs.r` converts the copy outside any lock), so those REF=
     keep the warning.
+  - **Item 68 (fixed on `bugfix/s20-shared-struct-ref-input`, stacked on item 65, not merged):** a CONFIGURATION
+    global given straight to a `REFERENCE TO` input failed g++ (`ref_bind` of the copy `with_lock` returns):
+    `f(r := s)`, `f(ri := s.inner)`, `f(ri := s.arr[i])`, scalar `f(rn := gn)`, FUNCTION/METHOD and library FB/METHOD
+    inputs, named or positional. `referenceInputArgument` (`codegen.ts`) now emits `iec_shared_ref<R>(storage, *G)`,
+    as `lr REF= s` binds; `bindsSharedGlobals` also counts a global argument that may land on a REFERENCE TO input,
+    so the callee's accesses take the lock. `f(p := REF(s))` already built. Corpus byte-identical. Test
+    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. **Left:** an argument reached through a reference
+    member of the global (`f(rd := g.r.a)`) still fails g++; `lr REF= g.r.a` binds with g's lock, not the target's.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
