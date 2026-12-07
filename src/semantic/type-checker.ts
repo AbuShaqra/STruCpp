@@ -753,6 +753,12 @@ function literalBound(expr: Expression | undefined): number | undefined {
 /** Binary operators refuseReferenceArithmetic refuses beside a REF_TO. */
 const REFERENCE_ARITHMETIC_OPS = new Set(["+", "-", "*", "/", "MOD", "**"]);
 
+/** Binary operators refuseReferenceArithmetic refuses beside a POINTER TO (+ and - offset it). */
+const POINTER_REFUSED_OPS = new Set(["*", "/", "MOD", "**"]);
+
+/** Ordering comparisons, which a REF_TO has none of. */
+const ORDERING_OPS = new Set(["<", ">", "<=", ">="]);
+
 /** `ADR(px^)`, `ADR(pp^.x)`: an ADR whose operand is reached through a dereference. */
 function adrThroughDereference(value: Expression): boolean {
   const call = unparenthesized(value);
@@ -4710,9 +4716,22 @@ export class TypeChecker {
     }
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
+    // `p * 2 = 1.5`, `(r + 0) AND 1`: the operand's refusal is the only error
+    if (
+      this.holdsRefusedReferenceArithmetic(expr.left) ||
+      this.holdsRefusedReferenceArithmetic(expr.right)
+    ) {
+      return undefined;
+    }
     if (
       REFERENCE_ARITHMETIC_OPS.has(expr.operator) &&
       this.refuseReferenceArithmetic(expr, scope)
+    ) {
+      return undefined;
+    }
+    if (
+      ORDERING_OPS.has(expr.operator) &&
+      this.refuseReferenceOrdering(expr, scope)
     ) {
       return undefined;
     }
@@ -6199,20 +6218,42 @@ export class TypeChecker {
   };
 
   /**
-   * `r + 1`, `REF(x) - 4`, `r - r2`, `r * 2`: a REF_TO is no address to
+   * `r + 1`, `REF(x) - 4`, `r - r2`, `r * 2`, `-r`: a REF_TO is no address to
    * compute with (IEC 61131-3 has no reference arithmetic, and C++ has no
-   * operator for it). True when refused; the error is the only one for the chain.
+   * operator for it); a POINTER TO is only offset by + or - (`p * 2`, `-p`,
+   * `NOT p` are refused). True when refused; the error is the only one for the chain.
    */
   private refuseReferenceArithmetic(
-    expr: BinaryExpression,
+    expr: BinaryExpression | UnaryExpression,
     scope: Scope,
   ): boolean {
-    const operand = [expr.left, expr.right].find((side) =>
+    const sides =
+      expr.kind === "UnaryExpression"
+        ? [expr.operand]
+        : [expr.left, expr.right];
+    // `(r + 0) * p`: the inner refusal is the only error
+    if (sides.some((side) => this.holdsRefusedReferenceArithmetic(side))) {
+      return false;
+    }
+    const reference = sides.find((side) =>
       this.isRefToValue(unparenthesized(side), scope),
     );
+    // `p * 2`, `-p`, `NOT p`: a POINTER TO is only offset by + or -
+    const pointer =
+      expr.kind === "UnaryExpression" || POINTER_REFUSED_OPS.has(expr.operator)
+        ? sides.find((side) =>
+            this.isPointerToValue(unparenthesized(side), scope),
+          )
+        : undefined;
+    const operand = reference ?? pointer;
     if (operand === undefined) return false;
+    // `NOT r` is told as `r AND 1` is
     this.addError(
-      "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...) for address arithmetic",
+      expr.operator === "NOT"
+        ? "A NOT operand is a pointer or an address; a bit operator takes a bit string or BOOL"
+        : reference !== undefined
+          ? "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...) for address arithmetic"
+          : "An address can only be offset by + or - an integer",
       operand.sourceSpan.startLine,
       operand.sourceSpan.startCol,
       operand.sourceSpan.file,
@@ -6221,7 +6262,36 @@ export class TypeChecker {
     return true;
   }
 
-  /** Binary arithmetic refused by refuseReferenceArithmetic. */
+  /**
+   * `r > r2`, `REF(x) <= r`, `r < p`: a REF_TO has no order, and C++ no
+   * operator for it; `=` and `<>` compare, and `r > 0` compares its address
+   * as an integer. True when refused, with the only error for the statement.
+   */
+  private refuseReferenceOrdering(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    const sides = [expr.left, expr.right].map(unparenthesized);
+    if (sides.some((side) => this.holdsRefusedReferenceArithmetic(side))) {
+      return false;
+    }
+    const address = (e: Expression): boolean =>
+      this.isRefToValue(e, scope) ||
+      this.isPointerToValue(e, scope) ||
+      this.isAddressValue(e, scope);
+    const operand = sides.find((side) => this.isRefToValue(side, scope));
+    if (operand === undefined || !sides.every(address)) return false;
+    this.addError(
+      "A REF_TO has no order; compare it with = or <>, or use a POINTER TO and ADR(...) to order addresses",
+      operand.sourceSpan.startLine,
+      operand.sourceSpan.startCol,
+      operand.sourceSpan.file,
+    );
+    this.refusedReferenceArithmetic.add(expr);
+    return true;
+  }
+
+  /** Operators refused by refuseReferenceArithmetic and refuseReferenceOrdering. */
   private refusedReferenceArithmetic = new WeakSet<Expression>();
 
   /** Whether `e` is, or holds through parentheses and operators, arithmetic refuseReferenceArithmetic refused. */
@@ -6230,7 +6300,10 @@ export class TypeChecker {
       case "ParenthesizedExpression":
         return this.holdsRefusedReferenceArithmetic(e.expression);
       case "UnaryExpression":
-        return this.holdsRefusedReferenceArithmetic(e.operand);
+        return (
+          this.refusedReferenceArithmetic.has(e) ||
+          this.holdsRefusedReferenceArithmetic(e.operand)
+        );
       case "BinaryExpression":
         return (
           this.refusedReferenceArithmetic.has(e) ||
@@ -6245,15 +6318,28 @@ export class TypeChecker {
   /** A REF_TO value: `REF(x)`, or a REF_TO variable, member, call result or selection (a REFERENCE TO one included). */
   private isRefToValue(e: Expression, scope: Scope): boolean {
     if (e.kind === "RefExpression") return true;
+    return this.outerReferenceKind(e, scope) === "ref_to";
+  }
+
+  /** A POINTER TO variable, member, call result or selection (a REFERENCE TO one included); not ADR(...). */
+  private isPointerToValue(e: Expression, scope: Scope): boolean {
+    return this.outerReferenceKind(e, scope) === "pointer_to";
+  }
+
+  /** The outer level of `e`'s declared reference shape, through aliases and a REFERENCE TO. */
+  private outerReferenceKind(
+    e: Expression,
+    scope: Scope,
+  ): ReferenceKind | undefined {
     const declared = this.declaredReferenceShape(e, scope);
-    if (declared === undefined) return false;
+    if (declared === undefined) return undefined;
     const shape =
       declared.chain.length === 0
         ? this.aliasExpandedShape(declared)
         : declared;
     const chain =
       shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
-    return chain[0] === "ref_to";
+    return chain[0];
   }
 
   /** + / - chains refused by refuseAddressArithmetic, with the error; a store's own refusal replaces it. */
@@ -7931,6 +8017,8 @@ export class TypeChecker {
   ): IECType | undefined {
     this.settleValueBesideNonElementaryGlobal(expr.operand, scope);
     const operandType = this.resolveExprType(expr.operand, scope);
+    // `-r`, `NOT r`, `-p`: no operator on a REF_TO or a POINTER TO itself
+    if (this.refuseReferenceArithmetic(expr, scope)) return undefined;
 
     if (operandType === undefined) {
       return undefined;
