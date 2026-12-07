@@ -412,6 +412,8 @@ export interface TypeDeclaration extends ASTNode {
   inline?: InlineTypeOrigin;
   /** The STRUCT keyword of `TYPE X STRUCT`, written without the colon; needs the feature type_colon_optional. */
   colonOmittedSpan?: SourceSpan;
+  /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
+  librarySubrange?: true;
 }
 
 /** Where a hoisted inline type was written. */
@@ -1054,6 +1056,12 @@ export interface VariableExpression extends TypedNode {
   inOutInterfaceHold?: string;
   /** Set by the type checker: `p^` of an elementary target bound to a VAR_IN_OUT, bound as that variable (iec_var_at). */
   inOutPointee?: true;
+  /**
+   * Set by the type checker on a REFERENCE TO T bound to a VAR_IN_OUT
+   * REFERENCE TO T: the parameter aliases this reference itself, so a REF=
+   * in the callee rebinds it (codegen binds the reference, not its target).
+   */
+  inOutReference?: true;
   /** Set by the type checker when a REFERENCE TO is bound to this alias-typed variable, which compile cannot lower yet: the message. */
   aliasReferenceBinding?: string;
   /** Set by the type checker when the last field is a bit selected by a named constant (`w.C_BIT`). */

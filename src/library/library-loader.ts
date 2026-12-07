@@ -795,6 +795,10 @@ export function registerLibrarySymbols(
             t,
             manifest.stringDefaultLength,
           ),
+          // A subrange, which a consumer's REFERENCE TO binds as one
+          ...(typeof t.subrangeLow === "string"
+            ? { librarySubrange: true as const }
+            : {}),
           // The STRUCT it extends, so a consumer's refusal can name the relation
           ...(typeof t.extends === "string"
             ? {
@@ -867,7 +871,7 @@ export function registerLibrarySymbols(
             sourceSpan: createDefaultSourceSpan(),
             name: p.name,
             type: makeTypeRef(p.type, manifest.stringDefaultLength),
-            visibility: "PUBLIC" as const,
+            visibility: p.visibility ?? ("PUBLIC" as const),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
           })),
