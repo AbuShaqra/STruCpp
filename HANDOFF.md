@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `54cb8ab` (S20 item 65, #366); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6148df4` (S20 item 68, #368); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -287,7 +287,7 @@ This file is the summary; that file is the detail.
     Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. **Left:** reads and writes through `gs.r` or a
     local struct's `ls.r` reach g without g's lock (`x := gs.r` converts the copy outside any lock), so those REF=
     keep the warning.
-  - **Item 68 (fixed on `bugfix/s20-shared-struct-ref-input`, stacked on item 65, not merged):** a CONFIGURATION
+  - **Item 68 merged (#368, `6148df4`):** a CONFIGURATION
     global given straight to a `REFERENCE TO` input failed g++ (`ref_bind` of the copy `with_lock` returns):
     `f(r := s)`, `f(ri := s.inner)`, `f(ri := s.arr[i])`, scalar `f(rn := gn)`, FUNCTION/METHOD and library FB/METHOD
     inputs, named or positional. `referenceInputArgument` (`codegen.ts`) now emits `iec_shared_ref<R>(storage, *G)`,
