@@ -121,12 +121,20 @@ This file is the summary; that file is the detail.
     `tests/cli/cli-s20-severity.test.ts`, and the matrix `tests/cli/cli-s20-selection-matrix.test.ts` (below).
     Limit: a library STRUCT's STRING member with no length recorded is taken as 254 (default mode). Not fixed:
     `SEL(g, pai, ADR(ai))^[1]` (POINTER TO an inline ARRAY) is refused "A dereference of a call result needs a
-    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predate item 7: `ADR(x) + n` beside a pointer is
-    refused "mixes __XWORD and POINTER TO DINT"; `po := r + 0` (r REF_TO) passes and fails g++ (no `operator+`);
-    `pi := pp^` (pp POINTER TO POINTER TO DINT, pi POINTER TO INT) gets no diagnostic; `SEL(TRUE, FS(ADR(s2)),
+    POINTER TO or REF_TO a named type" (the access check needs a named ARRAY type). Open, predates item 7 (items
+    26's three are below): `SEL(TRUE, FS(ADR(s2)),
     ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO STRING and POINTER TO
     STRING(254)" and "Argument of 'SEL' is __XWORD where the others are STRING": a call's STRING pointee has no
     length).
+  - **Item 26 (fixed on `bugfix/s20-pointer-arith-conversions`, not merged):** (1) `+ - * / MOD **` with a
+    REF_TO operand (`r`, `REF(x)`, a member, alias, call result, `rr^`) failed g++ (`IEC_REF_TO` has no arithmetic;
+    IEC has none on references): now one error, "There is no arithmetic on a REF_TO; use a POINTER TO and ADR(...)
+    …" (`refuseReferenceArithmetic`; store, SEL/MUX and argument checks add none). (2) `pi := pp^` (a dereferenced
+    POINTER TO DINT into a POINTER TO INT) is checked as `pi := pd`: warning, --strict error
+    (`dereferencedPointerPointee`). (3) `ADR(x) ± n` beside a pointer in SEL/MUX is `ADR(x)` (`adrOffsetCall`), so it
+    builds; `ADR(i) + 4`, `ADR(x) + xw`, `ADD(ADR(x), 4)` stay refused. Corpus: no change. Tests
+    `tests/semantic/s20-pointer-arith-conversions.test.ts`, `tests/integration/s20-pointer-arith-conversions-e2e.test.ts`.
+    Left (found, not fixed, all fail g++): `p * 2` (POINTER TO), `-r`, `r > r2` (REF_TO ordering).
   - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
     3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
     through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
