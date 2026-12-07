@@ -272,6 +272,19 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
+  - **Item 71 (fixed on `bugfix/s20-address-instance-operands`, not merged):** a SEL/MUX/MAX/MIN/LIMIT whose
+    ADR operands became integers, compared with an address or pointer, now compares both sides as LWORD
+    (`selectsAddressBits` in `markAddressComparison`). Refused (`type-checker.ts`): an FB instance given to a
+    non-pointer elementary input of a FUNCTION, FB or METHOD (`refuseInstanceArguments`, hint `ADR(o)` for a
+    64-bit input under pointer_to); an ARRAY argument of MAX/MIN/LIMIT/arithmetic/bitwise/shift/math standard
+    functions the constraint check missed (`THIS.a1`), SEL/MUX of an ARRAY beside a value or an inline ARRAY of
+    other bounds or element (`refuseArrayArguments`); an ARRAY operand of `+ - * / MOD ** AND OR XOR` and unary
+    `- + NOT` (`refuseArrayOperand`); named ARRAY types now count as ARRAYs in `uncomparableOperand` (so `an = an2`
+    is refused too). Tests `tests/semantic/s20-address-instance-operands.test.ts`,
+    `tests/integration/s20-address-instance-operands-e2e.test.ts`. Left: SEL of a named ARRAY type beside an
+    inline ARRAY of other bounds is not judged; user FUNCTION inputs have no general argument type check, so a
+    STRUCT given to an elementary input (`Fl(x := s)`) and any mismatch at a STRUCT or FB input (`Fc(x := i)`,
+    `Fst(x := o)`) still reach g++ unrefused.
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
