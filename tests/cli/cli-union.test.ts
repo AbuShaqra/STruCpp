@@ -53,14 +53,15 @@ u.d := 1;
 END_PROGRAM
 `;
 
+// End_Union qualified, and no bare read of a variable named like an enumerator (that warns)
 const NAMES_SOURCE = `TYPE
   union : STRUCT x : INT; END_STRUCT;
   E : (Union, End_Union);
   T1 : Union;
 END_TYPE
 PROGRAM Main
-VAR union : INT; end_union : INT; s : T1; e : E := End_Union; END_VAR
-union := end_union + s.x;
+VAR union : INT; end_union : INT; s : T1; e : E := E#End_Union; END_VAR
+union := s.x; end_union := s.x;
 END_PROGRAM
 `;
 

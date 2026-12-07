@@ -40,7 +40,7 @@ VAR_OUTPUT o : DINT; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR
-  a : TA; b : TB; c : TC; d : TD; t : TN; s : SS;
+  va : TA; vb : TB; vc : TC; d : TD; t : TN; s : SS;
   l : ARRAY[E2#A..E2#B] OF INT;
   l2 : ARRAY[0..HI, EV#X..EV#Y] OF INT;
   l3 : ARRAY[-HI..HI] OF INT;
@@ -49,16 +49,16 @@ VAR
   n1, n2, n3, n4, n5, n6, n7, n8, n9 : DINT;
 END_VAR
 VAR_EXTERNAL ga : ARRAY[0..DOUBLE] OF INT; END_VAR
-  n1 := UPPER_BOUND(a, 1) * 10 + UPPER_BOUND(b, 1);
-  c[DOUBLE, 1] := 61;
-  n2 := c[6, 1];
+  n1 := UPPER_BOUND(va, 1) * 10 + UPPER_BOUND(vb, 1);
+  vc[DOUBLE, 1] := 61;
+  n2 := vc[6, 1];
   n3 := LOWER_BOUND(d, 1) * 10 + UPPER_BOUND(d, 1);
   n4 := UPPER_BOUND(s.f, 1) * 10 + UPPER_BOUND(s.g, 1);
   l2[HI, 5] := 35;
   n5 := UPPER_BOUND(l, 1) * 100 + l2[3, 5];
   n6 := LOWER_BOUND(l3, 1) + UPPER_BOUND(ga, 1) * 10;
-  a[HI] := 7; l[TO_INT(E2#B)] := 8;
-  n7 := Size(a) + a[3] + l[1];
+  va[HI] := 7; l[TO_INT(E2#B)] := 8;
+  n7 := Size(va) + va[3] + l[1];
   fb();
   n8 := fb.o;
   n9 := UPPER_BOUND(t, 1) + UPPER_BOUND(l4, 1);

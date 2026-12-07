@@ -31,8 +31,8 @@ describe("initial value of an enumeration variable", () => {
     ["e : E2 := 'x';", "Cannot assign STRING to E2"],
     ["e : E2 := E2#Z;", "'Z' is not a value of enumeration E2"],
     ["e : E2 := E2.Z;", "'Z' is not a value of enumeration E2"],
-    ["a : ARRAY[0..1] OF E2 := [E2#A, E3#C];", "Cannot assign E3 to E2"],
-    ["a : ARRAY[0..1] OF E2 := [A, 1];", "Cannot assign INT to E2"],
+    ["ar : ARRAY[0..1] OF E2 := [E2#A, E3#C];", "Cannot assign E3 to E2"],
+    ["ar : ARRAY[0..1] OF E2 := [A, 1];", "Cannot assign INT to E2"],
     ["s : S1 := (e := E3#C);", "Cannot assign E3 to E2"],
     ["s : S1 := (e := 3, n := 1);", "Cannot assign INT to E2"],
   ])("refuses %s", (decl, message) => {
@@ -60,7 +60,7 @@ PROGRAM Main END_PROGRAM
   it("accepts a value of the enumeration", () => {
     const decls = `v1 : E2 := E2#B; v2 : E2 := B; v3 : E2 := E2.B; v4 : E3 := B;
       v5 : E2 := A; v6 : E2A := E2#B; v7 : E2A := B;
-      a : ARRAY[0..1] OF E2 := [A, B]; a2 : ARRAY[0..1] OF E2 := [E2#A, E2.B];
+      ar : ARRAY[0..1] OF E2 := [A, B]; a2 : ARRAY[0..1] OF E2 := [E2#A, E2.B];
       s : S1 := (e := B, n := 2); s2 : S1 := (e := E2#B);
       as : ARRAY[0..1] OF S1 := [(e := A), (e := E2#B)];
       i : INT := 5;`;
