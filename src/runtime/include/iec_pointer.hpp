@@ -114,9 +114,10 @@ template<typename T> class IEC_REFERENCE_TO;
 template<typename T> class IEC_Ptr;
 
 /**
- * Marks the target of a REFERENCE TO as a variable C++ holds as its raw T, not
- * in an IECVar<T> (a subrange's): `IEC_REFERENCE_TO<IEC_RAW<SRT>>` binds the
- * `SRT` variable itself. Never instantiated.
+ * Marks the target of a REFERENCE TO or REF_TO as a variable C++ holds as its
+ * raw T, not in an IECVar<T> (a subrange's): `IEC_REFERENCE_TO<IEC_RAW<SRT>>`
+ * binds, and `IEC_REF_TO<IEC_RAW<SRT>>` points at, the `SRT` variable itself.
+ * Never instantiated.
  */
 template<typename T> struct IEC_RAW;
 
@@ -167,7 +168,7 @@ template<typename U> struct ref_target<IEC_REFERENCE_TO<U>> { using type = IEC_R
 template<typename U> struct ref_target<IEC_Ptr<U>> { using type = IEC_Ptr<U>; };
 template<typename U> struct ref_target<IEC_RAW<U>> { using type = U; };
 
-/** The value a REFERENCE TO T reads and writes: T, or U for IEC_RAW<U>. */
+/** The value a REFERENCE TO or REF_TO T reads and writes: T, or U for IEC_RAW<U>. */
 template<typename T> struct ref_value { using type = T; };
 template<typename U> struct ref_value<IEC_RAW<U>> { using type = U; };
 
@@ -183,13 +184,18 @@ template<typename U> struct is_reference_to<IEC_REFERENCE_TO<U>> : std::true_typ
  * Note: References themselves are NOT forceable.
  * Writes through references land in the target, as any write does.
  *
- * @tparam T The underlying value type (e.g., INT_t, REAL_t)
+ * @tparam T The underlying value type (e.g., INT_t, REAL_t), or IEC_RAW<U>
+ *           for a variable C++ holds as its raw U, as a subrange is
  */
 template<typename T>
 class IEC_REF_TO {
 public:
-    using value_type = T;
-    /** What the reference points at: IECVar<T>, or T itself for a reference or pointer. */
+    /** The value read and written through the reference (U for IEC_RAW<U>). */
+    using value_type = typename detail::ref_value<T>::type;
+    /**
+     * What the reference points at: IECVar<T>, T itself for a reference or
+     * pointer, or the raw U of IEC_RAW<U>.
+     */
     using target_type = typename detail::ref_target<T>::type;
     using pointer_type = target_type*;
 
@@ -866,6 +872,15 @@ inline IEC_ULINT MEMCPY(const D& dest, const S& src, std::size_t n) {
     std::memcpy(reinterpret_cast<void*>(d),
                 reinterpret_cast<const void*>(detail::mem_address(src, 0)), n);
     return IEC_ULINT(static_cast<ULINT_t>(d));
+}
+
+/**
+ * REF() of a variable held as its raw number (a subrange's): points at the
+ * variable itself, through IEC_RAW.
+ */
+template<typename T, typename std::enable_if<std::is_arithmetic<T>::value, int>::type = 0>
+inline IEC_REF_TO<IEC_RAW<T>> REF(T& var) noexcept {
+    return IEC_REF_TO<IEC_RAW<T>>(&var);
 }
 
 /**

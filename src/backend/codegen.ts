@@ -1040,7 +1040,11 @@ export class CodeGenerator {
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
 
-  /** Whether a REF= or REF() of the unit names a CONFIGURATION global (see bindsSharedGlobals). */
+  /**
+   * Whether a REF= or REF() of the unit names a CONFIGURATION global (see
+   * bindsSharedGlobals), or the unit is a library (emitChunkMarkers): a
+   * library's references may be bound by any program, so are always lock-capable.
+   */
   private unitBindsSharedGlobals = false;
 
   /** UPPER(names) of the current PROGRAM's VAR_EXTERNAL globals whose type is
@@ -1075,6 +1079,8 @@ export class CodeGenerator {
   private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
   private pointeeBinding = new Set<VariableExpression>();
+  /** Aliased in-out references being rendered (see renderAliasedReference). */
+  private aliasedReferenceBinding = new Set<VariableExpression>();
 
   /** Store AST for looking up program bodies when using project model */
   protected ast?: CompilationUnit;
@@ -2249,8 +2255,7 @@ export class CodeGenerator {
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
-        !typeRef.arrayDimensions &&
-          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
+        !typeRef.arrayDimensions && this.heldAsSubrange(typeRef.name),
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -2692,7 +2697,8 @@ export class CodeGenerator {
     this.codegenErrors = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
-    this.unitBindsSharedGlobals = bindsSharedGlobals(ast);
+    this.unitBindsSharedGlobals =
+      this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
@@ -3078,6 +3084,7 @@ export class CodeGenerator {
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
       callToCpp: (call): string => this.generateExpression(call),
+      isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
         [...this.libraryTypeNames].filter(
           (n) =>
@@ -6844,6 +6851,38 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /**
+   * A subrange TYPE, this unit's or a library's, through aliases: C++ holds
+   * its variables as the raw number. A library subrange is one its archive
+   * records a `subrangeLow` for.
+   */
+  private heldAsSubrange(name: string): boolean {
+    if (this.subrangeTypeOf({ name }) !== undefined) return true;
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def !== undefined) {
+        if (
+          def.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          (def.referenceKind ?? "none") !== "none"
+        ) {
+          return false;
+        }
+        upper = def.name.toUpperCase();
+        continue;
+      }
+      if (this.librarySubrangeLows.has(upper)) return true;
+      const base = this.libraryAliasBases.get(upper);
+      if (base === undefined || base === upper) return false;
+      upper = base;
+    }
+    return false;
+  }
+
   /** The subrange TYPE a declared type is, through aliases; undefined for any other. */
   private subrangeTypeOf(
     type: TypeShape | undefined,
@@ -6863,9 +6902,13 @@ export class CodeGenerator {
       );
       if (decl === undefined) return undefined;
       if (decl.definition.kind === "SubrangeDefinition") return decl;
+      // A REFERENCE TO alias stores into its target; a REF_TO / POINTER TO one does not
       if (
         decl.definition.kind !== "TypeReference" ||
-        decl.definition.arrayDimensions !== undefined
+        decl.definition.arrayDimensions !== undefined ||
+        (decl.definition.referenceKind ?? "none") === "ref_to" ||
+        decl.definition.referenceKind === "pointer_to" ||
+        (decl.definition.referenceChain?.length ?? 1) > 1
       ) {
         return undefined;
       }
@@ -8814,9 +8857,10 @@ export class CodeGenerator {
       e.kind === "VariableExpression" && e.unionMember === true;
     const rendersBound = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
-      !e.isDereference &&
-      (this.programExternals.has(e.name.toUpperCase()) ||
-        this.scopeRefKind(e.name.toUpperCase()) === "reference_to");
+      (e.inOutReference === true ||
+        (!e.isDereference &&
+          (this.programExternals.has(e.name.toUpperCase()) ||
+            this.scopeRefKind(e.name.toUpperCase()) === "reference_to")));
     // An output into a property is written through its setter after the call
     const isProperty = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
@@ -8829,6 +8873,8 @@ export class CodeGenerator {
         (a) =>
           a.inOutCopy === true ||
           a.inOutBindsTarget === true ||
+          (a.value.kind === "VariableExpression" &&
+            a.value.inOutReference === true) ||
           (a.isOutput && isProperty(a.value)),
       ) && call.kind === "FunctionCallExpression"
         ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
@@ -10167,6 +10213,13 @@ export class CodeGenerator {
         this.pointeeBinding.delete(expr);
       }
     }
+    // A REFERENCE TO given to an in-out REFERENCE TO: the reference itself
+    if (
+      expr.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(expr)
+    ) {
+      return this.renderAliasedReference(expr);
+    }
     // Bound by reference to a VAR_IN_OUT of a method or function call.
     if (this.inOutBindExprs.has(expr)) return this.renderInOutBound(expr);
     const selfProperty = this.selfPropertyAccess(expr);
@@ -10694,7 +10747,7 @@ export class CodeGenerator {
    * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
    * holds): each access through it takes that global's lock. A VAR_EXTERNAL
    * one always; a local, member or VAR_IN_OUT one when the unit binds a
-   * reference into a CONFIGURATION global (bindsSharedGlobals).
+   * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
    */
   private isLockedSharedReference(upper: string): boolean {
     if (
@@ -16459,6 +16512,12 @@ export class CodeGenerator {
    */
   private renderInOutBound(value: VariableExpression): string {
     const upper = value.name.toUpperCase();
+    if (
+      value.inOutReference === true &&
+      !this.aliasedReferenceBinding.has(value)
+    ) {
+      return this.renderAliasedReference(value);
+    }
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
       // A REFERENCE TO global: the object it is bound to, as for a local
@@ -16493,6 +16552,33 @@ export class CodeGenerator {
     const rendered = this.generateLvalue(value);
     if (saved) this.inOutBindExprs.add(value);
     return rendered;
+  }
+
+  /**
+   * A REFERENCE TO bound to an in-out REFERENCE TO of its type
+   * (VariableExpression.inOutReference): the reference object itself; a
+   * shared global's canonical storage, unlocked as in renderInOutBound.
+   */
+  private renderAliasedReference(value: VariableExpression): string {
+    const upper = value.name.toUpperCase();
+    const saved = this.keepReferenceWrapper;
+    const bound = this.inOutBindExprs.delete(value);
+    this.keepReferenceWrapper = true;
+    this.aliasedReferenceBinding.add(value);
+    try {
+      if (this.programExternals.has(upper)) {
+        return this.renderAccessTail(
+          `${this.externalPointer(value.name)}->value`,
+          value,
+          upper,
+        );
+      }
+      return this.generateExpression(value);
+    } finally {
+      this.keepReferenceWrapper = saved;
+      this.aliasedReferenceBinding.delete(value);
+      if (bound) this.inOutBindExprs.add(value);
+    }
   }
 
   /**
