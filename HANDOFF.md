@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `6148df4` (S20 item 68, #368); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fee2626` (S20 item 66, #370); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -277,7 +277,7 @@ This file is the summary; that file is the detail.
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
     POINTER TO/REF_TO and other FB/STRUCT types are refused; library METHOD REFERENCE TO in-outs are now checked.
     Tests `tests/semantic/s20-inout-ref-arg.test.ts`, `tests/integration/s20-inout-ref-arg-e2e.test.ts`.
-  - **Item 66 (fixed on `bugfix/s20-pointer-inout-ref-arg`, not merged):** a VAR_IN_OUT `POINTER TO T` given a
+  - **Item 66 merged (#370, `fee2626`):** a VAR_IN_OUT `POINTER TO T` given a
     `REFERENCE TO T` (or a `T`) only warned and copied the target's value into the pointer. `checkPointerInOut`
     (`type-checker.ts`, beside `checkReferenceInOut`) now refuses, for `POINTER TO`/`REF_TO` in-outs with both types
     known: a `REFERENCE TO`, a variable of a type that is no address-width integer, a pointer to another type not
