@@ -4494,6 +4494,15 @@ export class TypeChecker {
         currentTypeName = result.name;
         currentType = this.resolveNamedType(result.name);
         start = 1;
+      } else if (
+        first?.kind === "dereference" &&
+        result !== undefined &&
+        this.inlineArrayPointeeIndexed(result, expr.accessChain[1])
+      ) {
+        // `SEL(g, pai, ADR(ai))^[1]`: one subscript over every inline dimension
+        currentTypeName = result.elementTypeName!;
+        currentType = this.resolveNamedType(currentTypeName);
+        start = 2;
       } else {
         return refuse(
           first?.kind === "subscript"
@@ -4587,6 +4596,26 @@ export class TypeChecker {
   ): boolean {
     const type = this.callResultType(call, scope);
     return type !== undefined && type.referenceKind !== "none";
+  }
+
+  /**
+   * A one-level POINTER TO / REF_TO an inline ARRAY of a plain element,
+   * followed by one subscript with an index per dimension.
+   */
+  private inlineArrayPointeeIndexed(
+    result: AccessType,
+    next: AccessStep | undefined,
+  ): boolean {
+    return (
+      (result.referenceKind === "pointer_to" ||
+        result.referenceKind === "ref_to") &&
+      (result.referenceChain?.length ?? 1) === 1 &&
+      result.arrayDimensions !== undefined &&
+      result.elementTypeName !== undefined &&
+      result.elementReferenceChain === undefined &&
+      next?.kind === "subscript" &&
+      next.indices.length === result.arrayDimensions.length
+    );
   }
 
   /**
@@ -6619,6 +6648,19 @@ export class TypeChecker {
     return kind === "pointer_to" || kind === "ref_to";
   }
 
+  /** A call whose declared result is a POINTER TO or REF_TO (typed as its target). */
+  private callReturnsPointer(e: Expression, scope: Scope): boolean {
+    const v = unparenthesized(e);
+    if (
+      v.kind !== "FunctionCallExpression" &&
+      v.kind !== "MethodCallExpression"
+    ) {
+      return false;
+    }
+    const kind = this.callResultType(v, scope)?.referenceKind;
+    return kind === "pointer_to" || kind === "ref_to";
+  }
+
   /** STRING or WSTRING when the type is one of them (any length, through aliases). */
   private stringKindOf(
     t: IECType | undefined,
@@ -6705,7 +6747,8 @@ export class TypeChecker {
       .filter((a) => !a.isOutput);
     // A POINTER TO STRING read is typed as its target: left unchecked.
     const types = args.map((a) =>
-      this.isReferenceValue(a.value, scope)
+      this.isReferenceValue(a.value, scope) ||
+      this.callReturnsPointer(a.value, scope)
         ? undefined
         : (a.value.resolvedType ?? this.accessedElementaryType(a.value, scope)),
     );
@@ -23353,7 +23396,14 @@ export class TypeChecker {
   ): string | undefined {
     let inner = value;
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
-    if (legacy === undefined && inner.kind === "VariableExpression") {
+    // A user FUNCTION's result has its declared type, a STRING's length included
+    const declaredCall =
+      inner.kind === "FunctionCallExpression" &&
+      !isAdrCall(inner, this.findUserFunction("ADR") !== undefined);
+    if (
+      legacy === undefined &&
+      (inner.kind === "VariableExpression" || declaredCall)
+    ) {
       const key = this.selectionKey(inner, scope);
       if (key !== undefined) {
         // A REFERENCE TO a pointer is used as the pointer
