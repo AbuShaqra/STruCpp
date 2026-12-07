@@ -8984,7 +8984,10 @@ export class SemanticAnalyzer {
       );
     }
     this.refuseTestAddressOperator(testFile, sourceSymbolTables);
-    const typeScope = this.buildTestTypeScope(testFile);
+    const typeScope = this.buildTestConfigurationScope(
+      this.buildTestTypeScope(testFile),
+      sourceAst,
+    );
 
     // Validate type references in SETUP and TEST var blocks
     if (testFile.setup) {
@@ -9014,6 +9017,10 @@ export class SemanticAnalyzer {
         sourceAst,
       );
       this.walkTestStatementsForUndeclaredVars(testFile.setup.body, setupScope);
+      this.validateStatementsForConstantAssignment(
+        testFile.setup.body as Statement[],
+        setupScope,
+      );
       this.checkTestMemberAccess(testFile.setup.body, setupScope, sourceAst);
     }
 
@@ -9021,6 +9028,10 @@ export class SemanticAnalyzer {
     if (testFile.teardown) {
       this.walkTestStatementsForUndeclaredVars(
         testFile.teardown.body,
+        setupScope,
+      );
+      this.validateStatementsForConstantAssignment(
+        testFile.teardown.body as Statement[],
         setupScope,
       );
       this.checkTestMemberAccess(testFile.teardown.body, setupScope, sourceAst);
@@ -9145,6 +9156,11 @@ export class SemanticAnalyzer {
       const testScope = this.buildTestScope(tc.varBlocks, setupScope);
       this.checkTestInitialValueNames(tc.varBlocks, testScope, sourceAst);
       this.walkTestStatementsForUndeclaredVars(tc.body, testScope);
+      // A CONSTANT global, of a list or a CONFIGURATION, is not written
+      this.validateStatementsForConstantAssignment(
+        tc.body as Statement[],
+        testScope,
+      );
       this.checkTestMemberAccess(
         tc.body,
         testScope,
@@ -9790,6 +9806,50 @@ export class SemanticAnalyzer {
         resolvedType,
       });
       this.testTypeNames.add(typeDecl.name.toUpperCase());
+    }
+    return scope;
+  }
+
+  /**
+   * The CONFIGURATION (and RESOURCE) VAR_GLOBALs of the sources, which a TEST,
+   * SETUP or TEARDOWN names as a top-level global; a test variable hides one.
+   * One global per name across configurations, as codegen emits it.
+   */
+  private buildTestConfigurationScope(
+    parent: Scope,
+    sourceAst: CompilationUnit | undefined,
+  ): Scope {
+    const scope = new Scope("testConfiguration", parent);
+    for (const config of sourceAst?.configurations ?? []) {
+      for (const block of config.varBlocks) {
+        if (block.blockType !== "VAR_GLOBAL") continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            if (scope.lookupLocal(name) !== undefined) continue;
+            // A file-level global of the name is the one a VAR_EXTERNAL reaches
+            const kind = this.symbolTables.globalScope.lookup(name)?.kind;
+            if (kind === "variable" || kind === "constant") continue;
+            const type = this.resolveVarType(decl.type.name);
+            scope.define(
+              block.isConstant
+                ? { name, kind: "constant", declaration: decl, type }
+                : {
+                    name,
+                    kind: "variable",
+                    declaration: decl,
+                    type,
+                    isInput: false,
+                    isOutput: false,
+                    isInOut: false,
+                    isExternal: false,
+                    isGlobal: true,
+                    isRetain: block.isRetain,
+                    address: decl.address,
+                  },
+            );
+          }
+        }
+      }
     }
     return scope;
   }
