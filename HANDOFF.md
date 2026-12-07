@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `1f5fd60` (S20 item 61, #358); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `5e3af63` (S20 item 62, #360); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -266,7 +266,7 @@ This file is the summary; that file is the detail.
     builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
     `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
     instance and its comparisons, like `fb = fb2`, still fail g++ (item 62).
-  - **Item 62 (fixed on `bugfix/s20-this-instance-operands`, not merged):** `xw := THIS`/`lw := THIS` and THIS in
+  - **Item 62 merged (#360, `5e3af63`):** `xw := THIS`/`lw := THIS` and THIS in
     MAX/MIN/LIMIT/SEL/MUX now build as `ADR(THIS)`; refused: `o = o2`/`o = 0`/`EQ(o, o2)` of an FB instance (hint
     `ADR(o) = ADR(o2)`), `a1 = a2` of ARRAYs, SEL/MUX of an instance beside a value, and under `iec-3` a compared,
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
