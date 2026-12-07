@@ -343,8 +343,14 @@ This file is the summary; that file is the detail.
     `docs/ARCHITECTURE.md`. Test `s20-shared-ref-lock-gaps-e2e.test.ts` (6 cases; two tasks under ThreadSanitizer:
     "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
     of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
-    related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
-    its local references.
+    related); a library compiled on its own: item 60.
+  - **Item 60 (fixed on `bugfix/s20-library-ref-locks`, not merged):** a library FB's local, member, input and
+    VAR_IN_OUT `REFERENCE TO`s now always use `iec_ref_lock` (decision "always lock-capable", user, 2026-12-07):
+    a library compile (`emitChunkMarkers`) sets `unitBindsSharedGlobals` in `codegen.ts`. An unlocked reference costs
+    a null check; non-threaded behaviour is unchanged. The bundled `.stlib`s are byte-identical (none has such a
+    reference), so no `formatVersion` bump; an archive built by an older compiler stays unlocked. Test:
+    `tests/integration/s20-library-ref-locks-e2e.test.ts` (base: 3 TSan races). Open, pre-existing: `f(r := s)`, a
+    shared STRUCT global straight into an FB's `REFERENCE TO` input, emits `ref_bind(S->with_lock(...))`, which fails g++.
   - **Item 53 merged (#352, `1f78879`):** `s.arr[s2.a]` took S2's lock inside S's;
     two tasks doing it both ways deadlocked (reproduced: hang, TSan lock-order-inversion). An index of a composite
     shared global that reads another composite global or a shared reference is now read into `__gri_` before the

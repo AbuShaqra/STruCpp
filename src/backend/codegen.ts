@@ -1007,7 +1007,11 @@ export class CodeGenerator {
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
 
-  /** Whether a REF= or REF() of the unit names a CONFIGURATION global (see bindsSharedGlobals). */
+  /**
+   * Whether a REF= or REF() of the unit names a CONFIGURATION global (see
+   * bindsSharedGlobals), or the unit is a library (emitChunkMarkers): a
+   * library's references may be bound by any program, so are always lock-capable.
+   */
   private unitBindsSharedGlobals = false;
 
   /** UPPER(names) of the current PROGRAM's VAR_EXTERNAL globals whose type is
@@ -2661,7 +2665,8 @@ export class CodeGenerator {
     this.codegenErrors = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
-    this.unitBindsSharedGlobals = bindsSharedGlobals(ast);
+    this.unitBindsSharedGlobals =
+      this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
@@ -10673,7 +10678,7 @@ export class CodeGenerator {
    * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
    * holds): each access through it takes that global's lock. A VAR_EXTERNAL
    * one always; a local, member or VAR_IN_OUT one when the unit binds a
-   * reference into a CONFIGURATION global (bindsSharedGlobals).
+   * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
    */
   private isLockedSharedReference(upper: string): boolean {
     if (
