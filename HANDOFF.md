@@ -340,10 +340,13 @@ This file is the summary; that file is the detail.
     of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
     related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
     its local references.
-  - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
-    takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
-    doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
-    shared reference's target; a plain composite global needs the same.
+  - **Item 53 (fixed on `bugfix/s20-index-lock-order`, not merged):** `s.arr[s2.a]` took S2's lock inside S's;
+    two tasks doing it both ways deadlocked (reproduced: hang, TSan lock-order-inversion). An index of a composite
+    shared global that reads another composite global or a shared reference is now read into `__gri_` before the
+    target's lock (`sharedIndicesUnderLock`, `indexTakesOtherLock`; a condition's in a lambda, composite read in
+    `generateVariableExpression`), `src/backend/codegen.ts`. Target-only and scalar-global indices unchanged.
+    Test `tests/integration/s20-index-lock-order-e2e.test.ts`. **Left:** a user function index reaching a global
+    inside its body (no argument naming it) still runs under the target's lock.
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
