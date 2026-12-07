@@ -260,9 +260,12 @@ This file is the summary; that file is the detail.
     pointer was already refused on development. Test `tests/integration/s20-pointer-compare-calls-e2e.test.ts`.
     Found doing it (predates it): codegen writes `THIS` as `(*this)`, so `THIS <> 0` or `THIS = p` fails g++ too
     (item 58).
-  - **Item 58 (open, found by item 47's work; predates it):** codegen writes `THIS` as `(*this)`, so `THIS <> 0`,
-    `THIS = p` and any other comparison of `THIS` fails g++ ("no match for 'operator!='"). Item 47 refuses only
-    `THIS` beside a REAL, STRING or BOOL.
+  - **Item 58 (fixed on `bugfix/s20-this-compare`, not merged):** `THIS <> 0`, `THIS = p`, `EQ(THIS, p)` and
+    every other comparison of a bare `THIS` failed g++ (emitted `(*this)`). `src/semantic/type-checker.ts` now
+    rewrites such an operand to `ADR(THIS)` in place (`thisOperandAsAddress`, split from `thisAsAddress`), so it
+    builds and is refused like any address operand. Test `tests/integration/s20-this-compare-e2e.test.ts`. Left:
+    `xw := THIS` / `lw := THIS` (an `__XWORD`/LWORD target) still emit `(*this)`; under `iec-3` THIS stays an
+    instance and its comparisons, like `fb = fb2`, still fail g++.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
