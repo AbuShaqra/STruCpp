@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `db3798f` (S20 item 51, #340); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `331f1b0` (S20 item 52, #342); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -314,7 +314,7 @@ This file is the summary; that file is the detail.
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
     threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
     ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
-  - **Item 52 (fixed on `bugfix/s20-shared-ref-lock-gaps`, not merged):** the gaps item 39 left in the
+  - **Item 52 merged (#342, `331f1b0`):** the gaps item 39 left in the
     shared-reference lock (`codegen.ts` unless named). (1) A local, FB-member or FB-input/VAR_IN_OUT `REFERENCE TO`
     bound into a shared global kept the lock but its accesses did not take it: `isLockedSharedReference` now also
     covers them when the unit binds a reference into a CONFIGURATION global (`bindsSharedGlobals`, a REF=/REF()
