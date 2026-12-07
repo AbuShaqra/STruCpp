@@ -170,6 +170,7 @@ import {
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
+import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
   isUntypedIntegerConstant,
   untypedNotCpp,
@@ -2870,6 +2871,7 @@ export class CodeGenerator {
       }
     }
 
+    this.enumInitialNames = enumeratorInitialNames(ast);
     // Build set of known struct/UDT types and enum member maps
     const enumDescriptors: Array<{ name: string; members: string[] }> = [];
     for (const td of ast.types) {
@@ -10818,16 +10820,16 @@ export class CodeGenerator {
     // Only qualify if the name is NOT a declared variable in the current scope
     // (a local variable named RED should not be rewritten as Color::RED),
     // except in an initial value naming a variable of that enumeration, or
-    // that is the whole initial value of a variable of an enumeration with
-    // that value: there it names the enumerator. Never an ADR/REF operand,
-    // nor the return variable of the POU being generated.
+    // at a position there expecting an enumeration with that value
+    // (enumeratorInitialNames): there it names the enumerator. Never an
+    // ADR/REF operand, nor the return variable of the POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
       this.addressOperandDepth === 0 &&
       (!this.currentScopeVarTypes.has(nameUpper) ||
         (this.initializerDepth > 0 &&
-          (expr === this.enumInitialValue ||
+          (this.enumInitialNames.has(expr) ||
             this.isVariableOfItsEnum(nameUpper)))) &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true &&
@@ -18218,21 +18220,10 @@ export class CodeGenerator {
     stTypeName: string | undefined,
   ): string {
     this.initializerDepth++;
-    const outerEnumValue = this.enumInitialValue;
-    this.enumInitialValue =
-      value.kind === "VariableExpression" &&
-      stTypeName !== undefined &&
-      (this.enumTypeMembers
-        .get(stTypeName.toUpperCase())
-        ?.has(value.name.toUpperCase()) ??
-        false)
-        ? value
-        : undefined;
     try {
       return this.generateInitializerBody(value, cppType, stTypeName);
     } finally {
       this.initializerDepth--;
-      this.enumInitialValue = outerEnumValue;
     }
   }
 
@@ -18260,11 +18251,8 @@ export class CodeGenerator {
   /** Initial values being generated (generateInitializer): not a body. */
   private initializerDepth = 0;
 
-  /**
-   * The bare name that is the whole initial value being generated, when the
-   * declared type is an enumeration (or alias) with that value: the enumerator.
-   */
-  private enumInitialValue: Expression | undefined;
+  /** Bare names of initial values at a position expecting an enumeration with that value. */
+  private enumInitialNames: ReadonlySet<Expression> = new Set();
 
   private generateInitializerBody(
     value: Expression,

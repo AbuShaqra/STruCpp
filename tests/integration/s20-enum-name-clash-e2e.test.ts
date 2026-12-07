@@ -184,3 +184,81 @@ int main() {
     });
   });
 });
+
+// An ARRAY element, a STRUCT field, an operand of SEL/MUX/MAX/MIN/LIMIT and a
+// TYPE default expecting the enumeration, beside BOOL variables b and c.
+const POSITION_VARS = `VAR b : BOOL := TRUE; c : BOOL := TRUE; x : BOOL := TRUE;
+  ae : ARRAY[0..1] OF E := [B, C]; s : S := (f := B); st : ST;
+  e1 : E := SEL(x, A, B); e2 : E := MAX(A, B); e3 : E := MIN(C, B);
+  e4 : E := MUX(1, A, C); e5 : E := LIMIT(A, B, C); END_VAR`;
+const POSITION_SUM = `TO_DINT(ae[0]) * 1000000 + TO_DINT(ae[1]) * 100000
+  + TO_DINT(s.f) * 10000 + TO_DINT(st.f) * 1000 + TO_DINT(e1) * 100
+  + TO_DINT(e2) * 10 + TO_DINT(e3) + TO_DINT(e4) + TO_DINT(e5)`;
+const POSITION_SOURCE = `TYPE E : (A, B, C); END_TYPE
+TYPE S : STRUCT f : E; g : INT; END_STRUCT END_TYPE
+TYPE ST : S := (f := B); END_TYPE
+FUNCTION F : DINT
+${POSITION_VARS}
+F := ${POSITION_SUM};
+END_FUNCTION
+FUNCTION_BLOCK FB
+${POSITION_VARS}
+VAR_OUTPUT r : DINT; END_VAR
+r := ${POSITION_SUM};
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FM
+METHOD M : DINT
+${POSITION_VARS}
+M := ${POSITION_SUM};
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+${POSITION_VARS}
+VAR inst : FB; mi : FM; rf : DINT; rm : DINT; rp : DINT; END_VAR
+rf := F();
+rm := mi.M();
+inst();
+rp := ${POSITION_SUM};
+END_PROGRAM`;
+
+describe.skipIf(!hasGpp)(
+  "S20 item 25: positions of an initial value expecting the enumeration",
+  () => {
+    let tempDir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "strucpp-s20-enumclash-pos-"),
+      );
+      pchPath = createPCH(tempDir);
+    });
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+    it("builds and gives the enumerators in FUNCTION, FUNCTION_BLOCK, METHOD and PROGRAM", () => {
+      const result = compile(POSITION_SOURCE, {
+        headerFileName: "generated.hpp",
+      });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_enum_name_clash_positions",
+        mainCode: `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::cout << m.RF.get() << " " << m.RM.get() << " " << m.INST.R.get() << " "
+              << m.RP.get() << std::endl;
+    return 0;
+}
+`,
+      });
+      // ae = [B, C], s.f = st.f = SEL = MAX = B, MIN = B, MUX = C, LIMIT = B:
+      // 1, 2, 1, 1, 1, 1 then 1 + 2 + 1.
+      expect(stdout).toBe("1211114 1211114 1211114 1211114");
+    });
+  },
+);

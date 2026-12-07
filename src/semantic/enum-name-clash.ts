@@ -8,6 +8,7 @@
 
 import type {
   Argument,
+  ArrayLiteralExpression,
   AssignmentStatement,
   CompilationUnit,
   Expression,
@@ -15,13 +16,151 @@ import type {
   RefAssignStatement,
   RefExpression,
   Statement,
+  StructInitializerExpression,
+  TypeDeclaration,
   TypeDefinition,
   TypeReference,
   VarBlock,
+  VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+
+/** SEL/MUX skip their selector; MAX/MIN/LIMIT pass every operand through. */
+const ENUM_PASSING_CALLS: ReadonlyMap<string, number> = new Map([
+  ["SEL", 1],
+  ["MUX", 1],
+  ["MAX", 0],
+  ["MIN", 0],
+  ["LIMIT", 0],
+]);
+
+/**
+ * The bare names of initial values (declarations and TYPE defaults) at a
+ * position whose expected type is an enumeration (or alias) with that value:
+ * the whole value, an element of an ARRAY OF it, a STRUCT field of it, an
+ * operand of SEL/MUX/MAX/MIN/LIMIT giving it. Each names the enumerator,
+ * whatever variable shares the name. Types of this compile only.
+ */
+export function enumeratorInitialNames(
+  ast: CompilationUnit,
+): Set<VariableExpression> {
+  const found = new Set<VariableExpression>();
+  const byName = new Map<string, TypeDeclaration>();
+  for (const td of ast.types) byName.set(td.name.toUpperCase(), td);
+
+  /** The definition `type` names through aliases, or an inline ARRAY's element. */
+  const shapeOf = (
+    type: TypeReference,
+  ):
+    | { members: Set<string> }
+    | { element: TypeReference }
+    | { fields: VarDeclaration[] }
+    | undefined => {
+    let current: TypeReference | undefined = type;
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      if ((current.referenceKind ?? "none") !== "none") return undefined;
+      if (current.arrayDimensions !== undefined) {
+        return current.elementTypeName === undefined
+          ? undefined
+          : {
+              element: {
+                kind: "TypeReference",
+                name: current.elementTypeName,
+                isReference: false,
+                referenceKind: "none",
+                sourceSpan: current.sourceSpan,
+              },
+            };
+      }
+      const def: TypeDefinition | undefined = byName.get(
+        current.name.toUpperCase(),
+      )?.definition;
+      switch (def?.kind) {
+        case "EnumDefinition":
+          return {
+            members: new Set(def.members.map((m) => m.name.toUpperCase())),
+          };
+        case "ArrayDefinition":
+          return { element: def.elementType };
+        case "StructDefinition":
+          return { fields: def.fields };
+        case "TypeReference":
+          current = def;
+          break;
+        default:
+          return undefined;
+      }
+    }
+    return undefined;
+  };
+
+  const mark = (value: Expression, type: TypeReference): void => {
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    const shape = shapeOf(type);
+    if (shape === undefined) return;
+    if ("members" in shape) {
+      if (value.kind === "VariableExpression") {
+        const v = value;
+        if (
+          v.typedLiteral !== true &&
+          !v.isDereference &&
+          v.fieldAccess.length === 0 &&
+          v.subscripts.length === 0 &&
+          (v.accessChain?.length ?? 0) === 0 &&
+          shape.members.has(v.name.toUpperCase())
+        ) {
+          found.add(v);
+        }
+      } else if (value.kind === "FunctionCallExpression") {
+        const skip = ENUM_PASSING_CALLS.get(value.functionName.toUpperCase());
+        if (skip === undefined) return;
+        value.arguments.forEach((arg, i) => {
+          if (arg.isOutput) return;
+          const named = arg.name?.toUpperCase();
+          if (named !== undefined ? named === "G" || named === "K" : i < skip) {
+            return;
+          }
+          mark(arg.value, type);
+        });
+      }
+    } else if ("element" in shape) {
+      if (value.kind !== "ArrayLiteralExpression") return;
+      const list: ArrayLiteralExpression = value;
+      for (const el of list.elements) mark(el, shape.element);
+      if (list.fillRest !== undefined) mark(list.fillRest, shape.element);
+    } else if (value.kind === "StructInitializerExpression") {
+      const init: StructInitializerExpression = value;
+      for (const el of init.elements) {
+        const upper = el.name.toUpperCase();
+        const field = shape.fields.find((f) =>
+          f.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (field !== undefined) mark(el.value, field.type);
+      }
+    }
+  };
+
+  walkAST(ast, (node) => {
+    if (node.kind === "VarDeclaration") {
+      const decl = node as VarDeclaration;
+      if (decl.initialValue !== undefined) mark(decl.initialValue, decl.type);
+    } else if (node.kind === "TypeDeclaration") {
+      const td = node as TypeDeclaration;
+      if (td.defaultValue !== undefined) {
+        mark(td.defaultValue, {
+          kind: "TypeReference",
+          name: td.name,
+          isReference: false,
+          referenceKind: "none",
+          sourceSpan: td.sourceSpan,
+        });
+      }
+    }
+  });
+  return found;
+}
 
 /** A name (upper-cased by the lexer) and the span its spelling is found in. */
 export interface SpelledName {
@@ -39,9 +178,9 @@ export interface EnumNameClash {
   member: SpelledName;
   /**
    * True where it means the enumerator: an initial value, with the variable
-   * of that enumeration or the name the whole initial value of a variable of
-   * that enumeration. Elsewhere (a statement, or a variable of another type
-   * inside a larger initial value) the variable.
+   * of that enumeration or the name at a position expecting that enumeration
+   * ({@link enumeratorInitialNames}). Elsewhere (a statement, or a variable of
+   * another type in any other position) the variable.
    */
   initialValue: boolean;
   span: SourceSpan;
@@ -77,6 +216,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
   }
   const hits: EnumNameClash[] = [];
   if (members.size === 0) return hits;
+  const enumerators = enumeratorInitialNames(ast);
 
   /** The enumeration a TYPE names, through aliases; undefined for anything else. */
   const enumOf = (type: TypeReference): string | undefined => {
@@ -123,7 +263,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     for (const block of own) {
       for (const decl of block.declarations) {
         if (decl.initialValue !== undefined) {
-          visit(decl.initialValue, vars, true, enumOf(decl.type));
+          visit(decl.initialValue, vars, true);
         }
       }
     }
@@ -136,7 +276,6 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     root: Expression | Statement,
     vars: Map<string, Variable>,
     initialValue: boolean,
-    expectedEnum?: string,
   ): void => {
     const variableOnly = new Set<Expression>();
     walkAST(root, (node) => {
@@ -188,8 +327,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
               initialValue:
                 initialValue &&
                 (variable.enumType === member.type.name.toUpperCase() ||
-                  (v === root &&
-                    expectedEnum === member.type.name.toUpperCase())),
+                  enumerators.has(v)),
               span: v.sourceSpan,
             });
           }

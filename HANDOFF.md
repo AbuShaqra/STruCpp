@@ -284,10 +284,13 @@ This file is the summary; that file is the detail.
     (the variable in a statement, the enumerator in an initial value) and now warns, an error under iec-3 /
     `--strict` (`src/semantic/enum-name-clash.ts`). Codegen: in every initial value a variable of that enumeration
     (or an alias) names the enumerator (FUNCTION/METHOD `IEC_TE E2 = E3;` failed g++; `FB() : E1(E2)` read an
-    unbuilt member), and so does a bare name that is the whole initial value of a variable of an enumeration (or
-    alias) with that value, whatever the other variable's type (`e1 : E := B` beside `b : BOOL` emitted
-    `IEC_ENUM_Var<E>(b)` and failed g++ in `std-function-forms-e2e`; `enumInitialValue` in `generateInitializer`,
-    the checker's `expectedEnum` in `enum-name-clash.ts`); elsewhere a variable of another type stays the variable,
+    unbuilt member), and so does a bare name at a position of an initial value (declaration or TYPE default) that
+    expects an enumeration (or alias) with that value, whatever the other variable's type: the whole value, an
+    ARRAY OF E element, a STRUCT field of type E, an operand of SEL/MUX (not the selector)/MAX/MIN/LIMIT giving E
+    (`enumeratorInitialNames` in `enum-name-clash.ts`, shared by codegen and the clash warning). `e1 : E := B`
+    beside `b : BOOL` had failed g++ in `std-function-forms-e2e`; compared with g++ against development, every
+    PROGRAM case and `TYPE ST : S := (f := B)` had regressed, and the FB/FUNCTION/METHOD cases, broken on
+    development too, now build. Elsewhere a variable of another type stays the variable,
     also in a PROGRAM (`m : INT := n + 1` beside `TN : (N, K)` gave 1), and so does an ADR/REF operand
     (`PE(&(TE::E2))` failed g++). `TO_DINT(e)` in arithmetic was a cascade of that. Tests
     `tests/semantic/s20-enum-name-clash.test.ts`, `tests/integration/s20-enum-name-clash-e2e.test.ts`; seven older
@@ -295,8 +298,10 @@ This file is the summary; that file is the detail.
     `va vb vc`). Left: a value of two enumerations, a library enumeration, a global variable and an inherited
     member get no warning; in an `EXTENDS` FB a base member named like an enumerator is the enumerator in a
     statement too; a CASE label naming such a variable (`CASE x OF E2:`) is accepted and fails g++; the
-    expected-type rule covers only the whole initial value, not an element of an ARRAY/STRUCT initializer or an
-    operand inside a larger one (`[B, C]`, `(f := B)`, `SEL(c, A, B)` beside `b : BOOL` keep the variable; untested).
+    expected-type rule sees only this compile's TYPEs (a library ARRAY/STRUCT/enumeration keeps the variable); the
+    type checker types every such bare name in an initial value as the enumerator, also where codegen and the
+    warning take the variable (`e1 : E := SEL(b, A, B)` with `b : BOOL` is refused: "Argument 'G' of 'SEL' expects
+    BOOL, got E", as on development).
   - **Item 71 merged (#376, `ed11ef7`):** a SEL/MUX/MAX/MIN/LIMIT whose
     ADR operands became integers, compared with an address or pointer, now compares both sides as LWORD
     (`selectsAddressBits` in `markAddressComparison`). Refused (`type-checker.ts`): an FB instance given to a
