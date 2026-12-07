@@ -4584,6 +4584,10 @@ export class TypeChecker {
         }
       }
     }
+    if (COMPARISON_OPS.has(expr.operator) && this.currentFBName !== undefined) {
+      this.thisOperandAsAddress(unparenthesized(expr.left));
+      this.thisOperandAsAddress(unparenthesized(expr.right));
+    }
     let leftType = this.resolveExprType(expr.left, scope);
     let rightType = this.resolveExprType(expr.right, scope);
     // `w = NOT 16#00F0`: the NOT takes the other operand's type
@@ -7819,6 +7823,18 @@ export class TypeChecker {
       }
     }
     this.thisAsAddressArguments(expr, scope);
+    // `EQ(THIS, p)`: THIS is the own instance's address, as in `THIS = p`
+    if (
+      COMPARISON_FUNCTION_OPERATORS[expr.functionName.toUpperCase()] !==
+        undefined &&
+      this.currentFBName !== undefined &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      for (const arg of expr.arguments) {
+        if (!arg.isOutput)
+          this.thisOperandAsAddress(unparenthesized(arg.value));
+      }
+    }
     // Resolve argument expressions
     for (const arg of expr.arguments) {
       this.resolveExprType(arg.value, scope);
@@ -10033,9 +10049,22 @@ export class TypeChecker {
     value: Expression,
   ): void {
     if (
-      !this.features.has("pointer_to") ||
       type?.referenceKind !== "pointer_to" ||
-      (type.referenceChain?.length ?? 1) !== 1 ||
+      (type.referenceChain?.length ?? 1) !== 1
+    ) {
+      return;
+    }
+    this.thisOperandAsAddress(value);
+  }
+
+  /**
+   * A bare `THIS` in a block becomes `ADR(THIS)` in place: the own instance's
+   * address, a POINTER TO the block. Also for a comparison operand
+   * (`THIS <> 0`, `THIS = p`, `EQ(THIS, p)`), which then compares as an address.
+   */
+  private thisOperandAsAddress(value: Expression): void {
+    if (
+      !this.features.has("pointer_to") ||
       value.kind !== "VariableExpression" ||
       value.name.toUpperCase() !== "THIS" ||
       value.fieldAccess.length > 0 ||
