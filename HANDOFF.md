@@ -387,8 +387,19 @@ This file is the summary; that file is the detail.
     refused). An instance into an elementary input is left to item 71 (`refuseInstanceArguments`, not merged), so
     the two never report one argument twice. Corpus differ=0. Tests
     `tests/semantic/s20-function-input-types.test.ts`, `tests/integration/s20-function-input-types-e2e.test.ts`.
-    **Left:** an FB whose EXTENDS chain reaches a library block is never judged unrelated (archives may not record
-    a base).
+    **Left:** a chain through a library block, see item 82.
+  - **Item 82 (fixed on `bugfix/s20-fb-input-library-base`, stacked on item 74, not merged):** an FB instance whose
+    EXTENDS chain, or the input's type, runs through library blocks was never judged unrelated, so `Fu(x := ud)`
+    (`UD EXTENDS LB`, LB a library block, Fu takes a user UB), a library LD into a user input, a library LU into a
+    library LB input and a base LB into a derived LD input failed g++ unrefused (FUNCTION, library FUNCTION, FB
+    call, METHOD). An archive records a block's base (`extends` in `LibraryFBEntry`) since #109 (`132d607`), the
+    commit that also added `properties`, always written; the loader marks such a block `libraryMethodNames`.
+    `fbUnrelated` (`type-checker.ts`) now follows the chain through library blocks so marked and refuses in every
+    mode, as item 74 does. A derived block into a base input, project or library either side, stays accepted.
+    Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-fb-input-library-base.test.ts`,
+    `tests/integration/s20-fb-input-library-base-e2e.test.ts`. **Left:** a chain through a block of an archive
+    built before #109 (no `properties`) stays unjudged and still fails g++; so do native-source blocks, whose
+    entries list no properties.
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
