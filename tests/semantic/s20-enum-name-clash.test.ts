@@ -117,6 +117,61 @@ END_FUNCTION`);
     expect(r).toEqual({ errors: [], warnings: [`4:16: ${IN_INIT}`] });
   });
 
+  it.each([
+    [
+      "FUNCTION",
+      `FUNCTION F : DINT
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+F := 1;
+END_FUNCTION`,
+    ],
+    [
+      "FUNCTION_BLOCK",
+      `FUNCTION_BLOCK FB
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+END_FUNCTION_BLOCK`,
+    ],
+    [
+      "PROGRAM",
+      `PROGRAM Main
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+END_PROGRAM`,
+    ],
+    [
+      "METHOD",
+      `FUNCTION_BLOCK FM
+METHOD M : DINT
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK`,
+    ],
+  ])(
+    "reads a %s initial value of the enumeration's type as the enumerator, beside a variable of another type",
+    (_kind, source) => {
+      const r = compile(TYPES + source);
+      expect(r.errors).toEqual([]);
+      expect(r.warnings.map((w) => w.message)).toEqual([IN_INIT]);
+      expect(r.cppCode).toMatch(/V1(?: = |\()TE::E2\b/);
+      expect(r.cppCode).not.toMatch(/V1(?: = |\()E2\b/);
+    },
+  );
+
+  it("reads it as the enumerator through an alias, and as the variable inside a larger value", () => {
+    const r = run(`TYPE TA : TE; END_TYPE
+FUNCTION F : DINT
+VAR e2 : BOOL := TRUE; v1 : TA := E2; i : INT := BOOL_TO_INT(e2); END_VAR
+F := 1;
+END_FUNCTION`);
+    expect(r).toEqual({
+      errors: [],
+      warnings: [
+        `4:35: ${IN_INIT}`,
+        "4:62: 'e2' names both the variable 'e2' and the enumerator TE#E2; it means the variable here — write TE#E2 for the enumerator, or rename the variable",
+      ],
+    });
+  });
+
   it("says nothing for a value of two enumerations, which its target settles", () => {
     const r = run(`TYPE TF : (E2, F1); END_TYPE
 PROGRAM Main

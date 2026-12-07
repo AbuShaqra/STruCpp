@@ -10817,15 +10817,18 @@ export class CodeGenerator {
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
     // (a local variable named RED should not be rewritten as Color::RED),
-    // except in an initial value naming a variable of that enumeration, where
-    // it names the enumerator. Never an ADR/REF operand, nor the return
-    // variable of the POU being generated.
+    // except in an initial value naming a variable of that enumeration, or
+    // that is the whole initial value of a variable of an enumeration with
+    // that value: there it names the enumerator. Never an ADR/REF operand,
+    // nor the return variable of the POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
       this.addressOperandDepth === 0 &&
       (!this.currentScopeVarTypes.has(nameUpper) ||
-        (this.initializerDepth > 0 && this.isVariableOfItsEnum(nameUpper))) &&
+        (this.initializerDepth > 0 &&
+          (expr === this.enumInitialValue ||
+            this.isVariableOfItsEnum(nameUpper)))) &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true &&
       !this.isCurrentFunctionResult(nameUpper) &&
@@ -18215,10 +18218,21 @@ export class CodeGenerator {
     stTypeName: string | undefined,
   ): string {
     this.initializerDepth++;
+    const outerEnumValue = this.enumInitialValue;
+    this.enumInitialValue =
+      value.kind === "VariableExpression" &&
+      stTypeName !== undefined &&
+      (this.enumTypeMembers
+        .get(stTypeName.toUpperCase())
+        ?.has(value.name.toUpperCase()) ??
+        false)
+        ? value
+        : undefined;
     try {
       return this.generateInitializerBody(value, cppType, stTypeName);
     } finally {
       this.initializerDepth--;
+      this.enumInitialValue = outerEnumValue;
     }
   }
 
@@ -18245,6 +18259,12 @@ export class CodeGenerator {
 
   /** Initial values being generated (generateInitializer): not a body. */
   private initializerDepth = 0;
+
+  /**
+   * The bare name that is the whole initial value being generated, when the
+   * declared type is an enumeration (or alias) with that value: the enumerator.
+   */
+  private enumInitialValue: Expression | undefined;
 
   private generateInitializerBody(
     value: Expression,

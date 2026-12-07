@@ -108,3 +108,79 @@ int main() {
     });
   });
 });
+
+// A variable of another type (BOOL) beside a variable of the enumeration
+// whose whole initial value is the bare name: the enumerator.
+const OTHER_TYPE_SOURCE = `TYPE E : (A, B, C); END_TYPE
+FUNCTION F : DINT
+VAR b : BOOL := TRUE; e1 : E := B; END_VAR
+F := TO_DINT(e1);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR b : BOOL := TRUE; e1 : E := B; END_VAR
+VAR_OUTPUT r : DINT; END_VAR
+r := TO_DINT(e1);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FM
+METHOD M : DINT
+VAR c : BOOL := TRUE; e1 : E := C; END_VAR
+M := TO_DINT(e1);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : BOOL := TRUE; e1 : E := B; inst : FB; mi : FM;
+  rf : DINT; rm : DINT; rp : DINT; END_VAR
+rf := F();
+rm := mi.M();
+inst();
+rp := TO_DINT(e1);
+END_PROGRAM`;
+
+describe("S20 item 25: an enumeration's initial value beside a variable of another type", () => {
+  it("names the enumerator in FUNCTION, FUNCTION_BLOCK, METHOD and PROGRAM", () => {
+    const result = compile(OTHER_TYPE_SOURCE);
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("IEC_E E1 = E::B;");
+    expect(result.cppCode).toContain("IEC_E E1 = E::C;");
+    expect(result.cppCode).toContain("E1(E::B)");
+    expect(result.cppCode).not.toMatch(/IEC_ENUM_Var<E>\((B|C)\)|E1\((B|C)\)/);
+  });
+
+  describe.skipIf(!hasGpp)("built and run", () => {
+    let tempDir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      tempDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "strucpp-s20-enumclash-other-"),
+      );
+      pchPath = createPCH(tempDir);
+    });
+    afterAll(() => fs.rmSync(tempDir, { recursive: true, force: true }));
+
+    it("computes each enumerator value", () => {
+      const result = compile(OTHER_TYPE_SOURCE, {
+        headerFileName: "generated.hpp",
+      });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_enum_name_clash_other",
+        mainCode: `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::cout << m.RF.get() << " " << m.RM.get() << " " << m.INST.R.get() << " "
+              << m.RP.get() << std::endl;
+    return 0;
+}
+`,
+      });
+      // B = 1 in F, FB and Main; C = 2 in the METHOD.
+      expect(stdout).toBe("1 2 1 1");
+    });
+  });
+});

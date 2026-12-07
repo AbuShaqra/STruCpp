@@ -39,7 +39,9 @@ export interface EnumNameClash {
   member: SpelledName;
   /**
    * True where it means the enumerator: an initial value, with the variable
-   * of that enumeration. Elsewhere (a statement, or a variable of another type) the variable.
+   * of that enumeration or the name the whole initial value of a variable of
+   * that enumeration. Elsewhere (a statement, or a variable of another type
+   * inside a larger initial value) the variable.
    */
   initialValue: boolean;
   span: SourceSpan;
@@ -121,7 +123,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     for (const block of own) {
       for (const decl of block.declarations) {
         if (decl.initialValue !== undefined) {
-          visit(decl.initialValue, vars, true);
+          visit(decl.initialValue, vars, true, enumOf(decl.type));
         }
       }
     }
@@ -134,6 +136,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     root: Expression | Statement,
     vars: Map<string, Variable>,
     initialValue: boolean,
+    expectedEnum?: string,
   ): void => {
     const variableOnly = new Set<Expression>();
     walkAST(root, (node) => {
@@ -184,7 +187,9 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
               member: member.member,
               initialValue:
                 initialValue &&
-                variable.enumType === member.type.name.toUpperCase(),
+                (variable.enumType === member.type.name.toUpperCase() ||
+                  (v === root &&
+                    expectedEnum === member.type.name.toUpperCase())),
               span: v.sourceSpan,
             });
           }
