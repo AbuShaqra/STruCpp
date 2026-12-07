@@ -52,7 +52,7 @@ END_PROGRAM
         ]);
       }
       expect(diagnostics(source("b := ps^ = 1;"), options).errors).toEqual([
-        "5: Cannot compare STRING with INT",
+        "5: Cannot compare STRING with INT; a STRING compares only with a STRING",
       ]);
     });
 

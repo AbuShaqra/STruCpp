@@ -77,14 +77,16 @@ END_PROGRAM`;
   it("of two enumerations is refused", () => {
     expect(
       diagnostics(SOURCE.replace("m := MAX(a, b);", "m := MAX(a, f);")).errors,
-    ).toEqual(["Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E"]);
+    ).toEqual([
+      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
+    ]);
   });
 
   it.each(MODES.slice(1))("is refused under %s", (_, mode) => {
     expect(diagnostics(SOURCE, mode).errors).toEqual([
-      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E",
-      "Argument 'IN1' of 'MIN' expects ANY_ELEMENTARY, got E",
-      "Argument 'MN' of 'LIMIT' expects ANY_ELEMENTARY, got E",
+      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
+      "Argument 'IN1' of 'MIN' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
+      "Argument 'MN' of 'LIMIT' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
     ]);
   });
 });

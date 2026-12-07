@@ -74,11 +74,17 @@ This file is the summary; that file is the detail.
     checks, the global REF_TO initial value, the REF_TO value check (`validateReferenceValue`: "…can only be given
     REF(...), ADR(...) or a REF_TO of its declared type") and the function/method vs FB REF_TO output captures each
     have their own text; assignments keep "…can only hold a reference to its declared type", a TYPE alias of REF_TO
-    keeps the inline initial-value text (same rule). Tests: `tests/semantic/s20-distinct-texts.test.ts`. Open (item
-    23): other texts shared across sites (`Cannot assign X to Y` 9 sites, `Argument '…' of '…' expects` 4,
-    `Cannot compare X with Y` 3, PRIVATE access texts in `type-checker.ts` and `analyzer.ts`, "Output argument '…'
-    should be a variable" `codegen.ts` ×2), each to be checked for same-rule vs distinct; a BOOL beside a date/time
-    gets the plain text in `b / t`, the BOOL text in `t / b` (`refuseTemporalOperands` fires first).
+    keeps the inline initial-value text (same rule). Tests: `tests/semantic/s20-distinct-texts.test.ts`.
+  - **Item 23 (fixed on `bugfix/s20-shared-diagnostic-texts`, not merged):** text only (`type-checker.ts`).
+    `Cannot compare X with Y` names its rule per site (CHAR, STRING, enumeration, date/time error; the LTIME raw-value
+    warning keeps its text); an enumeration to MAX/MIN/LIMIT/EQ… adds "; an enumeration is not ANY_ELEMENTARY…";
+    a PROTECTED method through a member chain from a derived block says "on another instance…"; a BOOL beside a
+    32-bit date/time gets the BOOL text in both orders (`refuseTemporalOperands`). Kept as one rule each: every plain
+    `Cannot assign X to Y` (also parsed by `softenTypedDereferences`/`softenDereferencedStore`), the other
+    `Argument … expects`, the PRIVATE/PROTECTED texts of `type-checker.ts`/`analyzer.ts`, codegen's output-argument
+    warning. Tests: `tests/semantic/s20-diagnostic-texts.test.ts`. Left: `Operator '**' does not apply to TIME`
+    beside a BOOL keeps the `**` text (same in both orders); `Cannot assign STRING to <pointer alias>` could name
+    ADR(...) like the integer warning does.
   - **Item 7 (severity audit) merged (#276, `ec6dfd5`):** the user's rule: a check is an error by
     default only if without it g++ fails or the program runs wrong; otherwise a warning, an error under --strict.
     Audited and kept errors: `__QUERYINTERFACE`/`__QUERYPOINTER` "needs an interface variable", a pointer operand

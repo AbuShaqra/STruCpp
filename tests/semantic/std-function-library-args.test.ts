@@ -55,10 +55,12 @@ describe.skipIf(!libsAvailable)(
           expect(errors("e := MAX(e, E#B);", options)).toEqual(
             label === "no dialect"
               ? []
-              : ["Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E"],
+              : [
+                  "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
+                ],
           );
           expect(errors("e := MAX(e, 1);", options)).toEqual([
-            "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E",
+            "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
           ]);
         });
 
