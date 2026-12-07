@@ -377,6 +377,18 @@ This file is the summary; that file is the detail.
     call reaching only the target or scalar globals stays in place. Corpus (165 files x 3 modes) differ=0. Test
     `tests/integration/s20-index-function-locks-e2e.test.ts` (TSan clean). **Left:** the over-approximation
     hoists some calls that take no other lock (an unresolved callee, a whole block counted for one METHOD).
+  - **Item 74 (fixed on `bugfix/s20-function-input-types`, not merged):** a STRUCT, UNION, FB instance or ARRAY
+    given to an input it does not convert to failed g++ unrefused on FUNCTION, FB, METHOD and library FUNCTION
+    calls alike (`Fl(x := s)`, `Fc(x := o)`, `Ff(x := s)`, `Fl(x := ai)`, `Fa(x := s)` into an ARRAY input, an
+    unrelated FB into an FB input). Refused in every mode, "Cannot assign ST to parameter 'x' of type LWORD"
+    (`refuseCompositeArgument` in `checkStrictArguments`, `type-checker.ts`); a scalar into an FB input joins
+    `refuseScalarIntoComposite` ("…which takes a FUNCTION_BLOCK"), a STRUCT or instance into an ARRAY input says
+    "…which takes an ARRAY". Accepted: a derived FB into a base FB input (builds; the assignment `o2 := o3` is
+    refused). An instance into an elementary input is left to item 71 (`refuseInstanceArguments`, not merged), so
+    the two never report one argument twice. Corpus differ=0. Tests
+    `tests/semantic/s20-function-input-types.test.ts`, `tests/integration/s20-function-input-types-e2e.test.ts`.
+    **Left:** an FB whose EXTENDS chain reaches a library block is never judged unrelated (archives may not record
+    a base).
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
