@@ -17,6 +17,7 @@ import type {
   Expression,
   AssignmentStatement,
   RefAssignStatement,
+  RefExpression,
   IfStatement,
   CaseStatement,
   ForStatement,
@@ -774,6 +775,40 @@ const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
   LWORD: [0n, 18446744073709551615n],
 };
 
+/**
+ * Whether a REF= or REF() in `ast` names a CONFIGURATION global: only then
+ * can a REFERENCE TO hold a shared global's lock, and a local, member or
+ * VAR_IN_OUT one is reached through it (iec_ref_lock).
+ */
+function bindsSharedGlobals(ast: CompilationUnit): boolean {
+  const names = new Set(
+    ast.configurations.flatMap((c) =>
+      c.varBlocks.flatMap((b) =>
+        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+      ),
+    ),
+  );
+  if (names.size === 0) return false;
+  let found = false;
+  walkAST(ast, (node) => {
+    if (found) return false;
+    const operand =
+      node.kind === "RefAssignStatement"
+        ? (node as RefAssignStatement).source
+        : node.kind === "RefExpression"
+          ? (node as RefExpression).operand
+          : undefined;
+    if (
+      operand?.kind === "VariableExpression" &&
+      names.has(operand.name.toUpperCase())
+    ) {
+      found = true;
+    }
+    return undefined;
+  });
+  return found;
+}
+
 /** Argument expressions that are computed values, not variables. */
 /** `v` reads the target of a pointer: its last access step is a `^`. */
 function endsWithDereference(v: VariableExpression): boolean {
@@ -805,6 +840,49 @@ const MIXED_TYPE_STD_FUNCTIONS: ReadonlySet<string> = new Set([
   "LT",
   "NE",
 ]);
+
+/** The standard comparison functions, which the runtime evaluates by value. */
+const COMPARISON_STD_FUNCTIONS: ReadonlySet<string> = new Set([
+  "GT",
+  "GE",
+  "EQ",
+  "LE",
+  "LT",
+  "NE",
+]);
+
+/** The runtime's by-value compare of a signed and an unsigned integer, by operator. */
+const BY_VALUE_COMPARE: Readonly<Record<string, string>> = {
+  ">": "iec_cmp_gt",
+  ">=": "iec_cmp_ge",
+  "=": "iec_cmp_eq",
+  "<=": "iec_cmp_le",
+  "<": "iec_cmp_lt",
+  "<>": "iec_cmp_ne",
+};
+
+/** The signed integers and the unsigned integers and bit strings above BOOL. */
+const SIGNED_INTEGER_NAMES = new Set(["SINT", "INT", "DINT", "LINT"]);
+const UNSIGNED_INTEGER_NAMES = new Set([
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
+/** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
+function mixesSign(a: string, b: string): boolean {
+  const ua = a.toUpperCase();
+  const ub = b.toUpperCase();
+  return (
+    (SIGNED_INTEGER_NAMES.has(ua) && UNSIGNED_INTEGER_NAMES.has(ub)) ||
+    (UNSIGNED_INTEGER_NAMES.has(ua) && SIGNED_INTEGER_NAMES.has(ub))
+  );
+}
 
 /** The runtime helper that computes +, - or * so that it wraps instead of overflowing. */
 const WRAPPING_ARITHMETIC: Readonly<Record<string, string>> = {
@@ -928,6 +1006,9 @@ export class CodeGenerator {
 
   /** UPPER(names) of the CONFIGURATION globals, set while their storage is emitted. */
   private configGlobalInitNames: Set<string> = new Set();
+
+  /** Whether a REF= or REF() of the unit names a CONFIGURATION global (see bindsSharedGlobals). */
+  private unitBindsSharedGlobals = false;
 
   /** UPPER(names) of the current PROGRAM's VAR_EXTERNAL globals whose type is
    *  NOT elementary (struct / array / function-block). Subset of
@@ -2130,10 +2211,13 @@ export class CodeGenerator {
           : typeRef.maxLength !== undefined
             ? this.typeCodeGen.mapTypeRefToCpp(typeRef)
             : this.rawReferencedType(typeRef.name);
-      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first.
+      // Nested levels (`POINTER TO REF_TO INT`) wrap innermost first; a
+      // subrange variable is held raw, so a REFERENCE TO binds it via IEC_RAW.
       return wrapReferenceChain(
         typeRef.referenceChain ?? [typeRef.referenceKind],
         elemType,
+        !typeRef.arrayDimensions &&
+          this.subrangeTypeOf({ name: typeRef.name }) !== undefined,
       );
     }
     // An interface-typed variable holds a nullable reference to the instance.
@@ -2575,6 +2659,7 @@ export class CodeGenerator {
     this.codegenErrors = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
+    this.unitBindsSharedGlobals = bindsSharedGlobals(ast);
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
@@ -6515,6 +6600,16 @@ export class CodeGenerator {
       return;
     }
 
+    // Through a local, member or VAR_IN_OUT reference that may be bound into
+    // a shared global: under that global's lock, as a VAR_EXTERNAL one's
+    if (
+      stmt.target.kind === "VariableExpression" &&
+      this.isLockedLocalReferenceStore(stmt.target)
+    ) {
+      this.emitCompositeGlobalWrite(stmt.target, stmt.value, indent);
+      return;
+    }
+
     // Bit access write: var.N := value → var = (var & ~(1ULL << N)) | ((value ? 1ULL : 0ULL) << N)
     // Uses 1ULL (64-bit) to avoid UB when bit index >= 32 (e.g., LWORD.33)
     const bitIdx =
@@ -6582,10 +6677,16 @@ export class CodeGenerator {
     value: string,
     valueExpr?: Expression,
   ): string | undefined {
-    const type = this.declaredStoreType(target);
-    if (type === undefined || target.kind !== "VariableExpression") {
+    const declared = this.declaredStoreType(target);
+    if (declared === undefined || target.kind !== "VariableExpression") {
       return undefined;
     }
+    // A store through a REFERENCE TO lands in its target: checked as a store into it
+    const type =
+      declared.referenceKind === "reference_to" &&
+      (declared.referenceChain?.length ?? 1) === 1
+        ? { ...declared, referenceKind: "none" }
+        : declared;
     const shown = [target.name, ...target.fieldAccess].join(".");
     const scalar = this.subrangeChecked(type, value, valueExpr, shown, target);
     if (scalar !== undefined) return scalar;
@@ -6983,7 +7084,8 @@ export class CodeGenerator {
       const out = this.addressAsInteger(addressInto, tmp);
       const store =
         this.bitStore(arg, out) ??
-        (this.compositeExternals.has(upper)
+        (this.compositeExternals.has(upper) ||
+        this.isLockedLocalReferenceStore(arg)
           ? this.compositeGlobalStore(arg, out)
           : this.programExternals.has(upper) &&
               arg.fieldAccess.length === 0 &&
@@ -7010,7 +7112,8 @@ export class CodeGenerator {
     const copyOut =
       bitStore !== undefined
         ? bitStore
-        : this.compositeExternals.has(upper)
+        : this.compositeExternals.has(upper) ||
+            this.isLockedLocalReferenceStore(arg)
           ? this.compositeGlobalStore(arg, out)
           : this.programExternals.has(upper) &&
               arg.fieldAccess.length === 0 &&
@@ -7092,6 +7195,23 @@ export class CodeGenerator {
     }
     const bit = (base: string): string =>
       `(${base} & ~(1ULL << ${bitIdx})) | ((${value} ? 1ULL : 0ULL) << ${bitIdx})`;
+    // `ri.1 := b` through a shared reference: the value first, then one
+    // read-modify-write under the lock of the global it is bound into
+    if (
+      baseVar.fieldAccess.length === 0 &&
+      baseVar.subscripts.length === 0 &&
+      !baseVar.isDereference &&
+      this.isLockedSharedReference(target.name.toUpperCase())
+    ) {
+      const tmp = `__gbv_${this.tempVarCounter++}`;
+      const stored = `(static_cast<uint64_t>(__glk->get()) & ~(1ULL << ${bitIdx})) | ((${tmp} ? 1ULL : 0ULL) << ${bitIdx})`;
+      const store = this.lockedReferenceAccess(
+        target.name,
+        target,
+        `__glk->set(static_cast<decltype(__glk->get())>(${stored}));`,
+      );
+      return `{ const bool ${tmp} = static_cast<bool>(${value}); ${store}; }`;
+    }
     // A bit of a scalar VAR_EXTERNAL: the value first (it may read the
     // global), then one read-modify-write under the global's lock
     if (
@@ -8876,6 +8996,12 @@ export class CodeGenerator {
       ) {
         // A scalar VAR_EXTERNAL (or a bit of one) is read and written through its pointer
         result.push({ value, cppType: this.inOutParamType(param.type) });
+      } else if (
+        (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
+        this.isLockedLocalReferenceStore(value)
+      ) {
+        // Bound in place through the reference, as a VAR_IN_OUT is (renderInOutBound)
+        this.inOutBindExprs.add(value);
       }
     }
     return result;
@@ -9236,6 +9362,16 @@ export class CodeGenerator {
         targetKind === "ref_to"
           ? `(*__glk) = REF(${source})`
           : bindTo("(*__glk)");
+      // `gr2 REF= gr`: gr's binding read before gr2's lock is taken, as a
+      // lock taken inside another's could deadlock
+      const read = /^\w+->read\(\)$/.exec(source);
+      if (read !== null) {
+        const tmp = `__grb_${this.tempVarCounter++}`;
+        this.emit(
+          `${indent}{ auto ${tmp} = ${source}; ${external}->with_lock([&](auto* __glk) { ${rebind.replace(source, tmp)}; }); }`,
+        );
+        return;
+      }
       this.emit(
         `${indent}${external}->with_lock([&](auto* __glk) { ${rebind}; });`,
       );
@@ -9380,7 +9516,7 @@ export class CodeGenerator {
    */
   private generateIfStatement(stmt: IfStatement, indent: string): void {
     const ifLine = this.currentLine;
-    this.emit(`${indent}if (${this.generateExpression(stmt.condition)}) {`);
+    this.emit(`${indent}if (${this.sharedReadsOnce(stmt.condition)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, ifLine);
     this.generateStatements(stmt.thenStatements, indent + this.options.indent);
 
@@ -9388,7 +9524,7 @@ export class CodeGenerator {
       this.emitLineDirective(elsif.sourceSpan.startLine);
       const elsifLine = this.currentLine;
       this.emit(
-        `${indent}} else if (${this.generateExpression(elsif.condition)}) {`,
+        `${indent}} else if (${this.sharedReadsOnce(elsif.condition)}) {`,
       );
       this.recordLineMapping(elsif.sourceSpan.startLine, elsifLine);
       this.generateStatements(elsif.statements, indent + this.options.indent);
@@ -9438,7 +9574,7 @@ export class CodeGenerator {
       return;
     }
     const switchLine = this.currentLine;
-    this.emit(`${indent}switch (${this.generateExpression(stmt.selector)}) {`);
+    this.emit(`${indent}switch (${this.sharedReadsOnce(stmt.selector)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
@@ -9515,7 +9651,7 @@ export class CodeGenerator {
     const bodyIndent = innerIndent + this.options.indent;
     const switchLine = this.currentLine;
     this.emit(
-      `${indent}{ auto&& ${sel} = ${this.generateExpression(stmt.selector)};`,
+      `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
     );
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     let first = true;
@@ -9590,12 +9726,12 @@ export class CodeGenerator {
     ) {
       varName = `${this.currentFunctionName}_result`;
     }
-    const start = this.generateExpression(stmt.start);
-    const end = this.generateExpression(stmt.end);
+    const start = this.sharedReadsOnce(stmt.start);
+    const end = this.sharedReadsOnce(stmt.end);
 
     const forLine = this.currentLine;
     if (stmt.step) {
-      const stepExpr = this.generateExpression(stmt.step);
+      const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
       if (stepVal !== undefined && stepVal < 0) {
@@ -9635,7 +9771,7 @@ export class CodeGenerator {
    */
   private generateWhileStatement(stmt: WhileStatement, indent: string): void {
     const whileLine = this.currentLine;
-    this.emit(`${indent}while (${this.generateExpression(stmt.condition)}) {`);
+    this.emit(`${indent}while (${this.sharedReadsOnce(stmt.condition)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, whileLine);
     const exitLabel = {
       name: `__strucpp_loop_exit_${this.loopExitLabelCounter++}`,
@@ -9668,9 +9804,7 @@ export class CodeGenerator {
     this.loopExitLabelStack.pop();
     this.emitLineDirective(stmt.sourceSpan.endLine);
     const untilLine = this.currentLine;
-    this.emit(
-      `${indent}} while (!(${this.generateExpression(stmt.condition)}));`,
-    );
+    this.emit(`${indent}} while (!(${this.sharedReadsOnce(stmt.condition)}));`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
     this.recordLineMapping(stmt.sourceSpan.endLine, untilLine);
   }
@@ -9969,8 +10103,9 @@ export class CodeGenerator {
    * UNION member stays its proxy instead of being read (see generateExpression).
    */
   private generateLvalue(expr: Expression): string {
+    // A member read under a reference's lock is a copy: the member itself
     return expr.kind === "VariableExpression"
-      ? this.generateVariableExpression(expr)
+      ? this.unlockedAccess(this.generateVariableExpression(expr))
       : this.generateExpression(expr);
   }
 
@@ -10011,6 +10146,18 @@ export class CodeGenerator {
       !this.keepReferenceWrapper &&
       !expr.isDereference
     ) {
+      // `ri.3`: the bit of the value read under the target's lock
+      if (this.isBitOfReference(expr)) {
+        return this.renderAccessTail(
+          this.refTarget(
+            this.sharedReferenceBinding(expr.name),
+            expr.name,
+            expr,
+          ).replace(/^strucpp::iec_ref\(/, "strucpp::iec_ref_read("),
+          expr,
+          nameUpper,
+        );
+      }
       // Under the lock of the shared global the reference is bound into; an
       // FB inside it is used in place, not on the copy a lambda returns
       const reached = this.inferExprType(expr);
@@ -10412,14 +10559,14 @@ export class CodeGenerator {
         operand.kind === "VariableExpression" &&
         this.isPlainGlobalReference(operand))
     ) {
-      const lvalue = this.generateLvalue(operand);
+      const lvalue = this.unlockedAccess(this.generateLvalue(operand));
       // ADR(r) or REF(r) of a global REFERENCE TO: the object it is bound to
       return operand.kind === "VariableExpression" &&
         this.isPlainGlobalReference(operand)
         ? this.refTarget(lvalue, operand.name, operand)
         : lvalue;
     }
-    const code = this.generateExpression(operand);
+    const code = this.unlockedAccess(this.generateExpression(operand));
     // `REF(p^)`, `r REF= p^`: the variable the pointer points to
     return operand.kind === "VariableExpression" &&
       this.endsWithDereference(operand)
@@ -10484,14 +10631,16 @@ export class CodeGenerator {
   }
 
   /**
-   * Whether `upper` is a VAR_EXTERNAL `REFERENCE TO` whose target may live in
-   * a shared global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION
-   * global holds): each access through it takes that global's lock.
+   * Whether `upper` is a `REFERENCE TO` whose target may live in a shared
+   * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
+   * holds): each access through it takes that global's lock. A VAR_EXTERNAL
+   * one always; a local, member or VAR_IN_OUT one when the unit binds a
+   * reference into a CONFIGURATION global (bindsSharedGlobals).
    */
   private isLockedSharedReference(upper: string): boolean {
     if (
-      !this.programExternals.has(upper) ||
-      this.scopeRefKind(upper) !== "reference_to"
+      this.scopeRefKind(upper) !== "reference_to" ||
+      (!this.programExternals.has(upper) && !this.unitBindsSharedGlobals)
     ) {
       return false;
     }
@@ -10521,12 +10670,85 @@ export class CodeGenerator {
     return `${checked.replace(/^strucpp::iec_ref\(/, "strucpp::iec_ref_store(").slice(0, -1)}, ${value});`;
   }
 
-  /** The binding of the shared reference `name`: read once per statement when hoisted. */
-  private sharedReferenceBinding(name: string): string {
+  /**
+   * A store through a local, member or VAR_IN_OUT reference that may be bound
+   * into a shared global, other than a bit of its whole value (bitStore).
+   */
+  private isLockedLocalReferenceStore(target: VariableExpression): boolean {
+    const upper = target.name.toUpperCase();
     return (
-      this.sharedReferenceBindings.get(name.toUpperCase()) ??
-      `${this.externalPointer(name)}->read()`
+      !target.isDereference &&
+      !this.programExternals.has(upper) &&
+      this.isLockedSharedReference(upper) &&
+      (this.reachesThroughReference(target) || this.isPlainReference(target))
     );
+  }
+
+  /** `r.3` / `r.%X3`: only a bit of the value a REFERENCE TO is bound to. */
+  private isBitOfReference(expr: VariableExpression): boolean {
+    return (
+      !expr.isDereference &&
+      expr.subscripts.length === 0 &&
+      expr.fieldAccess.length > 0 &&
+      (expr.namedBitIndex === true ||
+        expr.fieldAccess.every((f) => /^\d+$/.test(f)))
+    );
+  }
+
+  /**
+   * The binding of the shared reference `name`: read once per statement when
+   * hoisted; a local, member or VAR_IN_OUT one is the reference itself.
+   */
+  private sharedReferenceBinding(name: string): string {
+    const upper = name.toUpperCase();
+    const hoisted = this.sharedReferenceBindings.get(upper);
+    if (hoisted !== undefined) return hoisted;
+    if (!this.programExternals.has(upper)) {
+      const saved = this.keepReferenceWrapper;
+      this.keepReferenceWrapper = true;
+      try {
+        return this.generateExpression({
+          kind: "VariableExpression",
+          name,
+          fieldAccess: [],
+          subscripts: [],
+          isDereference: false,
+          sourceSpan: {
+            file: "",
+            startLine: 0,
+            endLine: 0,
+            startCol: 0,
+            endCol: 0,
+          },
+        });
+      } finally {
+        this.keepReferenceWrapper = saved;
+      }
+    }
+    return `${this.externalPointer(name)}->read()`;
+  }
+
+  /**
+   * A condition, FOR bound or CASE selector: one that reaches a shared
+   * reference twice reads its binding once, in a lambda run where it stands.
+   */
+  private sharedReadsOnce(expr: Expression): string {
+    const names = this.hoistingSharedReads
+      ? []
+      : this.sharedReferencesReadTwice(expr);
+    if (names.length === 0) return this.generateExpression(expr);
+    const reads = names.map((name) => {
+      const tmp = `__grb_${this.tempVarCounter++}`;
+      this.sharedReferenceBindings.set(name.toUpperCase(), tmp);
+      return `auto ${tmp} = ${this.externalPointer(name)}->read(); `;
+    });
+    try {
+      return `[&]() { ${reads.join("")}return ${this.generateExpression(expr)}; }()`;
+    } finally {
+      for (const name of names) {
+        this.sharedReferenceBindings.delete(name.toUpperCase());
+      }
+    }
   }
 
   /** `body` run on `__glk`, the target of the shared reference `name`, under its global's lock. */
@@ -10545,7 +10767,7 @@ export class CodeGenerator {
   }
 
   /** The shared references `stmt` reaches more than once, whose binding it reads once. */
-  private sharedReferencesReadTwice(stmt: Statement): string[] {
+  private sharedReferencesReadTwice(stmt: Statement | Expression): string[] {
     const counts = new Map<string, { name: string; n: number }>();
     walkAST(stmt, (node) => {
       const expr = node as Expression;
@@ -10647,6 +10869,23 @@ export class CodeGenerator {
         generated,
       );
     return m === null ? generated : m[1]!;
+  }
+
+  /**
+   * What a binding refers to: a shared reference's member read under its
+   * lock (`iec_ref_lock(r, …, return (*__glk).a)`) as the member itself
+   * (`iec_ref(r, …).a`), not a copy; else unchanged.
+   */
+  private unlockedAccess(generated: string): string {
+    const m =
+      /^strucpp::iec_ref_lock\((.*?), ("[^"]*", strucpp::iec_site\{"[^"]*", \d+\}), \[&\]\(auto\* __glk\)\{ return (.*); \}\)$/s.exec(
+        generated,
+      );
+    if (m === null) return generated;
+    return m[3]!.replace(
+      "(*__glk)",
+      () => `strucpp::iec_ref(${m[1]!}, ${m[2]!})`,
+    );
   }
 
   /** Set while a REF= target is generated: it names the reference itself. */
@@ -11381,6 +11620,20 @@ export class CodeGenerator {
               (name) => this.comparedAliasBase(name),
             );
       if (texts !== undefined) return texts;
+      // An unsigned and a signed integer: compared by value in a wider signed type
+      if (expr.compareAs !== undefined) {
+        const t = `${expr.compareAs}_t`;
+        return `static_cast<${t}>(${left}) ${cppOp} static_cast<${t}>(${right})`;
+      }
+      // A 64-bit unsigned and a signed integer: no wider type, the runtime's by-value compare
+      if (expr.compareByValue !== undefined) {
+        const fn = BY_VALUE_COMPARE[expr.operator]!;
+        const [lt, rt] =
+          expr.compareByValue === "left"
+            ? ["ULINT", "LINT"]
+            : ["LINT", "ULINT"];
+        return `strucpp::${fn}(static_cast<${lt}_t>(${left}), static_cast<${rt}_t>(${right}))`;
+      }
       const l = isComparisonExpr(expr.left) ? `(${left})` : left;
       const r = isComparisonExpr(expr.right) ? `(${right})` : right;
       return `${l} ${cppOp} ${r}`;
@@ -12969,9 +13222,18 @@ export class CodeGenerator {
           args[i] = stringLiteralValue(sized, args[i]!);
           continue;
         }
-        const fit = mixedOverloads
+        let fit = mixedOverloads
           ? this.literalHoldingType(expr, dominant)
           : dominant;
+        // A negative constant beside ULINT or LWORD: a LINT, compared by value
+        if (
+          COMPARISON_STD_FUNCTIONS.has(name) &&
+          (fit === "ULINT" || fit === "LWORD") &&
+          expr.kind === "UnaryExpression" &&
+          expr.operator === "-"
+        ) {
+          fit = "LINT";
+        }
         args[i] = `static_cast<${this.iecValueType(fit)}>(${args[i]})`;
         continue;
       }
@@ -12988,6 +13250,14 @@ export class CodeGenerator {
     for (let i = 0; i < args.length && i < argExprs.length; i++) {
       if (literalIndices.includes(i)) continue;
       const t = argTypes[i];
+      // GT, GE, EQ, LE, LT and NE compare a signed and an unsigned integer by value
+      if (
+        t !== undefined &&
+        COMPARISON_STD_FUNCTIONS.has(name) &&
+        mixesSign(t, dominant)
+      ) {
+        continue;
+      }
       if (t && t !== dominant && this.canImplicitWiden(t, dominant)) {
         args[i] = `static_cast<${this.iecValueType(dominant)}>(${args[i]})`;
       }
@@ -14036,7 +14306,8 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         for (let n = 0; n < decl.names.length; n++, index++) {
           if (index < args.length && this.isReferenceInput(block, decl)) {
-            args[index] = `ref_bind(${this.refWrapper(args[index]!)})`;
+            args[index] =
+              `ref_bind(${this.refWrapper(this.unlockedAccess(args[index]!))})`;
           }
         }
       }
@@ -14193,7 +14464,8 @@ export class CodeGenerator {
       const refType = params[i]!.refInput;
       if (refType === undefined) continue;
       if (result[i] !== undefined) {
-        result[i] = `ref_bind(${this.refWrapper(result[i]!)})`;
+        result[i] =
+          `ref_bind(${this.refWrapper(this.unlockedAccess(result[i]!))})`;
       } else if (params[i]!.defaultExpr === undefined) {
         result[i] = `${this.mapTypeRefToCpp(refType)}()`;
       }
@@ -16091,10 +16363,15 @@ export class CodeGenerator {
     const upper = value.name.toUpperCase();
     if (this.programExternals.has(upper) && !value.isDereference) {
       const storage = `${this.externalPointer(value.name)}->value`;
-      // A REFERENCE TO global: the object it is bound to, as for a local reference
+      // A REFERENCE TO global: the object it is bound to, as for a local
+      // reference; its binding read under its own lock
       if (this.scopeRefKind(upper) === "reference_to") {
         return this.renderAccessTail(
-          this.refTarget(storage, value.name, value),
+          this.refTarget(
+            this.sharedReferenceBinding(value.name),
+            value.name,
+            value,
+          ),
           value,
           upper,
         );
@@ -16206,7 +16483,7 @@ export class CodeGenerator {
       (field !== undefined &&
         (field.type.referenceKind ?? "none") === "none" &&
         this.aliasReferenceKind(field.type.name) === "reference_to")
-      ? `ref_bind(${this.refWrapper(generated)})`
+      ? `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`
       : generated;
   }
 
@@ -16228,6 +16505,14 @@ export class CodeGenerator {
       target.kind === "VariableExpression" &&
       !target.isDereference &&
       this.compositeExternals.has(target.name.toUpperCase())
+    ) {
+      this.emit(`${indent}${this.compositeGlobalStore(target, source)}`);
+      return;
+    }
+    // Through a local reference that may be bound into a shared global: under its lock
+    if (
+      target.kind === "VariableExpression" &&
+      this.isLockedLocalReferenceStore(target)
     ) {
       this.emit(`${indent}${this.compositeGlobalStore(target, source)}`);
       return;
@@ -17059,6 +17344,27 @@ export class CodeGenerator {
     }
   }
 
+  /**
+   * The GlobalVar a REF() operand lives in, when it is a CONFIGURATION global
+   * (named by another one's initial value, or a VAR_EXTERNAL) that is not
+   * itself a reference.
+   */
+  private sharedRootOf(operand: Expression): string | undefined {
+    if (operand.kind !== "VariableExpression" || operand.isDereference) {
+      return undefined;
+    }
+    const upper = operand.name.toUpperCase();
+    if (this.configGlobalInitNames.has(upper)) {
+      return (this.globalDeclType(upper)?.referenceKind ?? "none") === "none"
+        ? globalCppName(operand.name)
+        : undefined;
+    }
+    return this.programExternals.has(upper) &&
+      this.currentScopeVarRefKinds.get(upper) === undefined
+      ? `*${this.externalPointer(operand.name)}`
+      : undefined;
+  }
+
   /** Initial values being generated (generateInitializer): not a body. */
   private initializerDepth = 0;
 
@@ -17073,7 +17379,12 @@ export class CodeGenerator {
       cppType.startsWith("IEC_REFERENCE_TO<") ||
       this.isReferenceToAliasName(stTypeName);
     if (referenceTo && value.kind === "RefExpression") {
-      return `${cppType}(${this.addressedOperand(value.operand, "REF", value)})`;
+      const operand = this.addressedOperand(value.operand, "REF", value);
+      const shared = this.sharedRootOf(value.operand);
+      // Into a shared global: the reference keeps that global's lock
+      return shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<")
+        ? `strucpp::iec_shared_ref<${cppType}>(${operand}, ${shared})`
+        : `${cppType}(${operand})`;
     }
     if (
       referenceTo &&

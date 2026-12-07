@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `db3798f` (S20 item 51, #340); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `b93d8ba` (S20 item 55, #344); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -317,20 +317,40 @@ This file is the summary; that file is the detail.
     `iec_force.hpp`, `debug_dispatch.hpp`): `s.arr[s.a] := 1` re-took it inside its own `with_lock` and hung a
     threaded build forever (pre-existing). Test `s20-shared-ref-lock-e2e.test.ts` (two tasks, 20000 runs, under
     ThreadSanitizer where it links: "0 20001"; the old compiler's build hangs).
-  - **Item 52 (open, found by item 39's work and review):** gaps in the shared-reference lock: a local, FB-member or
-    VAR_IN_OUT reference bound to a shared global keeps the lock but its accesses do not take it; a compound
-    statement's condition (`IF gr.a = gr.q`) reads the binding per access; a bit write `ri.1 := b` holds the
-    reference's lock, not the target's, and a bit read `ri.3` neither locks nor checks the binding; an initial
-    binding `gr : REFERENCE TO ST := REF(s)` takes no lock; `ADR(gr.q)`, a VAR_IN_OUT argument `gr.a`, and
-    `lr REF= gr` reach `GR->value` unlocked. `gr.a := gr.a + 1` takes the lock twice, so two tasks lose updates
-    (as `s.a := s.a + 1` does).
+  - **Item 52 merged (#342, `331f1b0`):** the gaps item 39 left in the
+    shared-reference lock (`codegen.ts` unless named). (1) A local, FB-member or FB-input/VAR_IN_OUT `REFERENCE TO`
+    bound into a shared global kept the lock but its accesses did not take it: `isLockedSharedReference` now also
+    covers them when the unit binds a reference into a CONFIGURATION global (`bindsSharedGlobals`, a REF=/REF()
+    naming one; other units are byte-identical: 163 `.st` files of `tests/`+`examples/` diff-clean against
+    `development`); `sharedReferenceBinding` gives the reference itself; stores, output captures and copy-outs go
+    through `compositeGlobalStore` (`isLockedLocalReferenceStore`); a binding (REF=, REF(), ADR, `ref_bind`, a
+    function's VAR_OUTPUT/VAR_IN_OUT, `generateLvalue`) of a member reached through one uses it unlocked, in place
+    (`unlockedAccess`), as a plain shared global's in-out is. (2) An IF/ELSIF/WHILE/REPEAT condition, CASE
+    selector or FOR bound that reaches a shared reference twice reads its binding once, in a lambda
+    (`sharedReadsOnce`). (3) `ri.1 := b` takes
+    the target's lock (`bitStore`), `ri.3` reads through `iec_ref_read` (`isBitOfReference`). (4) An initial
+    `gr : REFERENCE TO ST := REF(s)` (CONFIGURATION global or program local) binds with the lock: new runtime
+    `iec_shared_ref` (`iec_global.hpp`), `sharedRootOf`, `generateInitializerBody`. (5) `ADR(gr.q)`, a VAR_IN_OUT
+    argument `gr.a` and `lr REF= gr` read gr's binding under its lock (`renderInOutBound`); the target is then
+    reached unlocked, as `ADR(s.q)` / `Bump(s.a)` of a plain shared global are (warned). `gr2 REF= gr` reads gr's
+    binding before gr2's lock (`generateRefAssignStatement`). **Decided (user, 2026-12-06):** `gr.a := gr.a + 1`
+    stays two locked steps (two tasks can lose an update), as `s.a := s.a + 1`; documented in
+    `docs/ARCHITECTURE.md`. Test `s20-shared-ref-lock-gaps-e2e.test.ts` (6 cases; two tasks under ThreadSanitizer:
+    "0 0 20001"; `development`'s compiler on the same program: 12 TSan races, a mixed read). **Left:** a VAR_IN_OUT
+    of type `REFERENCE TO` given a reference (`f(io := gr)`, `Fn(v := lr)`) fails g++ (pre-existing, not lock
+    related); a library compiled on its own (no binding into a CONFIGURATION global in its unit) does not lock
+    its local references.
   - **Item 53 (open, inferred from generated code, not reproduced):** an index that reads another shared global
     takes its lock inside the target's (`s.arr[s2.a] := 1` → `S->with_lock(... S2->with_lock(...))`); a task
     doing the opposite (`s2.arr[s.a]`) can deadlock with it. Item 39's `sharedIndicesUnderLock` does this for a
     shared reference's target; a plain composite global needs the same.
-  - **Item 54 (open, found by item 39's review; predates it):** `rsr REF= sr` for a subrange `SRT : INT (0..100)`
-    binds a converted temporary (`bind(const target_type&)`): `y := rsr + 1` gives 1 for `sr = 5`, and a write
-    through `rsr` is lost.
+  - **Item 54 (fixed on `bugfix/s20-subrange-ref`, not merged):** a subrange variable is held as its raw number, so
+    `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
+    `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
+    `heldRaw` in `reference-types.ts`, set by `codegen.ts` / `type-codegen.ts`); a store through it is range-checked as
+    a direct one is (`subrangeStore`); `bind` of another C++ type is a deleted overload, never a temporary. Test:
+    `tests/integration/s20-subrange-ref-e2e.test.ts`. Still open: `REF_TO SRT` (`REF(sr)` fails g++) and a REFERENCE
+    TO an alias of a subrange (refused as "not supported yet").
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
@@ -368,8 +388,26 @@ This file is the summary; that file is the detail.
     alone, as is an `__XWORD` product balanced by its old type (item 34). Test
     `tests/integration/s20-mixed-sign-selection-e2e.test.ts` builds all 152 pairings and requires a diagnostic
     exactly where the value is wrong (66: 60 warnings, 6 errors).
-  - **Item 55 (open, found by item 46's work; predates it):** a comparison of UDINT and DINT compares unsigned:
-    `ud > d` with `ud := 14`, `d := -5` gives FALSE, with no diagnostic.
+  - **Item 55 merged (#344, `b93d8ba`):** a comparison of UDINT and DINT compared
+    unsigned (`ud > d` with `ud := 14`, `d := -5` gave FALSE, no diagnostic). User decisions: "Compare by value and
+    warn" (user, 2026-12-06), and later the same day that ULINT/LWORD beside a signed operand also compares by value
+    through the runtime helpers, still a warning (error under --strict) (user, 2026-12-06). `checkMixedSignComparison`
+    (`src/semantic/type-checker.ts`, beside item 46's check, sharing `mixedSignPair`) marks `=, <>, <, <=, >, >=` of an
+    unsigned operand of 32 bits or more beside SINT, INT, DINT, LINT (no wider than it) or a negative constant:
+    UDINT/DWORD get `compareAs = "LINT"` (`codegen.ts`: `static_cast<LINT_t>(l) op static_cast<LINT_t>(r)`),
+    ULINT/LWORD get `compareByValue` (`strucpp::iec_cmp_gt(static_cast<ULINT_t>(u), static_cast<LINT_t>(s))` and
+    siblings). Every case warns, "compared by value", an error under --strict or `inOutErrors`; a negative constant
+    beside ULINT/LWORD now gets the value too (my call), so it is a warning, not item 46's error. Constants that fit
+    (`ud > 5`), untyped constant expressions (`SHL(1, 40)`) and item 34's `__XWORD` products are left alone. Bit
+    strings (my call, item 46's rule "a diagnostic exactly where the value was wrong"): DWORD and LWORD count as UDINT
+    and ULINT; BYTE, WORD, USINT and UINT promote to `int` in C++ and were always right, so no warning. GT/GE/EQ/LE/
+    LT/NE: the runtime templates (`iec_std_lib.hpp`, `iec_cmp_gt` and siblings) compare a signed and an unsigned
+    integer by value; `harmonizeStdFuncArgs` (`codegen.ts`) no longer casts a signed argument to a bit string for them
+    (`GT(w, i)` cast INT to WORD, wrong even for BYTE/WORD) and casts a negative constant beside ULINT/LWORD to LINT,
+    not to the unsigned type. They warn as the operators (`checkMixedSignCompareCall`). `cpp-compile.test.ts`' pin of
+    the old unsigned EQ/LT semantics is flipped. Test `tests/integration/s20-mixed-sign-compare-e2e.test.ts` (5 cases;
+    builds 960 operator and function pairings, variables and negative constants, and requires the value from every
+    one). Corpus (default, strict, iec-3): differ=0; bundled `.stlib`s byte-identical.
   - **Item 45 merged (#328, `f3a4238`):** `i := MOVE(a)` (an ARRAY into a scalar) and
     `a := MOVE(i)` compiled and failed g++ ("no match for 'operator='"). `checkArrayScalarAssignment`
     (`src/semantic/type-checker.ts`) now sees through the standard MOVE (no symbol, or the bundled standard library's;
