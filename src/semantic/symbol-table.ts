@@ -80,6 +80,8 @@ export interface VariableSymbol extends BaseSymbol {
   globalList?: string;
   /** A library block's member from a PUBLIC or PRIVATE `VAR` section. */
   access?: "PUBLIC" | "PRIVATE";
+  /** A library's global instance whose FB_init the program's start-up runs (manifest `fbInit`). */
+  libraryFbInit?: true;
 }
 
 /**
@@ -140,6 +142,16 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * them, nor a variable or property, is then not a member.
    */
   libraryMethodNames?: string[];
+  /** A library FB whose archive records its METHOD FB_init as its start-up FB_init (manifest `fbInit`). */
+  fbInit?: true;
+  /** A library FB whose C++ class runs its members' FB_init (manifest `fbInitMembers`). */
+  fbInitMembers?: true;
+  /** A library FB whose archive lists a METHOD named FB_init, recorded or not. */
+  fbInitMethod?: true;
+  /** A library FB whose archive lists no methods or no locals (older archives): its FB_init work is not known. */
+  fbInitUnknown?: true;
+  /** A library FB: the global instances with FB_init work creating an instance reads (manifest `fbInitReads`). */
+  fbInitReads?: readonly string[];
   /** A library FB's own METHODs as declarations without bodies, parsed on first call from archives that list them. */
   libraryMethods?: () => MethodDeclaration[] | undefined;
   /** A library FB whose archive records every written STRING length. */
@@ -166,6 +178,8 @@ export interface TypeSymbol extends BaseSymbol {
   kind: "type";
   declaration: TypeDeclaration;
   resolvedType: IECType;
+  /** A library TYPE: the global instances with FB_init work creating one reads (manifest `fbInitReads`). */
+  fbInitReads?: readonly string[];
 }
 
 /**

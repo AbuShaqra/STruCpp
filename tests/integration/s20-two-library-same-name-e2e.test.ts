@@ -266,8 +266,7 @@ ia(); ib(); y(); C := y.q; END_PROGRAM`,
     );
     // LB's member keeps its FB_init naming LB's renamed class
     expect(code).toContain("INST.FB_X__LB::FB_INIT(false, false, 3)");
-    // Both print 0, not 300: FB_init of a library block's members never runs
-    // from a program (pre-existing, fork follow-up item 97); compare only.
-    expect(both).toBe(alone);
+    expect(alone).toBe("300");
+    expect(both).toBe("300");
   });
 });

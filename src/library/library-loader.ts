@@ -184,7 +184,7 @@ function isReferenceKind(
  * the walk reads as "opaque library type": an alias points at its base, and a
  * struct without exported fields genuinely has nothing to descend into.
  */
-function buildLibraryTypeDefinition(
+export function buildLibraryTypeDefinition(
   t: LibraryTypeEntry,
   stringDefaultLength?: number,
 ): StructDefinition | EnumDefinition | ArrayDefinition | TypeReference {
@@ -815,6 +815,9 @@ export function registerLibrarySymbols(
             : {}),
         },
         resolvedType,
+        ...(Array.isArray(t.fbInitReads)
+          ? { fbInitReads: [...t.fbInitReads] }
+          : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -907,6 +910,19 @@ export function registerLibrarySymbols(
           ? { libraryMethodNames: fb.methods.map((m) => m.name) }
           : {}),
         libraryMethods: lazyLibraryMethods(fb, manifest.stringDefaultLength),
+        ...(fb.fbInit === true ? { fbInit: true as const } : {}),
+        ...(fb.fbInitMembers === true ? { fbInitMembers: true as const } : {}),
+        ...(Array.isArray(fb.fbInitReads)
+          ? { fbInitReads: [...fb.fbInitReads] }
+          : {}),
+        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_INIT")
+          ? { fbInitMethod: true as const }
+          : {}),
+        // A C++ or Python body (`implementation`) has no ST start-up work
+        ...(fb.implementation === undefined &&
+        (!Array.isArray(fb.methods) || !Array.isArray(fb.locals))
+          ? { fbInitUnknown: true as const }
+          : {}),
         ...(manifest.stringLengthsRecorded
           ? { stringLengthsRecorded: true as const }
           : {}),
@@ -983,6 +999,7 @@ export function registerLibrarySymbols(
         isExternal: false,
         isGlobal: true,
         isRetain: false,
+        ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;

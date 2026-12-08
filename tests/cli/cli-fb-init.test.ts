@@ -137,17 +137,16 @@ describe("compiling with fb_init", () => {
     expect(existsSync(out)).toBe(true);
   });
 
-  it("refuses init arguments on a library FB at compile only", () => {
+  it("refuses init arguments on a library FB without FB_init, at --check too", () => {
+    const message = "'TON' has no FB_init method to take init arguments";
     expect(checkJson(["libfb.st", "--feature", "+fb_init"])).toEqual({
-      status: 0,
-      diags: [],
+      status: 1,
+      diags: [`error 2:12 ${message}`],
     });
     const out = join(DIR, "libfb.cpp");
     const r = run(["libfb.st", "--feature", "+fb_init", "-o", out]);
     expect(r.status).toBe(1);
-    expect(r.err + r.out).toContain(
-      "libfb.st:2:5: error: FB_init of 't' is not supported yet: 'TON' comes from a library",
-    );
+    expect(r.err + r.out).toContain(`libfb.st:2:12: error: ${message}`);
     expect(existsSync(out)).toBe(false);
   });
 });
