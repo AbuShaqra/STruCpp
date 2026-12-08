@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `0f77a52` (S20 item 81, #412); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `c12493a` (S20 item 82, #414); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -661,7 +661,7 @@ This file is the summary; that file is the detail.
     the two never report one argument twice. Corpus differ=0. Tests
     `tests/semantic/s20-function-input-types.test.ts`, `tests/integration/s20-function-input-types-e2e.test.ts`.
     **Left:** a chain through a library block, see item 82.
-  - **Item 82 (fixed on `bugfix/s20-fb-input-library-base`, not merged):** an FB instance whose
+  - **Item 82 merged (#414, `c12493a`):** an FB instance whose
     EXTENDS chain, or the input's type, runs through library blocks was never judged unrelated, so `Fu(x := ud)`
     (`UD EXTENDS LB`, LB a library block, Fu takes a user UB), a library LD into a user input, a library LU into a
     library LB input and a base LB into a derived LD input failed g++ unrefused (FUNCTION, library FUNCTION, FB
