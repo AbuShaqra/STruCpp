@@ -809,9 +809,25 @@ This file is the summary; that file is the detail.
     subrange; hex or expression bounds stay a runtime check. An archive with no header bounds stays unchecked.
     Bundled `.stlib`s byte-identical, corpus differ=0. Item 69's tests now strip the header lines too to model an
     old archive. Tests `tests/integration/s20-library-subrange-fields-e2e.test.ts`,
-    `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** a consumer variable of a subrange with
-    no `subrangeLow` still starts at 0, not its low bound (`LSRX C{};`: `scalarTypeInit` needs `subrangeLow`);
-    a library ARRAY alias of a subrange (`x : LARR; x[1] := v`, or a field of one) is not stepped into (unchecked).
+    `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** see item 87.
+  - **Item 87 (fixed on `bugfix/s20-library-subrange-init`, not merged):** a subrange whose low
+    bound is a literal expression (`INT(1 + 1..2 * 5)`) started at 0, library and local alike (scalar, ARRAY element,
+    STRUCT field, FB member, global, inline `INT(1 + 1..10)`). The library compiler now folds such a bound into
+    `subrangeLow` (`untypedIntegerConstant`, else the type's own header `_MIN` when it is decimal arithmetic:
+    `headerSubrangeLow`, `library-utils.ts`); a consumer of an archive without `subrangeLow` takes the low from that
+    header (`libraryTypeDefaults`, `index.ts`; `librarySubrangeHeaderLows`, `codegen.ts`); a local one folds in
+    `applyTypeDefaults` and `scalarTypeInit`, and a bound that does not fold starts a scalar at `::strucpp::<T>_MIN`.
+    A store into an element of a library ARRAY TYPE of a subrange (`x : LARR; x[i] := v`, its aliases, a STRUCT
+    field of it, whole-array and VAR_INPUT) is checked (`libraryArrayElement`). Bundled `.stlib`s and
+    `iec-types.json` byte-identical, corpus differ=0. Tests `tests/integration/s20-library-subrange-init-e2e.test.ts`,
+    `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
+    to model a pre-87 archive. **Left:** a subrange bounded by a CONSTANT past
+    2^53 (`INT(BIG..BIG + 10)`) does not build in g++ at all (`constexpr LINT_t X_MIN = BIG;` calls `IECVar`'s
+    non-constexpr conversion), library or local; its STRUCT field, global or ARRAY element would start at 0
+    (only a scalar takes `_MIN`). A local bound with a typed literal (`INT(INT#1 + 2..10)`) is not folded either:
+    a scalar starts at `_MIN`, its STRUCT field, global or ARRAY element at 0 (a library one folds through its
+    header). An in-range literal store into an expression-bounded subrange is still a
+    runtime check (no compile-time elision), as before.
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test
