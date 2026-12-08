@@ -459,8 +459,8 @@ This file is the summary; that file is the detail.
     library it loaded from the bundled folder, `'oscat-basic' is added by default from the bundled libraries:
     --no-default-libs leaves all of them out (add back those you need with -L <folder>)` (`withDefaultLibraryNotes`
     in `src/node/cli.ts`; no flag drops oscat-basic alone, none added; it declares 564 names). With the feature on,
-    the need-based rule stays (the shake's `'S_P' is declared by the libraries 'nlib0' and 'nlib1', and this program
-    needs each one's ...`), and a `--test` build now applies it too: per C++ name in two libraries it keeps the
+    the need-based rule stays (a program needing both is built since item 92, below), and a `--test` build now
+    applies it too: per C++ name in two libraries it keeps the
     chunk the program needs, else the first loaded, and drops the rest with their dependents
     (`libraryClashLosers` in `index.ts`; this also covers the cpp-name clash of item 49 in `--test`). Kept as is
     (user): the OSCAT-vs-builtin `DAY_OF_WEEK` yield, and oscat-basic stays `isBuiltin: false`, so a user library
@@ -473,6 +473,30 @@ This file is the summary; that file is the detail.
     Left: a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in the
     messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file does not
     lower `NS.X`, so with namespaces on a test reaches only the kept declaration by its bare name.
+  - **Item 92 (fixed on `feature/s20-two-library-same-name`, not merged):** two libraries declaring one
+    FUNCTION, FUNCTION_BLOCK or TYPE name, each needed (`LA.FB_X` beside `LB.FB_X`; `LA.F_X(1)` beside `LB.G_B(1)`
+    calling LB's own `F_X`), was refused ("a name two libraries declare cannot be qualified" / "they cannot share
+    one C++ name"). **Decided (user, 2026-12-08): must build, from `.stlib` or sources.** Design: the manifest's C++
+    `namespace` (`--lib-namespace`) is recorded but unused by codegen (all C++ is in `strucpp`), and nested C++
+    namespaces hit ADL ambiguity for same-signature FUNCTIONs, so instead the first loaded library's declaration
+    keeps its name (a bare `X` is unchanged: still the first `-L` path's, left open as before) and each other one
+    the program needs is renamed `X__NS` (`src/library/clash-renames.ts:172` `renameClashingDeclarations`): manifest
+    names and type strings, chunk names and deps, and the chunk C++ tokens `X`, `IEC_X`, `X_MIN`, `X_MAX`, also in the
+    chunks of every library depending on it, so a library's own calls bind to its own. Triggered by a qualified
+    `NS.X` in the lowering (`library-namespaces.ts:208`, lowered to `X__NS`; derived archives replace
+    `mergedOptions.libraries` at `index.ts:1747`) and by the shake's needed-from-both clashes after analysis
+    (`renameNeededClashes`, `index.ts:672`, called at `index.ts:2135`); diagnostics show `NS.X`
+    (`respellClashRenames`). Archives with nothing to rename are passed through unchanged: corpus (165 files x 3
+    modes) differ=0 against `8118abc`. Still refused (clean boundary, `clashRenameRefusal`, `clash-renames.ts:53`):
+    a global or INTERFACE two libraries declare, a declaration with its own `cppName`, one beside a standard
+    function; new errors for a library with a member named like a renamed declaration and a library needing two
+    libraries' declarations of one name. Docs `docs/DIALECTS.md` "Library namespaces", `docs/CLI.md`. Tests
+    `tests/library/clash-renames.test.ts`, `tests/integration/s20-two-library-same-name-e2e.test.ts` (g++ run,
+    distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`); three tests that
+    expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
+    `library-namespaces-e2e.test.ts`). Left: an unqualified `X` declared by two libraries (first `-L` path's,
+    undecided); a test file still does not lower `NS.X`; globals and interfaces as above; a user declaration
+    named like `X__NS` is not checked.
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

@@ -7,8 +7,8 @@
  * both libraries, in a plain and a --test build; oscat-basic, which the CLI
  * adds by default, with how to leave it out. With it, a program needing
  * one library's FB_S builds, runs and passes a --test file (before, a --test
- * build emitted both: g++ redefinition), and one needing both is refused in
- * both modes.
+ * build emitted both: g++ redefinition). One needing both builds and passes a
+ * --test file too: lib_b's FB_S is renamed (item 92).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "child_process";
@@ -73,14 +73,19 @@ const TESTS = `TEST 'r is 30'
 END_TEST
 `;
 
+/** FA(1) is lib_a's FB_S (1 + 1), FB_USE(3) lib_b's (3 * 10). */
+const BOTH_TESTS = `TEST 'r is 32'
+  VAR m : Main; END_VAR
+  m();
+  ASSERT_EQ(m.r, 32);
+END_TEST
+`;
+
 const ON = ["--feature", "+library_namespaces"];
 
 const DUP_AB =
   "error: 'FB_S' is declared by the libraries 'lib_a' and 'lib_b': two libraries cannot " +
   "declare one name unless the feature library_namespaces is on.";
-const NEEDS_BOTH =
-  "error: 'FB_S' is declared by the libraries 'lib_a' and 'lib_b', and this program needs " +
-  "each one's: they cannot share one C++ name";
 
 interface Report {
   files: Array<{ tests: Array<{ name: string; status: string }> }>;
@@ -231,28 +236,41 @@ describe.skipIf(!hasGpp)(
       expect(tested.status).toBe(0);
     });
 
-    it("with the feature, refuses a program needing both, plain and --test", () => {
+    it("with the feature, builds and tests a program needing both (item 92), plain and --test", () => {
       const main = source("both.st", BOTH);
+      const out = path.join(dir, "both");
+      fs.mkdirSync(out);
       const plain = cli([
         main,
         ...ON,
         ...lib("lib_a"),
         ...lib("lib_b"),
         "-o",
-        path.join(dir, "both.cpp"),
+        path.join(out, "both.cpp"),
+        "--build",
       ]);
-      expect(plain.status).not.toBe(0);
-      expect(plain.stdout + plain.stderr).toContain(NEEDS_BOTH);
+      expect(plain.stdout + plain.stderr).not.toContain("error");
+      expect(plain.status).toBe(0);
+      // lib_b's FB_S is renamed beside lib_a's
+      const header = fs.readFileSync(path.join(out, "both.hpp"), "utf-8");
+      expect(header.match(/class FB_S\s*[{:]/g)).toHaveLength(1);
+      expect(header.match(/class FB_S__LIB_B\s*[{:]/g)).toHaveLength(1);
+      const tests = source("both.test.st", BOTH_TESTS);
       const tested = cli([
         main,
         ...ON,
         ...lib("lib_a"),
         ...lib("lib_b"),
         "--test",
-        path.join(dir, "main.test.st"),
+        tests,
+        "--json",
       ]);
-      expect(tested.status).not.toBe(0);
-      expect(tested.stdout + tested.stderr).toContain(NEEDS_BOTH);
+      const report = JSON.parse(tested.stdout) as Report;
+      expect(report.diagnostics).toEqual([]);
+      expect(
+        report.files.flatMap((f) => f.tests.map((t) => [t.name, t.status])),
+      ).toEqual([["r is 32", "passed"]]);
+      expect(tested.status).toBe(0);
     });
   },
 );
