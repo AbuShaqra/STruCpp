@@ -104,7 +104,12 @@ import {
   orderGlobals,
 } from "./global-order.js";
 import { staleFbInitReads } from "./fb-init-order.js";
-import { enumNameClashes, type SpelledName } from "./enum-name-clash.js";
+import {
+  enumNameClashes,
+  type EnumNameClash,
+  type LibraryNames,
+  type SpelledName,
+} from "./enum-name-clash.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
 import {
   addressFit,
@@ -326,6 +331,26 @@ const XWORD_NAMES: readonly string[] = [
   "__UXINT",
   "__XINT",
 ];
+
+/**
+ * Elementary types C++ holds in one storage type (`DWORD_t` and `UDINT_t` are
+ * both `uint32_t`): REF_TOs of two of them compare in C++.
+ */
+const SHARED_STORAGE: Readonly<Record<string, string>> = {
+  BYTE: "U8",
+  USINT: "U8",
+  WORD: "U16",
+  UINT: "U16",
+  DWORD: "U32",
+  UDINT: "U32",
+  LWORD: "U64",
+  ULINT: "U64",
+  LINT: "I64",
+  LTIME: "I64",
+  LDATE: "I64",
+  LTOD: "I64",
+  LDT: "I64",
+};
 
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
@@ -1827,8 +1852,8 @@ export class TypeChecker {
         this.writeTargets.add((node as Argument).value);
       }
     });
-    this.checkAllInitializerElements(ast);
     this.warnEnumNameClashes(ast);
+    this.checkAllInitializerElements(ast);
 
     this.checkGlobalInitialCycles(ast);
     this.refuseNarrowAddressInGlobals(ast);
@@ -1936,6 +1961,11 @@ export class TypeChecker {
       this.currentFBName = undefined;
     }
 
+    // A clashing CASE label no CASE above settled: the variable, as elsewhere
+    for (const hit of this.caseLabelClashes.values()) {
+      this.reportEnumNameClash(hit, "variable");
+    }
+    this.caseLabelClashes.clear();
     this.checkInitialValueOperators(ast);
     this.reportEnumGlobalNames(ast);
     this.reportNegativeRotates();
@@ -4850,6 +4880,12 @@ export class TypeChecker {
     if (
       COMPARISON_OPS.has(expr.operator) &&
       this.refuseAddressComparedWithValue(expr, leftType, rightType, scope)
+    ) {
+      return undefined;
+    }
+    if (
+      (expr.operator === "=" || expr.operator === "<>") &&
+      this.refuseUnrelatedAddressComparison(expr, scope)
     ) {
       return undefined;
     }
@@ -10911,26 +10947,126 @@ export class TypeChecker {
   }
 
   /**
-   * A bare name that is both a variable of the POU and an enumerator: the
-   * variable in a statement, the enumerator in an initial value. A warning,
-   * an error under iec-3 and --strict.
+   * A bare name that is both a variable in scope and an enumerator: the
+   * variable in a statement, the enumerator in an initial value of a variable
+   * of that enumeration (settled here as its value) and in a CASE label of an
+   * enumeration selector (settled with the label). A warning, an error under
+   * iec-3 and --strict.
    */
   private warnEnumNameClashes(ast: CompilationUnit): void {
-    const spell = (n: SpelledName): string =>
-      this.nameLocator?.(n.name, n.span).spelling ?? n.name;
-    for (const hit of enumNameClashes(ast)) {
-      const name = spell(hit.name);
-      const variable = spell(hit.variable);
-      const literal = `${spell(hit.enumType)}#${spell(hit.member)}`;
-      const message = hit.initialValue
-        ? `'${name}' names both the variable '${variable}' and the enumerator ${literal}; in an initial value it means the enumerator — write ${literal} to say so, or rename the variable`
-        : `'${name}' names both the variable '${variable}' and the enumerator ${literal}; it means the variable here — write ${literal} for the enumerator, or rename the variable`;
-      const span = hit.span;
-      if (this.strict || this.inOutErrors) {
-        this.addError(message, span.startLine, span.startCol, span.file);
-      } else {
-        this.addWarning(message, span.startLine, span.startCol, span.file);
+    this.caseLabelClashes.clear();
+    const global = this.symbolTables.globalScope;
+    const library: LibraryNames = {
+      valueOwner: (upper) => {
+        const sym = global.lookup(upper);
+        if (sym?.kind !== "enumValue" || !global.definedByLibrary(upper)) {
+          return undefined;
+        }
+        const type = this.symbolTables.lookupType(sym.enumType)?.resolvedType;
+        const member =
+          type?.typeKind === "enum"
+            ? (type as EnumType).values.find((v) => v.toUpperCase() === upper)
+            : undefined;
+        return { enumType: sym.enumType, member: member ?? sym.name };
+      },
+      enumNamed: (upper) => {
+        const type = this.symbolTables.lookupType(upper)?.resolvedType;
+        return type?.typeKind === "enum" && global.definedByLibrary(upper)
+          ? (type as EnumType).name
+          : undefined;
+      },
+      functionBlock: (upper) => {
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        if (sym === undefined || !global.definedByLibrary(upper)) {
+          return undefined;
+        }
+        const declarations = [
+          ...sym.inputs,
+          ...sym.outputs,
+          ...sym.inouts,
+          ...sym.locals,
+          ...(sym.temps ?? []),
+        ].map((m) => m.declaration);
+        return {
+          declarations: [...new Set(declarations)],
+          ...(sym.declaration.extends !== undefined
+            ? { extends: sym.declaration.extends }
+            : {}),
+        };
+      },
+    };
+    for (const hit of enumNameClashes(ast, library)) {
+      if (hit.caseLabel) {
+        this.caseLabelClashes.set(hit.expression, hit);
+        continue;
       }
+      if (hit.initialValue) {
+        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      }
+      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
+    }
+  }
+
+  /** Bare CASE labels that are a variable and an enumerator, to settle with their selector. */
+  private caseLabelClashes = new Map<Expression, EnumNameClash>();
+
+  /**
+   * A CASE label that is both a variable and an enumerator: of an enumeration
+   * selector whose enumeration has that value, the value (a label is a
+   * constant); else the variable. Either warns.
+   */
+  private settleCaseLabelClash(
+    label: Expression,
+    selectorType: IECType | undefined,
+  ): void {
+    const hit = this.caseLabelClashes.get(label);
+    if (hit === undefined) return;
+    this.caseLabelClashes.delete(label);
+    const selector =
+      selectorType?.typeKind === "enum"
+        ? (selectorType as EnumType).name.toUpperCase()
+        : undefined;
+    const its = hit.enumerators.find(
+      (e) => e.enumType.name.toUpperCase() === selector,
+    );
+    if (its === undefined) {
+      this.reportEnumNameClash(hit, "variable");
+      return;
+    }
+    hit.expression.enumType = its.enumType.name;
+    this.reportEnumNameClash({ ...hit, enumerators: [its] }, "case");
+  }
+
+  /** Warn on `hit`, an error under iec-3 and --strict, by the meaning given. */
+  private reportEnumNameClash(
+    hit: EnumNameClash,
+    meaning: "variable" | "initial" | "case",
+  ): void {
+    const spell = (n: SpelledName): string =>
+      n.span === undefined
+        ? n.name
+        : (this.nameLocator?.(n.name, n.span).spelling ?? n.name);
+    const name = spell(hit.name);
+    const variable = spell(hit.variable);
+    const literals = hit.enumerators.map(
+      (e) => `${spell(e.enumType)}#${spell(e.member)}`,
+    );
+    const both =
+      literals.length === 1
+        ? `the enumerator ${literals[0]!}`
+        : `the enumerators ${literals.slice(0, -1).join(", ")} and ${literals[literals.length - 1]!}`;
+    const head = `'${name}' names both the variable '${variable}' and ${both}`;
+    const message =
+      meaning === "initial"
+        ? `${head}; in an initial value it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
+        : meaning === "case"
+          ? `${head}; in a CASE label it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
+          : `${head}; it means the variable here — write ${literals.join(" or ")} for the enumerator, or rename the variable`;
+    const span = hit.span;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
     }
   }
 
@@ -12173,7 +12309,10 @@ export class TypeChecker {
               : undefined;
         if (name === undefined) return;
         const upper = name.toUpperCase();
+        // A name settled as an enumerator reads no global
         if (
+          (node.kind === "VariableExpression" &&
+            (node as VariableExpression).enumType !== undefined) ||
           !known.has(upper) ||
           constant.has(upper) ||
           reported.has(upper) ||
@@ -15051,6 +15190,8 @@ export class TypeChecker {
         for (const c of stmt.cases) {
           for (const label of c.labels) {
             // A label of an enumeration selector is that enumeration's value
+            this.settleCaseLabelClash(label.start, selectorType);
+            if (label.end) this.settleCaseLabelClash(label.end, selectorType);
             this.settleBareValue(label.start, selectorTypeName, scope);
             this.resolveExprType(label.start, scope);
             if (label.end) this.resolveExprType(label.end, scope);
@@ -20002,6 +20143,15 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** `name` (upper case) is an enumeration TYPE: this compile's, else a library's. */
+  private isEnumerationTypeName(name: string): boolean {
+    const def =
+      this.ast?.types.find((td) => td.name.toUpperCase() === name)
+        ?.definition ??
+      this.symbolTables.lookupType(name)?.declaration?.definition;
+    return def?.kind === "EnumDefinition";
+  }
+
   /**
    * An alias-typed variable is not stored as its base type, so compile cannot
    * bind a REFERENCE TO to it yet: mark it for compile to refuse (analysis accepts).
@@ -20029,6 +20179,15 @@ export class TypeChecker {
       target.chain.length === 1 &&
       this.subrangeThroughAliases(target.base) === undefined &&
       REFERABLE_ALIAS_BASES.has(canonicalElementaryName(this.aliasBase(alias)))
+    ) {
+      return;
+    }
+    // An enumeration alias's variable is the enumeration's IEC_ENUM_Var, which a reference to either binds
+    const base = this.aliasBase(alias);
+    if (
+      target.chain.length === 1 &&
+      this.aliasBase(target.base) === base &&
+      this.isEnumerationTypeName(base)
     ) {
       return;
     }
@@ -20438,6 +20597,92 @@ export class TypeChecker {
       default:
         return false;
     }
+  }
+
+  /**
+   * `rb = ro`, `rd = ADR(f)`, `rb = pb`, `EQ(rb, REF(i))`: a REF_TO compared
+   * by = or <> with another REF_TO, a POINTER TO, ADR(...) or REF(...) whose
+   * target is neither the same type (or one C++ holds alike, DWORD and UDINT)
+   * nor a block derived from, or a base of, its own. True when refused (C++
+   * has no comparison of the two pointers).
+   */
+  private refuseUnrelatedAddressComparison(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    const left = this.comparedAddressShape(expr.left, scope);
+    const right = this.comparedAddressShape(expr.right, scope);
+    if (left === undefined || right === undefined) return false;
+    if (left.chain[0] !== "ref_to" && right.chain[0] !== "ref_to") return false;
+    const a = this.stringAliasResolved(left);
+    const b = this.stringAliasResolved(right);
+    if (!this.isExactlyKnownType(a.base) || !this.isExactlyKnownType(b.base)) {
+      return false;
+    }
+    const ca = canonicalElementaryName(a.base.toUpperCase()).toUpperCase();
+    const cb = canonicalElementaryName(b.base.toUpperCase()).toUpperCase();
+    // A pointer-sized integer's width is the target's
+    if (XWORD_NAMES.includes(ca) || XWORD_NAMES.includes(cb)) return false;
+    // `REF_TO DWORD = REF_TO UDINT` builds (one C++ type); its store is refused
+    const storage = (c: string): string => SHARED_STORAGE[c] ?? c;
+    const related =
+      storage(ca) === storage(cb) ||
+      this.fbReferenceDerived(a.base, b.base) ||
+      this.fbReferenceDerived(b.base, a.base);
+    if (related && !stringLengthsDiffer(a, b)) return false;
+    this.addError(
+      `Cannot compare ${describeReferenceShape(a)} with ${describeReferenceShape(b)}: the targets are unrelated types`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The one-level address an = or <> operand is: a REF_TO or POINTER TO
+   * variable, member, call result or selection, `REF(x)`, or `ADR(x)` as a
+   * POINTER TO x's type. Undefined for anything else, for an operand compared
+   * as an integer (`SEL(c, ADR(x), ADR(y))`) and for more levels.
+   */
+  private comparedAddressShape(
+    e: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const inner = unparenthesized(e);
+    if (inner.addressInto !== undefined) return undefined;
+    if (inner.kind === "FunctionCallExpression") {
+      // A selection whose ADR inputs were taken as integers yields an integer
+      if (
+        stripEnEno([...inner.arguments]).some(
+          (a) => unparenthesized(a.value).addressInto !== undefined,
+        )
+      ) {
+        return undefined;
+      }
+      if (isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
+        const args = stripEnEno([...inner.arguments]);
+        if (args.length !== 1) return undefined;
+        const operand = this.declaredReferenceShape(args[0]!.value, scope);
+        if (operand === undefined || operand.chain.length !== 0) {
+          return undefined;
+        }
+        return { ...operand, chain: ["pointer_to"] };
+      }
+    }
+    let shape = this.declaredReferenceShape(inner, scope);
+    if (shape === undefined) return undefined;
+    if (shape.chain.length === 0) shape = this.aliasExpandedShape(shape);
+    // A REFERENCE TO a pointer is read as that pointer
+    const chain =
+      shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
+    if (
+      chain.length !== 1 ||
+      (chain[0] !== "ref_to" && chain[0] !== "pointer_to")
+    ) {
+      return undefined;
+    }
+    return { ...shape, chain };
   }
 
   /**
