@@ -379,6 +379,43 @@ This file is the summary; that file is the detail.
     IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
     tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
     named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
+  - **Item 93 (fixed on `feature/s20-any-inputs`, not merged):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
+    FUNCTION was "Undefined type 'ANY'". Now (user 2026-12-08: the full descriptor) the input is
+    `__SYSTEM.AnyType` (`typeclass : __SYSTEM.TYPE_CLASS`, `pvalue : POINTER TO BYTE`, `diSize : DINT`) in the
+    body. `src/semantic/any-inputs.ts` (`lowerAnyInputs`, called in `index.ts` after the namespace lowering)
+    retypes the input to the STRUCT `__SYSTEM_ANYTYPE` (`TypeReference.anyConstraint` keeps the generic name),
+    wraps each argument bound to one in the internal call `__SYSTEM_ANY_ARGUMENT` (`anyArgument`), rewrites
+    `__SYSTEM.TYPE_CLASS.M` to the typed literal, and adds the two TYPEs (`systemType`) only to a unit that uses
+    them; codegen never emits them, their C++ is `src/runtime/include/iec_any.hpp` (included by
+    `iec_std_lib.hpp`). The checker (`inferAnyArgument`) checks the class (`Argument 'r' of 'F' expects ANY_REAL,
+    got INT`) and sets the type class; codegen emits `strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, I)`.
+    **User 2026-12-08:** only a variable is passed; a constant, expression or call result is an error in every
+    mode, as in TwinCAT. `p := v.pvalue` into any POINTER TO is accepted (`isDescriptorAddressStore`). A
+    descriptor is passed on to an `ANY` input. Review fixes (four reviews): a named constant (VAR /
+    VAR_GLOBAL CONSTANT, a VAR_EXTERNAL bound to one with or without CONSTANT, a library's via
+    `VarDeclaration.libraryConstant`), an enumeration value and a PROPERTY (`namesProperty(…, true)`: also
+    through a REFERENCE TO, of a FUNCTION result, of a library FB, bare or not (`libraryFbHasProperty`), and
+    bare inside the FB where it hides a global of its name)
+    are refused in every mode, since the callee can write through `pvalue`; the POU's own result takes its
+    declared type through members, elements and `^` (`F(F_S.a)`, `F(F_P^)`); an unknown type is an error,
+    recorded in `TypeChecker.followUpErrors` and dropped by the analyzer (`dropFollowUpErrors`) only beside an
+    error at the same place or the `Undefined type` on the line declaring its root's type; codegen throws
+    rather than emit `TYPE_NONE`. Libraries: the manifest keeps the generic type with
+    `anyInput: true` (no `__SYSTEM` types, no chunk edge), and such an archive is `formatVersion` 3 (older
+    loaders accept 1 or 2); the loader types the input `__SYSTEM_ANYTYPE`.
+    `iec-3` itself refuses a generic type in a user POU (an iec-3-only rule, profiles extending it accept it);
+    a library's generic input is still callable there. TYPE_CLASS values 0..38 are CODESYS's documented
+    `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
+    TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
+    `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
+    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
+    arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
+    has no C++ operator. **Found, pre-existing, not fixed here (queued as its own item):** a `VAR_EXTERNAL gc
+    : INT` without CONSTANT bound to a `VAR_GLOBAL CONSTANT gc` accepts `gc := 3` (no error; the external
+    symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
+    ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
+    categories; Beckhoff lists ANY_BIT without BOOL).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`

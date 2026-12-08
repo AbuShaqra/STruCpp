@@ -90,6 +90,9 @@ export interface LibraryFunctionEntry {
     /** Length of a STRING / WSTRING array element declared with one, an
      *  ARRAY[*] parameter's included. Absent in older archives. */
     elementMaxLength?: number | string;
+    /** An input declared `ANY` or `ANY_<type>` (its `type`): the function
+     *  takes a `__SYSTEM.AnyType` descriptor of the argument. */
+    anyInput?: true;
   }>;
   /** Set by the loader on an older archive's function whose C++ prototype
    *  gave every parameter's shape and STRING length; never written. */
@@ -637,9 +640,10 @@ export interface StlibArchive {
    * Format version for forward compatibility: 2 when a global's `cppName`
    * differs from the one older compilers derive (`Sqrt` as `Sqrt__` beside a
    * global `Sqrt_`), so that they refuse the archive instead of misreading it;
-   * 1 otherwise.
+   * 3 when a function takes an `ANY`/`ANY_<type>` input (`anyInput`), which
+   * older compilers would call with a plain value; 1 otherwise.
    */
-  formatVersion: 1 | 2;
+  formatVersion: 1 | 2 | 3;
   /** Library metadata (function/FB/type signatures for symbol registration) */
   manifest: LibraryManifest;
   /** Per-symbol chunks. One entry per top-level declaration emitted

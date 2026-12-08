@@ -51,6 +51,7 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { ANY_ARGUMENT_CALL, SYSTEM_TYPES_FILE } from "./any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
@@ -658,6 +659,7 @@ export class SemanticAnalyzer {
     }
     this.literalsReported.clear();
 
+    this.dropFollowUpErrors();
     this.dropRepeatedErrors();
     // A FOR control variable alteration the type check reports as an error
     // has no Ed. 3 warning beside it
@@ -786,6 +788,43 @@ export class SemanticAnalyzer {
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
     this.warnings.push(...typeResult.warnings);
+  }
+
+  /**
+   * A type checker error that follows from another (TypeChecker.followUpErrors)
+   * is dropped beside an error at its own place (`Undeclared variable 'x'`,
+   * `A value of type 'INT' has no member 'a'`) or the `Undefined type` error
+   * on the line that declares its root's type (`x : NoSuch`); any other error,
+   * elsewhere or in another POU, keeps it.
+   */
+  private dropFollowUpErrors(): void {
+    const followUps = this.typeChecker.followUpErrors;
+    if (followUps.size === 0) return;
+    const others = this.errors.filter((e) => !followUps.has(e));
+    const at = (e: CompileError): string =>
+      `${e.file ?? ""}:${e.line}:${e.column}`;
+    const places = new Set(others.map(at));
+    const undefinedTypes = new Set(
+      others
+        .map((e) => {
+          const name = /^Undefined type '([^']*)'/.exec(e.message)?.[1];
+          return name === undefined
+            ? undefined
+            : `${e.file ?? ""}:${e.line}:${name.toUpperCase()}`;
+        })
+        .filter((k): k is string => k !== undefined),
+    );
+    this.errors = this.errors.filter((e) => {
+      if (!followUps.has(e)) return true;
+      if (places.has(at(e))) return false;
+      const cause = followUps.get(e);
+      return (
+        cause === undefined ||
+        !undefinedTypes.has(
+          `${cause.file ?? ""}:${cause.line}:${cause.typeName.toUpperCase()}`,
+        )
+      );
+    });
   }
 
   /** Two passes may find the same error (`ADR(3)`): it is reported once. */
@@ -6668,6 +6707,8 @@ export class SemanticAnalyzer {
 
   /** POINTER TO and REFERENCE TO are dialect features: refuse them where the feature is off. */
   private requireReferenceFeatures(typeRef: TypeReference): void {
+    // `pvalue` of `__SYSTEM.AnyType` is the runtime's, in every dialect
+    if (typeRef.sourceSpan.file === SYSTEM_TYPES_FILE) return;
     const kinds = new Set<string>([
       ...(typeRef.referenceChain ?? [typeRef.referenceKind]),
       ...(typeRef.elementReferenceChain ?? []),
@@ -6770,6 +6811,8 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    // A generic type refused where it is written (any-inputs.ts)
+    if (typeRef.anyRefused === true) return;
     if (!this.isKnownType(nameToCheck)) {
       // A POU the parser left unnamed is not named in the message.
       const where = context.includes("''") ? "" : context;
@@ -8818,6 +8861,7 @@ export class SemanticAnalyzer {
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
     if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (upper === ANY_ARGUMENT_CALL) return;
     if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)
     if (this.hasExternalCode) return;

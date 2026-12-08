@@ -17,10 +17,13 @@ import {
   table35ResultKind,
 } from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
+import { ANY_TYPE_NAME, isAnyArgument, typeClassOf } from "./any-inputs.js";
+import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
+  AnyArgument,
   AssertCall,
   ASTNode,
   ReferenceKind,
@@ -188,6 +191,22 @@ function temporalName(t: IECType): string | undefined {
     ? canonicalElementaryName((t as ElementaryType).name)
     : undefined;
 }
+
+/** The declared type an error follows from: its `Undefined type` error is on this line. */
+export interface FollowUpCause {
+  typeName: string;
+  file: string | undefined;
+  line: number;
+}
+
+/** How an argument an ANY input does not take is named, by its type kind. */
+const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
+  array: "an ARRAY",
+  struct: "a STRUCT",
+  enum: "an enumeration",
+  reference: "a pointer or reference",
+  functionBlock: "a function block instance",
+};
 
 /** The long form of an instant or duration type (DT → LDT); itself when long. */
 const LONG_FORM: Record<string, string> = {
@@ -1274,6 +1293,13 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
 
 export class TypeChecker {
   private errors: CompileError[] = [];
+  /**
+   * Errors that follow from another error (an undeclared name, an undefined
+   * type), with the declaration whose `Undefined type` error is their cause:
+   * the analyzer drops one beside that error or one at its own place
+   * (`dropFollowUpErrors`).
+   */
+  readonly followUpErrors = new Map<CompileError, FollowUpCause | undefined>();
   private warnings: CompileError[] = [];
   /** The struct_compare refusals added to `errors`, which gate no later pass. */
   private refusals = new Set<CompileError>();
@@ -1835,6 +1861,7 @@ export class TypeChecker {
     refusals: number;
   } {
     this.errors = [];
+    this.followUpErrors.clear();
     this.warnings = [];
     this.negativeRotates = [];
     this.refusals.clear();
@@ -8235,6 +8262,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    if (isAnyArgument(expr)) return this.inferAnyArgument(expr, scope);
     const type = this.inferCallType(expr, scope);
     if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
     if (this.checkTemporalFunction(expr, scope)) return undefined;
@@ -8242,6 +8270,170 @@ export class TypeChecker {
     if (charType === undefined) return type;
     expr.resolvedType = ELEMENTARY_TYPES[charType]!;
     return expr.resolvedType;
+  }
+
+  /**
+   * The argument of an ANY / ANY_<type> input (any-inputs.ts): typed as the
+   * descriptor `__SYSTEM_ANYTYPE`, its value checked against the generic type
+   * and given its type class. Only a variable is passed, as in TwinCAT: a
+   * constant or an expression is refused in every mode (user 2026-12-08). A
+   * descriptor given to an ANY input is passed on as it is.
+   */
+  private inferAnyArgument(
+    expr: FunctionCallExpression & { anyArgument: AnyArgument },
+    scope: Scope,
+  ): IECType | undefined {
+    const any = expr.anyArgument;
+    const value = expr.arguments[0]!.value;
+    const descriptor = this.resolveNamedType(ANY_TYPE_NAME);
+    expr.resolvedType = descriptor;
+    const valueType = this.resolveExprType(value, scope);
+    const what = `Argument '${any.input}' of '${any.callee}'`;
+    const { startLine, startCol, file } = value.sourceSpan;
+    const inner = unparenthesized(value);
+    const variable =
+      inner.kind === "VariableExpression" &&
+      inner.typedLiteral !== true &&
+      inner.namedBitIndex !== true &&
+      !/^\d+$/.test(inner.fieldAccess[inner.fieldAccess.length - 1] ?? "");
+    const fail = (message: string): IECType => {
+      this.addError(message, startLine, startCol, file);
+      return descriptor;
+    };
+    // A PROPERTY is read through its getter: a value, not the variable
+    if (!variable || this.namesProperty(inner, scope, true)) {
+      return fail(
+        `${what} is no variable: an ${any.constraint} input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
+      );
+    }
+    // The callee could write through `pvalue` into a constant
+    const constant = this.namedConstant(inner, scope);
+    if (constant !== undefined) {
+      return fail(
+        `${what} is ${constant}: an ${any.constraint} input passes the address of a variable, through which the callee can write; a constant is refused`,
+      );
+    }
+    const notElementary = (kind: string): IECType =>
+      fail(
+        `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
+      );
+    let argumentType = valueType;
+    // The FUNCTION or METHOD result itself (`F_S.a`, `F_P^`), by its declared type
+    const result =
+      argumentType === undefined &&
+      scope.lookup(inner.name)?.kind !== "variable"
+        ? this.resultVariableType(inner.name)
+        : undefined;
+    const access =
+      result !== undefined
+        ? resolveAccessType(result, inner, this.accessLookup)
+        : undefined;
+    if (access !== undefined) {
+      const levels =
+        access.referenceChain ??
+        ((access.referenceKind ?? "none") === "none"
+          ? []
+          : [access.referenceKind]);
+      const chain = levels[0] === "reference_to" ? levels.slice(1) : levels;
+      if (chain.length > 0) return notElementary(ANY_ARGUMENT_KINDS.reference!);
+      if (access.arrayDimensions !== undefined) {
+        return notElementary(ANY_ARGUMENT_KINDS.array!);
+      }
+      argumentType = this.resolveNamedType(access.name);
+    }
+    if (argumentType === undefined) {
+      // Dropped beside the error refusing the name or its declared type
+      this.addFollowUpError(
+        `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
+        this.rootTypeCause(inner, scope),
+        value.sourceSpan,
+      );
+      return descriptor;
+    }
+    if (typeNameUtil(argumentType).toUpperCase() === ANY_TYPE_NAME) {
+      if (any.constraint === "ANY") {
+        any.forward = true;
+      } else {
+        this.addError(
+          `${what} is an ANY descriptor, whose type is known only when the program runs: pass it to an input of type ANY`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return descriptor;
+    }
+    if (argumentType.typeKind !== "elementary") {
+      return notElementary(
+        ANY_ARGUMENT_KINDS[argumentType.typeKind] ?? argumentType.typeKind,
+      );
+    }
+    const base = this.subrangeBase(
+      this.aliasBase((argumentType as ElementaryType).name),
+    );
+    const typeClass = typeClassOf(base);
+    if (typeClass === undefined) {
+      if (["CHAR", "WCHAR"].includes(base.toUpperCase())) {
+        return fail(
+          `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`,
+        );
+      }
+      // Dropped beside the `Undefined type` of its declaration (`x : NoSuch`)
+      this.addFollowUpError(
+        `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
+        this.rootTypeCause(inner, scope),
+        value.sourceSpan,
+      );
+      return descriptor;
+    }
+    if (!matchesConstraint(base, any.constraint as TypeConstraint)) {
+      this.addError(
+        `${what} expects ${any.constraint}, got ${base}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return descriptor;
+    }
+    any.typeClass = typeClass;
+    return descriptor;
+  }
+
+  /**
+   * The named constant a variable path starts at (a VAR CONSTANT, a
+   * VAR_GLOBAL CONSTANT, a library's constant) or the enumeration value it
+   * names, described for a message; undefined for a variable.
+   */
+  private namedConstant(
+    expr: VariableExpression,
+    scope: Scope,
+  ): string | undefined {
+    const sym = scope.lookup(expr.name);
+    const constant = (s: typeof sym): boolean =>
+      s?.kind === "constant" ||
+      (s?.kind === "variable" &&
+        (s.declaration as VarDeclaration | undefined)?.libraryConstant ===
+          true);
+    // A VAR_EXTERNAL is the global it names, CONSTANT or not
+    const external =
+      sym?.kind === "variable" && sym.isExternal
+        ? this.symbolTables.globalScope.lookup(expr.name)
+        : undefined;
+    if (constant(sym) || constant(external)) {
+      return `the constant '${expr.name.toUpperCase()}'`;
+    }
+    const enumValue =
+      sym?.kind === "type"
+        ? expr.fieldAccess.length === 1
+        : sym?.kind === "enumValue" ||
+          (sym === undefined &&
+            (this.isEnumValueName(expr.name) ||
+              (expr.fieldAccess.length === 1 &&
+                this.symbolTables.lookupType(expr.name)?.resolvedType
+                  ?.typeKind === "enum")));
+    if (!enumValue) return undefined;
+    const spelled = [expr.name, ...expr.fieldAccess].join(".");
+    return `the enumeration value '${spelled.toUpperCase()}'`;
   }
 
   private inferCallType(
@@ -13753,6 +13945,44 @@ export class TypeChecker {
     return resolveAccessType(declared, target, this.accessLookup);
   }
 
+  /**
+   * `p := v.pvalue` of a `__SYSTEM.AnyType` `v` (an ANY input) into any
+   * POINTER TO: the descriptor's address is the value's, of whatever type its
+   * type class names, so it is not checked as a POINTER TO BYTE.
+   */
+  private isDescriptorAddressStore(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const v = unparenthesized(value);
+    if (
+      v.kind !== "VariableExpression" ||
+      v.fieldAccess.length !== 1 ||
+      v.subscripts.length > 0 ||
+      v.isDereference ||
+      v.fieldAccess[0]!.toUpperCase() !== "PVALUE"
+    ) {
+      return false;
+    }
+    const sym = scope.lookup(v.name);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    if (
+      declared?.name.toUpperCase() !== ANY_TYPE_NAME ||
+      declared.referenceKind !== "none"
+    ) {
+      return false;
+    }
+    const accessed = this.accessedType(target, scope);
+    return (
+      accessed?.referenceKind === "pointer_to" &&
+      (accessed.referenceChain?.length ?? 1) === 1
+    );
+  }
+
   /** `p^`, `s.p^`, `p^.x`: a store that reaches through a dereference. */
   private reachesThroughDereference(target: Expression): boolean {
     return (
@@ -15088,12 +15318,14 @@ export class TypeChecker {
         if (reached !== undefined) {
           this.dereferencedStores.set(stmt.value, reached);
         }
-        this.validateAssignment(
-          targetType,
-          valueType ?? reached,
-          stmt.target,
-          stmt.value,
-        );
+        if (!this.isDescriptorAddressStore(stmt.target, stmt.value, scope)) {
+          this.validateAssignment(
+            targetType,
+            valueType ?? reached,
+            stmt.target,
+            stmt.value,
+          );
+        }
         if (reached !== undefined) {
           this.softenDereferencedStore(errorsBefore, targetType, reached);
           // What it keeps an error stays one (softenTypedDereferences)
@@ -15633,7 +15865,11 @@ export class TypeChecker {
    * Whether a variable path ends at a PROPERTY of an FB of this compile: the
    * enclosing FB's by its bare name or through THIS^/SUPER^, or a member's.
    */
-  private namesProperty(expr: VariableExpression, scope: Scope): boolean {
+  private namesProperty(
+    expr: VariableExpression,
+    scope: Scope,
+    anyOwner = false,
+  ): boolean {
     const steps: AccessStep[] = expr.accessChain ?? [
       ...(expr.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: expr.subscripts }]
@@ -15645,10 +15881,16 @@ export class TypeChecker {
     const root = expr.name.toUpperCase();
     const sym = scope.lookup(expr.name);
     if (steps.length === 0) {
+      // Inside the FB its PROPERTY hides a global of the name, as in C++
+      const global =
+        anyOwner &&
+        sym !== undefined &&
+        this.symbolTables.globalScope.lookupLocal(expr.name) === sym;
       return (
-        sym === undefined &&
+        (sym === undefined || global) &&
         fbName !== undefined &&
-        this.fbPropertyType(fbName, expr.name) !== undefined
+        (this.fbPropertyType(fbName, expr.name) !== undefined ||
+          (anyOwner && this.libraryFbHasProperty(fbName, expr.name)))
       );
     }
     const last = steps[steps.length - 1]!;
@@ -15672,6 +15914,10 @@ export class TypeChecker {
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       const declared = sym.declaration as VarDeclaration | undefined;
       if (declared) base = this.bitAliasTarget(declared.type);
+    } else if (anyOwner) {
+      // The FUNCTION or METHOD result itself (`F_FB.P`)
+      const result = this.resultVariableType(expr.name);
+      if (result !== undefined) base = this.bitAliasTarget(result);
     }
     if (base === undefined) return false;
     const owner = resolveAccessType(
@@ -15679,17 +15925,45 @@ export class TypeChecker {
       { ...expr, accessChain: steps.slice(0, -1) },
       this.aliasedMemberLookup,
     );
+    // `anyOwner`: also through a REFERENCE TO the FB, and of a library FB
+    const ownerKind = owner?.referenceKind ?? "none";
     if (
       owner === undefined ||
       owner.arrayDimensions !== undefined ||
-      (owner.referenceKind ?? "none") !== "none"
+      (owner.referenceChain?.length ?? 0) > 1 ||
+      (ownerKind !== "none" && !(anyOwner && ownerKind === "reference_to"))
     ) {
       return false;
     }
     return (
       this.lookupMember(owner.name, last.name) === undefined &&
-      this.fbPropertyType(owner.name, last.name) !== undefined
+      (this.fbPropertyType(owner.name, last.name) !== undefined ||
+        (anyOwner && this.libraryFbHasProperty(owner.name, last.name)))
     );
+  }
+
+  /** Whether a library FB, or a library base of it, declares the PROPERTY `name`. */
+  private libraryFbHasProperty(fbName: string, name: string): boolean {
+    const upper = name.toUpperCase();
+    const seen = new Set<string>();
+    let fb = this.symbolTables.lookupFunctionBlock(
+      (this.ast && undeclaredFbAncestor(fbName, this.ast)) ?? fbName,
+    );
+    while (fb !== undefined && !seen.has(fb.name.toUpperCase())) {
+      seen.add(fb.name.toUpperCase());
+      if (fb.libraryName === undefined) return false;
+      if (
+        fb.declaration.properties.some((p) => p.name.toUpperCase() === upper)
+      ) {
+        return true;
+      }
+      const base = fb.declaration.extends;
+      fb =
+        base !== undefined
+          ? this.symbolTables.lookupFunctionBlock(base)
+          : undefined;
+    }
+    return false;
   }
 
   /** Integer powers reportZeroToNegativePower has seen (a value is marked by two routes). */
@@ -26710,9 +26984,38 @@ export class TypeChecker {
   // Error/Warning Helpers
   // ===========================================================================
 
+  /** An error `followUpErrors` records as following from another, with its cause. */
+  private addFollowUpError(
+    message: string,
+    cause: FollowUpCause | undefined,
+    span: SourceSpan,
+  ): void {
+    this.addError(message, span.startLine, span.startCol, span.file);
+    this.followUpErrors.set(this.errors[this.errors.length - 1]!, cause);
+  }
+
+  /** The declared type of the variable or result a path starts at, as a follow-up's cause. */
+  private rootTypeCause(
+    expr: VariableExpression,
+    scope: Scope,
+  ): FollowUpCause | undefined {
+    const sym = scope.lookup(expr.name);
+    const type =
+      sym?.kind === "variable" || sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.resultVariableType(expr.name);
+    if (type === undefined) return undefined;
+    return {
+      typeName: type.name,
+      file: type.sourceSpan.file,
+      line: type.sourceSpan.startLine,
+    };
+  }
+
   /**
    * Add an error message.
    */
+
   private addError(
     message: string,
     line: number,

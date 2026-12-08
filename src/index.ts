@@ -96,6 +96,7 @@ import {
   renameClashingDeclarations,
   type ClashRenames,
 } from "./library/clash-renames.js";
+import { lowerAnyInputs } from "./semantic/any-inputs.js";
 import {
   applyTypeDefaults,
   type ArrayShape,
@@ -1818,6 +1819,8 @@ function runPipeline(
     );
     const loweringErrors = [
       ...namespaceErrors,
+      // After the namespaces: `NS.F(x)` of a generic input is a bare call
+      ...lowerAnyInputs(ast, mergedOptions.libraries ?? [], iec3Rules),
       ...(dialect.features.has("vendor_operators")
         ? lowerPouOperators(ast, {
             sources: sourcesByFile,
