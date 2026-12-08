@@ -203,7 +203,19 @@ written before `cppName` was recorded.
 
 Two libraries may declare one FUNCTION, FUNCTION_BLOCK or TYPE name (STRUCT, enumeration, alias,
 subrange) and the program may need both: `fa : LA.FB_X; fb : LB.FB_X;`, or `LA.F_X(1)` beside an
-`LB.G_B(1)` that calls LB's own `F_X`. A bare `F_X` is the first loaded library's declaration, as before.
+`LB.G_B(1)` that calls LB's own `F_X`. A bare `F_X` is the first loaded library's declaration, as before, and
+warns (user, 2026-12-08): `'F_X' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare name takes the
+declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`. It warns once per name in each POU (in
+a `--test` file, each TEST, SETUP and TEARDOWN), at the first use: a call, a variable, base, interface or element
+type, an `EXTENDS`/`IMPLEMENTS`, a global, an enumeration value `E#M` or `E.M`, a
+`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. The hint lists only the qualified forms that build: a global,
+an INTERFACE or another declaration refused below past the first library is left out, and so is every one but
+the first's in a library being compiled. No warning for a qualified `NS.F_X`, a name the sources declare (an
+enumeration value of theirs included), a variable of the body, or a METHOD, PROPERTY or ACTION the POU has or
+inherits, a library's own references to its declarations, a bundled declaration a user library replaces,
+a yielded Table 36 FUNCTION (`DAY_OF_WEEK`) or a standard function a library overloads (`ROUND`). With the feature
+off, two non-bundled libraries declaring one name are an error on their own ([CLI.md](CLI.md), "Two libraries
+declaring one name"), so only two bundled ones would warn, and no two bundled libraries declare one name today.
 Every other library's declaration the program needs is renamed `F_X__NS` (NS its namespace, upper-cased) in
 its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a subrange's `X_MIN`, `X_MAX`)
 and the references to it in the chunks of every library that depends on it, so each library's own calls reach

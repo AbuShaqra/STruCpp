@@ -369,8 +369,15 @@ With `--feature +library_namespaces` the program names each library's declaratio
 may also need both (`lib_a.FB_S` beside `lib_b.FB_S`, or through a library POU using its own): the first loaded
 library's keeps its name, which a bare `FB_S` still names, and each other library's is renamed in C++ (`FB_S__LIB_B`),
 along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs and
-TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's. See
-`docs/DIALECTS.md`, "Library namespaces".
+TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's. A bare
+`FB_S` warns, once per POU (and per TEST of a `--test` file), in every mode, `--strict` included:
+
+```
+main.st:2:9: warning: 'FB_S' is ambiguous: the libraries 'lib_a' and 'lib_b' declare it, and the bare name takes
+the declaration of 'lib_a', the first loaded. Write lib_a.FB_S or lib_b.FB_S to choose one
+```
+
+See `docs/DIALECTS.md`, "Library namespaces".
 
 A `--test` build, which otherwise emits every library POU, keeps the declaration the program needs, or, when it
 needs neither, the first library loaded (the one a bare name in a test file resolves to), and leaves out the other
