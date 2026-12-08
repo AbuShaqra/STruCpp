@@ -263,6 +263,22 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
+  - **Item 77 (fixed on `bugfix/s20-instance-ref-operands`, not merged):** (1) a value given to a REF_TO input
+    of an FB, FUNCTION or METHOD (`t(rt := f)`, `Fn(f)`, `f.M(rm := d)`, a STRUCT, ARRAY, STRING, REAL or BOOL, an
+    element, member or dereference of one, `THIS^`, `THIS.x`, bare THIS under iec-3) passed and failed g++ (an FB's
+    REAL/BOOL input built and stored the bits as an address). Refused in every mode, "Cannot pass FB1 to the REF_TO
+    FB1 input 'rt': a REF_TO takes REF(...), another reference or 0" (`refuseValueIntoRefToArgument`,
+    `plainValueText`, `plainValueType`, called inside `refuseIntegerPointerArguments`, `type-checker.ts`); integers
+    keep their text; bare THIS in default mode is item 28's (a pointer there). (2) `rb = ADR(d)`, `ADR(d) <> rb`,
+    `EQ(rb, ADR(d))` (a base REF_TO against a derived address), `ADR(x) = r` of the same type and `Fn(ADR(d))` into a
+    FUNCTION's `REF_TO FB1` input failed g++; they build as `rb = REF(d)` did: `IEC_REF_TO`'s pointer constructor takes
+    any pointer converting to its own, and reverse `==`/`!=` take an address on the left (`iec_pointer.hpp`). (3)
+    `io.Add(1)` on a block's VAR_IN_OUT FB (own, inherited, from the block's METHOD) emitted `IO.ADD` on the
+    `IEC_INOUT` handle; now `(*IO).ADD` (`isBlockInOutInstance`, `codegen.ts`). FUNCTION and METHOD in-outs and `io.P`
+    already built. Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-instance-ref-operands.test.ts`,
+    `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
+    compared with a REF_TO, POINTER TO or address of another type (`rb = ro`, `rd = rb`, `rd = ADR(f)`, `rb = ADR(i)`,
+    `rb = pb`, `rb = REF(i)`); REF_TO ordering (`rb > ADR(f)`); `rb = SEL(c, ADR(d), ADR(d))` (an integer).
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
