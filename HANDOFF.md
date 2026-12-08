@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `08b0dba` (S20 item 78, #406); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `8f7dcb4` (S20 item 79, #408); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -454,7 +454,7 @@ This file is the summary; that file is the detail.
     type checker types every such bare name in an initial value as the enumerator, also where codegen and the
     warning take the variable (`e1 : E := SEL(b, A, B)` with `b : BOOL` is refused: "Argument 'G' of 'SEL' expects
     BOOL, got E", as on development).
-  - **Item 79 (fixed on `bugfix/s20-enum-clash-scope`, not merged):** item 25's rule now reaches
+  - **Item 79 merged (#408, `8f7dcb4`):** item 25's rule now reaches
     a value of two enumerations (an initial value took the variable: `I(E2)`; now the variable's enumeration's
     value), a library enumeration's value, a CONFIGURATION global (VAR_EXTERNAL use; another global's initial
     value, which `--strict` misread as "reads global 'E2', which is no CONSTANT"), and an inherited member (own or
