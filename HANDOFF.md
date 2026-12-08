@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `8d576ad` (S20 item 28, #388); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fd37884` (S20 item 77, #390); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -251,10 +251,8 @@ This file is the summary; that file is the detail.
     to a REF_TO input (accepted, failed g++), `r := THIS`, `REF(THIS)` and `r REF= THIS` are refused like a POINTER
     TO, with "; THIS is a pointer to the instance, use REF(THIS^)" (`THIS^` for REF=). `THIS^.member` and THIS^ into
     a VAR_IN_OUT or REFERENCE TO input already built. Tests `tests/frontend/this-ref-operand-parse.test.ts`,
-    `tests/integration/s20-this-deref-operand-e2e.test.ts`; 165 corpus files identical in 3 modes. Left (predate it):
-    an FB instance (`t(rt := f)`, and THIS under `iec-3`) given to a REF_TO input is accepted and fails g++;
-    `rb = ADR(d)` (a base REF_TO against a derived address) fails g++; a METHOD call on a VAR_IN_OUT FB
-    (`io.Add(1)`) fails g++ ("IEC_INOUT<FBASE> has no member named 'ADD'").
+    `tests/integration/s20-this-deref-operand-e2e.test.ts`; 165 corpus files identical in 3 modes. What it left (a value into a REF_TO
+    input, `rb = ADR(d)`, a METHOD call on a VAR_IN_OUT FB) is fixed by item 77.
   - **Items 29–30 (open; found by item 8 and its reviews; predate it):** 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
     initialization of reference of type 'IEC_REFERENCE_TO<FDER>&' from … 'FDER'"; accepted, so it breaks the severity
     rule); 30, a REF_TO alias output (`o : RI`, `TYPE RI : REF_TO DINT`) is refused even into an `RI` ("Cannot
@@ -263,7 +261,7 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
-  - **Item 77 (fixed on `bugfix/s20-instance-ref-operands`, not merged):** (1) a value given to a REF_TO input
+  - **Item 77 merged (#390, `fd37884`):** (1) a value given to a REF_TO input
     of an FB, FUNCTION or METHOD (`t(rt := f)`, `Fn(f)`, `f.M(rm := d)`, a STRUCT, ARRAY, STRING, REAL or BOOL, an
     element, member or dereference of one, `THIS^`, `THIS.x`, bare THIS under iec-3) passed and failed g++ (an FB's
     REAL/BOOL input built and stored the bits as an address). Refused in every mode, "Cannot pass FB1 to the REF_TO
