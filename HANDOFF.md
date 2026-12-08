@@ -499,24 +499,35 @@ This file is the summary; that file is the detail.
     one C++ name"). **Decided (user, 2026-12-08): must build, from `.stlib` or sources.** Design: the manifest's C++
     `namespace` (`--lib-namespace`) is recorded but unused by codegen (all C++ is in `strucpp`), and nested C++
     namespaces hit ADL ambiguity for same-signature FUNCTIONs, so instead the first loaded library's declaration
-    keeps its name (a bare `X` is unchanged: still the first `-L` path's, left open as before) and each other one
-    the program needs is renamed `X__NS` (`src/library/clash-renames.ts:172` `renameClashingDeclarations`): manifest
-    names and type strings, chunk names and deps, and the chunk C++ tokens `X`, `IEC_X`, `X_MIN`, `X_MAX`, also in the
-    chunks of every library depending on it, so a library's own calls bind to its own. Triggered by a qualified
-    `NS.X` in the lowering (`library-namespaces.ts:208`, lowered to `X__NS`; derived archives replace
-    `mergedOptions.libraries` at `index.ts:1747`) and by the shake's needed-from-both clashes after analysis
-    (`renameNeededClashes`, `index.ts:672`, called at `index.ts:2135`); diagnostics show `NS.X`
-    (`respellClashRenames`). Archives with nothing to rename are passed through unchanged: corpus (165 files x 3
-    modes) differ=0 against `8118abc`. Still refused (clean boundary, `clashRenameRefusal`, `clash-renames.ts:53`):
+    keeps its name (a bare `X` is unchanged: still the first `-L` path's, left open) and each other one the program
+    needs is renamed `X__NS` (`src/library/clash-renames.ts:240` `renameClashingDeclarations`): manifest names and
+    type strings, chunk names and deps, and the C++ tokens `X` (and for a TYPE `IEC_X`, for a subrange `X_MIN`/`X_MAX`,
+    never one a library declares itself, `cppNamesOf` :135), also in the chunks of every library depending on it.
+    A C++ token after `.`, `->` or `T::` (T not `strucpp` nor renamed) is a member and kept (`isMemberPosition`
+    :120), so another library's STRUCT field or a bundled block's `TON.Q` named like `X` is left alone; a library
+    whose own or inherited (other-library base) member is named like `X` is refused (`memberNames` :188).
+    Triggered by a qualified `NS.X` in the lowering (`library-namespaces.ts:211`; derived archives replace
+    `mergedOptions.libraries` at `index.ts:1766`) and by the shake's needed-from-both clashes after analysis
+    (`renameNeededClashes`, `index.ts:678`, called at :2157). Renaming after analysis is safe: what it renames is
+    never the first library's declaration (the symbol table keeps the first library's symbol of a name, which is what
+    the analysis used for a bare name) and the program does not name it qualified (that was renamed in the
+    lowering); only library chunks reach it. Diagnostics show `NS.X` as the archive's sources spell it
+    (`respellClashRenames` :728). **A library compile (`cppNamesAsDeclared`, set by the library compiler) renames
+    nothing** (`index.ts:1754`): its archive would record the internal names (review finding: an LC using `LA.F` and
+    `LB.F` ran LA's body silently); `LB.F` there is refused: "... a library being compiled can use only the first
+    library's declaration of a name two libraries declare". Archives with nothing to rename pass through unchanged:
+    corpus (165 files x 3 modes) differ=0 against `development` `72f3770`. Still refused (`clashRenameRefusal` :53):
     a global or INTERFACE two libraries declare, a declaration with its own `cppName`, one beside a standard
-    function; new errors for a library with a member named like a renamed declaration and a library needing two
-    libraries' declarations of one name. Docs `docs/DIALECTS.md` "Library namespaces", `docs/CLI.md`. Tests
-    `tests/library/clash-renames.test.ts`, `tests/integration/s20-two-library-same-name-e2e.test.ts` (g++ run,
+    function; also a library needing two libraries' declarations of one name. Docs `docs/DIALECTS.md` "Library
+    namespaces", `docs/CLI.md`. Tests `tests/library/clash-renames.test.ts` (18: incl. byte-identical output without
+    a pair, `F` beside `F_MAX`, another library's field `s.F`, `TON.Q` beside a FUNCTION `Q`, an inherited member,
+    the library-compile refusal, spelling), `tests/integration/s20-two-library-same-name-e2e.test.ts` (g++ run,
     distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`); three tests that
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
     `library-namespaces-e2e.test.ts`). Left: an unqualified `X` declared by two libraries (first `-L` path's,
-    undecided); a test file still does not lower `NS.X`; globals and interfaces as above; a user declaration
-    named like `X__NS` is not checked.
+    undecided); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
+    and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
+    (a member reached without `.`/`->`/`T::` other than inherited is not seen).
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

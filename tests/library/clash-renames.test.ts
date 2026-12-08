@@ -16,6 +16,9 @@ import {
   renameClashingDeclarations,
 } from "../../src/library/clash-renames.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { discoverStlibs } from "../../src/node/library-loader.js";
+
+const BUNDLED = discoverStlibs("libs");
 
 const library = (
   name: string,
@@ -154,7 +157,7 @@ describe("renameClashingDeclarations", () => {
       new Map([["LM", new Set(["FB_X"])]]),
     );
     expect(r.errors).toEqual([
-      "Library 'LM' has a member named 'FB_X', like the 'FB_X' of library 'LM' that is renamed 'FB_X__LM' beside another library's: not supported",
+      "Library 'LM' has a member named 'FB_X', like the 'FB_X' of library 'LM' that is renamed beside another library's: not supported",
     ]);
   });
 
@@ -242,5 +245,164 @@ describe("a name two libraries declare, each needed (library_namespaces on)", ()
     ).toContain(
       "'FB_X' is declared by the libraries 'LA' and 'LB': two libraries cannot declare one name unless the feature library_namespaces is on. Rename it in one of them, or load only one",
     );
+  });
+
+  it("compiles a program needing no pair byte for byte as without the other library", () => {
+    const LU = library(
+      "LU",
+      "FUNCTION F_X : INT VAR_INPUT i : INT; END_VAR F_X := i + 7; END_FUNCTION\nFUNCTION U : INT VAR_INPUT i : INT; END_VAR U := F_X(i); END_FUNCTION",
+    );
+    for (const [body, alone] of [
+      ["x := LA.F_X(1) + LA.G_X(2);", [LA]],
+      ["x := LU.U(1);", [LU]],
+    ] as const) {
+      const both = compile(program("x : INT;", body), {
+        libraries: [LA, LU],
+        ...ON,
+      });
+      const one = compile(program("x : INT;", body), {
+        libraries: [...alone],
+        ...ON,
+      });
+      expect(messages(both)).toEqual([]);
+      expect(both.headerCode).toBe(one.headerCode);
+      expect(both.cppCode).toBe(one.cppCode);
+      expect(both.cppCode).not.toMatch(/__LU/);
+    }
+  });
+});
+
+describe("what a rename leaves alone (review of item 92)", () => {
+  it("keeps a sibling named like a derived name: F beside F_MAX", () => {
+    const A = library(
+      "RA",
+      "FUNCTION F : INT VAR_INPUT i : INT; END_VAR F := i + 1; END_FUNCTION",
+    );
+    const B = library(
+      "RB",
+      "FUNCTION F : INT VAR_INPUT i : INT; END_VAR F := i + 2; END_FUNCTION\nFUNCTION F_MAX : INT VAR_INPUT i : INT; END_VAR F_MAX := F(i) * 10; END_FUNCTION",
+    );
+    const r = compile(
+      program(
+        "a : INT; b : INT; c : INT;",
+        "a := RA.F(1); b := RB.F(1); c := RB.F_MAX(1);",
+      ),
+      { libraries: [A, B], ...ON },
+    );
+    expect(messages(r)).toEqual([]);
+    expect(r.cppCode).toMatch(/IEC_INT F_MAX\(IEC_INT I\)/);
+    expect(r.cppCode).toMatch(/F_MAX_result = .*F__RB\(I\)/);
+    expect(r.cppCode).toMatch(/C = F_MAX\(1\);/);
+  });
+
+  it("keeps a member of another library's STRUCT named like the renamed declaration", () => {
+    const S = library(
+      "LS",
+      "TYPE S : STRUCT F : INT := 5; END_STRUCT; END_TYPE",
+    );
+    const A = library(
+      "RA",
+      "FUNCTION F : INT VAR_INPUT i : INT; END_VAR F := i + 1; END_FUNCTION",
+    );
+    const B = library(
+      "RB",
+      "FUNCTION F : INT VAR_INPUT i : INT; END_VAR F := i + 2; END_FUNCTION\nFUNCTION H : INT VAR s : S; END_VAR H := F(s.F); END_FUNCTION",
+      [S],
+    );
+    const r = compile(
+      program(
+        "a : INT; b : INT; c : INT;",
+        "a := RA.F(1); b := RB.F(1); c := RB.H();",
+      ),
+      { libraries: [S, A, B], ...ON },
+    );
+    expect(messages(r)).toEqual([]);
+    expect(r.cppCode).toMatch(/F__RB\(S_?\.F\)/);
+  });
+
+  it("keeps a bundled block's member named like the renamed declaration: TON's Q", () => {
+    const A = library("RA", "FUNCTION Q : INT Q := 1; END_FUNCTION", BUNDLED);
+    const B = library(
+      "RB",
+      "FUNCTION Q : INT Q := 2; END_FUNCTION\nFUNCTION H : BOOL VAR t : TON; END_VAR t(IN := TRUE, PT := T#1s); H := t.Q AND Q() = 2; END_FUNCTION",
+      BUNDLED,
+    );
+    const r = compile(
+      program(
+        "a : INT; b : INT; c : BOOL;",
+        "a := RA.Q(); b := RB.Q(); c := RB.H();",
+      ),
+      {
+        libraries: [...BUNDLED, A, B],
+        ...ON,
+      },
+    );
+    expect(messages(r)).toEqual([]);
+    expect(r.cppCode).toMatch(/T\.Q\b/);
+    expect(r.cppCode).not.toMatch(/\.Q__RB/);
+    expect(r.cppCode).toMatch(/Q__RB\(\)/);
+  });
+
+  it("refuses a block inheriting another library's member named like the renamed declaration", () => {
+    const S = library(
+      "LS",
+      "FUNCTION_BLOCK FB_BASE VAR_OUTPUT F : INT; END_VAR END_FUNCTION_BLOCK",
+    );
+    const A = library("RA", "FUNCTION F : INT F := 1; END_FUNCTION");
+    const B = library(
+      "RB",
+      "FUNCTION F : INT F := 2; END_FUNCTION\nFUNCTION_BLOCK FB_D EXTENDS FB_BASE END_FUNCTION_BLOCK",
+      [S],
+    );
+    const r = compile(
+      program("a : INT; b : INT;", "a := RA.F(); b := RB.F();"),
+      {
+        libraries: [S, A, B],
+        ...ON,
+      },
+    );
+    expect(messages(r)).toEqual([
+      "Library 'RB' has a member named 'F', like the 'F' of library 'RB' that is renamed beside another library's: not supported",
+    ]);
+  });
+
+  it("refuses, compiling a library, another library's declaration past the first one's", () => {
+    const A = library("RA", "FUNCTION F : INT F := 1; END_FUNCTION");
+    const B = library("RB", "FUNCTION F : INT F := 2; END_FUNCTION");
+    const r = compileStlib(
+      [
+        {
+          source: "FUNCTION K : INT K := RA.F() * 10 + RB.F(); END_FUNCTION",
+          fileName: "LC.st",
+        },
+      ],
+      {
+        name: "LC",
+        version: "1.0.0",
+        namespace: "strucpp",
+        stNamespace: "LC",
+        dependencies: [A, B],
+        features: ["+library_namespaces"],
+      },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'RB.F' names the 'F' of library RB, but library RA also declares 'F': a library being compiled can use only the first library's declaration of a name two libraries declare",
+    ]);
+  });
+
+  it("shows a renamed declaration as its library spells it", () => {
+    const A = library(
+      "RA",
+      "FUNCTION_BLOCK Fb_Mixed VAR_OUTPUT o : INT; END_VAR END_FUNCTION_BLOCK",
+    );
+    const B = library(
+      "RB",
+      "FUNCTION_BLOCK Fb_Mixed VAR_OUTPUT o : INT; END_VAR END_FUNCTION_BLOCK",
+    );
+    const r = compile(program("b : RB.Fb_Mixed; x : INT;", "x := b.nope;"), {
+      libraries: [A, B],
+      ...ON,
+    });
+    expect(messages(r).join("\n")).toMatch(/RB\.Fb_Mixed/);
   });
 });

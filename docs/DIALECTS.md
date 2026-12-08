@@ -205,12 +205,15 @@ Two libraries may declare one FUNCTION, FUNCTION_BLOCK or TYPE name (STRUCT, enu
 subrange) and the program may need both: `fa : LA.FB_X; fb : LB.FB_X;`, or `LA.F_X(1)` beside an
 `LB.G_B(1)` that calls LB's own `F_X`. A bare `F_X` is the first loaded library's declaration, as before.
 Every other library's declaration the program needs is renamed `F_X__NS` (NS its namespace, upper-cased) in
-its manifest and C++ chunks, with the names C++ derives from it (`IEC_X`, `X_MIN`, `X_MAX`) and the references
-to it in the chunks of every library that depends on it, so each library's own calls reach its own
-declaration; diagnostics show it as `NS.F_X`. A program needing no such pair compiles as before. Not renamed,
-and refused as below: a global or an INTERFACE two libraries declare, a declaration its archive emits under a
-C++ name of its own, and one beside a standard function of its name. Refused with an error of its own: a
-library with a member (a block's variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
+its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a subrange's `X_MIN`, `X_MAX`)
+and the references to it in the chunks of every library that depends on it, so each library's own calls reach
+its own declaration; a member of the name (`s.F_X` of another library's STRUCT) is kept. Diagnostics show it as
+`NS.F_X`. A program needing no such pair compiles as before. Not renamed, and refused as below: a global or an
+INTERFACE two libraries declare, a declaration its archive emits under a C++ name of its own, and one beside a
+standard function of its name. A library being compiled renames nothing: its archive would record the new
+names, so there `NS.X` past the first library's is refused (`a library being compiled can use only the first
+library's declaration of a name two libraries declare`). Refused with an error of its own: a library with a
+member (a block's own or inherited variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
 like a renamed declaration, and a library needing two libraries' declarations of one name.
 
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,

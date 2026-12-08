@@ -668,6 +668,12 @@ function libraryError(message: string): CompileError {
  * library, but the first library's, in `archives` (replaced in place) and
  * record it in `renames`. Errors for a rename that cannot be made; a clash
  * left is reported by {@link libraryShadowErrors}.
+ *
+ * It runs after analysis, which stays valid: a declaration renamed here is
+ * never the first library's, which is the one a bare name resolves to (the
+ * symbol table keeps the first library's symbol of a name), and the program
+ * does not name it qualified (that was renamed in the lowering). Only library
+ * chunks reach it, and they are what is renamed.
  */
 function renameNeededClashes(
   ast: CompilationUnit,
@@ -728,10 +734,22 @@ function respellClashRenames(
   for (const [lib, names] of renames) {
     const archive = archives.find((a) => a.manifest.name === lib);
     if (archive === undefined) continue;
+    const m = archive.manifest;
+    const decls = [...m.functions, ...m.functionBlocks, ...m.types];
+    const sources = (archive.sources ?? []).map((f) => f.source).join("\n");
     for (const upper of names) {
+      // A manifest keeps names upper-cased: the spelling of the declaration in the sources
+      const written = new RegExp(
+        `\\b(?:FUNCTION_BLOCK|FUNCTION|TYPE)\\s+(${upper})\\b`,
+        "i",
+      ).exec(sources)?.[1];
+      const declared =
+        written ??
+        decls.find((d) => d.name.toUpperCase() === upper)?.name ??
+        upper;
       shown.set(
         clashRenamedName(upper, lib),
-        `${libraryStNamespace(archive)}.${upper}`,
+        `${libraryStNamespace(archive)}.${declared}`,
       );
     }
   }
@@ -1732,7 +1750,8 @@ function runPipeline(
       ast,
       mergedOptions.libraries ?? [],
       {
-        clashRenames,
+        // A library compile renames nothing: its archive would record the renamed names
+        ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
         enabled: dialect.features.has("library_namespaces"),
         featureMessage: (construct) => {
           const message = `${construct} needs the feature library_namespaces`;
@@ -2130,7 +2149,10 @@ function runPipeline(
   }
 
   // A name the program needs from two libraries: each but the first one's renamed
-  if (dialect.features.has("library_namespaces")) {
+  if (
+    dialect.features.has("library_namespaces") &&
+    mergedOptions.cppNamesAsDeclared !== true
+  ) {
     errors.push(
       ...renameNeededClashes(
         ast,
@@ -2172,8 +2194,9 @@ function runPipeline(
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
   }
 
-  respellClashRenames(errors, clashRenames, allArchives);
-  respellClashRenames(warnings, clashRenames, allArchives);
+  // Spelled as the caller's archives declare them
+  respellClashRenames(errors, clashRenames, options.libraries ?? []);
+  respellClashRenames(warnings, clashRenames, options.libraries ?? []);
 
   return {
     ast,

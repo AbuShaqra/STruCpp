@@ -85,30 +85,70 @@ const TYPE_KEYS = new Set([
   "defaultValue",
 ]);
 
-/** `text` with each identifier in `names` (upper-cased keys) replaced. */
+/**
+ * `text` with each identifier in `names` replaced (keys upper-cased, or as
+ * written in C++). In C++ (`cpp`), a member name is kept (see
+ * {@link isMemberPosition}): the member may be another library's.
+ */
 function renameIdentifiers(
   text: string,
   names: ReadonlyMap<string, string>,
-  upperCase: boolean,
+  cpp: boolean,
 ): string {
   // String and character literals are kept as written
   return text.replace(
     /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_]*/g,
-    (tok) => {
+    (tok: string, offset: number) => {
       if (tok.startsWith('"') || tok.startsWith("'")) return tok;
-      return names.get(upperCase ? tok.toUpperCase() : tok) ?? tok;
+      const renamed = names.get(cpp ? tok : tok.toUpperCase());
+      if (renamed === undefined) return tok;
+      if (
+        cpp &&
+        isMemberPosition(text.slice(Math.max(0, offset - 128), offset), names)
+      ) {
+        return tok;
+      }
+      return renamed;
     },
   );
 }
 
-/** The C++ names `X` gives, each with its renamed form `S`. */
-function cppNamesOf(x: string, s: string): Array<[string, string]> {
-  return [
-    [x, s],
-    [`IEC_${x}`, `IEC_${s}`],
-    [`${x}_MIN`, `${s}_MIN`],
-    [`${x}_MAX`, `${s}_MAX`],
-  ];
+/**
+ * True when the C++ text `before` ends where a member name follows: after
+ * `.`, `->` or `T::`, T neither `strucpp` nor a renamed name (`FB_X::FB_X()`).
+ */
+function isMemberPosition(
+  before: string,
+  names: ReadonlyMap<string, string>,
+): boolean {
+  const m = /(\.|->|([A-Za-z_][A-Za-z0-9_]*)?\s*::)\s*$/.exec(before);
+  if (m === null) return false;
+  if (m[1] === "." || m[1] === "->") return true;
+  return m[2] !== undefined && m[2] !== "strucpp" && !names.has(m[2]);
+}
+
+/**
+ * The C++ names declaration `x` of `kind` gives, each with its renamed form
+ * `s`: a TYPE also has `IEC_X`, a subrange `X_MIN` / `X_MAX` (when `header`
+ * declares them). A derived name some library declares itself is left out.
+ */
+function cppNamesOf(
+  x: string,
+  s: string,
+  kind: LibraryChunk["kind"] | undefined,
+  header: string,
+  declared: ReadonlySet<string>,
+): Array<[string, string]> {
+  const derived: Array<[string, string]> = [];
+  if (kind === "type") {
+    derived.push([`IEC_${x}`, `IEC_${s}`]);
+    for (const end of ["_MIN", "_MAX"]) {
+      if (new RegExp(`\\b${x}${end}\\b`, "i").test(header)) {
+        derived.push([`${x}${end}`, `${s}${end}`]);
+      }
+    }
+  }
+  return [[x, s], ...derived.filter(([d]) => !declared.has(d))];
 }
 
 /** `manifest` with every type-naming string renamed; `own` declarations renamed too. */
@@ -120,7 +160,7 @@ function renamedManifest(
   const walk = (value: unknown, key: string | undefined): unknown => {
     if (typeof value === "string") {
       return key !== undefined && TYPE_KEYS.has(key)
-        ? renameIdentifiers(value, names, true)
+        ? renameIdentifiers(value, names, false)
         : value;
     }
     if (Array.isArray(value)) return value.map((v) => walk(v, key));
@@ -141,10 +181,16 @@ function renamedManifest(
   return copy;
 }
 
-/** Upper-cased member names of `manifest`'s blocks, STRUCTs and enumerations. */
-function memberNames(manifest: LibraryManifest): Set<string> {
+/**
+ * Upper-cased member names of `manifest`'s blocks, STRUCTs and enumerations,
+ * and of each base its blocks inherit from another archive of `archives`.
+ */
+function memberNames(
+  manifest: LibraryManifest,
+  archives: readonly StlibArchive[],
+): Set<string> {
   const names = new Set<string>();
-  for (const fb of manifest.functionBlocks) {
+  const addBlock = (fb: LibraryManifest["functionBlocks"][number]): void => {
     for (const m of [
       ...fb.inputs,
       ...fb.outputs,
@@ -154,6 +200,28 @@ function memberNames(manifest: LibraryManifest): Set<string> {
       ...(fb.properties ?? []),
     ]) {
       names.add(m.name.toUpperCase());
+    }
+  };
+  const blockNamed = (
+    upper: string,
+  ): LibraryManifest["functionBlocks"][number] | undefined => {
+    for (const a of [manifest, ...archives.map((x) => x.manifest)]) {
+      const fb = a.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      if (fb !== undefined) return fb;
+    }
+    return undefined;
+  };
+  for (const fb of manifest.functionBlocks) {
+    addBlock(fb);
+    // Inherited members, a base of another library's included
+    const seen = new Set<string>();
+    let base = fb.extends?.toUpperCase();
+    while (base !== undefined && !seen.has(base)) {
+      seen.add(base);
+      const entry = blockNamed(base);
+      if (entry === undefined) break;
+      addBlock(entry);
+      base = entry.extends?.toUpperCase();
     }
   }
   for (const t of manifest.types) {
@@ -177,10 +245,26 @@ export function renameClashingDeclarations(
   if ([...renames.values()].every((s) => s.size === 0)) {
     return { archives: [...archives], errors };
   }
+  /** Upper-cased names every archive declares: chunks and manifest entries. */
   const declared = new Set<string>();
   for (const a of archives) {
     for (const c of a.chunks ?? []) declared.add(c.name.toUpperCase());
+    const m = a.manifest;
+    for (const d of [
+      ...m.functions,
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.globals ?? []),
+      ...(m.interfaces ?? []),
+    ]) {
+      declared.add(d.name.toUpperCase());
+    }
   }
+  /** The chunk declaring `upper` in library `lib`. */
+  const chunkOf = (lib: string, upper: string): LibraryChunk | undefined =>
+    archives
+      .find((a) => a.manifest.name === lib)
+      ?.chunks?.find((c) => c.name.toUpperCase() === upper);
   const result: StlibArchive[] = [];
   for (const archive of archives) {
     const lib = archive.manifest.name;
@@ -231,12 +315,12 @@ export function renameClashingDeclarations(
         }
       }
     }
-    const members = memberNames(archive.manifest);
+    const members = memberNames(archive.manifest, archives);
     for (const [upper, renamed] of names) {
       if (members.has(upper)) {
         errors.push(
           `Library '${lib}' has a member named '${upper}', like the '${upper}' of library '${from.get(upper)}' ` +
-            `that is renamed '${renamed}' beside another library's: not supported`,
+            `that is renamed beside another library's: not supported`,
         );
       }
       if (declared.has(renamed)) {
@@ -251,7 +335,14 @@ export function renameClashingDeclarations(
         /[A-Za-z_][A-Za-z0-9_]*/g,
       ) ?? []) {
         for (const [upper, renamed] of names) {
-          for (const [cpp, out] of cppNamesOf(upper, renamed)) {
+          const decl = chunkOf(from.get(upper)!, upper);
+          for (const [cpp, out] of cppNamesOf(
+            upper,
+            renamed,
+            decl?.kind,
+            decl?.header ?? "",
+            declared,
+          )) {
             if (tok.toUpperCase() === cpp) cppNames.set(tok, out);
           }
         }
@@ -262,8 +353,8 @@ export function renameClashingDeclarations(
       name: own.has(c.name.toUpperCase())
         ? names.get(c.name.toUpperCase())!
         : c.name,
-      header: renameIdentifiers(c.header, cppNames, false),
-      cpp: renameIdentifiers(c.cpp, cppNames, false),
+      header: renameIdentifiers(c.header, cppNames, true),
+      cpp: renameIdentifiers(c.cpp, cppNames, true),
       deps: c.deps.map((d) => {
         const upper = d.name.toUpperCase();
         return from.get(upper) === d.library

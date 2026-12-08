@@ -71,7 +71,8 @@ export interface LibraryNamespaceOptions {
   /**
    * Filled with each library declaration a qualified name reaches past the
    * one its bare name resolves to: it is lowered to its renamed name
-   * (see clash-renames.ts). Without it, such a name is refused.
+   * (see clash-renames.ts). Without it (a library being compiled: its
+   * archive must not record renamed names), such a name is refused.
    */
   clashRenames?: ClashRenames;
 }
@@ -207,12 +208,19 @@ export function lowerLibraryNamespaces(
     if (used !== undefined && used !== info.library && !pastStandard) {
       // Renamed beside the first library's, unless that one is the standard functions'
       const archive = archives.find((a) => a.manifest.name === info.library);
-      if (
-        options.clashRenames !== undefined &&
+      const renamable =
         used !== STD_FUNCTIONS_LIBRARY &&
         archive !== undefined &&
-        clashRenameRefusal(archive, upper) === undefined
-      ) {
+        clashRenameRefusal(archive, upper) === undefined;
+      if (renamable && options.clashRenames === undefined) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}': ` +
+            `a library being compiled can use only the first library's declaration of a name two libraries declare`,
+          span,
+        );
+        return undefined;
+      }
+      if (renamable && options.clashRenames !== undefined) {
         addClashRename(options.clashRenames, info.library, upper);
         const renamed = clashRenamedName(upper, info.library);
         renamedDeclarations.set(renamed, { library: info.library, upper });
