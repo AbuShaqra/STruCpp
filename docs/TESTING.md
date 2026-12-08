@@ -213,6 +213,10 @@ END_TEST
 
 `MOCK instance` prevents the FB's body from executing but preserves its output values and tracks call count. Nested paths are supported: `MOCK config.device.sensor`. A test follows the member access rule of any code outside a function block (inputs written, outputs read, `VAR PUBLIC` sections; see the FUNCTION_BLOCK row of [IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)), with one exception: it may reach an instance it MOCKs, and the instances on the path to it, even when they are internal (`MOCK ctrl.sensor; ASSERT_EQ(ctrl.sensor.value, 0);`). Members of the mocked instance itself follow the normal rule.
 
+What a MOCK skips is the instance's body: a call `inst(...)` still counts, but runs none of the block's code, nor the base body a `SUPER^()` in it would run. A METHOD or property called on a mocked instance still runs, and a member instance the mocked block holds keeps its own mock state. A path through a PROGRAM instance names its member as written (`VAR m : MAIN; END_VAR MOCK m.cell.axis;`).
+
+A block from a library (`.stlib`, bundled or built with `--compile-lib`) mocks as a block of the project does: `MOCK t` of `t : TON`, a path through library blocks (`MOCK m.c.CU_T`, the R_TRIG inside a CTU), and a project block extending one (`FB_X EXTENDS TON`). A library carries its blocks as C++ compiled without the mock hooks, so a `--test` build adds them to each library block it emits; a build without `--test` emits the library's C++ unchanged. A library whose C++ is not in the layout this compiler emits (an archive from another compiler) cannot take them: a MOCK of one of its blocks is refused when the test file is compiled ("rebuild the library with this compiler"), and a test that mocks none of them runs as before. A block of your library that replaces a bundled one of the same name ([CLI.md](CLI.md#a-library-replacing-a-bundled-declaration)) mocks as well, also where a bundled block holds it (`MOCK m.c.CU_T` with your R_TRIG).
+
 ### Mock Functions
 
 Replace a function with a fixed return value:

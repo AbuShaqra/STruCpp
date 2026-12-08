@@ -424,6 +424,18 @@ to another type that is not derived from `T` (`VAR_IN_OUT 'io' of type POINTER T
 'x', of type DINT: pass a POINTER TO DINT variable, set with ADR(...)`). A `LWORD`/`__XWORD` variable and a
 `REF_TO T` into a `POINTER TO T` are still passed by copy-in / copy-out, with the warning.
 
+A `REFERENCE TO` VAR_OUTPUT (or one of a TYPE alias of a REFERENCE TO) is not allowed in TwinCAT or CODESYS,
+and IEC has no REFERENCE TO. A FUNCTION's or METHOD's is passed by C++ reference, so capturing it with `=>` is
+refused (`Cannot capture 'r' from a REFERENCE TO output: a function or method's REFERENCE TO output cannot be
+captured with =>; declare it REF_TO or POINTER TO`), and its declaration warns, an error under `--strict`
+(`VAR_OUTPUT 'o' of 'F' is a REFERENCE TO, which an output cannot be; declare it REF_TO or POINTER TO`). A
+function block's or PROGRAM's builds and is accepted: it is read as a member, and `fb(o => v)` copies the
+value it refers to. An output of a TYPE alias of a REF_TO
+is captured as the REF_TO it names, into the alias or that REF_TO; into an integer it is refused (`Cannot
+assign RI to 'lw': a function or method's output of the REF_TO type RI can only be captured into a REF_TO of
+its target`). A library block METHOD's outputs get the checks an in-unit METHOD's get, where the archive records
+parameter shapes.
+
 `self_caret` is in neither the default set nor `iec-3`. IEC writes THIS and SUPER with a dot: `THIS.x`,
 `THIS.M()`, `SUPER.x` and `SUPER.M()` need no feature, and `SUPER.M()` reaches the nearest base that
 declares `M`. `THIS^.x` means the same as `THIS.x`. `REF=` on a THIS member (`THIS.r REF= x`) needs
@@ -1017,6 +1029,9 @@ This compiler generates C++ for a 64-bit target, so under `platform_types` each 
   `EQ`, `NE`, `GT`, `GE`, `LT`, `LE`, or a `TO_*` conversion is its integer value (`MAX(ADR(x), 0)`,
   `AND(ADR(x), 16#FF)`, `TO_UDINT(ADR(x))`), and a `TO_*` conversion of a `POINTER TO` or `REF_TO` variable
   converts its address. A selection of addresses only (`p := SEL(c, ADR(x), ADR(y))`) is still an address.
+  Passed to a POINTER TO or REF_TO input (`F(SEL(c, ADR(x), ADR(y)))`), no integer other than 0 may be
+  selected beside them. A POINTER TO input takes an ADR of any type, as `F(ADR(i))` does; into a REF_TO
+  input or target, every ADR must be of its target type.
 - A TYPE, FUNCTION_BLOCK, PROGRAM or INTERFACE of the same name, in the sources or in a library, wins and
   the name means that declaration in every dialect. A variable named `xint` is unaffected.
 - With the feature off, each use is refused at the type, instead of `Undefined type`.
