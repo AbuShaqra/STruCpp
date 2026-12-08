@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `ea3e5fe` (S20 item 93, #434); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `bd678e4` (S20 item 97, #436); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -920,7 +920,7 @@ This file is the summary; that file is the detail.
     `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
     to model a pre-87 archive. **Left:** CONSTANT bounds past 2^53 and typed-literal bounds are item 89. An in-range
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
-  - **Item 97 (fixed on `bugfix/s20-library-fb-init`, not merged; development merged in at `93fca9cc`):** an
+  - **Item 97 merged (#436, `bd678e4`):** an
     instance of a library FUNCTION_BLOCK skipped its FB_init work (no-input FB_init setting 7 gave 0;
     `inst : FB_Q(s := 3)` storing `s * 100` gave 0): `FbInitPlan` indexed only the unit's own blocks. A library
     built with `fb_init` now records per block `fbInit: true` / `fbInitMembers: true` and per own global
