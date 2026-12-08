@@ -332,26 +332,6 @@ const XWORD_NAMES: readonly string[] = [
   "__XINT",
 ];
 
-/**
- * Elementary types C++ holds in one storage type (`DWORD_t` and `UDINT_t` are
- * both `uint32_t`): REF_TOs of two of them compare in C++.
- */
-const SHARED_STORAGE: Readonly<Record<string, string>> = {
-  BYTE: "U8",
-  USINT: "U8",
-  WORD: "U16",
-  UINT: "U16",
-  DWORD: "U32",
-  UDINT: "U32",
-  LWORD: "U64",
-  ULINT: "U64",
-  LINT: "I64",
-  LTIME: "I64",
-  LDATE: "I64",
-  LTOD: "I64",
-  LDT: "I64",
-};
-
 const REFERENCE_LEVEL_TEXT: Record<string, string> = {
   ref_to: "REF_TO",
   reference_to: "REFERENCE TO",
@@ -382,6 +362,8 @@ interface ReferenceShape {
   length?: number | string;
   /** Set when the declaration's string length is not carried (an array element). */
   lengthUnknown?: boolean;
+  /** An inline ARRAY target as `ARRAY[1..4] OF INT` (`base` spells it too). */
+  arrayKey?: string;
 }
 
 /** Characters a STRING or WSTRING holds when no length is declared. */
@@ -20621,33 +20603,39 @@ export class TypeChecker {
   /**
    * `rb = ro`, `rd = ADR(f)`, `rb = pb`, `EQ(rb, REF(i))`: a REF_TO compared
    * by = or <> with another REF_TO, a POINTER TO, ADR(...) or REF(...) whose
-   * target is neither the same type (or one C++ holds alike, DWORD and UDINT)
-   * nor a block derived from, or a base of, its own. True when refused (C++
-   * has no comparison of the two pointers).
+   * target is neither the same type (an alias of it, a subrange and its
+   * base) nor a block derived from, or a base of, its own; an ARRAY of other
+   * bounds or elements; or another number of reference levels
+   * (`rb = REF(rb)`). Types C++ holds alike but IEC names apart
+   * (`rdw = rud`, DWORD and UDINT) are refused, as `rdw := rud` is. Below the
+   * first level the targets must be one C++ type. True when refused.
    */
   private refuseUnrelatedAddressComparison(
     expr: BinaryExpression,
     scope: Scope,
   ): boolean {
+    if (this.refuseInterfaceVariableComparison(expr, scope)) return true;
     const left = this.comparedAddressShape(expr.left, scope);
     const right = this.comparedAddressShape(expr.right, scope);
     if (left === undefined || right === undefined) return false;
     if (left.chain[0] !== "ref_to" && right.chain[0] !== "ref_to") return false;
     const a = this.stringAliasResolved(left);
     const b = this.stringAliasResolved(right);
-    if (!this.isExactlyKnownType(a.base) || !this.isExactlyKnownType(b.base)) {
-      return false;
+    const ka = this.comparedTargetKey(a);
+    const kb = this.comparedTargetKey(b);
+    if (ka === undefined || kb === undefined) return false;
+    const inner = (s: ReferenceShape): string => s.chain.slice(1).join(" ");
+    let related: boolean;
+    if (a.chain.length !== b.chain.length || inner(a) !== inner(b)) {
+      related = false;
+    } else if (a.chain.length === 1) {
+      related =
+        ka.storage === kb.storage ||
+        this.fbReferenceDerived(a.base, b.base) ||
+        this.fbReferenceDerived(b.base, a.base);
+    } else {
+      related = ka.exact === kb.exact;
     }
-    const ca = canonicalElementaryName(a.base.toUpperCase()).toUpperCase();
-    const cb = canonicalElementaryName(b.base.toUpperCase()).toUpperCase();
-    // A pointer-sized integer's width is the target's
-    if (XWORD_NAMES.includes(ca) || XWORD_NAMES.includes(cb)) return false;
-    // `REF_TO DWORD = REF_TO UDINT` builds (one C++ type); its store is refused
-    const storage = (c: string): string => SHARED_STORAGE[c] ?? c;
-    const related =
-      storage(ca) === storage(cb) ||
-      this.fbReferenceDerived(a.base, b.base) ||
-      this.fbReferenceDerived(b.base, a.base);
     if (related && !stringLengthsDiffer(a, b)) return false;
     this.addError(
       `Cannot compare ${describeReferenceShape(a)} with ${describeReferenceShape(b)}: the targets are unrelated types`,
@@ -20659,10 +20647,144 @@ export class TypeChecker {
   }
 
   /**
-   * The one-level address an = or <> operand is: a REF_TO or POINTER TO
-   * variable, member, call result or selection, `REF(x)`, or `ADR(x)` as a
-   * POINTER TO x's type. Undefined for anything else, for an operand compared
-   * as an integer (`SEL(c, ADR(x), ADR(y))`) and for more levels.
+   * The target of a compared address: `storage` is what a first-level
+   * comparison needs alike (the IEC type, a subrange's base), `exact` the one
+   * C++ type a deeper level needs (a subrange is held raw). Undefined when the
+   * target is not known exactly (a library subrange, an interface, a
+   * pointer-sized integer).
+   */
+  private comparedTargetKey(
+    shape: ReferenceShape,
+  ): { storage: string; exact: string } | undefined {
+    if (shape.arrayKey !== undefined) {
+      return { storage: shape.arrayKey, exact: shape.arrayKey };
+    }
+    const subrange = this.subrangeThroughAliases(shape.base);
+    if (subrange !== undefined) {
+      const base = this.subrangeBase(subrange).toUpperCase();
+      if (ELEMENTARY_TYPES[base] === undefined) return undefined;
+      const canonical = canonicalElementaryName(base).toUpperCase();
+      return { storage: canonical, exact: `RAW ${canonical}` };
+    }
+    const name = this.aliasBase(shape.base);
+    const array = this.arrayTargetKey(name);
+    if (array !== undefined) return { storage: array, exact: array };
+    if (!this.isExactlyKnownType(name)) return undefined;
+    const canonical = canonicalElementaryName(name).toUpperCase();
+    // A pointer-sized integer's width is the target's
+    if (XWORD_NAMES.includes(canonical)) return undefined;
+    return { storage: canonical, exact: canonical };
+  }
+
+  /**
+   * `ARRAY[1..3] OF INT` for an ARRAY TYPE of this unit with literal bounds
+   * and an elementary or STRING(n) element; undefined for anything else.
+   */
+  private arrayTargetKey(name: string): string | undefined {
+    const upper = name.toUpperCase();
+    const def = this.ast?.types.find(
+      (t) => t.name.toUpperCase() === upper,
+    )?.definition;
+    if (def?.kind !== "ArrayDefinition") return undefined;
+    if (accessLevels(def.elementType).length > 0) return undefined;
+    const bounds = def.dimensions.map((d) => {
+      const lo = literalBound(d.start);
+      const hi = literalBound(d.end);
+      return lo === undefined || hi === undefined ? undefined : `${lo}..${hi}`;
+    });
+    if (bounds.some((x) => x === undefined)) return undefined;
+    const element = this.arrayElementKey(
+      def.elementType.name,
+      def.elementType.maxLength,
+    );
+    return element === undefined
+      ? undefined
+      : `ARRAY[${bounds.join(", ")}] OF ${element}`;
+  }
+
+  /** An array element's key for {@link arrayTargetKey}; undefined when not elementary. */
+  private arrayElementKey(
+    name: string,
+    maxLength: number | string | undefined,
+  ): string | undefined {
+    // A subrange element may be held raw: not judged
+    if (this.subrangeThroughAliases(name) !== undefined) return undefined;
+    const base = this.stringAliasResolved({ chain: [], base: name });
+    const upper = canonicalElementaryName(
+      this.aliasBase(base.base),
+    ).toUpperCase();
+    if (ELEMENTARY_TYPES[upper] === undefined) return undefined;
+    if (XWORD_NAMES.includes(upper)) return undefined;
+    if (upper === "STRING" || upper === "WSTRING") {
+      const length =
+        base.length ??
+        maxLength ??
+        (this.features.has("string_default_80") ? undefined : 254);
+      return typeof length === "number" ? `${upper}(${length})` : undefined;
+    }
+    return upper;
+  }
+
+  /**
+   * `ritf = REF(itf)`, `rf <> REF(itf)`: REF of an interface variable points
+   * at the variable, which only REF of another variable of that interface
+   * compares with (C++ has no other comparison). True when refused.
+   */
+  private refuseInterfaceVariableComparison(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): boolean {
+    // The interface of the variable REF(v) or ADR(v) takes the address of
+    const interfaceOf = (e: Expression): string | undefined => {
+      const inner = unparenthesized(e);
+      let operand: Expression | undefined;
+      if (inner.kind === "RefExpression") operand = inner.operand;
+      else if (
+        inner.kind === "FunctionCallExpression" &&
+        isAdrCall(inner, this.findUserFunction("ADR") !== undefined)
+      ) {
+        operand = stripEnEno([...inner.arguments])[0]?.value;
+      }
+      const type =
+        operand === undefined ? undefined : this.accessedType(operand, scope);
+      return type !== undefined && this.isInterfaceDeclType(type)
+        ? type.name.toUpperCase()
+        : undefined;
+    };
+    const left = interfaceOf(expr.left);
+    const right = interfaceOf(expr.right);
+    if (left === right) return false;
+    // ADR(itf) beside a REF_TO has its own check: only REF(itf) is judged here
+    const isRef = (e: Expression): boolean =>
+      unparenthesized(e).kind === "RefExpression";
+    const leftRef = left !== undefined && isRef(expr.left);
+    const rightRef = right !== undefined && isRef(expr.right);
+    if (!leftRef && !rightRef) return false;
+    const ref = unparenthesized(leftRef ? expr.left : expr.right);
+    const other = leftRef ? expr.right : expr.left;
+    if (
+      (leftRef ? right : left) === undefined &&
+      this.comparedAddressShape(other, scope) === undefined
+    ) {
+      return false;
+    }
+    if (this.interfaceAddressReported.has(ref)) return true;
+    this.interfaceAddressReported.add(ref);
+    this.addError(
+      `REF of a variable of interface ${(leftRef ? left : right) ?? ""} cannot give a REF_TO: take REF of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+      ref.sourceSpan.startLine,
+      ref.sourceSpan.startCol,
+      ref.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The address an = or <> operand is: a REF_TO or POINTER TO variable,
+   * member, call result or selection (any levels, aliases expanded),
+   * `REF(x)`, or `ADR(x)` as a POINTER TO x's type; an inline ARRAY target
+   * carries its key. Undefined for anything else and for an operand compared
+   * as an integer (`SEL(c, ADR(x), ADR(y))`).
    */
   private comparedAddressShape(
     e: Expression,
@@ -20670,6 +20792,8 @@ export class TypeChecker {
   ): ReferenceShape | undefined {
     const inner = unparenthesized(e);
     if (inner.addressInto !== undefined) return undefined;
+    let operand: Expression | undefined;
+    let level: ReferenceKind | undefined;
     if (inner.kind === "FunctionCallExpression") {
       // A selection whose ADR inputs were taken as integers yields an integer
       if (
@@ -20682,22 +20806,43 @@ export class TypeChecker {
       if (isAdrCall(inner, this.findUserFunction("ADR") !== undefined)) {
         const args = stripEnEno([...inner.arguments]);
         if (args.length !== 1) return undefined;
-        const operand = this.declaredReferenceShape(args[0]!.value, scope);
-        if (operand === undefined || operand.chain.length !== 0) {
-          return undefined;
-        }
-        return { ...operand, chain: ["pointer_to"] };
+        operand = args[0]!.value;
+        level = "pointer_to";
       }
+    } else if (inner.kind === "RefExpression") {
+      operand = inner.operand;
+      level = "ref_to";
+    }
+    if (operand !== undefined && level !== undefined) {
+      const arrayKey = this.inlineArrayKey(operand, scope);
+      if (arrayKey !== undefined) {
+        return { chain: [level], base: arrayKey, arrayKey };
+      }
+      // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
+      if (
+        level === "pointer_to" &&
+        isBareThis(operand) &&
+        this.currentFBName !== undefined
+      ) {
+        return { chain: [level], base: this.currentFBName };
+      }
+      let target = this.declaredReferenceShape(operand, scope);
+      if (target === undefined) return undefined;
+      target = this.aliasExpandedShape(target);
+      // REF / ADR of a REFERENCE TO takes its referent
+      if (target.chain[0] === "reference_to") return undefined;
+      return { ...target, chain: [level, ...target.chain] };
     }
     let shape = this.declaredReferenceShape(inner, scope);
     if (shape === undefined) return undefined;
-    if (shape.chain.length === 0) shape = this.aliasExpandedShape(shape);
+    shape = this.aliasExpandedShape(shape);
     // A REFERENCE TO a pointer is read as that pointer
     const chain =
       shape.chain[0] === "reference_to" ? shape.chain.slice(1) : shape.chain;
     if (
-      chain.length !== 1 ||
-      (chain[0] !== "ref_to" && chain[0] !== "pointer_to")
+      chain.length === 0 ||
+      (chain[0] !== "ref_to" && chain[0] !== "pointer_to") ||
+      chain.includes("reference_to")
     ) {
       return undefined;
     }
@@ -20723,6 +20868,28 @@ export class TypeChecker {
         (a) => a.addressInto !== undefined || this.selectsAddressBits(a),
       )
     );
+  }
+
+  /** `ARRAY[1..4] OF INT` for a variable of an inline ARRAY with literal bounds. */
+  private inlineArrayKey(e: Expression, scope: Scope): string | undefined {
+    const type = this.accessedType(e, scope);
+    if (
+      type?.arrayDimensions === undefined ||
+      type.elementTypeName === undefined ||
+      type.elementReferenceChain !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    const element = this.arrayElementKey(
+      type.elementTypeName,
+      type.elementMaxLength,
+    );
+    if (element === undefined) return undefined;
+    const bounds = type.arrayDimensions
+      .map((d) => `${d.start}..${d.end}`)
+      .join(", ");
+    return `ARRAY[${bounds}] OF ${element}`;
   }
 
   /** Whether `expr` denotes a POINTER TO or REF_TO variable, not its target. */
@@ -21159,7 +21326,7 @@ export class TypeChecker {
     if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A constant 0 (`1 - 1`) is NULL too.
     if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
-    let integer = this.integerValueBase(value, scope);
+    let integer = this.storedIntegerBase(value, scope);
     if (integer === undefined && value.kind === "VariableExpression") {
       // An alias of REFERENCE TO an integer is used as its referent
       const declared = this.declaredReferenceShape(value, scope);
@@ -21274,7 +21441,7 @@ export class TypeChecker {
     const difference = this.isAddressDifference(value);
     const integer = difference
       ? undefined
-      : this.integerValueBase(value, scope);
+      : this.storedIntegerBase(value, scope);
     if (!difference && integer === undefined) return false;
     const span = value.sourceSpan;
     // A 64-bit integer may hold an address: no narrowing to the target type.
@@ -21366,6 +21533,42 @@ export class TypeChecker {
     );
     return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
+      : undefined;
+  }
+
+  /**
+   * integerValueBase, or for `TO_LWORD(p) + 4`, `ABS(i) - 1` (arithmetic over
+   * integer function results) the arithmetic's integer type, so a store into a
+   * POINTER TO or REF_TO checks it as `lw + 4`. Undefined otherwise.
+   */
+  private storedIntegerBase(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const base = this.integerValueBase(value, scope);
+    if (base !== undefined || this.isAddressArgument(value, scope)) {
+      return base;
+    }
+    const operand = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      if (v.kind === "BinaryExpression") {
+        return (
+          ["+", "-", "*", "/", "MOD"].includes(v.operator) &&
+          operand(v.left) &&
+          operand(v.right)
+        );
+      }
+      return this.integerValueBase(e, scope) !== undefined;
+    };
+    const v = unparenthesized(value);
+    if (v.kind !== "BinaryExpression" || !operand(v)) return undefined;
+    const t = value.resolvedType;
+    if (t?.typeKind !== "elementary") return undefined;
+    const name = canonicalElementaryName(
+      this.aliasBase((t as ElementaryType).name),
+    );
+    return INTEGER_STORAGE[name] !== undefined || XWORD_NAMES.includes(name)
+      ? name
       : undefined;
   }
 
@@ -21578,6 +21781,43 @@ export class TypeChecker {
     return true;
   }
 
+  /**
+   * `ri := REF(s)`, `rsr := REF(i)`, `rai := REF(ai4)`: a REF_TO given the
+   * address of a subrange beside its base (one held raw, the other not), of
+   * a subrange of another base, or of an ARRAY of other bounds or elements.
+   * C++ converts none of them (and a subrange's range would be bypassed).
+   */
+  private refuseHeldApartReferenceValue(
+    t: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+    declared?: ReferenceShape,
+  ): void {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind !== "RefExpression" &&
+      inner.kind !== "FunctionCallExpression"
+    ) {
+      return;
+    }
+    const v = declared ?? this.comparedAddressShape(inner, scope);
+    if (v === undefined || t.chain.length !== 1 || v.chain.length !== 1) return;
+    const held = (s: ReferenceShape): boolean =>
+      s.arrayKey !== undefined ||
+      this.subrangeThroughAliases(s.base) !== undefined ||
+      this.arrayTargetKey(this.aliasBase(s.base)) !== undefined;
+    if (!held(t) && !held(v)) return;
+    const kt = this.comparedTargetKey(t);
+    const kv = this.comparedTargetKey(v);
+    if (kt === undefined || kv === undefined || kt.exact === kv.exact) return;
+    this.addError(
+      `Cannot assign ${describeReferenceShape({ ...v, chain: ["ref_to"] })} to ${describeReferenceShape(t)}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+  }
+
   /** Report `value` when it cannot be held by a target of shape `t`. */
   private validateReferenceValue(
     declaredTarget: ReferenceShape,
@@ -21640,8 +21880,20 @@ export class TypeChecker {
         : adrShape !== undefined
           ? { ...adrShape, chain: ["ref_to", ...adrShape.chain] }
           : this.declaredReferenceShape(value, scope);
-    if (!declaredValue || declaredValue.chain.length === 0) return;
-    this.reportReferenceMismatch(t, declaredValue, value);
+    if (!declaredValue || declaredValue.chain.length === 0) {
+      this.refuseHeldApartReferenceValue(t, value, scope);
+      return;
+    }
+    if (this.reportReferenceMismatch(t, declaredValue, value)) return;
+    // A subrange or ARRAY target is not exactly known: judged by its storage
+    const rt = this.stringAliasResolved(t);
+    const rv = this.stringAliasResolved(declaredValue);
+    if (
+      !this.isExactlyKnownType(rt.base) ||
+      !this.isExactlyKnownType(rv.base)
+    ) {
+      this.refuseHeldApartReferenceValue(rt, value, scope, rv);
+    }
   }
 
   /** Report `value` of shape `declared` into a REF_TO of shape `target` when they differ. True when reported. */

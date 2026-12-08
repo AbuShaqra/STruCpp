@@ -5,8 +5,9 @@
  * give the right answer. A derived block's REF_TO against a base REF_TO,
  * `ADR` or `REF` of a base instance (`rd = rb`, `rd = ADR(f)`, failed g++), a
  * REF_TO against a POINTER TO of the same or a related target (`ri = pi`,
- * `rb = pd`, `pf = rd`, failed g++), and REF_TOs of elementary types C++
- * holds alike (`REF_TO DWORD = REF_TO UDINT`, built before).
+ * `rb = pd`, `pf = rd`, failed g++), and an alias of DWORD beside DWORD or a
+ * subrange of UDINT beside UDINT (`rdw = REF(dwa)`, `ruds <> rud`).
+ * `REF_TO DWORD = REF_TO UDINT` is refused (tests/semantic/s20-ref-compare-types.test.ts).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -17,6 +18,8 @@ import { compile } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const SOURCE = `TYPE ST : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE DWA : DWORD; END_TYPE
+TYPE UDS : UDINT(0..100); END_TYPE
 FUNCTION_BLOCK FBBase
 VAR_OUTPUT q : INT; END_VAR
 END_FUNCTION_BLOCK
@@ -26,12 +29,12 @@ FUNCTION_BLOCK FDer2 EXTENDS FDer
 END_FUNCTION_BLOCK
 PROGRAM Main
 VAR f : FBBase; d : FDer; d2 : FDer; e : FDer2; i : INT; i2 : INT; s : ST;
-  ud : UDINT; dw : DWORD;
+  ud : UDINT; dw : DWORD; dwa : DWA; uds : UDS; ruds : REF_TO UDS;
   rb : REF_TO FBBase; rd : REF_TO FDer; re : REF_TO FDer2;
   pd : POINTER TO FDer; pf : POINTER TO FBBase; ri : REF_TO INT;
   pi : POINTER TO INT; rs : REF_TO ST; ps : POINTER TO ST;
   rdw : REF_TO DWORD; rud : REF_TO UDINT;
-  b : ARRAY[1..16] OF BOOL; END_VAR
+  b : ARRAY[1..18] OF BOOL; END_VAR
 rb := REF(d);
 rd := REF(d);
 re := REF(e);
@@ -54,11 +57,14 @@ b[9] := pf = rd;
 b[10] := ri = pi;
 b[11] := pi <> ri;
 b[12] := rs = ps;
-b[13] := rdw = rud;
 rdw := REF(dw);
-b[14] := rdw <> rud;
+ruds := REF(uds);
+b[13] := rdw = REF(dwa);
+b[14] := ruds <> rud;
 b[15] := rb = ADR(d);
 b[16] := rd = rd;
+b[17] := rud = REF(uds);
+b[18] := EQ(ruds, REF(uds));
 END_PROGRAM`;
 
 describe.skipIf(!hasGpp)(
@@ -90,7 +96,7 @@ describe.skipIf(!hasGpp)(
 int main() {
     strucpp::Program_MAIN m;
     m.run();
-    for (int i = 1; i <= 16; ++i) std::cout << m.B[i].get();
+    for (int i = 1; i <= 18; ++i) std::cout << m.B[i].get();
     std::cout << std::endl;
     return 0;
 }
@@ -98,8 +104,8 @@ int main() {
         });
         // 1 rd = rb (both d), 2 FALSE, 3, 4 FALSE (f), 5 TRUE, 6 FALSE (d2),
         // 7 FALSE (e vs d), 8 TRUE, 9 FALSE, 10, 11 FALSE, 12, 13 FALSE
-        // (rdw NULL), 14 TRUE (dw vs ud), 15, 16
-        expect(stdout.trim()).toBe("1010100101010111");
+        // (dw vs dwa), 14 TRUE (uds vs ud), 15, 16, 17 FALSE (ud vs uds), 18
+        expect(stdout.trim()).toBe("101010010101011101");
       });
     }
   },
