@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `3ae32f0` (S20 item 88, #428); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `4328629` (S20 item 89, #430); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -843,7 +843,7 @@ This file is the summary; that file is the detail.
     `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
     to model a pre-87 archive. **Left:** CONSTANT bounds past 2^53 and typed-literal bounds are item 89. An in-range
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
-  - **Item 89 (fixed on `bugfix/s20-subrange-const-bounds`, not merged):** a subrange bounded by a CONSTANT past
+  - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s
     non-constexpr conversion; STRUCT fields, globals and ARRAY elements started at 0. An inline one naming a local
