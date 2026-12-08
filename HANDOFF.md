@@ -342,6 +342,25 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
+  - **Item 91 (fixed on `bugfix/s20-library-block-override`, stacked on item 90, not merged):** a user `.stlib`
+    declaring a name a bundled (`isBuiltin`) library also declares (a mock `MC_Power`) was silently ignored in a
+    plain build (the bundled one loads first and won the symbol table and the shake) and emitted twice in a
+    `--test` build (g++ redefinition). **Decided (user, 2026-12-08): yours wins.** `src/library/override-library.ts`
+    (applied in `index.ts` after `withYieldedFunctions`) drops the bundled declaration and chunk, with a warning
+    per name using the source spelling (`'MC_Power' from library 'motion_mocks' replaces the one in the bundled
+    library 'plcopen-softmotion'`). A chunk depending on the dropped one binds to the user's when it is
+    compatible (the whole public interface of the replaced declaration, same types/directions, more members fine:
+    chunks do not record which members a dependent reads); otherwise the dependency is `blocked`: a program that
+    needs the dependent is refused (`'CTU' of the bundled library 'iec-standard-fb', which this program uses, needs
+    'R_TRIG' ... output 'Q' is missing`), a test build leaves it out. 33 of the 76 POUs in the builtin libraries
+    depend on another bundled POU. Docs `docs/CLI.md` "A library replacing a bundled declaration",
+    `docs/TESTING.md`. Tests `tests/library/library-override.test.ts`,
+    `tests/integration/s20-library-override-e2e.test.ts`. No-collision output byte-identical to `ff5a979` (bundled
+    `.stlib` rebuild, 136 CLI compiles of `examples/` + `tests/st-validation/`, a `--compile-lib` archive).
+    Left: oscat-basic is `isBuiltin: false`, so a user library declaring an OSCAT name is two user libraries,
+    as before: a plain build silently uses the first loaded, a `--test` build fails g++ (`redefinition of 'class
+    strucpp::A_TRIG'`; the same for two user libraries; a user-decided error for it is in progress); a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in
+    the warning; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`).
   - **Item 90 (fixed on `bugfix/s20-mock-library-fb`, not merged; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

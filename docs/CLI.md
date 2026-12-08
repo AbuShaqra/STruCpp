@@ -316,6 +316,36 @@ When compiling (not in `--compile-lib` mode):
 
 All `.stlib` files found in these directories are loaded. Library global constants are merged into the compilation (user `-D` values take priority).
 
+### A library replacing a bundled declaration
+
+A FUNCTION, FUNCTION_BLOCK, TYPE, INTERFACE or global declared by a library you load (one built with
+`--compile-lib`, such as a pack of mock motion blocks) replaces the bundled library's declaration of the same
+name (a bundled library is one whose archive is marked `isBuiltin`: iec-standard-fb, plcopen-softmotion,
+additional-function-blocks; not oscat-basic). Each replacement is a warning naming both libraries:
+
+```
+warning: 'MC_Power' from library 'motion_mocks' replaces the one in the bundled library 'plcopen-softmotion'
+```
+
+The bundled declaration is then neither type-checked against nor emitted: the program, its tests (`MOCK`
+included) and the C++ see only yours. A bundled block that uses the replaced name (CTU holds an R_TRIG) uses
+yours when it is compatible: the same kind, and every member the bundled declaration offers other code present
+with the same type and direction (a block's inputs, outputs, in-outs, public METHODs and PROPERTYs, base block
+and interfaces, and its other variables when a block extends it; a FUNCTION's return type and parameters, in
+order; a STRUCT's fields, in order; an enumeration's values; an alias's definition; a global's type). More
+members are fine, except more FUNCTION or METHOD parameters. Otherwise a program that uses that bundled block
+is refused, naming it, the member that differs and both libraries:
+
+```
+error: 'CTU' of the bundled library 'iec-standard-fb', which this program uses, needs 'R_TRIG' of the bundled
+library 'iec-standard-fb', which library 'trig_bad' replaces with a declaration it cannot use: output 'Q' is
+missing. Declare it in 'trig_bad' as the bundled library does, or rename it.
+```
+
+A bundled block nobody uses is no error, in a test build either (which then leaves it out). The check covers
+the whole interface, not only the members the bundled block actually reads. Two of your libraries declaring one
+name, or one of yours and oscat-basic, are not replacements: the first library loaded is used.
+
 ## Error Output
 
 ```

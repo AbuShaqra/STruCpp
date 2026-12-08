@@ -14,6 +14,12 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
+import {
+  withLibraryOverrides,
+  overrideWarning,
+  declaredChunkName,
+  type OverrideMismatch,
+} from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
 import { toCompileErrors, pragmaWarnings } from "./frontend/parse-errors.js";
 import { buildAST } from "./frontend/ast-builder.js";
@@ -222,10 +228,12 @@ function collectUsedSymbols(
   ast: CompilationUnit,
   archives: StlibArchive[],
   includeEverything: boolean,
+  blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
 ): Map<string, Set<string>> {
   const shadowed = userDeclaredNames(ast, archives);
   // When asked to include everything (test builds), short-circuit, leaving out
-  // the library chunks a user declaration shadows and every chunk needing one.
+  // the library chunks a user declaration shadows and every chunk needing one,
+  // or needing a bundled declaration a user library replaces incompatibly.
   if (includeEverything) {
     const all = new Map<string, Set<string>>();
     const byKey = new Map<string, LibraryChunk>();
@@ -238,8 +246,8 @@ function collectUsedSymbols(
       const chunkNames = new Set<string>();
       for (const chunk of archive.chunks ?? []) {
         if (
-          shadowed.size === 0 ||
-          !needsShadowedChunk(chunk, byKey, shadowed)
+          (shadowed.size === 0 && blocked.size === 0) ||
+          !needsShadowedChunk(chunk, byKey, shadowed, blocked)
         ) {
           chunkNames.add(chunk.name);
         }
@@ -248,7 +256,7 @@ function collectUsedSymbols(
     }
     return all;
   }
-  return shakeLibraryChunks(ast, archives, shadowed).byLibrary;
+  return shakeLibraryChunks(ast, archives, shadowed, blocked).byLibrary;
 }
 
 /**
@@ -298,13 +306,14 @@ function userDeclaredNames(
 }
 
 /**
- * True when `chunk` is shadowed by a user declaration, or reaches one through
- * its dependency edges.
+ * True when `chunk` is shadowed by a user declaration, or reaches one, or a
+ * `blocked` override, through its dependency edges.
  */
 function needsShadowedChunk(
   chunk: LibraryChunk,
   byKey: Map<string, LibraryChunk>,
   shadowed: Set<string>,
+  blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
 ): boolean {
   const seen = new Set<string>();
   const stack = [chunk];
@@ -313,6 +322,7 @@ function needsShadowedChunk(
     if (shadowed.has(cur.name.toUpperCase())) return true;
     for (const dep of cur.deps) {
       const key = `${dep.library}:${dep.name}`;
+      if (blocked.has(key)) return true;
       const next = byKey.get(key);
       if (next && !seen.has(key)) {
         seen.add(key);
@@ -342,9 +352,16 @@ function shakeLibraryChunks(
   ast: CompilationUnit,
   archives: StlibArchive[],
   shadowed: Set<string>,
+  blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
+  /** A reachable chunk needing a bundled declaration a user library replaces incompatibly. */
+  overrideConflicts: Array<{
+    mismatch: OverrideMismatch;
+    needer: string;
+    neederLibrary: string;
+  }>;
   /**
    * A name declared by more than one library that the program needs from
    * each; `declared` and `cppName` when different names share one C++ name.
@@ -357,6 +374,11 @@ function shakeLibraryChunks(
   }>;
 } {
   const conflicts: ShadowConflict[] = [];
+  const overrideConflicts: Array<{
+    mismatch: OverrideMismatch;
+    needer: string;
+    neederLibrary: string;
+  }> = [];
 
   // Build symbol→{library, chunk} index across every archive.  Names
   // are uppercased to match how chunks are keyed (the codegen
@@ -498,6 +520,15 @@ function shakeLibraryChunks(
     for (const dep of lookup.chunk.deps) {
       const depKey = `${dep.library}:${dep.name}`;
       if (reachable.has(depKey)) continue;
+      const mismatch = blocked.get(depKey);
+      if (mismatch !== undefined) {
+        overrideConflicts.push({
+          mismatch,
+          needer: cur.chunk,
+          neederLibrary: cur.library,
+        });
+        continue;
+      }
       const target = chunkByKey.get(depKey);
       if (!target) continue;
       if (shadowed.has(dep.name.toUpperCase())) {
@@ -560,7 +591,7 @@ function shakeLibraryChunks(
         : {}),
     }));
 
-  return { byLibrary, conflicts, clashes };
+  return { byLibrary, conflicts, overrideConflicts, clashes };
 }
 
 /**
@@ -633,13 +664,16 @@ function withDeclaredNames(
 function libraryShadowErrors(
   ast: CompilationUnit,
   archives: StlibArchive[],
+  blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
 ): CompileError[] {
-  // Two libraries' declarations of one name the program needs from both
-  const clashErrors: CompileError[] = shakeLibraryChunks(
+  const shake = shakeLibraryChunks(
     ast,
     archives,
     userDeclaredNames(ast, archives),
-  ).clashes.map((c) => ({
+    blocked,
+  );
+  // Two libraries' declarations of one name the program needs from both
+  const clashErrors: CompileError[] = shake.clashes.map((c) => ({
     message:
       c.declared !== undefined && c.cppName !== undefined
         ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
@@ -650,7 +684,44 @@ function libraryShadowErrors(
     column: 0,
     severity: "error" as const,
   }));
-  return [...clashErrors, ...libraryShadowErrorsOnly(ast, archives)];
+  return [
+    ...clashErrors,
+    ...libraryOverrideErrors(shake.overrideConflicts, archives),
+    ...libraryShadowErrorsOnly(ast, archives),
+  ];
+}
+
+/**
+ * Errors for chunks the program needs that depend on a bundled declaration a
+ * user library replaces with one they cannot use; one per dependent and name.
+ */
+function libraryOverrideErrors(
+  conflicts: ReturnType<typeof shakeLibraryChunks>["overrideConflicts"],
+  archives: readonly StlibArchive[],
+): CompileError[] {
+  const errors: CompileError[] = [];
+  const reported = new Set<string>();
+  for (const c of conflicts) {
+    const key = `${c.neederLibrary}:${c.needer}:${c.mismatch.name.toUpperCase()}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const archive = archives.find((a) => a.manifest.name === c.neederLibrary);
+    const m = archive?.manifest;
+    const declared =
+      archive === undefined ? undefined : declaredChunkName(archive, c.needer);
+    const owner = m?.isBuiltin === true ? "the bundled library" : "library";
+    errors.push({
+      message:
+        `'${declared ?? c.needer}' of ${owner} '${c.neederLibrary}', which this program uses, ` +
+        `needs '${c.mismatch.name}' of the bundled library '${c.mismatch.bundled}', which library ` +
+        `'${c.mismatch.library}' replaces with a declaration it cannot use: ${c.mismatch.reason}. ` +
+        `Declare it in '${c.mismatch.library}' as the bundled library does, or rename it.`,
+      line: 0,
+      column: 0,
+      severity: "error",
+    });
+  }
+  return errors;
 }
 
 /** {@link libraryShadowErrors} for a user declaration shadowing a needed chunk. */
@@ -1122,6 +1193,8 @@ interface PipelineResult {
   blankedByFile?: ReadonlyMap<string, ReadonlySet<number>>;
   /** IL operand origins by file, for diagnostics found after analysis (set once analysis ran). */
   ilOrigins?: OperandOrigins;
+  /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
+  blockedOverrides?: ReadonlyMap<string, OverrideMismatch>;
 }
 
 /** `diagnostics`' errors; each warning among them goes to `warnings`. */
@@ -1748,7 +1821,19 @@ function runPipeline(
   // Phase 4: Library loading.  Archives arrive pre-loaded;
   // fs-based discovery lives in `strucpp/node`.
   // The Table 36 FUNCTIONs of the bundled library give way to another library's name.
-  allArchives.push(...withYieldedFunctions(mergedOptions.libraries ?? []));
+  // A user library's declaration replaces a bundled one of the same name.
+  const overridden = withLibraryOverrides(
+    withYieldedFunctions(mergedOptions.libraries ?? []),
+  );
+  allArchives.push(...overridden.archives);
+  for (const o of overridden.overrides) {
+    warnings.push({
+      message: overrideWarning(o),
+      line: 0,
+      column: 0,
+      severity: "warning",
+    });
+  }
   addLibraryInterfaces(ast, allArchives);
 
   // Auto-merge library globalConstants into effective constants.
@@ -1868,7 +1953,7 @@ function runPipeline(
     });
   }
 
-  errors.push(...libraryShadowErrors(ast, allArchives));
+  errors.push(...libraryShadowErrors(ast, allArchives, overridden.blocked));
   const primaryFile = mergedOptions.fileName ?? "main.st";
   const refusedNames = refusedNameDeclarations(
     ast,
@@ -1905,6 +1990,7 @@ function runPipeline(
     stringDefaultLength,
     blankedByFile,
     ilOrigins,
+    blockedOverrides: overridden.blocked,
   };
 }
 
@@ -2290,6 +2376,7 @@ function generateCode(
     ast,
     pipeline.allArchives,
     isTestBuild,
+    pipeline.blockedOverrides,
   );
 
   for (const archive of emittedArchives) {
