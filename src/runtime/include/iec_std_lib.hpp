@@ -28,6 +28,7 @@
 #include "iec_enum.hpp"
 #include "iec_string.hpp"
 #include "iec_wstring.hpp"
+#include "iec_any.hpp"
 // IEC 61131-3 temporal types — pulled in here so the standard
 // library entry point exposes every standard function (`ADD_TIME`,
 // `ADD_DATE`, `ADD_DT`, `ADD_TOD`, `CONCAT_DATE_TOD`, etc.) without

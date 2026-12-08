@@ -356,6 +356,8 @@ export interface VarDeclaration extends ASTNode {
   libraryCppName?: string;
   /** A field a STRUCT inherits from a library STRUCT: its default is that STRUCT's (`LS{}.A` in C++). */
   libraryDefault?: { struct: string; field: string };
+  /** A library's `VAR_GLOBAL CONSTANT`, registered as a variable. */
+  libraryConstant?: true;
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
   address?: string;
   /**
@@ -420,6 +422,8 @@ export interface TypeDeclaration extends ASTNode {
   colonOmittedSpan?: SourceSpan;
   /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
   librarySubrange?: true;
+  /** `__SYSTEM.AnyType` or `__SYSTEM.TYPE_CLASS`, added by any-inputs.ts: its C++ is the runtime's (iec_any.hpp), never emitted. */
+  systemType?: true;
 }
 
 /** Where a hoisted inline type was written. */
@@ -577,6 +581,10 @@ export interface TypeReference extends ASTNode {
     dimensions: Array<{ start: Expression; end: Expression }>;
     elementTypeName: string;
   };
+  /** A FUNCTION input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
+  anyConstraint?: string;
+  /** A generic type (`ANY`, `ANY_<type>`) refused where it is written: not reported again as undefined. */
+  anyRefused?: true;
 }
 
 // =============================================================================
@@ -941,6 +949,22 @@ export interface FunctionCallExpression extends TypedNode {
   rotateWidth?: string;
   /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
   viewedResult?: true;
+  /** The argument of an ANY / ANY_<type> FUNCTION input, wrapped by any-inputs.ts: its one argument is the value. */
+  anyArgument?: AnyArgument;
+}
+
+/** An argument bound to an ANY / ANY_<type> input, built as a `__SYSTEM.AnyType` descriptor. */
+export interface AnyArgument {
+  /** The input's generic type, upper-cased (`ANY_NUM`). */
+  constraint: string;
+  /** The input, as declared. */
+  input: string;
+  /** The called FUNCTION, as written. */
+  callee: string;
+  /** Set by the type checker: the value's `__SYSTEM.TYPE_CLASS` member (`TYPE_INT`). */
+  typeClass?: string;
+  /** Set by the type checker: the value is itself a descriptor, passed on as it is. */
+  forward?: true;
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */
