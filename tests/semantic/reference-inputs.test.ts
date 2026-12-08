@@ -2,8 +2,8 @@
  * A REFERENCE TO input is bound to its argument for the call, so the argument
  * must be a variable of exactly the referenced type (or a REFERENCE TO it):
  * an expression, a constant, another type or a subrange variable is refused
- * at analysis. An alias of the referenced type is accepted by analysis;
- * compile refuses binding to an alias-typed variable as not supported yet.
+ * at analysis. An alias of the referenced type is accepted, and compile
+ * binds a variable of an elementary, STRING or enumeration alias.
  */
 
 import { describe, it, expect } from "vitest";
@@ -13,6 +13,7 @@ const HEADER = `
 TYPE MyInt : INT; END_TYPE
 TYPE MyInt2 : MyInt; END_TYPE
 TYPE Small : INT(0..10); END_TYPE
+TYPE MyStr : STRING; END_TYPE
 TYPE Pt : STRUCT x : INT; END_STRUCT; END_TYPE
 FUNCTION_BLOCK FB_R
 VAR_INPUT r : REFERENCE TO INT; k : INT; END_VAR
@@ -38,6 +39,7 @@ VAR
   f : FB_R; fa : FB_A; m : FB_M; n : INT; d : DINT; a : INT;
   rr : REFERENCE TO INT; p : REF_TO INT; mi : MyInt; m2 : MyInt2;
   sm : Small; pt : Pt; arr : ARRAY[1..2] OF INT;
+  ms : MyStr; rs : REFERENCE TO STRING;
 END_VAR
 `;
 
@@ -115,19 +117,19 @@ describe("REFERENCE TO input arguments", () => {
   });
 
   it.each([
-    ["alias", "f(r := mi, k := 1);", "INT", "MyInt"],
-    ["alias of an alias", "f(r := m2, k := 1);", "INT", "MyInt2"],
-    ["alias, reference to the alias", "fa(r := mi);", "MYINT", "MyInt"],
-    ["alias, REF=", "rr REF= mi;", "INT", "MyInt"],
-  ])(
-    "an %s variable passes analysis and compile refuses it as not supported yet",
-    (_label, body, ref, alias) => {
-      expect(analysisErrors(body)).toEqual([]);
-      expect(compileErrors(body)).toEqual([
-        `binding a REFERENCE TO ${ref} to a variable of alias type '${alias}' is not supported yet`,
-      ]);
-    },
-  );
+    ["alias", "f(r := mi, k := 1);"],
+    ["alias of an alias", "f(r := m2, k := 1);"],
+    ["alias, reference to the alias", "fa(r := mi);"],
+    ["alias, REF=", "rr REF= mi;"],
+  ])("an %s variable binds", (_label, body) => {
+    expect(analysisErrors(body)).toEqual([]);
+    expect(compileErrors(body)).toEqual([]);
+  });
+
+  it("a STRING alias variable binds", () => {
+    expect(analysisErrors("rs REF= ms;")).toEqual([]);
+    expect(compileErrors("rs REF= ms;")).toEqual([]);
+  });
 
   it("a function call without its REFERENCE TO input is still an error", () => {
     expect(analysisErrors("a := F_R();")).toEqual([
@@ -137,8 +139,8 @@ describe("REFERENCE TO input arguments", () => {
 
   it("REFERENCE TO stays behind the feature reference_to", () => {
     const result = analyze(source("f(r := n, k := 1);"), { dialect: "iec-3" });
-    expect(
-      result.errors.some((e) => e.message.includes("REFERENCE TO")),
-    ).toBe(true);
+    expect(result.errors.some((e) => e.message.includes("REFERENCE TO"))).toBe(
+      true,
+    );
   });
 });

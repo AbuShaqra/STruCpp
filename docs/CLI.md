@@ -316,6 +316,67 @@ When compiling (not in `--compile-lib` mode):
 
 All `.stlib` files found in these directories are loaded. Library global constants are merged into the compilation (user `-D` values take priority).
 
+### A library replacing a bundled declaration
+
+A FUNCTION, FUNCTION_BLOCK, TYPE, INTERFACE or global declared by a library you load (one built with
+`--compile-lib`, such as a pack of mock motion blocks) replaces the bundled library's declaration of the same
+name (a bundled library is one whose archive is marked `isBuiltin`: iec-standard-fb, plcopen-softmotion,
+additional-function-blocks; not oscat-basic). Each replacement is a warning naming both libraries:
+
+```
+warning: 'MC_Power' from library 'motion_mocks' replaces the one in the bundled library 'plcopen-softmotion'
+```
+
+The bundled declaration is then neither type-checked against nor emitted: the program, its tests (`MOCK`
+included) and the C++ see only yours. A bundled block that uses the replaced name (CTU holds an R_TRIG) uses
+yours when it is compatible: the same kind, and every member the bundled declaration offers other code present
+with the same type and direction (a block's inputs, outputs, in-outs, public METHODs and PROPERTYs, base block
+and interfaces, and its other variables when a block extends it; a FUNCTION's return type and parameters, in
+order; a STRUCT's fields, in order; an enumeration's values; an alias's definition; a global's type). More
+members are fine, except more FUNCTION or METHOD parameters. Otherwise a program that uses that bundled block
+is refused, naming it, the member that differs and both libraries:
+
+```
+error: 'CTU' of the bundled library 'iec-standard-fb', which this program uses, needs 'R_TRIG' of the bundled
+library 'iec-standard-fb', which library 'trig_bad' replaces with a declaration it cannot use: output 'Q' is
+missing. Declare it in 'trig_bad' as the bundled library does, or rename it.
+```
+
+A bundled block nobody uses is no error, in a test build either (which then leaves it out). The check covers
+the whole interface, not only the members the bundled block actually reads.
+
+### Two libraries declaring one name
+
+Two of your libraries declaring one name, or one of yours and oscat-basic (bundled, but not marked `isBuiltin`;
+`A_TRIG`, for one), are not replacements. Without the feature `library_namespaces` (the default) that is an error
+naming the name and every library declaring it, in a plain build and a `--test` build alike, whether the
+program uses the name or not:
+
+```
+error: 'A_TRIG' is declared by the libraries 'oscat-basic' and 'lib_trig': two libraries cannot declare one
+name unless the feature library_namespaces is on. Rename it in one of them, or load only one. 'oscat-basic' is
+added by default from the bundled libraries: --no-default-libs leaves all of them out (add back those you need
+with -L <folder>)
+```
+
+oscat-basic declares 564 names (373 FUNCTIONs, 172 FUNCTION_BLOCKs, 14 TYPEs, 5 globals), so a library of your
+own meets it easily. There is no option that leaves out only oscat-basic: `--no-default-libs` leaves out every
+bundled library, and `-L` adds every `.stlib` of a folder, so copy the bundled libraries you need into a folder of
+your own and pass that.
+
+With `--feature +library_namespaces` the program names each library's declaration through its namespace
+(`lib_b.FB_USE(3)`), and it may need one library's declaration of the name: only that one is emitted. A program
+that needs both (directly or through a library POU using it) is refused, since both would be one C++ class:
+
+```
+error: 'FB_S' is declared by the libraries 'lib_a' and 'lib_b', and this program needs each one's: they cannot
+share one C++ name
+```
+
+A `--test` build, which otherwise emits every library POU, keeps the declaration the program needs, or, when it
+needs neither, the first library loaded (the one a bare name in a test file resolves to), and leaves out the other
+with every POU of its library that uses it.
+
 ## Error Output
 
 ```

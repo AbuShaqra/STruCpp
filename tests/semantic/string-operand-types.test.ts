@@ -67,7 +67,7 @@ describe("STRING and WSTRING operand types", () => {
           "Operator '-' does not apply to WSTRING",
         ]);
         expect(errors("b := s = i;", options)).toEqual([
-          "Cannot compare STRING with INT",
+          "Cannot compare STRING with INT; a STRING compares only with a STRING",
         ]);
       });
     });

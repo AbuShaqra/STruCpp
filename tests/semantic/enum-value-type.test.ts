@@ -74,13 +74,34 @@ describe("an enumeration value is not an integer", () => {
   });
 
   it.each([
-    ["bb := E2#B > 0;", "Cannot compare E2 with INT"],
-    ["bb := i = E2#B;", "Cannot compare INT with E2"],
-    ["bb := en = 0;", "Cannot compare E2 with INT"],
-    ["bb := en = E3#C;", "Cannot compare E2 with E3"],
-    ["bb := en = C;", "Cannot compare E2 with E3"],
-    ["bb := E2#A = E3#C;", "Cannot compare E2 with E3"],
-    ["IF en > 0 THEN i := 1; END_IF;", "Cannot compare E2 with INT"],
+    [
+      "bb := E2#B > 0;",
+      "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "bb := i = E2#B;",
+      "Cannot compare INT with E2; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "bb := en = 0;",
+      "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "bb := en = E3#C;",
+      "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "bb := en = C;",
+      "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "bb := E2#A = E3#C;",
+      "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
+    ],
+    [
+      "IF en > 0 THEN i := 1; END_IF;",
+      "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
+    ],
   ])("refuses the comparison %s", (body, message) => {
     expect(errorsFor(body)).toEqual([message]);
   });
@@ -98,13 +119,13 @@ describe("an enumeration value is not an integer", () => {
 
   it("refuses MAX and MIN of enumerations under iec-3; one enumeration's values are a vendor form", () => {
     expect(errorsFor("en := MAX(E2#A, E2#B);", "iec-3")).toContain(
-      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2",
+      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
     );
     expect(errorsFor("en := MIN(E2#A, en);", "iec-3")).toContain(
-      "Argument 'IN1' of 'MIN' expects ANY_ELEMENTARY, got E2",
+      "Argument 'IN1' of 'MIN' expects ANY_ELEMENTARY, got E2; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
     );
     expect(errorsFor("en := MAX(en, en);", "iec-3")).toContain(
-      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2",
+      "Argument 'IN1' of 'MAX' expects ANY_ELEMENTARY, got E2; an enumeration is not ANY_ELEMENTARY: convert it with TO_INT or the like",
     );
     expect(errorsFor("en := MAX(E2#A, E2#B);")).toEqual([]);
     expect(errorsFor("en := MIN(E2#A, en);")).toEqual([]);
