@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `40c41fb` (S20 item 86, #424); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fa5f84a` (S20 item 87, #426); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -810,7 +810,7 @@ This file is the summary; that file is the detail.
     Bundled `.stlib`s byte-identical, corpus differ=0. Item 69's tests now strip the header lines too to model an
     old archive. Tests `tests/integration/s20-library-subrange-fields-e2e.test.ts`,
     `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** see item 87.
-  - **Item 87 (fixed on `bugfix/s20-library-subrange-init`, not merged):** a subrange whose low
+  - **Item 87 merged (#426, `fa5f84a`):** a subrange whose low
     bound is a literal expression (`INT(1 + 1..2 * 5)`) started at 0, library and local alike (scalar, ARRAY element,
     STRUCT field, FB member, global, inline `INT(1 + 1..10)`). The library compiler now folds such a bound into
     `subrangeLow` (`untypedIntegerConstant`, else the type's own header `_MIN` when it is decimal arithmetic:
