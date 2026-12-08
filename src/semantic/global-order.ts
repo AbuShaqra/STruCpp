@@ -104,6 +104,13 @@ function namedGlobals(
           ? callee[0]!
           : undefined;
     if (name === undefined) return;
+    // A name settled as an enumerator names no global
+    if (
+      node.kind === "VariableExpression" &&
+      (node as VariableExpression).enumType !== undefined
+    ) {
+      return;
+    }
     const target = owner.get(name.toUpperCase());
     if (target !== undefined && !names.includes(target)) names.push(target);
   });

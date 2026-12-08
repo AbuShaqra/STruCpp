@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A bare name that is both a variable of the POU and a value of one of this
- * compile's enumerations. In a statement it names the variable; in an initial
- * value it names the enumerator. `TE#E2` and `TE.E2` are never bare.
+ * A bare name that is both a variable of the POU (own, inherited or
+ * VAR_EXTERNAL) or of a CONFIGURATION and a value of one or more of the
+ * enumerations in scope (this compile's or a library's). In a statement it
+ * names the variable; in an initial value the enumerator, when the variable
+ * is of that enumeration. `TE#E2` and `TE.E2` are never bare.
  */
 
 import type {
   Argument,
   ArrayLiteralExpression,
   AssignmentStatement,
+  CaseLabel,
   CompilationUnit,
   Expression,
   FunctionCallExpression,
@@ -41,12 +44,13 @@ const ENUM_PASSING_CALLS: ReadonlyMap<string, number> = new Map([
  * position whose expected type is an enumeration (or alias) with that value:
  * the whole value, an element of an ARRAY OF it, a STRUCT field of it, an
  * operand of SEL/MUX/MAX/MIN/LIMIT giving it. Each names the enumerator,
- * whatever variable shares the name. Types of this compile only.
+ * whatever variable shares the name; mapped to that enumeration's name,
+ * upper-cased. Types of this compile only.
  */
 export function enumeratorInitialNames(
   ast: CompilationUnit,
-): Set<VariableExpression> {
-  const found = new Set<VariableExpression>();
+): Map<VariableExpression, string> {
+  const found = new Map<VariableExpression, string>();
   const byName = new Map<string, TypeDeclaration>();
   for (const td of ast.types) byName.set(td.name.toUpperCase(), td);
 
@@ -54,7 +58,7 @@ export function enumeratorInitialNames(
   const shapeOf = (
     type: TypeReference,
   ):
-    | { members: Set<string> }
+    | { enumType: string; members: Set<string> }
     | { element: TypeReference }
     | { fields: VarDeclaration[] }
     | undefined => {
@@ -74,12 +78,12 @@ export function enumeratorInitialNames(
               },
             };
       }
-      const def: TypeDefinition | undefined = byName.get(
-        current.name.toUpperCase(),
-      )?.definition;
+      const td = byName.get(current.name.toUpperCase());
+      const def: TypeDefinition | undefined = td?.definition;
       switch (def?.kind) {
         case "EnumDefinition":
           return {
+            enumType: current.name.toUpperCase(),
             members: new Set(def.members.map((m) => m.name.toUpperCase())),
           };
         case "ArrayDefinition":
@@ -111,7 +115,7 @@ export function enumeratorInitialNames(
           (v.accessChain?.length ?? 0) === 0 &&
           shape.members.has(v.name.toUpperCase())
         ) {
-          found.add(v);
+          found.set(v, shape.enumType);
         }
       } else if (value.kind === "FunctionCallExpression") {
         const skip = ENUM_PASSING_CALLS.get(value.functionName.toUpperCase());
@@ -162,20 +166,33 @@ export function enumeratorInitialNames(
   return found;
 }
 
-/** A name (upper-cased by the lexer) and the span its spelling is found in. */
+/**
+ * A name (upper-cased by the lexer) and the span its spelling is found in;
+ * no span for a library's declaration, whose spelling is the name.
+ */
 export interface SpelledName {
   name: string;
-  span: SourceSpan;
+  span?: SourceSpan | undefined;
+}
+
+/** An enumeration value: its enumeration and itself, where each is declared. */
+export interface Enumerator {
+  enumType: SpelledName;
+  member: SpelledName;
 }
 
 /** One bare name that has both meanings. */
 export interface EnumNameClash {
-  /** The name as written. */
+  /** The name as written, and the expression that writes it. */
   name: SpelledName;
-  /** The variable, its enumeration and its value, where each is declared. */
+  expression: VariableExpression;
+  /** The variable, where it is declared. */
   variable: SpelledName;
-  enumType: SpelledName;
-  member: SpelledName;
+  /**
+   * The enumerators of that name: the one it means where `initialValue`,
+   * else every enumeration in scope that has one.
+   */
+  enumerators: Enumerator[];
   /**
    * True where it means the enumerator: an initial value, with the variable
    * of that enumeration or the name at a position expecting that enumeration
@@ -183,42 +200,68 @@ export interface EnumNameClash {
    * another type in any other position) the variable.
    */
   initialValue: boolean;
+  /** A CASE label: what it means is settled by the selector's type. */
+  caseLabel: boolean;
   span: SourceSpan;
 }
 
+/** What the compile's libraries declare, for names the sources do not. */
+export interface LibraryNames {
+  /** The library enumeration a bare value `upper` is of and its spelling, if it is one. */
+  valueOwner(upper: string): { enumType: string; member: string } | undefined;
+  /** The name of the library enumeration TYPE `upper`, if it is one. */
+  enumNamed(upper: string): string | undefined;
+  /** The member declarations and base of library FUNCTION_BLOCK `upper`. */
+  functionBlock(
+    upper: string,
+  ): { declarations: VarDeclaration[]; extends?: string } | undefined;
+}
+
 /**
- * Every bare value read in `ast` whose name is a variable of its POU and a
- * value of exactly one non-inline enumeration TYPE of the sources. Assignment
- * and output targets and ADR/REF operands name only the variable and are skipped.
+ * Every bare value read in `ast` whose name is a variable in its scope and a
+ * value of a non-inline enumeration TYPE of the sources, or of a library's
+ * where no enumeration of the sources has it. Assignment and output targets
+ * and ADR/REF operands name only the variable and are skipped.
  */
-export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
-  const members = new Map<
-    string,
-    { type: SpelledName; member: SpelledName } | null
-  >();
+export function enumNameClashes(
+  ast: CompilationUnit,
+  library?: LibraryNames,
+): EnumNameClash[] {
+  const members = new Map<string, Enumerator[]>();
   for (const td of ast.types) {
     if (td.definition.kind !== "EnumDefinition" || td.inline !== undefined) {
       continue;
     }
     for (const m of td.definition.members) {
       const key = m.name.toUpperCase();
-      // A value of two enumerations is resolved by its target, not here
-      members.set(
-        key,
-        members.has(key)
-          ? null
-          : {
-              type: { name: td.name, span: td.sourceSpan },
-              member: { name: m.name, span: m.sourceSpan },
-            },
-      );
+      const list = members.get(key) ?? [];
+      if (!list.some((e) => e.enumType.name === td.name)) {
+        list.push({
+          enumType: { name: td.name, span: td.sourceSpan },
+          member: { name: m.name, span: m.sourceSpan },
+        });
+      }
+      members.set(key, list);
     }
   }
+  /** The enumerators named `upper`: the sources', else a library's. */
+  const enumeratorsOf = (upper: string): Enumerator[] => {
+    const own = members.get(upper);
+    if (own !== undefined) return own;
+    const owner = library?.valueOwner(upper);
+    return owner === undefined
+      ? []
+      : [
+          {
+            enumType: { name: owner.enumType },
+            member: { name: owner.member },
+          },
+        ];
+  };
   const hits: EnumNameClash[] = [];
-  if (members.size === 0) return hits;
-  const enumerators = enumeratorInitialNames(ast);
+  const positions = enumeratorInitialNames(ast);
 
-  /** The enumeration a TYPE names, through aliases; undefined for anything else. */
+  /** The enumeration a TYPE names (upper-cased), through aliases; undefined for anything else. */
   const enumOf = (type: TypeReference): string | undefined => {
     let current: TypeReference | undefined = type;
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
@@ -229,28 +272,74 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
         return undefined;
       }
       const upper: string = current.name.toUpperCase();
-      const def: TypeDefinition | undefined = ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
-      if (def?.kind === "EnumDefinition") return upper;
-      current = def?.kind === "TypeReference" ? def : undefined;
+      const td = ast.types.find((t) => t.name.toUpperCase() === upper);
+      if (td === undefined) {
+        return library?.enumNamed(upper)?.toUpperCase();
+      }
+      const def: TypeDefinition = td.definition;
+      if (def.kind === "EnumDefinition") return upper;
+      current = def.kind === "TypeReference" ? def : undefined;
     }
     return undefined;
   };
 
   type Variable = SpelledName & { enumType: string | undefined };
-  const variablesOf = (blocks: VarBlock[]): Map<string, Variable> => {
-    const vars = new Map<string, Variable>();
-    for (const block of blocks) {
-      for (const decl of block.declarations) {
-        for (const name of decl.names) {
-          vars.set(name.toUpperCase(), {
-            name,
-            span: decl.sourceSpan,
-            enumType: enumOf(decl.type),
-          });
-        }
+  const addVariables = (
+    vars: Map<string, Variable>,
+    declarations: VarDeclaration[],
+    fromLibrary: boolean,
+  ): void => {
+    for (const decl of declarations) {
+      for (const name of decl.names) {
+        vars.set(name.toUpperCase(), {
+          name,
+          span: fromLibrary ? undefined : decl.sourceSpan,
+          enumType: enumOf(decl.type),
+        });
       }
+    }
+  };
+  const variablesOf = (
+    blocks: VarBlock[],
+    inherited?: Map<string, Variable>,
+  ): Map<string, Variable> => {
+    const vars = new Map<string, Variable>(inherited);
+    addVariables(
+      vars,
+      blocks.flatMap((b) => b.declarations),
+      false,
+    );
+    return vars;
+  };
+  /** The members of the bases of FB `fb`, the nearest one's last so it wins. */
+  const inheritedOf = (fb: {
+    name: string;
+    extends?: string;
+  }): Map<string, Variable> => {
+    const chain: Array<{ declarations: VarDeclaration[]; library: boolean }> =
+      [];
+    const seen = new Set<string>([fb.name.toUpperCase()]);
+    let current = fb.extends?.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const base: string = current;
+      const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === base);
+      if (own !== undefined) {
+        chain.push({
+          declarations: own.varBlocks.flatMap((b) => b.declarations),
+          library: false,
+        });
+        current = own.extends?.toUpperCase();
+        continue;
+      }
+      const lib = library?.functionBlock(base);
+      if (lib === undefined) break;
+      chain.push({ declarations: lib.declarations, library: true });
+      current = lib.extends?.toUpperCase();
+    }
+    const vars = new Map<string, Variable>();
+    for (const link of chain.reverse()) {
+      addVariables(vars, link.declarations, link.library);
     }
     return vars;
   };
@@ -278,6 +367,7 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     initialValue: boolean,
   ): void => {
     const variableOnly = new Set<Expression>();
+    const labels = new Set<Expression>();
     walkAST(root, (node) => {
       switch (node.kind) {
         case "AssignmentStatement":
@@ -295,6 +385,12 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
             variableOnly.add((node as Argument).value);
           }
           break;
+        case "CaseLabel": {
+          const label = node as CaseLabel;
+          labels.add(label.start);
+          if (label.end !== undefined) labels.add(label.end);
+          break;
+        }
         case "FunctionCallExpression": {
           const call = node as FunctionCallExpression;
           const callee = call.functionName.toUpperCase();
@@ -317,52 +413,66 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
           }
           const key = v.name.toUpperCase();
           const variable = vars.get(key);
-          const member = members.get(key);
-          if (variable !== undefined && member) {
-            hits.push({
-              name: { name: v.name, span: v.sourceSpan },
-              variable,
-              enumType: member.type,
-              member: member.member,
-              initialValue:
-                initialValue &&
-                (variable.enumType === member.type.name.toUpperCase() ||
-                  enumerators.has(v)),
-              span: v.sourceSpan,
-            });
-          }
+          if (variable === undefined) break;
+          const enumerators = enumeratorsOf(key);
+          if (enumerators.length === 0) break;
+          // The enumeration its position expects, else the variable's own
+          const expected = initialValue ? positions.get(v) : undefined;
+          const its =
+            enumerators.find(
+              (e) => e.enumType.name.toUpperCase() === expected,
+            ) ??
+            enumerators.find(
+              (e) => e.enumType.name.toUpperCase() === variable.enumType,
+            );
+          const meansEnumerator = initialValue && its !== undefined;
+          hits.push({
+            name: { name: v.name, span: v.sourceSpan },
+            expression: v,
+            variable,
+            enumerators: meansEnumerator ? [its] : enumerators,
+            initialValue: meansEnumerator,
+            caseLabel: labels.has(v),
+            span: v.sourceSpan,
+          });
           break;
         }
       }
     });
   };
 
-  const pouWithMethods = (pou: {
-    varBlocks: VarBlock[];
-    body: Statement[];
-    methods: Array<{ varBlocks: VarBlock[]; body: Statement[] }>;
-    actions: Array<{ body: Statement[] }>;
-  }): void => {
-    const vars = variablesOf(pou.varBlocks);
+  const pouWithMethods = (
+    pou: {
+      varBlocks: VarBlock[];
+      body: Statement[];
+      methods: Array<{ varBlocks: VarBlock[]; body: Statement[] }>;
+      actions: Array<{ body: Statement[] }>;
+    },
+    inherited?: Map<string, Variable>,
+  ): Map<string, Variable> => {
+    const vars = variablesOf(pou.varBlocks, inherited);
     scan(vars, pou.varBlocks, [pou.body, ...pou.actions.map((a) => a.body)]);
     for (const method of pou.methods) {
-      scan(
-        variablesOf([...pou.varBlocks, ...method.varBlocks]),
-        method.varBlocks,
-        [method.body],
-      );
+      scan(variablesOf(method.varBlocks, vars), method.varBlocks, [
+        method.body,
+      ]);
     }
+    return vars;
   };
 
-  for (const prog of ast.programs) pouWithMethods(prog);
+  const pouVariables = new Map<string, Map<string, Variable>>();
+  for (const prog of ast.programs) {
+    pouVariables.set(prog.name.toUpperCase(), pouWithMethods(prog));
+  }
   for (const fb of ast.functionBlocks) {
-    pouWithMethods(fb);
+    const vars = pouWithMethods(fb, inheritedOf(fb));
+    pouVariables.set(fb.name.toUpperCase(), vars);
     for (const prop of fb.properties) {
       for (const [blocks, body] of [
         [prop.getterVarBlocks ?? [], prop.getter],
         [prop.setterVarBlocks ?? [], prop.setter],
       ] as const) {
-        scan(variablesOf([...fb.varBlocks, ...blocks]), blocks, [body]);
+        scan(variablesOf(blocks, vars), blocks, [body]);
       }
     }
   }
@@ -370,13 +480,12 @@ export function enumNameClashes(ast: CompilationUnit): EnumNameClash[] {
     scan(variablesOf(func.varBlocks), func.varBlocks, [func.body]);
   }
   for (const action of ast.actions) {
-    const owner = action.owner?.toUpperCase();
-    const pou =
-      ast.programs.find((p) => p.name.toUpperCase() === owner) ??
-      ast.functionBlocks.find((f) => f.name.toUpperCase() === owner);
-    if (pou !== undefined) {
-      scan(variablesOf(pou.varBlocks), [], [action.body]);
-    }
+    const vars = pouVariables.get(action.owner?.toUpperCase() ?? "");
+    if (vars !== undefined) scan(vars, [], [action.body]);
+  }
+  // A CONFIGURATION's globals: one's initial value can name another
+  for (const config of ast.configurations) {
+    scan(variablesOf(config.varBlocks), config.varBlocks, []);
   }
   return hits;
 }

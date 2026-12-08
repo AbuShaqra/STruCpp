@@ -10852,16 +10852,18 @@ export class CodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
-    // (a local variable named RED should not be rewritten as Color::RED),
-    // except in an initial value naming a variable of that enumeration, or
-    // at a position there expecting an enumeration with that value
-    // (enumeratorInitialNames): there it names the enumerator. Never an
-    // ADR/REF operand, nor the return variable of the POU being generated.
+    // or a member a base declares (a local variable named RED should not be
+    // rewritten as Color::RED), except in an initial value naming a variable
+    // of that enumeration, or at a position there expecting an enumeration
+    // with that value (enumeratorInitialNames): there it names the
+    // enumerator. Never an ADR/REF operand, nor the return variable of the
+    // POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
       this.addressOperandDepth === 0 &&
-      (!this.currentScopeVarTypes.has(nameUpper) ||
+      ((!this.currentScopeVarTypes.has(nameUpper) &&
+        this.inheritedMemberTypeName(nameUpper) === undefined) ||
         (this.initializerDepth > 0 &&
           (this.enumInitialNames.has(expr) ||
             this.isVariableOfItsEnum(nameUpper)))) &&
@@ -18524,7 +18526,7 @@ export class CodeGenerator {
   private initializerDepth = 0;
 
   /** Bare names of initial values at a position expecting an enumeration with that value. */
-  private enumInitialNames: ReadonlySet<Expression> = new Set();
+  private enumInitialNames: ReadonlyMap<Expression, string> = new Map();
 
   private generateInitializerBody(
     value: Expression,

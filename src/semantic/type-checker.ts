@@ -104,7 +104,12 @@ import {
   orderGlobals,
 } from "./global-order.js";
 import { staleFbInitReads } from "./fb-init-order.js";
-import { enumNameClashes, type SpelledName } from "./enum-name-clash.js";
+import {
+  enumNameClashes,
+  type EnumNameClash,
+  type LibraryNames,
+  type SpelledName,
+} from "./enum-name-clash.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
 import {
   addressFit,
@@ -1847,8 +1852,8 @@ export class TypeChecker {
         this.writeTargets.add((node as Argument).value);
       }
     });
-    this.checkAllInitializerElements(ast);
     this.warnEnumNameClashes(ast);
+    this.checkAllInitializerElements(ast);
 
     this.checkGlobalInitialCycles(ast);
     this.refuseNarrowAddressInGlobals(ast);
@@ -1956,6 +1961,11 @@ export class TypeChecker {
       this.currentFBName = undefined;
     }
 
+    // A clashing CASE label no CASE above settled: the variable, as elsewhere
+    for (const hit of this.caseLabelClashes.values()) {
+      this.reportEnumNameClash(hit, "variable");
+    }
+    this.caseLabelClashes.clear();
     this.checkInitialValueOperators(ast);
     this.reportEnumGlobalNames(ast);
     this.reportNegativeRotates();
@@ -10937,26 +10947,126 @@ export class TypeChecker {
   }
 
   /**
-   * A bare name that is both a variable of the POU and an enumerator: the
-   * variable in a statement, the enumerator in an initial value. A warning,
-   * an error under iec-3 and --strict.
+   * A bare name that is both a variable in scope and an enumerator: the
+   * variable in a statement, the enumerator in an initial value of a variable
+   * of that enumeration (settled here as its value) and in a CASE label of an
+   * enumeration selector (settled with the label). A warning, an error under
+   * iec-3 and --strict.
    */
   private warnEnumNameClashes(ast: CompilationUnit): void {
-    const spell = (n: SpelledName): string =>
-      this.nameLocator?.(n.name, n.span).spelling ?? n.name;
-    for (const hit of enumNameClashes(ast)) {
-      const name = spell(hit.name);
-      const variable = spell(hit.variable);
-      const literal = `${spell(hit.enumType)}#${spell(hit.member)}`;
-      const message = hit.initialValue
-        ? `'${name}' names both the variable '${variable}' and the enumerator ${literal}; in an initial value it means the enumerator — write ${literal} to say so, or rename the variable`
-        : `'${name}' names both the variable '${variable}' and the enumerator ${literal}; it means the variable here — write ${literal} for the enumerator, or rename the variable`;
-      const span = hit.span;
-      if (this.strict || this.inOutErrors) {
-        this.addError(message, span.startLine, span.startCol, span.file);
-      } else {
-        this.addWarning(message, span.startLine, span.startCol, span.file);
+    this.caseLabelClashes.clear();
+    const global = this.symbolTables.globalScope;
+    const library: LibraryNames = {
+      valueOwner: (upper) => {
+        const sym = global.lookup(upper);
+        if (sym?.kind !== "enumValue" || !global.definedByLibrary(upper)) {
+          return undefined;
+        }
+        const type = this.symbolTables.lookupType(sym.enumType)?.resolvedType;
+        const member =
+          type?.typeKind === "enum"
+            ? (type as EnumType).values.find((v) => v.toUpperCase() === upper)
+            : undefined;
+        return { enumType: sym.enumType, member: member ?? sym.name };
+      },
+      enumNamed: (upper) => {
+        const type = this.symbolTables.lookupType(upper)?.resolvedType;
+        return type?.typeKind === "enum" && global.definedByLibrary(upper)
+          ? (type as EnumType).name
+          : undefined;
+      },
+      functionBlock: (upper) => {
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        if (sym === undefined || !global.definedByLibrary(upper)) {
+          return undefined;
+        }
+        const declarations = [
+          ...sym.inputs,
+          ...sym.outputs,
+          ...sym.inouts,
+          ...sym.locals,
+          ...(sym.temps ?? []),
+        ].map((m) => m.declaration);
+        return {
+          declarations: [...new Set(declarations)],
+          ...(sym.declaration.extends !== undefined
+            ? { extends: sym.declaration.extends }
+            : {}),
+        };
+      },
+    };
+    for (const hit of enumNameClashes(ast, library)) {
+      if (hit.caseLabel) {
+        this.caseLabelClashes.set(hit.expression, hit);
+        continue;
       }
+      if (hit.initialValue) {
+        hit.expression.enumType = hit.enumerators[0]!.enumType.name;
+      }
+      this.reportEnumNameClash(hit, hit.initialValue ? "initial" : "variable");
+    }
+  }
+
+  /** Bare CASE labels that are a variable and an enumerator, to settle with their selector. */
+  private caseLabelClashes = new Map<Expression, EnumNameClash>();
+
+  /**
+   * A CASE label that is both a variable and an enumerator: of an enumeration
+   * selector whose enumeration has that value, the value (a label is a
+   * constant); else the variable. Either warns.
+   */
+  private settleCaseLabelClash(
+    label: Expression,
+    selectorType: IECType | undefined,
+  ): void {
+    const hit = this.caseLabelClashes.get(label);
+    if (hit === undefined) return;
+    this.caseLabelClashes.delete(label);
+    const selector =
+      selectorType?.typeKind === "enum"
+        ? (selectorType as EnumType).name.toUpperCase()
+        : undefined;
+    const its = hit.enumerators.find(
+      (e) => e.enumType.name.toUpperCase() === selector,
+    );
+    if (its === undefined) {
+      this.reportEnumNameClash(hit, "variable");
+      return;
+    }
+    hit.expression.enumType = its.enumType.name;
+    this.reportEnumNameClash({ ...hit, enumerators: [its] }, "case");
+  }
+
+  /** Warn on `hit`, an error under iec-3 and --strict, by the meaning given. */
+  private reportEnumNameClash(
+    hit: EnumNameClash,
+    meaning: "variable" | "initial" | "case",
+  ): void {
+    const spell = (n: SpelledName): string =>
+      n.span === undefined
+        ? n.name
+        : (this.nameLocator?.(n.name, n.span).spelling ?? n.name);
+    const name = spell(hit.name);
+    const variable = spell(hit.variable);
+    const literals = hit.enumerators.map(
+      (e) => `${spell(e.enumType)}#${spell(e.member)}`,
+    );
+    const both =
+      literals.length === 1
+        ? `the enumerator ${literals[0]!}`
+        : `the enumerators ${literals.slice(0, -1).join(", ")} and ${literals[literals.length - 1]!}`;
+    const head = `'${name}' names both the variable '${variable}' and ${both}`;
+    const message =
+      meaning === "initial"
+        ? `${head}; in an initial value it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
+        : meaning === "case"
+          ? `${head}; in a CASE label it means the enumerator — write ${literals[0]!} to say so, or rename the variable`
+          : `${head}; it means the variable here — write ${literals.join(" or ")} for the enumerator, or rename the variable`;
+    const span = hit.span;
+    if (this.strict || this.inOutErrors) {
+      this.addError(message, span.startLine, span.startCol, span.file);
+    } else {
+      this.addWarning(message, span.startLine, span.startCol, span.file);
     }
   }
 
@@ -12199,7 +12309,10 @@ export class TypeChecker {
               : undefined;
         if (name === undefined) return;
         const upper = name.toUpperCase();
+        // A name settled as an enumerator reads no global
         if (
+          (node.kind === "VariableExpression" &&
+            (node as VariableExpression).enumType !== undefined) ||
           !known.has(upper) ||
           constant.has(upper) ||
           reported.has(upper) ||
@@ -15077,6 +15190,8 @@ export class TypeChecker {
         for (const c of stmt.cases) {
           for (const label of c.labels) {
             // A label of an enumeration selector is that enumeration's value
+            this.settleCaseLabelClash(label.start, selectorType);
+            if (label.end) this.settleCaseLabelClash(label.end, selectorType);
             this.settleBareValue(label.start, selectorTypeName, scope);
             this.resolveExprType(label.start, scope);
             if (label.end) this.resolveExprType(label.end, scope);

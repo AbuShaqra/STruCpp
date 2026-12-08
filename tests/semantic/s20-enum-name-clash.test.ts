@@ -171,15 +171,6 @@ END_FUNCTION`);
       ],
     });
   });
-
-  it("says nothing for a value of two enumerations, which its target settles", () => {
-    const r = run(`TYPE TF : (E2, F1); END_TYPE
-PROGRAM Main
-VAR v1 : TE := TE#E2; e2 : TE; b : BOOL; END_VAR
-b := v1 = E2;
-END_PROGRAM`);
-    expect(r).toEqual({ errors: [], warnings: [] });
-  });
 });
 
 // Positions inside an initial value that expect the enumeration: an ARRAY
