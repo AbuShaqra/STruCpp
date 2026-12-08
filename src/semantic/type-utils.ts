@@ -46,9 +46,10 @@ export function canonicalElementaryName(name: string): string {
 }
 
 /**
- * Canonical elementary types whose aliases (`TYPE MI : INT`) a REFERENCE TO or
- * REF_TO binds: C++ holds such a variable as the raw value, which a reference
- * reaches as the IECVar a variable of the base is (`iec_var_at`).
+ * Canonical elementary types whose aliases (`TYPE MI : INT`, `TYPE S : STRING(10)`)
+ * a REFERENCE TO or REF_TO binds: C++ holds such a variable as the raw value,
+ * which a reference reaches as the IECVar / IECStringVar / IECWStringVar a
+ * variable of the base is (`iec_var_at`).
  */
 export const REFERABLE_ALIAS_BASES: ReadonlySet<string> = new Set([
   "BOOL",
@@ -74,6 +75,8 @@ export const REFERABLE_ALIAS_BASES: ReadonlySet<string> = new Set([
   "LDATE",
   "LTOD",
   "LDT",
+  "STRING",
+  "WSTRING",
 ]);
 
 // =============================================================================

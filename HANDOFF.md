@@ -681,7 +681,18 @@ This file is the summary; that file is the detail.
     (`pointeeOfWrapper`). A plain alias of an elementary type (`TYPE MI : INT`, held raw) binds `REFERENCE TO` /
     `REF_TO` MI or its base through the runtime's `iec_var_at` (`heldAsElementaryAlias`, `aliasVarBound`; refusal lifted
     for `REFERABLE_ALIAS_BASES`, `type-utils.ts`); `REF(mi)` failed g++ unrefused before. Test
-    `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: a STRING or enumeration alias stays refused.
+    `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: STRING / enumeration aliases, item 81.
+  - **Item 81 (fixed on `bugfix/s20-ref-string-enum-alias`, not merged):** a REFERENCE TO /
+    REF_TO binds a variable of a STRING / WSTRING alias (`TYPE S10 : STRING(10)`, held as the raw `IECString<N>`)
+    through `iec_var_at` (STRING/WSTRING in `REFERABLE_ALIAS_BASES`; `heldAsElementaryAlias` follows a `STRING(n)`
+    alias), and one of an enumeration alias (`TYPE TA : TE`, already `IEC_ENUM_Var`) as it is (`markAliasReferenceBinding`,
+    `isEnumerationTypeName`). `REF(ta)`, `REF(s10)` and REF= of the enum itself already compiled; `REF(IECString&)` now
+    goes through `iec_var_at` (was an unchecked reinterpret), and the string / wstring / enum `iec_var_at` assert
+    alignof and standard layout too. Other length / string kind / type stays refused at analysis. Tests
+    `s20-ref-string-enum-alias.test.ts`, `-e2e.test.ts` (local, STRUCT, ARRAY, global, library, inputs; g++ run);
+    corpus differ=0. `library-string-lengths.test.ts` expected REF= of a library STRING(20) alias into a REFERENCE TO
+    STRING(20) refused; it now expects it accepted (both builds agree). Left: a CHAR / WCHAR or STRUCT alias is still refused "not supported yet"; unrelated g++ failure
+    `CONCAT(ar[i]^, 'k')` with `ar : ARRAY OF REF_TO STRING(n)` (literal cast to `IEC___INLINE_ARRAY_STRING`).
   - **Item 69 merged (#372, `50442b2`):** a program's store into a library
     subrange variable (direct, alias, library FB member, library global, library STRUCT field, array element or
     whole array, through REFERENCE TO / REF_TO) is now `iec_subrange_store` against `::strucpp::<T>_MIN/_MAX`, as a
