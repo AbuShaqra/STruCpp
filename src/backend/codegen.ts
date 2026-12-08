@@ -87,7 +87,7 @@ import {
   fbInitInputs,
   libraryFbInitBlock,
   ownFbInit,
-  storedInstance,
+  symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
 import {
   type AllGlobalsOrder,
@@ -99,6 +99,7 @@ import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
 } from "../library/library-methods.js";
+import { buildLibraryTypeDefinition } from "../library/library-loader.js";
 import {
   headerSubrangeBoundTexts,
   headerSubrangeLow,
@@ -759,6 +760,9 @@ export interface CodeGenResult {
    */
   fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
 
+  /** With emitChunkMarkers and feature fb_init: the upper-case globals whose chunk runs their FB_init. */
+  fbInitGlobals?: Set<string>;
+
   /** Warnings emitted during code generation */
   warnings: Array<{
     message: string;
@@ -1403,11 +1407,22 @@ export class CodeGenerator {
 
   /** FB_init start-up work of this unit (feature fb_init), or undefined when off. */
   protected fbInitPlan: FbInitPlan | undefined;
+  /** {@link fbInitPlan} with what each library archive leaves out (from the symbol tables), for the checks. */
+  private fbInitCheckPlan: FbInitPlan | undefined;
 
   /** Each library FUNCTION_BLOCK by upper-case name as the FB_init plan reads it (see libraryFbInitBlock). */
   private libraryFbInitBlocks = new Map<
     string,
     CompilationUnit["functionBlocks"][0]
+  >();
+
+  /** A library compile: the upper-case globals whose chunk runs their FB_init (emitLibraryGlobalFbInit). */
+  private fbInitGlobals = new Set<string>();
+
+  /** Each library TYPE's definition by upper-case name, for the FB_init plan (arrays and STRUCTs of blocks). */
+  private libraryTypeDefinitions = new Map<
+    string,
+    CompilationUnit["types"][0]["definition"]
   >();
 
   /** Upper-case PROGRAMs reached by name from another POU: one shared instance each. */
@@ -2628,6 +2643,15 @@ export class CodeGenerator {
           fn,
         );
       }
+      for (const t of archive.manifest.types) {
+        const upper = t.name.toUpperCase();
+        if (!this.libraryTypeDefinitions.has(upper)) {
+          this.libraryTypeDefinitions.set(
+            upper,
+            buildLibraryTypeDefinition(t, stringDefault),
+          );
+        }
+      }
       for (const fb of archive.manifest.functionBlocks) {
         // An archive that lists locals, methods and properties lists every member
         if (
@@ -2916,6 +2940,7 @@ export class CodeGenerator {
     this.locatedVars = [];
     this.codegenWarnings = [];
     this.codegenErrors = [];
+    this.fbInitGlobals = new Set();
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
     this.unitBindsSharedGlobals =
@@ -2924,6 +2949,7 @@ export class CodeGenerator {
     this.methodRenaming = undefined;
     this.fbInitPlan =
       this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
+    this.fbInitCheckPlan = undefined;
     this.reachedPrograms = programsReachedByName(ast);
 
     // Build set of known FB types from AST (library FB types already registered
@@ -3133,7 +3159,9 @@ export class CodeGenerator {
         : undefined;
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
-      ...(fbInitBlocks !== undefined ? { fbInitBlocks } : {}),
+      ...(fbInitBlocks !== undefined
+        ? { fbInitBlocks, fbInitGlobals: new Set(this.fbInitGlobals) }
+        : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -3364,6 +3392,9 @@ export class CodeGenerator {
       }
 
       for (const chunk of block.chunks) {
+        if (chunk.kind === "inlineGlobal") {
+          this.checkLibraryGlobalFbInit(block.archive, chunk.name);
+        }
         for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
           this.emitHeader(line);
         }
@@ -3784,6 +3815,7 @@ export class CodeGenerator {
         `${constQualifier}inline ${cppType}& ${a.alias} = ${cppName};`,
       );
     }
+    this.emitLibraryGlobalFbInit(decl, name, cppName);
     this.emitHeaderChunkMarker("end", "inlineGlobal", name);
   }
 
@@ -5948,7 +5980,10 @@ export class CodeGenerator {
 
   /** The FB_init plan of `ast`, which follows the chains of the library FUNCTION_BLOCKs too. */
   protected newFbInitPlan(ast: CompilationUnit): FbInitPlan {
-    return new FbInitPlan(ast, (upper) => this.libraryFbInitBlocks.get(upper));
+    return new FbInitPlan(ast, {
+      block: (upper) => this.libraryFbInitBlocks.get(upper),
+      type: (upper) => this.libraryTypeDefinitions.get(upper),
+    });
   }
 
   /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */
@@ -6020,7 +6055,7 @@ export class CodeGenerator {
   ): string[] {
     const plan = this.fbInitPlan;
     if (!plan || !this.ast) return [];
-    const stored = storedInstance(this.ast, decl.type);
+    const stored = plan.storedInstance(decl.type);
     const fb = stored
       ? plan.chainFbs.get(stored.name.toUpperCase())
       : undefined;
@@ -6086,7 +6121,8 @@ export class CodeGenerator {
    * after them: each runs once the instance exists, before any later global.
    */
   private emitFbInitSegment(ast: CompilationUnit, at: number): void {
-    if (!this.fbInitPlan) return;
+    // A library compile runs each global's FB_init in its own chunk (emitLibraryGlobalFbInit)
+    if (!this.fbInitPlan || this.options.emitChunkMarkers === true) return;
     const { segment } = this.planGlobals(ast);
     const lines: string[] = [];
     for (const block of ast.globalVarBlocks) {
@@ -6106,6 +6142,61 @@ export class CodeGenerator {
     this.emitHeader("    return true;");
     this.emitHeader("}();");
     this.emitHeader("");
+  }
+
+  /**
+   * A library compile: the FB_init work of global instance `name`, run once
+   * right after it is created, inside its chunk, so a program that uses the
+   * global runs it (manifest `fbInit` of the global).
+   */
+  private emitLibraryGlobalFbInit(
+    decl: VarDeclaration,
+    name: string,
+    cppName: string,
+  ): void {
+    if (!this.fbInitPlan || this.options.emitChunkMarkers !== true) return;
+    const lines = this.fbInitInstanceLines(decl, cppName);
+    if (lines.length === 0) return;
+    this.fbInitGlobals.add(name.toUpperCase());
+    this.emitHeader(
+      `// Start-up FB_init of ${cppName}, run once right after it`,
+    );
+    this.emitHeader(`inline const bool __fb_init_global_${cppName} = [] {`);
+    for (const line of lines) this.emitHeader(`    ${line}`);
+    this.emitHeader("    return true;");
+    this.emitHeader("}();");
+  }
+
+  /**
+   * A library global instance the program uses whose FB_init work its
+   * archive does not run (an older compiler, or built with the feature
+   * off): an error, the work cannot run.
+   */
+  private checkLibraryGlobalFbInit(archive: StlibArchive, name: string): void {
+    if (!this.fbInitPlan || !this.ast) return;
+    // The symbol tables know what an archive leaves out; the stubs do not
+    this.fbInitCheckPlan ??=
+      this._symbolTables !== undefined
+        ? new FbInitPlan(this.ast, symbolTableFbInitLookup(this._symbolTables))
+        : this.fbInitPlan;
+    const plan = this.fbInitCheckPlan;
+    const upper = name.toUpperCase();
+    const global = (archive.manifest.globals ?? []).find(
+      (g) => (g.cppName ?? g.name).toUpperCase() === upper,
+    );
+    if (global === undefined || global.fbInit === true) return;
+    if ((global.referenceKind ?? "none") !== "none") return;
+    const unrecorded =
+      plan.unrecordedWork(global.type) ??
+      (plan.needs(global.type) ? "" : undefined);
+    if (unrecorded === undefined) return;
+    const why =
+      unrecorded !== ""
+        ? unrecorded
+        : `library '${archive.manifest.name}' does not run it`;
+    this.codegenErrors.push({
+      message: `FB_init of the global '${global.name}' of library '${archive.manifest.name}' cannot run: ${why}; rebuild the library with this compiler and the feature fb_init`,
+    });
   }
 
   /** Program constructor body: the FB_init of the program's instances. */

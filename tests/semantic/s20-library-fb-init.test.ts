@@ -11,6 +11,7 @@ import {
   symbolTableFbInitLookup,
 } from "../../src/semantic/fb-init.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import {
   LIB_FB_INIT_L1,
   LIB_FB_INIT_L2,
@@ -145,9 +146,13 @@ PROGRAM Main VAR_TEMP t : FB_Q; END_VAR VAR s : S; END_VAR END_PROGRAM`;
   it("a global initial value reading a library instance before its FB_init", () => {
     const src = `VAR_GLOBAL g : FB_Q(s := 1); v : INT := g.q; END_VAR
 PROGRAM Main VAR x : INT; END_VAR x := v; END_PROGRAM`;
-    expect(errorsOf(src, [L1]).analysis).toEqual([
-      "1:41 The initial value of global 'v' reads 'g' before its FB_init runs (right after the globals created with it); assign 'v' in a program instead",
-    ]);
+    const r = compile(src, { libraries: [L1], features: ["+fb_init"] });
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
+      [
+        "1:41 The initial value of global 'v' reads 'g' before its FB_init runs (right after the globals created with it), and what a library block's FB_init changes is not known; assign 'v' in a program instead",
+      ],
+    );
   });
 });
 
@@ -186,5 +191,152 @@ PROGRAM Main VAR q : FB_Q(s := 1); y : FB_Y; b : FB_B2; u : FB_U; END_VAR END_PR
         false,
       ),
     ).toEqual({ analysis: [], compile: [] });
+  });
+});
+
+describe("review of item 97", () => {
+  const rebuild =
+    "rebuild the library with this compiler and the feature fb_init";
+  const shown = (e: { line: number; column: number; message: string }) =>
+    `${e.line}:${e.column} ${e.message}`;
+
+  it("follows an ARRAY TYPE of a library and refuses its STRUCT holding a block", () => {
+    const r = analyze("PROGRAM Main VAR a : ArrP; END_VAR END_PROGRAM", {
+      libraries: [L1],
+      features: ["+fb_init"],
+    });
+    const plan = new FbInitPlan(
+      r.ast!,
+      symbolTableFbInitLookup(r.symbolTables),
+    );
+    const decl = r.ast!.programs[0]!.varBlocks[0]!.declarations[0]!;
+    expect(plan.storedInstance(decl.type)).toEqual({ name: "FB_P", dims: 1 });
+    expect(new FbInitPlan(r.ast!).storedInstance(decl.type)).toEqual({
+      name: "ARRP",
+      dims: 0,
+    });
+    const lib = fbInitLibrary(
+      "LS",
+      `FUNCTION_BLOCK FB_S VAR_OUTPUT v : INT; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR v := 7; END_METHOD
+END_FUNCTION_BLOCK
+TYPE SP : STRUCT p : FB_S; END_STRUCT; END_TYPE`,
+    );
+    expect(
+      errorsOf("PROGRAM Main VAR s : SP; END_VAR END_PROGRAM", [lib]),
+    ).toEqual({
+      analysis: [],
+      compile: [
+        "1:18 FB_init of 's' is not supported yet: it is held in STRUCT 'SP'",
+      ],
+    });
+  });
+
+  it("an old archive's ARRAY TYPE of a block with FB_init is refused too", () => {
+    expect(
+      errorsOf("PROGRAM Main VAR a : ArrP; END_VAR END_PROGRAM", [
+        withoutFbInitRecords(L1),
+      ]).compile,
+    ).toEqual([
+      `1:18 FB_init of 'a' cannot run: the library does not record the METHOD FB_init of 'FB_P'; ${rebuild}`,
+    ]);
+  });
+
+  it("records and runs a library's own global instances; an old archive's is an error", () => {
+    expect(L1.manifest.globals?.find((g) => g.name === "LG")?.fbInit).toBe(
+      true,
+    );
+    expect(
+      L1.manifest.globals?.find((g) => g.name === "N")?.fbInit,
+    ).toBeUndefined();
+    const lgChunk = L1.chunks!.find((c) => c.name === "LG")!;
+    expect(lgChunk.header).toContain(
+      "inline const bool __fb_init_global_LG = [] {",
+    );
+    expect(lgChunk.header).toContain("LG.FB_Q::FB_INIT(false, false, 9);");
+    const src = "PROGRAM Main VAR x : INT; END_VAR x := lg.q; END_PROGRAM";
+    const ok = compile(src, { libraries: [L1], features: ["+fb_init"] });
+    expect(ok.errors).toEqual([]);
+    expect(ok.headerCode).toContain("__fb_init_global_LG");
+    const old = compile(src, {
+      libraries: [withoutFbInitRecords(L1)],
+      features: ["+fb_init"],
+    });
+    expect(old.errors.map((e) => e.message)).toEqual([
+      `FB_init of the global 'LG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
+    ]);
+  });
+
+  it("does not refuse a by-value VAR_INPUT of an old archive's block in a FUNCTION", () => {
+    const src = `FUNCTION F : INT VAR_INPUT x : FB_P; END_VAR F := x.v; END_FUNCTION
+PROGRAM Main VAR k : INT; END_VAR END_PROGRAM`;
+    expect(errorsOf(src, [withoutFbInitRecords(L1)])).toEqual({
+      analysis: [],
+      compile: [],
+    });
+  });
+
+  it("a global read before a library block's FB_init warns, an error under --strict", () => {
+    const src = `VAR_GLOBAL gp : FB_P; g2 : INT := gp.v; END_VAR
+PROGRAM Main VAR k : INT; END_VAR k := g2; END_PROGRAM`;
+    const message =
+      "1:35 The initial value of global 'g2' reads 'gp' before its FB_init runs (right after the globals created with it), and what a library block's FB_init changes is not known; assign 'g2' in a program instead";
+    const plain = compile(src, { libraries: [L1], features: ["+fb_init"] });
+    expect(plain.errors).toEqual([]);
+    expect(plain.warnings.map(shown)).toContain(message);
+    const strict = analyze(src, {
+      libraries: [L1],
+      features: ["+fb_init"],
+      strict: true,
+    });
+    expect(strict.errors.map(shown)).toContain(message);
+  });
+
+  it("an archive without methods or locals counts as not recording its work", () => {
+    const copy = JSON.parse(JSON.stringify(L1)) as StlibArchive;
+    for (const fb of copy.manifest.functionBlocks) delete fb.methods;
+    const old = withoutFbInitRecords(copy);
+    expect(
+      errorsOf("PROGRAM Main VAR q : FB_Q; END_VAR END_PROGRAM", [old]).compile,
+    ).toEqual([
+      `1:18 FB_init of 'Q' cannot run: the library does not record the methods and members of 'FB_Q'; ${rebuild}`,
+    ]);
+  });
+
+  it("names a library FB_init input as declared", () => {
+    const lib = fbInitLibrary(
+      "LV",
+      `FUNCTION_BLOCK FB_V VAR_OUTPUT q : LREAL; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; sValue : LREAL; END_VAR q := sValue; END_METHOD
+END_FUNCTION_BLOCK`,
+    );
+    const { analysis } = errorsOf(
+      "PROGRAM Main VAR a : FB_V(sValue := 1, SVALUE := 2); b : FB_V(BINITRETAINS := TRUE); END_VAR END_PROGRAM",
+      [lib],
+    );
+    expect(analysis).toEqual([
+      "1:40 Duplicate init argument 'sValue'",
+      "1:63 'bInitRetains' is set by the compiler and cannot be an init argument",
+    ]);
+  });
+
+  it("a library without FB_init work gives the same archive bytes with the feature on or off", () => {
+    const src = `VAR_GLOBAL g : FB_A; c : INT; END_VAR
+FUNCTION_BLOCK FB_A VAR_OUTPUT x : INT; END_VAR VAR t : FB_B; END_VAR x := 1; END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B EXTENDS FB_C VAR_INPUT i : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C METHOD M : INT M := 1; END_METHOD END_FUNCTION_BLOCK
+TYPE AR : ARRAY[0..1] OF FB_A; END_TYPE`;
+    const bytes = (features: string[]): string =>
+      JSON.stringify(
+        compileStlib([{ source: src, fileName: "x.st" }], {
+          name: "X",
+          version: "1.0.0",
+          namespace: "strucpp",
+          features,
+        }).archive,
+      );
+    const on = bytes(["+fb_init"]);
+    expect(on).toBe(bytes([]));
+    expect(on).not.toContain("fbInit");
   });
 });

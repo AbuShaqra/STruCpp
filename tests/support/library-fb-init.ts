@@ -8,8 +8,9 @@ import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 
-/** FB_P: FB_init without inputs (7); FB_Q: FB_init storing `s * 100`; FB_Y holds FB_Qs; FB_B0..FB_B2 a chain; FB_H passes its FB_init input to a member. */
-export const LIB_FB_INIT_L1 = `VAR_GLOBAL trace : ARRAY[0..63] OF INT; n : INT; END_VAR
+/** FB_P: FB_init without inputs (7); FB_Q: FB_init storing `s * 100`; FB_Y holds FB_Qs; FB_B0..FB_B2 a chain; FB_H passes its FB_init input to a member; a global instance `lg` and an ARRAY TYPE of FB_P. */
+export const LIB_FB_INIT_L1 = `VAR_GLOBAL trace : ARRAY[0..63] OF INT; n : INT; lg : FB_Q(s := 9); END_VAR
+TYPE ArrP : ARRAY[0..1] OF FB_P; END_TYPE
 FUNCTION_BLOCK FB_P
 VAR_OUTPUT v : INT; END_VAR
 METHOD FB_init : BOOL
@@ -84,10 +85,11 @@ PROGRAM Main
 VAR
   p : FB_P; y : FB_Y; q : FB_Q(s := 3); b2 : FB_B2(a := 1, b := 2);
   h : FB_H(t := 4); z : FB_Z; e : FB_E(a := 6, c := 1); u : FB_U(a := 7);
-  arr : ARRAY[0..1] OF FB_P; u2 : FB_U2(a := 9);
+  arr : ARRAY[0..1] OF FB_P; u2 : FB_U2(a := 9); pa : ArrP; lgq : INT;
 END_VAR
 y();
 z();
+lgq := lg.q;
 END_PROGRAM
 `;
 
@@ -110,12 +112,13 @@ export function fbInitLibrary(
   return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
 }
 
-/** `archive` as an archive from before `fbInit`/`fbInitMembers` reads: without them. */
+/** `archive` as an archive from before `fbInit`/`fbInitMembers` reads: without them (its blocks' and globals'). */
 export function withoutFbInitRecords(archive: StlibArchive): StlibArchive {
   const copy = JSON.parse(JSON.stringify(archive)) as StlibArchive;
   for (const fb of copy.manifest.functionBlocks) {
     delete fb.fbInit;
     delete fb.fbInitMembers;
   }
+  for (const g of copy.manifest.globals ?? []) delete g.fbInit;
   return loadStlibArchive(copy);
 }

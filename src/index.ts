@@ -2339,6 +2339,9 @@ export function compile(
     ...(codeResult.fbInitBlocks !== undefined
       ? { fbInitBlocks: codeResult.fbInitBlocks }
       : {}),
+    ...(codeResult.fbInitGlobals !== undefined
+      ? { fbInitGlobals: codeResult.fbInitGlobals }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,

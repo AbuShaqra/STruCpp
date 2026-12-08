@@ -317,6 +317,9 @@ export interface CompileResult {
    */
   fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
 
+  /** With emitChunkMarkers and feature fb_init: the globals whose chunk runs their FB_init. */
+  fbInitGlobals?: Set<string>;
+
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;
 

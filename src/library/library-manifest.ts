@@ -447,6 +447,12 @@ export interface LibraryGlobalEntry {
    * in older archives and for any other global.
    */
   value?: number;
+  /**
+   * Its chunk runs its FB_init work right after creating it (the library was
+   * compiled with the feature fb_init). Optional, no format bump: absent on a
+   * global without such work and on an older archive.
+   */
+  fbInit?: true;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }

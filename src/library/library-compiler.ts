@@ -1516,6 +1516,9 @@ export function compileLibrary(
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
               ...(value !== undefined ? { value } : {}),
+              ...(result.fbInitGlobals?.has(name.toUpperCase()) === true
+                ? { fbInit: true as const }
+                : {}),
             },
             catByName,
           );

@@ -140,7 +140,6 @@ import {
 } from "./query-interface.js";
 import {
   FbInitPlan,
-  type FbLookup,
   fbChain,
   fbIndex,
   fbInitArgumentScope,
@@ -1930,10 +1929,7 @@ export class TypeChecker {
           this.features.has("fb_init")
             ? fbInitArgumentScope(
                 this.symbolTables,
-                (this.fbInitChainFbs ??= new FbInitPlan(
-                  ast,
-                  symbolTableFbInitLookup(this.symbolTables),
-                ).chainFbs),
+                this.libraryFbInitPlan().chainFbs,
                 fb,
                 scope,
               )
@@ -10920,10 +10916,10 @@ export class TypeChecker {
     );
     const fbs = fbIndex(ast);
     const decls = new Map(all.order.map((i) => [i.name.toUpperCase(), i]));
-    const memo = new Map<string, boolean>();
-    const visible = (upper: string): boolean => {
+    const memo = new Map<string, boolean | "library">();
+    const changes = (upper: string): boolean | "library" => {
       const item = decls.get(upper);
-      const stored = item && storedInstance(ast, item.decl.type);
+      const stored = item && plan.storedInstance(item.decl.type);
       if (stored === undefined || !plan.needs(stored.name)) return false;
       const key = stored.name.toUpperCase();
       let result = memo.get(key);
@@ -10933,6 +10929,7 @@ export class TypeChecker {
       }
       return result;
     };
+    const visible = (upper: string): boolean => changes(upper) === true;
     for (const item of all.order) {
       const value = item.decl.initialValue;
       if (item.decl.names[0] !== item.name) continue;
@@ -10958,6 +10955,19 @@ export class TypeChecker {
       }
       if (message !== undefined) {
         this.addError(message, span.startLine, span.startCol, span.file);
+        continue;
+      }
+      // A library FB_init's stores are not known: a warning, an error under --strict
+      const unknown = reads.find(
+        (r) => changes(r) === "library" && (!after || all.programUsers.has(r)),
+      );
+      if (unknown !== undefined) {
+        const text = `The initial value of global '${item.name}' reads '${decls.get(unknown)!.name}' before its FB_init runs (right after the globals created with it), and what a library block's FB_init changes is not known; assign '${item.name}' in a program instead`;
+        if (this.strict || this.inOutErrors) {
+          this.addError(text, span.startLine, span.startCol, span.file);
+        } else {
+          this.addWarning(text, span.startLine, span.startCol, span.file);
+        }
       }
     }
   }
@@ -11936,11 +11946,24 @@ export class TypeChecker {
     fbs: Map<string, FunctionBlockDeclaration>,
     plan: FbInitPlan,
     upper: string,
-  ): boolean {
+  ): boolean | "library" {
     const chain = fbChain(fbs, upper);
-    // A library FB's FB_init work is not known: it may change anything
+    // A library FB's FB_init work is not known: "library", unless the
+    // project's own part already changes what is read
     const base = chain[0]?.extends ?? (chain.length === 0 ? upper : undefined);
-    if (base !== undefined && plan.needs(base)) return true;
+    const library = base !== undefined && plan.needs(base);
+    if (chain.length === 0) return library ? "library" : false;
+    const own = this.fbInitOwnChangesReadable(fbs, plan, upper, chain);
+    return own || (library ? "library" : false);
+  }
+
+  /** {@link fbInitChangesReadable} for the project blocks of `chain`. */
+  private fbInitOwnChangesReadable(
+    fbs: Map<string, FunctionBlockDeclaration>,
+    plan: FbInitPlan,
+    upper: string,
+    chain: FunctionBlockDeclaration[],
+  ): boolean {
     const members = new Map<string, string>();
     const readable = new Set<string>();
     for (const fb of chain) {
@@ -12172,7 +12195,7 @@ export class TypeChecker {
     // FB members with FB_init work of their own change as a whole
     for (const fb of chain) {
       for (const decl of plan.memberDeclarations(fb)) {
-        const stored = storedInstance(this.ast!, decl.type);
+        const stored = plan.storedInstance(decl.type);
         if (stored !== undefined && plan.needs(stored.name)) {
           for (const n of decl.names) written.add(n.toUpperCase());
         }
@@ -14126,12 +14149,9 @@ export class TypeChecker {
    */
   private checkFbInitArguments(decl: VarDeclaration, scope: Scope): void {
     if (!this.features.has("fb_init") || !this.ast) return;
-    const stored = storedInstance(this.ast, decl.type);
-    this.fbInitChainFbs ??= new FbInitPlan(
-      this.ast,
-      symbolTableFbInitLookup(this.symbolTables),
-    ).chainFbs;
-    const inits = stored ? fbInitChain(this.fbInitChainFbs, stored.name) : [];
+    const plan = this.libraryFbInitPlan();
+    const stored = plan.storedInstance(decl.type);
+    const inits = stored ? fbInitChain(plan.chainFbs, stored.name) : [];
     for (const arg of decl.fbInitArguments ?? []) {
       const valueType = this.resolveExprType(arg.value, scope);
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
@@ -16074,8 +16094,21 @@ export class TypeChecker {
   /** FB outputs captured with `=>`, which codegen converts from LTIME into TIME. */
   private ltimeCaptures = new WeakSet<Expression>();
 
-  /** The unit's and the libraries' FUNCTION_BLOCKs as checkFbInitArguments follows their chains. */
-  private fbInitChainFbs: FbLookup | undefined;
+  /** See {@link libraryFbInitPlan}. */
+  private fbInitPlanWithLibraries: FbInitPlan | undefined;
+
+  /** The FB_init plan of the unit that follows the libraries' blocks and TYPEs too. */
+  private libraryFbInitPlan(): FbInitPlan {
+    let plan = this.fbInitPlanWithLibraries;
+    if (plan === undefined || plan.ast !== this.ast) {
+      plan = new FbInitPlan(
+        this.ast!,
+        symbolTableFbInitLookup(this.symbolTables),
+      );
+      this.fbInitPlanWithLibraries = plan;
+    }
+    return plan;
+  }
 
   /**
    * A REF_TO target takes `REF(...)`, another reference or 0, never a value:

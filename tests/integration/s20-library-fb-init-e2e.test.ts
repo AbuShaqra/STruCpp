@@ -6,7 +6,8 @@
  * both binaries print the same trace: FB_init without inputs (7), FB_init
  * with init arguments (300), members, arrays, inherited bases, a block of
  * the second library holding or extending one of the first, global
- * instances, and program FBs extending or holding library blocks. A --test
+ * instances (the library's own included), an ARRAY TYPE of a library, and
+ * program FBs extending or holding library blocks. A --test
  * build runs a SETUP's library instances too.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -33,20 +34,22 @@ int main() {
     m.run();
     for (int i = 0; i < static_cast<int>(strucpp::N); ++i)
         std::printf("%d ", static_cast<int>(strucpp::TRACE[i]));
-    std::printf("| %d %d %d %d\\n", static_cast<int>(m.P.V),
-        static_cast<int>(m.Q.Q), static_cast<int>(m.Y.Q), static_cast<int>(m.Z.Q));
+    std::printf("| %d %d %d %d %d %d\\n", static_cast<int>(m.P.V),
+        static_cast<int>(m.Q.Q), static_cast<int>(m.Y.Q), static_cast<int>(m.Z.Q),
+        static_cast<int>(m.PA[1].V), static_cast<int>(m.LGQ));
     return 0;
 }
 `;
 
 /**
- * Globals (gq, ga[0], ga[1]), then Main's instances in declaration order:
- * p; y (inst, arr[1], arr[2]); q; b2 (member m, then FB_B0, FB_B2); h
- * (member from t, then its own); z (inner); e (member k, FB_B0, its own);
- * u (m, mq, FB_B0, its own); arr[0], arr[1]; u2 (mq from a, FB_B0).
+ * Globals (L1's lg, then gq, ga[0], ga[1]), then Main's instances in
+ * declaration order: p; y (inst, arr[1], arr[2]); q; b2 (member m, then
+ * FB_B0, FB_B2); h (member from t, then its own); z (inner); e (member k,
+ * FB_B0, its own); u (m, mq, FB_B0, its own); arr[0], arr[1]; u2 (mq from
+ * a, FB_B0); pa, an ARRAY TYPE of L1 (two FB_P).
  */
 const TRACE =
-  "100 200 200 7 300 400 400 300 500 101 203 400 904 600 7 106 301 500 800 107 407 7 7 900 109 | 7 300 300 600";
+  "900 100 200 200 7 300 400 400 300 500 101 203 400 904 600 7 106 301 500 800 107 407 7 7 900 109 7 7 | 7 300 300 600 7 900";
 
 describe.skipIf(!hasGpp)(
   "S20 item 97: FB_init of library function blocks, run end to end",
