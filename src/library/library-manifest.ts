@@ -300,6 +300,13 @@ export interface LibraryFBEntry {
    * (fb-init.ts `fbInitInputs`). Optional, like {@link fbInit}.
    */
   fbInitMembers?: true;
+  /**
+   * The global instances with FB_init work (upper-case names, this library's
+   * or a dependency's) that creating an instance reads, through its members'
+   * initial values, before their FB_init runs. Optional, like {@link fbInit}:
+   * absent when there is none.
+   */
+  fbInitReads?: string[];
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */

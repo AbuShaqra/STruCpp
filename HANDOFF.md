@@ -906,8 +906,10 @@ This file is the summary; that file is the detail.
     is exempt; an old library's global instance with work is a codegen error where the program emits it
     (named as the manifest stores it, upper-cased: no declared spelling is recorded). A program global
     (top level, CONFIGURATION, RESOURCE) whose creation reads a library global with recorded FB_init (initial
-    value, or member/field defaults of its unit FB/STRUCT type) is an error, as in a program build
-    (`libraryFbInitRead`, type-checker.ts; reads through called code are not followed). Library chunks are
+    value, or member/field defaults of its FB/STRUCT type) is an error, as in a program build
+    (`creationFbInitReads`, fb-init.ts). ADR/REF= are not reads; library-base members hide the global; a library
+    block's member reads come from its archive (`fbInitReads`, optional, per FB, written only when non-empty).
+    Not followed: reads through called code, a library STRUCT's field initial values (not in the archive). Library chunks are
     emitted in dependency order (`inDependencyOrder`, index.ts; stable, load order otherwise): this fixes
     **item 99's third case** (libraries loaded in reverse dependency order, "'FB_D' does not name a type").
     `libraryGlobalsFbInitName` escapes a non-alphanumeric character as `_x<hex>_` (injective). libs/ byte-identical; corpus 165 files ×

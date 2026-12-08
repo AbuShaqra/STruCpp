@@ -150,6 +150,8 @@ export interface FunctionBlockSymbol extends BaseSymbol {
   fbInitMethod?: true;
   /** A library FB whose archive lists no methods or no locals (older archives): its FB_init work is not known. */
   fbInitUnknown?: true;
+  /** A library FB: the global instances with FB_init work creating an instance reads (manifest `fbInitReads`). */
+  fbInitReads?: readonly string[];
   /** A library FB's own METHODs as declarations without bodies, parsed on first call from archives that list them. */
   libraryMethods?: () => MethodDeclaration[] | undefined;
   /** A library FB whose archive records every written STRING length. */

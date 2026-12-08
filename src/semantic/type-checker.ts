@@ -140,6 +140,7 @@ import {
 } from "./query-interface.js";
 import {
   FbInitPlan,
+  creationFbInitReads,
   fbChain,
   fbIndex,
   fbInitArgumentScope,
@@ -147,6 +148,7 @@ import {
   fbInitInput,
   ownFbInit,
   storedInstance,
+  symbolTableCreationBlock,
   symbolTableFbInitLookup,
 } from "./fb-init.js";
 import {
@@ -10930,6 +10932,14 @@ export class TypeChecker {
       return result;
     };
     const visible = (upper: string): boolean => changes(upper) === true;
+    // A library's global instance whose FB_init the program's start-up runs
+    const libraryGlobal = (upper: string): boolean => {
+      if (decls.has(upper)) return false;
+      const sym = this.symbolTables.globalScope.lookup(upper);
+      return sym?.kind === "variable" && sym.libraryFbInit === true;
+    };
+    const libraryBlock = symbolTableCreationBlock(this.symbolTables);
+    const libraryType = symbolTableFbInitLookup(this.symbolTables).type;
     for (const item of all.order) {
       const value = item.decl.initialValue;
       if (item.decl.names[0] !== item.name) continue;
@@ -10948,7 +10958,14 @@ export class TypeChecker {
       // A library's global instances run their FB_init after every global of the program is created
       const libraryRead = after
         ? undefined
-        : this.libraryFbInitRead(ast, fbs, item.decl, decls);
+        : creationFbInitReads(
+            ast,
+            item.decl.type,
+            item.decl.initialValue,
+            libraryGlobal,
+            libraryBlock,
+            libraryType,
+          )[0];
       if (message === undefined && libraryRead !== undefined) {
         message = `The initial value of global '${item.name}' reads '${libraryRead}' before its FB_init runs (after the globals of the program are created); assign '${item.name}' in a program instead`;
       }
@@ -10977,70 +10994,6 @@ export class TypeChecker {
         }
       }
     }
-  }
-
-  /**
-   * A library's global instance whose FB_init the program's start-up runs
-   * (manifest `fbInit`) that creating `decl` reads, as written: in its
-   * initial value, or in the initial values of the members and fields its
-   * type's FUNCTION_BLOCKs and STRUCTs of the unit declare.
-   */
-  private libraryFbInitRead(
-    ast: CompilationUnit,
-    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
-    decl: VarDeclaration,
-    unitGlobals: ReadonlyMap<string, unknown>,
-  ): string | undefined {
-    const roots: Array<{ node: Expression; locals: ReadonlySet<string> }> = [];
-    const none = new Set<string>();
-    if (decl.initialValue)
-      roots.push({ node: decl.initialValue, locals: none });
-    const seen = new Set<string>();
-    const addType = (ref: TypeReference): void => {
-      const upper = (ref.elementTypeName ?? ref.name).toUpperCase();
-      if (seen.has(upper)) return;
-      seen.add(upper);
-      const chain = fbChain(fbs, upper);
-      const members = chain.flatMap((fb) =>
-        fb.varBlocks
-          .filter((b) =>
-            ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType),
-          )
-          .flatMap((b) => b.declarations),
-      );
-      const locals = new Set(
-        chain.flatMap((fb) =>
-          fb.varBlocks.flatMap((b) =>
-            b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
-          ),
-        ),
-      );
-      const def = ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
-      if (def?.kind === "StructDefinition") members.push(...def.fields);
-      if (def?.kind === "ArrayDefinition") addType(def.elementType);
-      for (const m of members) {
-        if (m.initialValue) roots.push({ node: m.initialValue, locals });
-        addType(m.type);
-      }
-    };
-    addType(decl.type);
-    for (const { node, locals } of roots) {
-      let found: string | undefined;
-      walkAST(node, (n) => {
-        if (found !== undefined || n.kind !== "VariableExpression") return;
-        const name = (n as VariableExpression).name;
-        const upper = name.toUpperCase();
-        if (locals.has(upper) || unitGlobals.has(upper)) return;
-        const sym = this.symbolTables.globalScope.lookup(upper);
-        if (sym?.kind === "variable" && sym.libraryFbInit === true) {
-          found = name;
-        }
-      });
-      if (found !== undefined) return found;
-    }
-    return undefined;
   }
 
   /**

@@ -331,6 +331,55 @@ PROGRAM Main VAR x : INT; END_VAR x := pg; END_PROGRAM`;
     expect(compile(src, { libraries: [L1] }).errors).toEqual([]);
   });
 
+  it("refuses only a real read of a library global before its FB_init", () => {
+    const lib = fbInitLibrary(
+      "LR",
+      `VAR_GLOBAL lg : FB_Q5; END_VAR
+FUNCTION_BLOCK FB_Q5 VAR_OUTPUT q : INT; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR q := 500; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Base VAR_OUTPUT lg : INT := 1; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_R VAR_OUTPUT m : INT := lg.q; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_RR VAR r : FB_R; END_VAR END_FUNCTION_BLOCK`,
+    );
+    // The library records what creating its blocks reads
+    const reads = Object.fromEntries(
+      lib.manifest.functionBlocks.map((fb) => [fb.name, fb.fbInitReads]),
+    );
+    expect(reads).toEqual({
+      FB_Q5: undefined,
+      FB_BASE: undefined,
+      FB_R: ["LG"],
+      FB_RR: ["LG"],
+    });
+    const errors = (globals: string): string[] =>
+      compile(
+        `${globals}\nPROGRAM Main VAR x : INT; END_VAR x := 1; END_PROGRAM`,
+        { libraries: [lib], features: ["+fb_init"] },
+      ).errors.map((e) => e.message);
+    const refused = (g: string): string[] => [
+      `The initial value of global '${g}' reads 'LG' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`,
+    ];
+    // Taking the address or binding a reference reads nothing
+    expect(
+      errors("VAR_GLOBAL pp : POINTER TO FB_Q5 := ADR(lg); END_VAR"),
+    ).toEqual([]);
+    expect(
+      errors("VAR_GLOBAL pr : REFERENCE TO FB_Q5 REF= lg; END_VAR"),
+    ).toEqual([]);
+    // A member inherited from a library base hides the global
+    expect(
+      errors(`FUNCTION_BLOCK FX EXTENDS FB_Base VAR m : INT := lg; END_VAR END_FUNCTION_BLOCK
+VAR_GLOBAL px : FX; END_VAR`),
+    ).toEqual([]);
+    // A library block's member initial value, directly and as a member
+    expect(errors("VAR_GLOBAL pr : FB_R; END_VAR")).toEqual(refused("pr"));
+    expect(
+      errors(`FUNCTION_BLOCK FY VAR rr : FB_RR; END_VAR END_FUNCTION_BLOCK
+VAR_GLOBAL py : FY; pa : ARRAY[0..1] OF FB_R; END_VAR`),
+    ).toEqual([...refused("py"), ...refused("pa")]);
+  });
+
   it("gives each library name its own global FB_init function", () => {
     expect(libraryGlobalsFbInitName("L1")).toBe("__FB_INIT_GLOBALS_L1");
     expect(libraryGlobalsFbInitName("my-lib")).toBe(

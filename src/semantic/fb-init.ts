@@ -17,6 +17,7 @@ import type {
   AssignmentStatement,
   CompilationUnit,
   ElementaryType,
+  Expression,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodDeclaration,
@@ -24,11 +25,16 @@ import type {
   TypeReference,
   VarBlock,
   VarDeclaration,
+  VariableExpression,
 } from "../frontend/ast.js";
 import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
-import { Scope, type SymbolTables } from "./symbol-table.js";
+import {
+  Scope,
+  type FunctionBlockSymbol,
+  type SymbolTables,
+} from "./symbol-table.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 
 /** Upper-case name of the start-up method. */
@@ -177,6 +183,137 @@ export function symbolTableFbInitLookup(
     return declaration?.definition;
   };
   return { block, type };
+}
+
+/** A library block as {@link creationFbInitReads} reads it. */
+export interface LibraryCreationBlock {
+  /** Its members' names (upper-case), its bases' included. */
+  names: ReadonlySet<string>;
+  /** What its archive records creating an instance reads (manifest `fbInitReads`). */
+  reads: readonly string[];
+}
+
+/** The library blocks of `symbolTables` as {@link LibraryCreationBlock}s. */
+export function symbolTableCreationBlock(
+  symbolTables: SymbolTables | undefined,
+): (upper: string) => LibraryCreationBlock | undefined {
+  return (upper) => {
+    const names = new Set<string>();
+    const reads: string[] = [];
+    const seen = new Set<string>();
+    let current: string | undefined = upper;
+    let found = false;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const symbol: FunctionBlockSymbol | undefined =
+        symbolTables?.lookupFunctionBlock(current);
+      if (symbol?.libraryName === undefined) break;
+      found = true;
+      for (const v of [
+        ...symbol.inputs,
+        ...symbol.outputs,
+        ...symbol.inouts,
+        ...symbol.locals,
+      ]) {
+        names.add(v.name.toUpperCase());
+      }
+      reads.push(...(symbol.fbInitReads ?? []));
+      current = symbol.declaration.extends?.toUpperCase();
+    }
+    return found ? { names, reads } : undefined;
+  };
+}
+
+/**
+ * The global instances with FB_init work (`isFbInitGlobal`) that creating
+ * a variable of type `ref` with initial value `initial` reads before their
+ * FB_init runs, as written: in the initial value, and in the initial values
+ * of the members and fields of its type's FUNCTION_BLOCKs and STRUCTs, a
+ * library block's as its archive records them (`library`). Taking an
+ * address (ADR, REF, REF=) is not a read; a member's own names, its
+ * library bases' included, hide a global.
+ */
+export function creationFbInitReads(
+  ast: CompilationUnit,
+  ref: TypeReference,
+  initial: Expression | undefined,
+  isFbInitGlobal: (upper: string) => boolean,
+  library: (upper: string) => LibraryCreationBlock | undefined,
+  libraryType: TypeDefinitionLookup = () => undefined,
+): string[] {
+  const fbs = fbIndex(ast);
+  const found: string[] = [];
+  const add = (name: string): void => {
+    if (!found.some((f) => f.toUpperCase() === name.toUpperCase())) {
+      found.push(name);
+    }
+  };
+  const scan = (node: Expression, locals: ReadonlySet<string>): void => {
+    const addressed = new Set<VariableExpression>();
+    walkAST(node, (n) => {
+      if (n.kind === "RefExpression") {
+        const operand = (n as Expression & { operand: Expression }).operand;
+        if (operand.kind === "VariableExpression") addressed.add(operand);
+      } else if (n.kind === "FunctionCallExpression") {
+        const call = n as FunctionCallExpression;
+        const upper = call.functionName.toUpperCase();
+        const operand = call.arguments[0]?.value;
+        if (
+          (upper === "ADR" || upper === "REF") &&
+          call.arguments.length === 1 &&
+          operand?.kind === "VariableExpression"
+        ) {
+          addressed.add(operand);
+        }
+      } else if (n.kind === "VariableExpression") {
+        const v = n as VariableExpression;
+        const upper = v.name.toUpperCase();
+        if (!addressed.has(v) && !locals.has(upper) && isFbInitGlobal(upper)) {
+          add(v.name);
+        }
+      }
+    });
+  };
+  if (initial) scan(initial, new Set());
+  const seen = new Set<string>();
+  const addType = (type: TypeReference): void => {
+    const upper = (type.elementTypeName ?? type.name).toUpperCase();
+    if (seen.has(upper)) return;
+    seen.add(upper);
+    const chain = fbChain(fbs, upper);
+    // The library part of the chain: its base, or the block itself
+    const libraryPart =
+      chain.length > 0
+        ? chain[0]!.extends !== undefined
+          ? library(chain[0]!.extends.toUpperCase())
+          : undefined
+        : library(upper);
+    for (const r of libraryPart?.reads ?? []) add(r);
+    const locals = new Set([
+      ...(libraryPart?.names ?? []),
+      ...chain.flatMap((fb) =>
+        fb.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      ),
+    ]);
+    const members = chain.flatMap((fb) =>
+      fb.varBlocks
+        .filter((b) => ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType))
+        .flatMap((b) => b.declarations),
+    );
+    const def =
+      ast.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      libraryType(upper);
+    if (def?.kind === "StructDefinition") members.push(...def.fields);
+    if (def?.kind === "ArrayDefinition") addType(def.elementType);
+    for (const m of members) {
+      if (m.initialValue) scan(m.initialValue, locals);
+      addType(m.type);
+    }
+  };
+  addType(ref);
+  return found;
 }
 
 /** The FUNCTION_BLOCKs of the unit by upper-case name (first declaration wins). */

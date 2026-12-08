@@ -320,7 +320,10 @@ export interface CompileResult {
    * With emitChunkMarkers and feature fb_init (a library compile): the
    * FUNCTION_BLOCKs with start-up work (see CodeGenResult.fbInitBlocks).
    */
-  fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
+  fbInitBlocks?: Map<
+    string,
+    { method: boolean; members: boolean; reads?: string[] }
+  >;
 
   /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;

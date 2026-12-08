@@ -1671,11 +1671,12 @@ function toLibraryError(e: CompileError): LibraryCompileError {
 function fbInitFields(
   blocks: CompileResult["fbInitBlocks"],
   name: string,
-): Pick<LibraryFBEntry, "fbInit" | "fbInitMembers"> {
+): Pick<LibraryFBEntry, "fbInit" | "fbInitMembers" | "fbInitReads"> {
   const block = blocks?.get(name.toUpperCase());
   return {
     ...(block?.method === true ? { fbInit: true as const } : {}),
     ...(block?.members === true ? { fbInitMembers: true as const } : {}),
+    ...(block?.reads !== undefined ? { fbInitReads: [...block.reads] } : {}),
   };
 }
 

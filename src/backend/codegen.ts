@@ -86,8 +86,10 @@ import {
   fbInitInput,
   fbInitInputs,
   libraryFbInitBlock,
+  creationFbInitReads,
   libraryGlobalsFbInitName,
   ownFbInit,
+  symbolTableCreationBlock,
   symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
 import {
@@ -762,7 +764,10 @@ export interface CodeGenResult {
    * METHOD FB_init is one (`method`) and whether their class defines
    * `__fb_init_members` (`members`); see manifest `fbInit`/`fbInitMembers`.
    */
-  fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
+  fbInitBlocks?: Map<
+    string,
+    { method: boolean; members: boolean; reads?: string[] }
+  >;
 
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
@@ -5994,15 +5999,55 @@ export class CodeGenerator {
   /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */
   private collectFbInitBlocks(
     ast: CompilationUnit,
-  ): Map<string, { method: boolean; members: boolean }> | undefined {
+  ):
+    | Map<string, { method: boolean; members: boolean; reads?: string[] }>
+    | undefined {
     const plan = this.fbInitPlan;
     if (!plan) return undefined;
-    const blocks = new Map<string, { method: boolean; members: boolean }>();
+    const blocks = new Map<
+      string,
+      { method: boolean; members: boolean; reads?: string[] }
+    >();
+    // The globals whose FB_init runs at start-up: this library's and its dependencies'
+    const unitGlobals = new Set<string>();
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        const stored = plan.storedInstance(decl.type);
+        if (stored !== undefined && plan.needs(stored.name)) {
+          for (const n of decl.names) unitGlobals.add(n.toUpperCase());
+        }
+      }
+    }
+    const isFbInitGlobal = (upper: string): boolean => {
+      if (unitGlobals.has(upper)) return true;
+      const sym = this._symbolTables?.globalScope.lookup(upper);
+      return sym?.kind === "variable" && sym.libraryFbInit === true;
+    };
+    const library = symbolTableCreationBlock(this._symbolTables);
+    const libraryType = symbolTableFbInitLookup(this._symbolTables).type;
     for (const fb of ast.functionBlocks) {
       const method = ownFbInit(fb) !== undefined;
       const members = plan.needsMembers(fb);
-      if (method || members) {
-        blocks.set(fb.name.toUpperCase(), { method, members });
+      const reads = creationFbInitReads(
+        ast,
+        {
+          kind: "TypeReference",
+          sourceSpan: fb.sourceSpan,
+          name: fb.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        undefined,
+        isFbInitGlobal,
+        library,
+        libraryType,
+      ).map((r) => r.toUpperCase());
+      if (method || members || reads.length > 0) {
+        blocks.set(fb.name.toUpperCase(), {
+          method,
+          members,
+          ...(reads.length > 0 ? { reads } : {}),
+        });
       }
     }
     return blocks;
