@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `38db1c6` (S20 item 90, #392); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6e05be8` (S20 items 29–31, #394); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -242,6 +242,20 @@ This file is the summary; that file is the detail.
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
+  - **Item 28 (open; found by item 8; predates it):** `REF(THIS^)` is a parse error ("Unexpected `THIS` after
+    `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD to FDer".
+  - **Items 29–31 merged (#394, `6e05be8`).** 29: TwinCAT/CODESYS refuse any
+    REFERENCE TO output (CODESYS C0222), so it is refused, not made to work: capturing a FUNCTION's/METHOD's
+    with `=>` (failed g++) is an error and its declaration warns (error under --strict). Decided (user,
+    2026-12-07): FB/PROGRAM REFERENCE TO outputs build and are not flagged (`=>` copies the value). 30: an output
+    of a REF_TO alias type (`o : RI`) is captured as that REF_TO (into an integer refused: failed g++ on
+    development); `r := r2` between an FB REF_TO alias and its REF_TO is accepted both ways (same-alias stores
+    already built). 31: a library METHOD's outputs go through `bindOutputs` where the archive records shapes
+    (`callMethodParametersOf`), so mismatched REF_TO/POINTER TO/REFERENCE TO captures are refused and value
+    outputs (USINT→INT, DINT→INT, LTIME→TIME; failed g++) build with an in-unit METHOD's diagnostics. Tests
+    `tests/semantic/s20-reference-outputs.test.ts`, g++ `tests/integration/s20-reference-outputs-e2e.test.ts`.
+    Left: a POINTER TO alias output into a DINT builds without the non-alias form's "64-bit address" error; an
+    older archive without recorded shapes stays unchecked.
   - **Item 28 merged (#388, `8d576ad`):** `REF(THIS^)`, `REF(THIS.x)` and
     `r REF= THIS^` (also `THIS.r`/`SUPER.r REF=`) were parse errors; they now parse (`refSource`, `parser.ts`) and
     build as `REF(fb)` does into a REF_TO of the block or a base. `r := ADR(THIS^)`, `ADR(THIS)` and `ADR(fb)` into
@@ -253,14 +267,6 @@ This file is the summary; that file is the detail.
     a VAR_IN_OUT or REFERENCE TO input already built. Tests `tests/frontend/this-ref-operand-parse.test.ts`,
     `tests/integration/s20-this-deref-operand-e2e.test.ts`; 165 corpus files identical in 3 modes. What it left (a value into a REF_TO
     input, `rb = ADR(d)`, a METHOD call on a VAR_IN_OUT FB) is fixed by item 77.
-  - **Items 29–30 (open; found by item 8 and its reviews; predate it):** 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
-    initialization of reference of type 'IEC_REFERENCE_TO<FDER>&' from … 'FDER'"; accepted, so it breaks the severity
-    rule); 30, a REF_TO alias output (`o : RI`, `TYPE RI : REF_TO DINT`) is refused even into an `RI` ("Cannot
-    assign RI to REF_TO DINT: a REF_TO takes REF(...), another reference or 0"; the alias skips the `ref_to` branch),
-    and `r := r2` between FB REF_TO aliases is refused ("Cannot assign RFD to FDer").
-  - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
-    `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
-    library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
   - **Item 77 merged (#390, `fd37884`):** (1) a value given to a REF_TO input
     of an FB, FUNCTION or METHOD (`t(rt := f)`, `Fn(f)`, `f.M(rm := d)`, a STRUCT, ARRAY, STRING, REAL or BOOL, an
     element, member or dereference of one, `THIS^`, `THIS.x`, bare THIS under iec-3) passed and failed g++ (an FB's
@@ -381,7 +387,7 @@ This file is the summary; that file is the detail.
     Left: a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in the
     messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file does not
     lower `NS.X`, so with namespaces on a test reaches only the kept declaration by its bare name.
-  - **Item 90 (merged (#392, `38db1c6`); user report 2026-12-07):** MOCK /
+  - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,
     `--no-source`), compiled without the hooks. A `--test` build now adds them to every library FB chunk it emits
@@ -565,6 +571,18 @@ This file is the summary; that file is the detail.
     call reaching only the target or scalar globals stays in place. Corpus (165 files x 3 modes) differ=0. Test
     `tests/integration/s20-index-function-locks-e2e.test.ts` (TSan clean). **Left:** the over-approximation
     hoists some calls that take no other lock (an unresolved callee, a whole block counted for one METHOD).
+  - **Item 74 (fixed on `bugfix/s20-function-input-types`, not merged):** a STRUCT, UNION, FB instance or ARRAY
+    given to an input it does not convert to failed g++ unrefused on FUNCTION, FB, METHOD and library FUNCTION
+    calls alike (`Fl(x := s)`, `Fc(x := o)`, `Ff(x := s)`, `Fl(x := ai)`, `Fa(x := s)` into an ARRAY input, an
+    unrelated FB into an FB input). Refused in every mode, "Cannot assign ST to parameter 'x' of type LWORD"
+    (`refuseCompositeArgument` in `checkStrictArguments`, `type-checker.ts`); a scalar into an FB input joins
+    `refuseScalarIntoComposite` ("…which takes a FUNCTION_BLOCK"), a STRUCT or instance into an ARRAY input says
+    "…which takes an ARRAY". Accepted: a derived FB into a base FB input (builds; the assignment `o2 := o3` is
+    refused). An instance into an elementary input is left to item 71 (`refuseInstanceArguments`, not merged), so
+    the two never report one argument twice. Corpus differ=0. Tests
+    `tests/semantic/s20-function-input-types.test.ts`, `tests/integration/s20-function-input-types-e2e.test.ts`.
+    **Left:** an FB whose EXTENDS chain reaches a library block is never judged unrelated (archives may not record
+    a base).
   - **Item 54 merged (#346, `6186c14`):** a subrange variable is held as its raw number, so
     `REFERENCE TO SRT` bound a converted temporary (`:= REF(sr)` and a VAR_INPUT did not build). It is now
     `IEC_REFERENCE_TO<IEC_RAW<SRT>>`, which binds the variable itself (`iec_pointer.hpp`; `wrapReferenceChain`'s
