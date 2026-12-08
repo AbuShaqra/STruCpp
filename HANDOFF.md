@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `1a368fc` (S20 item 83, #416); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `b2073d7` (S20 item 85 comparisons, #422); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -168,6 +168,20 @@ This file is the summary; that file is the detail.
     accepted, which fails g++; it now uses `p - 1 = 0`. Corpus: no change. Tests
     `tests/semantic/s20-pointer-ref-operators.test.ts`, `tests/integration/s20-pointer-ref-operators-e2e.test.ts`.
     Left: none found.
+  - **Item 84 merged (#418, `8f72c4a`):** arithmetic over an
+    integer function result stored into a POINTER TO or REF_TO missed the store checks (`integerValueBase` takes no
+    call operand), so `p2 := TO_LWORD(p) + 2` (also `TO_LWORD(ADR(x))`, `TO_ULINT(p)`, `ABS(li) + 1`) warned
+    "Implicit narrowing conversion from LWORD to INT" (the pointee; --strict said "use LWORD_TO_INT"), and
+    `r2 := TO_LWORD(r) + 4` was an error "Cannot assign LWORD to REF_TO INT", though it builds. Both are now
+    checked as `lw + 2` is (`storedIntegerBase`, used by `warnIntegerIntoPointer` and `refuseIntegerIntoReference`
+    only): into a POINTER TO, clean (--strict: the LWORD arithmetic error only); into a REF_TO, "An integer is not a
+    reference …" (warning; error under iec-3 and --strict); `TO_UDINT(p) + 2` as `di + 2`. Integer targets were
+    already right and are unchanged: `di := TO_LWORD(r) + 4` warns "narrowing from LWORD to DINT" (--strict:
+    "use LWORD_TO_DINT"); `LWORD_TO_UDINT(TO_LWORD(r) + 4)` is clean; `di := r + 4` and `di := p + 4` keep items
+    26/76's single errors. A user FUNCTION ADR returning INT: `q := ADR(i) + 2` into a REF_TO now gives the
+    "An integer is not a reference" error that `q := ADR(i)` gives (was "Cannot assign INT to REF_TO INT …";
+    `tests/semantic/s19.test.ts` updated). Corpus: no change. Test
+    `tests/semantic/s20-address-arith-message.test.ts` (with a g++ run). Left: none found.
   - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
     3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
     through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
@@ -307,13 +321,44 @@ This file is the summary; that file is the detail.
     touched (operands taken as integers are skipped): item 71's `selectsAddressBits` builds it. REF_TO `<` `>` stay
     item 76's. A REF_TO of an enum or WSTRING beside another type (`re1 = re2`, `rs = rws`) was refused as "Cannot
     compare E1 with E2" and now gets this message. Corpus (165 files x 3 modes) differ=0. Tests
-    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:**
-    `REF_TO DWORD = REF_TO UDINT` (and BYTE/USINT, WORD/UINT, LWORD/ULINT, LINT/LTIME/LDATE/LTOD/LDT: one C++ type)
-    is accepted although the assignment `rdw := rud` is refused (coordinator ruling: it built and ran; the user
-    decides); fail g++ unrefused, as the assignment does: a subrange REF_TO against its base (`rsr = ri`), named ARRAY
-    types of other bounds (`rai = REF(ai4)`), `REF(itf)` of an interface variable, two-level `rb = REF(rb)`,
-    `ri = REF(mi)` (MI an INT alias: "incomplete type IEC_RAW"); a derived STRUCT (struct_extends) is refused as
-    "unrelated" (no C++ inheritance), as its store is.
+    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. Targets of
+    one C++ storage but other IEC types (`rdw = rud`) are refused since item 85's follow-up (user, 2026-12-07).
+    **Left:** a derived STRUCT (struct_extends) is refused as "unrelated" (no C++ inheritance), as its store is.
+    The subrange, ARRAY, interface, two-level and alias comparisons it left: item 85.
+  - **Item 85 comparisons merged (#422, `b2073d7`):** REF_TO `=`,
+    `<>`, `EQ`, `NE` that passed and failed g++. **Build now** (`iec_pointer.hpp`): a subrange's REF_TO beside a
+    REF_TO, POINTER TO, `ADR` or `REF` of its base (`rsr = ri`, `ri = REF(s)`, `rsr = pi`, `ADR(i) = rsr`; the
+    subrange is held raw, the base in an `IECVar` of the same layout, compared as addresses under `iec_var_at`'s
+    layout asserts, `raw_and_wrapped`), two subranges of one base (`rs2 = rsr`), and REF_TOs of two
+    interfaces (`ritf = ritf2`, by the instance, as `IEC_ITF` compares; `unrelated_polymorphic`). `IEC_REF_TO`'s
+    derived-block constructor now judges U's target, so an `IEC_REF_TO<IEC_RAW<T>>` no longer hard-errors
+    ("incomplete type IEC_RAW") in overload resolution. **Refused in every mode** (`refuseUnrelatedAddressComparison`
+    with `comparedTargetKey`, `arrayTargetKey`, `inlineArrayKey`; `type-checker.ts`): a subrange of another base
+    (`rs8 = ri`, "Cannot compare REF_TO SR8 with REF_TO INT: the targets are unrelated types"); ARRAY targets of other
+    bounds or elements, named or inline (`rai = REF(ai4)`, `rai = REF(a4)`, `rai = rad`); another number of levels or
+    other targets below the first (`rb = REF(rb)`, `rrb = rrd`, `rrb = rpb`); REF of an interface variable beside any
+    address but REF/ADR of a variable of the same interface (`ritf = REF(itf)`, `REF(itf) = REF(it2)`; the existing
+    "REF of a variable of interface ITF cannot give a REF_TO…", `refuseInterfaceVariableComparison`). **Case 5**
+    (`ri = REF(mi)`, MI an INT alias) builds here through `raw_and_wrapped`; its stores (`ri := REF(mi)`,
+    `rmi := REF(mi)`) are item 70's (merged, #374, `iec_var_at`). **Stores** (`refuseHeldApartReferenceValue` in
+    `validateReferenceValue`): `ri := REF(s)`, `ri := ADR(s)`, `rsr := REF(i)`, `rsr := REF(s8)`, `rai := REF(ai4)`,
+    `rai := REF(a4)` passed and failed g++; refused, "Cannot assign REF_TO SR to REF_TO INT: a REF_TO can only be given
+    REF(...), ADR(...) or a REF_TO of its declared type". `rsr := ri` / `ri := rsr` were refused already and are
+    unchanged. Every refusal was checked to fail g++ at `f5370bf` and every accepted row to build (4 matrices, 120
+    rows). Corpus (165 files x 3 modes) differ=0. **Same storage, other IEC types refused** (user decision
+    2026-12-07, reversing item 78's acceptance): `rdw = rud`, `rdw = REF(ud)`, `rdw = ADR(ud)`, `rdw = pud`, WORD/UINT,
+    BYTE/USINT, LWORD/ULINT, LINT/LTIME, an alias of DWORD beside UDINT, a subrange of WORD beside UINT, ARRAY OF WORD
+    beside ARRAY OF UINT, `rrdw = rrud` ("Cannot compare REF_TO DWORD with REF_TO UDINT: the targets are unrelated
+    types"; `comparedTargetKey` keys by the canonical IEC name, the `SHARED_STORAGE` table is gone). Still accepted and
+    built: an alias of DWORD beside DWORD (`rdw = REF(dwa)`), a subrange of UDINT beside UDINT (`ruds <> rud`).
+    Side effect on stores (same keys, `refuseHeldApartReferenceValue`): `raw := REF(au)` (REF_TO ARRAY OF WORD given
+    ARRAY OF UINT) was accepted and is now refused, as `rdw := REF(ud)` already was; corpus not re-run for this
+    follow-up (coordinator gate). POINTER TO beside POINTER TO is not judged. Tests
+    `tests/semantic/s20-ref-compare-rest.test.ts`, `tests/semantic/s20-ref-compare-types.test.ts`,
+    `tests/integration/s20-ref-compare-rest-e2e.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** `rf = ADR(itf)`
+    (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
+    subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
+    refused although both are one C++ type (predates it).
   - **Item 86 (fixed on `bugfix/s20-concat-ref-string-elem`, not merged):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
@@ -560,11 +605,7 @@ This file is the summary; that file is the detail.
     now builds (`unlockedAccess`). `gs.r REF= g`/`ls.r REF= g` no longer warn "not serialized" (item 65's test now
     expects only `ADR(g)`). Corpus (165 x 3 modes) differ=0; `.stlib`s byte-identical. Tests
     `tests/integration/s20-ref-member-locks-e2e.test.ts` (two tasks under TSan clean; the base compiler on the same
-    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** a statement
-    reaching one member reference twice (`gs.r := gs.r + 1`) reads its binding twice (a rebind by another task in
-    between mixes targets, as item 39 fixed for VAR_EXTERNAL references); a reference inside the target
-    (`gs.ri.r2.x`) is reached under the first target's lock only; item 64's callee analysis does not count a
-    callee's struct local with a reference member as taking a lock; `THIS.r`/`SUPER.r` paths unchanged.
+    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** item 85.
   - **Item 73 merged (#404, `4afdf28`):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
     member, given to a `REFERENCE TO` input) failed g++ (`ref_bind` of the copy `with_lock` returns); `lr REF= g.r.a`
     bound with g's lock, not that of the global the target lives in. Both now bind through new runtime
@@ -572,6 +613,29 @@ This file is the summary; that file is the detail.
     known at run time (`lockedMemberBinding`, `codegen.ts`; `referenceInputArgument`, `generateRefAssignStatement`).
     Into a composite global's member (`gs.arr[0].r REF= gt.ri.arr[1]`) the source is bound before gs's lock is
     taken. A part of a plain locked local reference (`f(rd := lr.a)`) now keeps lr's lock too. Same tests as item 72.
+  - **Item 85 locks merged (#420, `3072266`):** item 72's
+    four gaps (`codegen.ts`). (1) A statement reaching one member reference twice (`gs.r := gs.r + 1`) read its
+    binding twice (base, two tasks rebinding `gs.r` between g1 and g2: g1+g2 = 24487 for 20000 increments); now a
+    binding read under a lock (composite-global root or inside a target) is read once into `__grb_N`
+    (`memberReferencesReadTwice`, `hoistMemberReferences`, `memberReferenceBindings`; conditions via
+    `sharedReadsOnce`), keyed by the access path; a prefix whose index calls something is not hoisted. (2) A
+    reference inside a target (`gs.ri.r2`, `ls.ri.rs.arr[i]`, and `lr.r2`/`gr.r2` from a locked plain reference)
+    was read, written and rebound (`gs.ri.r2 REF= g`) under the first target's lock only: `sharedMemberReference`
+    now splits at every reference, any depth (`MemberReferenceSplit.outer`); each binding is read under the lock
+    of the global it lives in, and REF= rebinds under that lock. `ADR(ls.ri.r2)` took the wrapper's address and
+    corrupted it; now the target. `unlockedAccess`/`lockedMemberBinding` use the parts `memberReferenceRead`
+    records (`lockedReadParts`), not a regex, for nested reads. (3) Item 64's callee analysis counts a local,
+    input or member whose STRUCT/FB/ARRAY holds a lockable `REFERENCE TO` at any depth, and a VAR_EXTERNAL that
+    does, as reaching another lock (`holdsLockedReference`; base: `ga.arr[F(s := h)]` against `gb.arr[…]` hung,
+    TSan lock-order-inversion). (4) `THIS.r`/`SUPER.rb` (and `THIS^.`) take the target's lock as `ls.r`.
+    Corpus (165 × 3 modes) differ=0; `.stlib`s byte-identical. Tests
+    `tests/integration/s20-ref-member-locks-rest-e2e.test.ts` (two tasks under TSan clean, "20000 20000 20000"; the
+    base compiler on the same program: 5–10 races, 1 lock-order-inversion, hangs in 2 of 3 runs, g1+g2 16924),
+    `tests/backend/s20-ref-member-locks-rest.test.ts`. **Left:** `ADR(gs.r)`, `ADR(gin.r2)`, `ADR(gs.ri.r2)` (root a
+    CONFIGURATION global, `renderInOutBound`) give the reference wrapper's address, not its target's
+    (pre-existing, also at `b4f7f46`); a call in an index of the prefix (`gs.arr[F()].r` twice) reads each binding
+    on its own; `holdsLockedReference` over-approximates (a struct never bound into a shared global still hoists
+    the call, as item 64's unresolved callees).
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
