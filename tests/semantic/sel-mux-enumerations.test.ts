@@ -15,7 +15,7 @@ const MODES: Array<[string, Options]> = [
 
 const errors = (body: string, options: Options) =>
   compile(
-    `TYPE Col : (A, B, C); END_TYPE
+    `TYPE Col : (A, B, C3); END_TYPE
 TYPE E2 : (X, Y); END_TYPE
 TYPE EA : Col; END_TYPE
 PROGRAM Main

@@ -25,17 +25,17 @@ VAR_INPUT v : E2A; END_VAR
 END_FUNCTION
 PROGRAM Main
 VAR
-  d : E2; a : E2A := E2#A; b : E2B; s : S1; arr : ARRAY[0..1] OF E2A; na : AA;
+  d : E2; ea : E2A := E2#A; eb : E2B; s : S1; arr : ARRAY[0..1] OF E2A; na : AA;
   r : REF_TO E2A; p : POINTER TO E2A;
   n1, n2, n3, n4 : INT; ok1, ok2 : BOOL;
 END_VAR
-  a := E2#B; b := C; d := a; a := d; b := a;
-  s.f := a; s.g := s.f; arr[1] := b; na[0] := a;
-  a := FA(E2#C); a := FA(d);
-  r := REF(a); r^ := E2A#B; p := ADR(a); p^ := C;
-  ok1 := a = E2#C; ok2 := a = d;
-  n1 := TO_INT(a); n2 := TO_INT(b) + TO_INT(arr[1]) + TO_INT(s.f);
-  CASE a OF E2#C: n3 := 7; ELSE n3 := 1; END_CASE;
+  ea := E2#B; eb := C; d := ea; ea := d; eb := ea;
+  s.f := ea; s.g := s.f; arr[1] := eb; na[0] := ea;
+  ea := FA(E2#C); ea := FA(d);
+  r := REF(ea); r^ := E2A#B; p := ADR(ea); p^ := C;
+  ok1 := ea = E2#C; ok2 := ea = d;
+  n1 := TO_INT(ea); n2 := TO_INT(eb) + TO_INT(arr[1]) + TO_INT(s.f);
+  CASE ea OF E2#C: n3 := 7; ELSE n3 := 1; END_CASE;
   n4 := TO_INT(na[0]);
 END_PROGRAM
 `;
@@ -68,8 +68,8 @@ describe("an alias of an enumeration", () => {
     expect(r.headerCode).toContain("using E2A = E2;");
     expect(r.headerCode).toContain("using IEC_E2A = IEC_ENUM<E2A>;");
     expect(r.headerCode).toContain("using IEC_E2B = IEC_ENUM<E2B>;");
-    expect(r.headerCode).toMatch(/IEC_E2A A\b/);
-    expect(r.headerCode).toMatch(/IEC_E2B B\b/);
+    expect(r.headerCode).toMatch(/IEC_E2A EA\b/);
+    expect(r.headerCode).toMatch(/IEC_E2B EB\b/);
     expect(r.headerCode).toContain("IEC_E2A F{};");
     expect(r.headerCode).not.toContain("IECVar<E2A>");
   });

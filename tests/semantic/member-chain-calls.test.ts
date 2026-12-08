@@ -282,7 +282,7 @@ VAR box : FB_Box; x : INT; END_VAR
 END_PROGRAM
 `;
       expect(messages(src, mode.options).sort()).toEqual([
-        "14:8 Cannot call PROTECTED method 'Guarded' of 'FB_Secret' from 'FB_Kid'.",
+        "14:8 Cannot call PROTECTED method 'Guarded' of 'FB_Secret' on another instance from 'FB_Kid'; a derived block calls it on itself only",
         "18:8 Cannot call PRIVATE method 'Hidden' of 'FB_Secret' from outside 'FB_Secret'.",
         "19:8 Cannot call PROTECTED method 'Guarded' of 'FB_Secret' from 'PROGRAM'.",
       ]);
