@@ -221,6 +221,7 @@ const BARE_NAME_PARTS: readonly RegExp[] = [
   /^Circular dependency detected: (.+)$/d,
   /; compare their addresses instead: (.+)$/d,
   /^Cannot compare (.+?) with (.+?): the targets are unrelated types$/d,
+  /, which the ([A-Za-z_][A-Za-z0-9_]*) input '[^'\n]*' cannot take(?:; pass its address: (.+))?$/d,
   /^'(?:SEL|MUX)' mixes (.+?); a selection of an instance takes/d,
 ];
 

@@ -47,7 +47,7 @@ describe("S20 item 47: a pointer from a call, property or expression compared wi
     ["b := GetP(ADR(x)) = 1.5;", "REAL"],
     ["b := f.GetP() = 1.5;", "REAL"],
     ["b := f.PP = 1.5;", "REAL"],
-    ["b := p * 2 = 1.5;", "REAL"],
+    ["b := p - 1 = 1.5;", "REAL"],
     ["b := p + 1 = r;", "REAL"],
     ["b := SEL(c, p, p) = 1.5;", "REAL"],
     ["b := MUX(0, p, p) > r;", "REAL"],
@@ -70,12 +70,20 @@ END_PROGRAM`);
     expect(r.errors.map((e) => e.message)).toEqual([message("REAL")]);
   });
 
+  it("refuses a scaled pointer once, beside a REAL or an integer (item 76)", () => {
+    for (const body of ["b := p * 2 = 1.5;", "b := p * 2 = 0;"]) {
+      expect(errorsOf(body)).toEqual([
+        "An address can only be offset by + or - an integer",
+      ]);
+    }
+  });
+
   it("still accepts these operands beside an integer or another address", () => {
     for (const body of [
       "b := GetP(ADR(x)) = 0;",
       "b := f.GetP() <> 0;",
       "b := f.PP = p;",
-      "b := p * 2 = 0;",
+      "b := p - 1 = 0;",
       "b := SEL(c, p, p) = p;",
     ]) {
       expect(errorsOf(body)).toEqual([]);
