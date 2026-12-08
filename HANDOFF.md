@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `165f19c` (S20 item 75, #400); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `556835e` (S20 item 76, #402); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -155,7 +155,19 @@ This file is the summary; that file is the detail.
     (`dereferencedPointerPointee`). (3) `ADR(x) ± n` beside a pointer in SEL/MUX is `ADR(x)` (`adrOffsetCall`), so it
     builds; `ADR(i) + 4`, `ADR(x) + xw`, `ADD(ADR(x), 4)` stay refused. Corpus: no change. Tests
     `tests/semantic/s20-pointer-arith-conversions.test.ts`, `tests/integration/s20-pointer-arith-conversions-e2e.test.ts`.
-    Left (found, not fixed, all fail g++): `p * 2` (POINTER TO), `-r`, `r > r2` (REF_TO ordering).
+    Its three leftovers are item 76.
+  - **Item 76 merged (#402, `556835e`):** these passed the
+    checker and failed g++; each is now one error. (1) A POINTER TO itself (`p`, `s.p`, `pp^`) as an operand of
+    `*`, `/`, `MOD`, `**` or under unary `-`, `+`: "An address can only be offset by + or - an integer" (as
+    `ADR(x) * 2`). (2) Unary `-`, `+` on a REF_TO: item 26's "There is no arithmetic on a REF_TO …". (3) `NOT p`,
+    `NOT r`: "A NOT operand is a pointer or an address …" (as `p AND 1`). (4) `<`, `>`, `<=`, `>=` of a REF_TO
+    against another address (REF_TO, `REF(x)`, POINTER TO, `ADR`): "A REF_TO has no order …"
+    (`refuseReferenceOrdering`). Still accepted and built: `p + n`, `p - q`, `p > q`, `r = r2`, `r <> r2`,
+    `r > 0` and `r > lw` (the address as an integer). An operator over a refused operand adds no error, so
+    `r + 4 = 1.5` and `(r + 0) OR 1` (two errors after item 26) give one. Item 47's e2e asserted `b := p * 2 = 0`
+    accepted, which fails g++; it now uses `p - 1 = 0`. Corpus: no change. Tests
+    `tests/semantic/s20-pointer-ref-operators.test.ts`, `tests/integration/s20-pointer-ref-operators-e2e.test.ts`.
+    Left: none found.
   - **S20 selection matrix baseline (open, predates item 7):** `tests/cli/cli-s20-selection-matrix.test.ts` checks
     3,360 SEL/MUX statements per mode (15 operand kinds in both orders, SEL and a three-input MUX, 8 contexts)
     through the CLI with the default libraries, and builds every accepted one with g++: (a) accepted builds, (b)
