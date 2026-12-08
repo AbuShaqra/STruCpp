@@ -311,6 +311,12 @@ export interface CompileResult {
     { reads: boolean; writes: boolean; instance: boolean }
   >;
 
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the
+   * FUNCTION_BLOCKs with start-up work (see CodeGenResult.fbInitBlocks).
+   */
+  fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
+
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;
 

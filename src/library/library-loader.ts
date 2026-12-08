@@ -905,6 +905,11 @@ export function registerLibrarySymbols(
           ? { libraryMethodNames: fb.methods.map((m) => m.name) }
           : {}),
         libraryMethods: lazyLibraryMethods(fb, manifest.stringDefaultLength),
+        ...(fb.fbInit === true ? { fbInit: true as const } : {}),
+        ...(fb.fbInitMembers === true ? { fbInitMembers: true as const } : {}),
+        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_INIT")
+          ? { fbInitMethod: true as const }
+          : {}),
         ...(manifest.stringLengthsRecorded
           ? { stringLengthsRecorded: true as const }
           : {}),

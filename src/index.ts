@@ -91,7 +91,10 @@ import {
 import { libraryTypeDefault } from "./library/library-methods.js";
 import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
-import { fbInitLoweringErrors } from "./semantic/fb-init.js";
+import {
+  fbInitLoweringErrors,
+  symbolTableFbInitLookup,
+} from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import {
   makeTypeRef,
@@ -2333,6 +2336,9 @@ export function compile(
     ...(codeResult.pouEffects !== undefined
       ? { pouEffects: codeResult.pouEffects }
       : {}),
+    ...(codeResult.fbInitBlocks !== undefined
+      ? { fbInitBlocks: codeResult.fbInitBlocks }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,
@@ -2529,7 +2535,7 @@ function fbInitCompileErrors(
   const errors: CompileError[] = [];
   fbInitLoweringErrors(
     ast,
-    (upper) => symbolTables?.lookupFunctionBlock(upper) !== undefined,
+    symbolTableFbInitLookup(symbolTables),
     (message, span) =>
       errors.push({
         message,

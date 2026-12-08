@@ -77,6 +77,7 @@ import {
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import {
+  FB_INIT,
   FB_INIT_FLAGS,
   FbInitPlan,
   INSTANCE_BLOCKS,
@@ -84,6 +85,8 @@ import {
   fbInitChain,
   fbInitInput,
   fbInitInputs,
+  libraryFbInitBlock,
+  ownFbInit,
   storedInstance,
 } from "../semantic/fb-init.js";
 import {
@@ -748,6 +751,14 @@ export interface CodeGenResult {
    */
   pouEffects?: Map<string, BodyEffects>;
 
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the
+   * FUNCTION_BLOCKs with start-up work by upper-case name, whether their own
+   * METHOD FB_init is one (`method`) and whether their class defines
+   * `__fb_init_members` (`members`); see manifest `fbInit`/`fbInitMembers`.
+   */
+  fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
+
   /** Warnings emitted during code generation */
   warnings: Array<{
     message: string;
@@ -1026,6 +1037,26 @@ const SHORT_TEMPORAL: Readonly<Record<string, string>> = {
   LTIME_OF_DAY: "LTOD",
   LDATE_AND_TIME: "LDT",
 };
+
+/**
+ * `method` with its parameter names upper-cased, as the unit's own are when
+ * emitted: a library FB_init's inputs become `__fb_init_members` parameters.
+ */
+function upperCasedInputs(
+  method: MethodDeclaration | undefined,
+): MethodDeclaration | undefined {
+  if (!method) return undefined;
+  return {
+    ...method,
+    varBlocks: method.varBlocks.map((b) => ({
+      ...b,
+      declarations: b.declarations.map((d) => ({
+        ...d,
+        names: d.names.map((n) => n.toUpperCase()),
+      })),
+    })),
+  };
+}
 
 /**
  * C++ code generator for IEC 61131-3 programs.
@@ -1372,6 +1403,12 @@ export class CodeGenerator {
 
   /** FB_init start-up work of this unit (feature fb_init), or undefined when off. */
   protected fbInitPlan: FbInitPlan | undefined;
+
+  /** Each library FUNCTION_BLOCK by upper-case name as the FB_init plan reads it (see libraryFbInitBlock). */
+  private libraryFbInitBlocks = new Map<
+    string,
+    CompilationUnit["functionBlocks"][0]
+  >();
 
   /** Upper-case PROGRAMs reached by name from another POU: one shared instance each. */
   protected reachedPrograms: ReadonlySet<string> = new Set();
@@ -2643,6 +2680,19 @@ export class CodeGenerator {
         if (methods !== undefined && methods.length > 0) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
         }
+        this.libraryFbInitBlocks.set(
+          fb.name.toUpperCase(),
+          libraryFbInitBlock(
+            fb.name,
+            fb.extends,
+            fb.fbInit === true
+              ? upperCasedInputs(
+                  methods?.find((m) => m.name.toUpperCase() === FB_INIT),
+                )
+              : undefined,
+            fb.fbInitMembers === true,
+          ),
+        );
         // Properties read and written through `get_X()` / `set_X(v)`.
         for (const prop of fb.properties ?? []) {
           this.propertyNameMap.set(
@@ -2873,7 +2923,7 @@ export class CodeGenerator {
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
-      this.options.fbInit === true ? new FbInitPlan(ast) : undefined;
+      this.options.fbInit === true ? this.newFbInitPlan(ast) : undefined;
     this.reachedPrograms = programsReachedByName(ast);
 
     // Build set of known FB types from AST (library FB types already registered
@@ -3077,8 +3127,13 @@ export class CodeGenerator {
       this.options.emitChunkMarkers === true
         ? this.collectPouEffects(ast)
         : undefined;
+    const fbInitBlocks =
+      this.options.emitChunkMarkers === true
+        ? this.collectFbInitBlocks(ast)
+        : undefined;
     return {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
+      ...(fbInitBlocks !== undefined ? { fbInitBlocks } : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
       // shape for callers (CLI single-file output, library compiler,
@@ -5891,13 +5946,35 @@ export class CodeGenerator {
     }
   }
 
+  /** The FB_init plan of `ast`, which follows the chains of the library FUNCTION_BLOCKs too. */
+  protected newFbInitPlan(ast: CompilationUnit): FbInitPlan {
+    return new FbInitPlan(ast, (upper) => this.libraryFbInitBlocks.get(upper));
+  }
+
+  /** See CodeGenResult.fbInitBlocks; undefined with the feature off. */
+  private collectFbInitBlocks(
+    ast: CompilationUnit,
+  ): Map<string, { method: boolean; members: boolean }> | undefined {
+    const plan = this.fbInitPlan;
+    if (!plan) return undefined;
+    const blocks = new Map<string, { method: boolean; members: boolean }>();
+    for (const fb of ast.functionBlocks) {
+      const method = ownFbInit(fb) !== undefined;
+      const members = plan.needsMembers(fb);
+      if (method || members) {
+        blocks.set(fb.name.toUpperCase(), { method, members });
+      }
+    }
+    return blocks;
+  }
+
   /** The nearest FB of `name`'s chain (itself first) that declares `__fb_init_members`. */
   private fbInitMembersOwner(
     name: string,
   ): CompilationUnit["functionBlocks"][0] | undefined {
     const plan = this.fbInitPlan;
     if (!plan) return undefined;
-    return fbChain(plan.fbs, name)
+    return fbChain(plan.chainFbs, name)
       .reverse()
       .find((fb) => plan.needsMembers(fb));
   }
@@ -5905,12 +5982,12 @@ export class CodeGenerator {
   /** One VAR_INPUT block with the FB_init inputs of `name`'s chain (see fbInitInputs). */
   private fbInitInputBlock(name: string): VarBlock {
     const declarations = this.fbInitPlan
-      ? fbInitInputs(this.fbInitPlan.fbs, name)
+      ? fbInitInputs(this.fbInitPlan.chainFbs, name)
       : [];
     return {
       kind: "VarBlock",
       sourceSpan:
-        this.fbInitPlan?.fbs.get(name.toUpperCase())?.sourceSpan ??
+        this.fbInitPlan?.chainFbs.get(name.toUpperCase())?.sourceSpan ??
         this.ast!.sourceSpan,
       blockType: "VAR_INPUT",
       isConstant: false,
@@ -5944,7 +6021,9 @@ export class CodeGenerator {
     const plan = this.fbInitPlan;
     if (!plan || !this.ast) return [];
     const stored = storedInstance(this.ast, decl.type);
-    const fb = stored ? plan.fbs.get(stored.name.toUpperCase()) : undefined;
+    const fb = stored
+      ? plan.chainFbs.get(stored.name.toUpperCase())
+      : undefined;
     if (!stored || !fb || !plan.needs(fb.name)) return [];
     const target = stored.dims > 0 ? "__e" : cppName;
     const body: string[] = [];
@@ -5966,7 +6045,7 @@ export class CodeGenerator {
       );
       body.push(`${target}.__fb_init_members(${values.join(", ")});`);
     }
-    for (const { fb: owner, method } of fbInitChain(plan.fbs, fb.name)) {
+    for (const { fb: owner, method } of fbInitChain(plan.chainFbs, fb.name)) {
       const args: Argument[] = FB_INIT_FLAGS.map((flag) => ({
         kind: "Argument",
         sourceSpan: span,

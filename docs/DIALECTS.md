@@ -732,9 +732,20 @@ END_PROGRAM
   FB_init work (an FB_init in it or in a member) when it is local to a FUNCTION or METHOD (`FB_init of
   'L' is not supported yet: it is local to FUNCTION 'F_X'`), in VAR_TEMP (`... it is in VAR_TEMP`), held
   in a STRUCT (`... it is held in STRUCT 'ST_S'`, also for init arguments on a STRUCT field: `... it is a
-  field of STRUCT 'ST_S'`), and init arguments on a library FB, whose FB_init is not known (`FB_init of
-  'T' is not supported yet: 'TON' comes from a library`). `__NEW` does not run FB_init. A CONFIGURATION
-  `VAR_GLOBAL` cannot hold a FUNCTION_BLOCK, as before.
+  field of STRUCT 'ST_S'`). `__NEW` does not run FB_init. A CONFIGURATION `VAR_GLOBAL` cannot hold a
+  FUNCTION_BLOCK, as before.
+- **Library FUNCTION_BLOCKs.** An instance of a library block runs the same work as the same block
+  declared in the program, in the same order: its chain's FB_init (bases in other libraries included),
+  its members' FB_init with their init arguments (the library's `__fb_init_members`), per element of an
+  array, as a global, as a member of a program FB, and in a `--test` SETUP or TEST. Init arguments on it
+  are checked against its chain's FB_init inputs as for a program block (`'TON' has no FB_init method to
+  take init arguments` for one without). A library built with the feature records which blocks have
+  work (manifest `fbInit`, `fbInitMembers`; absent on the others, so other archives are unchanged). An
+  archive without that record (an older compiler, or built with the feature off) whose block has a
+  METHOD FB_init, or members with work, is refused by compile where an instance needs it: `FB_init of
+  'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the library with
+  this compiler and the feature fb_init`. With the feature off in the program, no FB_init runs, library
+  ones included.
 - In the generated C++, the global instances' work runs once, right after the globals of their storage
   segment are created (`__fb_init_segment2`, and `__fb_init_segment3` for globals created after a
   PROGRAM instance they use), before any later global; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's

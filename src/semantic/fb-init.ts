@@ -16,6 +16,7 @@
 import type {
   AssignmentStatement,
   CompilationUnit,
+  ElementaryType,
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodDeclaration,
@@ -23,9 +24,11 @@ import type {
   VarBlock,
   VarDeclaration,
 } from "../frontend/ast.js";
+import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
 import { Scope, type SymbolTables } from "./symbol-table.js";
+import { ELEMENTARY_TYPES } from "./type-utils.js";
 
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
@@ -50,6 +53,97 @@ export function ownFbInit(
   return fb.methods.find((m) => m.name.toUpperCase() === FB_INIT);
 }
 
+/** Finds a FUNCTION_BLOCK by upper-case name: a unit's {@link fbIndex}, or that with library blocks. */
+export type FbLookup = Pick<
+  ReadonlyMap<string, FunctionBlockDeclaration>,
+  "get"
+>;
+
+/** A library FUNCTION_BLOCK by upper-case name as {@link libraryFbInitBlock} gives it; undefined when none. */
+export type LibraryFbInitLookup = (
+  upperName: string,
+) => FunctionBlockDeclaration | undefined;
+
+/** Library blocks whose C++ class defines `__fb_init_members` (manifest `fbInitMembers`). */
+const LIBRARY_MEMBERS = new WeakSet<FunctionBlockDeclaration>();
+
+/** Library blocks with a METHOD FB_init their archive does not record as one (no `fbInit`). */
+const LIBRARY_UNRECORDED = new WeakSet<FunctionBlockDeclaration>();
+
+/** The types of a library block's own VAR, VAR_INPUT and VAR_OUTPUT members, as its archive lists them. */
+const LIBRARY_MEMBER_TYPES = new WeakMap<
+  FunctionBlockDeclaration,
+  readonly TypeReference[]
+>();
+
+/**
+ * A library FUNCTION_BLOCK as the chain helpers read it: its base, its
+ * FB_init when its archive records one (manifest `fbInit`) and whether its
+ * class runs its members' FB_init (`fbInitMembers`). No members of its own:
+ * that work is the library's, behind `__fb_init_members`.
+ */
+export function libraryFbInitBlock(
+  name: string,
+  extendsName: string | undefined,
+  fbInit: MethodDeclaration | undefined,
+  members: boolean,
+  unrecordedFbInit = false,
+  memberTypes: readonly TypeReference[] = [],
+): FunctionBlockDeclaration {
+  const fb: FunctionBlockDeclaration = {
+    kind: "FunctionBlockDeclaration",
+    sourceSpan: createDefaultSourceSpan(),
+    name,
+    isAbstract: false,
+    isFinal: false,
+    ...(extendsName !== undefined ? { extends: extendsName } : {}),
+    varBlocks: [],
+    methods: fbInit ? [fbInit] : [],
+    properties: [],
+    actions: [],
+    body: [],
+  };
+  if (members) LIBRARY_MEMBERS.add(fb);
+  if (unrecordedFbInit) LIBRARY_UNRECORDED.add(fb);
+  if (memberTypes.length > 0) LIBRARY_MEMBER_TYPES.set(fb, memberTypes);
+  return fb;
+}
+
+/**
+ * The library blocks of `symbolTables` (those `registerLibrarySymbols`
+ * registered) as {@link libraryFbInitBlock}s, each built once.
+ */
+export function symbolTableFbInitLookup(
+  symbolTables: SymbolTables | undefined,
+): LibraryFbInitLookup {
+  const built = new Map<string, FunctionBlockDeclaration | undefined>();
+  return (upper) => {
+    if (built.has(upper)) return built.get(upper);
+    const symbol = symbolTables?.lookupFunctionBlock(upper);
+    let block: FunctionBlockDeclaration | undefined;
+    if (symbol?.libraryName !== undefined) {
+      const isFbInit = (m: { name: string }): boolean =>
+        m.name.toUpperCase() === FB_INIT;
+      const method =
+        symbol.fbInit === true
+          ? symbol.libraryMethods?.()?.find(isFbInit)
+          : undefined;
+      block = libraryFbInitBlock(
+        symbol.declaration.name,
+        symbol.declaration.extends,
+        method,
+        symbol.fbInitMembers === true,
+        symbol.fbInit !== true && symbol.fbInitMethod === true,
+        [...symbol.inputs, ...symbol.outputs, ...symbol.locals].map(
+          (v) => v.declaration.type,
+        ),
+      );
+    }
+    built.set(upper, block);
+    return block;
+  };
+}
+
 /** The FUNCTION_BLOCKs of the unit by upper-case name (first declaration wins). */
 export function fbIndex(
   ast: CompilationUnit,
@@ -62,9 +156,9 @@ export function fbIndex(
   return map;
 }
 
-/** `name` and its EXTENDS bases in the unit, base first; empty when not an FB of the unit. */
+/** `name` and its EXTENDS bases `fbs` finds, base first; empty when it finds no `name`. */
 export function fbChain(
-  fbs: Map<string, FunctionBlockDeclaration>,
+  fbs: FbLookup,
   name: string,
 ): FunctionBlockDeclaration[] {
   const chain: FunctionBlockDeclaration[] = [];
@@ -82,7 +176,7 @@ export function fbChain(
 
 /** The FB_init methods of `name`'s chain, base first, each with its owner. */
 export function fbInitChain(
-  fbs: Map<string, FunctionBlockDeclaration>,
+  fbs: FbLookup,
   name: string,
 ): { fb: FunctionBlockDeclaration; method: MethodDeclaration }[] {
   const result: { fb: FunctionBlockDeclaration; method: MethodDeclaration }[] =
@@ -113,10 +207,7 @@ export function fbInitInput(
  * declaration per name (the first level that declares it), without the flags.
  * A member's init arguments may name them (see {@link fbInitArgumentScope}).
  */
-export function fbInitInputs(
-  fbs: Map<string, FunctionBlockDeclaration>,
-  name: string,
-): VarDeclaration[] {
+export function fbInitInputs(fbs: FbLookup, name: string): VarDeclaration[] {
   const out: VarDeclaration[] = [];
   const seen = new Set<string>();
   for (const { method } of fbInitChain(fbs, name)) {
@@ -145,30 +236,57 @@ export function fbInitInputs(
  */
 export function fbInitArgumentScope(
   symbolTables: SymbolTables,
-  fbs: Map<string, FunctionBlockDeclaration>,
+  fbs: FbLookup,
   fb: FunctionBlockDeclaration,
   fbScope: Scope,
 ): Scope {
   const inputs = fbInitInputs(fbs, fb.name);
   if (inputs.length === 0) return fbScope;
   const scope = new Scope(`${fb.name}.FB_init inputs`, fbScope);
-  for (const { fb: owner } of fbInitChain(fbs, fb.name)) {
+  for (const { fb: owner, method } of fbInitChain(fbs, fb.name)) {
     const methodScope = symbolTables.getMethodScope(owner.name, FB_INIT);
     for (const input of inputs) {
       const name = input.names[0] ?? "";
       if (scope.lookupLocal(name)) continue;
       const symbol = methodScope?.lookupLocal(name);
-      if (symbol) scope.define(symbol);
+      if (symbol) {
+        scope.define(symbol);
+        continue;
+      }
+      // A library base's FB_init has no scope: its input as declared
+      const decl = methodScope
+        ? undefined
+        : fbInitInput(method, name.toUpperCase());
+      if (!decl) continue;
+      const typeName = decl.type.name;
+      const named = symbolTables.globalScope.lookup(typeName);
+      const placeholder: ElementaryType = {
+        typeKind: "elementary",
+        name: typeName,
+        sizeBits: 0,
+      };
+      scope.define({
+        name,
+        kind: "variable",
+        declaration: decl,
+        type:
+          ELEMENTARY_TYPES[typeName.toUpperCase()] ??
+          (named?.kind === "type" ? named.resolvedType : undefined) ??
+          placeholder,
+        isInput: true,
+        isOutput: false,
+        isInOut: false,
+        isExternal: false,
+        isGlobal: false,
+        isRetain: false,
+      });
     }
   }
   return scope;
 }
 
 /** Upper-case names of the variables an FB_init of `name`'s chain assigns directly (`x := ...`). */
-export function fbInitAssignedNames(
-  fbs: Map<string, FunctionBlockDeclaration>,
-  name: string,
-): Set<string> {
+export function fbInitAssignedNames(fbs: FbLookup, name: string): Set<string> {
   const names = new Set<string>();
   for (const { method } of fbInitChain(fbs, name)) {
     for (const stmt of method.body) {
@@ -384,16 +502,16 @@ function checkSignature(
 
 /**
  * Feature on, after the symbol tables: where init arguments may stand and
- * what they name. `isLibraryFB` tells an FB from a library (its FB_init is
- * not known, so its arguments are left to compile). Type mismatches are the
- * type checker's.
+ * what they name. `library` finds the library FBs (see
+ * {@link symbolTableFbInitLookup}); one whose archive does not record its
+ * FB_init is left to compile. Type mismatches are the type checker's.
  */
 export function validateFbInitArguments(
   ast: CompilationUnit,
-  isLibraryFB: (upperName: string) => boolean,
+  library: LibraryFbInitLookup,
   error: FbInitReporter,
 ): void {
-  const check = fbInitArgumentChecker(ast, isLibraryFB, error);
+  const check = fbInitArgumentChecker(ast, library, error);
   for (const { block } of placedBlocks(ast)) {
     for (const decl of block.declarations) check(decl, block.blockType);
   }
@@ -410,10 +528,10 @@ export function validateFbInitArguments(
 export function validateTestFbInitArguments(
   ast: CompilationUnit,
   blocks: readonly VarBlock[],
-  isLibraryFB: (upperName: string) => boolean,
+  library: LibraryFbInitLookup,
   error: FbInitReporter,
 ): void {
-  const check = fbInitArgumentChecker(ast, isLibraryFB, error);
+  const check = fbInitArgumentChecker(ast, library, error);
   for (const block of blocks) {
     for (const decl of block.declarations) check(decl, block.blockType);
   }
@@ -422,10 +540,11 @@ export function validateTestFbInitArguments(
 /** The check of one declaration's init arguments, in the block it stands in. */
 function fbInitArgumentChecker(
   ast: CompilationUnit,
-  isLibraryFB: (upperName: string) => boolean,
+  library: LibraryFbInitLookup,
   error: FbInitReporter,
 ): (decl: VarDeclaration, blockType: string | undefined) => void {
-  const fbs = fbIndex(ast);
+  const plan = new FbInitPlan(ast, library);
+  const fbs = plan.chainFbs;
   return (decl: VarDeclaration, blockType: string | undefined): void => {
     const args = decl.fbInitArguments;
     if (!args) return;
@@ -436,8 +555,10 @@ function fbInitArgumentChecker(
     }
     const stored = storedInstance(ast, decl.type);
     const upper = stored?.name.toUpperCase();
-    if (upper !== undefined && !fbs.has(upper) && isLibraryFB(upper)) return;
-    if (upper === undefined || !fbs.has(upper)) {
+    if (upper !== undefined && plan.unrecordedWork(upper) !== undefined) {
+      return;
+    }
+    if (upper === undefined || !fbs.get(upper)) {
       error(
         `Init arguments need a FUNCTION_BLOCK instance, but '${decl.names[0] ?? ""}' is of type '${stored?.name ?? decl.type.name}'`,
         at,
@@ -492,42 +613,86 @@ function fbInitArgumentChecker(
 }
 
 /**
- * Decides which FB types need start-up work: an FB of the unit needs it when
- * its chain has an FB_init or it holds such an instance as a member.
+ * Decides which FB types need start-up work: an FB needs it when its chain
+ * has an FB_init or it holds such an instance as a member. With `library`,
+ * a library FB's chain is followed too, its work as its archive records it.
  */
 export class FbInitPlan {
+  /** The unit's own FUNCTION_BLOCKs. */
   readonly fbs: Map<string, FunctionBlockDeclaration>;
+  /** The unit's FUNCTION_BLOCKs, then the library ones `library` finds. */
+  readonly chainFbs: FbLookup;
   private readonly memo = new Map<string, boolean>();
 
-  constructor(readonly ast: CompilationUnit) {
-    this.fbs = fbIndex(ast);
+  constructor(
+    readonly ast: CompilationUnit,
+    library?: LibraryFbInitLookup,
+  ) {
+    const fbs = fbIndex(ast);
+    this.fbs = fbs;
+    this.chainFbs =
+      library === undefined
+        ? fbs
+        : {
+            get: (upper: string): FunctionBlockDeclaration | undefined =>
+              fbs.get(upper) ?? library(upper),
+          };
   }
 
-  /** True when an instance of FB `name` (of this unit) has FB_init work. */
+  /** True when `fb` comes from a library (see {@link libraryFbInitBlock}). */
+  isLibrary(fb: FunctionBlockDeclaration): boolean {
+    return this.fbs.get(fb.name.toUpperCase()) !== fb;
+  }
+
+  /** True when an instance of FB `name` has FB_init work. */
   needs(name: string): boolean {
     const upper = name.toUpperCase();
     const known = this.memo.get(upper);
     if (known !== undefined) return known;
     this.memo.set(upper, false);
-    let result = fbInitChain(this.fbs, upper).length > 0;
-    if (!result) {
-      result = fbChain(this.fbs, upper).some((fb) =>
-        this.memberDeclarations(fb).some((d) => {
-          const s = storedInstance(this.ast, d.type);
-          return s !== undefined && this.needs(s.name);
-        }),
-      );
-    }
+    const result =
+      fbInitChain(this.chainFbs, upper).length > 0 ||
+      fbChain(this.chainFbs, upper).some((fb) => this.needsMembers(fb));
     this.memo.set(upper, result);
     return result;
   }
 
-  /** True when an FB of the unit's own member list holds an instance that needs work. */
+  /** True when `fb`'s own member list holds an instance that needs work (a library FB: its archive says so). */
   needsMembers(fb: FunctionBlockDeclaration): boolean {
+    if (LIBRARY_MEMBERS.has(fb)) return true;
     return this.memberDeclarations(fb).some((d) => {
       const s = storedInstance(this.ast, d.type);
       return s !== undefined && this.needs(s.name);
     });
+  }
+
+  /**
+   * Why an instance of `name` has FB_init work no code runs, because a
+   * library FB of its chain does not record it (an archive from an older
+   * compiler, or one built with the feature off): a METHOD FB_init without
+   * `fbInit`, or members with work without `fbInitMembers`. Undefined when
+   * there is none.
+   */
+  unrecordedWork(name: string, seen = new Set<string>()): string | undefined {
+    for (const fb of fbChain(this.chainFbs, name)) {
+      if (LIBRARY_UNRECORDED.has(fb)) {
+        return `the library does not record the METHOD FB_init of '${fb.name}'`;
+      }
+      if (!this.isLibrary(fb) || LIBRARY_MEMBERS.has(fb)) continue;
+      for (const ref of LIBRARY_MEMBER_TYPES.get(fb) ?? []) {
+        const stored = storedInstance(this.ast, ref);
+        const upper = stored?.name.toUpperCase();
+        if (upper === undefined || seen.has(upper)) continue;
+        seen.add(upper);
+        if (
+          this.needs(upper) ||
+          this.unrecordedWork(upper, seen) !== undefined
+        ) {
+          return `the library does not record the FB_init of the members of '${fb.name}'`;
+        }
+      }
+    }
+    return undefined;
   }
 
   /** The declarations of `fb` (not its bases) that are instance members. */
@@ -559,15 +724,17 @@ export class FbInitPlan {
 
 /**
  * What compile cannot do yet although analysis accepts it (feature on): an
- * instance with FB_init work local to a FUNCTION or METHOD, in VAR_TEMP, held
- * in a STRUCT, or of a library FB with init arguments; and an explicit SUPER.FB_init call in an FB_init.
+ * instance with FB_init work local to a FUNCTION or METHOD, in VAR_TEMP or
+ * held in a STRUCT; an instance whose library FB does not record its FB_init
+ * work (`library`, see {@link FbInitPlan.unrecordedWork}); and an explicit
+ * SUPER.FB_init call in an FB_init.
  */
 export function fbInitLoweringErrors(
   ast: CompilationUnit,
-  isLibraryFB: (upperName: string) => boolean,
+  library: LibraryFbInitLookup,
   report: FbInitReporter,
 ): void {
-  const plan = new FbInitPlan(ast);
+  const plan = new FbInitPlan(ast, library);
   const refuse = (decl: VarDeclaration, why: string): void => {
     report(
       `FB_init of '${decl.names[0] ?? ""}' is not supported yet: ${why}`,
@@ -585,12 +752,15 @@ export function fbInitLoweringErrors(
       const stored = storedInstance(ast, decl.type);
       if (!stored) continue;
       const upper = stored.name.toUpperCase();
-      const ownFB = plan.fbs.has(upper);
-      if (!ownFB && decl.fbInitArguments && isLibraryFB(upper)) {
-        refuse(decl, `'${stored.name}' comes from a library`);
+      const unrecorded = plan.unrecordedWork(upper);
+      if (unrecorded !== undefined) {
+        report(
+          `FB_init of '${decl.names[0] ?? ""}' cannot run: ${unrecorded}; rebuild the library with this compiler and the feature fb_init`,
+          decl.sourceSpan,
+        );
         continue;
       }
-      const needs = ownFB && plan.needs(upper);
+      const needs = plan.needs(upper);
       if (plan.structHolding(upper)) {
         refuse(decl, `it is held in STRUCT '${stored.name}'`);
         continue;

@@ -1324,6 +1324,7 @@ export function compileLibrary(
               // state that makes them mean anything.
               properties: fb.properties.map(serializeProperty),
               ...serializeTemps(fb),
+              ...fbInitFields(result.fbInitBlocks, fb.name),
               ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
               ...(fb.implements !== undefined && fb.implements.length > 0
                 ? { implements: [...fb.implements] }
@@ -1661,6 +1662,18 @@ function toLibraryError(e: CompileError): LibraryCompileError {
  * @param options - Library metadata and compilation options
  * @returns The compiled `.stlib` archive result
  */
+/** The manifest's `fbInit`/`fbInitMembers` of FUNCTION_BLOCK `name`, from the compile's FB_init plan. */
+function fbInitFields(
+  blocks: CompileResult["fbInitBlocks"],
+  name: string,
+): Pick<LibraryFBEntry, "fbInit" | "fbInitMembers"> {
+  const block = blocks?.get(name.toUpperCase());
+  return {
+    ...(block?.method === true ? { fbInit: true as const } : {}),
+    ...(block?.members === true ? { fbInitMembers: true as const } : {}),
+  };
+}
+
 /** The `effects` of a manifest entry from the compile's analysis of `key`. */
 function recordedEffects(
   effects: CompileResult["pouEffects"],

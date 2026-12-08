@@ -84,12 +84,14 @@ import {
   validateUnionTypes,
 } from "./union.js";
 import {
+  FbInitPlan,
   fbChain,
   fbIndex,
   fbInitArgumentScope,
   fbInitAssignedNames,
   fbInitInputs,
   prepareFbInit,
+  symbolTableFbInitLookup,
   validateFbInitArguments,
   validateTestFbInitArguments,
 } from "./fb-init.js";
@@ -762,7 +764,7 @@ export class SemanticAnalyzer {
     if (this.features.has("fb_init")) {
       validateFbInitArguments(
         ast,
-        (upper) => this.symbolTables.lookupFunctionBlock(upper) !== undefined,
+        symbolTableFbInitLookup(this.symbolTables),
         (message, span) =>
           this.addError(message, span.startLine, span.startCol, span.file),
       );
@@ -8070,12 +8072,16 @@ export class SemanticAnalyzer {
       check(prog.varBlocks, this.symbolTables.getProgramScope(prog.name), {});
     }
     const fbs = fbIndex(ast);
+    const chainFbs = new FbInitPlan(
+      ast,
+      symbolTableFbInitLookup(this.symbolTables),
+    ).chainFbs;
     for (const fb of ast.functionBlocks) {
       const fbScope = this.symbolTables.getFBScope(fb.name);
       if (!fbScope) continue;
       check(
         fb.varBlocks,
-        fbInitArgumentScope(this.symbolTables, fbs, fb, fbScope),
+        fbInitArgumentScope(this.symbolTables, chainFbs, fb, fbScope),
         { fbName: fb.name },
       );
       this.warnFbInitMemberReads(fbs, fb);
@@ -9884,7 +9890,7 @@ export class SemanticAnalyzer {
     validateTestFbInitArguments(
       sourceAst,
       blocks,
-      (upper) => this.symbolTables.lookupFunctionBlock(upper) !== undefined,
+      symbolTableFbInitLookup(this.symbolTables),
       (message, span) =>
         this.addError(message, span.startLine, span.startCol, span.file),
     );

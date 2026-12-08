@@ -140,6 +140,7 @@ import {
 } from "./query-interface.js";
 import {
   FbInitPlan,
+  type FbLookup,
   fbChain,
   fbIndex,
   fbInitArgumentScope,
@@ -147,6 +148,7 @@ import {
   fbInitInput,
   ownFbInit,
   storedInstance,
+  symbolTableFbInitLookup,
 } from "./fb-init.js";
 import {
   exactIntegerLiteralValue,
@@ -1926,7 +1928,15 @@ export class TypeChecker {
           fb.varBlocks,
           scope,
           this.features.has("fb_init")
-            ? fbInitArgumentScope(this.symbolTables, fbIndex(ast), fb, scope)
+            ? fbInitArgumentScope(
+                this.symbolTables,
+                (this.fbInitChainFbs ??= new FbInitPlan(
+                  ast,
+                  symbolTableFbInitLookup(this.symbolTables),
+                ).chainFbs),
+                fb,
+                scope,
+              )
             : scope,
         );
         this.checkStatements(fb.body, scope);
@@ -10904,7 +10914,10 @@ export class TypeChecker {
     /** Receives the refusals of reads another instance's FB_init stores, reported last. */
     later: Array<{ message: string; span: SourceSpan }>,
   ): void {
-    const plan = new FbInitPlan(ast);
+    const plan = new FbInitPlan(
+      ast,
+      symbolTableFbInitLookup(this.symbolTables),
+    );
     const fbs = fbIndex(ast);
     const decls = new Map(all.order.map((i) => [i.name.toUpperCase(), i]));
     const memo = new Map<string, boolean>();
@@ -11925,6 +11938,9 @@ export class TypeChecker {
     upper: string,
   ): boolean {
     const chain = fbChain(fbs, upper);
+    // A library FB's FB_init work is not known: it may change anything
+    const base = chain[0]?.extends ?? (chain.length === 0 ? upper : undefined);
+    if (base !== undefined && plan.needs(base)) return true;
     const members = new Map<string, string>();
     const readable = new Set<string>();
     for (const fb of chain) {
@@ -14111,7 +14127,11 @@ export class TypeChecker {
   private checkFbInitArguments(decl: VarDeclaration, scope: Scope): void {
     if (!this.features.has("fb_init") || !this.ast) return;
     const stored = storedInstance(this.ast, decl.type);
-    const inits = stored ? fbInitChain(fbIndex(this.ast), stored.name) : [];
+    this.fbInitChainFbs ??= new FbInitPlan(
+      this.ast,
+      symbolTableFbInitLookup(this.symbolTables),
+    ).chainFbs;
+    const inits = stored ? fbInitChain(this.fbInitChainFbs, stored.name) : [];
     for (const arg of decl.fbInitArguments ?? []) {
       const valueType = this.resolveExprType(arg.value, scope);
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
@@ -16053,6 +16073,9 @@ export class TypeChecker {
   private ltimeStores = new WeakSet<Expression>();
   /** FB outputs captured with `=>`, which codegen converts from LTIME into TIME. */
   private ltimeCaptures = new WeakSet<Expression>();
+
+  /** The unit's and the libraries' FUNCTION_BLOCKs as checkFbInitArguments follows their chains. */
+  private fbInitChainFbs: FbLookup | undefined;
 
   /**
    * A REF_TO target takes `REF(...)`, another reference or 0, never a value:

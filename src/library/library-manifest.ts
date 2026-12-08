@@ -287,6 +287,19 @@ export interface LibraryFBEntry {
    * and, with `temps` and `extends`, knows every member of the block.
    */
   properties?: LibraryPropertyEntry[];
+  /**
+   * Its own METHOD FB_init is its start-up FB_init (the library was compiled
+   * with the feature fb_init): a consumer calls it on each instance, after
+   * the FB_init of its bases. Optional, no format bump: absent on a block
+   * without one and on an older archive.
+   */
+  fbInit?: true;
+  /**
+   * Its C++ class defines `__fb_init_members`, which runs the FB_init of its
+   * members; its parameters are the FB_init inputs of its chain, base first
+   * (fb-init.ts `fbInitInputs`). Optional, like {@link fbInit}.
+   */
+  fbInitMembers?: true;
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
