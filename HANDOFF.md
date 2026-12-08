@@ -435,9 +435,21 @@ This file is the summary; that file is the detail.
     `- + NOT` (`refuseArrayOperand`); named ARRAY types now count as ARRAYs in `uncomparableOperand` (so `an = an2`
     is refused too). Tests `tests/semantic/s20-address-instance-operands.test.ts`,
     `tests/integration/s20-address-instance-operands-e2e.test.ts`. Left: SEL of a named ARRAY type beside an
-    inline ARRAY of other bounds is not judged; user FUNCTION inputs have no general argument type check, so a
+    ARRAY of other shape (item 75, below); user FUNCTION inputs have no general argument type check, so a
     STRUCT given to an elementary input (`Fl(x := s)`) and any mismatch at a STRUCT or FB input (`Fc(x := i)`,
     `Fst(x := o)`) still reach g++ unrefused.
+  - **Item 75 (fixed on `bugfix/s20-sel-named-array`, not merged; stacked on item 71):** SEL/MUX of a named
+    ARRAY type or an alias of one (`TYPE A3 : ARRAY[0..2] OF INT`, `TYPE AL : A3`) beside an ARRAY of other
+    bounds, dimensions or element (`SEL(c, a3, i5)`, `SEL(c, al, al5)`, `MUX(k, a3, i5, a3)`, `SEL(c, a2d, i3)`)
+    passed and failed g++ (`common_type<IEC_ARRAY_1D<...>>`); it is now refused with item 71's "mixes an ARRAY
+    with an ARRAY of other bounds or element type" (`namedArrayShape`, used by `refuseArrayArguments`' shape).
+    Matching shapes (named/inline, named/named, alias, 2-D, negative bounds) build and select right. A bound
+    that is not a literal (`ARRAY[0..N]`) or a pointer element leaves the named type unjudged. MAX/MIN/LIMIT of
+    an ARRAY were already refused. Corpus identical to `daa091a` (192 files x 3 modes); selection-matrix
+    baseline unchanged. Tests `tests/semantic/s20-sel-named-array.test.ts`,
+    `tests/integration/s20-sel-named-array-e2e.test.ts`. Left (predate it, inline ARRAYs alike): an element
+    STRING length is not compared (`SEL(c, as10, is20)`, STRING(10) vs STRING(20), fails g++), nor a pointer
+    element's target (`ARRAY OF POINTER TO INT` beside `... TO DINT`, fails g++).
   - **Item 59 merged (#354, `8e43b4a`):** a `REFERENCE TO` given to a VAR_IN_OUT
     `REFERENCE TO` was emitted as its target and failed g++. It now aliases the caller's reference (checker flag
     `inOutReference`, codegen `renderAliasedReference`; a CONFIGURATION global's storage unlocked, as item 52);
