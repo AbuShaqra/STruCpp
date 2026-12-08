@@ -116,4 +116,107 @@ F := 1;
 END_FUNCTION`);
     expect(r).toEqual({ errors: [], warnings: [`4:16: ${IN_INIT}`] });
   });
+
+  it.each([
+    [
+      "FUNCTION",
+      `FUNCTION F : DINT
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+F := 1;
+END_FUNCTION`,
+    ],
+    [
+      "FUNCTION_BLOCK",
+      `FUNCTION_BLOCK FB
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+END_FUNCTION_BLOCK`,
+    ],
+    [
+      "PROGRAM",
+      `PROGRAM Main
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+END_PROGRAM`,
+    ],
+    [
+      "METHOD",
+      `FUNCTION_BLOCK FM
+METHOD M : DINT
+VAR e2 : BOOL := TRUE; v1 : TE := E2; END_VAR
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK`,
+    ],
+  ])(
+    "reads a %s initial value of the enumeration's type as the enumerator, beside a variable of another type",
+    (_kind, source) => {
+      const r = compile(TYPES + source);
+      expect(r.errors).toEqual([]);
+      expect(r.warnings.map((w) => w.message)).toEqual([IN_INIT]);
+      expect(r.cppCode).toMatch(/V1(?: = |\()TE::E2\b/);
+      expect(r.cppCode).not.toMatch(/V1(?: = |\()E2\b/);
+    },
+  );
+
+  it("reads it as the enumerator through an alias, and as the variable inside a larger value", () => {
+    const r = run(`TYPE TA : TE; END_TYPE
+FUNCTION F : DINT
+VAR e2 : BOOL := TRUE; v1 : TA := E2; i : INT := BOOL_TO_INT(e2); END_VAR
+F := 1;
+END_FUNCTION`);
+    expect(r).toEqual({
+      errors: [],
+      warnings: [
+        `4:35: ${IN_INIT}`,
+        "4:62: 'e2' names both the variable 'e2' and the enumerator TE#E2; it means the variable here — write TE#E2 for the enumerator, or rename the variable",
+      ],
+    });
+  });
+});
+
+// Positions inside an initial value that expect the enumeration: an ARRAY
+// element, a STRUCT field, an operand of SEL/MUX/MAX/MIN/LIMIT, a TYPE default.
+const POSITION_TYPES = `TYPE E : (A, B, C); END_TYPE
+TYPE S : STRUCT f : E; g : INT; END_STRUCT END_TYPE
+TYPE ST : S := (f := B); END_TYPE
+`;
+const POSITION_VARS = `VAR b : BOOL := TRUE; c : BOOL := TRUE; x : BOOL := TRUE;
+  ae : ARRAY[0..1] OF E := [B, C]; s : S := (f := B); st : ST;
+  e1 : E := SEL(x, A, B); e2 : E := MAX(A, B); e3 : E := MIN(C, B);
+  e4 : E := MUX(1, A, B); e5 : E := LIMIT(A, B, C); END_VAR`;
+
+describe("S20 item 25: a position of an initial value expecting the enumeration", () => {
+  it.each([
+    ["FUNCTION", `FUNCTION F : DINT\n${POSITION_VARS}\nF := 1;\nEND_FUNCTION`],
+    [
+      "FUNCTION_BLOCK",
+      `FUNCTION_BLOCK FB\n${POSITION_VARS}\nEND_FUNCTION_BLOCK`,
+    ],
+    ["PROGRAM", `PROGRAM Main\n${POSITION_VARS}\nEND_PROGRAM`],
+    [
+      "METHOD",
+      `FUNCTION_BLOCK FM\nMETHOD M : DINT\n${POSITION_VARS}\nM := 1;\nEND_METHOD\nEND_FUNCTION_BLOCK`,
+    ],
+  ])(
+    "names the enumerator in a %s, beside variables of another type",
+    (_kind, source) => {
+      const r = compile(POSITION_TYPES + source);
+      expect(r.errors).toEqual([]);
+      const warnings = r.warnings.map((w) => w.message);
+      expect(warnings).toHaveLength(11);
+      for (const w of warnings) expect(w).toContain("it means the enumerator");
+      expect(r.cppCode).not.toMatch(/[(,{\s]\s*(?:B|C)\s*[),}]/);
+    },
+  );
+
+  it("keeps the variable where the position expects another type", () => {
+    const r = compile(`TYPE E : (A, B, C); END_TYPE
+FUNCTION F : DINT
+VAR b : BOOL := TRUE; ab : ARRAY[0..1] OF BOOL := [B, FALSE]; END_VAR
+F := 1;
+END_FUNCTION`);
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      "'B' names both the variable 'b' and the enumerator E#B; it means the variable here — write E#B for the enumerator, or rename the variable",
+    ]);
+  });
 });

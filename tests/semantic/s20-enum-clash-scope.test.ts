@@ -78,6 +78,21 @@ END_PROGRAM`,
     );
   });
 
+  it("takes the enumeration a position of an initial value expects, of two that have the value", () => {
+    const src = `TYPE TA : (A0, E2); END_TYPE
+TYPE TB : (E2, B1); END_TYPE
+PROGRAM Main
+VAR e2 : TA := TA#A0; a : ARRAY[0..1] OF TB := [E2, TB#B1]; f : TB := E2; END_VAR
+END_PROGRAM`;
+    expectClashes(src, [
+      `4:49: ${enumerator("E2", "TB#E2", "an initial value")}`,
+      `4:71: ${enumerator("E2", "TB#E2", "an initial value")}`,
+    ]);
+    const r = compile(src, { libraries: [library()] });
+    expect(r.cppCode).toMatch(/A\(\{TB::E2, TB::B1\}\)/);
+    expect(r.cppCode).toMatch(/F\(TB::E2\)/);
+  });
+
   it("warns on a library enumeration's value", () => {
     expectClashes(
       `PROGRAM Main
