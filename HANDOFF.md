@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `4be11a7` (S20 item 92, #432); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `ea3e5fe` (S20 item 93, #434); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -379,7 +379,7 @@ This file is the summary; that file is the detail.
     IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
     tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
     named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
-  - **Item 93 (fixed on `feature/s20-any-inputs`, not merged):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
+  - **Item 93 merged (#434, `ea3e5fe`):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
     FUNCTION was "Undefined type 'ANY'". Now (user 2026-12-08: the full descriptor) the input is
     `__SYSTEM.AnyType` (`typeclass : __SYSTEM.TYPE_CLASS`, `pvalue : POINTER TO BYTE`, `diSize : DINT`) in the
     body. `src/semantic/any-inputs.ts` (`lowerAnyInputs`, called in `index.ts` after the namespace lowering)
@@ -515,7 +515,7 @@ This file is the summary; that file is the detail.
     unless the feature library_namespaces is on. Rename it in one of them, or load only one`; the CLI adds, for a
     library it loaded from the bundled folder, `'oscat-basic' is added by default from the bundled libraries:
     --no-default-libs leaves all of them out (add back those you need with -L <folder>)` (`withDefaultLibraryNotes`
-    in `src/node/cli.ts`; no flag drops oscat-basic alone, none added; it declares 564 names). With the feature on,
+    in `src/node/cli.ts`; no flag drops oscat-basic alone, and none is to be added: user 2026-12-08; it declares 564 names). With the feature on,
     the need-based rule stays (a program needing both is built since item 92, below), and a `--test` build now
     applies it too: per C++ name in two libraries it keeps the
     chunk the program needs, else the first loaded, and drops the rest with their dependents
