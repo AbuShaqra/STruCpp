@@ -14007,10 +14007,20 @@ export class CodeGenerator {
         // this, type-driven literal casts (see `harmonizeStdFuncArgs`)
         // would synthesise `static_cast<IEC_<FB_TYPE>>(literal)`, and
         // `IEC_<FB_TYPE>` aliases don't exist (only types emit them).
+        // A subscript reaches the element type (`ar[i]^` of an ARRAY OF
+        // REF_TO STRING is a STRING, not `__INLINE_ARRAY_STRING`); a `^`
+        // keeps it, as a declared REF_TO / POINTER TO type names its target.
         let type = this.currentScopeVarTypes.get(expr.name.toUpperCase());
         if (!type) return undefined;
-        for (const field of expr.fieldAccess ?? []) {
-          const next = this.resolveMemberType(type, field);
+        for (const step of this.accessSteps(expr)) {
+          let next: string | undefined = type;
+          if (step.kind === "field") {
+            next = this.resolveMemberType(type, step.name);
+          } else if (step.kind === "subscript") {
+            next = this.ast
+              ? resolveArrayElementTypeUtil(type, this.ast)
+              : undefined;
+          }
           if (!next) return undefined;
           type = next;
         }

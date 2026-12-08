@@ -359,6 +359,16 @@ This file is the summary; that file is the detail.
     (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
     subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
     refused although both are one C++ type (predates it).
+  - **Item 86 (fixed on `bugfix/s20-concat-ref-string-elem`, not merged):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
+    OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
+    POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
+    untyped (its subscript step drops the element's REF_TO), so `harmonizeStdFuncArgs` fell back to
+    `inferExprType`'s scope walk, which skipped subscripts and named the array. That walk now follows the access
+    chain (`codegen.ts`): a subscript reaches the element type. LEFT/RIGHT/MID/INSERT/REPLACE/LEN, `=`/`<`,
+    `ar[i]^ := 'k'` and REFERENCE TO elements already built. Corpus differ=0. Tests
+    `tests/integration/s20-concat-ref-string-elem-e2e.test.ts`, `tests/backend/s20-concat-ref-string-elem-codegen.test.ts`.
+    **Left:** `ar[i]^ := 5` passes analysis and fails g++ (the untyped target is not checked; `n := ar[i]^` is);
+    `ARRAY[0..2] OF ARRAY[0..1] OF …` is a parse error ("Expected `Identifier`, found `ARRAY`").
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
