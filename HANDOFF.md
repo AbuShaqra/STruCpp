@@ -293,8 +293,27 @@ This file is the summary; that file is the detail.
     `IEC_INOUT` handle; now `(*IO).ADD` (`isBlockInOutInstance`, `codegen.ts`). FUNCTION and METHOD in-outs and `io.P`
     already built. Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-instance-ref-operands.test.ts`,
     `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
-    compared with a REF_TO, POINTER TO or address of another type (`rb = ro`, `rd = rb`, `rd = ADR(f)`, `rb = ADR(i)`,
-    `rb = pb`, `rb = REF(i)`); REF_TO ordering (`rb > ADR(f)`); `rb = SEL(c, ADR(d), ADR(d))` (an integer).
+    compared with a REF_TO, POINTER TO or address of another type (item 78, below); REF_TO ordering (`rb > ADR(f)`,
+    item 76, merged); `rb = SEL(c, ADR(d), ADR(d))` (an integer; item 71 builds it).
+  - **Item 78 (fixed on `bugfix/s20-ref-compare-types`, not merged):** a REF_TO compared by `=`,
+    `<>`, `EQ` or `NE` with a REF_TO, POINTER TO, `ADR(...)` or `REF(...)` of an unrelated target (`rb = ro`,
+    `rb = ADR(i)`, `rb = pb`, `rb = REF(i)`, `ri = rdi`, `rs10 = rs20`, a member, element, call result or
+    `SEL(c, ro, ro)`) passed and failed g++ ("no match for 'operator=='"). Refused in every mode, "Cannot compare
+    REF_TO FBBase with REF_TO FBOther: the targets are unrelated types" (`refuseUnrelatedAddressComparison`,
+    `comparedAddressShape`, `type-checker.ts`; re-spelled in `declared-spellings.ts`); only known types are judged
+    (elementary, STRING(n), a STRUCT, FB or enum of the unit). Related targets build (`iec_pointer.hpp`: REF_TO vs
+    REF_TO, vs a raw pointer converting the other way, vs `IEC_Ptr`): `rd = rb`, `rd = ADR(f)`, `rd = REF(f)`,
+    `rb = pd`, `pf = rd`, `ri = pi`, `rs = ps` failed g++ and now build. `rb = SEL(c, ADR(d), ADR(d))` is not
+    touched (operands taken as integers are skipped): item 71's `selectsAddressBits` builds it. REF_TO `<` `>` stay
+    item 76's. A REF_TO of an enum or WSTRING beside another type (`re1 = re2`, `rs = rws`) was refused as "Cannot
+    compare E1 with E2" and now gets this message. Corpus (165 files x 3 modes) differ=0. Tests
+    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:**
+    `REF_TO DWORD = REF_TO UDINT` (and BYTE/USINT, WORD/UINT, LWORD/ULINT, LINT/LTIME/LDATE/LTOD/LDT: one C++ type)
+    is accepted although the assignment `rdw := rud` is refused (coordinator ruling: it built and ran; the user
+    decides); fail g++ unrefused, as the assignment does: a subrange REF_TO against its base (`rsr = ri`), named ARRAY
+    types of other bounds (`rai = REF(ai4)`), `REF(itf)` of an interface variable, two-level `rb = REF(rb)`,
+    `ri = REF(mi)` (MI an INT alias: "incomplete type IEC_RAW"); a derived STRUCT (struct_extends) is refused as
+    "unrelated" (no C++ inheritance), as its store is.
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
