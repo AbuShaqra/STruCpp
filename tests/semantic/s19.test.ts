@@ -232,8 +232,9 @@ q := ADR(i) + 2;
 END_PROGRAM`,
       { features: REFS },
     );
+    // As `q := ADR(i)` and `q := i + 2`: the user ADR returns an integer
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign INT to REF_TO INT: a REF_TO takes REF(...), another reference or 0",
+      "An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
     ]);
   });
 
