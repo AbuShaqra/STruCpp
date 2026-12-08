@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `6e05be8` (S20 items 29–31, #394); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `48ca0e0` (S20 item 74, #396); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -532,7 +532,7 @@ This file is the summary; that file is the detail.
     call reaching only the target or scalar globals stays in place. Corpus (165 files x 3 modes) differ=0. Test
     `tests/integration/s20-index-function-locks-e2e.test.ts` (TSan clean). **Left:** the over-approximation
     hoists some calls that take no other lock (an unresolved callee, a whole block counted for one METHOD).
-  - **Item 74 (fixed on `bugfix/s20-function-input-types`, not merged):** a STRUCT, UNION, FB instance or ARRAY
+  - **Item 74 merged (#396, `48ca0e0`):** a STRUCT, UNION, FB instance or ARRAY
     given to an input it does not convert to failed g++ unrefused on FUNCTION, FB, METHOD and library FUNCTION
     calls alike (`Fl(x := s)`, `Fc(x := o)`, `Ff(x := s)`, `Fl(x := ai)`, `Fa(x := s)` into an ARRAY input, an
     unrelated FB into an FB input). Refused in every mode, "Cannot assign ST to parameter 'x' of type LWORD"
