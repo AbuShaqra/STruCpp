@@ -97,6 +97,7 @@ import {
   renameClashingDeclarations,
   type ClashRenames,
 } from "./library/clash-renames.js";
+import { lowerAnyInputs } from "./semantic/any-inputs.js";
 import {
   applyTypeDefaults,
   type ArrayShape,
@@ -104,7 +105,11 @@ import {
 import { libraryTypeDefault } from "./library/library-methods.js";
 import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
-import { fbInitLoweringErrors } from "./semantic/fb-init.js";
+import {
+  fbInitLoweringErrors,
+  libraryGlobalsFbInitName,
+  symbolTableFbInitLookup,
+} from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import {
   makeTypeRef,
@@ -241,11 +246,34 @@ function dialectRequestFromOptions(
  * declared reachable so the test harness sees the full symbol set
  * regardless of what the source AST happens to reference.
  */
+/**
+ * `archives` with each after the archives it depends on (manifest-level
+ * `dependencies`, by name), otherwise in load order: a stable topological
+ * order, the same array order when it already is one.
+ */
+function inDependencyOrder(archives: StlibArchive[]): StlibArchive[] {
+  const byName = new Map(archives.map((a) => [a.manifest.name, a] as const));
+  const ordered: StlibArchive[] = [];
+  const seen = new Set<StlibArchive>();
+  const visit = (archive: StlibArchive): void => {
+    if (seen.has(archive)) return;
+    seen.add(archive);
+    for (const dep of archive.dependencies ?? []) {
+      const found = byName.get(dep.name);
+      if (found !== undefined) visit(found);
+    }
+    ordered.push(archive);
+  };
+  for (const archive of archives) visit(archive);
+  return ordered;
+}
+
 function collectUsedSymbols(
   ast: CompilationUnit,
   archives: StlibArchive[],
   includeEverything: boolean,
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  fbInit = false,
 ): Map<string, Set<string>> {
   const shadowed = userDeclaredNames(ast, archives);
   // When asked to include everything (test builds), short-circuit, leaving out
@@ -282,7 +310,7 @@ function collectUsedSymbols(
     }
     return all;
   }
-  return shakeLibraryChunks(ast, archives, shadowed, blocked).byLibrary;
+  return shakeLibraryChunks(ast, archives, shadowed, blocked, fbInit).byLibrary;
 }
 
 /**
@@ -407,6 +435,8 @@ function shakeLibraryChunks(
   archives: StlibArchive[],
   shadowed: Set<string>,
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  /** Keep each library's global FB_init function (libraryGlobalsFbInitName) and what it needs. */
+  fbInit = false,
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
@@ -548,6 +578,20 @@ function shakeLibraryChunks(
   };
   for (const name of referencedNames) seed(name, false);
   for (const name of variableNames) seed(name, true);
+  // A loaded library's global instances run their FB_init, used or not
+  if (fbInit) {
+    for (const archive of archives) {
+      const chunk = libraryGlobalsFbInitName(archive.manifest.name);
+      const key = `${archive.manifest.name}:${chunk}`;
+      if (
+        !reachable.has(key) &&
+        (archive.chunks ?? []).some((c) => c.name === chunk)
+      ) {
+        reachable.add(key);
+        queue.push({ library: archive.manifest.name, chunk });
+      }
+    }
+  }
 
   // Build a fast lookup from "<library>:<chunk>" → chunk object so
   // the BFS can read each chunk's pre-computed deps without rescanning.
@@ -1788,6 +1832,8 @@ function runPipeline(
     );
     const loweringErrors = [
       ...namespaceErrors,
+      // After the namespaces: `NS.F(x)` of a generic input is a bare call
+      ...lowerAnyInputs(ast, mergedOptions.libraries ?? [], iec3Rules),
       ...(dialect.features.has("vendor_operators")
         ? lowerPouOperators(ast, {
             sources: sourcesByFile,
@@ -2489,6 +2535,12 @@ export function compile(
     ...(codeResult.pouEffects !== undefined
       ? { pouEffects: codeResult.pouEffects }
       : {}),
+    ...(codeResult.fbInitBlocks !== undefined
+      ? { fbInitBlocks: codeResult.fbInitBlocks }
+      : {}),
+    ...(codeResult.fbInitGlobals !== undefined
+      ? { fbInitGlobals: codeResult.fbInitGlobals }
+      : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,
     errors: pipeline.errors,
@@ -2594,6 +2646,9 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.mergedOptions.libraryName !== undefined
+      ? { libraryName: pipeline.mergedOptions.libraryName }
+      : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
     // A declaration emitted under another C++ name faults under its own
     ...(opts.ownCppNames !== undefined || pouDisplayNames.size > 0
@@ -2623,9 +2678,11 @@ function generateCode(
     pipeline.allArchives,
     isTestBuild,
     pipeline.blockedOverrides,
+    pipeline.fbInit && pipeline.mergedOptions.emitChunkMarkers !== true,
   );
 
-  for (const archive of emittedArchives) {
+  // A library's chunks after those of the libraries it depends on
+  for (const archive of inDependencyOrder(emittedArchives)) {
     const reachable = reachableByArchive.get(archive.manifest.name);
     if (!reachable || reachable.size === 0) continue;
     codegen.addLibraryChunks(archive, reachable);
@@ -2685,7 +2742,7 @@ function fbInitCompileErrors(
   const errors: CompileError[] = [];
   fbInitLoweringErrors(
     ast,
-    (upper) => symbolTables?.lookupFunctionBlock(upper) !== undefined,
+    symbolTableFbInitLookup(symbolTables),
     (message, span) =>
       errors.push({
         message,

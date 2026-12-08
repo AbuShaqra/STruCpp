@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `4be11a7` (S20 item 92, #432); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `ea3e5fe` (S20 item 93, #434); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -379,6 +379,43 @@ This file is the summary; that file is the detail.
     IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
     tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
     named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
+  - **Item 93 merged (#434, `ea3e5fe`):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
+    FUNCTION was "Undefined type 'ANY'". Now (user 2026-12-08: the full descriptor) the input is
+    `__SYSTEM.AnyType` (`typeclass : __SYSTEM.TYPE_CLASS`, `pvalue : POINTER TO BYTE`, `diSize : DINT`) in the
+    body. `src/semantic/any-inputs.ts` (`lowerAnyInputs`, called in `index.ts` after the namespace lowering)
+    retypes the input to the STRUCT `__SYSTEM_ANYTYPE` (`TypeReference.anyConstraint` keeps the generic name),
+    wraps each argument bound to one in the internal call `__SYSTEM_ANY_ARGUMENT` (`anyArgument`), rewrites
+    `__SYSTEM.TYPE_CLASS.M` to the typed literal, and adds the two TYPEs (`systemType`) only to a unit that uses
+    them; codegen never emits them, their C++ is `src/runtime/include/iec_any.hpp` (included by
+    `iec_std_lib.hpp`). The checker (`inferAnyArgument`) checks the class (`Argument 'r' of 'F' expects ANY_REAL,
+    got INT`) and sets the type class; codegen emits `strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, I)`.
+    **User 2026-12-08:** only a variable is passed; a constant, expression or call result is an error in every
+    mode, as in TwinCAT. `p := v.pvalue` into any POINTER TO is accepted (`isDescriptorAddressStore`). A
+    descriptor is passed on to an `ANY` input. Review fixes (four reviews): a named constant (VAR /
+    VAR_GLOBAL CONSTANT, a VAR_EXTERNAL bound to one with or without CONSTANT, a library's via
+    `VarDeclaration.libraryConstant`), an enumeration value and a PROPERTY (`namesProperty(…, true)`: also
+    through a REFERENCE TO, of a FUNCTION result, of a library FB, bare or not (`libraryFbHasProperty`), and
+    bare inside the FB where it hides a global of its name)
+    are refused in every mode, since the callee can write through `pvalue`; the POU's own result takes its
+    declared type through members, elements and `^` (`F(F_S.a)`, `F(F_P^)`); an unknown type is an error,
+    recorded in `TypeChecker.followUpErrors` and dropped by the analyzer (`dropFollowUpErrors`) only beside an
+    error at the same place or the `Undefined type` on the line declaring its root's type; codegen throws
+    rather than emit `TYPE_NONE`. Libraries: the manifest keeps the generic type with
+    `anyInput: true` (no `__SYSTEM` types, no chunk edge), and such an archive is `formatVersion` 3 (older
+    loaders accept 1 or 2); the loader types the input `__SYSTEM_ANYTYPE`.
+    `iec-3` itself refuses a generic type in a user POU (an iec-3-only rule, profiles extending it accept it);
+    a library's generic input is still callable there. TYPE_CLASS values 0..38 are CODESYS's documented
+    `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
+    TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
+    `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
+    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
+    arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
+    has no C++ operator. **Found, pre-existing, not fixed here (queued as its own item):** a `VAR_EXTERNAL gc
+    : INT` without CONSTANT bound to a `VAR_GLOBAL CONSTANT gc` accepts `gc := 3` (no error; the external
+    symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
+    ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
+    categories; Beckhoff lists ANY_BIT without BOOL).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
@@ -478,7 +515,7 @@ This file is the summary; that file is the detail.
     unless the feature library_namespaces is on. Rename it in one of them, or load only one`; the CLI adds, for a
     library it loaded from the bundled folder, `'oscat-basic' is added by default from the bundled libraries:
     --no-default-libs leaves all of them out (add back those you need with -L <folder>)` (`withDefaultLibraryNotes`
-    in `src/node/cli.ts`; no flag drops oscat-basic alone, none added; it declares 564 names). With the feature on,
+    in `src/node/cli.ts`; no flag drops oscat-basic alone, and none is to be added: user 2026-12-08; it declares 564 names). With the feature on,
     the need-based rule stays (a program needing both is built since item 92, below), and a `--test` build now
     applies it too: per C++ name in two libraries it keeps the
     chunk the program needs, else the first loaded, and drops the rest with their dependents
@@ -922,6 +959,55 @@ This file is the summary; that file is the detail.
     `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
     to model a pre-87 archive. **Left:** CONSTANT bounds past 2^53 and typed-literal bounds are item 89. An in-range
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
+  - **Item 97 (fixed on `bugfix/s20-library-fb-init`, not merged; development merged in at `93fca9cc`):** an
+    instance of a library FUNCTION_BLOCK skipped its FB_init work (no-input FB_init setting 7 gave 0;
+    `inst : FB_Q(s := 3)` storing `s * 100` gave 0): `FbInitPlan` indexed only the unit's own blocks. A library
+    built with `fb_init` now records per block `fbInit: true` / `fbInitMembers: true` and per own global
+    `fbInit: true` (optional fields, no format bump, absent elsewhere). `FbInitPlan` takes a
+    `LibraryFbInitLookup` (`{ block, type }`: `symbolTableFbInitLookup`, codegen's `libraryFbInitBlocks` /
+    `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
+    archive leaves out, so `chainFbs` follows unit and library chains and `storedInstance` follows library
+    ARRAY TYPEs. Runs: own FB_init, members with init args, bases across libraries, nested library blocks,
+    arrays, program and library globals, program-FB members/bases, `--test`. A library's own global
+    instances run from a function `__FB_INIT_GLOBALS_<LIB>()` in a chunk of its own (`libraryGlobalsFbInitName`,
+    deps on its globals and what their FB_init reads); with `fb_init` on, the program's tree-shake always keeps
+    it and `__fb_init_segment2` calls each, libraries in dependency order, before the program's own, so an init
+    argument may name a later global and an unnamed global still runs (second review, per-global lambdas dropped). Init args on a
+    library FB are checked at analysis, messages use the declared input spelling. Refused like program blocks:
+    VAR_TEMP, FUNCTION-local, held in a STRUCT (a library STRUCT too). A global initial value reading a library
+    instance before its FB_init: warning, error under `--strict`/iec-3 (program blocks: error, unchanged). An
+    archive without the records (or without `methods`/`locals`, i.e. built before #50 `3997211c`) whose block
+    may have work is a compile error where an instance needs it ("... cannot run: the library does not record
+    ...; rebuild the library with this compiler and the feature fb_init"); a by-value FUNCTION/METHOD VAR_INPUT
+    is exempt; an old library's global instance with work is a codegen error where the program emits it
+    (named as the manifest stores it, upper-cased: no declared spelling is recorded). A program global
+    (top level, CONFIGURATION, RESOURCE) whose creation reads a library global with recorded FB_init (initial
+    value, or member/field defaults of its FB/STRUCT type) is an error, as in a program build
+    (`creationFbInitReads`, fb-init.ts). ADR/REF= are not reads; a POINTER TO / REFERENCE TO type (root, member,
+    array element) creates no instance and is not followed; library-base members hide the global; a library
+    block's or TYPE's reads come from its archive (`fbInitReads`, optional, on the FB entry and any type entry:
+    STRUCT, alias, ARRAY; written only when non-empty); a STRUCT's EXTENDS base and an alias are followed. Limits:
+    reads through called code are not followed; an archive built before `fbInitReads` (only earlier commits of
+    this unmerged branch) counts as reading nothing, no warning; a library STRUCT is walked both through its
+    fields (types, from the manifest) and its recorded reads, which only counts each read once because the
+    manifest drops field initial values. Library chunks are
+    emitted in dependency order (`inDependencyOrder`, index.ts; stable, load order otherwise): this fixes
+    **item 99's third case** (libraries loaded in reverse dependency order, "'FB_D' does not name a type").
+    `libraryGlobalsFbInitName` escapes a non-alphanumeric character as `_x<hex>_` (injective). libs/ byte-identical; corpus 165 files ×
+    default/strict/iec3/+fb_init: 0 diffs vs `93fca9cc`; 73 targeted test files pass (third review; one run lost
+    15 files to a full disk, re-run green). Tests
+    `tests/semantic/s20-library-fb-init.test.ts`, `tests/backend/s20-library-fb-init-codegen.test.ts`,
+    `tests/integration/s20-library-fb-init-e2e.test.ts` (fixtures `tests/support/library-fb-init.ts`);
+    `tests/cli/cli-fb-init.test.ts` and item 92's `s20-two-library-same-name-e2e` (now asserts 300) updated.
+    **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; an
+    old archive's ARRAY global of a block is not detected (the global entry names only an inline array type);
+    some variable names show upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing
+    refusals, cause not traced; a global's initial value reading a library instance whose FB_init never writes
+    what it reads still warns (an error under `--strict`/iec-3; accepted by the coordinator); CONFIGURATION
+    globals cannot hold FBs (unchanged). **Found, pre-existing (fail with `fb_init` off too; queued, not
+    fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
+    type"); a program global initialised from a library global gives "'LG1' was not declared" (with
+    `fb_init` on, one reading a library global with FB_init work is now refused instead).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s
@@ -1117,6 +1203,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
   at a time per worktree; use a second worktree for a parallel run.
+- **A shared disk fills up under parallel gates.** On 2026-12-08 the item 97 targeted run lost 15 g++ files to
+  "No space left on device" (73 MB free while another gate ran; 8.6 GB minutes later). Before calling a g++ failure
+  real, grep the log for `No space left` and check `df -h /`; re-run only the failed files.
 - **`pkill -f vitest` kills every worktree's run.** Stopping a stale suite that way on 2026-12-06 also killed item
   20's coverage gate in another worktree, costing a full rerun. Stop a run by its own task or PID.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's

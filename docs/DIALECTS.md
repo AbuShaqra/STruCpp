@@ -323,6 +323,12 @@ without `--strict` (a vendor profile), every such literal is accepted as before.
 the same way under `--dialect iec-3` and under `--strict`, its declarations (STRING lengths, ARRAY bounds)
 included.
 
+**Generic inputs.** A generic type (`ANY`, `ANY_<type>`) written in a user POU is an error under
+`--dialect iec-3`, where it types only the standard functions' inputs: `Generic type 'ANY_NUM' in VAR_INPUT
+'v' of FUNCTION 'F_I' is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`.
+A library FUNCTION's generic input is called as a standard function's is. With no dialect flag and under a
+profile that extends `iec-3`, a FUNCTION's generic input is accepted ([Generic inputs](#generic-inputs)).
+
 **Addresses and argument types.** Under `--dialect iec-3`, and under `--strict` in any dialect, a few stores
 that build in C++ but lose or misread a value are errors; with no dialect flag and under a profile that extends
 `iec-3` they are warnings. A REF_TO (or POINTER TO) value assigned to an integer narrower than an address
@@ -760,12 +766,46 @@ END_PROGRAM
   FB_init work (an FB_init in it or in a member) when it is local to a FUNCTION or METHOD (`FB_init of
   'L' is not supported yet: it is local to FUNCTION 'F_X'`), in VAR_TEMP (`... it is in VAR_TEMP`), held
   in a STRUCT (`... it is held in STRUCT 'ST_S'`, also for init arguments on a STRUCT field: `... it is a
-  field of STRUCT 'ST_S'`), and init arguments on a library FB, whose FB_init is not known (`FB_init of
-  'T' is not supported yet: 'TON' comes from a library`). `__NEW` does not run FB_init. A CONFIGURATION
-  `VAR_GLOBAL` cannot hold a FUNCTION_BLOCK, as before.
+  field of STRUCT 'ST_S'`). `__NEW` does not run FB_init. A CONFIGURATION `VAR_GLOBAL` cannot hold a
+  FUNCTION_BLOCK, as before.
+- **Library FUNCTION_BLOCKs.** An instance of a library block runs the same work as the same block
+  declared in the program, in the same order: its chain's FB_init (bases in other libraries included),
+  its members' FB_init with their init arguments (the library's `__fb_init_members`), per element of an
+  array (a library ARRAY TYPE of blocks included), as a global, as a member of a program FB, and in a
+  `--test` SETUP or TEST. A library STRUCT holding a block with work is refused as a program one is.
+  Init arguments on it are checked against its chain's FB_init inputs as for a program block (`'TON' has
+  no FB_init method to take init arguments` for one without; inputs named as declared). A library built
+  with the feature records which blocks have work (manifest `fbInit`, `fbInitMembers`) and which of its
+  own `VAR_GLOBAL` instances run FB_init (global `fbInit`; absent on the others, so other archives are
+  unchanged). A library's own global instances run their FB_init in the program's start-up, with
+  the program's global instances: once every global exists, the libraries' first (a library after
+  those it depends on, each in declaration order), then the program's; so an init argument may name
+  a later global. A library's global instance runs its FB_init even where the program does not name
+  it, and only with the feature on in the program. A global of the program (top level, CONFIGURATION
+  or RESOURCE) whose creation reads such a library global, in its initial value or in the initial
+  values of the members and fields of its type, through a STRUCT's base and an alias (a library
+  block's or TYPE's as its archive records them, manifest `fbInitReads`), is refused; `ADR(lg)` and `REF= lg` read nothing, a
+  POINTER TO or REFERENCE TO creates no instance, and a member, one inherited from a library base
+  included, hides the global: `The initial value of global 'cg' reads
+  'LG1' before its FB_init runs (after the globals of the program are created); assign 'cg' in a
+  program instead`. A global's initial value that reads a library instance before its
+  FB_init is a warning (an error under `--strict` and iec-3), since what the library's FB_init changes
+  is not known; for a program block it stays an error. An archive without that record (an older
+  compiler, or built with the feature off) whose block has a METHOD FB_init, or members with work, or
+  that lists no `methods` or `locals` for a block, is refused by compile where an instance needs it
+  (`FB_init of 'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the
+  library with this compiler and the feature fb_init`), and so is such a library's own global instance
+  (`FB_init of the global 'LG' of library 'L1' cannot run: ...`, where the program emits it; the name
+  as the archive records it, upper-cased). A FUNCTION's or METHOD's by-value
+  VAR_INPUT of such a block is a copy and is not refused. With the feature off in the program, no
+  FB_init runs, library ones included.
 - In the generated C++, the global instances' work runs once, right after the globals of their storage
   segment are created (`__fb_init_segment2`, and `__fb_init_segment3` for globals created after a
-  PROGRAM instance they use), before any later global; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's
+  PROGRAM instance they use), before any later global; `__fb_init_segment2` first calls each
+  library's `__FB_INIT_GLOBALS_<LIB>()` (a character of the library's name other than a letter or
+  digit written `_x<hex>_`), which the library's archive holds as a chunk of its own that the
+  program always keeps with the feature on. Library code is emitted with each library after the
+  libraries it depends on, whatever order they are loaded in; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's
   FB_init inputs, called with the values the instance's FB_init then receives; each level
   of the chain is called non-virtually (`x.FB_B0::FB_INIT(false, false, ...)`). Code without FB_init and
   init arguments generates the same C++ as before.
@@ -1034,6 +1074,73 @@ END_FUNCTION
   parenthesis (`RETURN (a) OR b;`): the condition is the one parenthesised expression.
 - In a `--test` file, `RETURN (cond);` follows the dialect flags of the run, as conditional pragmas do: it is
   refused without the feature, and with it a TEST ends there (passing) when `cond` holds.
+
+## Generic inputs
+
+TwinCAT and CODESYS let a user FUNCTION declare an input of a generic type, `ANY` or `ANY_<type>`. This
+compiler accepts `ANY`, `ANY_ELEMENTARY`, `ANY_MAGNITUDE`, `ANY_NUM`, `ANY_REAL`, `ANY_INT`, `ANY_BIT`,
+`ANY_STRING` and `ANY_DATE` (the classes the standard functions use) as the type of a `VAR_INPUT` of a
+FUNCTION, in the sources and in a library. It needs no feature: it is accepted with no dialect flag and
+under every profile that extends `iec-3`, and refused under the built-in `iec-3` itself (see
+[Rules of the iec-3 profile itself](#rules-of-the-iec-3-profile-itself)).
+
+```iecst
+FUNCTION F_Size : DINT
+VAR_INPUT v : ANY_NUM; END_VAR
+VAR pi : POINTER TO INT; END_VAR
+IF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_INT THEN
+  pi := v.pvalue;
+  F_Size := pi^;
+END_IF;
+END_FUNCTION
+```
+
+- In the body the input is the descriptor `__SYSTEM.AnyType`: `typeclass : __SYSTEM.TYPE_CLASS`, `pvalue :
+  POINTER TO BYTE` (the argument's address) and `diSize : DINT` (its size in bytes, as `SIZEOF` gives it:
+  `n + 1` for a `STRING(n)`). `pvalue` may be stored into a `POINTER TO` of any type (`ps := v.pvalue` with
+  `ps : POINTER TO STRING`). A write through it changes the argument.
+- `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`), with
+  CODESYS's values: `TYPE_BOOL` 0, `TYPE_BIT` 1, `TYPE_BYTE` 2, `TYPE_WORD` 3, `TYPE_DWORD` 4, `TYPE_LWORD`
+  5, `TYPE_SINT` 6, `TYPE_INT` 7, `TYPE_DINT` 8, `TYPE_LINT` 9, `TYPE_USINT` 10, `TYPE_UINT` 11,
+  `TYPE_UDINT` 12, `TYPE_ULINT` 13, `TYPE_REAL` 14, `TYPE_LREAL` 15, `TYPE_STRING` 16, `TYPE_WSTRING` 17,
+  `TYPE_TIME` 18, `TYPE_DATE` 19, `TYPE_DATEANDTIME` 20, `TYPE_TIMEOFDAY` 21, then `TYPE_POINTER` 22 to
+  `TYPE_BITCONST` 38 in CODESYS's order (`TYPE_LTIME` is 37), and `TYPE_UXINT` 39, `TYPE_XWORD` 40,
+  `TYPE_XINT` 41, `TYPE_LDATE` 46, `TYPE_LDATEANDTIME` 47, `TYPE_LTIMEOFDAY` 48. An `__XWORD` (`XWORD`,
+  `PVOID`) is `TYPE_XWORD`; the other platform types are their 64-bit types.
+- A call passes the argument's descriptor. The argument must be in the input's class (`Argument 'r' of
+  'F_Gen' expects ANY_REAL, got INT`) and an elementary value: an enumeration, a STRUCT, an ARRAY, a
+  function block, a pointer and a CHAR or WCHAR are refused. TwinCAT also passes a pointer, a STRUCT, an
+  ARRAY or a function block to an `ANY` input (`TYPE_POINTER`, `TYPE_USERDEF`, ...); this compiler accepts
+  only an elementary variable. A descriptor (an ANY input of the caller) is passed on as it is to an `ANY`
+  input, and refused for a narrower one.
+- Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
+  and CODESYS. A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
+  `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
+  variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
+  as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO` or a pointer, of a FUNCTION's result,
+  of a library FB, and one a block inherits from a library FB named bare, which inside the block hides a global
+  of its name), read through its getter, is no variable either.
+- A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
+  a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL`, with or without `CONSTANT`), a library's constant
+  and an enumeration value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
+  through which the callee can write; a constant is refused`).
+- The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
+  `FUNCTION F_Self : REAL` is `TYPE_REAL`), also through a member, an element or a dereference (`F(F_S.a)`,
+  `F(F_P^)`); a pointer or ARRAY result itself is refused as such. An argument whose type is not known is an
+  error, never a descriptor of no class. It is left out only beside another error at the same place
+  (`Undeclared variable 'x'`) or the `Undefined type` error of the declaration its variable's type comes from
+  (`x : NoSuch`, `q : POINTER TO NoSuch`).
+- Not refused: the target of a pointer to a constant (`p := ADR(kc); F(p^)`), since `ADR` of a constant is
+  accepted.
+- A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of
+  FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT, VAR_IN_OUT or local, a
+  FUNCTION's result, a `POINTER TO ANY`, a STRUCT field, a global, and every input of a FUNCTION_BLOCK, a
+  METHOD or a PROGRAM. A TYPE named like a generic type wins.
+- A library records the input with its generic type and `anyInput`, and its archive is `formatVersion` 3,
+  which an older compiler refuses; a program calls it as it calls a FUNCTION of the sources, under `iec-3`
+  too (as a standard function's generic input). The two `__SYSTEM` types are declared by the runtime
+  (`iec_any.hpp`), not by the program or the library.
+- Not supported: a call from a `--test` file to such a FUNCTION.
 
 ## Platform types
 

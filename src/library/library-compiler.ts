@@ -247,6 +247,18 @@ function writtenStringLengths(typeRef: TypeReference): {
   };
 }
 
+/** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
+function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
+  return ast.types.filter((t) => t.systemType !== true);
+}
+
+/** Whether a FUNCTION of the library takes an ANY/ANY_<type> input. */
+function hasAnyInput(manifest: LibraryManifest): boolean {
+  return manifest.functions.some((f) =>
+    f.parameters.some((p) => p.anyInput === true),
+  );
+}
+
 /**
  * The reference levels and inline-array shape of a FUNCTION parameter that is
  * not a plain by-reference REFERENCE TO, for the manifest.
@@ -308,10 +320,13 @@ export function functionParameterEntry(
     decl.type.referenceKind === "reference_to" &&
     (decl.type.referenceChain?.length ?? 1) === 1 &&
     decl.type.arrayDimensions === undefined;
+  // An ANY input keeps its generic type; the consumer builds the descriptor
+  const generic = decl.type.anyConstraint;
   return {
     name,
-    type: decl.type.name,
+    type: generic ?? decl.type.name,
     direction,
+    ...(generic !== undefined ? { anyInput: true as const } : {}),
     ...parameterStringLengths(direction, decl.type),
     // Present ⇒ optional input (default supplied); absent ⇒
     // mandatory. Preserved from user ST and CODESYS-imported ST.
@@ -1117,6 +1132,7 @@ export function compileLibrary(
     // they're persisted, so downstream consumers (legacy and
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
+    libraryName: options.name,
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -1251,6 +1267,7 @@ export function compileLibrary(
     emitted.ast,
     options.name,
     options.dependencies ?? [],
+    emitted.fbInitGlobals,
   );
 
   const declaredParameterName = (name: string): string =>
@@ -1324,6 +1341,7 @@ export function compileLibrary(
               // state that makes them mean anything.
               properties: fb.properties.map(serializeProperty),
               ...serializeTemps(fb),
+              ...fbInitFields(result.fbInitBlocks, fb.name),
               ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
               ...(fb.implements !== undefined && fb.implements.length > 0
                 ? { implements: [...fb.implements] }
@@ -1346,7 +1364,7 @@ export function compileLibrary(
       ...nativeEntries.functionBlocks,
     ],
     types: [
-      ...ast.types.map((t) => {
+      ...libraryOwnTypes(ast).map((t) => {
         const kind: "struct" | "union" | "enum" | "alias" =
           t.definition.kind === "StructDefinition"
             ? t.definition.isUnion === true
@@ -1356,6 +1374,9 @@ export function compileLibrary(
               ? "enum"
               : "alias";
         const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+        // What creating one reads of the globals with FB_init work (fbInitReads)
+        const reads = result.fbInitBlocks?.get(t.name.toUpperCase())?.reads;
+        if (reads !== undefined) entry.fbInitReads = [...reads];
         // Export struct (and UNION) member fields so consumers can type
         // `x.field` access on a dependency struct.
         if (t.definition.kind === "StructDefinition") {
@@ -1515,6 +1536,9 @@ export function compileLibrary(
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
               ...(value !== undefined ? { value } : {}),
+              ...(result.fbInitGlobals?.has(name.toUpperCase()) === true
+                ? { fbInit: true as const }
+                : {}),
             },
             catByName,
           );
@@ -1661,6 +1685,19 @@ function toLibraryError(e: CompileError): LibraryCompileError {
  * @param options - Library metadata and compilation options
  * @returns The compiled `.stlib` archive result
  */
+/** The manifest's `fbInit`/`fbInitMembers` of FUNCTION_BLOCK `name`, from the compile's FB_init plan. */
+function fbInitFields(
+  blocks: CompileResult["fbInitBlocks"],
+  name: string,
+): Pick<LibraryFBEntry, "fbInit" | "fbInitMembers" | "fbInitReads"> {
+  const block = blocks?.get(name.toUpperCase());
+  return {
+    ...(block?.method === true ? { fbInit: true as const } : {}),
+    ...(block?.members === true ? { fbInitMembers: true as const } : {}),
+    ...(block?.reads !== undefined ? { fbInitReads: [...block.reads] } : {}),
+  };
+}
+
 /** The `effects` of a manifest entry from the compile's analysis of `key`. */
 function recordedEffects(
   effects: CompileResult["pouEffects"],
@@ -1732,8 +1769,13 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    // Version 2 makes an older compiler refuse globals it would misname
-    formatVersion: libraryGlobalCppNames([{ manifest }]).size > 0 ? 2 : 1,
+    // Version 3 makes an older compiler refuse ANY inputs it would call
+    // with a plain value; version 2, globals it would misname
+    formatVersion: hasAnyInput(manifest)
+      ? 3
+      : libraryGlobalCppNames([{ manifest }]).size > 0
+        ? 2
+        : 1,
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: (options.dependencies ?? []).map((d) => ({

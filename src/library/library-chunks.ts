@@ -15,6 +15,7 @@
  */
 
 import { walkAST } from "../ast-utils.js";
+import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type { ASTNode, CompilationUnit } from "../frontend/ast.js";
 import type {
   LibraryChunk,
@@ -142,7 +143,8 @@ function buildSymbolOwnership(
   }
 
   // Own AST: every top-level decl is owned by this library
-  for (const t of ast.types)
+  // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
+  for (const t of ast.types.filter((d) => d.systemType !== true))
     ownership.set(t.name.toUpperCase(), ownLibraryName);
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))
@@ -262,8 +264,23 @@ function computeChunkDeps(
   name: string,
   ast: CompilationUnit,
   ownership: Map<string, string>,
+  /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
+  fbInitGlobals?: ReadonlySet<string>,
 ): LibraryChunkDep[] {
   const referenced = new Set<string>();
+
+  // The library's global FB_init function: its globals and what their FB_init reads
+  if (fbInitGlobals !== undefined) {
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        if (!decl.names.some((n) => fbInitGlobals.has(n.toUpperCase()))) {
+          continue;
+        }
+        for (const n of decl.names) referenced.add(n.toUpperCase());
+        collectReferencedNames(decl as unknown as ASTNode, referenced);
+      }
+    }
+  }
 
   switch (kind) {
     case "function": {
@@ -353,6 +370,8 @@ export function buildChunks(
   ast: CompilationUnit,
   ownLibraryName: string,
   dependencies: StlibArchive[],
+  /** The upper-case globals whose FB_init the library's global FB_init function runs. */
+  fbInitGlobals?: ReadonlySet<string>,
 ): { chunks: LibraryChunk[]; cleanHeader: string; cleanCpp: string } {
   const headerExtraction = extractChunkSlices(headerCode, lineEnding);
   const cppExtraction = extractChunkSlices(cppCode, lineEnding);
@@ -394,7 +413,15 @@ export function buildChunks(
       kind: slice.kind,
       header: headerSlice?.text ?? "",
       cpp: cppSlice?.text ?? "",
-      deps: computeChunkDeps(slice.kind, slice.name, ast, ownership),
+      deps: computeChunkDeps(
+        slice.kind,
+        slice.name,
+        ast,
+        ownership,
+        slice.name === libraryGlobalsFbInitName(ownLibraryName)
+          ? fbInitGlobals
+          : undefined,
+      ),
     });
   }
 

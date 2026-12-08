@@ -24,7 +24,6 @@ import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
 import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
-import { FbInitPlan } from "../semantic/fb-init.js";
 import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
 import { programsReachedByName } from "../semantic/program-access.js";
@@ -201,7 +200,7 @@ export class TestCodeGenerator extends CodeGenerator {
     this.ast = ast;
     this.methodRenaming = undefined;
     // generate() is not run for a test main, so build the plan here.
-    this.fbInitPlan = this.fbInitEnabled ? new FbInitPlan(ast) : undefined;
+    this.fbInitPlan = this.fbInitEnabled ? this.newFbInitPlan(ast) : undefined;
     // Interfaces first — needed for FB interface method name resolution
     for (const iface of ast.interfaces) {
       this.knownInterfaceTypes.add(iface.name.toUpperCase());

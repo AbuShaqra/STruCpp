@@ -40,6 +40,7 @@ import type {
 import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
+import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
 import { libraryMethodDeclarations } from "./library-methods.js";
 
@@ -183,7 +184,7 @@ function isReferenceKind(
  * the walk reads as "opaque library type": an alias points at its base, and a
  * struct without exported fields genuinely has nothing to descend into.
  */
-function buildLibraryTypeDefinition(
+export function buildLibraryTypeDefinition(
   t: LibraryTypeEntry,
   stringDefaultLength?: number,
 ): StructDefinition | EnumDefinition | ArrayDefinition | TypeReference {
@@ -686,7 +687,8 @@ export function registerLibrarySymbols(
         const sym = makeVarSymbol(
           {
             name: p.name,
-            type: p.type,
+            // An ANY input is the descriptor in the callee (any-inputs.ts)
+            type: p.anyInput === true ? ANY_TYPE_NAME : p.type,
             ...(p.referenceKind ? { referenceKind: p.referenceKind } : {}),
             // Older archives have none of these but a recovered `referenceChain`.
             ...parameterShapeOf(p),
@@ -813,6 +815,9 @@ export function registerLibrarySymbols(
             : {}),
         },
         resolvedType,
+        ...(Array.isArray(t.fbInitReads)
+          ? { fbInitReads: [...t.fbInitReads] }
+          : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -905,6 +910,19 @@ export function registerLibrarySymbols(
           ? { libraryMethodNames: fb.methods.map((m) => m.name) }
           : {}),
         libraryMethods: lazyLibraryMethods(fb, manifest.stringDefaultLength),
+        ...(fb.fbInit === true ? { fbInit: true as const } : {}),
+        ...(fb.fbInitMembers === true ? { fbInitMembers: true as const } : {}),
+        ...(Array.isArray(fb.fbInitReads)
+          ? { fbInitReads: [...fb.fbInitReads] }
+          : {}),
+        ...((fb.methods ?? []).some((m) => m.name.toUpperCase() === "FB_INIT")
+          ? { fbInitMethod: true as const }
+          : {}),
+        // A C++ or Python body (`implementation`) has no ST start-up work
+        ...(fb.implementation === undefined &&
+        (!Array.isArray(fb.methods) || !Array.isArray(fb.locals))
+          ? { fbInitUnknown: true as const }
+          : {}),
         ...(manifest.stringLengthsRecorded
           ? { stringLengthsRecorded: true as const }
           : {}),
@@ -959,6 +977,7 @@ export function registerLibrarySymbols(
           sourceSpan: createDefaultSourceSpan(),
           names: [g.name],
           type: globalType,
+          ...(g.constant === true ? { libraryConstant: true as const } : {}),
           // An integer constant's recorded value
           ...(g.constant === true &&
           typeof g.value === "number" &&
@@ -980,6 +999,7 @@ export function registerLibrarySymbols(
         isExternal: false,
         isGlobal: true,
         isRetain: false,
+        ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -1379,9 +1399,13 @@ export function loadStlibArchive(json: unknown): StlibArchive {
   const obj = json as Record<string, unknown>;
 
   // Validate formatVersion
-  if (obj.formatVersion !== 1 && obj.formatVersion !== 2) {
+  if (
+    obj.formatVersion !== 1 &&
+    obj.formatVersion !== 2 &&
+    obj.formatVersion !== 3
+  ) {
     throw new LibraryManifestError(
-      "Invalid stlib archive: 'formatVersion' must be 1 or 2",
+      "Invalid stlib archive: 'formatVersion' must be 1, 2 or 3",
     );
   }
   const formatVersion = obj.formatVersion;

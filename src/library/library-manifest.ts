@@ -90,6 +90,9 @@ export interface LibraryFunctionEntry {
     /** Length of a STRING / WSTRING array element declared with one, an
      *  ARRAY[*] parameter's included. Absent in older archives. */
     elementMaxLength?: number | string;
+    /** An input declared `ANY` or `ANY_<type>` (its `type`): the function
+     *  takes a `__SYSTEM.AnyType` descriptor of the argument. */
+    anyInput?: true;
   }>;
   /** Set by the loader on an older archive's function whose C++ prototype
    *  gave every parameter's shape and STRING length; never written. */
@@ -287,6 +290,26 @@ export interface LibraryFBEntry {
    * and, with `temps` and `extends`, knows every member of the block.
    */
   properties?: LibraryPropertyEntry[];
+  /**
+   * Its own METHOD FB_init is its start-up FB_init (the library was compiled
+   * with the feature fb_init): a consumer calls it on each instance, after
+   * the FB_init of its bases. Optional, no format bump: absent on a block
+   * without one and on an older archive.
+   */
+  fbInit?: true;
+  /**
+   * Its C++ class defines `__fb_init_members`, which runs the FB_init of its
+   * members; its parameters are the FB_init inputs of its chain, base first
+   * (fb-init.ts `fbInitInputs`). Optional, like {@link fbInit}.
+   */
+  fbInitMembers?: true;
+  /**
+   * The global instances with FB_init work (upper-case names, this library's
+   * or a dependency's) that creating an instance reads, through its members'
+   * initial values, before their FB_init runs. Optional, like {@link fbInit}:
+   * absent when there is none.
+   */
+  fbInitReads?: string[];
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -335,6 +358,8 @@ export interface LibraryTypeEntry {
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
+  /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
+  fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
    *  elementary type, not of an ARRAY, POINTER TO or REF_TO, and for a
    *  subrange; absent in older archives. */
@@ -434,6 +459,13 @@ export interface LibraryGlobalEntry {
    * in older archives and for any other global.
    */
   value?: number;
+  /**
+   * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
+   * runs its FB_init work (the library was compiled with the feature
+   * fb_init). Optional, no format bump: absent on a global without such work
+   * and on an older archive.
+   */
+  fbInit?: true;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }
@@ -608,9 +640,10 @@ export interface StlibArchive {
    * Format version for forward compatibility: 2 when a global's `cppName`
    * differs from the one older compilers derive (`Sqrt` as `Sqrt__` beside a
    * global `Sqrt_`), so that they refuse the archive instead of misreading it;
-   * 1 otherwise.
+   * 3 when a function takes an `ANY`/`ANY_<type>` input (`anyInput`), which
+   * older compilers would call with a plain value; 1 otherwise.
    */
-  formatVersion: 1 | 2;
+  formatVersion: 1 | 2 | 3;
   /** Library metadata (function/FB/type signatures for symbol registration) */
   manifest: LibraryManifest;
   /** Per-symbol chunks. One entry per top-level declaration emitted
