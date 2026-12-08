@@ -21159,7 +21159,7 @@ export class TypeChecker {
     if (this.refusedSelections.has(unparenthesized(value))) return true;
     // A constant 0 (`1 - 1`) is NULL too.
     if (this.foldIntegerConstant(value, scope, 0) === 0n) return false;
-    let integer = this.integerValueBase(value, scope);
+    let integer = this.storedIntegerBase(value, scope);
     if (integer === undefined && value.kind === "VariableExpression") {
       // An alias of REFERENCE TO an integer is used as its referent
       const declared = this.declaredReferenceShape(value, scope);
@@ -21274,7 +21274,7 @@ export class TypeChecker {
     const difference = this.isAddressDifference(value);
     const integer = difference
       ? undefined
-      : this.integerValueBase(value, scope);
+      : this.storedIntegerBase(value, scope);
     if (!difference && integer === undefined) return false;
     const span = value.sourceSpan;
     // A 64-bit integer may hold an address: no narrowing to the target type.
@@ -21366,6 +21366,42 @@ export class TypeChecker {
     );
     return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
+      : undefined;
+  }
+
+  /**
+   * integerValueBase, or for `TO_LWORD(p) + 4`, `ABS(i) - 1` (arithmetic over
+   * integer function results) the arithmetic's integer type, so a store into a
+   * POINTER TO or REF_TO checks it as `lw + 4`. Undefined otherwise.
+   */
+  private storedIntegerBase(
+    value: Expression,
+    scope: Scope,
+  ): string | undefined {
+    const base = this.integerValueBase(value, scope);
+    if (base !== undefined || this.isAddressArgument(value, scope)) {
+      return base;
+    }
+    const operand = (e: Expression): boolean => {
+      const v = unparenthesized(e);
+      if (v.kind === "BinaryExpression") {
+        return (
+          ["+", "-", "*", "/", "MOD"].includes(v.operator) &&
+          operand(v.left) &&
+          operand(v.right)
+        );
+      }
+      return this.integerValueBase(e, scope) !== undefined;
+    };
+    const v = unparenthesized(value);
+    if (v.kind !== "BinaryExpression" || !operand(v)) return undefined;
+    const t = value.resolvedType;
+    if (t?.typeKind !== "elementary") return undefined;
+    const name = canonicalElementaryName(
+      this.aliasBase((t as ElementaryType).name),
+    );
+    return INTEGER_STORAGE[name] !== undefined || XWORD_NAMES.includes(name)
+      ? name
       : undefined;
   }
 
