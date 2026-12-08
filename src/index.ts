@@ -83,7 +83,19 @@ import {
   markImplicitParameters,
 } from "./semantic/implicit-parameters.js";
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
-import { lowerLibraryNamespaces } from "./semantic/library-namespaces.js";
+import {
+  libraryStNamespace,
+  lowerLibraryNamespaces,
+} from "./semantic/library-namespaces.js";
+import {
+  addClashRename,
+  clashRenameRefusal,
+  clashRenameTakenBy,
+  clashRenamedName,
+  declaredSpelling,
+  renameClashingDeclarations,
+  type ClashRenames,
+} from "./library/clash-renames.js";
 import {
   applyTypeDefaults,
   type ArrayShape,
@@ -111,6 +123,7 @@ import {
 } from "./backend/pou-naming.js";
 import { withGlobalCppNames } from "./backend/global-naming.js";
 import type { LibraryChunk, StlibArchive } from "./library/library-manifest.js";
+import { STD_FUNCTIONS_LIBRARY } from "./library/library-manifest.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
   iec3IdentifierErrors,
@@ -647,6 +660,99 @@ function cppNameClashes(
     .map(([cppName, decls]) => ({ cppName, decls }));
 }
 
+/** A library-wide error, at no source position. */
+function libraryError(message: string): CompileError {
+  return { message, line: 0, column: 0, severity: "error" };
+}
+
+/**
+ * Rename each declaration of a name the program needs from more than one
+ * library, but the first library's, in `archives` (replaced in place) and
+ * record it in `renames`. Errors for a rename that cannot be made; a clash
+ * left is reported by {@link libraryShadowErrors}.
+ *
+ * It runs after analysis, which stays valid: a declaration renamed here is
+ * never the first library's, which is the one a bare name resolves to (the
+ * symbol table keeps the first library's symbol of a name), and the program
+ * does not name it qualified (that was renamed in the lowering). Only library
+ * chunks reach it, and they are what is renamed.
+ */
+function renameNeededClashes(
+  ast: CompilationUnit,
+  archives: StlibArchive[],
+  blocked: ReadonlyMap<string, OverrideMismatch>,
+  renames: ClashRenames,
+): CompileError[] {
+  // A rename can make a renamed chunk's dependencies needed: a few rounds
+  for (let round = 0; round < 8; round++) {
+    const shake = shakeLibraryChunks(
+      ast,
+      archives,
+      userDeclaredNames(ast, archives),
+      blocked,
+    );
+    const more: ClashRenames = new Map();
+    for (const clash of shake.clashes) {
+      if (clash.declared !== undefined) continue;
+      const first = archives.find((a) =>
+        (a.chunks ?? []).some((c) => c.name.toUpperCase() === clash.name),
+      );
+      if (
+        first === undefined ||
+        first.manifest.name === STD_FUNCTIONS_LIBRARY
+      ) {
+        continue;
+      }
+      for (const lib of clash.libraries) {
+        if (lib === first.manifest.name) continue;
+        const archive = archives.find((a) => a.manifest.name === lib);
+        // Not renamable, or its new name taken: the clash is reported as before
+        if (
+          archive === undefined ||
+          clashRenameRefusal(archive, clash.name) !== undefined ||
+          clashRenameTakenBy(archives, clash.name, lib) !== undefined
+        ) {
+          continue;
+        }
+        addClashRename(more, lib, clash.name);
+      }
+    }
+    if (more.size === 0) return [];
+    const renamed = renameClashingDeclarations(archives, more);
+    archives.splice(0, archives.length, ...renamed.archives);
+    for (const [lib, names] of more) {
+      for (const n of names) addClashRename(renames, lib, n);
+    }
+    if (renamed.errors.length > 0) return renamed.errors.map(libraryError);
+  }
+  return [];
+}
+
+/** `diagnostics` with each renamed library declaration shown as `NS.X`. */
+function respellClashRenames(
+  diagnostics: CompileError[],
+  renames: ClashRenames,
+  archives: readonly StlibArchive[],
+): void {
+  const shown = new Map<string, string>();
+  for (const [lib, names] of renames) {
+    const archive = archives.find((a) => a.manifest.name === lib);
+    if (archive === undefined) continue;
+    for (const upper of names) {
+      const declared = declaredSpelling(archive, upper);
+      shown.set(
+        clashRenamedName(upper, lib),
+        `${libraryStNamespace(archive)}.${declared}`,
+      );
+    }
+  }
+  if (shown.size === 0) return;
+  const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
+  for (const d of diagnostics) {
+    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
+  }
+}
+
 /**
  * Add each INTERFACE an archive declares to `ast`, marked with its library,
  * so analysis and code generation see it as declared; a declaration of the
@@ -719,7 +825,12 @@ function libraryShadowErrors(
   archives: StlibArchive[],
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
   reportedNames: ReadonlySet<string> = new Set(),
+  /** A library is being compiled: it, not a program, needs the declarations. */
+  compilingLibrary = false,
 ): CompileError[] {
+  const needer = compilingLibrary
+    ? "the library being compiled needs"
+    : "this program needs";
   const shake = shakeLibraryChunks(
     ast,
     archives,
@@ -734,9 +845,9 @@ function libraryShadowErrors(
       message:
         c.declared !== undefined && c.cppName !== undefined
           ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
-            `are both '${c.cppName}' in C++, and this program needs each: they cannot share one C++ name`
+            `are both '${c.cppName}' in C++, and ${needer} each: they cannot share one C++ name`
           : `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
-            `and this program needs each one's: they cannot share one C++ name`,
+            `and ${needer} each one's: they cannot share one C++ name`,
       line: 0,
       column: 0,
       severity: "error" as const,
@@ -1287,6 +1398,8 @@ function runPipeline(
   let projectModel: import("./project-model.js").ProjectModel | undefined;
   let symbolTables: SymbolTables | undefined;
   const allArchives: StlibArchive[] = [];
+  /** Library declarations renamed past another library's of their name. */
+  const clashRenames: ClashRenames = new Map();
 
   let dialect: ResolvedDialect;
   let fbInit = false;
@@ -1635,6 +1748,8 @@ function runPipeline(
       ast,
       mergedOptions.libraries ?? [],
       {
+        // A library compile renames nothing: its archive would record the renamed names
+        ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
         enabled: dialect.features.has("library_namespaces"),
         featureMessage: (construct) => {
           const message = `${construct} needs the feature library_namespaces`;
@@ -1645,6 +1760,15 @@ function runPipeline(
         },
       },
     );
+    // A library declaration named past another library's of its name is renamed
+    if (clashRenames.size > 0) {
+      const renamed = renameClashingDeclarations(
+        mergedOptions.libraries ?? [],
+        clashRenames,
+      );
+      mergedOptions.libraries = renamed.archives;
+      namespaceErrors.push(...renamed.errors.map(libraryError));
+    }
     // A refused `NS.N` bound is not reported again as no constant
     const refusedAt = new Set(
       namespaceErrors.map((e) => `${e.file ?? ""}:${e.line}:${e.column}`),
@@ -2022,12 +2146,27 @@ function runPipeline(
     });
   }
 
+  // A name the program needs from two libraries: each but the first one's renamed
+  if (
+    dialect.features.has("library_namespaces") &&
+    mergedOptions.cppNamesAsDeclared !== true
+  ) {
+    errors.push(
+      ...renameNeededClashes(
+        ast,
+        allArchives,
+        overridden.blocked,
+        clashRenames,
+      ),
+    );
+  }
   errors.push(
     ...libraryShadowErrors(
       ast,
       allArchives,
       overridden.blocked,
       new Set(duplicateNames.map((d) => d.name.toUpperCase())),
+      mergedOptions.cppNamesAsDeclared === true,
     ),
   );
   const primaryFile = mergedOptions.fileName ?? "main.st";
@@ -2053,6 +2192,10 @@ function runPipeline(
     respellDiagnostics(errors, spellingsOf(ast), written, primaryFile);
     respellDiagnostics(warnings, spellingsOf(ast), written, primaryFile);
   }
+
+  // Spelled as the caller's archives declare them
+  respellClashRenames(errors, clashRenames, options.libraries ?? []);
+  respellClashRenames(warnings, clashRenames, options.libraries ?? []);
 
   return {
     ast,

@@ -333,10 +333,10 @@ int main() {
     ).toBe("1555");
   });
 
-  it("refuses a program that needs both libraries' types of one name", () => {
+  it("builds a program that needs both libraries' types of one name (item 92)", () => {
     const result = compile(
-      `PROGRAM Main VAR l : NA.S_P; r : LINT; END_VAR
-r := NB.FZ() + l.a;
+      `PROGRAM Main VAR l : NA.S_P; m : NB.S_P; r : LINT; END_VAR
+r := NB.FZ() + l.a + m.z * 1000;
 END_PROGRAM
 `,
       {
@@ -345,8 +345,24 @@ END_PROGRAM
         ...ON,
       },
     );
-    expect(result.errors.map((e) => e.message)).toEqual([
-      "'S_P' is declared by the libraries 'nlib0' and 'nlib1', and this program needs each one's: they cannot share one C++ name",
-    ]);
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(
+      compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "libns_both_type_names",
+        mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.R << std::endl;
+    return 0;
+}
+`,
+      }),
+    ).toBe("99104");
   });
 });

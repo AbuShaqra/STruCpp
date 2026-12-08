@@ -5,7 +5,9 @@
  * globals and enumerations named through its namespace, `NS.F(...)`,
  * `t : NS.TON`, `NS.G`, `NS.E.Member`. With the feature on, each qualified
  * name is replaced by the bare name before semantic analysis, so it is then
- * checked and generated as the bare name is. A namespace is the manifest's
+ * checked and generated as the bare name is; one naming a library's
+ * declaration that another library's of the same name hides is replaced by
+ * its renamed name instead (clash-renames.ts). A namespace is the manifest's
  * `stNamespace`, or for an archive without one its name with every character
  * other than a letter, digit or underscore as `_`. See docs/DIALECTS.md.
  */
@@ -26,6 +28,13 @@ import type {
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import {
+  addClashRename,
+  clashRenameRefusal,
+  clashRenameTakenBy,
+  clashRenamedName,
+  type ClashRenames,
+} from "../library/clash-renames.js";
 
 /** The ST namespace of a library archive (manifest `stNamespace`, else from its name). */
 export function libraryStNamespace(archive: StlibArchive): string {
@@ -60,6 +69,13 @@ export interface LibraryNamespaceOptions {
   enabled: boolean;
   /** The message for a qualified name written without the feature. */
   featureMessage: (construct: string) => string;
+  /**
+   * Filled with each library declaration a qualified name reaches past the
+   * one its bare name resolves to: it is lowered to its renamed name
+   * (see clash-renames.ts). Without it (a library being compiled: its
+   * archive must not record renamed names), such a name is refused.
+   */
+  clashRenames?: ClashRenames;
 }
 
 /**
@@ -129,6 +145,11 @@ export function lowerLibraryNamespaces(
   const declared = sourceDeclaredNames(ast);
   const taken = new Set([...declared, ...nonFunctionNames]);
   const errors: CompileError[] = [];
+  /** Each renamed name → the library and upper-cased name it was lowered from. */
+  const renamedDeclarations = new Map<
+    string,
+    { library: string; upper: string }
+  >();
   const report = (message: string, span: SourceSpan): void => {
     errors.push({
       message,
@@ -186,6 +207,41 @@ export function lowerLibraryNamespaces(
       info.cppNamed.has(upper) &&
       libraryOwner.get(upper) === info.library;
     if (used !== undefined && used !== info.library && !pastStandard) {
+      // Renamed beside the first library's, unless that one is the standard functions'
+      const archive = archives.find((a) => a.manifest.name === info.library);
+      const renamable =
+        used !== STD_FUNCTIONS_LIBRARY &&
+        archive !== undefined &&
+        clashRenameRefusal(archive, upper) === undefined;
+      if (renamable && options.clashRenames === undefined) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}': ` +
+            `a library being compiled can use only the first library's declaration of a name two libraries declare`,
+          span,
+        );
+        return undefined;
+      }
+      // Its new name taken: refused here, so analysis never binds it to the other declaration
+      const takenBy = renamable
+        ? (clashRenameTakenBy(archives, upper, info.library) ??
+          (declared.has(clashRenamedName(upper, info.library))
+            ? "the sources"
+            : undefined))
+        : undefined;
+      if (takenBy !== undefined) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, which needs a C++ name of its own ` +
+            `beside library ${used}'s, but ${takenBy === "the sources" ? takenBy : `library ${takenBy}`} declares the name it would take`,
+          span,
+        );
+        return undefined;
+      }
+      if (renamable && options.clashRenames !== undefined) {
+        addClashRename(options.clashRenames, info.library, upper);
+        const renamed = clashRenamedName(upper, info.library);
+        renamedDeclarations.set(renamed, { library: info.library, upper });
+        return renamed;
+      }
       report(
         `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}' and its one is used; a name two libraries declare cannot be qualified`,
         span,
@@ -227,17 +283,13 @@ export function lowerLibraryNamespaces(
             break;
           }
           const ns = call.functionName.slice(0, dot);
-          const bare = resolve(
-            ns,
-            call.functionName.slice(dot + 1),
-            call.sourceSpan,
-            locals,
-          );
+          const written = call.functionName.slice(dot + 1);
+          const bare = resolve(ns, written, call.sourceSpan, locals);
           if (bare !== undefined) {
             const info = namespaces.get(ns.toUpperCase())!;
             // A refused call stays qualified: no check of it follows
-            if (!info.functions.has(bare.toUpperCase())) {
-              reportTypeCall(info, ns, bare, call.sourceSpan);
+            if (!info.functions.has(written.toUpperCase())) {
+              reportTypeCall(info, ns, written, call.sourceSpan);
               break;
             }
             call.functionName = bare;
@@ -271,7 +323,8 @@ export function lowerLibraryNamespaces(
           }
           if (bare === undefined) break;
           v.name = bare;
-          const library = owner.get(upper);
+          const library =
+            renamedDeclarations.get(bare)?.library ?? owner.get(upper);
           if (library !== undefined) v.libraryQualified = library;
           v.fieldAccess = v.fieldAccess.slice(1);
           if (v.accessChain !== undefined) {
@@ -355,7 +408,7 @@ export function lowerLibraryNamespaces(
     else if (errors.length > reported) base.name = base.name.slice(dot + 1);
   }
   for (const fb of ast.functionBlocks) {
-    lowerNode(fb, blockMemberNames(fb, ast, archives));
+    lowerNode(fb, blockMemberNames(fb, ast, archives, renamedDeclarations));
   }
   for (const a of ast.actions) lowerNode(a, none);
   for (const i of ast.interfaces) lowerNode(i, none);
@@ -374,6 +427,7 @@ function blockMemberNames(
   fb: FunctionBlockDeclaration,
   ast: CompilationUnit,
   archives: readonly StlibArchive[],
+  renamed: ReadonlyMap<string, { library: string; upper: string }>,
 ): Set<string> {
   const names = variableNames(fb.varBlocks, fb);
   const seen = new Set<string>();
@@ -391,9 +445,13 @@ function blockMemberNames(
       continue;
     }
     let lib: LibraryFBEntry | undefined;
+    // A renamed block (`EXTENDS LB.FB_X`) is its library's
+    const from = renamed.get(upper);
     for (const a of archives) {
+      if (from !== undefined && a.manifest.name !== from.library) continue;
+      const name = from?.upper ?? upper;
       lib = a.manifest.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
+        (f) => f.name.toUpperCase() === name,
       );
       if (lib !== undefined) break;
     }
