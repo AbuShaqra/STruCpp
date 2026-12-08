@@ -179,6 +179,7 @@ import {
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
+import { withLibraryMockHooks } from "./library-mock-hooks.js";
 
 // =============================================================================
 // Located Variable Support
@@ -3215,7 +3216,7 @@ export class CodeGenerator {
       }
 
       for (const chunk of block.chunks) {
-        for (const line of chunk.header.split("\n")) {
+        for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
           this.emitHeader(line);
         }
       }
@@ -3366,7 +3367,7 @@ export class CodeGenerator {
 
       this.emit(`// Library: ${archive.manifest.name}`);
       for (const chunk of reachableChunks) {
-        for (const line of chunk.cpp.split("\n")) {
+        for (const line of this.emittedLibraryChunk(chunk).cpp.split("\n")) {
           this.emit(line);
         }
       }
@@ -4500,6 +4501,14 @@ export class CodeGenerator {
     this.emit("    return *this;");
     this.emit("}");
     this.emit("");
+  }
+
+  /**
+   * A library chunk as this build emits it: a test build gives a function
+   * block its mock hooks, as the project's own function blocks have them.
+   */
+  private emittedLibraryChunk(chunk: LibraryChunk): LibraryChunk {
+    return this.options.isTestBuild ? withLibraryMockHooks(chunk) : chunk;
   }
 
   private collectVarInstMembers(fb: {
