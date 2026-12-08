@@ -247,6 +247,18 @@ function writtenStringLengths(typeRef: TypeReference): {
   };
 }
 
+/** The TYPEs a library declares: the __SYSTEM types (any-inputs.ts) are the runtime's. */
+function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
+  return ast.types.filter((t) => t.systemType !== true);
+}
+
+/** Whether a FUNCTION of the library takes an ANY/ANY_<type> input. */
+function hasAnyInput(manifest: LibraryManifest): boolean {
+  return manifest.functions.some((f) =>
+    f.parameters.some((p) => p.anyInput === true),
+  );
+}
+
 /**
  * The reference levels and inline-array shape of a FUNCTION parameter that is
  * not a plain by-reference REFERENCE TO, for the manifest.
@@ -308,10 +320,13 @@ export function functionParameterEntry(
     decl.type.referenceKind === "reference_to" &&
     (decl.type.referenceChain?.length ?? 1) === 1 &&
     decl.type.arrayDimensions === undefined;
+  // An ANY input keeps its generic type; the consumer builds the descriptor
+  const generic = decl.type.anyConstraint;
   return {
     name,
-    type: decl.type.name,
+    type: generic ?? decl.type.name,
     direction,
+    ...(generic !== undefined ? { anyInput: true as const } : {}),
     ...parameterStringLengths(direction, decl.type),
     // Present ⇒ optional input (default supplied); absent ⇒
     // mandatory. Preserved from user ST and CODESYS-imported ST.
@@ -1346,7 +1361,7 @@ export function compileLibrary(
       ...nativeEntries.functionBlocks,
     ],
     types: [
-      ...ast.types.map((t) => {
+      ...libraryOwnTypes(ast).map((t) => {
         const kind: "struct" | "union" | "enum" | "alias" =
           t.definition.kind === "StructDefinition"
             ? t.definition.isUnion === true
@@ -1732,8 +1747,13 @@ export function compileStlib(
   // needed: a chunk only emits its own declaration text, never a
   // dependency's, by construction.
   const archive: StlibCompileResult["archive"] = {
-    // Version 2 makes an older compiler refuse globals it would misname
-    formatVersion: libraryGlobalCppNames([{ manifest }]).size > 0 ? 2 : 1,
+    // Version 3 makes an older compiler refuse ANY inputs it would call
+    // with a plain value; version 2, globals it would misname
+    formatVersion: hasAnyInput(manifest)
+      ? 3
+      : libraryGlobalCppNames([{ manifest }]).size > 0
+        ? 2
+        : 1,
     manifest,
     chunks: libResult.chunks ?? [],
     dependencies: (options.dependencies ?? []).map((d) => ({

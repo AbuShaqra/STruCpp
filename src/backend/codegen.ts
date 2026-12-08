@@ -24,6 +24,7 @@ import type {
   WhileStatement,
   RepeatStatement,
   FunctionCallExpression,
+  AnyArgument,
   Argument,
   MethodCallExpression,
   CallResultAccessExpression,
@@ -173,6 +174,7 @@ import {
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
+import { TYPE_CLASS_NAME } from "../semantic/any-inputs.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
 import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
@@ -3271,8 +3273,12 @@ export class CodeGenerator {
       typeRegistry.registerTypes(ast.types);
       const ordered = typeRegistry.getTypesInDependencyOrder();
       typeCodeGen.useTypeScope(ordered);
+      // The __SYSTEM types' C++ is the runtime's (iec_any.hpp)
       const typeCode = typeCodeGen.emitTypeDeclarations(
-        ordered.filter((t) => !lateStructNames.has(t.name.toUpperCase())),
+        ordered.filter(
+          (t) =>
+            !lateStructNames.has(t.name.toUpperCase()) && t.systemType !== true,
+        ),
       );
       if (typeCode.length > 0) {
         for (const line of typeCode.split(this.options.lineEnding)) {
@@ -14849,10 +14855,34 @@ export class CodeGenerator {
   protected generateFunctionCallExpression(
     expr: FunctionCallExpression,
   ): string {
+    if (expr.anyArgument !== undefined) {
+      return this.generateAnyArgument(expr, expr.anyArgument);
+    }
     return this.qualifyHiddenFunctionCall(
       expr,
       this.generateFunctionCallExpressionUnqualified(expr),
     );
+  }
+
+  /**
+   * The `__SYSTEM.AnyType` descriptor of a variable bound to an ANY input
+   * (any-inputs.ts): its type class, address and size (iec_any.hpp). A
+   * descriptor is passed on as it is. An argument without a type class did not
+   * pass the checker: loud rather than a silent TYPE_NONE.
+   */
+  private generateAnyArgument(
+    expr: FunctionCallExpression,
+    any: AnyArgument,
+  ): string {
+    const value = this.generateExpression(expr.arguments[0]!.value);
+    if (any.forward === true) return value;
+    // The checker gives every argument it accepts a type class
+    if (any.typeClass === undefined) {
+      throw new Error(
+        `Internal error: argument '${any.input}' of '${any.callee}' has no type class`,
+      );
+    }
+    return `strucpp::iec_any(${TYPE_CLASS_NAME}::${any.typeClass}, ${value})`;
   }
 
   /**
