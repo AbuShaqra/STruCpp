@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `dde0463` (S20 item 91, #398); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `165f19c` (S20 item 75, #400); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -438,7 +438,7 @@ This file is the summary; that file is the detail.
     ARRAY of other shape (item 75, below); user FUNCTION inputs have no general argument type check, so a
     STRUCT given to an elementary input (`Fl(x := s)`) and any mismatch at a STRUCT or FB input (`Fc(x := i)`,
     `Fst(x := o)`) still reach g++ unrefused.
-  - **Item 75 (fixed on `bugfix/s20-sel-named-array`, not merged; stacked on item 71):** SEL/MUX of a named
+  - **Item 75 merged (#400, `165f19c`):** SEL/MUX of a named
     ARRAY type or an alias of one (`TYPE A3 : ARRAY[0..2] OF INT`, `TYPE AL : A3`) beside an ARRAY of other
     bounds, dimensions or element (`SEL(c, a3, i5)`, `SEL(c, al, al5)`, `MUX(k, a3, i5, a3)`, `SEL(c, a2d, i3)`)
     passed and failed g++ (`common_type<IEC_ARRAY_1D<...>>`); it is now refused with item 71's "mixes an ARRAY
