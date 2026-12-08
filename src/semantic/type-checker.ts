@@ -4366,12 +4366,14 @@ export class TypeChecker {
               index > 0 && expr.accessChain[index - 1]!.kind === "field"
                 ? fieldPointee
                 : undefined;
-            currentTypeName = last
-              ? (this.pointerAliasTarget(currentTypeName) ??
-                (index === 0
-                  ? this.typedPointee(symbol.declaration)
-                  : undefined))
-              : (directPointee ?? memberPointee);
+            currentTypeName =
+              (last
+                ? (this.pointerAliasTarget(currentTypeName) ??
+                  (index === 0
+                    ? this.typedPointee(symbol.declaration)
+                    : undefined))
+                : (directPointee ?? memberPointee)) ??
+              this.reachedPointee(symbol, expr, index, last);
             currentType =
               currentTypeName !== undefined
                 ? this.resolveNamedType(currentTypeName)
@@ -21643,6 +21645,47 @@ export class TypeChecker {
   }
 
   /**
+   * `ar[i]^`, `s.a[i]^`, `pa^[i]^`: the type a dereference reaches past a
+   * subscript, a member or a pointer to an ARRAY, from the declarations. As
+   * the last step an elementary target as for `p^` (typedPointee), before
+   * another step a non-elementary target or an ARRAY.
+   */
+  private reachedPointee(
+    symbol: AnySymbol,
+    expr: VariableExpression,
+    index: number,
+    last: boolean,
+  ): string | undefined {
+    const declared =
+      symbol.kind === "variable"
+        ? (symbol.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    if (declared === undefined || expr.accessChain === undefined) {
+      return undefined;
+    }
+    const reached = resolveAccessType(
+      declared,
+      { ...expr, accessChain: expr.accessChain.slice(0, index + 1) },
+      this.accessLookup,
+    );
+    if (reached === undefined || (reached.referenceKind ?? "none") !== "none") {
+      return undefined;
+    }
+    if (!last) {
+      if (reached.arrayDimensions !== undefined) return reached.name;
+      const base = this.aliasBase(reached.name);
+      return ELEMENTARY_TYPES[base] === undefined ? base : undefined;
+    }
+    if (this.untypedDereferences || reached.arrayDimensions !== undefined) {
+      return undefined;
+    }
+    const pointee = this.elementaryPointee(reached.name);
+    const frame = this.dereferenceFrames[this.dereferenceFrames.length - 1];
+    if (pointee !== undefined && frame !== undefined) frame.typed++;
+    return pointee;
+  }
+
+  /**
    * `p^` with `p : POINTER TO T` or `REF_TO T` declared inline (one level,
    * no ARRAY): T when it is an elementary type, the base of a TYPE alias of
    * one (alias arithmetic keeps the alias, which `p^` never did).
@@ -21658,7 +21701,12 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const base = canonicalElementaryName(this.aliasBase(type.name));
+    return this.elementaryPointee(type.name);
+  }
+
+  /** declaredPointee's rule for a target `name`: an elementary type other than CHAR/WCHAR. */
+  private elementaryPointee(name: string): string | undefined {
+    const base = canonicalElementaryName(this.aliasBase(name));
     // A CHAR pointee keeps its own store rules (adaptDereferencedCharStore)
     return ELEMENTARY_TYPES[base] !== undefined &&
       base !== "CHAR" &&
