@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `3f1a75f` (S20 item 80, #410); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `0f77a52` (S20 item 81, #412); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -682,7 +682,7 @@ This file is the summary; that file is the detail.
     `REF_TO` MI or its base through the runtime's `iec_var_at` (`heldAsElementaryAlias`, `aliasVarBound`; refusal lifted
     for `REFERABLE_ALIAS_BASES`, `type-utils.ts`); `REF(mi)` failed g++ unrefused before. Test
     `s20-ref-arrays-plain-alias-e2e.test.ts`; corpus differ=0. Left: STRING / enumeration aliases, item 81.
-  - **Item 81 (fixed on `bugfix/s20-ref-string-enum-alias`, not merged):** a REFERENCE TO /
+  - **Item 81 merged (#412, `0f77a52`):** a REFERENCE TO /
     REF_TO binds a variable of a STRING / WSTRING alias (`TYPE S10 : STRING(10)`, held as the raw `IECString<N>`)
     through `iec_var_at` (STRING/WSTRING in `REFERABLE_ALIAS_BASES`; `heldAsElementaryAlias` follows a `STRING(n)`
     alias), and one of an enumeration alias (`TYPE TA : TE`, already `IEC_ENUM_Var`) as it is (`markAliasReferenceBinding`,
