@@ -543,8 +543,8 @@ This file is the summary; that file is the detail.
     PROPERTY and ACTION bodies, an `ACTION P.A` outside its POU included: `walkAST` does not enter an ACTION, so
     the module walks `body` itself, `getChildren` unchanged), skipping what the sources declare (and their
     enumeration values, added in the module: `sourceDeclaredNames` also drives the lowering's refusals, left as
-    is), a POU's own and inherited VARs, METHODs, PROPERTYs and ACTIONs, and a METHOD's or PROPERTY's own VARs
-    in that body only; the
+    is), a POU's own and inherited VARs, METHODs, PROPERTYs and ACTIONs (a base `NS.FB` looked up in that library
+    only), and a METHOD's, GET's or SET's own VARs in that body only; the
     ambiguous set comes from the archives as analysis sees them (`withLibraryOverrides(withYieldedFunctions(..))`,
     computed before any clash rename), without the standard functions' library (its FUNCTIONs overload: OSCAT's
     `ROUND`, `ATAN2`). Once per name per POU (per TEST/SETUP/TEARDOWN of a test file), at the first use: per unit
@@ -558,15 +558,19 @@ This file is the summary; that file is the detail.
     errors and warnings identical to `93fca9c`; bundled `libs/` byte-identical. Docs `docs/DIALECTS.md` "Library
     namespaces", `docs/CLI.md`. A type or base name inside a longer span (`ARRAY[..] OF X`, `POINTER TO X`,
     `EXTENDS X`) is placed at the name (`sourceNameLocator`). Tests `tests/semantic/ambiguous-library-names.test.ts`
-    (18), `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text,
+    (20), `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text,
     a qualified program silent, a `--test` run using the names in a VAR and a TEST body). An independent review
     found ACTION bodies unchecked, false warnings for a source enumeration value and a POU's own ACTION/METHOD
-    named like a library POU, and locals pooled across METHODs; all fixed. Left: the test-file warning is CLI-only
+    named like a library POU, and locals pooled across METHODs; a second found GET's VARs hiding names in SET and a
+    namespaced base `EXTENDS NS.FB` not found (a false warning on its inherited member); all fixed. Left: the test-file warning is CLI-only
     (`analyzeTestFile` has no archives); the name is spelled as the first library's sources declare it
     (upper-cased for a `--no-source` archive); the walk is syntactic, so a use the semantic pass resolves another
     way is not seen (a library enumeration value used unqualified, `GREEN`, is not a declared name); a
     `VAR_EXTERNAL` of a library global is refused on its own ("has no matching VAR_GLOBAL declaration", predates
-    this). Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
+    this). Found, predates this (also on `93fca9c`): a `--test` file does not lower `NS.X` (`lib_a.F_S(1)` there
+    is "Undeclared variable 'lib_a'"); a program calling LC's bare `G_S` beside `EXTENDS LD.FB_Q_d`, whose
+    input is named `G_S`, is refused ("Library 'lib_d' has a member named 'G_S', like the 'G_S' of library
+    'lib_d' that is renamed beside another library's: not supported") though LD's `G_S` is never used. Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
     runs), and g++ in `--test` e2e tests failed with "No space left on device"; check `df -h /` before a g++ run.
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no

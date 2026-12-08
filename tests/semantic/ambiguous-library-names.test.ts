@@ -313,6 +313,57 @@ END_FUNCTION_BLOCK
     ).toEqual(["7:7 'g_X' is ambiguous"]);
   });
 
+  it("walks a PROPERTY's GET and SET each with its own variables", () => {
+    const r = compile(
+      `FUNCTION_BLOCK FB_P
+VAR n : INT; END_VAR
+PROPERTY P : INT
+GET
+VAR F_X : INT; END_VAR
+P := F_X;
+END_GET
+SET
+n := F_X(P);
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+`,
+      { ...ON, libraries: libs },
+    );
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings
+        .filter((w) => w.message.includes("ambiguous"))
+        .map((w) => `${w.line}:${w.column} ${w.message.split(":")[0]}`),
+    ).toEqual(["9:6 'F_X' is ambiguous"]);
+  });
+
+  it("takes an inherited member from the library a namespaced EXTENDS names", () => {
+    const q = (k: string): string => `FUNCTION G_S : INT
+VAR_INPUT x : INT; END_VAR
+G_S := x;
+END_FUNCTION
+FUNCTION_BLOCK FB_Q_${k}
+VAR_INPUT G_S : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := G_S;
+END_FUNCTION_BLOCK
+`;
+    // G_S is LQD.FB_Q_d's input here, not a library's FUNCTION
+    const r = compile(
+      `FUNCTION_BLOCK FB_U EXTENDS LQD.FB_Q_d
+o := G_S + 1;
+END_FUNCTION_BLOCK
+`,
+      {
+        ...ON,
+        libraries: [...BUNDLED, library("LQC", q("c")), library("LQD", q("d"))],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(warned(r)).toEqual([]);
+  });
+
   it("places the warning at a type name inside ARRAY and POINTER", () => {
     const r = compile(
       `PROGRAM Main

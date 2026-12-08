@@ -28,7 +28,10 @@ import type {
   ProgramDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
-import type { StlibArchive } from "../library/library-manifest.js";
+import type {
+  LibraryFBEntry,
+  StlibArchive,
+} from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
@@ -374,10 +377,18 @@ function pouMemberNames(
   }
   const seen = new Set<string>();
   let current: string | undefined = pou.name.toUpperCase();
+  /** The library whose block named `current` as its base: looked up there first. */
+  let within: StlibArchive | undefined;
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
-    const upper: string = current;
-    const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    // A base written `NS.FB` is that library's block only
+    const dot: number = current.indexOf(".");
+    const ns: string | undefined = dot > 0 ? current.slice(0, dot) : undefined;
+    const upper: string = dot > 0 ? current.slice(dot + 1) : current;
+    const own: FunctionBlockDeclaration | undefined =
+      ns === undefined
+        ? ast.functionBlocks.find((f) => f.name.toUpperCase() === upper)
+        : undefined;
     if (own !== undefined) {
       for (const n of varNames(own.varBlocks)) names.add(n);
       for (const m of [...own.methods, ...own.properties, ...own.actions]) {
@@ -385,13 +396,23 @@ function pouMemberNames(
       }
       for (const n of ownActions(upper)) names.add(n);
       current = own.extends?.toUpperCase();
+      within = undefined;
       continue;
     }
-    const lib = archives
-      .map((a) =>
-        a.manifest.functionBlocks.find((f) => f.name.toUpperCase() === upper),
-      )
-      .find((f) => f !== undefined);
+    const candidates =
+      ns !== undefined
+        ? archives.filter((a) => libraryStNamespace(a).toUpperCase() === ns)
+        : [...(within !== undefined ? [within] : []), ...archives];
+    let lib: LibraryFBEntry | undefined;
+    for (const a of candidates) {
+      lib = a.manifest.functionBlocks.find(
+        (f) => f.name.toUpperCase() === upper,
+      );
+      if (lib !== undefined) {
+        within = a;
+        break;
+      }
+    }
     if (lib === undefined) break;
     for (const m of [
       ...lib.inputs,
@@ -438,12 +459,21 @@ export function ambiguousBareNameWarnings(
       c.walk(pou.name, m, union(members, varNames(m.varBlocks)));
     }
     if (pou.kind === "FunctionBlockDeclaration") {
+      // GET and SET each with its own VARs
       for (const p of pou.properties) {
-        const own = union(
-          varNames(p.getterVarBlocks),
-          varNames(p.setterVarBlocks),
+        c.walk(pou.name, p.type, members);
+        const getter = union(members, varNames(p.getterVarBlocks));
+        c.walk(
+          pou.name,
+          [...(p.getterVarBlocks ?? []), ...(p.getter ?? [])],
+          getter,
         );
-        c.walk(pou.name, p, union(members, own));
+        const setter = union(members, varNames(p.setterVarBlocks));
+        c.walk(
+          pou.name,
+          [...(p.setterVarBlocks ?? []), ...(p.setter ?? [])],
+          setter,
+        );
       }
     }
     for (const a of pou.actions) c.walk(pou.name, a, members);
