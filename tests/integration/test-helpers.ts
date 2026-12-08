@@ -256,6 +256,8 @@ export interface RunE2ETestPipelineOptions {
   passSourceAst?: boolean;
   /** Feature changes (`+name`) of the run, applied to the test file's analysis as the CLI does. */
   testFeatures?: string[];
+  /** Extra g++ flags (e.g. `-DSTRUCPP_THREADED`, `-pthread`). */
+  cxxFlags?: string[];
 }
 
 /**
@@ -336,6 +338,7 @@ export function runE2ETestPipeline(
       `-std=${CXX_STD}`,
       `-I${RUNTIME_INCLUDE_PATH}`,
       `-I${tempDir}`,
+      ...(opts.cxxFlags ?? []),
       path.join(tempDir, 'test_main.cpp'),
       path.join(tempDir, 'generated.cpp'),
       '-o',
