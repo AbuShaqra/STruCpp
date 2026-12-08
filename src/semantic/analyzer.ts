@@ -657,6 +657,7 @@ export class SemanticAnalyzer {
     }
     this.literalsReported.clear();
 
+    this.dropFollowUpErrors();
     this.dropRepeatedErrors();
     // A FOR control variable alteration the type check reports as an error
     // has no Ed. 3 warning beside it
@@ -785,6 +786,30 @@ export class SemanticAnalyzer {
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
     this.warnings.push(...typeResult.warnings);
+  }
+
+  /**
+   * A type checker error that follows from a name (TypeChecker.followUpErrors)
+   * is dropped only when another error starts where it does (`A value of type
+   * 'INT' has no member 'a'`) or refuses that very name (`Undeclared variable
+   * 'x'`, `Undefined type 'NoSuch'`); an unrelated error naming it keeps it.
+   */
+  private dropFollowUpErrors(): void {
+    const followUps = this.typeChecker.followUpErrors;
+    if (followUps.size === 0) return;
+    const others = this.errors.filter((e) => !followUps.has(e));
+    const at = (e: CompileError): string =>
+      `${e.file ?? ""}:${e.line}:${e.column}`;
+    const places = new Set(others.map(at));
+    const messages = others.map((e) => e.message.toUpperCase());
+    const refused = (name: string): boolean =>
+      ["UNDECLARED VARIABLE", "UNDEFINED TYPE"].some((what) =>
+        messages.some((m) => m.startsWith(`${what} '${name.toUpperCase()}'`)),
+      );
+    this.errors = this.errors.filter((e) => {
+      const name = followUps.get(e);
+      return name === undefined || (!places.has(at(e)) && !refused(name));
+    });
   }
 
   /** Two passes may find the same error (`ADR(3)`): it is reported once. */

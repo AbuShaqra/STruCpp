@@ -1283,6 +1283,12 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
 
 export class TypeChecker {
   private errors: CompileError[] = [];
+  /**
+   * Errors that follow from a name another error may already refuse (an
+   * undeclared name, an undefined type): the analyzer drops one when another
+   * error names it (`dropFollowUpErrors`).
+   */
+  readonly followUpErrors = new Map<CompileError, string>();
   private warnings: CompileError[] = [];
   /** The struct_compare refusals added to `errors`, which gate no later pass. */
   private refusals = new Set<CompileError>();
@@ -1844,6 +1850,7 @@ export class TypeChecker {
     refusals: number;
   } {
     this.errors = [];
+    this.followUpErrors.clear();
     this.warnings = [];
     this.negativeRotates = [];
     this.refusals.clear();
@@ -8319,11 +8326,13 @@ export class TypeChecker {
       argumentType = this.resolveNamedType(access.name);
     }
     if (argumentType === undefined) {
-      // An undeclared name or an undefined type is reported by the analyzer
-      if (this.unresolvedElsewhere(inner, scope)) return descriptor;
-      return fail(
+      // Dropped when another error names it (an undeclared name)
+      this.addFollowUpError(
         `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
+        inner.name,
+        value.sourceSpan,
       );
+      return descriptor;
     }
     if (typeNameUtil(argumentType).toUpperCase() === ANY_TYPE_NAME) {
       if (any.constraint === "ANY") {
@@ -8347,19 +8356,17 @@ export class TypeChecker {
       this.aliasBase((argumentType as ElementaryType).name),
     );
     const typeClass = typeClassOf(base);
-    // A type the analyzer refused (`x : NoSuch`) adds no error of its own
-    if (typeClass === undefined && this.unresolvedElsewhere(inner, scope)) {
-      return descriptor;
-    }
     if (typeClass === undefined) {
-      const char = ["CHAR", "WCHAR"].includes(base.toUpperCase());
-      this.addError(
-        char
-          ? `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`
-          : `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
-        startLine,
-        startCol,
-        file,
+      if (["CHAR", "WCHAR"].includes(base.toUpperCase())) {
+        return fail(
+          `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`,
+        );
+      }
+      // Dropped when another error names the type (`x : NoSuch`)
+      this.addFollowUpError(
+        `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
+        base,
+        value.sourceSpan,
       );
       return descriptor;
     }
@@ -8411,48 +8418,6 @@ export class TypeChecker {
     if (!enumValue) return undefined;
     const spelled = [expr.name, ...expr.fieldAccess].join(".");
     return `the enumeration value '${spelled.toUpperCase()}'`;
-  }
-
-  /**
-   * Whether the analyzer already refused the root of a variable path: an
-   * undeclared name, or a variable of an undefined type. The checker adds no
-   * error of its own for it.
-   */
-  private unresolvedElsewhere(expr: VariableExpression, scope: Scope): boolean {
-    const root = expr.name.toUpperCase();
-    if (root === "THIS" || root === "SUPER") return false;
-    const sym = scope.lookup(expr.name);
-    const result =
-      sym?.kind === "variable" ? undefined : this.resultVariableType(expr.name);
-    if (result !== undefined) return this.typeNameUnknown(result.name);
-    if (sym === undefined) {
-      return (
-        !this.isEnumValueName(expr.name) &&
-        this.symbolTables.lookupType(expr.name) === undefined
-      );
-    }
-    if (sym.kind !== "variable") return false;
-    const declared = (sym.declaration as VarDeclaration | undefined)?.type;
-    return (
-      declared !== undefined &&
-      declared.arrayDimensions === undefined &&
-      this.typeNameUnknown(declared.name)
-    );
-  }
-
-  /** Whether no elementary type, TYPE, FB or INTERFACE has the name (the analyzer reports it). */
-  private typeNameUnknown(name: string): boolean {
-    const upper = name.toUpperCase();
-    const named = (d: { name: string }): boolean =>
-      d.name.toUpperCase() === upper;
-    return (
-      ELEMENTARY_TYPES[upper] === undefined &&
-      this.symbolTables.lookupType(upper) === undefined &&
-      this.symbolTables.lookupFunctionBlock(upper) === undefined &&
-      !(this.ast?.types.some(named) ?? false) &&
-      !(this.ast?.functionBlocks.some(named) ?? false) &&
-      !(this.ast?.interfaces.some(named) ?? false)
-    );
   }
 
   private inferCallType(
@@ -15847,7 +15812,8 @@ export class TypeChecker {
       return (
         sym === undefined &&
         fbName !== undefined &&
-        this.fbPropertyType(fbName, expr.name) !== undefined
+        (this.fbPropertyType(fbName, expr.name) !== undefined ||
+          (anyOwner && this.libraryFbHasProperty(fbName, expr.name)))
       );
     }
     const last = steps[steps.length - 1]!;
@@ -15871,6 +15837,10 @@ export class TypeChecker {
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       const declared = sym.declaration as VarDeclaration | undefined;
       if (declared) base = this.bitAliasTarget(declared.type);
+    } else if (anyOwner) {
+      // The FUNCTION or METHOD result itself (`F_FB.P`)
+      const result = this.resultVariableType(expr.name);
+      if (result !== undefined) base = this.bitAliasTarget(result);
     }
     if (base === undefined) return false;
     const owner = resolveAccessType(
@@ -26924,6 +26894,16 @@ export class TypeChecker {
   /**
    * Add an error message.
    */
+  /** An error `followUpErrors` records as following from `name`. */
+  private addFollowUpError(
+    message: string,
+    name: string,
+    span: SourceSpan,
+  ): void {
+    this.addError(message, span.startLine, span.startCol, span.file);
+    this.followUpErrors.set(this.errors[this.errors.length - 1]!, name);
+  }
+
   private addError(
     message: string,
     line: number,

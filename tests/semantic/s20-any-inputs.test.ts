@@ -244,6 +244,63 @@ k := F_Any(x);`,
     ]);
   });
 
+  it("keeps its own error for a name of no known type no other error names", () => {
+    // A program or a TYPE is no variable; nothing else refuses it here
+    const r =
+      messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR k : DINT; END_VAR
+k := F_Any(Main);
+k := F_Any(S2);
+END_PROGRAM`);
+    expect(r.errors).toEqual(
+      [
+        ["30:12", "Main"],
+        ["31:12", "S2"],
+      ].map(
+        ([at, name]) =>
+          `${at} Argument 'v' of 'F_Any': the type of '${name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
+      ),
+    );
+  });
+
+  it("keeps its own error when an unrelated error elsewhere names the same name", () => {
+    const r =
+      messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR k : DINT; s : S2; END_VAR
+k := s.S2;
+k := F_Any(S2);
+END_PROGRAM`);
+    expect(r.errors).toContainEqual(
+      "31:12 Argument 'v' of 'F_Any': the type of 'S2' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given",
+    );
+    expect(r.errors.filter((e) => e.startsWith("30:"))).not.toEqual([]);
+    expect(r.errors.find((e) => e.startsWith("30:"))).toContain("'S2'");
+  });
+
+  it("refuses a PROPERTY of a FUNCTION's result, and reports a member of a METHOD's result once", () => {
+    const r =
+      messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR x : INT; M2 : S2; k : DINT; END_VAR
+PROPERTY P : INT
+GET P := x; END_GET
+END_PROPERTY
+METHOD M2 : INT
+k := F_Any(M2.a);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F_FB : FB
+VAR k : DINT; END_VAR
+k := F_Any(F_FB.P);
+END_FUNCTION`);
+    expect(r.errors).toEqual([
+      "39:12 Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+      "34:12 A value of type 'INT' has no member 'a'",
+    ]);
+  });
+
   it("refuses a VAR_EXTERNAL without CONSTANT bound to a CONSTANT global", () => {
     // `gc := 3` through such an external is accepted too: a separate, older bug
     const r = messages(`${FUNCTIONS}VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
@@ -279,6 +336,40 @@ END_PROGRAM`);
           `${at} Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
       ),
     );
+  });
+
+  it("refuses an inherited PROPERTY of a library FB named bare in a METHOD", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LFB
+VAR_OUTPUT o : INT; END_VAR
+VAR x : INT; END_VAR
+PROPERTY LP : INT
+GET LP := x; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK`,
+          fileName: "p.st",
+        },
+      ],
+      { name: "prop-lib", version: "1.0.0", namespace: "prop_lib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `${FUNCTIONS}FUNCTION_BLOCK PF EXTENDS LFB
+METHOD N : DINT
+N := F_Any(LP);
+N := F_Any(o);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : PF; END_VAR
+END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
+      "29:12 Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+    ]);
   });
 
   it("refuses a PROPERTY of a library FB", () => {
