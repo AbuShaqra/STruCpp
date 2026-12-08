@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `b2073d7` (S20 item 85 comparisons, #422); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fa5f84a` (S20 item 87, #426); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -379,6 +379,16 @@ This file is the summary; that file is the detail.
     IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
     tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
     named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
+  - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
+    OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
+    POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
+    untyped (its subscript step drops the element's REF_TO), so `harmonizeStdFuncArgs` fell back to
+    `inferExprType`'s scope walk, which skipped subscripts and named the array. That walk now follows the access
+    chain (`codegen.ts`): a subscript reaches the element type. LEFT/RIGHT/MID/INSERT/REPLACE/LEN, `=`/`<`,
+    `ar[i]^ := 'k'` and REFERENCE TO elements already built. Corpus differ=0. Tests
+    `tests/integration/s20-concat-ref-string-elem-e2e.test.ts`, `tests/backend/s20-concat-ref-string-elem-codegen.test.ts`.
+    **Left:** `ar[i]^ := 5` passes analysis and fails g++ (the untyped target is not checked; `n := ar[i]^` is);
+    `ARRAY[0..2] OF ARRAY[0..1] OF …` is a parse error ("Expected `Identifier`, found `ARRAY`").
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
@@ -819,9 +829,25 @@ This file is the summary; that file is the detail.
     subrange; hex or expression bounds stay a runtime check. An archive with no header bounds stays unchecked.
     Bundled `.stlib`s byte-identical, corpus differ=0. Item 69's tests now strip the header lines too to model an
     old archive. Tests `tests/integration/s20-library-subrange-fields-e2e.test.ts`,
-    `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** a consumer variable of a subrange with
-    no `subrangeLow` still starts at 0, not its low bound (`LSRX C{};`: `scalarTypeInit` needs `subrangeLow`);
-    a library ARRAY alias of a subrange (`x : LARR; x[1] := v`, or a field of one) is not stepped into (unchecked).
+    `tests/backend/s20-library-subrange-fields-codegen.test.ts`. **Left:** see item 87.
+  - **Item 87 merged (#426, `fa5f84a`):** a subrange whose low
+    bound is a literal expression (`INT(1 + 1..2 * 5)`) started at 0, library and local alike (scalar, ARRAY element,
+    STRUCT field, FB member, global, inline `INT(1 + 1..10)`). The library compiler now folds such a bound into
+    `subrangeLow` (`untypedIntegerConstant`, else the type's own header `_MIN` when it is decimal arithmetic:
+    `headerSubrangeLow`, `library-utils.ts`); a consumer of an archive without `subrangeLow` takes the low from that
+    header (`libraryTypeDefaults`, `index.ts`; `librarySubrangeHeaderLows`, `codegen.ts`); a local one folds in
+    `applyTypeDefaults` and `scalarTypeInit`, and a bound that does not fold starts a scalar at `::strucpp::<T>_MIN`.
+    A store into an element of a library ARRAY TYPE of a subrange (`x : LARR; x[i] := v`, its aliases, a STRUCT
+    field of it, whole-array and VAR_INPUT) is checked (`libraryArrayElement`). Bundled `.stlib`s and
+    `iec-types.json` byte-identical, corpus differ=0. Tests `tests/integration/s20-library-subrange-init-e2e.test.ts`,
+    `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
+    to model a pre-87 archive. **Left:** a subrange bounded by a CONSTANT past
+    2^53 (`INT(BIG..BIG + 10)`) does not build in g++ at all (`constexpr LINT_t X_MIN = BIG;` calls `IECVar`'s
+    non-constexpr conversion), library or local; its STRUCT field, global or ARRAY element would start at 0
+    (only a scalar takes `_MIN`). A local bound with a typed literal (`INT(INT#1 + 2..10)`) is not folded either:
+    a scalar starts at `_MIN`, its STRUCT field, global or ARRAY element at 0 (a library one folds through its
+    header). An in-range literal store into an expression-bounded subrange is still a
+    runtime check (no compile-time elision), as before.
   - **Item 56 merged (#314, `95fa9e7`):** test mode reaches more of the project's
     POUs. **Decided (user, 2026-12-06):** a TEST/SETUP/TEARDOWN calls PRIVATE and PROTECTED methods of same-project
     blocks, inherited ones included (`a.Priv()` passed analysis, then g++ "is private within this context": the test

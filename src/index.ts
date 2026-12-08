@@ -97,6 +97,7 @@ import {
   makeTypeRef,
   registerLibrarySymbols,
 } from "./library/library-loader.js";
+import { headerSubrangeLow } from "./library/library-utils.js";
 import { libraryInterfaceDeclaration } from "./library/library-methods.js";
 import {
   archivesWithCppNames,
@@ -2108,6 +2109,11 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
   const arrays = new Map<string, ArrayShape>();
   const subrangeLows = new Map<string, Expression>();
   for (const archive of archives) {
+    const typeHeaders = new Map(
+      archive.chunks
+        .filter((c) => c.kind === "type")
+        .map((c) => [c.name.toUpperCase(), c.header]),
+    );
     for (const t of archive.manifest.types) {
       const key = t.name.toUpperCase();
       if (
@@ -2123,8 +2129,17 @@ function libraryTypeDefaults(archives: readonly StlibArchive[]): {
           element: t.elementTypeName.toUpperCase(),
         });
       }
-      if (typeof t.subrangeLow === "string" && !subrangeLows.has(key)) {
-        subrangeLows.set(key, integerLiteralExpression(t.subrangeLow));
+      // An older archive records no `subrangeLow`: its header's `_MIN` gives it
+      const low =
+        t.subrangeLow ??
+        (t.kind === "alias" && t.baseType !== undefined
+          ? headerSubrangeLow(
+              typeHeaders.get((t.cppName ?? t.name).toUpperCase()),
+              t.cppName ?? t.name,
+            )?.toString()
+          : undefined);
+      if (typeof low === "string" && !subrangeLows.has(key)) {
+        subrangeLows.set(key, integerLiteralExpression(low));
       }
       // A subrange's or ARRAY type's own default (no baseType is recorded for those)
       if (

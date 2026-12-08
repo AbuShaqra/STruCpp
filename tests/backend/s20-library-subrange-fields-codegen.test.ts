@@ -30,6 +30,10 @@ const library = (headerBounds = true): StlibArchive => {
   expect(lib.errors).toEqual([]);
   const archive = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
   if (!headerBounds) {
+    // An archive from before item 87 records no `subrangeLow` for LSRX
+    for (const t of archive.manifest.types ?? []) {
+      if (t.name === "LSRX") delete t.subrangeLow;
+    }
     for (const c of archive.chunks) {
       c.header = c.header.replace(/^constexpr .*_(MIN|MAX) = .*\n/gm, "");
     }
