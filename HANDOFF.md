@@ -892,26 +892,32 @@ This file is the summary; that file is the detail.
     `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
     archive leaves out, so `chainFbs` follows unit and library chains and `storedInstance` follows library
     ARRAY TYPEs. Runs: own FB_init, members with init args, bases across libraries, nested library blocks,
-    arrays, program and library globals (a library global's FB_init runs in a lambda
-    `__fb_init_global_<NAME>` in its own header chunk), program-FB members/bases, `--test`. Init args on a
+    arrays, program and library globals, program-FB members/bases, `--test`. A library's own global
+    instances run from a function `__FB_INIT_GLOBALS_<LIB>()` in a chunk of its own (`libraryGlobalsFbInitName`,
+    deps on its globals and what their FB_init reads); with `fb_init` on, the program's tree-shake always keeps
+    it and `__fb_init_segment2` calls each, libraries in dependency order, before the program's own, so an init
+    argument may name a later global and an unnamed global still runs (second review, per-global lambdas dropped). Init args on a
     library FB are checked at analysis, messages use the declared input spelling. Refused like program blocks:
     VAR_TEMP, FUNCTION-local, held in a STRUCT (a library STRUCT too). A global initial value reading a library
     instance before its FB_init: warning, error under `--strict`/iec-3 (program blocks: error, unchanged). An
     archive without the records (or without `methods`/`locals`, i.e. built before #50 `3997211c`) whose block
     may have work is a compile error where an instance needs it ("... cannot run: the library does not record
     ...; rebuild the library with this compiler and the feature fb_init"); a by-value FUNCTION/METHOD VAR_INPUT
-    is exempt; an old library's own global gets a codegen error. libs/ byte-identical; corpus 165 files ×
-    default/strict/iec3/+fb_init: 0 diffs vs `93fca9cc`; 73 targeted test files, 1530 tests pass. Tests
+    is exempt; an old library's global instance with work is a codegen error, used or not (named as the
+    manifest stores it, upper-cased: no declared spelling is recorded). libs/ byte-identical; corpus 165 files ×
+    default/strict/iec3/+fb_init: 0 diffs vs `93fca9cc`; 73 targeted test files, 1532 tests pass. Tests
     `tests/semantic/s20-library-fb-init.test.ts`, `tests/backend/s20-library-fb-init-codegen.test.ts`,
     `tests/integration/s20-library-fb-init-e2e.test.ts` (fixtures `tests/support/library-fb-init.ts`);
     `tests/cli/cli-fb-init.test.ts` and item 92's `s20-two-library-same-name-e2e` (now asserts 300) updated.
-    **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; a
-    library global's FB_init runs right after that global, not after its whole segment, so one storing into a
-    later global of the same library segment sees it overwritten; a consumer built with `fb_init` off still
-    runs a library's own global FB_init (it is in the library's chunk); an old archive's ARRAY global of a
-    block is not detected (the global entry names only an inline array type); some variable names show
-    upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing refusals, cause not traced; CONFIGURATION globals cannot
-    hold FBs (unchanged).
+    **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; an
+    old archive's ARRAY global of a block is not detected (the global entry names only an inline array type);
+    some variable names show upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing
+    refusals, cause not traced; a global's initial value reading a library instance whose FB_init never writes
+    what it reads still warns (an error under `--strict`/iec-3; accepted by the coordinator); CONFIGURATION
+    globals cannot hold FBs (unchanged). **Found, pre-existing (fail with `fb_init` off too; queued, not
+    fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
+    type"); a program global initialised from a library global gives "'LG1' was not declared"; libraries passed
+    in reverse dependency order give "'FB_D' does not name a type".
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s

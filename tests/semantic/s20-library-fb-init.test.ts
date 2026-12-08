@@ -58,11 +58,17 @@ describe("manifest fields", () => {
       FB_B1: [null, true],
       FB_B2: [true, null],
       FB_H: [true, true],
+      FB_K: [true, null],
+      FB_C: [true, null],
     });
   });
 
   it("follows a dependency library's blocks", () => {
-    expect(flags(L2)).toEqual({ FB_Z: [null, true], FB_E: [true, true] });
+    expect(flags(L2)).toEqual({
+      FB_D: [true, null],
+      FB_Z: [null, true],
+      FB_E: [true, true],
+    });
   });
 
   it("writes neither field for a block without work", () => {
@@ -242,35 +248,82 @@ TYPE SP : STRUCT p : FB_S; END_STRUCT; END_TYPE`,
     ]);
   });
 
-  it("records and runs a library's own global instances; an old archive's is an error", () => {
-    expect(L1.manifest.globals?.find((g) => g.name === "LG")?.fbInit).toBe(
-      true,
+  it("records a library's own global instances and runs them in the program's start-up", () => {
+    const flagged = (L1.manifest.globals ?? [])
+      .filter((g) => g.fbInit === true)
+      .map((g) => g.name);
+    expect(flagged).toEqual(["LG", "K1", "K2", "REG"]);
+    // No lambda in a global's chunk: one function, after every global
+    expect(L1.chunks!.find((c) => c.name === "LG")!.header).not.toContain(
+      "FB_INIT",
     );
-    expect(
-      L1.manifest.globals?.find((g) => g.name === "N")?.fbInit,
-    ).toBeUndefined();
-    const lgChunk = L1.chunks!.find((c) => c.name === "LG")!;
-    expect(lgChunk.header).toContain(
-      "inline const bool __fb_init_global_LG = [] {",
+    const fn = L1.chunks!.find((c) => c.name === "__FB_INIT_GLOBALS_L1")!;
+    expect(fn.kind).toBe("function");
+    expect(fn.header).toContain("inline void __FB_INIT_GLOBALS_L1() {");
+    expect(fn.header).toContain("LG.FB_Q::FB_INIT(false, false, 9);");
+    expect(fn.header.indexOf("K1.FB_K::FB_INIT")).toBeLessThan(
+      fn.header.indexOf("K2.FB_K::FB_INIT"),
     );
-    expect(lgChunk.header).toContain("LG.FB_Q::FB_INIT(false, false, 9);");
-    const src = "PROGRAM Main VAR x : INT; END_VAR x := lg.q; END_PROGRAM";
-    const ok = compile(src, { libraries: [L1], features: ["+fb_init"] });
-    expect(ok.errors).toEqual([]);
-    expect(ok.headerCode).toContain("__fb_init_global_LG");
-    const old = compile(src, {
-      libraries: [withoutFbInitRecords(L1)],
-      features: ["+fb_init"],
-    });
+    expect(fn.deps.map((d) => d.name)).toEqual(
+      expect.arrayContaining(["LG", "K1", "K2", "REG", "FB_C", "FB_K", "FB_Q"]),
+    );
+    // Used or not, after the library L2 depends on, before the program's globals
+    const src = `VAR_GLOBAL gp : FB_P; END_VAR
+PROGRAM Main VAR x : INT; END_VAR x := gp.v; END_PROGRAM`;
+    const on = compile(src, { libraries: [L2, L1], features: ["+fb_init"] });
+    expect(on.errors).toEqual([]);
+    const segment = on.headerCode.slice(
+      on.headerCode.indexOf("inline const bool __fb_init_segment2"),
+    );
+    expect(segment.split("\n").slice(1, 4)).toEqual([
+      "    __FB_INIT_GLOBALS_L1();",
+      "    __FB_INIT_GLOBALS_L2();",
+      "    GP.FB_P::FB_INIT(false, false);",
+    ]);
+    expect(on.headerCode).toContain("inline FB_C REG{};");
+    // With the feature off in the program, none runs and none is kept
+    const off = compile(
+      "PROGRAM Main VAR x : INT; END_VAR x := n; END_PROGRAM",
+      {
+        libraries: [L1],
+      },
+    );
+    expect(off.errors).toEqual([]);
+    expect(off.headerCode).not.toContain("__FB_INIT_GLOBALS_L1");
+    expect(off.headerCode).not.toContain("REG");
+  });
+
+  it("an old archive's global instance with FB_init work is an error, used or not", () => {
+    const old = compile(
+      "PROGRAM Main VAR x : INT; END_VAR x := n; END_PROGRAM",
+      {
+        libraries: [withoutFbInitRecords(L1)],
+        features: ["+fb_init"],
+      },
+    );
     expect(old.errors.map((e) => e.message)).toEqual([
       `FB_init of the global 'LG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
+      `FB_init of the global 'K1' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
+      `FB_init of the global 'K2' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
+      `FB_init of the global 'REG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_C'; ${rebuild}`,
     ]);
   });
 
   it("does not refuse a by-value VAR_INPUT of an old archive's block in a FUNCTION", () => {
     const src = `FUNCTION F : INT VAR_INPUT x : FB_P; END_VAR F := x.v; END_FUNCTION
 PROGRAM Main VAR k : INT; END_VAR END_PROGRAM`;
-    expect(errorsOf(src, [withoutFbInitRecords(L1)])).toEqual({
+    expect(
+      errorsOf(src, [
+        withoutFbInitRecords(
+          fbInitLibrary(
+            "LB",
+            `FUNCTION_BLOCK FB_P VAR_OUTPUT v : INT; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR v := 7; END_METHOD
+END_FUNCTION_BLOCK`,
+          ),
+        ),
+      ]),
+    ).toEqual({
       analysis: [],
       compile: [],
     });

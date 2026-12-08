@@ -8,9 +8,23 @@ import { compileStlib } from "../../src/library/library-compiler.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 
-/** FB_P: FB_init without inputs (7); FB_Q: FB_init storing `s * 100`; FB_Y holds FB_Qs; FB_B0..FB_B2 a chain; FB_H passes its FB_init input to a member; a global instance `lg` and an ARRAY TYPE of FB_P. */
-export const LIB_FB_INIT_L1 = `VAR_GLOBAL trace : ARRAY[0..63] OF INT; n : INT; lg : FB_Q(s := 9); END_VAR
+/** FB_P: FB_init without inputs (7); FB_Q: FB_init storing `s * 100`; FB_Y holds FB_Qs; FB_B0..FB_B2 a chain; FB_H passes its FB_init input to a member; global instances: `lg`, `k1` whose init argument names the later `k2` (77), and `reg`, which no program names (`cnt` 10); an ARRAY TYPE of FB_P. */
+export const LIB_FB_INIT_L1 = `VAR_GLOBAL trace : ARRAY[0..63] OF INT; n : INT; lg : FB_Q(s := 9);
+k1 : FB_K(p := ADR(k2)); k2 : FB_K(p := 0); cnt : INT; reg : FB_C; END_VAR
 TYPE ArrP : ARRAY[0..1] OF FB_P; END_TYPE
+FUNCTION_BLOCK FB_K
+VAR_OUTPUT v : INT := 3; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; p : POINTER TO FB_K; END_VAR
+IF p <> 0 THEN p^.v := 77; END_IF
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+cnt := cnt + 10;
+END_METHOD
+END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_P
 VAR_OUTPUT v : INT; END_VAR
 METHOD FB_init : BOOL
@@ -54,8 +68,15 @@ END_METHOD
 END_FUNCTION_BLOCK
 `;
 
-/** Depends on L1: FB_Z holds an FB_Q; FB_E extends FB_B0 with an FB_init of its own and holds an FB_P. */
-export const LIB_FB_INIT_L2 = `FUNCTION_BLOCK FB_Z
+/** Depends on L1: the global `l2g` doubles L1's `cnt` (20, after L1's globals); FB_Z holds an FB_Q; FB_E extends FB_B0 with an FB_init of its own and holds an FB_P. */
+export const LIB_FB_INIT_L2 = `VAR_GLOBAL l2g : FB_D; END_VAR
+FUNCTION_BLOCK FB_D
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+cnt := cnt * 2;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Z
 VAR_OUTPUT q : INT; END_VAR
 VAR inner : FB_Q(s := 6); END_VAR
 q := inner.q;

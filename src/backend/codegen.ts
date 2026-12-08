@@ -86,6 +86,7 @@ import {
   fbInitInput,
   fbInitInputs,
   libraryFbInitBlock,
+  libraryGlobalsFbInitName,
   ownFbInit,
   symbolTableFbInitLookup,
 } from "../semantic/fb-init.js";
@@ -471,6 +472,9 @@ export interface CodeGenOptions {
   /** The feature fb_init is on: run FB_init at start-up (see fb-init.ts). */
   fbInit?: boolean;
 
+  /** With emitChunkMarkers (a library compile): the library's name. */
+  libraryName?: string;
+
   /** The C++ is built with STRUCPP_THREADED (see CompileOptions.threaded). */
   threaded?: boolean;
 
@@ -760,7 +764,7 @@ export interface CodeGenResult {
    */
   fbInitBlocks?: Map<string, { method: boolean; members: boolean }>;
 
-  /** With emitChunkMarkers and feature fb_init: the upper-case globals whose chunk runs their FB_init. */
+  /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
 
   /** Warnings emitted during code generation */
@@ -1416,8 +1420,10 @@ export class CodeGenerator {
     CompilationUnit["functionBlocks"][0]
   >();
 
-  /** A library compile: the upper-case globals whose chunk runs their FB_init (emitLibraryGlobalFbInit). */
+  /** A library compile: the upper-case globals whose FB_init it runs (emitLibraryGlobalFbInit). */
   private fbInitGlobals = new Set<string>();
+  /** A library compile: the FB_init work of its global instances, in declaration order. */
+  private libraryGlobalFbInitLines: string[] = [];
 
   /** Each library TYPE's definition by upper-case name, for the FB_init plan (arrays and STRUCTs of blocks). */
   private libraryTypeDefinitions = new Map<
@@ -2941,6 +2947,7 @@ export class CodeGenerator {
     this.codegenWarnings = [];
     this.codegenErrors = [];
     this.fbInitGlobals = new Set();
+    this.libraryGlobalFbInitLines = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
     this.unitBindsSharedGlobals =
@@ -3392,9 +3399,6 @@ export class CodeGenerator {
       }
 
       for (const chunk of block.chunks) {
-        if (chunk.kind === "inlineGlobal") {
-          this.checkLibraryGlobalFbInit(block.archive, chunk.name);
-        }
         for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
           this.emitHeader(line);
         }
@@ -3483,6 +3487,7 @@ export class CodeGenerator {
     // then the FB_init of those of them that are instances
     this.emitGlobalSegment(ast, 3);
     this.emitFbInitSegment(ast, 3);
+    this.emitLibraryGlobalsFbInit();
 
     // Generate function declarations
     for (const func of ast.functions) {
@@ -6121,10 +6126,11 @@ export class CodeGenerator {
    * after them: each runs once the instance exists, before any later global.
    */
   private emitFbInitSegment(ast: CompilationUnit, at: number): void {
-    // A library compile runs each global's FB_init in its own chunk (emitLibraryGlobalFbInit)
+    // A library's globals: its own function (emitLibraryGlobalsFbInit), which the program runs
     if (!this.fbInitPlan || this.options.emitChunkMarkers === true) return;
     const { segment } = this.planGlobals(ast);
-    const lines: string[] = [];
+    // The libraries' global instances first, a library after those it depends on
+    const lines: string[] = at === 2 ? this.libraryGlobalsFbInitCalls() : [];
     for (const block of ast.globalVarBlocks) {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
@@ -6145,9 +6151,8 @@ export class CodeGenerator {
   }
 
   /**
-   * A library compile: the FB_init work of global instance `name`, run once
-   * right after it is created, inside its chunk, so a program that uses the
-   * global runs it (manifest `fbInit` of the global).
+   * A library compile: collect the FB_init work of global instance `name`
+   * for {@link emitLibraryGlobalsFbInit} (manifest `fbInit` of the global).
    */
   private emitLibraryGlobalFbInit(
     decl: VarDeclaration,
@@ -6158,34 +6163,89 @@ export class CodeGenerator {
     const lines = this.fbInitInstanceLines(decl, cppName);
     if (lines.length === 0) return;
     this.fbInitGlobals.add(name.toUpperCase());
-    this.emitHeader(
-      `// Start-up FB_init of ${cppName}, run once right after it`,
-    );
-    this.emitHeader(`inline const bool __fb_init_global_${cppName} = [] {`);
-    for (const line of lines) this.emitHeader(`    ${line}`);
-    this.emitHeader("    return true;");
-    this.emitHeader("}();");
+    this.libraryGlobalFbInitLines.push(...lines);
   }
 
   /**
-   * A library global instance the program uses whose FB_init work its
-   * archive does not run (an older compiler, or built with the feature
-   * off): an error, the work cannot run.
+   * A library compile: the function, in its own chunk, that runs the FB_init
+   * work of the library's global instances in declaration order. A program
+   * calls it from its start-up segment once every global exists, so an init
+   * argument may name a later global.
    */
-  private checkLibraryGlobalFbInit(archive: StlibArchive, name: string): void {
+  private emitLibraryGlobalsFbInit(): void {
+    const library = this.options.libraryName;
+    if (this.libraryGlobalFbInitLines.length === 0 || library === undefined) {
+      return;
+    }
+    const name = libraryGlobalsFbInitName(library);
+    this.emitHeaderChunkMarker("begin", "function", name);
+    this.emitHeader(
+      "// Start-up FB_init of this library's global instances; the program's start-up runs it",
+    );
+    this.emitHeader(`inline void ${name}() {`);
+    for (const line of this.libraryGlobalFbInitLines) {
+      this.emitHeader(`    ${line}`);
+    }
+    this.emitHeader("}");
+    this.emitHeaderChunkMarker("end", "function", name);
+  }
+
+  /**
+   * The calls of the libraries' global FB_init functions the program emits
+   * (libraryGlobalsFbInitName), a library after those it depends on, then in
+   * load order; refuses a loaded archive whose global instance has FB_init
+   * work it does not run.
+   */
+  private libraryGlobalsFbInitCalls(): string[] {
+    const byName = new Map(
+      this.methodArchives.map((a) => [a.manifest.name, a] as const),
+    );
+    const ordered: StlibArchive[] = [];
+    const seen = new Set<string>();
+    const visit = (archive: StlibArchive): void => {
+      if (seen.has(archive.manifest.name)) return;
+      seen.add(archive.manifest.name);
+      for (const dep of archive.dependencies) {
+        const found = byName.get(dep.name);
+        if (found !== undefined) visit(found);
+      }
+      ordered.push(archive);
+    };
+    for (const archive of this.methodArchives) visit(archive);
+    const emitted = new Map(
+      this.libraryEmissions.map((e) => [e.archive.manifest.name, e] as const),
+    );
+    const calls: string[] = [];
+    for (const archive of ordered) {
+      for (const global of archive.manifest.globals ?? []) {
+        this.checkLibraryGlobalFbInit(archive, global);
+      }
+      const name = libraryGlobalsFbInitName(archive.manifest.name);
+      if (emitted.get(archive.manifest.name)?.reachable.has(name) === true) {
+        calls.push(`${name}();`);
+      }
+    }
+    return calls;
+  }
+
+  /**
+   * A loaded library's global instance whose FB_init work its archive does
+   * not run (an older compiler, or built with the feature off): an error,
+   * the work cannot run.
+   */
+  private checkLibraryGlobalFbInit(
+    archive: StlibArchive,
+    global: NonNullable<StlibArchive["manifest"]["globals"]>[number],
+  ): void {
     if (!this.fbInitPlan || !this.ast) return;
+    if (global.fbInit === true) return;
+    if ((global.referenceKind ?? "none") !== "none") return;
     // The symbol tables know what an archive leaves out; the stubs do not
     this.fbInitCheckPlan ??=
       this._symbolTables !== undefined
         ? new FbInitPlan(this.ast, symbolTableFbInitLookup(this._symbolTables))
         : this.fbInitPlan;
     const plan = this.fbInitCheckPlan;
-    const upper = name.toUpperCase();
-    const global = (archive.manifest.globals ?? []).find(
-      (g) => (g.cppName ?? g.name).toUpperCase() === upper,
-    );
-    if (global === undefined || global.fbInit === true) return;
-    if ((global.referenceKind ?? "none") !== "none") return;
     const unrecorded =
       plan.unrecordedWork(global.type) ??
       (plan.needs(global.type) ? "" : undefined);

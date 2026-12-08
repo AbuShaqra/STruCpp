@@ -34,6 +34,15 @@ import { ELEMENTARY_TYPES } from "./type-utils.js";
 /** Upper-case name of the start-up method. */
 export const FB_INIT = "FB_INIT";
 
+/**
+ * The chunk, and C++ function, of library `library` that runs the FB_init
+ * work of its own global instances (a library compiled with the feature
+ * fb_init); a program's start-up calls it.
+ */
+export function libraryGlobalsFbInitName(library: string): string {
+  return `__FB_INIT_GLOBALS_${library.toUpperCase().replace(/[^A-Z0-9_]/g, "_")}`;
+}
+
 /** The implicit flags, in parameter order; both are always FALSE. */
 export const FB_INIT_FLAGS = ["BINITRETAINS", "BINCOPYCODE"] as const;
 

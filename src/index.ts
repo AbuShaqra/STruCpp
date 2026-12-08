@@ -105,6 +105,7 @@ import { lowerBitType } from "./semantic/bit-type.js";
 import { unionLoweringErrors } from "./semantic/union.js";
 import {
   fbInitLoweringErrors,
+  libraryGlobalsFbInitName,
   symbolTableFbInitLookup,
 } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
@@ -248,6 +249,7 @@ function collectUsedSymbols(
   archives: StlibArchive[],
   includeEverything: boolean,
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  fbInit = false,
 ): Map<string, Set<string>> {
   const shadowed = userDeclaredNames(ast, archives);
   // When asked to include everything (test builds), short-circuit, leaving out
@@ -284,7 +286,7 @@ function collectUsedSymbols(
     }
     return all;
   }
-  return shakeLibraryChunks(ast, archives, shadowed, blocked).byLibrary;
+  return shakeLibraryChunks(ast, archives, shadowed, blocked, fbInit).byLibrary;
 }
 
 /**
@@ -409,6 +411,8 @@ function shakeLibraryChunks(
   archives: StlibArchive[],
   shadowed: Set<string>,
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  /** Keep each library's global FB_init function (libraryGlobalsFbInitName) and what it needs. */
+  fbInit = false,
 ): {
   byLibrary: Map<string, Set<string>>;
   conflicts: ShadowConflict[];
@@ -550,6 +554,20 @@ function shakeLibraryChunks(
   };
   for (const name of referencedNames) seed(name, false);
   for (const name of variableNames) seed(name, true);
+  // A loaded library's global instances run their FB_init, used or not
+  if (fbInit) {
+    for (const archive of archives) {
+      const chunk = libraryGlobalsFbInitName(archive.manifest.name);
+      const key = `${archive.manifest.name}:${chunk}`;
+      if (
+        !reachable.has(key) &&
+        (archive.chunks ?? []).some((c) => c.name === chunk)
+      ) {
+        reachable.add(key);
+        queue.push({ library: archive.manifest.name, chunk });
+      }
+    }
+  }
 
   // Build a fast lookup from "<library>:<chunk>" → chunk object so
   // the BFS can read each chunk's pre-computed deps without rescanning.
@@ -2590,6 +2608,9 @@ function generateCode(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.fbInit ? { fbInit: true } : {}),
+    ...(pipeline.mergedOptions.libraryName !== undefined
+      ? { libraryName: pipeline.mergedOptions.libraryName }
+      : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
     // A declaration emitted under another C++ name faults under its own
     ...(opts.ownCppNames !== undefined || pouDisplayNames.size > 0
@@ -2619,6 +2640,7 @@ function generateCode(
     pipeline.allArchives,
     isTestBuild,
     pipeline.blockedOverrides,
+    pipeline.fbInit && pipeline.mergedOptions.emitChunkMarkers !== true,
   );
 
   for (const archive of emittedArchives) {

@@ -6,7 +6,9 @@
  * both binaries print the same trace: FB_init without inputs (7), FB_init
  * with init arguments (300), members, arrays, inherited bases, a block of
  * the second library holding or extending one of the first, global
- * instances (the library's own included), an ARRAY TYPE of a library, and
+ * instances (the libraries' own included, one that no program names, one
+ * whose init argument names a later global, a library's after those of the
+ * library it depends on), an ARRAY TYPE of a library, and
  * program FBs extending or holding library blocks. A --test
  * build runs a SETUP's library instances too.
  */
@@ -34,9 +36,10 @@ int main() {
     m.run();
     for (int i = 0; i < static_cast<int>(strucpp::N); ++i)
         std::printf("%d ", static_cast<int>(strucpp::TRACE[i]));
-    std::printf("| %d %d %d %d %d %d\\n", static_cast<int>(m.P.V),
+    std::printf("| %d %d %d %d %d %d | %d %d\\n", static_cast<int>(m.P.V),
         static_cast<int>(m.Q.Q), static_cast<int>(m.Y.Q), static_cast<int>(m.Z.Q),
-        static_cast<int>(m.PA[1].V), static_cast<int>(m.LGQ));
+        static_cast<int>(m.PA[1].V), static_cast<int>(m.LGQ),
+        static_cast<int>(strucpp::CNT), static_cast<int>(strucpp::K2.V));
     return 0;
 }
 `;
@@ -49,7 +52,7 @@ int main() {
  * a, FB_B0); pa, an ARRAY TYPE of L1 (two FB_P).
  */
 const TRACE =
-  "900 100 200 200 7 300 400 400 300 500 101 203 400 904 600 7 106 301 500 800 107 407 7 7 900 109 7 7 | 7 300 300 600 7 900";
+  "900 100 200 200 7 300 400 400 300 500 101 203 400 904 600 7 106 301 500 800 107 407 7 7 900 109 7 7 | 7 300 300 600 7 900 | 20 77";
 
 describe.skipIf(!hasGpp)(
   "S20 item 97: FB_init of library function blocks, run end to end",
@@ -72,11 +75,13 @@ describe.skipIf(!hasGpp)(
       name: string,
       source: string,
       libraries: StlibArchive[],
+      features = ["+fb_init"],
+      mainCode = MAIN,
     ): string => {
       const r = compile(source, {
         fileName: "main.st",
         libraries,
-        features: ["+fb_init"],
+        features,
       });
       expect(r.errors).toEqual([]);
       const dir = path.join(tempDir, name);
@@ -87,7 +92,7 @@ describe.skipIf(!hasGpp)(
         headerCode: r.headerCode,
         cppCode: r.cppCode,
         testName: name,
-        mainCode: MAIN,
+        mainCode,
       });
     };
 
@@ -103,6 +108,49 @@ describe.skipIf(!hasGpp)(
 
     it("the same blocks from two libraries", () => {
       expect(runBuild("library", LIB_FB_INIT_PROGRAM, [l1, l2])).toBe(TRACE);
+    });
+
+    it("a library's global instances no program names, and the feature off", () => {
+      const src = `VAR_GLOBAL cnt : INT; reg : FB_C; p : FB_P; END_VAR
+FUNCTION_BLOCK FB_C
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+cnt := cnt + 10;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_P
+VAR_OUTPUT v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
+v := 7;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+      const lib = fbInitLibrary("LC", src);
+      // `reg` is named by no program
+      const prog =
+        "PROGRAM Main VAR x : INT; y : INT; END_VAR x := cnt; y := p.v; END_PROGRAM";
+      const main = `
+#include <cstdio>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::printf("%d %d\\n", static_cast<int>(strucpp::CNT), static_cast<int>(strucpp::P.V));
+    return 0;
+}
+`;
+      for (const [features, expected] of [
+        [["+fb_init"], "10 7"],
+        [[], "0 0"],
+      ] as const) {
+        const tag = features.length > 0 ? "on" : "off";
+        expect(
+          runBuild(`unused-prog-${tag}`, src + prog, [], [...features], main),
+        ).toBe(expected);
+        expect(
+          runBuild(`unused-lib-${tag}`, prog, [lib], [...features], main),
+        ).toBe(expected);
+      }
     });
 
     it("a --test build runs FB_init of SETUP and TEST instances of library blocks", () => {
@@ -149,6 +197,9 @@ TEST 'library FB_init runs in a test build'
   ASSERT_EQ(m.y.q, 300);
   ASSERT_EQ(m.z.q, 600);
   ASSERT_EQ(m.q.q, 300);
+  ASSERT_EQ(lg.q, 900);
+  ASSERT_EQ(k2.v, 77);
+  ASSERT_EQ(cnt, 20);
 END_TEST
 `,
       );

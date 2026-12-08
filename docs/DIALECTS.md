@@ -759,20 +759,26 @@ END_PROGRAM
   no FB_init method to take init arguments` for one without; inputs named as declared). A library built
   with the feature records which blocks have work (manifest `fbInit`, `fbInitMembers`) and which of its
   own `VAR_GLOBAL` instances run FB_init (global `fbInit`; absent on the others, so other archives are
-  unchanged). A library's own global instance runs its FB_init right after that global is created,
-  before the program's globals. A global's initial value that reads a library instance before its
+  unchanged). A library's own global instances run their FB_init in the program's start-up, with
+  the program's global instances: once every global exists, the libraries' first (a library after
+  those it depends on, each in declaration order), then the program's; so an init argument may name
+  a later global. A library's global instance runs its FB_init even where the program does not name
+  it, and only with the feature on in the program. A global's initial value that reads a library instance before its
   FB_init is a warning (an error under `--strict` and iec-3), since what the library's FB_init changes
   is not known; for a program block it stays an error. An archive without that record (an older
   compiler, or built with the feature off) whose block has a METHOD FB_init, or members with work, or
   that lists no `methods` or `locals` for a block, is refused by compile where an instance needs it
   (`FB_init of 'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the
   library with this compiler and the feature fb_init`), and so is such a library's own global instance
-  (`FB_init of the global 'LG' of library 'L1' cannot run: ...`). A FUNCTION's or METHOD's by-value
+  (`FB_init of the global 'LG' of library 'L1' cannot run: ...`, used or not; the name as the archive
+  records it, upper-cased). A FUNCTION's or METHOD's by-value
   VAR_INPUT of such a block is a copy and is not refused. With the feature off in the program, no
   FB_init runs, library ones included.
 - In the generated C++, the global instances' work runs once, right after the globals of their storage
   segment are created (`__fb_init_segment2`, and `__fb_init_segment3` for globals created after a
-  PROGRAM instance they use), before any later global; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's
+  PROGRAM instance they use), before any later global; `__fb_init_segment2` first calls each
+  library's `__FB_INIT_GLOBALS_<LIB>()`, which the library's archive holds as a chunk of its own
+  that the program always keeps with the feature on; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's
   FB_init inputs, called with the values the instance's FB_init then receives; each level
   of the chain is called non-virtually (`x.FB_B0::FB_INIT(false, false, ...)`). Code without FB_init and
   init arguments generates the same C++ as before.

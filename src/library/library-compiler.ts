@@ -1117,6 +1117,7 @@ export function compileLibrary(
     // they're persisted, so downstream consumers (legacy and
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
+    libraryName: options.name,
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -1251,6 +1252,7 @@ export function compileLibrary(
     emitted.ast,
     options.name,
     options.dependencies ?? [],
+    emitted.fbInitGlobals,
   );
 
   const declaredParameterName = (name: string): string =>
