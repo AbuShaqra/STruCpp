@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `bd678e4` (S20 item 97, #436); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `84da6f9` (S20 item 98, #438); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -570,7 +570,7 @@ This file is the summary; that file is the detail.
     and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
     (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from
     the lowering names `NS.X` upper-cased (as every lowering message does).
-  - **Item 98 (fixed on `feature/s20-ambiguous-bare-name`, not merged):** settles item 92's open question.
+  - **Item 98 merged (#438, `84da6f9`):** settles item 92's open question.
     **Decided (user, 2026-12-08):** a bare `X` two loaded libraries declare stays the first `-L` library's and
     warns, naming every declaring library: `'F_X' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare
     name takes the declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`.
