@@ -391,14 +391,15 @@ This file is the summary; that file is the detail.
     got INT`) and sets the type class; codegen emits `strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, I)`.
     **User 2026-12-08:** only a variable is passed; a constant, expression or call result is an error in every
     mode, as in TwinCAT. `p := v.pvalue` into any POINTER TO is accepted (`isDescriptorAddressStore`). A
-    descriptor is passed on to an `ANY` input. Review fixes (three reviews): a named constant (VAR /
+    descriptor is passed on to an `ANY` input. Review fixes (four reviews): a named constant (VAR /
     VAR_GLOBAL CONSTANT, a VAR_EXTERNAL bound to one with or without CONSTANT, a library's via
     `VarDeclaration.libraryConstant`), an enumeration value and a PROPERTY (`namesProperty(…, true)`: also
-    through a REFERENCE TO, of a FUNCTION result, and of a library FB, bare or not, `libraryFbHasProperty`)
+    through a REFERENCE TO, of a FUNCTION result, of a library FB, bare or not (`libraryFbHasProperty`), and
+    bare inside the FB where it hides a global of its name)
     are refused in every mode, since the callee can write through `pvalue`; the POU's own result takes its
     declared type through members, elements and `^` (`F(F_S.a)`, `F(F_P^)`); an unknown type is an error,
     recorded in `TypeChecker.followUpErrors` and dropped by the analyzer (`dropFollowUpErrors`) only beside an
-    error at the same place or the `Undeclared variable` / `Undefined type` of that name; codegen throws
+    error at the same place or the `Undefined type` on the line declaring its root's type; codegen throws
     rather than emit `TYPE_NONE`. Libraries: the manifest keeps the generic type with
     `anyInput: true` (no `__SYSTEM` types, no chunk edge), and such an archive is `formatVersion` 3 (older
     loaders accept 1 or 2); the loader types the input `__SYSTEM_ANYTYPE`.

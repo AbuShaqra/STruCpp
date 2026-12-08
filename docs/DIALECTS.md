@@ -1056,8 +1056,8 @@ END_FUNCTION
   `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
   variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
   as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO` or a pointer, of a FUNCTION's result,
-  of a library FB, and one a block inherits from a library FB named bare), read through its getter, is no
-  variable either.
+  of a library FB, and one a block inherits from a library FB named bare, which inside the block hides a global
+  of its name), read through its getter, is no variable either.
 - A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
   a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL`, with or without `CONSTANT`), a library's constant
   and an enumeration value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
@@ -1065,8 +1065,9 @@ END_FUNCTION
 - The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
   `FUNCTION F_Self : REAL` is `TYPE_REAL`), also through a member, an element or a dereference (`F(F_S.a)`,
   `F(F_P^)`); a pointer or ARRAY result itself is refused as such. An argument whose type is not known is an
-  error, never a descriptor of no class. It is left out only beside the error that refuses that very name
-  (`Undeclared variable 'x'`, `Undefined type 'NoSuch'`) or another error at the same place.
+  error, never a descriptor of no class. It is left out only beside another error at the same place
+  (`Undeclared variable 'x'`) or the `Undefined type` error of the declaration its variable's type comes from
+  (`x : NoSuch`, `q : POINTER TO NoSuch`).
 - Not refused: the target of a pointer to a constant (`p := ADR(kc); F(p^)`), since `ADR` of a constant is
   accepted.
 - A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of

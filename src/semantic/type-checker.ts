@@ -189,6 +189,13 @@ function temporalName(t: IECType): string | undefined {
     : undefined;
 }
 
+/** The declared type an error follows from: its `Undefined type` error is on this line. */
+export interface FollowUpCause {
+  typeName: string;
+  file: string | undefined;
+  line: number;
+}
+
 /** How an argument an ANY input does not take is named, by its type kind. */
 const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
   array: "an ARRAY",
@@ -1284,11 +1291,12 @@ const SIGNED_BITS: Readonly<Record<string, number>> = {
 export class TypeChecker {
   private errors: CompileError[] = [];
   /**
-   * Errors that follow from a name another error may already refuse (an
-   * undeclared name, an undefined type): the analyzer drops one when another
-   * error names it (`dropFollowUpErrors`).
+   * Errors that follow from another error (an undeclared name, an undefined
+   * type), with the declaration whose `Undefined type` error is their cause:
+   * the analyzer drops one beside that error or one at its own place
+   * (`dropFollowUpErrors`).
    */
-  readonly followUpErrors = new Map<CompileError, string>();
+  readonly followUpErrors = new Map<CompileError, FollowUpCause | undefined>();
   private warnings: CompileError[] = [];
   /** The struct_compare refusals added to `errors`, which gate no later pass. */
   private refusals = new Set<CompileError>();
@@ -8326,10 +8334,10 @@ export class TypeChecker {
       argumentType = this.resolveNamedType(access.name);
     }
     if (argumentType === undefined) {
-      // Dropped when another error names it (an undeclared name)
+      // Dropped beside the error refusing the name or its declared type
       this.addFollowUpError(
         `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
-        inner.name,
+        this.rootTypeCause(inner, scope),
         value.sourceSpan,
       );
       return descriptor;
@@ -8362,10 +8370,10 @@ export class TypeChecker {
           `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`,
         );
       }
-      // Dropped when another error names the type (`x : NoSuch`)
+      // Dropped beside the `Undefined type` of its declaration (`x : NoSuch`)
       this.addFollowUpError(
         `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
-        base,
+        this.rootTypeCause(inner, scope),
         value.sourceSpan,
       );
       return descriptor;
@@ -15809,8 +15817,13 @@ export class TypeChecker {
     const root = expr.name.toUpperCase();
     const sym = scope.lookup(expr.name);
     if (steps.length === 0) {
+      // Inside the FB its PROPERTY hides a global of the name, as in C++
+      const global =
+        anyOwner &&
+        sym !== undefined &&
+        this.symbolTables.globalScope.lookupLocal(expr.name) === sym;
       return (
-        sym === undefined &&
+        (sym === undefined || global) &&
         fbName !== undefined &&
         (this.fbPropertyType(fbName, expr.name) !== undefined ||
           (anyOwner && this.libraryFbHasProperty(fbName, expr.name)))
@@ -26891,18 +26904,37 @@ export class TypeChecker {
   // Error/Warning Helpers
   // ===========================================================================
 
-  /**
-   * Add an error message.
-   */
-  /** An error `followUpErrors` records as following from `name`. */
+  /** An error `followUpErrors` records as following from another, with its cause. */
   private addFollowUpError(
     message: string,
-    name: string,
+    cause: FollowUpCause | undefined,
     span: SourceSpan,
   ): void {
     this.addError(message, span.startLine, span.startCol, span.file);
-    this.followUpErrors.set(this.errors[this.errors.length - 1]!, name);
+    this.followUpErrors.set(this.errors[this.errors.length - 1]!, cause);
   }
+
+  /** The declared type of the variable or result a path starts at, as a follow-up's cause. */
+  private rootTypeCause(
+    expr: VariableExpression,
+    scope: Scope,
+  ): FollowUpCause | undefined {
+    const sym = scope.lookup(expr.name);
+    const type =
+      sym?.kind === "variable" || sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : this.resultVariableType(expr.name);
+    if (type === undefined) return undefined;
+    return {
+      typeName: type.name,
+      file: type.sourceSpan.file,
+      line: type.sourceSpan.startLine,
+    };
+  }
+
+  /**
+   * Add an error message.
+   */
 
   private addError(
     message: string,

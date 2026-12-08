@@ -279,6 +279,41 @@ END_PROGRAM`);
     expect(r.errors.find((e) => e.startsWith("30:"))).toContain("'S2'");
   });
 
+  it("keeps its own error beside an Undeclared or Undefined error of another POU or file", () => {
+    const fbm = `FUNCTION_BLOCK FB_M
+METHOD M : INT
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Other
+VAR r : INT; z : f; END_VAR
+r := F;
+END_PROGRAM
+`;
+    const main = `${FUNCTIONS}PROGRAM Main
+VAR r : DINT; f : FB_M; END_VAR
+r := F_Any(f.M);
+END_PROGRAM`;
+    const notKnown =
+      "Argument 'v' of 'F_Any': the type of 'f' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given";
+    const one = messages(fbm + main).errors;
+    expect(one).toContain(`38:12 ${notKnown}`);
+    expect(one).toContain("8:6 Undeclared variable 'F'");
+    expect(one).toContain("7:18 Undefined type 'f' in PROGRAM 'Other'");
+    const two = compile(main, {
+      additionalSources: [{ source: fbm, fileName: "other.st" }],
+    }).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+    expect(two).toContain(`29:12 ${notKnown}`);
+    expect(two).toContain("8:6 Undeclared variable 'F'");
+  });
+
+  it("adds no error beside the Undefined type of a pointer's target", () => {
+    const r = messages(program("k := F_Any(q^);", "q : POINTER TO NoSuch;\n"));
+    expect(r.errors).toEqual([
+      "33:5 Undefined type 'NoSuch' in PROGRAM 'Main'",
+    ]);
+  });
+
   it("refuses a PROPERTY of a FUNCTION's result, and reports a member of a METHOD's result once", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
@@ -370,6 +405,52 @@ END_PROGRAM`,
     expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
       "29:12 Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
     ]);
+  });
+
+  it("refuses a PROPERTY that hides a global of its name inside the FB, and accepts a local of the name", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LFB
+VAR x : INT; END_VAR
+PROPERTY LP : INT
+GET LP := x; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK`,
+          fileName: "p.st",
+        },
+      ],
+      { name: "prop-lib", version: "1.0.0", namespace: "prop_lib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `${FUNCTIONS}VAR_GLOBAL LP : INT; P : INT; END_VAR
+FUNCTION_BLOCK PF EXTENDS LFB
+VAR y : INT; END_VAR
+PROPERTY P : INT
+GET P := y; END_GET
+END_PROPERTY
+METHOD N : DINT
+N := F_Any(LP);
+N := F_Any(P);
+END_METHOD
+METHOD L : DINT
+VAR LP : INT; END_VAR
+L := F_Any(LP);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : PF; k : DINT; END_VAR
+k := F_Any(LP);
+END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
+      ["34:12", "35:12"].map(
+        (at) =>
+          `${at} Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
+      ),
+    );
   });
 
   it("refuses a PROPERTY of a library FB", () => {

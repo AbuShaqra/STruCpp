@@ -789,10 +789,11 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A type checker error that follows from a name (TypeChecker.followUpErrors)
-   * is dropped only when another error starts where it does (`A value of type
-   * 'INT' has no member 'a'`) or refuses that very name (`Undeclared variable
-   * 'x'`, `Undefined type 'NoSuch'`); an unrelated error naming it keeps it.
+   * A type checker error that follows from another (TypeChecker.followUpErrors)
+   * is dropped beside an error at its own place (`Undeclared variable 'x'`,
+   * `A value of type 'INT' has no member 'a'`) or the `Undefined type` error
+   * on the line that declares its root's type (`x : NoSuch`); any other error,
+   * elsewhere or in another POU, keeps it.
    */
   private dropFollowUpErrors(): void {
     const followUps = this.typeChecker.followUpErrors;
@@ -801,14 +802,26 @@ export class SemanticAnalyzer {
     const at = (e: CompileError): string =>
       `${e.file ?? ""}:${e.line}:${e.column}`;
     const places = new Set(others.map(at));
-    const messages = others.map((e) => e.message.toUpperCase());
-    const refused = (name: string): boolean =>
-      ["UNDECLARED VARIABLE", "UNDEFINED TYPE"].some((what) =>
-        messages.some((m) => m.startsWith(`${what} '${name.toUpperCase()}'`)),
-      );
+    const undefinedTypes = new Set(
+      others
+        .map((e) => {
+          const name = /^Undefined type '([^']*)'/.exec(e.message)?.[1];
+          return name === undefined
+            ? undefined
+            : `${e.file ?? ""}:${e.line}:${name.toUpperCase()}`;
+        })
+        .filter((k): k is string => k !== undefined),
+    );
     this.errors = this.errors.filter((e) => {
-      const name = followUps.get(e);
-      return name === undefined || (!places.has(at(e)) && !refused(name));
+      if (!followUps.has(e)) return true;
+      if (places.has(at(e))) return false;
+      const cause = followUps.get(e);
+      return (
+        cause === undefined ||
+        !undefinedTypes.has(
+          `${cause.file ?? ""}:${cause.line}:${cause.typeName.toUpperCase()}`,
+        )
+      );
     });
   }
 
