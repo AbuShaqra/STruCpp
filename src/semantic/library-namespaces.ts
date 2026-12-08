@@ -31,6 +31,7 @@ import { walkAST } from "../ast-utils.js";
 import {
   addClashRename,
   clashRenameRefusal,
+  clashRenameTakenBy,
   clashRenamedName,
   type ClashRenames,
 } from "../library/clash-renames.js";
@@ -216,6 +217,21 @@ export function lowerLibraryNamespaces(
         report(
           `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}': ` +
             `a library being compiled can use only the first library's declaration of a name two libraries declare`,
+          span,
+        );
+        return undefined;
+      }
+      // Its new name taken: refused here, so analysis never binds it to the other declaration
+      const takenBy = renamable
+        ? (clashRenameTakenBy(archives, upper, info.library) ??
+          (declared.has(clashRenamedName(upper, info.library))
+            ? "the sources"
+            : undefined))
+        : undefined;
+      if (takenBy !== undefined) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, which needs a C++ name of its own ` +
+            `beside library ${used}'s, but ${takenBy === "the sources" ? takenBy : `library ${takenBy}`} declares the name it would take`,
           span,
         );
         return undefined;

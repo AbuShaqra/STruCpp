@@ -70,6 +70,65 @@ export function clashRenameRefusal(
   return undefined;
 }
 
+/**
+ * `upper` as `archive`'s sources spell its declaration (a manifest keeps
+ * names upper-cased), else as the manifest has it.
+ */
+export function declaredSpelling(archive: StlibArchive, upper: string): string {
+  const sources = (archive.sources ?? [])
+    .map((f) => f.source)
+    .join("\n")
+    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ");
+  const name = upper.replace(/[^A-Za-z0-9_]/g, "");
+  const pou = new RegExp(
+    `\\b(?:FUNCTION_BLOCK(?:\\s+(?:ABSTRACT|FINAL|PUBLIC|INTERNAL))*|FUNCTION|TYPE)\\s+(${name})\\b`,
+    "i",
+  ).exec(sources)?.[1];
+  if (pou !== undefined) return pou;
+  // A later type of a TYPE ... END_TYPE block: `...; E_X : (...)`
+  for (const block of sources.match(/\bTYPE\b[\s\S]*?\bEND_TYPE\b/gi) ?? []) {
+    const later = new RegExp(
+      `(?:;|\\bEND_STRUCT\\b)\\s*(${name})\\s*:`,
+      "i",
+    ).exec(block)?.[1];
+    if (later !== undefined) return later;
+  }
+  const m = archive.manifest;
+  return (
+    [...m.functions, ...m.functionBlocks, ...m.types].find(
+      (d) => d.name.toUpperCase() === upper,
+    )?.name ?? upper
+  );
+}
+
+/**
+ * The library among `archives` that declares the name `library`'s `upper`
+ * would be renamed to, if one does.
+ */
+export function clashRenameTakenBy(
+  archives: readonly StlibArchive[],
+  upper: string,
+  library: string,
+): string | undefined {
+  const renamed = clashRenamedName(upper, library);
+  for (const a of archives) {
+    const m = a.manifest;
+    if (
+      (a.chunks ?? []).some((c) => c.name.toUpperCase() === renamed) ||
+      [
+        ...m.functions,
+        ...m.functionBlocks,
+        ...m.types,
+        ...(m.globals ?? []),
+        ...(m.interfaces ?? []),
+      ].some((d) => d.name.toUpperCase() === renamed)
+    ) {
+      return m.name;
+    }
+  }
+  return undefined;
+}
+
 /** Type-naming keys of a manifest: their values name a type or a constant. */
 const TYPE_KEYS = new Set([
   "type",
@@ -102,8 +161,13 @@ function renameIdentifiers(
       if (tok.startsWith('"') || tok.startsWith("'")) return tok;
       const renamed = names.get(cpp ? tok : tok.toUpperCase());
       if (renamed === undefined) return tok;
+      // A name followed by `::` names a class (`INST.FB_X::FB_INIT(...)`)
+      const qualifies = /^[ \t]*::/.test(
+        text.slice(offset + tok.length, offset + tok.length + 16),
+      );
       if (
         cpp &&
+        !qualifies &&
         isMemberPosition(text.slice(Math.max(0, offset - 128), offset), names)
       ) {
         return tok;
@@ -115,13 +179,14 @@ function renameIdentifiers(
 
 /**
  * True when the C++ text `before` ends where a member name follows: after
- * `.`, `->` or `T::`, T neither `strucpp` nor a renamed name (`FB_X::FB_X()`).
+ * `.`, `->` or `T::` on its line, T neither `strucpp` nor a renamed name
+ * (`FB_X::FB_X()`).
  */
 function isMemberPosition(
   before: string,
   names: ReadonlyMap<string, string>,
 ): boolean {
-  const m = /(\.|->|([A-Za-z_][A-Za-z0-9_]*)?\s*::)\s*$/.exec(before);
+  const m = /(\.|->|([A-Za-z_][A-Za-z0-9_]*)?[ \t]*::)[ \t]*$/.exec(before);
   if (m === null) return false;
   if (m[1] === "." || m[1] === "->") return true;
   return m[2] !== undefined && m[2] !== "strucpp" && !names.has(m[2]);
@@ -317,15 +382,20 @@ export function renameClashingDeclarations(
     }
     const members = memberNames(archive.manifest, archives);
     for (const [upper, renamed] of names) {
+      const owner = archives.find((a) => a.manifest.name === from.get(upper));
+      const spelled =
+        owner === undefined ? upper : declaredSpelling(owner, upper);
       if (members.has(upper)) {
         errors.push(
-          `Library '${lib}' has a member named '${upper}', like the '${upper}' of library '${from.get(upper)}' ` +
+          `Library '${lib}' has a member named '${spelled}', like the '${spelled}' of library '${from.get(upper)}' ` +
             `that is renamed beside another library's: not supported`,
         );
       }
+      // The new name is not shown: diagnostics show it as the declaration
       if (declared.has(renamed)) {
         errors.push(
-          `'${upper}' of library '${from.get(upper)}' cannot be renamed '${renamed}': a library declares that name`,
+          `'${spelled}' of library '${from.get(upper)}' cannot be renamed beside another library's: ` +
+            `a library declares the name it would take`,
         );
       }
     }

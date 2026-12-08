@@ -212,7 +212,8 @@ its own declaration; a member of the name (`s.F_X` of another library's STRUCT) 
 INTERFACE two libraries declare, a declaration its archive emits under a C++ name of its own, and one beside a
 standard function of its name. A library being compiled renames nothing: its archive would record the new
 names, so there `NS.X` past the first library's is refused (`a library being compiled can use only the first
-library's declaration of a name two libraries declare`). Refused with an error of its own: a library with a
+library's declaration of a name two libraries declare`). Refused too when a library or the sources already
+declare the name `X__NS` it would take. Refused with an error of its own: a library with a
 member (a block's own or inherited variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
 like a renamed declaration, and a library needing two libraries' declarations of one name.
 

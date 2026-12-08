@@ -13,6 +13,7 @@ import { compileStlib } from "../../src/library/library-compiler.js";
 import {
   clashRenamedName,
   clashRenameRefusal,
+  declaredSpelling,
   renameClashingDeclarations,
 } from "../../src/library/clash-renames.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
@@ -404,5 +405,90 @@ describe("what a rename leaves alone (review of item 92)", () => {
       ...ON,
     });
     expect(messages(r).join("\n")).toMatch(/RB\.Fb_Mixed/);
+  });
+});
+
+describe("second review of item 92", () => {
+  it("renames a class named before `::` after `.`, keeps a member, and looks on the line only", () => {
+    const B = { ...LB, chunks: LB.chunks.map((c) => ({ ...c })) };
+    const g = B.chunks.find((c) => c.name === "G_X")!;
+    g.cpp =
+      "void G() {\n    INST.FB_X::FB_INIT(false, false, 3);\n    S.FB_X = 1;\n    P->FB_X = 2;\n    A.\n    FB_X Q;\n}";
+    g.deps = [{ library: "LB", name: "FB_X" }];
+    const r = renameClashingDeclarations(
+      [LA, B],
+      new Map([["LB", new Set(["FB_X"])]]),
+    );
+    const cpp = r.archives[1]!.chunks.find((c) => c.name === "G_X")!.cpp;
+    expect(cpp).toContain("INST.FB_X__LB::FB_INIT(false, false, 3);");
+    expect(cpp).toContain("S.FB_X = 1;");
+    expect(cpp).toContain("P->FB_X = 2;");
+    expect(cpp).toContain("A.\n    FB_X__LB Q;");
+  });
+
+  it("refuses before analysis a declaration whose new name another library declares", () => {
+    const A = library(
+      "RA",
+      "FUNCTION f_x : INT VAR_INPUT i : INT; END_VAR f_x := i + 1; END_FUNCTION",
+    );
+    const B = library(
+      "RB",
+      "FUNCTION f_x : INT VAR_INPUT i : INT; END_VAR f_x := i + 2; END_FUNCTION",
+    );
+    const C = library(
+      "RC",
+      "FUNCTION f_x__rb : INT f_x__rb := 5; END_FUNCTION",
+    );
+    const r = compile(
+      program(
+        "a : INT; b : INT; c : INT;",
+        "a := RA.f_x(0); b := RB.f_x(0); c := RC.f_x__rb();",
+      ),
+      { libraries: [A, B, C], ...ON },
+    );
+    expect(messages(r)).toEqual([
+      "'RB.F_X' names the 'F_X' of library RB, which needs a C++ name of its own beside library RA's, but library RC declares the name it would take",
+    ]);
+  });
+
+  it("says a library being compiled, not a program, needs both", () => {
+    const A = library("RA", "FUNCTION F_X : INT F_X := 1; END_FUNCTION");
+    const B = library(
+      "RB",
+      "FUNCTION F_X : INT F_X := 2; END_FUNCTION\nFUNCTION G : INT G := F_X(); END_FUNCTION",
+    );
+    const r = compileStlib(
+      [
+        {
+          source: "FUNCTION H : INT H := F_X() * 1000 + G(); END_FUNCTION",
+          fileName: "LD.st",
+        },
+      ],
+      {
+        name: "LD",
+        version: "1.0.0",
+        namespace: "strucpp",
+        stNamespace: "LD",
+        dependencies: [A, B],
+        features: ["+library_namespaces"],
+      },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "'F_X' is declared by the libraries 'RA' and 'RB', and the library being compiled needs each one's: they cannot share one C++ name",
+    ]);
+  });
+
+  it("spells a declaration as its sources do: modifiers, a later type of a block, past comments", () => {
+    const L = library(
+      "SP",
+      `(* FUNCTION_BLOCK FB_ONE in a comment *)
+// TYPE e_two : INT; END_TYPE
+FUNCTION_BLOCK FINAL Fb_One END_FUNCTION_BLOCK
+TYPE St_A : STRUCT a : INT; END_STRUCT; E_Two : (Red, Green); END_TYPE
+`,
+    );
+    expect(declaredSpelling(L, "FB_ONE")).toBe("Fb_One");
+    expect(declaredSpelling(L, "E_TWO")).toBe("E_Two");
+    expect(declaredSpelling(L, "ST_A")).toBe("St_A");
   });
 });

@@ -197,4 +197,71 @@ int main() {
     });
     expect(out).toBe("2234 11");
   });
+
+  it("builds a library block's member FB_init of its own renamed block (review of item 92)", () => {
+    const fbX = (k: number): string => `FUNCTION_BLOCK FB_X
+VAR_OUTPUT q : INT; END_VAR
+VAR v : INT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; s : INT; END_VAR
+v := s * ${k}; FB_init := TRUE;
+END_METHOD
+q := v;
+END_FUNCTION_BLOCK
+`;
+    const fbY = `FUNCTION_BLOCK FB_Y
+VAR_OUTPUT q : INT; END_VAR
+VAR inst : FB_X(s := 3); END_VAR
+inst(); q := inst.q;
+END_FUNCTION_BLOCK
+`;
+    const initLib = (name: string, source: string): StlibArchive => {
+      const r = compileStlib([{ source, fileName: `${name}.st` }], {
+        name,
+        version: "1.0.0",
+        namespace: "strucpp",
+        stNamespace: name,
+        dependencies: BUNDLED,
+        features: ["+fb_init"],
+      });
+      expect(r.errors).toEqual([]);
+      return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
+    };
+    const LA = initLib("LA", fbX(1));
+    const LB = initLib("LB", fbX(100) + fbY);
+    const build = (source: string, libraries: StlibArchive[]): string => {
+      const r = compile(source, {
+        headerFileName: "generated.hpp",
+        libraries: [...BUNDLED, ...libraries],
+        features: ["+library_namespaces", "+fb_init"],
+      });
+      expect(r.errors.map((e) => e.message)).toEqual([]);
+      return compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: `s20i92_${++n}`,
+        mainCode: `#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << (long long)p.C << std::endl;
+    return 0;
+}
+`,
+      });
+    };
+    // As LB alone builds it: the member's FB_init names its class, renamed
+    const alone = build(
+      `PROGRAM Main VAR y : LB.FB_Y; C : INT; END_VAR y(); C := y.q; END_PROGRAM`,
+      [LB],
+    );
+    const both = build(
+      `PROGRAM Main VAR ia : LA.FB_X; ib : LB.FB_X; y : LB.FB_Y; C : INT; END_VAR
+ia(); ib(); y(); C := y.q; END_PROGRAM`,
+      [LA, LB],
+    );
+    expect(both).toBe(alone);
+  });
 });

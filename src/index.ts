@@ -90,7 +90,9 @@ import {
 import {
   addClashRename,
   clashRenameRefusal,
+  clashRenameTakenBy,
   clashRenamedName,
+  declaredSpelling,
   renameClashingDeclarations,
   type ClashRenames,
 } from "./library/clash-renames.js";
@@ -704,9 +706,11 @@ function renameNeededClashes(
       for (const lib of clash.libraries) {
         if (lib === first.manifest.name) continue;
         const archive = archives.find((a) => a.manifest.name === lib);
+        // Not renamable, or its new name taken: the clash is reported as before
         if (
           archive === undefined ||
-          clashRenameRefusal(archive, clash.name) !== undefined
+          clashRenameRefusal(archive, clash.name) !== undefined ||
+          clashRenameTakenBy(archives, clash.name, lib) !== undefined
         ) {
           continue;
         }
@@ -734,19 +738,8 @@ function respellClashRenames(
   for (const [lib, names] of renames) {
     const archive = archives.find((a) => a.manifest.name === lib);
     if (archive === undefined) continue;
-    const m = archive.manifest;
-    const decls = [...m.functions, ...m.functionBlocks, ...m.types];
-    const sources = (archive.sources ?? []).map((f) => f.source).join("\n");
     for (const upper of names) {
-      // A manifest keeps names upper-cased: the spelling of the declaration in the sources
-      const written = new RegExp(
-        `\\b(?:FUNCTION_BLOCK|FUNCTION|TYPE)\\s+(${upper})\\b`,
-        "i",
-      ).exec(sources)?.[1];
-      const declared =
-        written ??
-        decls.find((d) => d.name.toUpperCase() === upper)?.name ??
-        upper;
+      const declared = declaredSpelling(archive, upper);
       shown.set(
         clashRenamedName(upper, lib),
         `${libraryStNamespace(archive)}.${declared}`,
@@ -832,7 +825,12 @@ function libraryShadowErrors(
   archives: StlibArchive[],
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
   reportedNames: ReadonlySet<string> = new Set(),
+  /** A library is being compiled: it, not a program, needs the declarations. */
+  compilingLibrary = false,
 ): CompileError[] {
+  const needer = compilingLibrary
+    ? "the library being compiled needs"
+    : "this program needs";
   const shake = shakeLibraryChunks(
     ast,
     archives,
@@ -847,9 +845,9 @@ function libraryShadowErrors(
       message:
         c.declared !== undefined && c.cppName !== undefined
           ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
-            `are both '${c.cppName}' in C++, and this program needs each: they cannot share one C++ name`
+            `are both '${c.cppName}' in C++, and ${needer} each: they cannot share one C++ name`
           : `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
-            `and this program needs each one's: they cannot share one C++ name`,
+            `and ${needer} each one's: they cannot share one C++ name`,
       line: 0,
       column: 0,
       severity: "error" as const,
@@ -2168,6 +2166,7 @@ function runPipeline(
       allArchives,
       overridden.blocked,
       new Set(duplicateNames.map((d) => d.name.toUpperCase())),
+      mergedOptions.cppNamesAsDeclared === true,
     ),
   );
   const primaryFile = mergedOptions.fileName ?? "main.st";
