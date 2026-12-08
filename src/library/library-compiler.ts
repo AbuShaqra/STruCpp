@@ -1132,6 +1132,7 @@ export function compileLibrary(
     // they're persisted, so downstream consumers (legacy and
     // chunk-aware alike) see clean output.
     emitChunkMarkers: true,
+    libraryName: options.name,
     cppNamesAsDeclared: true,
   };
   if (options.strict === true) compileOpts.strict = true;
@@ -1266,6 +1267,7 @@ export function compileLibrary(
     emitted.ast,
     options.name,
     options.dependencies ?? [],
+    emitted.fbInitGlobals,
   );
 
   const declaredParameterName = (name: string): string =>
@@ -1339,6 +1341,7 @@ export function compileLibrary(
               // state that makes them mean anything.
               properties: fb.properties.map(serializeProperty),
               ...serializeTemps(fb),
+              ...fbInitFields(result.fbInitBlocks, fb.name),
               ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
               ...(fb.implements !== undefined && fb.implements.length > 0
                 ? { implements: [...fb.implements] }
@@ -1371,6 +1374,9 @@ export function compileLibrary(
               ? "enum"
               : "alias";
         const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+        // What creating one reads of the globals with FB_init work (fbInitReads)
+        const reads = result.fbInitBlocks?.get(t.name.toUpperCase())?.reads;
+        if (reads !== undefined) entry.fbInitReads = [...reads];
         // Export struct (and UNION) member fields so consumers can type
         // `x.field` access on a dependency struct.
         if (t.definition.kind === "StructDefinition") {
@@ -1530,6 +1536,9 @@ export function compileLibrary(
               ...(maxLength !== undefined ? { maxLength } : {}),
               ...(block.isConstant ? { constant: true } : {}),
               ...(value !== undefined ? { value } : {}),
+              ...(result.fbInitGlobals?.has(name.toUpperCase()) === true
+                ? { fbInit: true as const }
+                : {}),
             },
             catByName,
           );
@@ -1676,6 +1685,19 @@ function toLibraryError(e: CompileError): LibraryCompileError {
  * @param options - Library metadata and compilation options
  * @returns The compiled `.stlib` archive result
  */
+/** The manifest's `fbInit`/`fbInitMembers` of FUNCTION_BLOCK `name`, from the compile's FB_init plan. */
+function fbInitFields(
+  blocks: CompileResult["fbInitBlocks"],
+  name: string,
+): Pick<LibraryFBEntry, "fbInit" | "fbInitMembers" | "fbInitReads"> {
+  const block = blocks?.get(name.toUpperCase());
+  return {
+    ...(block?.method === true ? { fbInit: true as const } : {}),
+    ...(block?.members === true ? { fbInitMembers: true as const } : {}),
+    ...(block?.reads !== undefined ? { fbInitReads: [...block.reads] } : {}),
+  };
+}
+
 /** The `effects` of a manifest entry from the compile's analysis of `key`. */
 function recordedEffects(
   effects: CompileResult["pouEffects"],

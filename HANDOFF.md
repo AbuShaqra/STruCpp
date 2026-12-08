@@ -920,6 +920,55 @@ This file is the summary; that file is the detail.
     `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
     to model a pre-87 archive. **Left:** CONSTANT bounds past 2^53 and typed-literal bounds are item 89. An in-range
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
+  - **Item 97 (fixed on `bugfix/s20-library-fb-init`, not merged; development merged in at `93fca9cc`):** an
+    instance of a library FUNCTION_BLOCK skipped its FB_init work (no-input FB_init setting 7 gave 0;
+    `inst : FB_Q(s := 3)` storing `s * 100` gave 0): `FbInitPlan` indexed only the unit's own blocks. A library
+    built with `fb_init` now records per block `fbInit: true` / `fbInitMembers: true` and per own global
+    `fbInit: true` (optional fields, no format bump, absent elsewhere). `FbInitPlan` takes a
+    `LibraryFbInitLookup` (`{ block, type }`: `symbolTableFbInitLookup`, codegen's `libraryFbInitBlocks` /
+    `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
+    archive leaves out, so `chainFbs` follows unit and library chains and `storedInstance` follows library
+    ARRAY TYPEs. Runs: own FB_init, members with init args, bases across libraries, nested library blocks,
+    arrays, program and library globals, program-FB members/bases, `--test`. A library's own global
+    instances run from a function `__FB_INIT_GLOBALS_<LIB>()` in a chunk of its own (`libraryGlobalsFbInitName`,
+    deps on its globals and what their FB_init reads); with `fb_init` on, the program's tree-shake always keeps
+    it and `__fb_init_segment2` calls each, libraries in dependency order, before the program's own, so an init
+    argument may name a later global and an unnamed global still runs (second review, per-global lambdas dropped). Init args on a
+    library FB are checked at analysis, messages use the declared input spelling. Refused like program blocks:
+    VAR_TEMP, FUNCTION-local, held in a STRUCT (a library STRUCT too). A global initial value reading a library
+    instance before its FB_init: warning, error under `--strict`/iec-3 (program blocks: error, unchanged). An
+    archive without the records (or without `methods`/`locals`, i.e. built before #50 `3997211c`) whose block
+    may have work is a compile error where an instance needs it ("... cannot run: the library does not record
+    ...; rebuild the library with this compiler and the feature fb_init"); a by-value FUNCTION/METHOD VAR_INPUT
+    is exempt; an old library's global instance with work is a codegen error where the program emits it
+    (named as the manifest stores it, upper-cased: no declared spelling is recorded). A program global
+    (top level, CONFIGURATION, RESOURCE) whose creation reads a library global with recorded FB_init (initial
+    value, or member/field defaults of its FB/STRUCT type) is an error, as in a program build
+    (`creationFbInitReads`, fb-init.ts). ADR/REF= are not reads; a POINTER TO / REFERENCE TO type (root, member,
+    array element) creates no instance and is not followed; library-base members hide the global; a library
+    block's or TYPE's reads come from its archive (`fbInitReads`, optional, on the FB entry and any type entry:
+    STRUCT, alias, ARRAY; written only when non-empty); a STRUCT's EXTENDS base and an alias are followed. Limits:
+    reads through called code are not followed; an archive built before `fbInitReads` (only earlier commits of
+    this unmerged branch) counts as reading nothing, no warning; a library STRUCT is walked both through its
+    fields (types, from the manifest) and its recorded reads, which only counts each read once because the
+    manifest drops field initial values. Library chunks are
+    emitted in dependency order (`inDependencyOrder`, index.ts; stable, load order otherwise): this fixes
+    **item 99's third case** (libraries loaded in reverse dependency order, "'FB_D' does not name a type").
+    `libraryGlobalsFbInitName` escapes a non-alphanumeric character as `_x<hex>_` (injective). libs/ byte-identical; corpus 165 files ×
+    default/strict/iec3/+fb_init: 0 diffs vs `93fca9cc`; 73 targeted test files pass (third review; one run lost
+    15 files to a full disk, re-run green). Tests
+    `tests/semantic/s20-library-fb-init.test.ts`, `tests/backend/s20-library-fb-init-codegen.test.ts`,
+    `tests/integration/s20-library-fb-init-e2e.test.ts` (fixtures `tests/support/library-fb-init.ts`);
+    `tests/cli/cli-fb-init.test.ts` and item 92's `s20-two-library-same-name-e2e` (now asserts 300) updated.
+    **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; an
+    old archive's ARRAY global of a block is not detected (the global entry names only an inline array type);
+    some variable names show upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing
+    refusals, cause not traced; a global's initial value reading a library instance whose FB_init never writes
+    what it reads still warns (an error under `--strict`/iec-3; accepted by the coordinator); CONFIGURATION
+    globals cannot hold FBs (unchanged). **Found, pre-existing (fail with `fb_init` off too; queued, not
+    fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
+    type"); a program global initialised from a library global gives "'LG1' was not declared" (with
+    `fb_init` on, one reading a library global with FB_init work is now refused instead).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s
@@ -1115,6 +1164,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
   at a time per worktree; use a second worktree for a parallel run.
+- **A shared disk fills up under parallel gates.** On 2026-12-08 the item 97 targeted run lost 15 g++ files to
+  "No space left on device" (73 MB free while another gate ran; 8.6 GB minutes later). Before calling a g++ failure
+  real, grep the log for `No space left` and check `df -h /`; re-run only the failed files.
 - **`pkill -f vitest` kills every worktree's run.** Stopping a stale suite that way on 2026-12-06 also killed item
   20's coverage gate in another worktree, costing a full rerun. Stop a run by its own task or PID.
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's

@@ -290,6 +290,26 @@ export interface LibraryFBEntry {
    * and, with `temps` and `extends`, knows every member of the block.
    */
   properties?: LibraryPropertyEntry[];
+  /**
+   * Its own METHOD FB_init is its start-up FB_init (the library was compiled
+   * with the feature fb_init): a consumer calls it on each instance, after
+   * the FB_init of its bases. Optional, no format bump: absent on a block
+   * without one and on an older archive.
+   */
+  fbInit?: true;
+  /**
+   * Its C++ class defines `__fb_init_members`, which runs the FB_init of its
+   * members; its parameters are the FB_init inputs of its chain, base first
+   * (fb-init.ts `fbInitInputs`). Optional, like {@link fbInit}.
+   */
+  fbInitMembers?: true;
+  /**
+   * The global instances with FB_init work (upper-case names, this library's
+   * or a dependency's) that creating an instance reads, through its members'
+   * initial values, before their FB_init runs. Optional, like {@link fbInit}:
+   * absent when there is none.
+   */
+  fbInitReads?: string[];
   /** `VAR_TEMP` members, when the block has any (members of the C++ class). */
   temps?: LibraryVarType[];
   /** The function block this one EXTENDS. */
@@ -338,6 +358,8 @@ export interface LibraryTypeEntry {
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
+  /** As {@link LibraryFBEntry.fbInitReads}: through a STRUCT's base and fields, an alias's or ARRAY's type. */
+  fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
    *  elementary type, not of an ARRAY, POINTER TO or REF_TO, and for a
    *  subrange; absent in older archives. */
@@ -437,6 +459,13 @@ export interface LibraryGlobalEntry {
    * in older archives and for any other global.
    */
   value?: number;
+  /**
+   * The library's global FB_init function (chunk `__FB_INIT_GLOBALS_<LIB>`)
+   * runs its FB_init work (the library was compiled with the feature
+   * fb_init). Optional, no format bump: absent on a global without such work
+   * and on an older archive.
+   */
+  fbInit?: true;
   /** Folder path within the library — see `LibraryFunctionEntry.category`. */
   category?: string;
 }

@@ -156,6 +156,9 @@ export interface CompileOptions {
    */
   emitChunkMarkers?: boolean;
 
+  /** With emitChunkMarkers (a library compile): the library's name. */
+  libraryName?: string;
+
   /**
    * Keep each POU's declared name in the C++ even when it collides with a
    * runtime function (normally emitted as `NAME_`). The library compiler sets
@@ -312,6 +315,18 @@ export interface CompileResult {
     string,
     { reads: boolean; writes: boolean; instance: boolean }
   >;
+
+  /**
+   * With emitChunkMarkers and feature fb_init (a library compile): the
+   * FUNCTION_BLOCKs with start-up work (see CodeGenResult.fbInitBlocks).
+   */
+  fbInitBlocks?: Map<
+    string,
+    { method: boolean; members: boolean; reads?: string[] }
+  >;
+
+  /** With emitChunkMarkers and feature fb_init: the globals whose FB_init the library runs (libraryGlobalsFbInitName). */
+  fbInitGlobals?: Set<string>;
 
   /** Line mapping from ST line numbers to C++ implementation line ranges */
   lineMap: Map<number, LineMapEntry>;
