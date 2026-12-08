@@ -6,7 +6,7 @@
  * library FB's member, a library global, a library STRUCT's field, an array
  * element) and through a REFERENCE TO or REF_TO. The check uses the
  * `_MIN` / `_MAX` constants the archive's header declares; an archive with
- * no `subrangeLow` (older) stays unchecked. Built and run.
+ * no `subrangeLow` and no header bounds (older) stays unchecked. Built and run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -89,7 +89,7 @@ int main() {
 }
 `;
 
-/** The library, round-tripped as a consumer loads it; `strip` drops `subrangeLow` (an older archive). */
+/** The library, round-tripped as a consumer loads it; `strip` drops `subrangeLow` and the header bounds (an older archive). */
 const library = (strip = false): StlibArchive => {
   const lib = compileStlib([{ source: LIBRARY, fileName: "lib.st" }], {
     name: "srs",
@@ -100,6 +100,9 @@ const library = (strip = false): StlibArchive => {
   const archive = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
   if (strip) {
     for (const t of archive.manifest.types ?? []) delete t.subrangeLow;
+    for (const c of archive.chunks) {
+      c.header = c.header.replace(/^constexpr .*_(MIN|MAX) = .*\n/gm, "");
+    }
   }
   return loadStlibArchive(archive);
 };
@@ -130,7 +133,7 @@ describe("S20 item 69: a program's store into a library subrange variable", () =
     );
   });
 
-  it("leaves a store unchecked when the archive records no subrangeLow", () => {
+  it("leaves a store unchecked when the archive records no bounds", () => {
     const result = compile(OLD_PROGRAM, { libraries: [library(true)] });
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("L = V;");
@@ -180,7 +183,7 @@ describe("S20 item 69: a program's store into a library subrange variable", () =
       );
     });
 
-    it("stores out of range unchecked from an archive with no subrangeLow", () => {
+    it("stores out of range unchecked from an archive with no bounds", () => {
       const result = compile(OLD_PROGRAM, {
         headerFileName: "generated.hpp",
         libraries: [library(true)],
