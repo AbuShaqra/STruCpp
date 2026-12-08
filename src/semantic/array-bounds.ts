@@ -9,7 +9,8 @@
  * resolves what one POU can know while it is built; this pass runs on the
  * merged unit and resolves the rest, for named array types and for arrays
  * written inline. A bound it cannot resolve is an error. The bounds of a
- * subrange are folded the same way.
+ * subrange are folded the same way, exactly past 2^53, as is one with a typed
+ * literal (`INT#1 + 2`).
  */
 
 import type {
@@ -17,6 +18,7 @@ import type {
   EnumDefinition,
   Expression,
   FunctionCallExpression,
+  LiteralExpression,
   SubrangeDefinition,
   TypeReference,
   VarBlock,
@@ -26,7 +28,7 @@ import type {
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
-import { integerTypeRange } from "../literal-utils.js";
+import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
 
 /** A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name. */
 function shiftRotateCall(
@@ -136,6 +138,53 @@ type Constants = Map<string, number | Expression | null | typeof VARIABLE>;
 /** A variable's name: it hides the constants of that name, not an enumeration value. */
 const VARIABLE = "variable";
 
+/** Each constant's declaration (VARIABLE for a variable), by upper-case name. */
+type Declared = Map<string, VarDeclaration | typeof VARIABLE>;
+
+/** The value range of an integer or bit-string type, by upper-case name. */
+function valueRange(name: string): { min: bigint; max: bigint } | undefined {
+  const bits = BIT_STRING_BITS[name];
+  return (
+    integerTypeRange(name) ??
+    (bits === undefined
+      ? undefined
+      : { min: 0n, max: (1n << BigInt(bits)) - 1n })
+  );
+}
+
+/** A result's value when it is exact as a double (a safe integer). */
+function safe(result: Evaluated): bigint | undefined {
+  return "value" in result && Number.isSafeInteger(result.value)
+    ? BigInt(result.value)
+    : undefined;
+}
+
+/** The integer or bit-string type `typeName` comes to through `unit`'s aliases, upper-cased. */
+function baseTypeName(unit: CompilationUnit, typeName: string): string {
+  let name = typeName.toUpperCase();
+  for (let depth = 0; depth < 16; depth++) {
+    const def = unit.types.find(
+      (t) => t.name.toUpperCase() === name,
+    )?.definition;
+    if (def?.kind === "TypeReference") name = def.name.toUpperCase();
+    else if (def?.kind === "SubrangeDefinition") {
+      name = def.baseType.name.toUpperCase();
+    } else break;
+  }
+  return name;
+}
+
+/** `value` as an integer literal at `at`'s place, its text exact (signed, as `literal` writes one). */
+function exactLiteral(at: Expression, value: bigint): Expression {
+  return {
+    kind: "LiteralExpression",
+    sourceSpan: at.sourceSpan,
+    literalType: "INT",
+    value: Number(value),
+    rawValue: value.toString(),
+  };
+}
+
 class BoundResolver {
   private readonly globals: Constants = new Map();
   /** `TYPE.MEMBER` → value. */
@@ -149,6 +198,9 @@ class BoundResolver {
   private readonly evaluating = new Set<string>();
   /** Names of the caller-supplied constants, emitted as C++ constants. */
   private readonly suppliedNames = new Set<string>();
+  /** Each constant's declaration, kept for `exact` (the tables above cache doubles). */
+  private readonly globalDecls: Declared = new Map();
+  private localDecls: Declared = new Map();
 
   constructor(
     ast: CompilationUnit,
@@ -160,7 +212,12 @@ class BoundResolver {
       this.globals.set(name.toUpperCase(), value);
       this.suppliedNames.add(name.toUpperCase());
     }
-    this.addConstants(ast.globalVarBlocks, this.globals, this.suppliedNames);
+    this.addConstants(
+      ast.globalVarBlocks,
+      this.globals,
+      this.suppliedNames,
+      this.globalDecls,
+    );
     for (const type of ast.types) {
       if (type.definition.kind !== "EnumDefinition") continue;
       const typeUpper = type.name.toUpperCase();
@@ -188,14 +245,20 @@ class BoundResolver {
     blocks: readonly VarBlock[],
     into: Constants,
     keep: ReadonlySet<string> = new Set(),
+    decls: Declared = new Map(),
   ): void {
     for (const block of blocks) {
       if (block.blockType === "VAR_EXTERNAL" && !block.isConstant) continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
-          if (block.isConstant) into.set(upper, decl.initialValue ?? null);
-          else if (!keep.has(upper)) into.set(upper, VARIABLE);
+          if (block.isConstant) {
+            into.set(upper, decl.initialValue ?? null);
+            decls.set(upper, decl);
+          } else if (!keep.has(upper)) {
+            into.set(upper, VARIABLE);
+            decls.set(upper, VARIABLE);
+          }
         }
       }
     }
@@ -208,8 +271,12 @@ class BoundResolver {
    */
   enter(blocks: readonly VarBlock[], inherited: Iterable<string> = []): void {
     this.locals = new Map();
-    for (const name of inherited) this.locals.set(name, VARIABLE);
-    this.addConstants(blocks, this.locals);
+    this.localDecls = new Map();
+    for (const name of inherited) {
+      this.locals.set(name, VARIABLE);
+      this.localDecls.set(name, VARIABLE);
+    }
+    this.addConstants(blocks, this.locals, new Set(), this.localDecls);
   }
 
   /** Constants of the sources a variable hid where they were taken, since the last call. */
@@ -328,6 +395,98 @@ class BoundResolver {
     return "value" in result ? result.value : undefined;
   }
 
+  /**
+   * The exact value of `expr`, as `evaluate` reads it but in integers of any
+   * size, for a value past 2^53 that a double cannot hold. Undefined when a
+   * part has no exact value: a recorded (double) value past 2^53, a typed
+   * literal or a constant outside its type, or a part `evaluate` refuses.
+   */
+  exact(expr: Expression, depth = 0): bigint | undefined {
+    if (depth > 32) return undefined;
+    switch (expr.kind) {
+      case "LiteralExpression": {
+        if (expr.literalType !== "INT") return undefined;
+        const value = exactIntegerValue(expr);
+        if (value === undefined || expr.typePrefix === undefined) return value;
+        const range = valueRange(expr.typePrefix);
+        return range !== undefined && value >= range.min && value <= range.max
+          ? value
+          : undefined;
+      }
+      case "ParenthesizedExpression":
+        return this.exact(expr.expression, depth + 1);
+      case "UnaryExpression": {
+        const operand = this.exact(expr.operand, depth + 1);
+        if (operand === undefined) return undefined;
+        if (expr.operator === "-") return -operand;
+        return expr.operator === "+" ? operand : undefined;
+      }
+      case "BinaryExpression": {
+        const l = this.exact(expr.left, depth + 1);
+        const r = this.exact(expr.right, depth + 1);
+        if (l === undefined || r === undefined) return undefined;
+        switch (expr.operator) {
+          case "+":
+            return l + r;
+          case "-":
+            return l - r;
+          case "*":
+            return l * r;
+          case "/":
+            return r === 0n ? undefined : l / r;
+          case "MOD":
+            return r === 0n ? 0n : l % r;
+          default:
+            return undefined;
+        }
+      }
+      case "VariableExpression": {
+        if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
+        if (
+          expr.fieldAccess.length > 0 ||
+          expr.libraryQualified !== undefined
+        ) {
+          return safe(this.evaluate(expr));
+        }
+        return this.exactConstant(expr.name.toUpperCase(), depth);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** The exact value of the constant `upper` names, as `constant` finds it. */
+  private exactConstant(upper: string, depth: number): bigint | undefined {
+    const tables: Array<[Declared, boolean]> = [
+      [this.localDecls, false],
+      [this.globalDecls, true],
+    ];
+    for (const [table, global] of tables) {
+      const decl = table.get(upper);
+      if (decl === undefined || decl === VARIABLE) continue;
+      if (decl.initialValue === undefined || this.evaluating.has(upper)) {
+        return undefined;
+      }
+      this.evaluating.add(upper);
+      const locals = this.localDecls;
+      if (global) this.localDecls = new Map();
+      const value = this.exact(decl.initialValue, depth + 1);
+      this.localDecls = locals;
+      this.evaluating.delete(upper);
+      // A value its own type does not hold wraps: no exact value
+      const range = valueRange(decl.type.name.toUpperCase());
+      if (
+        value === undefined ||
+        (range !== undefined && (value < range.min || value > range.max))
+      ) {
+        return undefined;
+      }
+      return value;
+    }
+    // A supplied, library or enumeration value: the double recorded for it
+    return safe(this.constant(upper));
+  }
+
   evaluate(expr: Expression): Evaluated {
     switch (expr.kind) {
       case "LiteralExpression": {
@@ -413,22 +572,7 @@ function holdsValue(
   typeName: string,
   value: number,
 ): boolean {
-  let name = typeName.toUpperCase();
-  for (let depth = 0; depth < 16; depth++) {
-    const def = unit.types.find(
-      (t) => t.name.toUpperCase() === name,
-    )?.definition;
-    if (def?.kind === "TypeReference") name = def.name.toUpperCase();
-    else if (def?.kind === "SubrangeDefinition") {
-      name = def.baseType.name.toUpperCase();
-    } else break;
-  }
-  const bits = BIT_STRING_BITS[name];
-  const range =
-    integerTypeRange(name) ??
-    (bits === undefined
-      ? undefined
-      : { min: 0n, max: (1n << BigInt(bits)) - 1n });
+  const range = valueRange(baseTypeName(unit, typeName));
   if (range === undefined) return true;
   const v = BigInt(value);
   return v >= range.min && v <= range.max;
@@ -646,20 +790,54 @@ export function resolveArrayBounds(
   // `constexpr` bounds need. A name that is no constant is an error.
   const reported = new Set<Expression>();
   const subrange = (def: SubrangeDefinition): void => {
+    const range = valueRange(baseTypeName(unit, def.baseType.name));
+    // A value past 2^53, exact; undefined when its base type does not hold it
+    const exact = (expr: Expression): Expression | undefined => {
+      const value = resolver.exact(expr);
+      return value === undefined ||
+        range === undefined ||
+        value < range.min ||
+        value > range.max
+        ? undefined
+        : exactLiteral(expr, value);
+    };
     for (const key of ["lowerBound", "upperBound"] as const) {
       const expr = def[key];
       if (expr.kind === "LiteralExpression" || reported.has(expr)) continue;
-      // Only a bound naming a constant needs folding; one of literals keeps
-      // its exact text (a 64-bit bound is beyond a double)
+      // A bound naming a constant or with a typed literal (`INT#1 + 2`) is
+      // folded; one of untyped literals keeps its exact text
       let named = false;
+      let typed = false;
       walkAST(expr, (node) => {
         if (node.kind === "VariableExpression") named = true;
+        if (
+          node.kind === "LiteralExpression" &&
+          (node as LiteralExpression).typePrefix !== undefined
+        ) {
+          typed = true;
+        }
       });
-      if (!named) continue;
+      if (!named) {
+        const folded = typed ? exact(expr) : undefined;
+        if (folded !== undefined) def[key] = folded;
+        continue;
+      }
       const result = evaluate(expr, "a subrange");
       if ("value" in result) {
-        if (Number.isSafeInteger(result.value)) {
-          def[key] = literal(expr, result.value);
+        const folded = Number.isSafeInteger(result.value)
+          ? literal(expr, result.value)
+          : exact(expr);
+        if (folded !== undefined) def[key] = folded;
+        else {
+          // Past 2^53 with no exact value its base type holds: the C++
+          // `constexpr` bound could not be written
+          reported.add(expr);
+          errors.push(
+            diagnostic(
+              expr,
+              `The bounds of a subrange must be integer constants of its base type ${def.baseType.name}: this bound has no exact value in it`,
+            ),
+          );
         }
         continue;
       }
