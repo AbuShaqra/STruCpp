@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `11f93e1` (S20 item 25, #386); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `8d576ad` (S20 item 28, #388); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -242,7 +242,7 @@ This file is the summary; that file is the detail.
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
-  - **Item 28 (fixed on `bugfix/s20-this-deref-operand`, not merged):** `REF(THIS^)`, `REF(THIS.x)` and
+  - **Item 28 merged (#388, `8d576ad`):** `REF(THIS^)`, `REF(THIS.x)` and
     `r REF= THIS^` (also `THIS.r`/`SUPER.r REF=`) were parse errors; they now parse (`refSource`, `parser.ts`) and
     build as `REF(fb)` does into a REF_TO of the block or a base. `r := ADR(THIS^)`, `ADR(THIS)` and `ADR(fb)` into
     a REF_TO of an FB read "Cannot assign __XWORD to FDer"; as `ADR(x)` into a REF_TO INT already was, they are
