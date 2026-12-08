@@ -178,7 +178,7 @@ export interface TypeSymbol extends BaseSymbol {
   kind: "type";
   declaration: TypeDeclaration;
   resolvedType: IECType;
-  /** A library STRUCT: the global instances with FB_init work creating one reads (manifest `fbInitReads`). */
+  /** A library TYPE: the global instances with FB_init work creating one reads (manifest `fbInitReads`). */
   fbInitReads?: readonly string[];
 }
 

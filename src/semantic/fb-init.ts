@@ -221,7 +221,7 @@ export function symbolTableCreationBlock(
       current = symbol.declaration.extends?.toUpperCase();
     }
     if (found) return { names, reads };
-    // A library STRUCT
+    // A library TYPE (a STRUCT, an alias, an ARRAY)
     const type = symbolTables?.lookupType(upper);
     return type?.fbInitReads !== undefined
       ? { names, reads: type.fbInitReads }
@@ -315,11 +315,14 @@ export function creationFbInitReads(
         .filter((b) => ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType))
         .flatMap((b) => b.declarations),
     );
-    const def =
-      ast.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
-      libraryType(upper);
+    const declared = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const def = declared?.definition ?? libraryType(upper);
     if (def?.kind === "StructDefinition") members.push(...def.fields);
     if (def?.kind === "ArrayDefinition") addType(def.elementType);
+    // An alias: its type, unless a POINTER TO or REFERENCE TO
+    if (def?.kind === "TypeReference") addType(def);
+    // A STRUCT's base: a library one's fields carry no initial values
+    if (declared?.extends !== undefined) addType(declared.extends);
     for (const m of members) {
       if (m.initialValue) scan(m.initialValue, locals);
       addType(m.type);

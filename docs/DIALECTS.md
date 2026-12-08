@@ -765,8 +765,8 @@ END_PROGRAM
   a later global. A library's global instance runs its FB_init even where the program does not name
   it, and only with the feature on in the program. A global of the program (top level, CONFIGURATION
   or RESOURCE) whose creation reads such a library global, in its initial value or in the initial
-  values of the members and fields of its type (a library block's or STRUCT's as its archive
-  records them, manifest `fbInitReads`), is refused; `ADR(lg)` and `REF= lg` read nothing, a
+  values of the members and fields of its type, through a STRUCT's base and an alias (a library
+  block's or TYPE's as its archive records them, manifest `fbInitReads`), is refused; `ADR(lg)` and `REF= lg` read nothing, a
   POINTER TO or REFERENCE TO creates no instance, and a member, one inherited from a library base
   included, hides the global: `The initial value of global 'cg' reads
   'LG1' before its FB_init runs (after the globals of the program are created); assign 'cg' in a

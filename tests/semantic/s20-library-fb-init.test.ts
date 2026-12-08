@@ -428,6 +428,71 @@ VAR_GLOBAL g : POINTER TO PW; END_VAR`,
     expect(errors("VAR_GLOBAL g : FB_S; END_VAR")).toEqual(refused);
   });
 
+  it("follows a STRUCT's library base and an alias, on both sides", () => {
+    const features = ["+fb_init", "+struct_extends"];
+    const build = (
+      name: string,
+      source: string,
+      deps: StlibArchive[] = [],
+    ): StlibArchive => {
+      const r = compileStlib([{ source, fileName: `${name}.st` }], {
+        name,
+        version: "1.0.0",
+        namespace: "strucpp",
+        dependencies: deps,
+        features,
+      });
+      expect(r.errors).toEqual([]);
+      return JSON.parse(JSON.stringify(r.archive)) as StlibArchive;
+    };
+    const la = build(
+      "LS1",
+      `VAR_GLOBAL lg : FB_Q7; END_VAR
+FUNCTION_BLOCK FB_Q7 VAR_OUTPUT q : INT; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR q := 500; END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST_A : STRUCT v : INT := lg.q; END_STRUCT; END_TYPE
+TYPE LAS : ST_A; END_TYPE
+TYPE LPA : POINTER TO ST_A; END_TYPE
+FUNCTION_BLOCK FB_LAS VAR p : LAS; END_VAR END_FUNCTION_BLOCK`,
+    );
+    const lb = build(
+      "LS2",
+      "TYPE ST_BE EXTENDS ST_A : STRUCT y : INT; END_STRUCT; END_TYPE",
+      [la],
+    );
+    const typeReads = (a: StlibArchive) =>
+      Object.fromEntries(a.manifest.types.map((t) => [t.name, t.fbInitReads]));
+    expect(typeReads(la)).toEqual({
+      ST_A: ["LG"],
+      LAS: ["LG"],
+      LPA: undefined,
+    });
+    expect(la.manifest.functionBlocks[1]?.fbInitReads).toEqual(["LG"]);
+    expect(typeReads(lb)).toEqual({ ST_BE: ["LG"] });
+    const errors = (src: string): string[] =>
+      compile(`${src}\nPROGRAM Main VAR x : INT; END_VAR x := 1; END_PROGRAM`, {
+        libraries: [la, lb],
+        features,
+      }).errors.map((e) => e.message);
+    const refused = [
+      "The initial value of global 'g' reads 'LG' before its FB_init runs (after the globals of the program are created); assign 'g' in a program instead",
+    ];
+    for (const src of [
+      "TYPE PE EXTENDS ST_A : STRUCT z : INT; END_STRUCT; END_TYPE\nVAR_GLOBAL g : PE; END_VAR",
+      "TYPE PS : ST_A; END_TYPE\nVAR_GLOBAL g : PS; END_VAR",
+      "VAR_GLOBAL g : LAS; END_VAR",
+      "VAR_GLOBAL g : FB_LAS; END_VAR",
+      "VAR_GLOBAL g : ST_BE; END_VAR",
+    ]) {
+      expect(errors(src)).toEqual(refused);
+    }
+    expect(errors("VAR_GLOBAL g : LPA; END_VAR")).toEqual([]);
+    expect(
+      errors("TYPE PP : POINTER TO LAS; END_TYPE\nVAR_GLOBAL g : PP; END_VAR"),
+    ).toEqual([]);
+  });
+
   it("gives each library name its own global FB_init function", () => {
     expect(libraryGlobalsFbInitName("L1")).toBe("__FB_INIT_GLOBALS_L1");
     expect(libraryGlobalsFbInitName("my-lib")).toBe(

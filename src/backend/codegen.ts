@@ -763,7 +763,7 @@ export interface CodeGenResult {
    * FUNCTION_BLOCKs with start-up work by upper-case name, whether their own
    * METHOD FB_init is one (`method`) and whether their class defines
    * `__fb_init_members` (`members`); see manifest `fbInit`/`fbInitMembers`;
-   * and the FUNCTION_BLOCKs and STRUCTs whose creation reads a global with
+   * and the FUNCTION_BLOCKs and TYPEs whose creation reads a global with
    * FB_init work (`reads`, manifest `fbInitReads`).
    */
   fbInitBlocks?: Map<
@@ -6052,9 +6052,8 @@ export class CodeGenerator {
         });
       }
     }
-    // A STRUCT: what creating one reads (manifest type `fbInitReads`)
+    // A TYPE (a STRUCT, an alias, an ARRAY): what creating one reads (manifest type `fbInitReads`)
     for (const t of ast.types) {
-      if (t.definition.kind !== "StructDefinition") continue;
       const reads = creationFbInitReads(
         ast,
         {
