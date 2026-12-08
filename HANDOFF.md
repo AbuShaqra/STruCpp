@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `4afdf28` (S20 items 72–73, #404); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `08b0dba` (S20 item 78, #406); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -295,7 +295,7 @@ This file is the summary; that file is the detail.
     `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
     compared with a REF_TO, POINTER TO or address of another type (item 78, below); REF_TO ordering (`rb > ADR(f)`,
     item 76, merged); `rb = SEL(c, ADR(d), ADR(d))` (an integer; item 71 builds it).
-  - **Item 78 (fixed on `bugfix/s20-ref-compare-types`, not merged):** a REF_TO compared by `=`,
+  - **Item 78 merged (#406, `08b0dba`):** a REF_TO compared by `=`,
     `<>`, `EQ` or `NE` with a REF_TO, POINTER TO, `ADR(...)` or `REF(...)` of an unrelated target (`rb = ro`,
     `rb = ADR(i)`, `rb = pb`, `rb = REF(i)`, `ri = rdi`, `rs10 = rs20`, a member, element, call result or
     `SEL(c, ro, ro)`) passed and failed g++ ("no match for 'operator=='"). Refused in every mode, "Cannot compare
