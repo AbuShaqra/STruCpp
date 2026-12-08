@@ -4,7 +4,7 @@
  * A program's store into a library subrange variable goes through
  * `iec_subrange_store` with the library type's `_MIN` / `_MAX`, as a store
  * into its own subrange does; a library alias of a plain type and an archive
- * with no `subrangeLow` stay unchecked.
+ * with no `subrangeLow` and no header bounds stay unchecked.
  */
 
 import { describe, it, expect } from "vitest";
@@ -29,6 +29,9 @@ const library = (strip = false): StlibArchive => {
   const archive = JSON.parse(JSON.stringify(lib.archive)) as StlibArchive;
   if (strip) {
     for (const t of archive.manifest.types ?? []) delete t.subrangeLow;
+    for (const c of archive.chunks) {
+      c.header = c.header.replace(/^constexpr .*_(MIN|MAX) = .*\n/gm, "");
+    }
   }
   return loadStlibArchive(archive);
 };
@@ -61,7 +64,7 @@ describe("S20 item 69: library subrange stores (codegen)", () => {
     );
   });
 
-  it("leaves the stores unchecked when the archive records no subrangeLow", () => {
+  it("leaves the stores unchecked when the archive records no bounds", () => {
     const result = compile(PROGRAM, { libraries: [library(true)] });
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("A = V;");

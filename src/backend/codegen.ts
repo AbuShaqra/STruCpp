@@ -913,6 +913,28 @@ const UNSIGNED_INTEGER_NAMES = new Set([
   "LWORD",
 ]);
 
+/**
+ * The `_MIN` / `_MAX` constants a library header chunk declares for the
+ * subrange TYPE emitted as `cppName`, each as its value when written as a
+ * decimal literal. Undefined when the header does not declare both.
+ */
+function headerSubrangeBounds(
+  header: string | undefined,
+  cppName: string,
+): { low: bigint | undefined; high: bigint | undefined } | undefined {
+  if (header === undefined || !/^\w+$/.test(cppName)) return undefined;
+  const bound = (suffix: string): string | undefined =>
+    new RegExp(`^constexpr [\\w:]+ ${cppName}_${suffix} = (.+);$`, "m").exec(
+      header,
+    )?.[1];
+  const min = bound("MIN");
+  const max = bound("MAX");
+  if (min === undefined || max === undefined) return undefined;
+  const value = (text: string): bigint | undefined =>
+    /^-?\d+$/.test(text) ? BigInt(text) : undefined;
+  return { low: value(min), high: value(max) };
+}
+
 /** One of `a` and `b` a signed integer, the other unsigned or a bit string. */
 function mixesSign(a: string, b: string): boolean {
   const ua = a.toUpperCase();
@@ -1243,14 +1265,19 @@ export class CodeGenerator {
   private libraryFBLocalTypes: Map<string, string> = new Map();
   /** `TYPE.FIELD` → field type name of a library STRUCT, for member chains (`s.f.M()`). */
   private libraryStructFieldTypes: Map<string, string> = new Map();
-  /** `TYPE.FIELD` → the type of a library STRUCT's non-ARRAY field, for a store's declared type. */
+  /** `TYPE.FIELD` → the type of a library STRUCT's field (an ARRAY with its shape), for a store's declared type. */
   private libraryStructFieldShapes = new Map<string, AccessType>();
   /** Upper-cased names of the types library manifests declare. */
   private libraryTypeNames: Set<string> = new Set();
   /** Lower bound of each library subrange TYPE whose archive records it. */
   private librarySubrangeLows = new Map<string, string>();
-  /** The declared name of each of those subranges, which its `_MIN` / `_MAX` constants carry. */
+  /** The declared name of each library subrange whose header declares its `_MIN` / `_MAX` constants. */
   private librarySubrangeNames = new Map<string, string>();
+  /** The bounds of those subranges whose header writes both as decimal literals. */
+  private librarySubrangeBounds = new Map<
+    string,
+    { low: bigint; high: bigint }
+  >();
   /** Upper-cased names of library enumerations (aliases of one included). */
   private libraryEnumTypeNames: Set<string> = new Set();
   /** Each library alias TYPE's base, upper-cased. */
@@ -2396,38 +2423,71 @@ export class CodeGenerator {
         name: string;
         type: string;
         cppName?: string;
-        arrayDimensions?: unknown;
+        arrayDimensions?: Array<{ start: number; end: number }>;
+        elementTypeName?: string;
+        elementReferenceChain?: ReferenceKind[];
         referenceKind?: ReferenceKind;
         referenceChain?: ReferenceKind[];
       }>;
       members?: Array<{ name: string }>;
       baseType?: string;
+      cppName?: string;
       subrangeLow?: string;
     }>,
+    chunks: readonly LibraryChunk[] = [],
   ): void {
+    const typeHeaders = new Map(
+      chunks
+        .filter((c) => c.kind === "type")
+        .map((c) => [c.name.toUpperCase(), c.header]),
+    );
     for (const t of types) {
       const nameUpper = t.name.toUpperCase();
       if (typeof t.subrangeLow === "string") {
         this.librarySubrangeLows.set(nameUpper, t.subrangeLow);
+      }
+      // A subrange's header declares its `_MIN` / `_MAX`, with or without a `subrangeLow`
+      const bounds =
+        t.kind === "alias" && t.baseType !== undefined
+          ? headerSubrangeBounds(
+              typeHeaders.get((t.cppName ?? t.name).toUpperCase()),
+              t.cppName ?? t.name,
+            )
+          : undefined;
+      if (typeof t.subrangeLow === "string" || bounds !== undefined) {
         this.librarySubrangeNames.set(nameUpper, t.name);
+      }
+      if (bounds?.low !== undefined && bounds.high !== undefined) {
+        this.librarySubrangeBounds.set(nameUpper, {
+          low: bounds.low,
+          high: bounds.high,
+        });
       }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
           `${nameUpper}.${f.name.toUpperCase()}`,
           f.type,
         );
-        if (f.arrayDimensions === undefined) {
-          this.libraryStructFieldShapes.set(
-            `${nameUpper}.${f.name.toUpperCase()}`,
-            {
-              name: f.type,
-              referenceKind: f.referenceKind ?? "none",
-              ...(f.referenceChain !== undefined
-                ? { referenceChain: f.referenceChain }
-                : {}),
-            },
-          );
-        }
+        // An ARRAY field with its shape, so a store into its element resolves
+        this.libraryStructFieldShapes.set(
+          `${nameUpper}.${f.name.toUpperCase()}`,
+          {
+            name: f.type,
+            referenceKind: f.referenceKind ?? "none",
+            ...(f.referenceChain !== undefined
+              ? { referenceChain: f.referenceChain }
+              : {}),
+            ...(f.arrayDimensions !== undefined
+              ? { arrayDimensions: f.arrayDimensions }
+              : {}),
+            ...(f.elementTypeName !== undefined
+              ? { elementTypeName: f.elementTypeName }
+              : {}),
+            ...(f.elementReferenceChain !== undefined
+              ? { elementReferenceChain: f.elementReferenceChain }
+              : {}),
+          },
+        );
       }
       // A field its STRUCT renamed (a member named like a type): its C++ name
       for (const f of t.fields ?? []) {
@@ -2595,7 +2655,7 @@ export class CodeGenerator {
         }),
       );
       if (archive.manifest.types) {
-        this.registerLibraryTypes(archive.manifest.types);
+        this.registerLibraryTypes(archive.manifest.types, archive.chunks);
       }
     }
     this.inheritLibraryInOuts();
@@ -6902,7 +6962,7 @@ export class CodeGenerator {
     arrayElement: (type) => this.accessLookup.arrayElement(type),
   };
 
-  /** A library STRUCT's non-ARRAY field, through this unit's aliases of the STRUCT. */
+  /** A library STRUCT's field, through this unit's aliases of the STRUCT. */
   private libraryStructShapeField(
     type: string,
     field: string,
@@ -7048,8 +7108,8 @@ export class CodeGenerator {
   /**
    * The declared name of the library subrange TYPE a declared type is,
    * through this unit's aliases (as `subrangeTypeOf` walks them) and the
-   * library's: one its archive records a `subrangeLow` for, whose header
-   * then declares its `_MIN` / `_MAX`. Undefined for any other type.
+   * library's: one whose archive's header declares its `_MIN` / `_MAX` (any
+   * archive with a `subrangeLow` for it does). Undefined for any other type.
    */
   private librarySubrangeOf(type: TypeShape | undefined): string | undefined {
     if (
@@ -7099,17 +7159,25 @@ export class CodeGenerator {
     shown: string,
     site: { sourceSpan: SourceSpan },
   ): string | undefined {
+    const constant =
+      valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
     const decl = this.subrangeTypeOf(type);
     if (decl === undefined) {
       // A library subrange: checked against the constants its archive's header declares
       const lib = this.librarySubrangeOf(type);
-      return lib === undefined
-        ? undefined
-        : `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
+      if (lib === undefined) return undefined;
+      const bounds = this.librarySubrangeBounds.get(lib.toUpperCase());
+      if (
+        constant !== undefined &&
+        bounds !== undefined &&
+        constant >= bounds.low &&
+        constant <= bounds.high
+      ) {
+        return undefined;
+      }
+      return `strucpp::iec_subrange_store(${value}, ::strucpp::${lib}_MIN, ::strucpp::${lib}_MAX, "${shown}", ${this.faultSite(site)})`;
     }
     if (decl.definition.kind !== "SubrangeDefinition") return undefined;
-    const constant =
-      valueExpr === undefined ? undefined : exactIntegerValue(valueExpr);
     const lo = exactIntegerValue(decl.definition.lowerBound);
     const hi = exactIntegerValue(decl.definition.upperBound);
     if (
