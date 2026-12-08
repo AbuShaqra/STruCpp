@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `38db1c6` (S20 item 90, #392); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `6e05be8` (S20 items 29–31, #394); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -244,7 +244,7 @@ This file is the summary; that file is the detail.
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
   - **Item 28 (open; found by item 8; predates it):** `REF(THIS^)` is a parse error ("Unexpected `THIS` after
     `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD to FDer".
-  - **Items 29–31 fixed on `bugfix/s20-reference-outputs`, not merged.** 29: TwinCAT/CODESYS refuse any
+  - **Items 29–31 merged (#394, `6e05be8`).** 29: TwinCAT/CODESYS refuse any
     REFERENCE TO output (CODESYS C0222), so it is refused, not made to work: capturing a FUNCTION's/METHOD's
     with `=>` (failed g++) is an error and its declaration warns (error under --strict). Decided (user,
     2026-12-07): FB/PROGRAM REFERENCE TO outputs build and are not flagged (`=>` copies the value). 30: an output
@@ -348,7 +348,7 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
-  - **Item 90 (fixed on `bugfix/s20-mock-library-fb`, not merged; user report 2026-12-07):** MOCK /
+  - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,
     `--no-source`), compiled without the hooks. A `--test` build now adds them to every library FB chunk it emits
