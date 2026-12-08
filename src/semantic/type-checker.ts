@@ -23495,7 +23495,7 @@ export class TypeChecker {
       }
       if (isArray(v)) {
         return access.arrayDimensions === undefined
-          ? "array"
+          ? (this.namedArrayShape(access.name) ?? "array")
           : JSON.stringify([
               access.arrayDimensions,
               access.elementTypeName?.toUpperCase(),
@@ -23523,6 +23523,53 @@ export class TypeChecker {
     );
     this.refusedSelections.add(expr);
     return true;
+  }
+
+  /**
+   * A named ARRAY type's shape as `refuseArrayArguments` keys an inline one
+   * (bounds and element), TYPE aliases followed; undefined unless every bound
+   * is a literal and the element is a plain named type.
+   */
+  private namedArrayShape(name: string): string | undefined {
+    let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def?.kind === "ArrayDefinition") {
+        const element = def.elementType;
+        if (
+          element.arrayDimensions !== undefined ||
+          accessLevels(element).length > 0
+        ) {
+          return undefined;
+        }
+        const bounds: Array<{ start: number; end: number }> = [];
+        for (const d of def.dimensions) {
+          const start = literalBound(d.start);
+          const end = literalBound(d.end);
+          if (d.isVariableLength || start === undefined || end === undefined) {
+            return undefined;
+          }
+          bounds.push({ start, end });
+        }
+        return JSON.stringify([bounds, element.name.toUpperCase()]);
+      }
+      if (def?.kind !== "TypeReference" || accessLevels(def).length > 0) {
+        return undefined;
+      }
+      if (def.arrayDimensions !== undefined) {
+        return def.elementReferenceChain !== undefined
+          ? undefined
+          : JSON.stringify([
+              def.arrayDimensions,
+              def.elementTypeName?.toUpperCase(),
+            ]);
+      }
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** SEL/MUX calls refuseMixedPointerSelection refused. */
