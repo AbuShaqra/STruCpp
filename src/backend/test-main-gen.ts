@@ -469,6 +469,16 @@ function emitTestMain(
  */
 function rootNamesInTests(testFiles: readonly TestFile[]): Set<string> {
   const names = new Set<string>();
+  for (const tf of testFiles) {
+    addRootNames(names, tf.setup?.body);
+    addRootNames(names, tf.teardown?.body);
+    for (const tc of tf.testCases) addRootNames(names, tc.body);
+  }
+  return names;
+}
+
+/** Add to `names` the upper-cased names `value`'s nodes start a variable access or a qualified call with. */
+function addRootNames(names: Set<string>, value: unknown): Set<string> {
   const visit = (value: unknown): void => {
     if (Array.isArray(value)) {
       for (const item of value) visit(item);
@@ -486,12 +496,17 @@ function rootNamesInTests(testFiles: readonly TestFile[]): Set<string> {
       if (key !== "sourceSpan") visit(child);
     }
   };
-  for (const tf of testFiles) {
-    visit(tf.setup?.body);
-    visit(tf.teardown?.body);
-    for (const tc of tf.testCases) visit(tc.body);
-  }
+  visit(value);
   return names;
+}
+
+/** Upper-cased names of the variables `varBlocks` declare. */
+function declaredNames(varBlocks: readonly VarBlock[]): Set<string> {
+  return new Set(
+    varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    ),
+  );
 }
 
 /**
@@ -563,6 +578,13 @@ class TestFunctionGenerator {
       }
     }
     this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    // CONFIGURATION globals named here: pointer members, declared before the
+    // SETUP variables whose initial values may read them
+    const sharedGlobals = this.testCodegen.reachConfigurationGlobals(
+      addRootNames(new Set(), [setupVarBlocks, setup?.body, teardown?.body]),
+      declaredNames(setupVarBlocks),
+    );
+    for (const line of sharedGlobals) lines.push(`    ${line}`);
 
     // Member variables from SETUP VAR blocks; a fault in an initial value names SETUP
     this.testCodegen.withTestFaultSite("SETUP", () => {
@@ -642,6 +664,7 @@ class TestFunctionGenerator {
     lines.push("        return true;");
     lines.push("    }");
     this.testCodegen.setReturnValue(undefined);
+    this.testCodegen.reachConfigurationGlobals(new Set(), new Set());
 
     lines.push("};");
     return lines.join("\n");
@@ -696,6 +719,17 @@ class TestFunctionGenerator {
     }
 
     this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    // CONFIGURATION globals the test names, unless a SETUP or TEST variable hides them
+    const hidden = declaredNames([
+      ...(setup?.varBlocks ?? []),
+      ...tc.varBlocks,
+    ]);
+    for (const line of this.testCodegen.reachConfigurationGlobals(
+      addRootNames(new Set(), [tc.varBlocks, tc.body]),
+      hidden,
+    )) {
+      lines.push(`${this.indent}${line}`);
+    }
 
     // If there's a SETUP, create the struct instance and call setup()
     if (setupStructName) {
@@ -761,6 +795,7 @@ class TestFunctionGenerator {
       lines.push(`${this.indent}return true;`);
     }
     this.testCodegen.setReturnValue(undefined);
+    this.testCodegen.reachConfigurationGlobals(new Set(), new Set());
 
     lines.push("}");
     return lines.join("\n");
@@ -900,6 +935,7 @@ class TestFunctionGenerator {
   // ===========================================================================
 
   private generateMockFB(lines: string[], stmt: MockFBStatement): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK", stmt);
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     lines.push(`${this.indent}${path}.__mocked_ = true;`);
@@ -939,6 +975,7 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCalledStatement,
   ): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALLED", stmt);
     const line = stmt.sourceSpan.startLine;
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
@@ -951,6 +988,7 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCallCountStatement,
   ): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALL_COUNT", stmt);
     const line = stmt.sourceSpan.startLine;
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
@@ -958,6 +996,21 @@ class TestFunctionGenerator {
     lines.push(
       `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expected)}", ${line})) return false;`,
     );
+  }
+
+  /** Refuse a mock statement on a library FB instance that cannot take the hooks. */
+  private checkMockTarget(
+    path: string[],
+    what: string,
+    stmt: { sourceSpan: SourceSpan },
+  ): void {
+    this.testCodegen.checkMockTarget(path, {
+      what,
+      written: this.writtenPath(path, stmt),
+      line: stmt.sourceSpan.startLine,
+      column: stmt.sourceSpan.startCol,
+      file: stmt.sourceSpan.file,
+    });
   }
 
   /**
