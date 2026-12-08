@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `4328629` (S20 item 89, #430); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `4be11a7` (S20 item 92, #432); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -493,7 +493,7 @@ This file is the summary; that file is the detail.
     Left: a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in the
     messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file does not
     lower `NS.X`, so with namespaces on a test reaches only the kept declaration by its bare name.
-  - **Item 92 (fixed on `feature/s20-two-library-same-name`, not merged):** two libraries declaring one
+  - **Item 92 merged (#432, `4be11a7`):** two libraries declaring one
     FUNCTION, FUNCTION_BLOCK or TYPE name, each needed (`LA.FB_X` beside `LB.FB_X`; `LA.F_X(1)` beside `LB.G_B(1)`
     calling LB's own `F_X`), was refused ("a name two libraries declare cannot be qualified" / "they cannot share
     one C++ name"). **Decided (user, 2026-12-08): must build, from `.stlib` or sources.** Design: the manifest's C++
