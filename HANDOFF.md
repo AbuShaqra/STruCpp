@@ -528,11 +528,37 @@ This file is the summary; that file is the detail.
     the library-compile refusal, spelling), `tests/integration/s20-two-library-same-name-e2e.test.ts` (4, g++ run,
     distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`, a member's FB_init); three tests that
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
-    `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries (first `-L` path's,
-    undecided); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
+    `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries is the first `-L` path's, and now warns
+    (item 98, below); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
     and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
     (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from
     the lowering names `NS.X` upper-cased (as every lowering message does).
+  - **Item 98 (fixed on `feature/s20-ambiguous-bare-name`, not merged):** settles item 92's open question.
+    **Decided (user, 2026-12-08):** a bare `X` two loaded libraries declare stays the first `-L` library's and
+    warns, naming every declaring library: `'F_X' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare
+    name takes the declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`.
+    `src/semantic/ambiguous-library-names.ts`, called in `runPipeline` just before `lowerLibraryNamespaces` (after
+    it `NS.X` is bare and indistinguishable) and in `src/node/cli.ts` for each `--test` file. Names are found
+    syntactically (call, variable, type/element type, EXTENDS/IMPLEMENTS, `E#M`/`E.M`,
+    MOCK_FUNCTION), skipping what the sources declare and a POU's variables and (inherited) members; the
+    ambiguous set comes from the archives as analysis sees them (`withLibraryOverrides(withYieldedFunctions(..))`,
+    computed before any clash rename), without the standard functions' library (its FUNCTIONs overload: OSCAT's
+    `ROUND`, `ATAN2`). Once per name per POU (per TEST/SETUP/TEARDOWN of a test file), at the first use: per unit
+    would hide every POU after the first. Applies in every mode; with the feature off two non-bundled libraries are
+    already item 91's error (no warning added); two bundled ones would warn, but none declare one name today
+    (checked: only `ATAN2`/`ROUND` beside the standard functions, and `DAY_OF_WEEK`, yielded). `--strict` keeps it
+    a warning: `--strict` is a fixed list of matiec's refusals (CLI.md), not "every warning is an error", and
+    libraries are outside it (the other ambiguities, enum members and global lists, were errors already).
+    The hint lists only the qualified forms that build (not a global/INTERFACE/`cppName` past the first, nor past
+    the first in a library compile). Corpus (165 files x 3 modes, and x1 with `+library_namespaces`): C++,
+    errors and warnings identical to `93fca9c`; bundled `libs/` byte-identical. Docs `docs/DIALECTS.md` "Library
+    namespaces", `docs/CLI.md`. Tests `tests/semantic/ambiguous-library-names.test.ts` (13),
+    `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text, a
+    qualified program silent, a `--test` run). Left: the test-file warning is CLI-only (`analyzeTestFile` has no
+    archives); the name is spelled as the first library's sources declare it (upper-cased for a `--no-source`
+    archive); a bare name the semantic pass resolves some other way the syntactic walk does not see (a POU's
+    enumeration value used unqualified, `GREEN`, is not a declared name and is not checked; a `VAR_EXTERNAL` of a
+    library global is refused on its own, "has no matching VAR_GLOBAL declaration", predates this).
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

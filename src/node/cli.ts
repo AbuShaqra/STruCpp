@@ -79,6 +79,7 @@ import {
   buildPOUInfoFromAST,
 } from "../backend/test-main-gen.js";
 import { analyzeTestFile } from "../semantic/analyzer.js";
+import { testFileAmbiguousNameWarnings } from "../semantic/ambiguous-library-names.js";
 import {
   getCxxEnv,
   splitCxxFlags,
@@ -1173,7 +1174,19 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
         options.strict,
       );
       testErrors.push(...analysisResult.errors);
-      printDiagnostics(analysisResult.warnings, testSources, "warn");
+      printDiagnostics(
+        [
+          ...analysisResult.warnings,
+          ...testFileAmbiguousNameWarnings(
+            tf,
+            compileOptions.libraries ?? [],
+            result.ast,
+            { namespaces: testDialect.features.has("library_namespaces") },
+          ),
+        ],
+        testSources,
+        "warn",
+      );
     }
     if (testErrors.length > 0) {
       failTestMode(options, "Error in test files:\n", testErrors, testSources);
