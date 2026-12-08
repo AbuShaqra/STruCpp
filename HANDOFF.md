@@ -528,7 +528,7 @@ This file is the summary; that file is the detail.
     the library-compile refusal, spelling), `tests/integration/s20-two-library-same-name-e2e.test.ts` (4, g++ run,
     distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`, a member's FB_init); three tests that
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
-    `library-namespaces-e2e.test.ts`). Left: an unqualified `X` declared by two libraries (first `-L` path's,
+    `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries (first `-L` path's,
     undecided); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
     and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
     (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from

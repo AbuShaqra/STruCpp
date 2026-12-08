@@ -229,6 +229,7 @@ END_FUNCTION_BLOCK
     };
     const LA = initLib("LA", fbX(1));
     const LB = initLib("LB", fbX(100) + fbY);
+    let code = "";
     const build = (source: string, libraries: StlibArchive[]): string => {
       const r = compile(source, {
         headerFileName: "generated.hpp",
@@ -236,6 +237,7 @@ END_FUNCTION_BLOCK
         features: ["+library_namespaces", "+fb_init"],
       });
       expect(r.errors.map((e) => e.message)).toEqual([]);
+      code = r.headerCode + r.cppCode;
       return compileAndRunStandalone({
         tempDir,
         pchPath,
@@ -262,6 +264,10 @@ int main() {
 ia(); ib(); y(); C := y.q; END_PROGRAM`,
       [LA, LB],
     );
+    // LB's member keeps its FB_init naming LB's renamed class
+    expect(code).toContain("INST.FB_X__LB::FB_INIT(false, false, 3)");
+    // Both print 0, not 300: FB_init of a library block's members never runs
+    // from a program (pre-existing, fork follow-up item 97); compare only.
     expect(both).toBe(alone);
   });
 });
