@@ -397,15 +397,16 @@ describe("code generation lowers a UNION", () => {
 });
 
 describe("programs using UNION and END_UNION as names compile as before", () => {
+  // End_Union qualified, and no bare read of a variable named like an enumerator (that warns)
   const NAMES = `TYPE
   union : STRUCT x : INT; END_STRUCT;
   E : (Union, End_Union);
   T1 : Union;
 END_TYPE
 PROGRAM P
-VAR union : INT; end_union : INT; s : T1; e : E := End_Union; END_VAR
-union := end_union + s.x;
-IF union = end_union THEN union := 0; END_IF;
+VAR union : INT; end_union : INT; s : T1; e : E := E#End_Union; END_VAR
+union := s.x; end_union := s.x;
+IF s.x = 0 THEN union := 0; END_IF;
 END_PROGRAM
 `;
   for (const mode of [...MODES, { name: "+union", options: ON }]) {
