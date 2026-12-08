@@ -63,6 +63,7 @@ import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import { lowerInlineArrayElements } from "./frontend/lower-inline-array-elements.js";
 import {
   libraryConstantTable,
   resolveArrayBounds,
@@ -1787,6 +1788,18 @@ function runPipeline(
     // Actions first, so lowerInlineTypes qualifies inline enum members in
     // action bodies as it does in the owner's methods.
     const locateSuperArgument = sourceNameLocator(sourcesByFile);
+    // Before every other lowering: an array of arrays is an ARRAY OF a TYPE.
+    errors.push(
+      ...lowerInlineArrayElements(
+        ast,
+        iec3Rules,
+        (mergedOptions.libraries ?? []).map((a) => ({
+          name: a.manifest.name,
+          types: new Set(a.manifest.types.map((t) => t.name.toUpperCase())),
+        })),
+        mergedOptions.libraryName ?? "",
+      ),
+    );
     // First: a qualified library name is its bare name for every pass after.
     const namespaceErrors = lowerLibraryNamespaces(
       ast,

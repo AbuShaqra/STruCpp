@@ -969,6 +969,30 @@ This file is the summary; that file is the detail.
     fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
     type"); a program global initialised from a library global gives "'LG1' was not declared" (with
     `fb_init` on, one reading a library global with FB_init work is now refused instead).
+  - **Item 94 (fixed on `feature/s20-arrays-of-arrays`, not merged):** `ARRAY[0..2] OF ARRAY[0..1] OF INT` was a
+    parse error. The parser reads `OF ARRAY[..]` (`arrayType`); the builder keeps the element as an `ArrayDefinition`
+    (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
+    `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
+    other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a of the written text>`, so the array takes
+    the named-inner-array path everywhere. Same spelling = one TYPE (VAR_GLOBAL/VAR_EXTERNAL and in-out bindings need
+    it); a library compile mixes its name into the hash (two libraries never declare one name, item 92's check), and a
+    program reuses a loaded library's TYPE for the same literal-bounds element. A bound naming a POU's VAR CONSTANT is
+    replaced by its value first (the TYPE sees only globals). Messages show the written element
+    (`displayInlineElementTypes`, analyzer). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
+    inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
+    declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
+    and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
+    types hoisted non-enum TYPEs as opaque elementary). Pre-existing named-path bugs fixed on the way (all failed
+    g++ before): a STRUCT field `ARRAY OF T` with T declared later was emitted before T (`getTypesInDependencyOrder`);
+    `fbs[i][j](…)` emitted `FBS(3)` (`getFBInvocationType`); a whole store of arrays whose element arrays differ is
+    an error ("…; the element arrays differ"), and in-out/output binding accepts two element-array TYPEs of one shape
+    (two libraries' copies, one C++ type). Corpus 165 files × default/strict/iec3: 0 diffs vs `cd020a1`; libs/
+    byte-identical. Tests `tests/frontend/s20-array-of-arrays-parser.test.ts`,
+    `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
+    `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
+    libraries). **Left:** a local *variable* named like a global constant in an element's bounds uses the constant
+    with no "hides the constant" warning (the inline path warns); `x := a[0].foo` on an array element is not
+    checked (pre-existing, g++ catches it); `REF_TO ARRAY[..]` is a parse error for any array (pre-existing).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s

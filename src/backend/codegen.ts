@@ -17373,11 +17373,12 @@ export class CodeGenerator {
     instance?: Expression,
   ): string | undefined {
     const isElementCall = instance !== undefined;
-    // `pf^(…)`, `a.b.fb(…)`: the function block a pointer or reference
-    // points at, or a member instance
+    // `pf^(…)`, `a.b.fb(…)`, `fbs[i][j](…)`: the function block a pointer or
+    // reference points at, a member instance, or an array of arrays' element
     if (
       instance?.kind === "VariableExpression" &&
       (instance.isDereference ||
+        (instance.accessChain ?? []).length > 1 ||
         (instance.accessChain ?? []).some((s) => s.kind !== "subscript"))
     ) {
       const rootUpper = instance.name.toUpperCase();

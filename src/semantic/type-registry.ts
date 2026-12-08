@@ -139,6 +139,15 @@ export class TypeRegistry {
       visiting.add(typeName);
 
       const dependencies = this.getTypeDependencies(type);
+      // A STRUCT field `ARRAY[..] OF T` holds T itself: T comes first
+      if (type.definition.kind === "StructDefinition") {
+        for (const field of type.definition.fields) {
+          const element = field.type.elementTypeName;
+          if (element !== undefined && field.type.referenceKind === "none") {
+            dependencies.push(element);
+          }
+        }
+      }
       for (const dep of dependencies) {
         if (this.types.has(dep)) {
           visit(dep);

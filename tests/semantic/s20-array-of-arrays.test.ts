@@ -1,0 +1,243 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * An array of arrays (`ARRAY[0..2] OF ARRAY[0..1] OF INT`): accepted with no
+ * dialect flag and under a profile that extends iec-3, refused under the
+ * built-in iec-3. Messages name the element as written; a variable-length
+ * element and a test file's declaration are refused in every dialect.
+ */
+import { describe, it, expect } from "vitest";
+import { compile, type CompileOptions } from "../../src/index.js";
+import type { DialectProfile } from "../../src/dialect.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
+import { lowerInlineArrayElements } from "../../src/frontend/lower-inline-array-elements.js";
+import { parse } from "../../src/index.js";
+
+const VENDOR: DialectProfile = {
+  id: "vendor-a",
+  name: "vendor-a",
+  extends: "iec-3",
+  features: ["pointer_to"],
+  semantics: {},
+};
+
+function errors(source: string, opts: Partial<CompileOptions> = {}): string[] {
+  return compile(source, opts).errors.map(
+    (e) => `${e.line}:${e.column}: ${e.message}`,
+  );
+}
+
+const EVERYWHERE = `VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..2] OF DINT; END_VAR
+TYPE T_G : ARRAY[0..1] OF ARRAY[0..2] OF INT; END_TYPE
+TYPE T_S : STRUCT m : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB_A
+VAR m : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+METHOD M : INT
+VAR_INPUT vi : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+VAR_OUTPUT vo : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+VAR_IN_OUT vio : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+vo := vi; M := vio[1][1];
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT i : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+VAR_OUTPUT o : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+o := i; F := io[0][0];
+END_FUNCTION
+PROGRAM MAIN
+VAR
+  a, b : ARRAY[0..1] OF ARRAY[0..1] OF INT := [[1, 2], [3, 4]];
+  d3 : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..2] OF SINT := [2([[3(1)], [3(2)]])];
+  t : T_G; s : T_S; fb : FB_A; x : INT;
+END_VAR
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..2] OF DINT; END_VAR
+a[1][0] := b[0][1] + d3[1][1][2] + t[1][2] + s.m[0][0];
+x := F(i := a, o => b, io := a);
+x := fb.M(vi := a, vo => b, vio := s.m);
+g[1][2] := x;
+END_PROGRAM`;
+
+describe("S20 item 94: an array of arrays in each dialect", () => {
+  it("is accepted with no dialect flag, under --strict and a vendor profile", () => {
+    expect(errors(EVERYWHERE)).toEqual([]);
+    expect(errors(EVERYWHERE, { strict: true })).toEqual([]);
+    expect(errors(EVERYWHERE, { dialect: VENDOR })).toEqual([]);
+  });
+
+  it("is refused under iec-3, once per declaration, naming the element as written", () => {
+    expect(
+      errors(
+        `PROGRAM MAIN
+VAR
+  a : ARRAY[0..2] OF ARRAY[0..1] OF INT;
+  d : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..2] OF SINT;
+END_VAR
+END_PROGRAM`,
+        { dialect: "iec-3" },
+      ),
+    ).toEqual([
+      "3:22: ARRAY[0..1] OF INT as the element type of an ARRAY is not IEC 61131-3 Ed. 3: an element type is a type name; declare it as a TYPE",
+      "4:22: ARRAY[0..1] OF ARRAY[0..2] OF SINT as the element type of an ARRAY is not IEC 61131-3 Ed. 3: an element type is a type name; declare it as a TYPE",
+    ]);
+  });
+
+  it("is refused under iec-3 in a TYPE, a STRUCT field and a FUNCTION input", () => {
+    const e = errors(
+      `TYPE T_G : ARRAY[0..1] OF ARRAY[0..2] OF INT; END_TYPE
+TYPE T_S : STRUCT m : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_STRUCT END_TYPE
+FUNCTION F : INT
+VAR_INPUT i : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+F := 0;
+END_FUNCTION`,
+      { dialect: "iec-3" },
+    );
+    expect(e.map((m) => m.split(": ")[0]).sort()).toEqual([
+      "1:27",
+      "2:38",
+      "4:30",
+    ]);
+    expect(e.every((m) => m.includes("is not IEC 61131-3 Ed. 3"))).toBe(true);
+  });
+
+  it("accepts a named inner ARRAY type under iec-3, as before", () => {
+    expect(
+      errors(
+        `TYPE T_IN : ARRAY[0..1] OF INT; END_TYPE
+PROGRAM MAIN VAR a : ARRAY[0..2] OF T_IN; END_VAR a[1][0] := 1; END_PROGRAM`,
+        { dialect: "iec-3" },
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("S20 item 94: refusals in every dialect", () => {
+  it("refuses a variable-length element, the outer ARRAY[*] accepted", () => {
+    const src = `FUNCTION F : INT
+VAR_IN_OUT
+  ok : ARRAY[*] OF ARRAY[0..1] OF INT;
+  no : ARRAY[*] OF ARRAY[*] OF INT;
+END_VAR
+F := ok[0][1];
+END_FUNCTION`;
+    for (const opts of [{}, { dialect: VENDOR }]) {
+      expect(errors(src, opts)).toEqual([
+        "4:20: ARRAY[*] OF INT cannot be the element of an ARRAY: only the outer ARRAY of an array of arrays may be variable-length (ARRAY[*])",
+      ]);
+    }
+  });
+
+  it("refuses an array of arrays a test file declares", () => {
+    const r = parseTestFile(
+      `TEST 't'
+VAR x : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+ASSERT_EQ(x[1][1], 0);
+END_TEST`,
+      "t.st",
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
+      "2:24: An ARRAY whose element is ARRAY[0..1] OF INT cannot be declared in a test file: declare ARRAY[0..1] OF INT as a TYPE in the sources and use its name",
+    ]);
+  });
+});
+
+describe("S20 item 94: messages name the element as written", () => {
+  it("in a binding and a whole-array store of other element arrays", () => {
+    expect(
+      errors(`FUNCTION F : INT
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+F := 1;
+END_FUNCTION
+PROGRAM MAIN
+VAR
+  a : ARRAY[0..1] OF ARRAY[0..2] OF INT;
+  b : ARRAY[0..1] OF ARRAY[0..1] OF INT;
+  x : INT;
+END_VAR
+x := F(io := a);
+b := a;
+a[0] := b[0];
+END_PROGRAM`),
+    ).toEqual([
+      "11:14: VAR_IN_OUT 'io' of type ARRAY[0..1] OF ARRAY[0..1] OF INT cannot be bound to a variable of type ARRAY[0..1] OF ARRAY[0..2] OF INT",
+      "12:6: Cannot store ARRAY[0..1] OF ARRAY[0..2] OF INT in a variable of type ARRAY[0..1] OF ARRAY[0..1] OF INT; the element arrays differ",
+      "13:9: Cannot store ARRAY[0..1] OF INT in a variable of type ARRAY[0..2] OF INT; the bounds differ",
+    ]);
+  });
+
+  it("refuses a whole store of two named element arrays of other bounds", () => {
+    expect(
+      errors(`TYPE T1 : ARRAY[0..1] OF INT; END_TYPE
+TYPE T2 : ARRAY[0..2] OF INT; END_TYPE
+PROGRAM MAIN
+VAR a : ARRAY[0..1] OF T2; m : ARRAY[0..1] OF T1; n : ARRAY[0..1] OF T1; END_VAR
+m := a;
+m := n;
+END_PROGRAM`),
+    ).toEqual([
+      "5:6: Cannot store ARRAY[0..1] OF T2 in a variable of type ARRAY[0..1] OF T1; the element arrays differ",
+    ]);
+  });
+});
+
+describe("S20 item 94: lowering", () => {
+  it("hoists one TYPE per element as written, shared by equal spellings", () => {
+    const ast = parse(`PROGRAM MAIN
+VAR
+  a : ARRAY[0..2] OF ARRAY[0..1] OF INT;
+  b : ARRAY[0..5] OF array[0..1] of int;
+  c : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..2] OF SINT;
+END_VAR
+END_PROGRAM`).ast!;
+    expect(lowerInlineArrayElements(ast, false)).toEqual([]);
+    const decls = ast.programs[0]!.varBlocks[0]!.declarations;
+    const [a, b, c] = decls.map((d) => d.type);
+    expect(a!.elementTypeName).toMatch(/^__INLINE_ELEMENT_[0-9A-F]{8}$/);
+    expect(b!.elementTypeName).toBe(a!.elementTypeName);
+    expect(a!.name).toBe(`__INLINE_ARRAY_${a!.elementTypeName}`);
+    expect(ast.types.map((t) => t.inlineElement)).toEqual([
+      "ARRAY[0..1] OF INT",
+      "ARRAY[0..2] OF SINT",
+      "ARRAY[0..1] OF ARRAY[0..2] OF SINT",
+    ]);
+    expect(c!.elementTypeName).toBe(ast.types[2]!.name);
+  });
+
+  it("gives a bound naming a local CONSTANT its value", () => {
+    const r = compile(`FUNCTION_BLOCK FB_K
+VAR CONSTANT M : INT := 4; END_VAR
+VAR l : ARRAY[0..1] OF ARRAY[0..M] OF INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR CONSTANT M : INT := 3; END_VAR
+VAR l : ARRAY[0..1] OF ARRAY[0..M] OF INT; k : FB_K; END_VAR
+l[1][M] := 1;
+END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/= Array1D<IEC_INT, 0, 4>;/);
+    expect(r.headerCode).toMatch(/= Array1D<IEC_INT, 0, 3>;/);
+  });
+
+  it("names a library's elements apart from another library's", () => {
+    const one = parse(
+      "PROGRAM P VAR a : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR END_PROGRAM",
+    ).ast!;
+    const two = parse(
+      "PROGRAM P VAR a : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR END_PROGRAM",
+    ).ast!;
+    lowerInlineArrayElements(one, false, [], "LIB_A");
+    lowerInlineArrayElements(two, false, [], "LIB_B");
+    expect(one.types[0]!.name).not.toBe(two.types[0]!.name);
+    // A program reuses a loaded library's TYPE for the same element
+    const user = parse(
+      "PROGRAM Q VAR a : ARRAY[0..9] OF ARRAY[0..1] OF INT; END_VAR END_PROGRAM",
+    ).ast!;
+    lowerInlineArrayElements(user, false, [
+      { name: "LIB_B", types: new Set([two.types[0]!.name]) },
+    ]);
+    expect(user.types).toEqual([]);
+    expect(
+      user.programs[0]!.varBlocks[0]!.declarations[0]!.type.elementTypeName,
+    ).toBe(two.types[0]!.name);
+  });
+});

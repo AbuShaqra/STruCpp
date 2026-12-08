@@ -1054,7 +1054,18 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.RBracket);
     this.CONSUME(tokens.OF);
-    this.SUBRULE(this.dataType);
+    // `ARRAY[..] OF ARRAY[..] OF T`: an array of arrays, as TwinCAT and CODESYS
+    // write it; lowered to a TYPE by lowerInlineArrayElements.
+    this.OR({
+      DEF: [
+        {
+          GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+          ALT: (): CstNode => this.SUBRULE(this.arrayType),
+        },
+        { ALT: (): CstNode => this.SUBRULE(this.dataType) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
   });
 
   /**
