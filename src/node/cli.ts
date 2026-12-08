@@ -80,6 +80,7 @@ import {
 } from "../backend/test-main-gen.js";
 import { analyzeTestFile } from "../semantic/analyzer.js";
 import { testFileAmbiguousNameWarnings } from "../semantic/ambiguous-library-names.js";
+import { sourceNameLocator } from "../semantic/iec3-rules.js";
 import {
   getCxxEnv,
   splitCxxFlags,
@@ -1182,6 +1183,9 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
             compileOptions.libraries ?? [],
             result.ast,
             { namespaces: testDialect.features.has("library_namespaces") },
+            sourceNameLocator(
+              new Map(testSources.map((t) => [t.fileName, t.source])),
+            ),
           ),
         ],
         testSources,

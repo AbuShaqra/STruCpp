@@ -15,6 +15,7 @@
  */
 
 import type {
+  ActionDeclaration,
   ASTNode,
   CompilationUnit,
   FunctionCallExpression,
@@ -22,6 +23,9 @@ import type {
   TestFile,
   TypeReference,
   VarBlock,
+  EnumDefinition,
+  FunctionBlockDeclaration,
+  ProgramDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
@@ -35,10 +39,10 @@ import {
 } from "../library/override-library.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import {
-  blockMemberNames,
   libraryStNamespace,
   sourceDeclaredNames,
 } from "./library-namespaces.js";
+import type { NameLocator } from "./iec3-rules.js";
 
 /** One library declaring an ambiguous name. */
 interface Declarer {
@@ -169,6 +173,8 @@ class UseCollector {
     private readonly namespaces: ReadonlyMap<string, ReadonlySet<string>>,
     /** Upper-cased names the sources declare: those win over a library's. */
     private readonly declared: ReadonlySet<string>,
+    /** Finds a name inside a span that starts elsewhere (`ARRAY[..] OF X`, `EXTENDS X`). */
+    private readonly locate?: NameLocator,
   ) {}
 
   /** Record `written` used bare at `span` in `scope`, `locals` hiding it. */
@@ -177,6 +183,8 @@ class UseCollector {
     written: string,
     span: SourceSpan,
     locals: ReadonlySet<string>,
+    /** The span starts before the name: find it there. */
+    within = false,
   ): void {
     const upper = written.toUpperCase();
     const ambiguous = this.ambiguous.get(upper);
@@ -185,10 +193,14 @@ class UseCollector {
     const key = `${scope}\u0000${upper}`;
     if (this.seen.has(key)) return;
     this.seen.add(key);
+    const at =
+      within && this.locate !== undefined
+        ? this.locate(written, span)
+        : { line: span.startLine, column: span.startCol };
     this.warnings.push({
       message: ambiguousNameWarning(ambiguous),
-      line: span.startLine,
-      column: span.startCol,
+      line: at.line,
+      column: at.column,
       ...(span.file !== undefined ? { file: span.file } : {}),
       severity: "warning",
     });
@@ -202,8 +214,21 @@ class UseCollector {
     );
   }
 
-  /** Each bare name referenced in `node`. */
-  walk(scope: string, node: ASTNode, locals: ReadonlySet<string>): void {
+  /** Each bare name referenced in `nodes` (an ACTION's: its body, which walkAST does not enter). */
+  walk(
+    scope: string,
+    nodes: ASTNode | readonly ASTNode[],
+    locals: ReadonlySet<string>,
+  ): void {
+    if (Array.isArray(nodes)) {
+      for (const n of nodes as readonly ASTNode[]) this.walk(scope, n, locals);
+      return;
+    }
+    const node = nodes as ASTNode;
+    if (node.kind === "ActionDeclaration") {
+      this.walk(scope, (node as ActionDeclaration).body, locals);
+      return;
+    }
     walkAST(node, (n) => {
       switch (n.kind) {
         case "FunctionCallExpression": {
@@ -225,7 +250,7 @@ class UseCollector {
             if (text === undefined) continue;
             const bare = text.replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "");
             if (bare.includes(".")) continue;
-            this.use(scope, bare, t.sourceSpan, locals);
+            this.use(scope, bare, t.sourceSpan, locals, true);
           }
           break;
         }
@@ -241,7 +266,7 @@ class UseCollector {
   /** A base or interface name written as a string (`EXTENDS X`, `IMPLEMENTS I`). */
   base(scope: string, written: string, span: SourceSpan): void {
     if (written.includes(".")) return;
-    this.use(scope, written, span, new Set());
+    this.use(scope, written, span, new Set(), true);
   }
 }
 
@@ -268,35 +293,131 @@ function namespaceNames(
   return result;
 }
 
-/**
- * Upper-cased names the variable blocks in `node` declare. A VAR_EXTERNAL
- * of a library global is refused on its own, so it counts as a variable.
- */
-function localNames(node: ASTNode | readonly VarBlock[]): Set<string> {
+/** Upper-cased names `blocks` declare (a VAR_EXTERNAL of a library global is refused on its own). */
+function varNames(blocks: readonly VarBlock[] | undefined): Set<string> {
   const names = new Set<string>();
-  const add = (b: VarBlock): void => {
+  for (const b of blocks ?? []) {
     for (const d of b.declarations) {
       for (const n of d.names) names.add(n.toUpperCase());
     }
-  };
-  if (Array.isArray(node)) {
-    for (const b of node as readonly VarBlock[]) add(b);
+  }
+  return names;
+}
+
+/** `a` with `b` added. */
+function union(a: ReadonlySet<string>, b: Iterable<string>): Set<string> {
+  const out = new Set(a);
+  for (const n of b) out.add(n);
+  return out;
+}
+
+/**
+ * Upper-cased enumeration values the sources declare, in a TYPE or written
+ * inline in a declaration: a bare one is the enumeration's, not a library's.
+ */
+function enumValueNames(nodes: readonly ASTNode[]): Set<string> {
+  const names = new Set<string>();
+  for (const node of nodes) {
+    walkAST(node, (n) => {
+      if (n.kind === "EnumDefinition") {
+        for (const m of (n as EnumDefinition).members) {
+          names.add(m.name.toUpperCase());
+        }
+      } else if (n.kind === "TypeReference") {
+        const inline = (n as TypeReference).inlineDefinition;
+        if (inline?.kind === "EnumDefinition") {
+          for (const m of inline.members) names.add(m.name.toUpperCase());
+        }
+      }
+    });
+  }
+  return names;
+}
+
+/** Upper-cased names the sources declare at the top, and their enumeration values. */
+function declaredNames(ast: CompilationUnit): Set<string> {
+  return union(
+    sourceDeclaredNames(ast),
+    enumValueNames([
+      ...ast.types,
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.globalVarBlocks,
+      ...ast.configurations,
+    ]),
+  );
+}
+
+/**
+ * Upper-cased names a PROGRAM or function block reaches as members in every
+ * body of it: its own VARs (not a METHOD's), METHODs, PROPERTYs and ACTIONs,
+ * and those of each EXTENDS base, a library block's included.
+ */
+function pouMemberNames(
+  pou: ProgramDeclaration | FunctionBlockDeclaration,
+  ast: CompilationUnit,
+  archives: readonly StlibArchive[],
+): Set<string> {
+  const names = new Set<string>();
+  const ownActions = (owner: string): string[] =>
+    ast.actions
+      .filter((a) => a.owner?.toUpperCase() === owner)
+      .map((a) => a.name.toUpperCase());
+  if (pou.kind === "ProgramDeclaration") {
+    for (const n of varNames(pou.varBlocks)) names.add(n);
+    for (const m of [...pou.methods, ...pou.actions]) {
+      names.add(m.name.toUpperCase());
+    }
+    for (const n of ownActions(pou.name.toUpperCase())) names.add(n);
     return names;
   }
-  walkAST(node as ASTNode, (n) => {
-    if (n.kind === "VarBlock") add(n as VarBlock);
-  });
+  const seen = new Set<string>();
+  let current: string | undefined = pou.name.toUpperCase();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const upper: string = current;
+    const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    if (own !== undefined) {
+      for (const n of varNames(own.varBlocks)) names.add(n);
+      for (const m of [...own.methods, ...own.properties, ...own.actions]) {
+        names.add(m.name.toUpperCase());
+      }
+      for (const n of ownActions(upper)) names.add(n);
+      current = own.extends?.toUpperCase();
+      continue;
+    }
+    const lib = archives
+      .map((a) =>
+        a.manifest.functionBlocks.find((f) => f.name.toUpperCase() === upper),
+      )
+      .find((f) => f !== undefined);
+    if (lib === undefined) break;
+    for (const m of [
+      ...lib.inputs,
+      ...lib.outputs,
+      ...lib.inouts,
+      ...(lib.locals ?? []),
+      ...(lib.methods ?? []),
+      ...(lib.properties ?? []),
+    ]) {
+      names.add(m.name.toUpperCase());
+    }
+    current = lib.extends?.toUpperCase();
+  }
   return names;
 }
 
 /**
  * The warnings for the bare names in `ast` that more than one of `archives`
  * declares. Call before the namespace lowering, with the archives as loaded.
+ * `locate` places a warning at a type or base name whose span starts before it.
  */
 export function ambiguousBareNameWarnings(
   ast: CompilationUnit,
   archives: readonly StlibArchive[],
   options: AmbiguousNameOptions,
+  locate?: NameLocator,
 ): CompileError[] {
   if (archives.length < 2) return [];
   const ambiguous = ambiguousLibraryNames(archives, options);
@@ -304,34 +425,59 @@ export function ambiguousBareNameWarnings(
   const c = new UseCollector(
     ambiguous,
     namespaceNames(archives),
-    sourceDeclaredNames(ast),
+    declaredNames(ast),
+    locate,
   );
-  const none = new Map<string, { library: string; upper: string }>();
-  /** Each block's members, its library bases' included. */
-  const members = (name: string): Set<string> | undefined => {
-    const fb = ast.functionBlocks.find(
-      (f) => f.name.toUpperCase() === name.toUpperCase(),
-    );
-    return fb === undefined
-      ? undefined
-      : blockMemberNames(fb, ast, archives, none);
+  /** A PROGRAM's or block's bodies, each with its own variables beside the members. */
+  const walkPou = (
+    pou: ProgramDeclaration | FunctionBlockDeclaration,
+    members: ReadonlySet<string>,
+  ): void => {
+    c.walk(pou.name, [...pou.varBlocks, ...pou.body], members);
+    for (const m of pou.methods) {
+      c.walk(pou.name, m, union(members, varNames(m.varBlocks)));
+    }
+    if (pou.kind === "FunctionBlockDeclaration") {
+      for (const p of pou.properties) {
+        const own = union(
+          varNames(p.getterVarBlocks),
+          varNames(p.setterVarBlocks),
+        );
+        c.walk(pou.name, p, union(members, own));
+      }
+    }
+    for (const a of pou.actions) c.walk(pou.name, a, members);
   };
-  for (const p of ast.programs) c.walk(p.name, p, localNames(p));
-  for (const f of ast.functions) c.walk(f.name, f, localNames(f));
+  const memberCache = new Map<string, Set<string>>();
+  const membersOf = (
+    pou: ProgramDeclaration | FunctionBlockDeclaration,
+  ): Set<string> => {
+    const key = `${pou.kind}:${pou.name.toUpperCase()}`;
+    let names = memberCache.get(key);
+    if (names === undefined) {
+      names = pouMemberNames(pou, ast, archives);
+      memberCache.set(key, names);
+    }
+    return names;
+  };
+  for (const p of ast.programs) walkPou(p, membersOf(p));
+  for (const f of ast.functions) c.walk(f.name, f, varNames(f.varBlocks));
   for (const fb of ast.functionBlocks) {
     if (fb.extends !== undefined) c.base(fb.name, fb.extends, fb.sourceSpan);
     for (const i of fb.implements ?? []) c.base(fb.name, i, fb.sourceSpan);
-    c.walk(fb.name, fb, members(fb.name) ?? localNames(fb));
+    walkPou(fb, membersOf(fb));
   }
+  // `ACTION P.A` written outside its POU
   for (const a of ast.actions) {
-    const owner = a.owner ?? a.name;
-    const program = ast.programs.find(
-      (p) => p.name.toUpperCase() === owner.toUpperCase(),
+    const owner = (a.owner ?? a.name).toUpperCase();
+    const pou =
+      ast.functionBlocks.find((f) => f.name.toUpperCase() === owner) ??
+      ast.programs.find((p) => p.name.toUpperCase() === owner);
+    c.walk(
+      pou?.name ?? owner,
+      a,
+      pou !== undefined ? membersOf(pou) : new Set<string>(),
     );
-    const locals =
-      members(owner) ??
-      (program !== undefined ? localNames(program) : new Set<string>());
-    c.walk(owner, a, locals);
   }
   for (const i of ast.interfaces) {
     for (const e of i.extends ?? []) c.base(i.name, e, i.sourceSpan);
@@ -354,35 +500,44 @@ export function testFileAmbiguousNameWarnings(
   archives: readonly StlibArchive[],
   sourceAst: CompilationUnit | undefined,
   options: AmbiguousNameOptions,
+  locate?: NameLocator,
 ): CompileError[] {
   if (archives.length < 2) return [];
   const ambiguous = ambiguousLibraryNames(archives, options);
   if (ambiguous.size === 0) return [];
-  const declared =
-    sourceAst !== undefined
-      ? sourceDeclaredNames(sourceAst)
-      : new Set<string>();
-  for (const t of testFile.inlineTypes ?? [])
+  const declared = new Set<string>(
+    sourceAst !== undefined ? declaredNames(sourceAst) : [],
+  );
+  for (const t of testFile.inlineTypes ?? []) {
     declared.add(t.name.toUpperCase());
-  const c = new UseCollector(ambiguous, namespaceNames(archives), declared);
-  const setupVars = localNames(testFile.setup?.varBlocks ?? []);
-  const walkAll = (
-    scope: string,
-    nodes: readonly ASTNode[],
-    locals: ReadonlySet<string>,
-  ): void => {
-    for (const n of nodes) c.walk(scope, n, locals);
-  };
+  }
+  const blocks = [
+    ...(testFile.setup?.varBlocks ?? []),
+    ...testFile.testCases.flatMap((t) => t.varBlocks),
+  ];
+  for (const n of enumValueNames([
+    ...(testFile.inlineTypes ?? []),
+    ...blocks,
+  ])) {
+    declared.add(n);
+  }
+  const c = new UseCollector(
+    ambiguous,
+    namespaceNames(archives),
+    declared,
+    locate,
+  );
+  const setupVars = varNames(testFile.setup?.varBlocks);
   if (testFile.setup !== undefined) {
     const s = testFile.setup;
-    walkAll("SETUP", [...s.varBlocks, ...s.body], setupVars);
+    c.walk("SETUP", [...s.varBlocks, ...s.body], setupVars);
   }
   if (testFile.teardown !== undefined) {
-    walkAll("TEARDOWN", testFile.teardown.body, setupVars);
+    c.walk("TEARDOWN", testFile.teardown.body, setupVars);
   }
   for (const t of testFile.testCases) {
-    const locals = new Set([...setupVars, ...localNames(t.varBlocks)]);
-    walkAll(`TEST ${t.name}`, [...t.varBlocks, ...t.body], locals);
+    const locals = union(setupVars, varNames(t.varBlocks));
+    c.walk(`TEST ${t.name}`, [...t.varBlocks, ...t.body], locals);
   }
   return c.warnings;
 }

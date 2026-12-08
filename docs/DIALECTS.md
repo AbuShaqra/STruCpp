@@ -208,10 +208,11 @@ warns (user, 2026-12-08): `'F_X' is ambiguous: the libraries 'LA' and 'LB' decla
 declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`. It warns once per name in each POU (in
 a `--test` file, each TEST, SETUP and TEARDOWN), at the first use: a call, a variable, base, interface or element
 type, an `EXTENDS`/`IMPLEMENTS`, a global, an enumeration value `E#M` or `E.M`, a
-`MOCK_FUNCTION`. It stays a warning under `--strict`. The hint lists only the qualified forms that build: a global,
+`MOCK_FUNCTION`, in every body: METHODs, PROPERTYs and ACTIONs included. It stays a warning under `--strict`. The hint lists only the qualified forms that build: a global,
 an INTERFACE or another declaration refused below past the first library is left out, and so is every one but
-the first's in a library being compiled. No warning for a qualified `NS.F_X`, a name the sources declare or a
-variable hides, a library's own references to its declarations, a bundled declaration a user library replaces,
+the first's in a library being compiled. No warning for a qualified `NS.F_X`, a name the sources declare (an
+enumeration value of theirs included), a variable of the body, or a METHOD, PROPERTY or ACTION the POU has or
+inherits, a library's own references to its declarations, a bundled declaration a user library replaces,
 a yielded Table 36 FUNCTION (`DAY_OF_WEEK`) or a standard function a library overloads (`ROUND`). With the feature
 off, two non-bundled libraries declaring one name are an error on their own ([CLI.md](CLI.md), "Two libraries
 declaring one name"), so only two bundled ones would warn, and no two bundled libraries declare one name today.

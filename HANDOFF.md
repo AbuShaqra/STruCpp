@@ -539,8 +539,12 @@ This file is the summary; that file is the detail.
     name takes the declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`.
     `src/semantic/ambiguous-library-names.ts`, called in `runPipeline` just before `lowerLibraryNamespaces` (after
     it `NS.X` is bare and indistinguishable) and in `src/node/cli.ts` for each `--test` file. Names are found
-    syntactically (call, variable, type/element type, EXTENDS/IMPLEMENTS, `E#M`/`E.M`,
-    MOCK_FUNCTION), skipping what the sources declare and a POU's variables and (inherited) members; the
+    syntactically (call, variable, type/element type, EXTENDS/IMPLEMENTS, `E#M`/`E.M`, MOCK_FUNCTION; METHOD,
+    PROPERTY and ACTION bodies, an `ACTION P.A` outside its POU included: `walkAST` does not enter an ACTION, so
+    the module walks `body` itself, `getChildren` unchanged), skipping what the sources declare (and their
+    enumeration values, added in the module: `sourceDeclaredNames` also drives the lowering's refusals, left as
+    is), a POU's own and inherited VARs, METHODs, PROPERTYs and ACTIONs, and a METHOD's or PROPERTY's own VARs
+    in that body only; the
     ambiguous set comes from the archives as analysis sees them (`withLibraryOverrides(withYieldedFunctions(..))`,
     computed before any clash rename), without the standard functions' library (its FUNCTIONs overload: OSCAT's
     `ROUND`, `ATAN2`). Once per name per POU (per TEST/SETUP/TEARDOWN of a test file), at the first use: per unit
@@ -552,13 +556,18 @@ This file is the summary; that file is the detail.
     The hint lists only the qualified forms that build (not a global/INTERFACE/`cppName` past the first, nor past
     the first in a library compile). Corpus (165 files x 3 modes, and x1 with `+library_namespaces`): C++,
     errors and warnings identical to `93fca9c`; bundled `libs/` byte-identical. Docs `docs/DIALECTS.md` "Library
-    namespaces", `docs/CLI.md`. Tests `tests/semantic/ambiguous-library-names.test.ts` (13),
-    `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text, a
-    qualified program silent, a `--test` run). Left: the test-file warning is CLI-only (`analyzeTestFile` has no
-    archives); the name is spelled as the first library's sources declare it (upper-cased for a `--no-source`
-    archive); a bare name the semantic pass resolves some other way the syntactic walk does not see (a POU's
-    enumeration value used unqualified, `GREEN`, is not a declared name and is not checked; a `VAR_EXTERNAL` of a
-    library global is refused on its own, "has no matching VAR_GLOBAL declaration", predates this).
+    namespaces", `docs/CLI.md`. A type or base name inside a longer span (`ARRAY[..] OF X`, `POINTER TO X`,
+    `EXTENDS X`) is placed at the name (`sourceNameLocator`). Tests `tests/semantic/ambiguous-library-names.test.ts`
+    (18), `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text,
+    a qualified program silent, a `--test` run using the names in a VAR and a TEST body). An independent review
+    found ACTION bodies unchecked, false warnings for a source enumeration value and a POU's own ACTION/METHOD
+    named like a library POU, and locals pooled across METHODs; all fixed. Left: the test-file warning is CLI-only
+    (`analyzeTestFile` has no archives); the name is spelled as the first library's sources declare it
+    (upper-cased for a `--no-source` archive); the walk is syntactic, so a use the semantic pass resolves another
+    way is not seen (a library enumeration value used unqualified, `GREEN`, is not a declared name); a
+    `VAR_EXTERNAL` of a library global is refused on its own ("has no matching VAR_GLOBAL declaration", predates
+    this). Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
+    runs), and g++ in `--test` e2e tests failed with "No space left on device"; check `df -h /` before a g++ run.
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

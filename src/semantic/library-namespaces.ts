@@ -423,7 +423,7 @@ export function lowerLibraryNamespaces(
  * methods, properties and actions and those of each EXTENDS base, a
  * library block's included.
  */
-export function blockMemberNames(
+function blockMemberNames(
   fb: FunctionBlockDeclaration,
   ast: CompilationUnit,
   archives: readonly StlibArchive[],

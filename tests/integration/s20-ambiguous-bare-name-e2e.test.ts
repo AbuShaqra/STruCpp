@@ -5,7 +5,8 @@
  * FB_S (feature library_namespaces on). A program naming FB_S bare gets
  * lib_a's, the first -L path's, with a warning naming both libraries, once
  * per POU; it builds and runs as before. Written `lib_a.FB_S` or
- * `lib_b.FB_S` it does not warn. A --test file naming FB_S bare warns too.
+ * `lib_b.FB_S` it does not warn. A --test file naming FB_S and F_S bare, in
+ * a VAR and in a TEST body, warns too and runs lib_a's.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { spawnSync } from "child_process";
@@ -25,6 +26,10 @@ END_FUNCTION_BLOCK
 `;
 
 const LIB_A = `${fbS("i + 1")}
+FUNCTION F_S : INT
+VAR_INPUT x : INT; END_VAR
+F_S := x + 1;
+END_FUNCTION
 FUNCTION FA : INT
 VAR_INPUT x : INT; END_VAR
 VAR s : FB_S; END_VAR
@@ -34,6 +39,10 @@ END_FUNCTION
 `;
 
 const LIB_B = `${fbS("i * 10")}
+FUNCTION F_S : INT
+VAR_INPUT x : INT; END_VAR
+F_S := x * 10;
+END_FUNCTION
 FUNCTION FB_USE : INT
 VAR_INPUT x : INT; END_VAR
 VAR s : FB_S; END_VAR
@@ -65,6 +74,7 @@ const TESTS = `TEST 'r is 34'
   f(i := 1);
   ASSERT_EQ(m.r, 34);
   ASSERT_EQ(f.o, 2);
+  ASSERT_EQ(F_S(4), 5);
 END_TEST
 `;
 
@@ -159,7 +169,10 @@ describe("S20 item 98: a bare name two --compile-lib libraries declare", () => {
       const out = r.stdout + r.stderr;
       expect(out).toContain(`bare.st:2:9: warning: ${WARNING}`);
       expect(out).toContain(`bare.test.st:2:21: warning: ${WARNING}`);
-      expect(count(out, "is ambiguous")).toBe(2);
+      expect(out).toContain(
+        `bare.test.st:7:13: warning: ${WARNING.replace(/FB_S/g, "F_S")}`,
+      );
+      expect(count(out, "is ambiguous")).toBe(3);
       expect(r.status).toBe(0);
       expect(out).toContain("1 passed");
     },

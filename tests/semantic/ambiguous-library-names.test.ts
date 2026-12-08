@@ -106,7 +106,7 @@ describe("a bare name two libraries declare (item 98)", () => {
       `2:64 ${both("R_X")}`,
       `2:74 ${both("A_X")}`,
       `4:6 ${both("F_X")}`,
-      `6:1 ${both("FB_X")}`,
+      `6:26 ${both("FB_X")}`,
       `8:6 ${both("F_X")}`,
     ]);
   });
@@ -210,6 +210,123 @@ END_FUNCTION
         .filter((w) => w.message.includes("ambiguous"))
         .map((w) => `${w.line}:${w.column} ${w.message.split(":")[0]}`),
     ).toEqual(["2:8 'E_X' is ambiguous"]);
+  });
+
+  it("warns in ACTION bodies, written inside the POU or outside it", () => {
+    const r = compile(
+      `PROGRAM Main
+VAR x : INT; END_VAR
+Act();
+END_PROGRAM
+ACTION Main.Act :
+x := F_X(1);
+END_ACTION
+FUNCTION_BLOCK FB_T
+VAR y : INT; END_VAR
+Inner();
+ACTION Inner :
+y := F_X(2);
+END_ACTION
+END_FUNCTION_BLOCK
+`,
+      { ...ON, libraries: libs },
+    );
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings
+        .filter((w) => w.message.includes("ambiguous"))
+        .map((w) => `${w.line}:${w.column} ${w.message.split(":")[0]}`),
+    ).toEqual(["12:6 'F_X' is ambiguous", "6:6 'F_X' is ambiguous"]);
+  });
+
+  it("does not warn for an enumeration value of the sources named like a library POU", () => {
+    const r = compile(
+      `TYPE E_Mine : (gV, F_X); END_TYPE
+PROGRAM Main
+VAR e : E_Mine := gV; i : (FB_X, ST_X); END_VAR
+e := F_X;
+i := FB_X;
+END_PROGRAM
+`,
+      { ...ON, libraries: libs },
+    );
+    expect(r.errors).toEqual([]);
+    expect(warned(r)).toEqual([]);
+  });
+
+  it("does not warn for a POU's own or inherited ACTION or METHOD named like a library POU", () => {
+    const r = compile(
+      `PROGRAM Main
+VAR x : INT; END_VAR
+METHOD F_X : INT
+VAR_INPUT i : INT; END_VAR
+F_X := 42;
+END_METHOD
+x := F_X(1);
+G_X();
+END_PROGRAM
+ACTION Main.G_X :
+x := 1;
+END_ACTION
+FUNCTION_BLOCK FB_B
+VAR y : INT; END_VAR
+METHOD F_X : INT
+F_X := 1;
+END_METHOD
+ACTION g_X :
+y := 2;
+END_ACTION
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C EXTENDS FB_B
+y := F_X();
+g_X();
+END_FUNCTION_BLOCK
+`,
+      {
+        features: ["+library_namespaces", "+program_methods"],
+        libraries: libs,
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(warned(r)).toEqual([]);
+  });
+
+  it("hides a library name by a METHOD's own variable in that METHOD only", () => {
+    const r = compile(
+      `FUNCTION_BLOCK FB_T
+METHOD M1 : INT
+VAR g_X : INT; END_VAR
+M1 := g_X;
+END_METHOD
+METHOD M2 : INT
+M2 := g_X;
+END_METHOD
+END_FUNCTION_BLOCK
+`,
+      { ...ON, libraries: libs },
+    );
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings
+        .filter((w) => w.message.includes("ambiguous"))
+        .map((w) => `${w.line}:${w.column} ${w.message.split(":")[0]}`),
+    ).toEqual(["7:7 'g_X' is ambiguous"]);
+  });
+
+  it("places the warning at a type name inside ARRAY and POINTER", () => {
+    const r = compile(
+      `PROGRAM Main
+VAR a : ARRAY[0..1] OF fb_x; p : POINTER TO ST_X; END_VAR
+END_PROGRAM
+`,
+      { ...ON, libraries: libs },
+    );
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings
+        .filter((w) => w.message.includes("ambiguous"))
+        .map((w) => `${w.line}:${w.column} ${w.message.split(":")[0]}`),
+    ).toEqual(["2:24 'FB_X' is ambiguous", "2:45 'ST_X' is ambiguous"]);
   });
 
   it("names every library declaring it", () => {
