@@ -133,7 +133,7 @@ export function fbInitLibrary(
   return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
 }
 
-/** `archive` as an archive from before `fbInit`/`fbInitMembers` reads: without them (its blocks' and globals'). */
+/** `archive` as an archive from before `fbInit`/`fbInitMembers` reads: without them (its blocks' and globals') and without its global FB_init function. */
 export function withoutFbInitRecords(archive: StlibArchive): StlibArchive {
   const copy = JSON.parse(JSON.stringify(archive)) as StlibArchive;
   for (const fb of copy.manifest.functionBlocks) {
@@ -141,5 +141,11 @@ export function withoutFbInitRecords(archive: StlibArchive): StlibArchive {
     delete fb.fbInitMembers;
   }
   for (const g of copy.manifest.globals ?? []) delete g.fbInit;
+  // Nor the function running its globals' FB_init
+  if (copy.chunks !== undefined) {
+    copy.chunks = copy.chunks.filter(
+      (c) => !c.name.startsWith("__FB_INIT_GLOBALS_"),
+    );
+  }
   return loadStlibArchive(copy);
 }

@@ -244,6 +244,28 @@ function dialectRequestFromOptions(
  * declared reachable so the test harness sees the full symbol set
  * regardless of what the source AST happens to reference.
  */
+/**
+ * `archives` with each after the archives it depends on (manifest-level
+ * `dependencies`, by name), otherwise in load order: a stable topological
+ * order, the same array order when it already is one.
+ */
+function inDependencyOrder(archives: StlibArchive[]): StlibArchive[] {
+  const byName = new Map(archives.map((a) => [a.manifest.name, a] as const));
+  const ordered: StlibArchive[] = [];
+  const seen = new Set<StlibArchive>();
+  const visit = (archive: StlibArchive): void => {
+    if (seen.has(archive)) return;
+    seen.add(archive);
+    for (const dep of archive.dependencies) {
+      const found = byName.get(dep.name);
+      if (found !== undefined) visit(found);
+    }
+    ordered.push(archive);
+  };
+  for (const archive of archives) visit(archive);
+  return ordered;
+}
+
 function collectUsedSymbols(
   ast: CompilationUnit,
   archives: StlibArchive[],
@@ -2643,7 +2665,8 @@ function generateCode(
     pipeline.fbInit && pipeline.mergedOptions.emitChunkMarkers !== true,
   );
 
-  for (const archive of emittedArchives) {
+  // A library's chunks after those of the libraries it depends on
+  for (const archive of inDependencyOrder(emittedArchives)) {
     const reachable = reachableByArchive.get(archive.manifest.name);
     if (!reachable || reachable.size === 0) continue;
     codegen.addLibraryChunks(archive, reachable);

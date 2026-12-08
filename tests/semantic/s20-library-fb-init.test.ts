@@ -8,6 +8,7 @@ import { describe, it, expect } from "vitest";
 import { analyze, compile } from "../../src/index.js";
 import {
   FbInitPlan,
+  libraryGlobalsFbInitName,
   symbolTableFbInitLookup,
 } from "../../src/semantic/fb-init.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
@@ -293,20 +294,74 @@ PROGRAM Main VAR x : INT; END_VAR x := gp.v; END_PROGRAM`;
     expect(off.headerCode).not.toContain("REG");
   });
 
-  it("an old archive's global instance with FB_init work is an error, used or not", () => {
-    const old = compile(
-      "PROGRAM Main VAR x : INT; END_VAR x := n; END_PROGRAM",
-      {
+  it("an old archive's global instance with FB_init work is an error where it is emitted", () => {
+    const build = (src: string) =>
+      compile(src, {
         libraries: [withoutFbInitRecords(L1)],
         features: ["+fb_init"],
-      },
-    );
-    expect(old.errors.map((e) => e.message)).toEqual([
+      }).errors.map((e) => e.message);
+    // Not emitted, so nothing can see its FB_init missing
+    expect(
+      build("PROGRAM Main VAR x : INT; END_VAR x := n; END_PROGRAM"),
+    ).toEqual([]);
+    expect(
+      build("PROGRAM Main VAR x : INT; END_VAR x := lg.q + k1.v; END_PROGRAM"),
+    ).toEqual([
       `FB_init of the global 'LG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
       `FB_init of the global 'K1' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
-      `FB_init of the global 'K2' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
-      `FB_init of the global 'REG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_C'; ${rebuild}`,
     ]);
+  });
+
+  it("refuses a program's global created reading a library's global instance before its FB_init", () => {
+    const src = `TYPE ST : STRUCT a : INT := lg.q; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FX VAR m : INT := lg.q; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FY VAR lg : INT := 3; m : INT := lg; END_VAR END_FUNCTION_BLOCK
+VAR_GLOBAL pg : INT := lg.q; ps : ST; pa : ARRAY[0..1] OF INT := [lg.q, 2]; px : FX; py : FY; pn : INT := n; END_VAR
+CONFIGURATION C VAR_GLOBAL cg : INT := lg.q; END_VAR
+RESOURCE R ON PLC VAR_GLOBAL rg : INT := lg.q; END_VAR
+TASK T(INTERVAL := T#10ms); PROGRAM I WITH T : Main; END_RESOURCE END_CONFIGURATION
+PROGRAM Main VAR x : INT; END_VAR x := pg; END_PROGRAM`;
+    const message = (g: string): string =>
+      `The initial value of global '${g}' reads 'LG' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`;
+    const r = compile(src, { libraries: [L1], features: ["+fb_init"] });
+    expect(r.errors.map((e) => e.message)).toEqual(
+      ["pg", "ps", "pa", "px", "cg", "rg"].map(message),
+    );
+    // Without the feature no FB_init runs: nothing is read before it
+    expect(compile(src, { libraries: [L1] }).errors).toEqual([]);
+  });
+
+  it("gives each library name its own global FB_init function", () => {
+    expect(libraryGlobalsFbInitName("L1")).toBe("__FB_INIT_GLOBALS_L1");
+    expect(libraryGlobalsFbInitName("my-lib")).toBe(
+      "__FB_INIT_GLOBALS_my_x2D_lib",
+    );
+    expect(libraryGlobalsFbInitName("MY_LIB")).toBe(
+      "__FB_INIT_GLOBALS_MY_x5F_LIB",
+    );
+    const fb = (n: string) => `FUNCTION_BLOCK ${n} VAR_OUTPUT q : INT; END_VAR
+METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR q := 5; END_METHOD
+END_FUNCTION_BLOCK`;
+    const a = fbInitLibrary(
+      "my-lib",
+      `VAR_GLOBAL g1 : FA; END_VAR\n${fb("FA")}`,
+    );
+    const b = fbInitLibrary(
+      "MY_LIB",
+      `VAR_GLOBAL g2 : FX; END_VAR\n${fb("FX")}`,
+    );
+    const r = compile("PROGRAM Main VAR x : INT; END_VAR x := 1; END_PROGRAM", {
+      libraries: [a, b],
+      features: ["+fb_init"],
+    });
+    expect(r.errors).toEqual([]);
+    for (const name of [
+      "__FB_INIT_GLOBALS_my_x2D_lib",
+      "__FB_INIT_GLOBALS_MY_x5F_LIB",
+    ]) {
+      expect(r.headerCode.split(`inline void ${name}()`).length).toBe(2);
+      expect(r.headerCode.split(`    ${name}();`).length).toBe(2);
+    }
   });
 
   it("does not refuse a by-value VAR_INPUT of an old archive's block in a FUNCTION", () => {

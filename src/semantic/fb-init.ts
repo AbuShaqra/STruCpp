@@ -37,10 +37,15 @@ export const FB_INIT = "FB_INIT";
 /**
  * The chunk, and C++ function, of library `library` that runs the FB_init
  * work of its own global instances (a library compiled with the feature
- * fb_init); a program's start-up calls it.
+ * fb_init); a program's start-up calls it. One name per library name: a
+ * character other than a letter or digit becomes `_x<hex>_`.
  */
 export function libraryGlobalsFbInitName(library: string): string {
-  return `__FB_INIT_GLOBALS_${library.toUpperCase().replace(/[^A-Z0-9_]/g, "_")}`;
+  const escaped = library.replace(
+    /[^A-Za-z0-9]/gu,
+    (c) => `_x${(c.codePointAt(0) ?? 0).toString(16).toUpperCase()}_`,
+  );
+  return `__FB_INIT_GLOBALS_${escaped}`;
 }
 
 /** The implicit flags, in parameter order; both are always FALSE. */

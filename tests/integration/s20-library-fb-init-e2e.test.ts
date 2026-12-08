@@ -110,6 +110,29 @@ describe.skipIf(!hasGpp)(
       expect(runBuild("library", LIB_FB_INIT_PROGRAM, [l1, l2])).toBe(TRACE);
     });
 
+    it("the libraries loaded in reverse dependency order", () => {
+      expect(runBuild("reversed", LIB_FB_INIT_PROGRAM, [l2, l1])).toBe(TRACE);
+      // Using neither library: L2's globals still run, after L1's
+      const main = `
+#include <cstdio>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::printf("%d %d\\n", static_cast<int>(strucpp::CNT), static_cast<int>(m.X));
+    return 0;
+}
+`;
+      expect(
+        runBuild(
+          "reversed-unused",
+          "PROGRAM Main VAR x : INT; END_VAR x := 1; END_PROGRAM",
+          [l2, l1],
+          ["+fb_init"],
+          main,
+        ),
+      ).toBe("20 1");
+    });
+
     it("a library's global instances no program names, and the feature off", () => {
       const src = `VAR_GLOBAL cnt : INT; reg : FB_C; p : FB_P; END_VAR
 FUNCTION_BLOCK FB_C

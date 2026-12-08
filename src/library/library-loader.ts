@@ -990,6 +990,7 @@ export function registerLibrarySymbols(
         isExternal: false,
         isGlobal: true,
         isRetain: false,
+        ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;

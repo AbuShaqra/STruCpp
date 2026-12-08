@@ -80,6 +80,8 @@ export interface VariableSymbol extends BaseSymbol {
   globalList?: string;
   /** A library block's member from a PUBLIC or PRIVATE `VAR` section. */
   access?: "PUBLIC" | "PRIVATE";
+  /** A library's global instance whose FB_init the program's start-up runs (manifest `fbInit`). */
+  libraryFbInit?: true;
 }
 
 /**

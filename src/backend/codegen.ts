@@ -6193,18 +6193,18 @@ export class CodeGenerator {
   /**
    * The calls of the libraries' global FB_init functions the program emits
    * (libraryGlobalsFbInitName), a library after those it depends on, then in
-   * load order; refuses a loaded archive whose global instance has FB_init
-   * work it does not run.
+   * load order; refuses an emitted global instance whose FB_init work its
+   * archive does not run.
    */
   private libraryGlobalsFbInitCalls(): string[] {
     const byName = new Map(
       this.methodArchives.map((a) => [a.manifest.name, a] as const),
     );
     const ordered: StlibArchive[] = [];
-    const seen = new Set<string>();
+    const seen = new Set<StlibArchive>();
     const visit = (archive: StlibArchive): void => {
-      if (seen.has(archive.manifest.name)) return;
-      seen.add(archive.manifest.name);
+      if (seen.has(archive)) return;
+      seen.add(archive);
       for (const dep of archive.dependencies) {
         const found = byName.get(dep.name);
         if (found !== undefined) visit(found);
@@ -6217,13 +6217,20 @@ export class CodeGenerator {
     );
     const calls: string[] = [];
     for (const archive of ordered) {
+      const reachable = emitted.get(archive.manifest.name)?.reachable;
+      if (reachable === undefined) continue;
+      // A global not emitted runs nothing: an older archive's is no matter
       for (const global of archive.manifest.globals ?? []) {
-        this.checkLibraryGlobalFbInit(archive, global);
+        if (
+          reachable.has(global.name.toUpperCase()) ||
+          (global.cppName !== undefined &&
+            reachable.has(global.cppName.toUpperCase()))
+        ) {
+          this.checkLibraryGlobalFbInit(archive, global);
+        }
       }
       const name = libraryGlobalsFbInitName(archive.manifest.name);
-      if (emitted.get(archive.manifest.name)?.reachable.has(name) === true) {
-        calls.push(`${name}();`);
-      }
+      if (reachable.has(name)) calls.push(`${name}();`);
     }
     return calls;
   }
