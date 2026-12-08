@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `1a368fc` (S20 item 83, #416); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `8f72c4a` (S20 item 84, #418); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -168,7 +168,7 @@ This file is the summary; that file is the detail.
     accepted, which fails g++; it now uses `p - 1 = 0`. Corpus: no change. Tests
     `tests/semantic/s20-pointer-ref-operators.test.ts`, `tests/integration/s20-pointer-ref-operators-e2e.test.ts`.
     Left: none found.
-  - **Item 84 (fixed on `bugfix/s20-address-arith-message`, not merged):** arithmetic over an
+  - **Item 84 merged (#418, `8f72c4a`):** arithmetic over an
     integer function result stored into a POINTER TO or REF_TO missed the store checks (`integerValueBase` takes no
     call operand), so `p2 := TO_LWORD(p) + 2` (also `TO_LWORD(ADR(x))`, `TO_ULINT(p)`, `ABS(li) + 1`) warned
     "Implicit narrowing conversion from LWORD to INT" (the pointee; --strict said "use LWORD_TO_INT"), and
