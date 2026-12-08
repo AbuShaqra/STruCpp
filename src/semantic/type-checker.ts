@@ -25834,8 +25834,9 @@ export class TypeChecker {
 
   /**
    * FB `source` is neither `target` nor derived from it, known because every
-   * block in its EXTENDS chain is of this compile (a library base may record
-   * no EXTENDS).
+   * block in its EXTENDS chain is of this compile or of an archive that
+   * records its base (one listing properties, as every archive recording
+   * EXTENDS does: `libraryMethodNames`). An older archive leaves it unjudged.
    */
   private fbUnrelated(source: string, target: string): boolean {
     const goal = target.toUpperCase();
@@ -25849,8 +25850,18 @@ export class TypeChecker {
       const own = this.ast?.functionBlocks.some(
         (f) => f.name.toUpperCase() === upper,
       );
-      if (own !== true) return false;
-      current = this.fbExtends(upper);
+      if (own === true) {
+        current = this.fbExtends(upper);
+        continue;
+      }
+      const lib = this.symbolTables.lookupFunctionBlock(upper);
+      if (
+        lib?.libraryName === undefined ||
+        lib.libraryMethodNames === undefined
+      ) {
+        return false;
+      }
+      current = lib.declaration.extends;
     }
     return true;
   }
