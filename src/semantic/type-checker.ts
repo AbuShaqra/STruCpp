@@ -15885,6 +15885,104 @@ export class TypeChecker {
   }
 
   /**
+   * `t(rt := f)`, `F(rs := s)`, `fb.M(f)`: a value (an FB instance, STRUCT,
+   * ARRAY, STRING, REAL, ...) bound to a REF_TO input, refused as the
+   * assignment `rt := f` is (C++ has no conversion; an FB input stores its
+   * bits as an address). Integers have their own check. True when refused.
+   */
+  private refuseValueIntoRefToArgument(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const what = this.plainValueText(unparenthesized(value), scope);
+    if (what === undefined) return false;
+    const shape = referenceShapeOf(input.type);
+    if (shape === undefined) return false;
+    this.addError(
+      `Cannot pass ${what} to the ${describeReferenceShape(shape)} input '${input.name}': a REF_TO takes REF(...), another reference or 0`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The type of `expr` when it is known to be a value and no reference or
+   * integer: a non-integer literal, or a variable, member, element or
+   * dereference declared (through aliases) as an FB, STRUCT, UNION, ARRAY,
+   * enumeration or non-integer elementary type. Undefined otherwise.
+   */
+  private plainValueText(expr: Expression, scope: Scope): string | undefined {
+    if (expr.kind === "LiteralExpression") {
+      return expr.literalType === "INT" || expr.literalType === "NULL"
+        ? undefined
+        : expr.literalType;
+    }
+    if (expr.kind !== "VariableExpression") return undefined;
+    const type = this.plainValueType(expr, scope);
+    if (type === undefined || (type.referenceKind ?? "none") !== "none") {
+      return undefined;
+    }
+    if (type.arrayDimensions !== undefined) return "an ARRAY";
+    const shape = referenceShapeOf(type);
+    if (
+      shape === undefined ||
+      this.aliasExpandedShape(shape).chain.length > 0
+    ) {
+      return undefined;
+    }
+    const name = this.aliasBase(type.name);
+    const base = canonicalElementaryName(name);
+    if (INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)) {
+      return undefined;
+    }
+    return this.isExactlyKnownType(name) ||
+      this.compositeTypeKind(name) !== undefined ||
+      this.isUnionType(name)
+      ? name
+      : undefined;
+  }
+
+  /**
+   * The declared type of a variable, member, element or dereference, or of
+   * the own instance inside a FUNCTION_BLOCK: `THIS^`, `THIS.x`, and bare
+   * THIS where it is the instance (no pointer_to; else a pointer, checked as
+   * one). Undefined for a result variable or what does not resolve.
+   */
+  private plainValueType(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (expr.name.toUpperCase() === "THIS") {
+      const fb = this.currentFBName;
+      if (fb === undefined) return undefined;
+      const self: AccessType = { name: fb, referenceKind: "none" };
+      if (
+        expr.fieldAccess.length === 0 &&
+        (expr.accessChain ?? []).length === 0
+      ) {
+        if (expr.subscripts.length > 0) return undefined;
+        return expr.isDereference || !this.features.has("pointer_to")
+          ? self
+          : undefined;
+      }
+      return resolveAccessType(self, expr, this.accessLookup);
+    }
+    if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
+      return undefined;
+    }
+    const sym = scope.lookup(expr.name);
+    if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
+    const declared = sym.declaration as VarDeclaration | undefined;
+    if (!declared) return undefined;
+    return this.hasMemberAccess(expr)
+      ? resolveAccessType(declared.type, expr, this.accessLookup)
+      : declared.type;
+  }
+
+  /**
    * `pi := pp^` with `pp : POINTER TO POINTER TO DINT`: the dereferenced
    * POINTER TO stored into a POINTER TO is typed by its elementary pointee,
    * as `pi := pd` is (a POINTER TO variable is typed so). Undefined otherwise.
@@ -20297,6 +20395,12 @@ export class TypeChecker {
           );
           return;
         }
+      }
+      if (
+        level === "ref_to" &&
+        this.refuseValueIntoRefToArgument(input, arg.value, scope)
+      ) {
+        return;
       }
       if (
         isUntypedZero(arg.value) ||
