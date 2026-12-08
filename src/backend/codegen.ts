@@ -2658,7 +2658,7 @@ export class CodeGenerator {
           fn,
         );
       }
-      for (const t of archive.manifest.types) {
+      for (const t of archive.manifest.types ?? []) {
         const upper = t.name.toUpperCase();
         if (!this.libraryTypeDefinitions.has(upper)) {
           this.libraryTypeDefinitions.set(
@@ -6282,7 +6282,7 @@ export class CodeGenerator {
     const visit = (archive: StlibArchive): void => {
       if (seen.has(archive)) return;
       seen.add(archive);
-      for (const dep of archive.dependencies) {
+      for (const dep of archive.dependencies ?? []) {
         const found = byName.get(dep.name);
         if (found !== undefined) visit(found);
       }

@@ -104,4 +104,13 @@ PROGRAM Main VAR x : INT; END_VAR x := gq.q; END_PROGRAM`,
     expect(off.cpp).not.toContain("Q.FB_Q::FB_INIT");
     expect(off.cpp).not.toContain("Y.__fb_init_members");
   });
+
+  it("builds with an in-memory archive that lists no dependencies", () => {
+    const bare = JSON.parse(JSON.stringify(L1)) as Record<string, unknown>;
+    delete bare.dependencies;
+    const { cpp } = cppOf("PROGRAM Main VAR p : FB_P; END_VAR END_PROGRAM", [
+      bare as unknown as StlibArchive,
+    ]);
+    expect(cpp).toContain("P.FB_P::FB_INIT(false, false);");
+  });
 });
