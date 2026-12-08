@@ -33,6 +33,7 @@ import type {
   VarDeclaration,
 } from "./ast.js";
 import { walkAST } from "../ast-utils.js";
+import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 
 /** Guard against a cyclic alias chain (`TYPE A : B; B : A; END_TYPE`). */
 const MAX_ALIAS_DEPTH = 32;
@@ -98,11 +99,9 @@ export function applyTypeDefaults(
         dims: def.dimensions.map((d) => literalBounds(d.start, d.end)),
         element: def.elementType.name.toUpperCase(),
       });
-    } else if (
-      def.kind === "SubrangeDefinition" &&
-      integerLiteralValue(def.lowerBound) !== undefined
-    ) {
-      shapes.subrangeLows.set(key, def.lowerBound);
+    } else if (def.kind === "SubrangeDefinition") {
+      const low = subrangeLowExpression(def.lowerBound);
+      if (low !== undefined) shapes.subrangeLows.set(key, low);
     }
   }
   if (
@@ -216,6 +215,34 @@ function literalBounds(
   return lo !== undefined && hi !== undefined && hi >= lo
     ? hi - lo + 1
     : undefined;
+}
+
+/**
+ * A subrange's lower bound as an integer literal: the bound itself when it is
+ * one, else the literal of its value when it is a constant expression of
+ * literals (`1 + 1`). Undefined for any other bound.
+ */
+function subrangeLowExpression(bound: Expression): Expression | undefined {
+  if (integerLiteralValue(bound) !== undefined) return bound;
+  const value =
+    exactIntegerValue(bound) ?? untypedIntegerConstant(bound)?.value;
+  if (value === undefined) return undefined;
+  const digits = (value < 0n ? -value : value).toString();
+  const literal: Expression = {
+    kind: "LiteralExpression",
+    sourceSpan: bound.sourceSpan,
+    literalType: "INT",
+    value: Number(digits),
+    rawValue: digits,
+  };
+  return value < 0n
+    ? {
+        kind: "UnaryExpression",
+        sourceSpan: bound.sourceSpan,
+        operator: "-",
+        operand: literal,
+      }
+    : literal;
 }
 
 /** Value of an integer literal, optionally negated. */

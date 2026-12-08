@@ -24,7 +24,8 @@ import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
-import { exactIntegerValue } from "../literal-utils.js";
+import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
+import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
@@ -1391,7 +1392,19 @@ export function compileLibrary(
         if (t.definition.kind === "SubrangeDefinition") {
           // Its base, so a consumer resolves the subrange to an elementary type
           entry.baseType = t.definition.baseType.name;
-          const low = exactIntegerValue(t.definition.lowerBound);
+          // A bound of literals (`1 + 1`) folds, as the header's `_MIN` does
+          const low =
+            exactIntegerValue(t.definition.lowerBound) ??
+            untypedIntegerConstant(t.definition.lowerBound)?.value ??
+            headerSubrangeLow(
+              chunks.find(
+                (c) =>
+                  c.kind === "type" &&
+                  c.name.toUpperCase() ===
+                    (entry.cppName ?? t.name).toUpperCase(),
+              )?.header,
+              entry.cppName ?? t.name,
+            );
           if (low !== undefined) entry.subrangeLow = low.toString();
           // A subrange's own default (`INT(4..8) := 6`), where its variables start
           const text =
