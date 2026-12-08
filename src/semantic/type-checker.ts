@@ -25300,7 +25300,8 @@ export class TypeChecker {
       if (refKind !== undefined && refKind !== "none") return;
       if (
         !input.inOut &&
-        this.refuseScalarIntoComposite(input, arg.value, scope)
+        (this.refuseScalarIntoComposite(input, arg.value, scope) ||
+          this.refuseCompositeArgument(input, arg.value, scope))
       ) {
         return;
       }
@@ -25352,7 +25353,10 @@ export class TypeChecker {
     const kind =
       input.type.arrayDimensions !== undefined
         ? "ARRAY"
-        : this.compositeTypeKind(name);
+        : (this.compositeTypeKind(name) ??
+          (this.isFbTypeName(this.aliasTarget(name))
+            ? "FUNCTION_BLOCK"
+            : undefined));
     // A UNION input has its own check (validateStructArguments).
     if (kind === undefined || this.isUnionType(name)) return false;
     let what: string | undefined;
@@ -25372,6 +25376,102 @@ export class TypeChecker {
       value.sourceSpan.startCol,
       value.sourceSpan.file,
     );
+    return true;
+  }
+
+  /**
+   * A STRUCT, UNION, FB instance or ARRAY bound to an input it does not
+   * convert to (`Fl(x := s)`, `Fc(x := o)`, `Ff(x := s)`): refused in every
+   * mode, as the assignment is; C++ has no conversion. An instance into an
+   * elementary input, STRUCT into STRUCT and any UNION mismatch have their
+   * own checks; a derived FB into a base FB input builds. True when refused.
+   */
+  private refuseCompositeArgument(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const type = input.type;
+    if (this.isPointerAlias(type)) return false;
+    const targetName = this.aliasTarget(type.name);
+    if (this.isUnionStorageType(targetName)) return false;
+    const elementaryBase = canonicalElementaryName(this.aliasBase(type.name));
+    const composite = this.compositeTypeKind(type.name);
+    const target =
+      type.arrayDimensions !== undefined || composite === "ARRAY"
+        ? "array"
+        : ELEMENTARY_TYPES[elementaryBase] !== undefined &&
+            !this.isUserTypeOfEd3Name(elementaryBase)
+          ? "elementary"
+          : composite === "STRUCT"
+            ? "struct"
+            : this.isFbTypeName(targetName)
+              ? "fb"
+              : undefined;
+    if (target === undefined) return false;
+    const valueType = value.resolvedType;
+    const struct = this.structOperandName(value, valueType, scope);
+    const operand =
+      struct === undefined ? this.uncomparableOperand(value, scope) : undefined;
+    let source: string | undefined;
+    if (struct !== undefined) {
+      // STRUCT into STRUCT, and a UNION into other than an FB, are checked elsewhere
+      if (target === "struct") return false;
+      if (this.isUnionStorageType(struct) && target !== "fb") return false;
+      source =
+        valueType !== undefined
+          ? typeNameUtil(valueType)
+          : struct.toUpperCase();
+    } else if (
+      (operand !== undefined && "array" in operand) ||
+      (valueType?.typeKind === "elementary" &&
+        this.compositeTypeKind((valueType as ElementaryType).name) === "ARRAY")
+    ) {
+      // An ARRAY into an ARRAY input has its own check (checkArrayValue)
+      if (target === "array") return false;
+      source = "an ARRAY";
+    } else if (operand !== undefined) {
+      // An instance into an elementary input has its own check
+      if (
+        target === "elementary" ||
+        (target === "fb" && !this.fbUnrelated(operand.fb, targetName))
+      ) {
+        return false;
+      }
+      source = operand.fb.toUpperCase();
+    }
+    if (source === undefined) return false;
+    this.addError(
+      target === "array"
+        ? `Cannot pass a value of type ${source} to input '${input.name}', which takes an ARRAY`
+        : `Cannot assign ${source} to parameter '${input.name}' of type ${type.name}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * FB `source` is neither `target` nor derived from it, known because every
+   * block in its EXTENDS chain is of this compile (a library base may record
+   * no EXTENDS).
+   */
+  private fbUnrelated(source: string, target: string): boolean {
+    const goal = target.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = source;
+    while (current !== undefined) {
+      const upper = current.toUpperCase();
+      if (upper === goal) return false;
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      const own = this.ast?.functionBlocks.some(
+        (f) => f.name.toUpperCase() === upper,
+      );
+      if (own !== true) return false;
+      current = this.fbExtends(upper);
+    }
     return true;
   }
 
