@@ -48,9 +48,9 @@ k := LEN(ps^);
 END_PROGRAM
 `;
   const errors = [
-    "6:6: Cannot compare INT with STRING",
+    "6:6: Cannot compare INT with STRING; a STRING compares only with a STRING",
     "7:10: Argument 'IN' of 'LEN' expects ANY_STRING, got INT",
-    "8:6: Cannot compare INT with TIME",
+    "8:6: Cannot compare INT with TIME; a date or time compares only with a date or time of its own kind",
     "9:8: Cannot assign STRING to INT",
     "10:8: Cannot assign TIME to INT",
     "13:9: Cannot assign STRING to INT",

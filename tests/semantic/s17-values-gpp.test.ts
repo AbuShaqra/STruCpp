@@ -112,11 +112,11 @@ b := D#2020-01-01 <> LTIME#1s;
 END_PROGRAM
 `;
   const errors = [
-    "3:6: Cannot compare INT with TIME",
-    "4:6: Cannot compare TIME with INT",
-    "5:6: Cannot compare WORD with TIME",
-    "6:6: Cannot compare REAL with DATE",
-    "7:6: Cannot compare TIME with DATE",
+    "3:6: Cannot compare INT with TIME; a date or time compares only with a date or time of its own kind",
+    "4:6: Cannot compare TIME with INT; a date or time compares only with a date or time of its own kind",
+    "5:6: Cannot compare WORD with TIME; a date or time compares only with a date or time of its own kind",
+    "6:6: Cannot compare REAL with DATE; a date or time compares only with a date or time of its own kind",
+    "7:6: Cannot compare TIME with DATE; a date or time compares only with a date or time of its own kind",
   ];
   const raw =
     "; it compares the raw values (in their units); refused under iec-3 and --strict";
@@ -137,10 +137,10 @@ END_PROGRAM
       expect(diags(src, mode)).toEqual({
         errors: [
           ...errors,
-          "8:6: Cannot compare LTIME with INT",
-          "9:6: Cannot compare LTIME with LDATE",
-          "12:6: Cannot compare TIME with LDATE",
-          "13:6: Cannot compare DATE with LTIME",
+          "8:6: Cannot compare LTIME with INT; a date or time compares only with a date or time of its own kind",
+          "9:6: Cannot compare LTIME with LDATE; a date or time compares only with a date or time of its own kind",
+          "12:6: Cannot compare TIME with LDATE; a date or time compares only with a date or time of its own kind",
+          "13:6: Cannot compare DATE with LTIME; a date or time compares only with a date or time of its own kind",
         ],
         warnings: [],
       });
