@@ -212,7 +212,13 @@ FUNCTION CONCAT_DATE_TOD : DT VAR_INPUT d : DATE; t : TOD; END_VAR CONCAT_DATE_T
 o := LIMIT(0, 50, 10); p := LIMIT(3);
 END_PROGRAM
 `,
-      { libraries: [...BUNDLED, lib] },
+      // oscat-basic declares TRIM too: two libraries may not declare one name
+      {
+        libraries: [
+          ...BUNDLED.filter((a) => a.manifest.name !== "oscat-basic"),
+          lib,
+        ],
+      },
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("P = LIMIT(3);");

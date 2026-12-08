@@ -87,6 +87,7 @@ import {
   findBundledLibsDir,
 } from "./build-utils.js";
 import type { CompileError, CompileOptions } from "../types.js";
+import { duplicateLibraryNameLibraries } from "../library/override-library.js";
 import type { LibraryCompileError } from "../library/library-manifest.js";
 import { importCodesysLibraryFromBytes } from "../library/codesys-import/index.js";
 import { GENERATED_CXX_STD } from "../backend/cxx-standard.js";
@@ -831,6 +832,37 @@ function getEffectiveLibraryPaths(options: CLIOptions): string[] {
 }
 
 /**
+ * `errors` with each error for a name two libraries declare that lists a
+ * library added from the bundled folder told how to leave that library out.
+ */
+function withDefaultLibraryNotes(
+  errors: CompileError[],
+  options: CLIOptions,
+): CompileError[] {
+  if (options.noDefaultLibs) return errors;
+  let bundled: Set<string> | undefined;
+  return errors.map((e) => {
+    const libraries = duplicateLibraryNameLibraries(e.message);
+    if (libraries === undefined) return e;
+    if (bundled === undefined) {
+      const dir = findBundledLibsDir();
+      bundled = new Set(
+        dir === null ? [] : discoverStlibs(dir).map((a) => a.manifest.name),
+      );
+    }
+    const added = libraries.filter((l) => bundled!.has(l));
+    if (added.length === 0) return e;
+    const named = added.map((l) => `'${l}'`).join(" and ");
+    return {
+      ...e,
+      message:
+        `${e.message}. ${named} ${added.length > 1 ? "are" : "is"} added by default from the bundled ` +
+        `libraries: --no-default-libs leaves all of them out (add back those you need with -L <folder>)`,
+    };
+  });
+}
+
+/**
  * Library compilation mode: compile ST sources into a single .stlib archive.
  */
 function compileLibraryMode(options: CLIOptions): void {
@@ -1047,6 +1079,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   }
 
   const result = compile(source, compileOptions);
+  result.errors = withDefaultLibraryNotes(result.errors, options);
   const sourceDiagSources = [
     { fileName: basename(inputPath), source },
     ...additionalSources,
@@ -1793,7 +1826,10 @@ function checkMode(options: CLIOptions): never {
       analyzeOptions.globalConstants = options.defines;
     }
     const result = analyze(sources[0]!.source, analyzeOptions);
-    diags = sortForCheck([...result.errors, ...result.warnings], files);
+    diags = sortForCheck(
+      [...withDefaultLibraryNotes(result.errors, options), ...result.warnings],
+      files,
+    );
   } catch (e) {
     return cannotRun(
       `check failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -1950,6 +1986,7 @@ async function main(): Promise<void> {
   console.log(`Compiling ${fileLabel}...`);
 
   const result = compile(source, compileOptions);
+  result.errors = withDefaultLibraryNotes(result.errors, options);
 
   const diagSources: DiagnosticSource[] = [
     { fileName: basename(inputPath), source },
