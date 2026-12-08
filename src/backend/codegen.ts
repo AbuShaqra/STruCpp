@@ -198,6 +198,19 @@ interface CallEffects {
   writes: boolean;
 }
 
+/**
+ * An access through a `REFERENCE TO` member (see sharedMemberReference):
+ * `prefix` names the reference, `rest` the steps on its target, `target` its
+ * type; `outer`, the access whose `rest` reaches the reference when it lives
+ * inside another reference's target (`gs.ri.r2`).
+ */
+interface MemberReferenceSplit {
+  prefix: VariableExpression;
+  rest: AccessStep[];
+  target: string;
+  outer?: MemberReferenceSplit;
+}
+
 /** What a FUNCTION's, METHOD's or getter's body does beyond its parameters (see bodyEffects). */
 export interface BodyEffects {
   reads: boolean;
@@ -6429,8 +6442,9 @@ export class CodeGenerator {
       !this.isCompoundStatement(stmt)
     ) {
       const names = this.sharedReferencesReadTwice(stmt);
+      const members = this.memberReferencesReadTwice(stmt);
       const indices = this.sharedIndicesUnderLock(stmt);
-      if (names.length > 0 || indices.length > 0) {
+      if (names.length > 0 || members.length > 0 || indices.length > 0) {
         const inner = indent + this.options.indent;
         this.emit(`${indent}{`);
         for (const name of names) {
@@ -6439,6 +6453,10 @@ export class CodeGenerator {
             `${inner}auto ${tmp} = ${this.externalPointer(name)}->read();`,
           );
           this.sharedReferenceBindings.set(name.toUpperCase(), tmp);
+        }
+        // `gs.r := gs.r + 1`: a member reference's binding read once
+        for (const decl of this.hoistMemberReferences(members)) {
+          this.emit(`${inner}${decl}`);
         }
         // Read before the lock is taken: a lock taken inside another's could
         // deadlock against a task taking them the other way round
@@ -6480,6 +6498,7 @@ export class CodeGenerator {
         } finally {
           this.hoistingSharedReads = false;
           this.sharedReferenceBindings.clear();
+          this.memberReferenceBindings.clear();
           for (const ix of indices) this.argumentSnapshots.delete(ix);
           if (value !== undefined) this.argumentSnapshots.delete(value);
         }
@@ -9710,6 +9729,38 @@ export class CodeGenerator {
       sharedRoot !== undefined
         ? `strucpp::iec_bind_shared(${ref}, ${source}, *${sharedRoot})`
         : `${ref}.bind(${source})`;
+    // `gs.ri.r2 REF= g`: a reference inside another's target, rebound under
+    // the lock of the global that target lives in
+    const nested =
+      stmt.target.kind === "VariableExpression"
+        ? this.sharedMemberReference(stmt.target)
+        : undefined;
+    if (
+      stmt.target.kind === "VariableExpression" &&
+      nested?.outer !== undefined &&
+      nested.rest.length === 0 &&
+      targetKind !== "ref_to"
+    ) {
+      const args = this.memberReferenceArgs(stmt.target, nested.outer);
+      this.keepReferenceWrapper = true;
+      let ref: string;
+      try {
+        ref = this.memberReferenceTail(stmt.target, nested.outer);
+      } finally {
+        this.keepReferenceWrapper = false;
+      }
+      const lock = (bind: string): string =>
+        `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${bind}; });`;
+      if (/^\w+->read\(\)$/.test(source) || memberBinding !== undefined) {
+        const tmp = `__grb_${this.tempVarCounter++}`;
+        this.emit(
+          `${indent}{ auto ${tmp} = ${source}; ${lock(bindTo(ref).replace(source, tmp))} }`,
+        );
+        return;
+      }
+      this.emit(`${indent}${lock(bindTo(ref))}`);
+      return;
+    }
     const locked = external ?? composite?.ptr;
     if (locked !== undefined) {
       const ref = composite?.ref ?? "(*__glk)";
@@ -10557,6 +10608,11 @@ export class CodeGenerator {
 
     const nameUpper = expr.name.toUpperCase();
 
+    // `gs.r`, `ls.r.a`, `lr.r2`: through a member reference, under its target's lock
+    if (!this.keepReferenceWrapper) {
+      const split = this.sharedMemberReference(expr);
+      if (split !== undefined) return this.memberReferenceRead(expr, split);
+    }
     if (
       this.isLockedSharedReference(nameUpper) &&
       !this.keepReferenceWrapper &&
@@ -10622,11 +10678,6 @@ export class CodeGenerator {
         );
         return checked.replace(/^strucpp::iec_ref\(/, "strucpp::iec_ref_read(");
       }
-    }
-    // `gs.r`, `ls.r.a`: through a member reference, under its target's lock
-    if (!this.keepReferenceWrapper) {
-      const split = this.sharedMemberReference(expr);
-      if (split !== undefined) return this.memberReferenceRead(expr, split);
     }
     // A REFERENCE TO STRING / WSTRING read as a value: the bound variable, so
     // the string functions' templates see a string (no conversion deduced).
@@ -11300,18 +11351,27 @@ export class CodeGenerator {
     const names = this.hoistingSharedReads
       ? []
       : this.sharedReferencesReadTwice(expr);
-    if (names.length === 0) return this.generateExpression(expr);
+    const members = this.hoistingSharedReads
+      ? []
+      : this.memberReferencesReadTwice(expr);
+    if (names.length === 0 && members.length === 0) {
+      return this.generateExpression(expr);
+    }
     const reads = names.map((name) => {
       const tmp = `__grb_${this.tempVarCounter++}`;
       this.sharedReferenceBindings.set(name.toUpperCase(), tmp);
       return `auto ${tmp} = ${this.externalPointer(name)}->read(); `;
     });
     try {
+      for (const decl of this.hoistMemberReferences(members)) {
+        reads.push(`${decl} `);
+      }
       return `[&]() { ${reads.join("")}return ${this.generateExpression(expr)}; }()`;
     } finally {
       for (const name of names) {
         this.sharedReferenceBindings.delete(name.toUpperCase());
       }
+      for (const { key } of members) this.memberReferenceBindings.delete(key);
     }
   }
 
@@ -11331,37 +11391,65 @@ export class CodeGenerator {
   }
 
   /**
-   * `gs.r`, `ls.arr[i].r`, `gs.ri.a`: an access through a `REFERENCE TO`
-   * member or element (not of an FB or INTERFACE) when the unit may bind one
-   * into a shared global, split where it first reaches one: `prefix` names
-   * the reference, `rest` the steps on its target, `target` its type.
+   * `gs.r`, `ls.arr[i].r`, `gs.ri.a`, `THIS.r`: an access through a
+   * `REFERENCE TO` member or element (not of an FB or INTERFACE) when the unit
+   * may bind one into a shared global, split at the last such reference it
+   * reaches: one inside another's target (`gs.ri.r2.x`) is reached through
+   * `outer`, so each binding is read under the lock of the global it lives in.
    */
   private sharedMemberReference(
     expr: VariableExpression,
-  ):
-    | { prefix: VariableExpression; rest: AccessStep[]; target: string }
-    | undefined {
+  ): MemberReferenceSplit | undefined {
     const upper = expr.name.toUpperCase();
+    // `lr.r2`: a reference inside a locked plain reference's target
+    const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
       !this.unitBindsSharedGlobals ||
       expr.isDereference ||
-      upper === "THIS" ||
-      upper === "SUPER" ||
       this.isCurrentFunctionResult(upper) ||
-      (this.scopeRefKind(upper) ?? "none") !== "none"
+      (viaReference && !this.isLockedSharedReference(upper))
     ) {
       return undefined;
     }
+    // `THIS.r`, `SUPER.r`: a member of the own instance, as `ls.r`
+    const self =
+      upper === "THIS"
+        ? this.currentFBName
+        : upper === "SUPER"
+          ? this.currentFBExtends
+          : undefined;
+    if ((upper === "THIS" || upper === "SUPER") && self === undefined) {
+      return undefined;
+    }
+    const declared = viaReference
+      ? (this.currentScopeVarTypeRefs.get(upper) ??
+        this.globalDeclType(upper) ?? {
+          name: this.currentScopeVarTypes.get(upper) ?? "",
+          referenceKind: "reference_to" as const,
+        })
+      : (this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper));
     const root =
-      this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper);
-    if (root === undefined || (root.referenceKind ?? "none") !== "none") {
+      self !== undefined
+        ? { name: self, referenceKind: "none" as const }
+        : declared;
+    if (
+      root === undefined ||
+      (root.referenceKind ?? "none") !==
+        (viaReference ? "reference_to" : "none")
+    ) {
       return undefined;
     }
     const steps = this.accessSteps(expr);
+    // `gs.rp^.x`: through a pointer, as it was
+    if (steps.some((st) => st.kind === "dereference")) return undefined;
+    // The plain reference itself is the first split (isLockedSharedReference)
+    let split: MemberReferenceSplit | undefined = viaReference
+      ? { prefix: this.accessPrefix(expr, []), rest: [], target: root.name }
+      : undefined;
+    let last = -1;
     for (let k = 0; k < steps.length; k++) {
       const step = steps[k]!;
-      if (step.kind === "dereference") return undefined;
-      if (step.kind === "field" && /^\d+$/.test(step.name)) return undefined;
+      if (step.kind === "field" && /^\d+$/.test(step.name)) break;
       const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
       const reached = resolveAccessType(root, prefix, this.accessLookup);
       if (reached === undefined) return undefined;
@@ -11372,14 +11460,78 @@ export class CodeGenerator {
         this.isFBType(reached.name) ||
         this.isInterfaceType(reached.name)
       ) {
+        // Inside a target: reached under that target's lock, as it was
+        if (split !== undefined) break;
         return undefined;
       }
-      const rest = steps.slice(k + 1);
-      // `gs.rp^.x`: through a pointer the target holds, as it was
-      if (rest.some((st) => st.kind === "dereference")) return undefined;
-      return { prefix, rest, target: reached.name };
+      const outer: MemberReferenceSplit | undefined =
+        split === undefined
+          ? undefined
+          : { ...split, rest: steps.slice(last + 1, k + 1) };
+      split = {
+        prefix,
+        rest: [],
+        target: reached.name,
+        ...(outer !== undefined ? { outer } : {}),
+      };
+      last = k;
     }
-    return undefined;
+    // `lr.a`: no reference inside the target, reached as it was
+    if (split === undefined || (viaReference && last < 0)) return undefined;
+    return { ...split, rest: steps.slice(last + 1) };
+  }
+
+  /** `split` and each split its binding is read through, outermost first. */
+  private memberReferenceLevels(
+    split: MemberReferenceSplit,
+  ): MemberReferenceSplit[] {
+    const levels: MemberReferenceSplit[] = [];
+    for (let s: MemberReferenceSplit | undefined = split; s; s = s.outer) {
+      levels.unshift(s);
+    }
+    return levels;
+  }
+
+  /**
+   * The key of the reference `prefix` names, alike for each place a
+   * statement reaches it; undefined when it reads no shared global's lock
+   * to reach it (`ls.r`, `THIS.r`) or calls something on the way.
+   */
+  private memberReferenceKey(split: MemberReferenceSplit): string | undefined {
+    const prefix = split.prefix;
+    if (
+      split.outer === undefined &&
+      (!this.programExternals.has(prefix.name.toUpperCase()) ||
+        this.accessSteps(prefix).length === 0)
+    ) {
+      return undefined;
+    }
+    let calls = false;
+    for (const st of this.accessSteps(prefix)) {
+      if (st.kind !== "subscript") continue;
+      for (const ix of st.indices) {
+        walkAST(ix, (n) => {
+          const e = n as Expression;
+          if (
+            e.kind === "FunctionCallExpression" ||
+            e.kind === "MethodCallExpression"
+          ) {
+            calls = true;
+          }
+          return calls ? false : undefined;
+        });
+      }
+    }
+    if (calls) return undefined;
+    return JSON.stringify(
+      [prefix.name.toUpperCase(), this.accessSteps(prefix)],
+      (k, v: unknown) =>
+        k === "sourceSpan"
+          ? undefined
+          : typeof v === "string" && (k === "name" || k === "functionName")
+            ? v.toUpperCase()
+            : v,
+    );
   }
 
   /** `expr`'s root with only `steps` after it. */
@@ -11404,28 +11556,91 @@ export class CodeGenerator {
   }
 
   /**
-   * The checked arguments of the reference `split.prefix` names
-   * (`binding, "name", site`): its binding, read under its owner's lock when
-   * it lives in a composite shared global.
+   * The binding of the reference `split.prefix` names: read once per
+   * statement when hoisted (memberReferenceBindings); else read under its
+   * owner's lock when it lives in a composite shared global, or under the
+   * lock of the target it lives in (`split.outer`).
    */
-  private memberReferenceArgs(
-    expr: VariableExpression,
-    prefix: VariableExpression,
-  ): string {
+  private memberReferenceBinding(split: MemberReferenceSplit): string {
+    const key = this.memberReferenceKey(split);
+    const hoisted =
+      key === undefined ? undefined : this.memberReferenceBindings.get(key);
+    if (hoisted !== undefined) return hoisted;
+    if (split.outer !== undefined) {
+      return this.memberReferenceRead(split.prefix, split.outer);
+    }
+    // `lr`, `gr` of `lr.r2`: the plain reference's binding (item 39 reads a global one once)
+    if (this.accessSteps(split.prefix).length === 0) {
+      return this.sharedReferenceBinding(split.prefix.name);
+    }
     const saved = this.keepReferenceWrapper;
     this.keepReferenceWrapper = true;
-    let binding: string;
     try {
-      binding = this.generateVariableExpression(prefix);
+      return this.generateVariableExpression(split.prefix);
     } finally {
       this.keepReferenceWrapper = saved;
     }
+  }
+
+  /**
+   * The checked arguments of the reference `split.prefix` names
+   * (`binding, "name", site`), its binding read by memberReferenceBinding.
+   */
+  private memberReferenceArgs(
+    expr: VariableExpression,
+    split: MemberReferenceSplit,
+  ): string {
     const checked = this.refTarget(
-      binding,
-      [expr.name, ...prefix.fieldAccess].join("."),
+      this.memberReferenceBinding(split),
+      [expr.name, ...split.prefix.fieldAccess].join("."),
       expr,
     );
     return checked.slice("strucpp::iec_ref(".length, -1);
+  }
+
+  /**
+   * The references `stmt` reaches through member references whose binding it
+   * reads under a lock more than once (`gs.r := gs.r + 1`), outermost first:
+   * each is read once, so a rebind by another task cannot mix targets.
+   */
+  private memberReferencesReadTwice(
+    stmt: Statement | Expression,
+  ): Array<{ key: string; split: MemberReferenceSplit }> {
+    const counts = new Map<
+      string,
+      { split: MemberReferenceSplit; n: number }
+    >();
+    walkAST(stmt, (node) => {
+      const e = node as Expression;
+      if (e.kind !== "VariableExpression") return;
+      const split = this.sharedMemberReference(e);
+      if (split === undefined) return;
+      for (const level of this.memberReferenceLevels(split)) {
+        const key = this.memberReferenceKey(level);
+        if (key === undefined) continue;
+        const seen = counts.get(key) ?? { split: level, n: 0 };
+        seen.n++;
+        counts.set(key, seen);
+      }
+    });
+    return [...counts.entries()]
+      .filter(([, c]) => c.n > 1)
+      .map(([key, c]) => ({ key, split: c.split }));
+  }
+
+  /**
+   * Reads the bindings of `members` (memberReferencesReadTwice) into
+   * temporaries, in order, and records them; the declarations to emit.
+   */
+  private hoistMemberReferences(
+    members: Array<{ key: string; split: MemberReferenceSplit }>,
+  ): string[] {
+    return members.map(({ key, split }) => {
+      const tmp = `__grb_${this.tempVarCounter++}`;
+      const code = this.memberReferenceBinding(split);
+      this.memberReferenceBindings.set(key, tmp);
+      return `auto ${tmp} = ${code};`;
+    });
   }
 
   /** `split.rest` rendered on `(*__glk)`, the reference's target. */
@@ -11452,9 +11667,9 @@ export class CodeGenerator {
    */
   private memberReferenceRead(
     expr: VariableExpression,
-    split: { prefix: VariableExpression; rest: AccessStep[]; target: string },
+    split: MemberReferenceSplit,
   ): string {
-    const args = this.memberReferenceArgs(expr, split.prefix);
+    const args = this.memberReferenceArgs(expr, split);
     if (split.rest.length === 0) return `strucpp::iec_ref_read(${args})`;
     const early = split.rest
       .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
@@ -11468,8 +11683,12 @@ export class CodeGenerator {
       }));
     for (const e of early) this.argumentSnapshots.set(e.ix, e.tmp);
     try {
-      const locked = `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ return ${this.memberReferenceTail(expr, split)}; })`;
-      if (early.length === 0) return locked;
+      const tail = this.memberReferenceTail(expr, split);
+      const locked = `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ return ${tail}; })`;
+      if (early.length === 0) {
+        this.memberReadParts.set(locked, { args, tail });
+        return locked;
+      }
       const reads = early
         .map((e) => `const auto ${e.tmp} = strucpp::iec_snapshot(${e.code}); `)
         .join("");
@@ -11485,10 +11704,10 @@ export class CodeGenerator {
    */
   private memberReferenceStore(
     target: VariableExpression,
-    split: { prefix: VariableExpression; rest: AccessStep[]; target: string },
+    split: MemberReferenceSplit,
     value: string,
   ): string {
-    const args = this.memberReferenceArgs(target, split.prefix);
+    const args = this.memberReferenceArgs(target, split);
     const last = split.rest[split.rest.length - 1];
     const bit =
       last?.kind === "field"
@@ -11558,9 +11777,11 @@ export class CodeGenerator {
       const e = node as Expression;
       if (e.kind !== "VariableExpression") return;
       const upper = e.name.toUpperCase();
-      // `ls.r.arr[s2.n]`: an index on a member reference's target
+      // `ls.r.arr[s2.n]`, `gs.ri.arr[s2.n].r2`: an index on a member reference's target
       const member = this.sharedMemberReference(e);
-      for (const step of member?.rest ?? []) {
+      const levels =
+        member === undefined ? [] : this.memberReferenceLevels(member);
+      for (const step of levels.flatMap((level) => level.rest)) {
         if (step.kind !== "subscript") continue;
         for (const ix of step.indices) {
           if (!indices.includes(ix) && this.readsSharedGlobal(ix)) {
@@ -11893,6 +12114,11 @@ export class CodeGenerator {
           for (const name of decl.names) {
             const upper = name.toUpperCase();
             types.set(upper, decl.type.name);
+            // `ls.r`, `gs.ri.a`: a reference member reached under its target's lock
+            const holdsRef =
+              this.unitBindsSharedGlobals &&
+              !lockedRef &&
+              this.holdsLockedReference(decl.type);
             if (block.blockType === "VAR_EXTERNAL") {
               if (fileScope.has(upper)) continue;
               result.globals.add(
@@ -11900,7 +12126,8 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-            } else if (lockedRef && this.unitBindsSharedGlobals) {
+              if (holdsRef) result.globals.add("*");
+            } else if ((lockedRef && this.unitBindsSharedGlobals) || holdsRef) {
               result.globals.add("*");
             }
           }
@@ -11923,11 +12150,97 @@ export class CodeGenerator {
     return result;
   }
 
+  /**
+   * Whether a variable of `type` holds a `REFERENCE TO` member or element, at
+   * any depth of its STRUCTs, FUNCTION_BLOCKs (bases included) and ARRAYs,
+   * that an access reaches under its target's lock (sharedMemberReference).
+   */
+  private holdsLockedReference(
+    type: TypeShape,
+    seen: Set<string> = new Set(),
+  ): boolean {
+    const kind = type.referenceKind ?? "none";
+    if (kind !== "none") {
+      return (
+        kind === "reference_to" &&
+        (type.referenceChain?.length ?? 1) === 1 &&
+        !this.isFBType(type.name) &&
+        !this.isInterfaceType(type.name)
+      );
+    }
+    if (
+      type.arrayDimensions !== undefined &&
+      type.elementTypeName !== undefined
+    ) {
+      const chain = type.elementReferenceChain ?? [];
+      return this.holdsLockedReference(
+        {
+          name: type.elementTypeName,
+          referenceKind: chain[0] ?? "none",
+          ...(chain.length > 1 ? { referenceChain: chain } : {}),
+        },
+        seen,
+      );
+    }
+    const upper = type.name.toUpperCase();
+    const ast = this.ast;
+    if (ast === undefined || seen.has(upper)) return false;
+    seen.add(upper);
+    const element = this.accessLookup.arrayElement(upper);
+    if (element !== undefined) return this.holdsLockedReference(element, seen);
+    for (const td of ast.types) {
+      if (td.name.toUpperCase() !== upper) continue;
+      if (td.definition.kind === "StructDefinition") {
+        return td.definition.fields.some((f) =>
+          this.holdsLockedReference(f.type, seen),
+        );
+      }
+      if (td.definition.kind === "TypeReference") {
+        return this.holdsLockedReference(td.definition, seen);
+      }
+      return false;
+    }
+    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    if (fb !== undefined) {
+      return (
+        fb.varBlocks.some(
+          (b) =>
+            b.blockType !== "VAR_EXTERNAL" &&
+            b.declarations.some((d) => this.holdsLockedReference(d.type, seen)),
+        ) ||
+        (fb.extends !== undefined &&
+          this.holdsLockedReference(
+            { name: fb.extends, referenceKind: "none" },
+            seen,
+          ))
+      );
+    }
+    // A library block: the member shapes its manifest records, and its bases
+    for (const [key, shape] of this.libraryFBFieldTypeRefs) {
+      if (!key.startsWith(`${upper}.`)) continue;
+      const name = this.libraryFBFieldTypes.get(key);
+      if (
+        name !== undefined &&
+        this.holdsLockedReference({ ...shape, name }, seen)
+      ) {
+        return true;
+      }
+    }
+    const base = this.libraryFBExtends.get(upper);
+    return (
+      base !== undefined &&
+      this.holdsLockedReference({ name: base, referenceKind: "none" }, seen)
+    );
+  }
+
   /** Set while a statement whose shared reads were hoisted is generated. */
   private hoistingSharedReads = false;
 
   /** Shared references whose binding the current statement read into a temporary, by upper-cased name. */
   private sharedReferenceBindings = new Map<string, string>();
+
+  /** Member references whose binding the current statement read into a temporary, by memberReferenceKey. */
+  private memberReferenceBindings = new Map<string, string>();
 
   /** A REFERENCE TO itself, from its checked target: what binds another reference to the same object. */
   private refWrapper(generated: string): string {
@@ -11951,16 +12264,34 @@ export class CodeGenerator {
         generated,
       );
     if (read !== null) return `strucpp::iec_ref(${read[1]!})`;
-    const m =
-      /^strucpp::iec_ref_lock\((.*?), ("[^"]*", strucpp::iec_site\{"[^"]*", \d+\}), \[&\]\(auto\* __glk\)\{ return (.*); \}\)$/s.exec(
-        generated,
-      );
-    if (m === null) return generated;
-    return m[3]!.replace(
+    const parts = this.lockedReadParts(generated);
+    if (parts === undefined) return generated;
+    return parts.tail.replace(
       "(*__glk)",
-      () => `strucpp::iec_ref(${m[1]!}, ${m[2]!})`,
+      () => `strucpp::iec_ref(${parts.args})`,
     );
   }
+
+  /**
+   * A shared reference's target part read under its lock
+   * (`iec_ref_lock(args, …{ return tail; })`) split into `args` and `tail`:
+   * as memberReferenceRead recorded it, whose binding may itself hold such a
+   * read (`gs.ri.r2`), else parsed.
+   */
+  private lockedReadParts(
+    generated: string,
+  ): { args: string; tail: string } | undefined {
+    const recorded = this.memberReadParts.get(generated);
+    if (recorded !== undefined) return recorded;
+    const m =
+      /^strucpp::iec_ref_lock\((.*?, "[^"]*", strucpp::iec_site\{"[^"]*", \d+\}), \[&\]\(auto\* __glk\)\{ return (.*); \}\)$/s.exec(
+        generated,
+      );
+    return m === null ? undefined : { args: m[1]!, tail: m[2]! };
+  }
+
+  /** memberReferenceRead's reads by their generated code (see lockedReadParts). */
+  private memberReadParts = new Map<string, { args: string; tail: string }>();
 
   /**
    * A part of a shared reference's target read under its lock
@@ -11969,12 +12300,9 @@ export class CodeGenerator {
    * undefined.
    */
   private lockedMemberBinding(generated: string): string | undefined {
-    const m =
-      /^strucpp::iec_ref_lock\((.*?), ("[^"]*", strucpp::iec_site\{"[^"]*", \d+\}), \[&\]\(auto\* __glk\)\{ return (.*); \}\)$/s.exec(
-        generated,
-      );
-    if (m === null || m[3] === "(*__glk)") return undefined;
-    return `strucpp::iec_ref_member(${m[1]!}, ${m[2]!}, [&](auto* __glk) -> decltype(auto) { return (${m[3]!}); })`;
+    const parts = this.lockedReadParts(generated);
+    if (parts === undefined || parts.tail === "(*__glk)") return undefined;
+    return `strucpp::iec_ref_member(${parts.args}, [&](auto* __glk) -> decltype(auto) { return (${parts.tail}); })`;
   }
 
   /** Set while a REF= target is generated: it names the reference itself. */
