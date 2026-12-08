@@ -881,6 +881,106 @@ template<typename T, typename P,
 inline bool operator!=(P p, const IEC_REF_TO<T>& r) noexcept { return r != IEC_REF_TO<T>(p); }
 
 namespace detail {
+/**
+ * Pointers A and B compare as addresses: one converts to the other (the same
+ * target, or a function block and a base it extends).
+ */
+template<typename A, typename B>
+struct addresses_compare
+    : std::integral_constant<bool, std::is_convertible<A, B>::value ||
+                                       std::is_convertible<B, A>::value> {};
+
+/** The object a POINTER TO U holds the address of, as a REF_TO U points at it. */
+template<typename U>
+inline typename ref_target<U>::type* ptr_target(const IEC_Ptr<U>& p) noexcept {
+    return static_cast<typename ref_target<U>::type*>(p.get_void());
+}
+}  // namespace detail
+
+/** `rd = rb`, `rb <> rd`: REF_TOs of related targets (a block and its base). */
+template<typename T, typename U,
+         typename std::enable_if<!std::is_same<T, U>::value &&
+                                     detail::addresses_compare<
+                                         typename IEC_REF_TO<T>::pointer_type,
+                                         typename IEC_REF_TO<U>::pointer_type>::value,
+                                 int>::type = 0>
+inline bool operator==(const IEC_REF_TO<T>& a, const IEC_REF_TO<U>& b) noexcept {
+    return a.get() == b.get();
+}
+template<typename T, typename U,
+         typename std::enable_if<!std::is_same<T, U>::value &&
+                                     detail::addresses_compare<
+                                         typename IEC_REF_TO<T>::pointer_type,
+                                         typename IEC_REF_TO<U>::pointer_type>::value,
+                                 int>::type = 0>
+inline bool operator!=(const IEC_REF_TO<T>& a, const IEC_REF_TO<U>& b) noexcept {
+    return !(a == b);
+}
+
+/**
+ * `rd = ADR(f)`, `ADR(f) <> rd`: a derived block's REF_TO beside the address of
+ * a base instance, which does not convert to the REF_TO; the REF_TO converts to it.
+ */
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     !std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value &&
+                                     std::is_convertible<typename IEC_REF_TO<T>::pointer_type, P>::value,
+                                 int>::type = 0>
+inline bool operator==(const IEC_REF_TO<T>& r, P p) noexcept { return r.get() == p; }
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     !std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value &&
+                                     std::is_convertible<typename IEC_REF_TO<T>::pointer_type, P>::value,
+                                 int>::type = 0>
+inline bool operator!=(const IEC_REF_TO<T>& r, P p) noexcept { return r.get() != p; }
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     !std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value &&
+                                     std::is_convertible<typename IEC_REF_TO<T>::pointer_type, P>::value,
+                                 int>::type = 0>
+inline bool operator==(P p, const IEC_REF_TO<T>& r) noexcept { return r.get() == p; }
+template<typename T, typename P,
+         typename std::enable_if<std::is_pointer<P>::value &&
+                                     !std::is_convertible<P, typename IEC_REF_TO<T>::pointer_type>::value &&
+                                     std::is_convertible<typename IEC_REF_TO<T>::pointer_type, P>::value,
+                                 int>::type = 0>
+inline bool operator!=(P p, const IEC_REF_TO<T>& r) noexcept { return r.get() != p; }
+
+/** `ri = pi`, `rb <> pd`, `pf = rd`: a REF_TO beside a POINTER TO of a related target. */
+template<typename T, typename U,
+         typename std::enable_if<detail::addresses_compare<
+                                     typename IEC_REF_TO<T>::pointer_type,
+                                     typename detail::ref_target<U>::type*>::value,
+                                 int>::type = 0>
+inline bool operator==(const IEC_REF_TO<T>& r, const IEC_Ptr<U>& p) noexcept {
+    return r.get() == detail::ptr_target(p);
+}
+template<typename T, typename U,
+         typename std::enable_if<detail::addresses_compare<
+                                     typename IEC_REF_TO<T>::pointer_type,
+                                     typename detail::ref_target<U>::type*>::value,
+                                 int>::type = 0>
+inline bool operator!=(const IEC_REF_TO<T>& r, const IEC_Ptr<U>& p) noexcept {
+    return r.get() != detail::ptr_target(p);
+}
+template<typename T, typename U,
+         typename std::enable_if<detail::addresses_compare<
+                                     typename IEC_REF_TO<T>::pointer_type,
+                                     typename detail::ref_target<U>::type*>::value,
+                                 int>::type = 0>
+inline bool operator==(const IEC_Ptr<U>& p, const IEC_REF_TO<T>& r) noexcept {
+    return r.get() == detail::ptr_target(p);
+}
+template<typename T, typename U,
+         typename std::enable_if<detail::addresses_compare<
+                                     typename IEC_REF_TO<T>::pointer_type,
+                                     typename detail::ref_target<U>::type*>::value,
+                                 int>::type = 0>
+inline bool operator!=(const IEC_Ptr<U>& p, const IEC_REF_TO<T>& r) noexcept {
+    return r.get() != detail::ptr_target(p);
+}
+
+namespace detail {
 /** The address a MEMCPY argument holds: a pointer's, or an integer's value. */
 template<typename T>
 inline auto mem_address(const T& x, int) noexcept -> decltype(address_bits(x)) {
