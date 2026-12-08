@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `48ca0e0` (S20 item 74, #396); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `dde0463` (S20 item 91, #398); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -348,7 +348,7 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
-  - **Item 91 (fixed on `bugfix/s20-library-block-override`, not merged):** a user `.stlib`
+  - **Item 91 merged (#398, `dde0463`):** a user `.stlib`
     declaring a name a bundled (`isBuiltin`) library also declares (a mock `MC_Power`) was silently ignored in a
     plain build (the bundled one loads first and won the symbol table and the shake) and emitted twice in a
     `--test` build (g++ redefinition). **Decided (user, 2026-12-08): yours wins.** `src/library/override-library.ts`
