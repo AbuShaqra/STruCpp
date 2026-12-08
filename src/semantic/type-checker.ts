@@ -189,7 +189,6 @@ function temporalName(t: IECType): string | undefined {
     : undefined;
 }
 
-/** The long form of an instant or duration type (DT → LDT); itself when long. */
 /** How an argument an ANY input does not take is named, by its type kind. */
 const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
   array: "an ARRAY",
@@ -199,6 +198,7 @@ const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
   functionBlock: "a function block instance",
 };
 
+/** The long form of an instant or duration type (DT → LDT); itself when long. */
 const LONG_FORM: Record<string, string> = {
   DT: "LDT",
   DATE: "LDATE",
@@ -8273,17 +8273,41 @@ export class TypeChecker {
       inner.typedLiteral !== true &&
       inner.namedBitIndex !== true &&
       !/^\d+$/.test(inner.fieldAccess[inner.fieldAccess.length - 1] ?? "");
-    if (!variable) {
-      this.addError(
-        `${what} is no variable: an ${any.constraint} input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
-        startLine,
-        startCol,
-        file,
-      );
+    const fail = (message: string): IECType => {
+      this.addError(message, startLine, startCol, file);
       return descriptor;
+    };
+    // A PROPERTY is read through its getter: a value, not the variable
+    if (!variable || this.namesProperty(inner, scope)) {
+      return fail(
+        `${what} is no variable: an ${any.constraint} input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
+      );
     }
-    if (valueType === undefined) return descriptor;
-    if (typeNameUtil(valueType).toUpperCase() === ANY_TYPE_NAME) {
+    // The callee could write through `pvalue` into a constant
+    const constant = this.namedConstant(inner, scope);
+    if (constant !== undefined) {
+      return fail(
+        `${what} is ${constant}: an ${any.constraint} input passes the address of a variable, through which the callee can write; a constant is refused`,
+      );
+    }
+    // The FUNCTION or METHOD result itself, by its declared type
+    const resultType =
+      valueType === undefined && !this.hasMemberAccess(inner)
+        ? this.resultVariableType(inner.name)
+        : undefined;
+    const argumentType =
+      valueType ??
+      (resultType !== undefined &&
+      (resultType.referenceKind ?? "none") === "none" &&
+      resultType.arrayDimensions === undefined
+        ? this.resolveNamedType(resultType.name)
+        : undefined);
+    if (argumentType === undefined) {
+      return fail(
+        `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
+      );
+    }
+    if (typeNameUtil(argumentType).toUpperCase() === ANY_TYPE_NAME) {
       if (any.constraint === "ANY") {
         any.forward = true;
       } else {
@@ -8296,8 +8320,9 @@ export class TypeChecker {
       }
       return descriptor;
     }
-    if (valueType.typeKind !== "elementary") {
-      const kind = ANY_ARGUMENT_KINDS[valueType.typeKind] ?? valueType.typeKind;
+    if (argumentType.typeKind !== "elementary") {
+      const kind =
+        ANY_ARGUMENT_KINDS[argumentType.typeKind] ?? argumentType.typeKind;
       this.addError(
         `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
         startLine,
@@ -8307,7 +8332,7 @@ export class TypeChecker {
       return descriptor;
     }
     const base = this.subrangeBase(
-      this.aliasBase((valueType as ElementaryType).name),
+      this.aliasBase((argumentType as ElementaryType).name),
     );
     const typeClass = typeClassOf(base);
     if (typeClass === undefined) {
@@ -8333,6 +8358,38 @@ export class TypeChecker {
     }
     any.typeClass = typeClass;
     return descriptor;
+  }
+
+  /**
+   * The named constant a variable path starts at (a VAR CONSTANT, a
+   * VAR_GLOBAL CONSTANT, a library's constant) or the enumeration value it
+   * names, described for a message; undefined for a variable.
+   */
+  private namedConstant(
+    expr: VariableExpression,
+    scope: Scope,
+  ): string | undefined {
+    const sym = scope.lookup(expr.name);
+    if (
+      sym?.kind === "constant" ||
+      (sym?.kind === "variable" &&
+        (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
+          true)
+    ) {
+      return `the constant '${expr.name.toUpperCase()}'`;
+    }
+    const enumValue =
+      sym?.kind === "type"
+        ? expr.fieldAccess.length === 1
+        : sym?.kind === "enumValue" ||
+          (sym === undefined &&
+            (this.isEnumValueName(expr.name) ||
+              (expr.fieldAccess.length === 1 &&
+                this.symbolTables.lookupType(expr.name)?.resolvedType
+                  ?.typeKind === "enum")));
+    if (!enumValue) return undefined;
+    const spelled = [expr.name, ...expr.fieldAccess].join(".");
+    return `the enumeration value '${spelled.toUpperCase()}'`;
   }
 
   private inferCallType(

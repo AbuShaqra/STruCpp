@@ -14867,7 +14867,8 @@ export class CodeGenerator {
   /**
    * The `__SYSTEM.AnyType` descriptor of a variable bound to an ANY input
    * (any-inputs.ts): its type class, address and size (iec_any.hpp). A
-   * descriptor is passed on as it is.
+   * descriptor is passed on as it is. An argument without a type class did not
+   * pass the checker: loud rather than a silent TYPE_NONE.
    */
   private generateAnyArgument(
     expr: FunctionCallExpression,
@@ -14875,8 +14876,13 @@ export class CodeGenerator {
   ): string {
     const value = this.generateExpression(expr.arguments[0]!.value);
     if (any.forward === true) return value;
-    const typeClass = `${TYPE_CLASS_NAME}::${any.typeClass ?? "TYPE_NONE"}`;
-    return `strucpp::iec_any(${typeClass}, ${value})`;
+    // The checker gives every argument it accepts a type class
+    if (any.typeClass === undefined) {
+      throw new Error(
+        `Internal error: argument '${any.input}' of '${any.callee}' has no type class`,
+      );
+    }
+    return `strucpp::iec_any(${TYPE_CLASS_NAME}::${any.typeClass}, ${value})`;
   }
 
   /**

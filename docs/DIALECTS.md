@@ -1047,19 +1047,29 @@ END_FUNCTION
   `PVOID`) is `TYPE_XWORD`; the other platform types are their 64-bit types.
 - A call passes the argument's descriptor. The argument must be in the input's class (`Argument 'r' of
   'F_Gen' expects ANY_REAL, got INT`) and an elementary value: an enumeration, a STRUCT, an ARRAY, a
-  function block, a pointer and a CHAR or WCHAR are refused. A descriptor (an ANY input of the caller) is
-  passed on as it is to an `ANY` input, and refused for a narrower one.
+  function block, a pointer and a CHAR or WCHAR are refused. TwinCAT also passes a pointer, a STRUCT, an
+  ARRAY or a function block to an `ANY` input (`TYPE_POINTER`, `TYPE_USERDEF`, ...); this compiler accepts
+  only an elementary variable. A descriptor (an ANY input of the caller) is passed on as it is to an `ANY`
+  input, and refused for a narrower one.
 - Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
   and CODESYS. A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
   `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
   variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
-  as in TwinCAT`.
+  as in TwinCAT`. A PROPERTY (`F(fb.P)`), read through its getter, is no variable either.
+- A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
+  a `VAR_GLOBAL CONSTANT` (also through `VAR_EXTERNAL CONSTANT`), a library's constant and an enumeration
+  value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
+  through which the callee can write; a constant is refused`).
+- The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
+  `FUNCTION F_Self : REAL` is `TYPE_REAL`). An argument whose type is not known is an error, never a
+  descriptor of no class.
 - A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of
   FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT, VAR_IN_OUT or local, a
   FUNCTION's result, a `POINTER TO ANY`, a STRUCT field, a global, and every input of a FUNCTION_BLOCK, a
   METHOD or a PROGRAM. A TYPE named like a generic type wins.
-- A library records the input with its generic type and `anyInput`; a program calls it as it calls a
-  FUNCTION of the sources, under `iec-3` too. The two `__SYSTEM` types are declared by the runtime
+- A library records the input with its generic type and `anyInput`, and its archive is `formatVersion` 3,
+  which an older compiler refuses; a program calls it as it calls a FUNCTION of the sources, under `iec-3`
+  too (as a standard function's generic input). The two `__SYSTEM` types are declared by the runtime
   (`iec_any.hpp`), not by the program or the library.
 - Not supported: a call from a `--test` file to such a FUNCTION.
 

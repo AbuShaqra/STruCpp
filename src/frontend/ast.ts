@@ -356,6 +356,8 @@ export interface VarDeclaration extends ASTNode {
   libraryCppName?: string;
   /** A field a STRUCT inherits from a library STRUCT: its default is that STRUCT's (`LS{}.A` in C++). */
   libraryDefault?: { struct: string; field: string };
+  /** A library's `VAR_GLOBAL CONSTANT`, registered as a variable. */
+  libraryConstant?: true;
   /** The `AT` operand verbatim: a `%` location, or an OpenPLC alias name. */
   address?: string;
   /**

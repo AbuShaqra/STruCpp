@@ -961,6 +961,7 @@ export function registerLibrarySymbols(
           sourceSpan: createDefaultSourceSpan(),
           names: [g.name],
           type: globalType,
+          ...(g.constant === true ? { libraryConstant: true as const } : {}),
           // An integer constant's recorded value
           ...(g.constant === true &&
           typeof g.value === "number" &&
@@ -1381,9 +1382,13 @@ export function loadStlibArchive(json: unknown): StlibArchive {
   const obj = json as Record<string, unknown>;
 
   // Validate formatVersion
-  if (obj.formatVersion !== 1 && obj.formatVersion !== 2) {
+  if (
+    obj.formatVersion !== 1 &&
+    obj.formatVersion !== 2 &&
+    obj.formatVersion !== 3
+  ) {
     throw new LibraryManifestError(
-      "Invalid stlib archive: 'formatVersion' must be 1 or 2",
+      "Invalid stlib archive: 'formatVersion' must be 1, 2 or 3",
     );
   }
   const formatVersion = obj.formatVersion;

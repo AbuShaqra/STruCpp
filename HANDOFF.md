@@ -391,14 +391,19 @@ This file is the summary; that file is the detail.
     got INT`) and sets the type class; codegen emits `strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, I)`.
     **User 2026-12-08:** only a variable is passed; a constant, expression or call result is an error in every
     mode, as in TwinCAT. `p := v.pvalue` into any POINTER TO is accepted (`isDescriptorAddressStore`). A
-    descriptor is passed on to an `ANY` input. Libraries: the manifest keeps the generic type with
-    `anyInput: true` (no `__SYSTEM` types, no chunk edge); the loader types the input `__SYSTEM_ANYTYPE`.
+    descriptor is passed on to an `ANY` input. Review fixes: a named constant (VAR / VAR_GLOBAL / VAR_EXTERNAL
+    CONSTANT, a library's, via `VarDeclaration.libraryConstant`), an enumeration value and a PROPERTY
+    (`namesProperty`) are refused in every mode, since the callee can write through `pvalue`; the POU's own
+    result (`F(F_Self)`) takes its declared type (`resultVariableType`), an unknown type is an error, and
+    codegen throws rather than emit `TYPE_NONE`. Libraries: the manifest keeps the generic type with
+    `anyInput: true` (no `__SYSTEM` types, no chunk edge), and such an archive is `formatVersion` 3 (older
+    loaders accept 1 or 2); the loader types the input `__SYSTEM_ANYTYPE`.
     `iec-3` itself refuses a generic type in a user POU (an iec-3-only rule, profiles extending it accept it);
     a library's generic input is still callable there. TYPE_CLASS values 0..38 are CODESYS's documented
     `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
     TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
     `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
-    byte-identical. **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
     locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
     arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
     has no C++ operator; ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's

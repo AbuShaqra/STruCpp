@@ -12,6 +12,7 @@ import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
 import { lowerAnyInputs } from "../../src/semantic/any-inputs.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
 
 const FUNCTIONS = `FUNCTION F_Any : DINT
 VAR_INPUT v : ANY; END_VAR
@@ -140,6 +141,82 @@ k := F_Any(w.3);`;
       );
     },
   );
+
+  it.each([[{}], [{ strict: true }]])(
+    "refuses a named constant, an enumeration value and a PROPERTY in every mode (%o)",
+    (mode) => {
+      const source = `${FUNCTIONS}TYPE E : (A, B); END_TYPE
+FUNCTION_BLOCK FB
+VAR x : INT; END_VAR
+PROPERTY P : INT
+GET P := x;
+END_GET
+SET x := P;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB2
+VAR_EXTERNAL CONSTANT gc : INT; END_VAR
+VAR k : DINT; END_VAR
+k := F_Any(gc);
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+PROGRAM Main
+VAR k : DINT; fb : FB; END_VAR
+VAR CONSTANT kc : INT := 3; END_VAR
+k := F_Any(kc);
+k := F_Any(gc);
+k := F_Any(E.A);
+k := F_Any(A);
+k := F_Any(fb.P);
+END_PROGRAM`;
+      const constant = (at: string, name: string): string =>
+        `${at} Argument 'v' of 'F_Any' is ${name}: an ANY input passes the address of a variable, through which the callee can write; a constant is refused`;
+      expect(messages(source, mode).errors).toEqual([
+        constant("46:12", "the constant 'kc'"),
+        constant("47:12", "the constant 'gc'"),
+        constant("48:12", "the enumeration value 'E.A'"),
+        constant("49:12", "the enumeration value 'A'"),
+        "50:12 Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+        constant("40:12", "the constant 'gc'"),
+      ]);
+    },
+  );
+
+  it("refuses a library's constant", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "VAR_GLOBAL CONSTANT LC : INT := 4; END_VAR",
+          fileName: "c.st",
+        },
+      ],
+      { name: "const-lib", version: "1.0.0", namespace: "const_lib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `${FUNCTIONS}PROGRAM Main
+VAR k : DINT; END_VAR
+k := F_Any(LC);
+END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
+      "29:12 Argument 'v' of 'F_Any' is the constant 'LC': an ANY input passes the address of a variable, through which the callee can write; a constant is refused",
+    ]);
+  });
+
+  it("types a FUNCTION's own result, and refuses a name of no known type", () => {
+    const r = messages(`${FUNCTIONS}FUNCTION F_Self : REAL
+VAR k : DINT; END_VAR
+k := F_Any(F_Self);
+k := F_Any(nosuch);
+END_FUNCTION`);
+    expect(r.errors).toEqual([
+      "30:12 Argument 'v' of 'F_Any': the type of 'NOSUCH' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given",
+      "30:12 Undeclared variable 'nosuch'",
+    ]);
+  });
 
   it("refuses a descriptor passed on to an input narrower than ANY", () => {
     const source = `FUNCTION F_R : INT
@@ -282,6 +359,26 @@ END_FUNCTION`,
       { name: "v", type: "ANY_INT", direction: "input", anyInput: true },
       { name: "x", type: "INT", direction: "input" },
     ]);
+  });
+
+  it("marks the archive version 3, which an older loader refuses", () => {
+    expect(lib.archive.formatVersion).toBe(3);
+    const plain = compileStlib(
+      [
+        {
+          source: `FUNCTION F_Plain : DINT
+VAR_INPUT x : INT; END_VAR
+F_Plain := x;
+END_FUNCTION`,
+          fileName: "plain.st",
+        },
+      ],
+      { name: "plain-lib", version: "1.0.0", namespace: "plain_lib" },
+    );
+    expect(plain.archive.formatVersion).toBe(1);
+    const loaded = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+    expect(loaded.formatVersion).toBe(3);
+    expect(loaded.manifest.functions[0]!.parameters[0]!.anyInput).toBe(true);
   });
 
   it("checks a caller's argument against the generic type", () => {

@@ -59,7 +59,33 @@ describe("S20 item 93: ANY inputs in C++", () => {
     expect(result.cppCode).toContain("F_NUM_result = F_ANY(N);");
   });
 
-  it("leaves a program without a generic input as it was", () => {
+  it("gives a FUNCTION's or METHOD's own result its type class", () => {
+    const own = compile(`FUNCTION W : DWORD
+VAR_INPUT v : ANY; END_VAR
+W := TO_DWORD(v.typeclass);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR r : DWORD; END_VAR
+METHOD M : LINT
+r := W(M);
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F_Self : REAL
+VAR x : DWORD; END_VAR
+x := W(F_Self);
+END_FUNCTION`);
+    expect(own.errors).toEqual([]);
+    expect(own.cppCode).toContain(
+      "R = W(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_LINT, M_result));",
+    );
+    expect(own.cppCode).toContain(
+      "X = W(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_REAL, F_SELF_result));",
+    );
+    expect(own.cppCode).not.toContain("TYPE_NONE");
+  });
+
+  // Byte-identical C++ for such programs is checked by the corpus compare (HANDOFF item 93)
+  it("adds nothing to a program without a generic input", () => {
     const plain = compile(`PROGRAM Main
 VAR i : INT; END_VAR
 i := ABS(i);
