@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `8f7dcb4` (S20 item 79, #408); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `3f1a75f` (S20 item 80, #410); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -690,7 +690,7 @@ This file is the summary; that file is the detail.
     `subrangeLow` since `7cee3b5`), so `subrangeLow` gated it (item 80 gates on the header's `_MIN`/`_MAX` too). Bundled `.stlib`s
     byte-identical, corpus differ=0. Tests `tests/integration/s20-library-subrange-store-e2e.test.ts`,
     `tests/backend/s20-library-subrange-store-codegen.test.ts`. **Left:** see item 80.
-  - **Item 80 (fixed on `bugfix/s20-library-subrange-fields`, not merged):** the three gaps item 69 left. (1) An
+  - **Item 80 merged (#410, `3f1a75f`):** the three gaps item 69 left. (1) An
     element of a library STRUCT's ARRAY field (`ls.arr[i] := v`, 2-D too) and the whole field (`ls.arr := ai`) are
     checked: `registerLibraryTypes` records ARRAY fields in `libraryStructFieldShapes` with their shape. (2) A
     library subrange whose bound is a literal-only expression (`INT(1 + 1..2 * 5)`) or a named constant past 2^53
