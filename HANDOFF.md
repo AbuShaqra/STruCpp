@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `556835e` (S20 item 76, #402); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `08b0dba` (S20 item 78, #406); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -293,8 +293,27 @@ This file is the summary; that file is the detail.
     `IEC_INOUT` handle; now `(*IO).ADD` (`isBlockInOutInstance`, `codegen.ts`). FUNCTION and METHOD in-outs and `io.P`
     already built. Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-instance-ref-operands.test.ts`,
     `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
-    compared with a REF_TO, POINTER TO or address of another type (`rb = ro`, `rd = rb`, `rd = ADR(f)`, `rb = ADR(i)`,
-    `rb = pb`, `rb = REF(i)`); REF_TO ordering (`rb > ADR(f)`); `rb = SEL(c, ADR(d), ADR(d))` (an integer).
+    compared with a REF_TO, POINTER TO or address of another type (item 78, below); REF_TO ordering (`rb > ADR(f)`,
+    item 76, merged); `rb = SEL(c, ADR(d), ADR(d))` (an integer; item 71 builds it).
+  - **Item 78 merged (#406, `08b0dba`):** a REF_TO compared by `=`,
+    `<>`, `EQ` or `NE` with a REF_TO, POINTER TO, `ADR(...)` or `REF(...)` of an unrelated target (`rb = ro`,
+    `rb = ADR(i)`, `rb = pb`, `rb = REF(i)`, `ri = rdi`, `rs10 = rs20`, a member, element, call result or
+    `SEL(c, ro, ro)`) passed and failed g++ ("no match for 'operator=='"). Refused in every mode, "Cannot compare
+    REF_TO FBBase with REF_TO FBOther: the targets are unrelated types" (`refuseUnrelatedAddressComparison`,
+    `comparedAddressShape`, `type-checker.ts`; re-spelled in `declared-spellings.ts`); only known types are judged
+    (elementary, STRING(n), a STRUCT, FB or enum of the unit). Related targets build (`iec_pointer.hpp`: REF_TO vs
+    REF_TO, vs a raw pointer converting the other way, vs `IEC_Ptr`): `rd = rb`, `rd = ADR(f)`, `rd = REF(f)`,
+    `rb = pd`, `pf = rd`, `ri = pi`, `rs = ps` failed g++ and now build. `rb = SEL(c, ADR(d), ADR(d))` is not
+    touched (operands taken as integers are skipped): item 71's `selectsAddressBits` builds it. REF_TO `<` `>` stay
+    item 76's. A REF_TO of an enum or WSTRING beside another type (`re1 = re2`, `rs = rws`) was refused as "Cannot
+    compare E1 with E2" and now gets this message. Corpus (165 files x 3 modes) differ=0. Tests
+    `tests/semantic/s20-ref-compare-types.test.ts`, `tests/integration/s20-ref-compare-types-e2e.test.ts`. **Left:**
+    `REF_TO DWORD = REF_TO UDINT` (and BYTE/USINT, WORD/UINT, LWORD/ULINT, LINT/LTIME/LDATE/LTOD/LDT: one C++ type)
+    is accepted although the assignment `rdw := rud` is refused (coordinator ruling: it built and ran; the user
+    decides); fail g++ unrefused, as the assignment does: a subrange REF_TO against its base (`rsr = ri`), named ARRAY
+    types of other bounds (`rai = REF(ai4)`), `REF(itf)` of an interface variable, two-level `rb = REF(rb)`,
+    `ri = REF(mi)` (MI an INT alias: "incomplete type IEC_RAW"); a derived STRUCT (struct_extends) is refused as
+    "unrelated" (no C++ inheritance), as its store is.
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a
@@ -499,17 +518,38 @@ This file is the summary; that file is the detail.
     read into `__gri_` before the lock (item 53). Item 67 (reproduced): `gr REF= g` and `lr REF= g` warned "…not
     serialized" although every access through them takes g's lock; a REF= into a plain reference that
     `isLockedSharedReference` covers no longer warns (`addressedOperand`'s `serialized`). Corpus byte-identical.
-    Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. **Left:** reads and writes through `gs.r` or a
-    local struct's `ls.r` reach g without g's lock (`x := gs.r` converts the copy outside any lock), so those REF=
-    keep the warning.
+    Test `tests/integration/s20-shared-field-ref-bind-e2e.test.ts`. Its Left (accesses through `gs.r`/`ls.r` skip
+    g's lock, so those REF= warn): item 72.
   - **Item 68 merged (#368, `6148df4`):** a CONFIGURATION
     global given straight to a `REFERENCE TO` input failed g++ (`ref_bind` of the copy `with_lock` returns):
     `f(r := s)`, `f(ri := s.inner)`, `f(ri := s.arr[i])`, scalar `f(rn := gn)`, FUNCTION/METHOD and library FB/METHOD
     inputs, named or positional. `referenceInputArgument` (`codegen.ts`) now emits `iec_shared_ref<R>(storage, *G)`,
     as `lr REF= s` binds; `bindsSharedGlobals` also counts a global argument that may land on a REFERENCE TO input,
     so the callee's accesses take the lock. `f(p := REF(s))` already built. Corpus byte-identical. Test
-    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. **Left:** an argument reached through a reference
-    member of the global (`f(rd := g.r.a)`) still fails g++; `lr REF= g.r.a` binds with g's lock, not the target's.
+    `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. Its Left (`f(rd := g.r.a)`, `lr REF= g.r.a`): item 73.
+  - **Item 72 merged (#404, `4afdf28`):** an access through a `REFERENCE TO` member or
+    element (`gs.r`, `gs.arr[i].r`, `ls.r`, `gs.ri.a`; not to an FB or INTERFACE) reached the shared global it is
+    bound into under its owner's lock (`gs.r := 7`) or none (`x := gs.r`, `ls.r`). In a unit that binds references
+    into CONFIGURATION globals (or a library), `sharedMemberReference` (`codegen.ts`) splits the access at the first
+    such reference: its binding is read (under gs's lock), then `iec_ref_read`/`iec_ref_store`/`iec_ref_lock` take
+    the target's lock (`memberReferenceRead`/`memberReferenceStore`, bits included); an index on the target reading a
+    shared global is read first (`sharedIndicesUnderLock`). VAR_IN_OUT, VAR_OUTPUT and `ADR` use the target in place,
+    unlocked, as for plain references; `ADR(lr)` of a locked plain reference, which failed g++ (`&(iec_ref_read…)`),
+    now builds (`unlockedAccess`). `gs.r REF= g`/`ls.r REF= g` no longer warn "not serialized" (item 65's test now
+    expects only `ADR(g)`). Corpus (165 x 3 modes) differ=0; `.stlib`s byte-identical. Tests
+    `tests/integration/s20-ref-member-locks-e2e.test.ts` (two tasks under TSan clean; the base compiler on the same
+    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** a statement
+    reaching one member reference twice (`gs.r := gs.r + 1`) reads its binding twice (a rebind by another task in
+    between mixes targets, as item 39 fixed for VAR_EXTERNAL references); a reference inside the target
+    (`gs.ri.r2.x`) is reached under the first target's lock only; item 64's callee analysis does not count a
+    callee's struct local with a reference member as taking a lock; `THIS.r`/`SUPER.r` paths unchanged.
+  - **Item 73 merged (#404, `4afdf28`):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
+    member, given to a `REFERENCE TO` input) failed g++ (`ref_bind` of the copy `with_lock` returns); `lr REF= g.r.a`
+    bound with g's lock, not that of the global the target lives in. Both now bind through new runtime
+    `iec_ref_member` (`iec_pointer.hpp`): a REFERENCE TO the part of `g.r`'s target, keeping `g.r`'s lock, which is
+    known at run time (`lockedMemberBinding`, `codegen.ts`; `referenceInputArgument`, `generateRefAssignStatement`).
+    Into a composite global's member (`gs.arr[0].r REF= gt.ri.arr[1]`) the source is bound before gs's lock is
+    taken. A part of a plain locked local reference (`f(rd := lr.a)`) now keeps lr's lock too. Same tests as item 72.
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
