@@ -690,7 +690,8 @@ This file is the summary; that file is the detail.
     goes through `iec_var_at` (was an unchecked reinterpret), and the string / wstring / enum `iec_var_at` assert
     alignof and standard layout too. Other length / string kind / type stays refused at analysis. Tests
     `s20-ref-string-enum-alias.test.ts`, `-e2e.test.ts` (local, STRUCT, ARRAY, global, library, inputs; g++ run);
-    corpus differ=0. Left: a CHAR / WCHAR or STRUCT alias is still refused "not supported yet"; unrelated g++ failure
+    corpus differ=0. `library-string-lengths.test.ts` expected REF= of a library STRING(20) alias into a REFERENCE TO
+    STRING(20) refused; it now expects it accepted (both builds agree). Left: a CHAR / WCHAR or STRUCT alias is still refused "not supported yet"; unrelated g++ failure
     `CONCAT(ar[i]^, 'k')` with `ar : ARRAY OF REF_TO STRING(n)` (literal cast to `IEC___INLINE_ARRAY_STRING`).
   - **Item 69 merged (#372, `50442b2`):** a program's store into a library
     subrange variable (direct, alias, library FB member, library global, library STRUCT field, array element or
