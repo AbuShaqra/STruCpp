@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `556835e` (S20 item 76, #402); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `4afdf28` (S20 items 72–73, #404); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -493,7 +493,7 @@ This file is the summary; that file is the detail.
     as `lr REF= s` binds; `bindsSharedGlobals` also counts a global argument that may land on a REFERENCE TO input,
     so the callee's accesses take the lock. `f(p := REF(s))` already built. Corpus byte-identical. Test
     `tests/integration/s20-shared-struct-ref-input-e2e.test.ts`. Its Left (`f(rd := g.r.a)`, `lr REF= g.r.a`): item 73.
-  - **Item 72 (fixed on `bugfix/s20-ref-member-locks`, not merged):** an access through a `REFERENCE TO` member or
+  - **Item 72 merged (#404, `4afdf28`):** an access through a `REFERENCE TO` member or
     element (`gs.r`, `gs.arr[i].r`, `ls.r`, `gs.ri.a`; not to an FB or INTERFACE) reached the shared global it is
     bound into under its owner's lock (`gs.r := 7`) or none (`x := gs.r`, `ls.r`). In a unit that binds references
     into CONFIGURATION globals (or a library), `sharedMemberReference` (`codegen.ts`) splits the access at the first
@@ -509,7 +509,7 @@ This file is the summary; that file is the detail.
     between mixes targets, as item 39 fixed for VAR_EXTERNAL references); a reference inside the target
     (`gs.ri.r2.x`) is reached under the first target's lock only; item 64's callee analysis does not count a
     callee's struct local with a reference member as taking a lock; `THIS.r`/`SUPER.r` paths unchanged.
-  - **Item 73 (fixed on `bugfix/s20-ref-member-locks`, not merged):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
+  - **Item 73 merged (#404, `4afdf28`):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
     member, given to a `REFERENCE TO` input) failed g++ (`ref_bind` of the copy `with_lock` returns); `lr REF= g.r.a`
     bound with g's lock, not that of the global the target lives in. Both now bind through new runtime
     `iec_ref_member` (`iec_pointer.hpp`): a REFERENCE TO the part of `g.r`'s target, keeping `g.r`'s lock, which is
