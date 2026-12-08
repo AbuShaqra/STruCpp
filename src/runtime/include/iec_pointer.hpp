@@ -1040,16 +1040,17 @@ inline IEC_REF_TO<IECWString<N>> REF(IECWStringVar<N>& var) noexcept {
 
 /**
  * REF() of a variable of a named STRING / WSTRING type (`TYPE T : STRING(10)`),
- * which is declared as the string itself. IECStringVar is exactly its string.
+ * which is declared as the string itself: the IECStringVar it is (iec_var_at,
+ * layout-checked).
  */
 template<size_t N>
 inline IEC_REF_TO<IECString<N>> REF(IECString<N>& var) noexcept {
-    return IEC_REF_TO<IECString<N>>(reinterpret_cast<IECStringVar<N>*>(&var));
+    return IEC_REF_TO<IECString<N>>(&iec_var_at(var));
 }
 
 template<size_t N>
 inline IEC_REF_TO<IECWString<N>> REF(IECWString<N>& var) noexcept {
-    return IEC_REF_TO<IECWString<N>>(reinterpret_cast<IECWStringVar<N>*>(&var));
+    return IEC_REF_TO<IECWString<N>>(&iec_var_at(var));
 }
 
 /**

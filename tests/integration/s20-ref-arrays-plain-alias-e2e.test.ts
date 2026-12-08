@@ -6,7 +6,8 @@
  * elements bind the variable itself and a store through one is range-checked;
  * `r REF= q^` of such a pointer binds the variable it points at. A reference
  * to a plain alias (`TYPE MI : INT`) or to its base binds a variable of the
- * alias, which C++ holds as the raw value, through `iec_var_at`. Built and run.
+ * alias, which C++ holds as the raw value, through `iec_var_at` (STRING and
+ * enumeration aliases: item 81). Built and run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -186,7 +187,7 @@ describe("S20 item 70: arrays of subrange references, references to a plain alia
     expect(result.cppCode).toContain("F(ref_bind(strucpp::iec_var_at(M)))");
   });
 
-  it("still refuses a REFERENCE TO bound to a variable of a STRING alias", () => {
+  it("binds a variable of a STRING alias (item 81)", () => {
     expect(
       errorsOf(`TYPE MS : STRING; END_TYPE
 PROGRAM Main
@@ -194,9 +195,7 @@ VAR ms : MS; r : REFERENCE TO STRING; END_VAR
 r REF= ms;
 END_PROGRAM
 `),
-    ).toEqual([
-      "4:8: binding a REFERENCE TO STRING to a variable of alias type 'MS' is not supported yet",
-    ]);
+    ).toEqual([]);
   });
 
   describe.skipIf(!hasGpp)("built and run", () => {

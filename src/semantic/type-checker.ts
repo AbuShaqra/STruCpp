@@ -20143,6 +20143,15 @@ export class TypeChecker {
       : undefined;
   }
 
+  /** `name` (upper case) is an enumeration TYPE: this compile's, else a library's. */
+  private isEnumerationTypeName(name: string): boolean {
+    const def =
+      this.ast?.types.find((td) => td.name.toUpperCase() === name)
+        ?.definition ??
+      this.symbolTables.lookupType(name)?.declaration?.definition;
+    return def?.kind === "EnumDefinition";
+  }
+
   /**
    * An alias-typed variable is not stored as its base type, so compile cannot
    * bind a REFERENCE TO to it yet: mark it for compile to refuse (analysis accepts).
@@ -20170,6 +20179,15 @@ export class TypeChecker {
       target.chain.length === 1 &&
       this.subrangeThroughAliases(target.base) === undefined &&
       REFERABLE_ALIAS_BASES.has(canonicalElementaryName(this.aliasBase(alias)))
+    ) {
+      return;
+    }
+    // An enumeration alias's variable is the enumeration's IEC_ENUM_Var, which a reference to either binds
+    const base = this.aliasBase(alias);
+    if (
+      target.chain.length === 1 &&
+      this.aliasBase(target.base) === base &&
+      this.isEnumerationTypeName(base)
     ) {
       return;
     }

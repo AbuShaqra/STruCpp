@@ -419,7 +419,7 @@ describe("library aliases and members behave as declared in the program", () => 
     ]);
   });
 
-  it("refuses REF= of a library STRING alias as for a local one", () => {
+  it("accepts REF= of a library STRING alias as for a local one", () => {
     const program = `PROGRAM Main
 VAR t : TS; r : REFERENCE TO STRING(20); END_VAR
 r REF= t;
@@ -428,7 +428,8 @@ END_PROGRAM
     expect(diagnostics(program, "library").errors).toEqual(
       diagnostics(program, "program").errors,
     );
-    expect(diagnostics(program, "library").errors).toHaveLength(1);
+    // Item 81: a STRING alias binds a REFERENCE TO of its length
+    expect(diagnostics(program, "library").errors).toEqual([]);
   });
 });
 
