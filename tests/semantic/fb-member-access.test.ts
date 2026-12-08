@@ -253,6 +253,68 @@ END_TEST
     expect(result.errors).toEqual([]);
   });
 
+  it("lets a test reach a library block's internal instance it MOCKs through a program's member", () => {
+    // S20 item 90: the path to the mock names the program's member (`m.cell`)
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK FB_Power
+VAR_OUTPUT on : BOOL; END_VAR
+on := TRUE;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Axis
+VAR power : FB_Power; END_VAR
+power();
+END_FUNCTION_BLOCK
+`,
+          fileName: "l.st",
+        },
+      ],
+      { name: "mock-lib", version: "1.0.0", namespace: "strucpp" },
+    );
+    expect(lib.success).toBe(true);
+    const source = compile(
+      `FUNCTION_BLOCK FB_Cell
+VAR axis : FB_Axis; END_VAR
+axis();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR cell : FB_Cell; END_VAR
+cell();
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [lib.archive] },
+    );
+    expect(source.success).toBe(true);
+    const errors = (test: string): string[] => {
+      const parsed = parseTestFile(uppercaseSource(test), "test.st");
+      expect(parsed.errors).toEqual([]);
+      return analyzeTestFile(parsed.testFile!, source.symbolTables!).errors.map(
+        (e) => e.message,
+      );
+    };
+    expect(
+      errors(`TEST 'mock'
+VAR m : Main; END_VAR
+  MOCK m.cell.axis.power;
+  m();
+  MOCK_VERIFY_CALL_COUNT(m.cell.axis.power, 1);
+  ASSERT_FALSE(m.cell.axis.power.on);
+END_TEST
+`),
+    ).toEqual([]);
+    expect(
+      errors(`TEST 'no mock'
+VAR m : Main; END_VAR
+  m();
+  ASSERT_TRUE(m.cell.axis.power.on);
+END_TEST
+`),
+    ).toEqual([
+      "'POWER' is an internal variable of FUNCTION_BLOCK 'FB_AXIS' and cannot be accessed from outside",
+    ]);
+  });
+
   it("applies the rule to a test file", () => {
     const source = compile(
       `FUNCTION_BLOCK FB_T

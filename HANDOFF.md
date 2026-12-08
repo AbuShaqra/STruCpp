@@ -342,6 +342,21 @@ This file is the summary; that file is the detail.
     selected or stored THIS (`src/semantic/type-checker.ts`, `declared-spellings.ts`). Test
     `tests/integration/s20-this-instance-operands-e2e.test.ts`. Left (predates it): `SEL(c, ADR(x), ADR(x)) = ADR(x)`
     and `MAX(ADR(x), xw) = ADR(x)` fail g++; `F(x := o)` of an instance into an LWORD input is not refused.
+  - **Item 90 (fixed on `bugfix/s20-mock-library-fb`, not merged; user report 2026-12-07):** MOCK /
+    MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
+    member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,
+    `--no-source`), compiled without the hooks. A `--test` build now adds them to every library FB chunk it emits
+    (`src/backend/library-mock-hooks.ts`, applied in `codegen.ts` `emittedLibraryChunk`), anchored on the lines the
+    FB codegen writes: `class NAME ...` closed by `};`, body `void NAME::__body() {` else `NAME::operator()() {`;
+    a self-bound copy constructor/assignment copies the mock state. Non-test output unchanged: byte-identical to `21dcb86` for the
+    rebuilt bundled `.stlib`s, a `--compile-lib` archive and the 74 CLI compiles that succeed among `examples/`,
+    `tests/st-validation/` and the repros (the rest fail identically). An archive from the `21dcb86` compiler mocks fine; a chunk
+    not in that layout is emitted as is and a MOCK of it is a test-file error (`TestCodeGenerator.checkMockTarget`).
+    Also fixed: the test access rule's mock-path exception dropped a PROGRAM instance's member (`m : Main`,
+    `MOCK m.cell.axis.power` refused a library block's internal `power`; `analyzer.ts` `checkTestMemberAccess`).
+    Tests `tests/backend/library-mock-hooks.test.ts`, `tests/integration/s20-mock-library-fb-e2e.test.ts`,
+    `tests/semantic/fb-member-access.test.ts`. Seen, not fixed: a user library declaring `MC_Power` beside the
+    bundled plcopen-softmotion one emits the class twice and fails g++ (predates it).
   - **Item 25 merged (#386, `11f93e1`; re-scoped):** initial values were never
     lost. **Decided (user, 2026-12-07):** a bare name that is a POU's variable and an enumerator keeps its meaning
     (the variable in a statement, the enumerator in an initial value) and now warns, an error under iec-3 /

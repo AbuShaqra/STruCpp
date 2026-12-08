@@ -9604,7 +9604,11 @@ export class SemanticAnalyzer {
         } else {
           return;
         }
+        // The path as the MOCK names it: a program's member is part of it (`m.x`, `MAIN.x`)
         const path = [expr.name.toUpperCase()];
+        for (const step of steps.slice(0, first)) {
+          if (step.kind === "field") path.push(step.name.toUpperCase());
+        }
         for (const step of steps.slice(first)) {
           if (typeName === undefined || step.kind === "dereference") return;
           if (step.kind === "subscript") {
