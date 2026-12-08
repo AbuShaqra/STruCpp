@@ -564,11 +564,7 @@ This file is the summary; that file is the detail.
     now builds (`unlockedAccess`). `gs.r REF= g`/`ls.r REF= g` no longer warn "not serialized" (item 65's test now
     expects only `ADR(g)`). Corpus (165 x 3 modes) differ=0; `.stlib`s byte-identical. Tests
     `tests/integration/s20-ref-member-locks-e2e.test.ts` (two tasks under TSan clean; the base compiler on the same
-    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** a statement
-    reaching one member reference twice (`gs.r := gs.r + 1`) reads its binding twice (a rebind by another task in
-    between mixes targets, as item 39 fixed for VAR_EXTERNAL references); a reference inside the target
-    (`gs.ri.r2.x`) is reached under the first target's lock only; item 64's callee analysis does not count a
-    callee's struct local with a reference member as taking a lock; `THIS.r`/`SUPER.r` paths unchanged.
+    program without the item-73 lines: 7 races), `tests/backend/s20-ref-member-locks.test.ts`. **Left:** item 85.
   - **Item 73 merged (#404, `4afdf28`):** `f(rd := g.r.a)` (`g.r` a `REFERENCE TO`
     member, given to a `REFERENCE TO` input) failed g++ (`ref_bind` of the copy `with_lock` returns); `lr REF= g.r.a`
     bound with g's lock, not that of the global the target lives in. Both now bind through new runtime
@@ -576,6 +572,29 @@ This file is the summary; that file is the detail.
     known at run time (`lockedMemberBinding`, `codegen.ts`; `referenceInputArgument`, `generateRefAssignStatement`).
     Into a composite global's member (`gs.arr[0].r REF= gt.ri.arr[1]`) the source is bound before gs's lock is
     taken. A part of a plain locked local reference (`f(rd := lr.a)`) now keeps lr's lock too. Same tests as item 72.
+  - **Item 85 locks (fixed on `bugfix/s20-ref-member-locks-rest`, not merged):** item 72's
+    four gaps (`codegen.ts`). (1) A statement reaching one member reference twice (`gs.r := gs.r + 1`) read its
+    binding twice (base, two tasks rebinding `gs.r` between g1 and g2: g1+g2 = 24487 for 20000 increments); now a
+    binding read under a lock (composite-global root or inside a target) is read once into `__grb_N`
+    (`memberReferencesReadTwice`, `hoistMemberReferences`, `memberReferenceBindings`; conditions via
+    `sharedReadsOnce`), keyed by the access path; a prefix whose index calls something is not hoisted. (2) A
+    reference inside a target (`gs.ri.r2`, `ls.ri.rs.arr[i]`, and `lr.r2`/`gr.r2` from a locked plain reference)
+    was read, written and rebound (`gs.ri.r2 REF= g`) under the first target's lock only: `sharedMemberReference`
+    now splits at every reference, any depth (`MemberReferenceSplit.outer`); each binding is read under the lock
+    of the global it lives in, and REF= rebinds under that lock. `ADR(ls.ri.r2)` took the wrapper's address and
+    corrupted it; now the target. `unlockedAccess`/`lockedMemberBinding` use the parts `memberReferenceRead`
+    records (`lockedReadParts`), not a regex, for nested reads. (3) Item 64's callee analysis counts a local,
+    input or member whose STRUCT/FB/ARRAY holds a lockable `REFERENCE TO` at any depth, and a VAR_EXTERNAL that
+    does, as reaching another lock (`holdsLockedReference`; base: `ga.arr[F(s := h)]` against `gb.arr[…]` hung,
+    TSan lock-order-inversion). (4) `THIS.r`/`SUPER.rb` (and `THIS^.`) take the target's lock as `ls.r`.
+    Corpus (165 × 3 modes) differ=0; `.stlib`s byte-identical. Tests
+    `tests/integration/s20-ref-member-locks-rest-e2e.test.ts` (two tasks under TSan clean, "20000 20000 20000"; the
+    base compiler on the same program: 5–10 races, 1 lock-order-inversion, hangs in 2 of 3 runs, g1+g2 16924),
+    `tests/backend/s20-ref-member-locks-rest.test.ts`. **Left:** `ADR(gs.r)`, `ADR(gin.r2)`, `ADR(gs.ri.r2)` (root a
+    CONFIGURATION global, `renderInOutBound`) give the reference wrapper's address, not its target's
+    (pre-existing, also at `b4f7f46`); a call in an index of the prefix (`gs.arr[F()].r` twice) reads each binding
+    on its own; `holdsLockedReference` over-approximates (a struct never bound into a shared global still hoists
+    the call, as item 64's unresolved callees).
   - **Item 48 merged (#334, `aeab7a6`):** `THIS.rf.P := 4` and `o := THIS.rf.P` with
     `rf : REFERENCE TO LocFB` emitted `this->RF.set_P(4)` (g++ "has no member named 'set_P'"), for an own and an
     inherited reference alike, and `SUPER.rm.P` likewise; `rf.P` without THIS built. The THIS and SUPER paths of
