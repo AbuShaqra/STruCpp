@@ -159,7 +159,9 @@ export interface CompileOptions {
   /**
    * Keep each POU's declared name in the C++ even when it collides with a
    * runtime function (normally emitted as `NAME_`). The library compiler sets
-   * it: an archive's chunks and manifest are keyed by the declared names.
+   * it: an archive's chunks and manifest are keyed by the declared names. It
+   * also keeps a library's declaration from being renamed beside another
+   * library's of its name (clash-renames.ts): that is refused instead.
    */
   cppNamesAsDeclared?: boolean;
 
