@@ -195,8 +195,8 @@ END_PROGRAM
     it(`is an error with ${t} in every mode, as INT is`, () => {
       for (const [, options] of MODES) {
         expect(diagnostics(src(t, v), options).errors).toEqual([
-          `Cannot compare INT with ${t}`,
-          `Cannot compare ${t} with INT`,
+          `Cannot compare INT with ${t}; a date or time compares only with a date or time of its own kind`,
+          `Cannot compare ${t} with INT; a date or time compares only with a date or time of its own kind`,
         ]);
       }
     });
@@ -209,8 +209,8 @@ END_PROGRAM
       "Cannot compare LTIME with INT; it compares the raw values (in their units); refused under iec-3 and --strict",
     ]);
     expect(diagnostics(s, MODES[2]![1]).errors).toEqual([
-      "Cannot compare INT with LTIME",
-      "Cannot compare LTIME with INT",
+      "Cannot compare INT with LTIME; a date or time compares only with a date or time of its own kind",
+      "Cannot compare LTIME with INT; a date or time compares only with a date or time of its own kind",
     ]);
   });
 });
@@ -448,7 +448,7 @@ END_PROGRAM
     ]);
   });
 
-  it("refuses REF(x) of a variable of an alias type, as a REF(x) initial value", () => {
+  it("binds REF(x) of a variable of an elementary alias, as a REF(x) initial value", () => {
     expect(
       diagnostics(`TYPE MyInt : INT; END_TYPE
 ${S}PROGRAM Main
@@ -456,9 +456,7 @@ VAR ma : MyInt := 5; s1 : S := (r := REF(ma)); END_VAR
 ma := s1.k;
 END_PROGRAM
 `).errors,
-    ).toEqual([
-      "binding a REFERENCE TO INT to a variable of alias type 'MyInt' is not supported yet",
-    ]);
+    ).toEqual([]);
   });
 
   it("checks REF(p^) by the pointer's target type", () => {

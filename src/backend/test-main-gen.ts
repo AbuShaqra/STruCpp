@@ -935,6 +935,7 @@ class TestFunctionGenerator {
   // ===========================================================================
 
   private generateMockFB(lines: string[], stmt: MockFBStatement): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK", stmt);
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
     lines.push(`${this.indent}${path}.__mocked_ = true;`);
@@ -974,6 +975,7 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCalledStatement,
   ): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALLED", stmt);
     const line = stmt.sourceSpan.startLine;
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
@@ -986,6 +988,7 @@ class TestFunctionGenerator {
     lines: string[],
     stmt: MockVerifyCallCountStatement,
   ): void {
+    this.checkMockTarget(stmt.instancePath, "MOCK_VERIFY_CALL_COUNT", stmt);
     const line = stmt.sourceSpan.startLine;
     const prefix = this.resolveSetupPrefix(stmt.instancePath[0] ?? "");
     const path = this.testCodegen.resolveMemberPath(stmt.instancePath, prefix);
@@ -993,6 +996,21 @@ class TestFunctionGenerator {
     lines.push(
       `${this.indent}if (!ctx.assert_eq<int>(${path}.__mock_state_.call_count, ${expected}, "${escapeString(this.writtenPath(stmt.instancePath, stmt))} call count", "${escapeString(expected)}", ${line})) return false;`,
     );
+  }
+
+  /** Refuse a mock statement on a library FB instance that cannot take the hooks. */
+  private checkMockTarget(
+    path: string[],
+    what: string,
+    stmt: { sourceSpan: SourceSpan },
+  ): void {
+    this.testCodegen.checkMockTarget(path, {
+      what,
+      written: this.writtenPath(path, stmt),
+      line: stmt.sourceSpan.startLine,
+      column: stmt.sourceSpan.startCol,
+      file: stmt.sourceSpan.file,
+    });
   }
 
   /**
