@@ -156,6 +156,7 @@ import {
   typesHoldingFunctionBlocks,
   ELEMENTARY_TYPES,
   canonicalElementaryName,
+  REFERABLE_ALIAS_BASES,
   enumBehindAlias,
 } from "../semantic/type-utils.js";
 import {
@@ -169,6 +170,7 @@ import {
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
 import { isQueryInterfaceBase } from "../semantic/query-interface.js";
 import { pointerReadTarget } from "../semantic/address-store.js";
+import { enumeratorInitialNames } from "../semantic/enum-name-clash.js";
 import {
   isUntypedIntegerConstant,
   untypedNotCpp,
@@ -177,6 +179,7 @@ import {
 import { bitPlaceOf, bitRunMemberName } from "./bit-runs.js";
 import type { StructDefinition } from "../frontend/ast.js";
 import { typeDefaultOf } from "../frontend/type-defaults.js";
+import { withLibraryMockHooks } from "./library-mock-hooks.js";
 
 // =============================================================================
 // Located Variable Support
@@ -2266,6 +2269,7 @@ export class CodeGenerator {
                   maxLength: elementLength,
                 })
               : this.rawReferencedType(typeRef.elementTypeName),
+            this.heldAsSubrange(typeRef.elementTypeName),
           )
         : elementLength !== undefined
           ? this.typeCodeGen.mapStructFieldTypeToCpp(
@@ -2288,6 +2292,7 @@ export class CodeGenerator {
       const elemCpp = wrapReferenceChain(
         typeRef.elementReferenceChain,
         this.rawReferencedType(elem!),
+        this.heldAsSubrange(elem!),
       );
       baseType = `ArrayView${ndims}D<${elemCpp}>`;
     } else if (
@@ -2927,6 +2932,7 @@ export class CodeGenerator {
       }
     }
 
+    this.enumInitialNames = enumeratorInitialNames(ast);
     // Build set of known struct/UDT types and enum member maps
     const enumDescriptors: Array<{ name: string; members: string[] }> = [];
     for (const td of ast.types) {
@@ -3270,7 +3276,7 @@ export class CodeGenerator {
       }
 
       for (const chunk of block.chunks) {
-        for (const line of chunk.header.split("\n")) {
+        for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
           this.emitHeader(line);
         }
       }
@@ -3421,7 +3427,7 @@ export class CodeGenerator {
 
       this.emit(`// Library: ${archive.manifest.name}`);
       for (const chunk of reachableChunks) {
-        for (const line of chunk.cpp.split("\n")) {
+        for (const line of this.emittedLibraryChunk(chunk).cpp.split("\n")) {
           this.emit(line);
         }
       }
@@ -4557,6 +4563,14 @@ export class CodeGenerator {
     this.emit("");
   }
 
+  /**
+   * A library chunk as this build emits it: a test build gives a function
+   * block its mock hooks, as the project's own function blocks have them.
+   */
+  private emittedLibraryChunk(chunk: LibraryChunk): LibraryChunk {
+    return this.options.isTestBuild ? withLibraryMockHooks(chunk) : chunk;
+  }
+
   private collectVarInstMembers(fb: {
     methods: MethodDeclaration[];
   }): Array<{ mangledName: string; cppType: string; init: string }> {
@@ -5662,8 +5676,8 @@ export class CodeGenerator {
 
   /**
    * Type a PROGRAM's members for its initial values, as its body sees them
-   * (a REFERENCE TO member read through), all but one named like an
-   * enumeration value, which a bare name there keeps meaning. Returns the undo.
+   * (a REFERENCE TO member read through). A bare name of a member of an
+   * enumeration that is also its value names the value. Returns the undo.
    */
   private withProgramMemberTypes(
     prog: CompilationUnit["programs"][0] | undefined,
@@ -5681,7 +5695,6 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         for (const n of decl.names) {
           const upper = n.toUpperCase();
-          if (this.enumMemberToType.has(upper)) continue;
           this.currentScopeVarTypes.set(upper, decl.type.name);
           this.currentScopeVarTypeRefs.set(upper, decl.type);
           const kind = decl.type.referenceKind ?? "none";
@@ -10276,6 +10289,9 @@ export class CodeGenerator {
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
+    if (expr.selectedAddress === true) {
+      return `strucpp::selected_address(${code})`;
+    }
     return expr.addressInto === undefined
       ? code
       : this.addressAsInteger(expr.addressInto, code);
@@ -10879,12 +10895,19 @@ export class CodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
-    // (a local variable named RED should not be rewritten as Color::RED).
-    // Nor the return variable of the function or method being generated.
+    // (a local variable named RED should not be rewritten as Color::RED),
+    // except in an initial value naming a variable of that enumeration, or
+    // at a position there expecting an enumeration with that value
+    // (enumeratorInitialNames): there it names the enumerator. Never an
+    // ADR/REF operand, nor the return variable of the POU being generated.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
-      !this.currentScopeVarTypes.has(nameUpper) &&
+      this.addressOperandDepth === 0 &&
+      (!this.currentScopeVarTypes.has(nameUpper) ||
+        (this.initializerDepth > 0 &&
+          (this.enumInitialNames.has(expr) ||
+            this.isVariableOfItsEnum(nameUpper)))) &&
       // A library's global the checker read the name as
       expr.libraryGlobal !== true &&
       !this.isCurrentFunctionResult(nameUpper) &&
@@ -10943,6 +10966,34 @@ export class CodeGenerator {
     at: { sourceSpan: SourceSpan },
     serialized = false,
   ): string {
+    this.addressOperandDepth++;
+    try {
+      return this.addressedOperandBody(operand, what, at, serialized);
+    } finally {
+      this.addressOperandDepth--;
+    }
+  }
+
+  /** The variable `upper` of the scope is of an enumeration (or alias) that has a value `upper`. */
+  private isVariableOfItsEnum(upper: string): boolean {
+    const type = this.currentScopeVarTypeRefs.get(upper);
+    return (
+      type !== undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      type.arrayDimensions === undefined &&
+      (this.enumTypeMembers.get(type.name.toUpperCase())?.has(upper) ?? false)
+    );
+  }
+
+  /** REF / ADR / REF= operands being generated: a bare name is the variable. */
+  private addressOperandDepth = 0;
+
+  private addressedOperandBody(
+    operand: Expression,
+    what: string,
+    at: { sourceSpan: SourceSpan },
+    serialized: boolean,
+  ): string {
     if (
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
@@ -10976,10 +11027,86 @@ export class CodeGenerator {
     }
     const code = this.unlockedAccess(this.generateExpression(operand));
     // `REF(p^)`, `r REF= p^`: the variable the pointer points to
-    return operand.kind === "VariableExpression" &&
-      this.endsWithDereference(operand)
-      ? `strucpp::iec_pointee_var(${code})`
+    if (this.pointeeOfWrapper(operand)) {
+      return `strucpp::iec_pointee_var(${code})`;
+    }
+    return this.heldAsElementaryAlias(operand)
+      ? `strucpp::iec_var_at(${code})`
       : code;
+  }
+
+  /** `bound` as the variable a reference binds: `iec_var_at` of a raw-held elementary alias's. */
+  private aliasVarBound(
+    operand: Expression | undefined,
+    bound: string,
+  ): string {
+    return operand !== undefined && this.heldAsElementaryAlias(operand)
+      ? `strucpp::iec_var_at(${bound})`
+      : bound;
+  }
+
+  /**
+   * `v` is a variable of an alias of an elementary number, bit string or time
+   * (`TYPE MI : INT`), held raw: a reference binds it as its IECVar.
+   */
+  private heldAsElementaryAlias(operand: Expression): boolean {
+    if (
+      operand.kind !== "VariableExpression" ||
+      this.endsWithDereference(operand)
+    ) {
+      return false;
+    }
+    const type = this.declaredStoreType(operand);
+    if (
+      type === undefined ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined ||
+      this.heldAsSubrange(type.name)
+    ) {
+      return false;
+    }
+    let upper = type.name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      const next =
+        def === undefined
+          ? this.libraryAliasBases.get(upper)
+          : def.kind === "TypeReference" &&
+              def.arrayDimensions === undefined &&
+              def.maxLength === undefined &&
+              (def.referenceKind ?? "none") === "none"
+            ? def.name.toUpperCase()
+            : undefined;
+      if (next === undefined || next === upper) break;
+      upper = next;
+      if (REFERABLE_ALIAS_BASES.has(canonicalElementaryName(upper))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * `p^` reaches a value inside its variable's wrapper, which a binding takes
+   * (`iec_pointee_var`); a subrange's variable is held raw, so `p^` is it.
+   */
+  private pointeeOfWrapper(operand: Expression): boolean {
+    if (
+      operand.kind !== "VariableExpression" ||
+      !this.endsWithDereference(operand)
+    ) {
+      return false;
+    }
+    const pointee = this.declaredStoreType(operand);
+    return (
+      pointee === undefined ||
+      (pointee.referenceKind ?? "none") !== "none" ||
+      pointee.arrayDimensions !== undefined ||
+      !this.heldAsSubrange(pointee.name)
+    );
   }
 
   /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
@@ -11881,6 +12008,18 @@ export class CodeGenerator {
   /** `nameUpper` names the result variable of the function being generated. */
   private isCurrentFunctionResult(nameUpper: string): boolean {
     return this.currentFunctionName?.toUpperCase() === nameUpper;
+  }
+
+  /**
+   * `io.M()` with `io` a by-reference VAR_IN_OUT member of the block (own or
+   * inherited): the member is an `IEC_INOUT` handle, so the call goes to the
+   * caller's instance it is bound to (`(*IO).M()`).
+   */
+  private isBlockInOutInstance(name: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      this.scopeInOutRefs.has(upper) && !this.isCurrentFunctionResult(upper)
+    );
   }
 
   /**
@@ -14221,7 +14360,9 @@ export class CodeGenerator {
                         "reference_to" ||
                       this.isGlobalReferenceRoot(prefix.toUpperCase())
                     ? this.refTarget(instance(), prefix, expr)
-                    : this.resolveVariableBaseName(prefix);
+                    : this.isBlockInOutInstance(prefix)
+                      ? instance()
+                      : this.resolveVariableBaseName(prefix);
         const hiddenOwner =
           ownerType === undefined
             ? undefined
@@ -17274,11 +17415,11 @@ export class CodeGenerator {
       // storage, nor under its lock
       if (/strucpp::iec_(ref|deref)\(/.test(storage)) {
         this.codegenWarnings.length = warned;
-        return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+        return `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`;
       }
       return `strucpp::iec_shared_ref<${refCpp}>(${storage}, *${this.externalPointer(value.name)})`;
     }
-    return `ref_bind(${this.refWrapper(this.unlockedAccess(generated))})`;
+    return `ref_bind(${this.aliasVarBound(value, this.refWrapper(this.unlockedAccess(generated)))})`;
   }
 
   /** The type a REFERENCE TO declared `type` refers to, unless it is a TYPE alias. */
@@ -18201,6 +18342,9 @@ export class CodeGenerator {
   /** Initial values being generated (generateInitializer): not a body. */
   private initializerDepth = 0;
 
+  /** Bare names of initial values at a position expecting an enumeration with that value. */
+  private enumInitialNames: ReadonlySet<Expression> = new Set();
+
   private generateInitializerBody(
     value: Expression,
     cppType: string,
@@ -18366,10 +18510,11 @@ export class CodeGenerator {
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
       emitBindTarget: (operand: Expression): string =>
-        operand.kind === "VariableExpression" &&
-        this.endsWithDereference(operand)
+        this.pointeeOfWrapper(operand)
           ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
-          : this.generateExpression(operand),
+          : this.heldAsElementaryAlias(operand)
+            ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
+            : this.generateExpression(operand),
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,

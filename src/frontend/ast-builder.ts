@@ -2304,8 +2304,10 @@ export class ASTBuilder {
       : this.createDummyVariable(node);
     // `r REF= F().a;`: built like a primary expression, for the type checker to refuse.
     const callNode = getFirstNode(children.callResultTarget);
+    const thisNode = getFirstNode(children.thisAccess);
     const source =
       (callNode ? this.buildPrimaryExpression(callNode) : undefined) ??
+      (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
       (variableNodes[1]
         ? this.buildVariableExpression(variableNodes[1])
         : this.createDummyVariable(node));
@@ -3215,8 +3217,10 @@ export class ASTBuilder {
     const variableNode = getFirstNode(children.variable);
     // `REF(F().a)`: built like a primary expression, for the type checker to refuse.
     const primaryNode = getFirstNode(children.callResultTarget);
+    const thisNode = getFirstNode(children.thisAccess);
     const operand =
       (primaryNode ? this.buildPrimaryExpression(primaryNode) : undefined) ??
+      (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
       (variableNode
         ? this.buildVariableExpression(variableNode)
         : this.createDummyVariable(node));
@@ -4348,6 +4352,16 @@ export class ASTBuilder {
     };
   }
 
+  /** The source of a THIS or SUPER member's `REF=`: a variable, `THIS^` or `THIS.x`. */
+  private buildRefSource(children: CstChildren, node: CstNode): Expression {
+    const thisNode = getFirstNode(children.thisAccess);
+    if (thisNode) return this.buildThisAccessExpression(thisNode);
+    const sourceNode = getFirstNode(children.variable);
+    return sourceNode
+      ? this.buildVariableExpression(sourceNode)
+      : this.createDummyVariable(node);
+  }
+
   /**
    * Build a THIS statement: THIS.member := expr; THIS.member REF= var; or
    * THIS.method(args); (each also as THIS^., marked `selfCaret`).
@@ -4378,14 +4392,11 @@ export class ASTBuilder {
 
     // THIS.member REF= variable;
     if (children.RefAssign) {
-      const sourceNode = getFirstNode(children.variable);
       return {
         kind: "RefAssignStatement",
         sourceSpan: nodeToSourceSpan(node),
         target,
-        source: sourceNode
-          ? this.buildVariableExpression(sourceNode)
-          : this.createDummyVariable(node),
+        source: this.buildRefSource(children, node),
       };
     }
 
@@ -4457,14 +4468,11 @@ export class ASTBuilder {
         ...(children.Caret ? { bareCaretSpan: nodeToSourceSpan(node) } : {}),
       };
       if (children.RefAssign) {
-        const sourceNode = getFirstNode(children.variable);
         return {
           kind: "RefAssignStatement",
           sourceSpan: nodeToSourceSpan(node),
           target,
-          source: sourceNode
-            ? this.buildVariableExpression(sourceNode)
-            : this.createDummyVariable(node),
+          source: this.buildRefSource(children, node),
         };
       }
       const exprNode = getFirstNode(children.expression);
