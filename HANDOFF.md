@@ -355,12 +355,32 @@ This file is the summary; that file is the detail.
     'R_TRIG' ... output 'Q' is missing`), a test build leaves it out. 33 of the 76 POUs in the builtin libraries
     depend on another bundled POU. Docs `docs/CLI.md` "A library replacing a bundled declaration",
     `docs/TESTING.md`. Tests `tests/library/library-override.test.ts`,
-    `tests/integration/s20-library-override-e2e.test.ts`. No-collision output byte-identical to `ff5a979` (bundled
-    `.stlib` rebuild, 136 CLI compiles of `examples/` + `tests/st-validation/`, a `--compile-lib` archive).
-    Left: oscat-basic is `isBuiltin: false`, so a user library declaring an OSCAT name is two user libraries,
-    as before: a plain build silently uses the first loaded, a `--test` build fails g++ (`redefinition of 'class
-    strucpp::A_TRIG'`; the same for two user libraries; a user-decided error for it is in progress); a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in
-    the warning; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`).
+    `tests/integration/s20-library-override-e2e.test.ts`. Whole branch (override + duplicate rule): with no
+    clash, output byte-identical to `development` `eacb166` (bundled `.stlib` rebuild, 136 CLI compiles of
+    `examples/` + `tests/st-validation/`, two `--compile-lib` archives and a program on one, a default `--test` build).
+    **Two non-builtin libraries declaring one name (decided by the user, 2026-12-08):** two user `.stlib`s, or a
+    user library and oscat-basic (`A_TRIG`), used to be silently the first-loaded one in a plain build and both in a
+    `--test` build (g++ `redefinition of 'class strucpp::A_TRIG'`). With `library_namespaces` off it is now an error
+    in every build mode, needed or not (`duplicateLibraryNames` in `override-library.ts`, raised in `runPipeline`):
+    `'A_TRIG' is declared by the libraries 'oscat-basic' and 'lib_trig': two libraries cannot declare one name
+    unless the feature library_namespaces is on. Rename it in one of them, or load only one`; the CLI adds, for a
+    library it loaded from the bundled folder, `'oscat-basic' is added by default from the bundled libraries:
+    --no-default-libs leaves all of them out (add back those you need with -L <folder>)` (`withDefaultLibraryNotes`
+    in `src/node/cli.ts`; no flag drops oscat-basic alone, none added; it declares 564 names). With the feature on,
+    the need-based rule stays (the shake's `'S_P' is declared by the libraries 'nlib0' and 'nlib1', and this program
+    needs each one's ...`), and a `--test` build now applies it too: per C++ name in two libraries it keeps the
+    chunk the program needs, else the first loaded, and drops the rest with their dependents
+    (`libraryClashLosers` in `index.ts`; this also covers the cpp-name clash of item 49 in `--test`). Kept as is
+    (user): the OSCAT-vs-builtin `DAY_OF_WEEK` yield, and oscat-basic stays `isBuiltin: false`, so a user library
+    never *replaces* an OSCAT name. Default compiles (bundled libs incl. oscat-basic) give no new error or warning.
+    Docs `docs/CLI.md` "Two libraries declaring one name". Tests `tests/library/library-duplicate-names.test.ts`,
+    `tests/integration/s20-library-duplicate-e2e.test.ts`; two older tests relied on the old silence and now say so:
+    `library-runtime-names.test.ts` (a user `TRIM` beside oscat-basic's: that compile leaves oscat-basic out) and
+    `s16-library-features.test.ts` (two libraries' constant `N`: the bare-name checks run with the feature on, plus
+    the new error without it).
+    Left: a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in the
+    messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file does not
+    lower `NS.X`, so with namespaces on a test reaches only the kept declaration by its bare name.
   - **Item 90 (merged (#392, `38db1c6`); user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

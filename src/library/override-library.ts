@@ -590,3 +590,70 @@ export function withLibraryOverrides(
 export function overrideWarning(o: LibraryOverride): string {
   return `'${o.name}' from library '${o.library}' replaces the one in the bundled library '${o.bundled}'`;
 }
+
+/** A name that more than one library the user loads declares. */
+export interface DuplicateLibraryName {
+  /** The name as the first of them spells it. */
+  name: string;
+  /** The libraries, in load order. */
+  libraries: string[];
+}
+
+/**
+ * The names that more than one non-bundled library declares (a FUNCTION,
+ * FUNCTION_BLOCK, TYPE, INTERFACE or global). A bundled library's
+ * declarations are left out: a user library replaces those.
+ */
+export function duplicateLibraryNames(
+  archives: readonly StlibArchive[],
+): DuplicateLibraryName[] {
+  const byName = new Map<
+    string,
+    { first: { archive: StlibArchive; decl: Decl }; libraries: string[] }
+  >();
+  for (const archive of archives) {
+    if (archive.manifest.isBuiltin) continue;
+    const libName = archive.manifest.name;
+    for (const decl of declarationsOf(archive.manifest)) {
+      const upper = decl.name.toUpperCase();
+      const seen = byName.get(upper);
+      if (seen === undefined) {
+        byName.set(upper, { first: { archive, decl }, libraries: [libName] });
+      } else if (!seen.libraries.includes(libName)) {
+        seen.libraries.push(libName);
+      }
+    }
+  }
+  return [...byName.values()]
+    .filter((d) => d.libraries.length > 1)
+    .map((d) => ({
+      name: declaredSpelling(d.first.archive, d.first.decl),
+      libraries: d.libraries,
+    }));
+}
+
+const DUPLICATE_NAME_ERROR =
+  /^'[^']*' is declared by the libraries (.+?): two libraries cannot declare one name /;
+
+/** The libraries a {@link duplicateLibraryNameError} message names, else undefined. */
+export function duplicateLibraryNameLibraries(
+  message: string,
+): string[] | undefined {
+  const listed = DUPLICATE_NAME_ERROR.exec(message)?.[1];
+  return listed === undefined
+    ? undefined
+    : [...listed.matchAll(/'([^']*)'/g)].map((m) => m[1]!);
+}
+
+/** The error for one {@link DuplicateLibraryName}, the feature library_namespaces off. */
+export function duplicateLibraryNameError(d: DuplicateLibraryName): string {
+  const libs = d.libraries.map((l) => `'${l}'`);
+  const listed =
+    libs.length === 2
+      ? libs.join(" and ")
+      : `${libs.slice(0, -1).join(", ")} and ${libs[libs.length - 1]!}`;
+  return (
+    `'${d.name}' is declared by the libraries ${listed}: two libraries cannot declare one name ` +
+    `unless the feature library_namespaces is on. Rename it in one of them, or load only one`
+  );
+}

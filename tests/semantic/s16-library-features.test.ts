@@ -90,18 +90,24 @@ describe("library constants: namespaces, shadowing and held values", () => {
     expect(run(program("a : ARRAY[0..LB.N] OF INT;"), two, ns).errors).toEqual([
       "'lb.N' names the 'N' of library lb, but library la also declares 'N' and its one is used; a name two libraries declare cannot be qualified",
     ]);
-    expect(run(program("a : ARRAY[0..N] OF INT;"), two).errors).toEqual([
+    expect(run(program("a : ARRAY[0..N] OF INT;"), two, ns).errors).toEqual([
       "The bounds of an ARRAY must be integer constants: 'N' is declared by more than one library, so it carries no value here",
     ]);
-    expect(run(program("s : INT(0..N);"), two).errors).toEqual([
+    expect(run(program("s : INT(0..N);"), two, ns).errors).toEqual([
       "The bounds of a subrange must be integer constants: 'N' is declared by more than one library, so it carries no value here",
+    ]);
+    // Without the feature, two libraries may not declare one name at all
+    expect(run(program("a : INT;"), two).errors).toEqual([
+      "'N' is declared by the libraries 'la' and 'lb': two libraries cannot declare one name unless the feature library_namespaces is on. Rename it in one of them, or load only one",
     ]);
     // Without recorded values, as before
     const stripped = [lib("la", LA, true), lib("lb", LB, true)];
-    expect(run(program("a : ARRAY[0..N] OF INT;"), stripped).errors).toEqual([
+    expect(
+      run(program("a : ARRAY[0..N] OF INT;"), stripped, ns).errors,
+    ).toEqual([
       "The bounds of an ARRAY must be integer constants: 'N' is not a constant",
     ]);
-    expect(run(program("s : INT(0..N);"), stripped).errors).toEqual([
+    expect(run(program("s : INT(0..N);"), stripped, ns).errors).toEqual([
       "The bounds of a subrange must be integer constants: 'N' is a library constant, which carries no value here",
     ]);
   });

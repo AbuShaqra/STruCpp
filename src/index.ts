@@ -18,6 +18,8 @@ import {
   withLibraryOverrides,
   overrideWarning,
   declaredChunkName,
+  duplicateLibraryNames,
+  duplicateLibraryNameError,
   type OverrideMismatch,
 } from "./library/override-library.js";
 import { parse as parseSource } from "./frontend/parser.js";
@@ -238,16 +240,25 @@ function collectUsedSymbols(
     const all = new Map<string, Set<string>>();
     const byKey = new Map<string, LibraryChunk>();
     for (const archive of archives) {
+      const names = new Set<string>();
       for (const c of archive.chunks ?? []) {
         byKey.set(`${archive.manifest.name}:${c.name}`, c);
+        names.add(c.name);
       }
+      all.set(archive.manifest.name, names);
     }
+    // One C++ name in two libraries: the one the program needs, else the first loaded
+    const left = libraryClashLosers(ast, archives, all, shadowed, blocked);
+    const excluded = {
+      has: (key: string): boolean => blocked.has(key) || left.has(key),
+    };
     for (const archive of archives) {
       const chunkNames = new Set<string>();
       for (const chunk of archive.chunks ?? []) {
         if (
-          (shadowed.size === 0 && blocked.size === 0) ||
-          !needsShadowedChunk(chunk, byKey, shadowed, blocked)
+          (shadowed.size === 0 && blocked.size === 0 && left.size === 0) ||
+          (!left.has(`${archive.manifest.name}:${chunk.name}`) &&
+            !needsShadowedChunk(chunk, byKey, shadowed, excluded))
         ) {
           chunkNames.add(chunk.name);
         }
@@ -257,6 +268,34 @@ function collectUsedSymbols(
     return all;
   }
   return shakeLibraryChunks(ast, archives, shadowed, blocked).byLibrary;
+}
+
+/**
+ * For a test build, which emits every chunk: the `<library>:<chunk>` keys left
+ * out where chunks of two libraries share one C++ name. The one kept is the
+ * one the program needs (as {@link shakeLibraryChunks} finds it), else the
+ * first loaded, which is the one a bare name resolves to.
+ */
+function libraryClashLosers(
+  ast: CompilationUnit,
+  archives: StlibArchive[],
+  all: ReadonlyMap<string, ReadonlySet<string>>,
+  shadowed: Set<string>,
+  blocked: ReadonlyMap<string, OverrideMismatch>,
+): Set<string> {
+  const losers = new Set<string>();
+  const groups = cppNameClashes(archives, all);
+  if (groups.length === 0) return losers;
+  const needed = shakeLibraryChunks(ast, archives, shadowed, blocked).byLibrary;
+  for (const { decls } of groups) {
+    const keep =
+      decls.find((d) => needed.get(d.library)?.has(d.name) === true) ??
+      decls[0]!;
+    for (const d of decls) {
+      if (d !== keep) losers.add(`${d.library}:${d.name}`);
+    }
+  }
+  return losers;
 }
 
 /**
@@ -313,7 +352,7 @@ function needsShadowedChunk(
   chunk: LibraryChunk,
   byKey: Map<string, LibraryChunk>,
   shadowed: Set<string>,
-  blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  blocked: { has(key: string): boolean } = new Set<string>(),
 ): boolean {
   const seen = new Set<string>();
   const stack = [chunk];
@@ -558,7 +597,29 @@ function shakeLibraryChunks(
     set.add(name);
   }
 
-  // A global emitted under its recorded `cppName` (`Sqrt` as `SQRT__`)
+  const clashes = cppNameClashes(archives, byLibrary).map((group) => ({
+    name: group.decls[0]!.name.toUpperCase(),
+    libraries: group.decls.map((d) => d.library),
+    ...(group.decls.some((d) => d.name.toUpperCase() !== group.cppName)
+      ? {
+          declared: group.decls.map((d) => d.name.toUpperCase()),
+          cppName: group.cppName,
+        }
+      : {}),
+  }));
+
+  return { byLibrary, conflicts, overrideConflicts, clashes };
+}
+
+/**
+ * The C++ names that chunks of more than one library in `byLibrary` are
+ * emitted under (a global under its recorded `cppName`, `Sqrt` as `SQRT__`),
+ * each with its chunks in `byLibrary`'s order.
+ */
+function cppNameClashes(
+  archives: readonly StlibArchive[],
+  byLibrary: ReadonlyMap<string, ReadonlySet<string>>,
+): Array<{ cppName: string; decls: Array<{ library: string; name: string }> }> {
   const globalCppName = new Map<string, string>();
   for (const archive of archives) {
     for (const g of archive.manifest.globals ?? []) {
@@ -569,7 +630,6 @@ function shakeLibraryChunks(
       );
     }
   }
-  // A C++ name reachable in two libraries: one definition for both
   const owners = new Map<string, Array<{ library: string; name: string }>>();
   for (const [lib, names] of byLibrary) {
     for (const name of names) {
@@ -577,21 +637,13 @@ function shakeLibraryChunks(
       const emitted = globalCppName.get(`${lib}:${upper}`) ?? upper;
       owners.set(emitted, [
         ...(owners.get(emitted) ?? []),
-        { library: lib, name: upper },
+        { library: lib, name },
       ]);
     }
   }
-  const clashes = [...owners]
+  return [...owners]
     .filter(([, decls]) => decls.length > 1)
-    .map(([cppName, decls]) => ({
-      name: decls[0]!.name,
-      libraries: decls.map((d) => d.library),
-      ...(decls.some((d) => d.name !== cppName)
-        ? { declared: decls.map((d) => d.name), cppName }
-        : {}),
-    }));
-
-  return { byLibrary, conflicts, overrideConflicts, clashes };
+    .map(([cppName, decls]) => ({ cppName, decls }));
 }
 
 /**
@@ -665,6 +717,7 @@ function libraryShadowErrors(
   ast: CompilationUnit,
   archives: StlibArchive[],
   blocked: ReadonlyMap<string, OverrideMismatch> = new Map(),
+  reportedNames: ReadonlySet<string> = new Set(),
 ): CompileError[] {
   const shake = shakeLibraryChunks(
     ast,
@@ -673,17 +726,20 @@ function libraryShadowErrors(
     blocked,
   );
   // Two libraries' declarations of one name the program needs from both
-  const clashErrors: CompileError[] = shake.clashes.map((c) => ({
-    message:
-      c.declared !== undefined && c.cppName !== undefined
-        ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
-          `are both '${c.cppName}' in C++, and this program needs each: they cannot share one C++ name`
-        : `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
-          `and this program needs each one's: they cannot share one C++ name`,
-    line: 0,
-    column: 0,
-    severity: "error" as const,
-  }));
+  // (one refused already as declared by two libraries is not reported again)
+  const clashErrors: CompileError[] = shake.clashes
+    .filter((c) => c.declared !== undefined || !reportedNames.has(c.name))
+    .map((c) => ({
+      message:
+        c.declared !== undefined && c.cppName !== undefined
+          ? `${c.declared.map((n, i) => `'${n}' of library '${c.libraries[i]}'`).join(" and ")} ` +
+            `are both '${c.cppName}' in C++, and this program needs each: they cannot share one C++ name`
+          : `'${c.name}' is declared by the libraries ${c.libraries.map((l) => `'${l}'`).join(" and ")}, ` +
+            `and this program needs each one's: they cannot share one C++ name`,
+      line: 0,
+      column: 0,
+      severity: "error" as const,
+    }));
   return [
     ...clashErrors,
     ...libraryOverrideErrors(shake.overrideConflicts, archives),
@@ -1834,6 +1890,18 @@ function runPipeline(
       severity: "warning",
     });
   }
+  // Without library namespaces, two libraries declaring one name are refused.
+  const duplicateNames = dialect.features.has("library_namespaces")
+    ? []
+    : duplicateLibraryNames(allArchives);
+  for (const d of duplicateNames) {
+    errors.push({
+      message: duplicateLibraryNameError(d),
+      line: 0,
+      column: 0,
+      severity: "error",
+    });
+  }
   addLibraryInterfaces(ast, allArchives);
 
   // Auto-merge library globalConstants into effective constants.
@@ -1953,7 +2021,14 @@ function runPipeline(
     });
   }
 
-  errors.push(...libraryShadowErrors(ast, allArchives, overridden.blocked));
+  errors.push(
+    ...libraryShadowErrors(
+      ast,
+      allArchives,
+      overridden.blocked,
+      new Set(duplicateNames.map((d) => d.name.toUpperCase())),
+    ),
+  );
   const primaryFile = mergedOptions.fileName ?? "main.st";
   const refusedNames = refusedNameDeclarations(
     ast,

@@ -343,8 +343,39 @@ missing. Declare it in 'trig_bad' as the bundled library does, or rename it.
 ```
 
 A bundled block nobody uses is no error, in a test build either (which then leaves it out). The check covers
-the whole interface, not only the members the bundled block actually reads. Two of your libraries declaring one
-name, or one of yours and oscat-basic, are not replacements: the first library loaded is used.
+the whole interface, not only the members the bundled block actually reads.
+
+### Two libraries declaring one name
+
+Two of your libraries declaring one name, or one of yours and oscat-basic (bundled, but not marked `isBuiltin`;
+`A_TRIG`, for one), are not replacements. Without the feature `library_namespaces` (the default) that is an error
+naming the name and every library declaring it, in a plain build and a `--test` build alike, whether the
+program uses the name or not:
+
+```
+error: 'A_TRIG' is declared by the libraries 'oscat-basic' and 'lib_trig': two libraries cannot declare one
+name unless the feature library_namespaces is on. Rename it in one of them, or load only one. 'oscat-basic' is
+added by default from the bundled libraries: --no-default-libs leaves all of them out (add back those you need
+with -L <folder>)
+```
+
+oscat-basic declares 564 names (373 FUNCTIONs, 172 FUNCTION_BLOCKs, 14 TYPEs, 5 globals), so a library of your
+own meets it easily. There is no option that leaves out only oscat-basic: `--no-default-libs` leaves out every
+bundled library, and `-L` adds every `.stlib` of a folder, so copy the bundled libraries you need into a folder of
+your own and pass that.
+
+With `--feature +library_namespaces` the program names each library's declaration through its namespace
+(`lib_b.FB_USE(3)`), and it may need one library's declaration of the name: only that one is emitted. A program
+that needs both (directly or through a library POU using it) is refused, since both would be one C++ class:
+
+```
+error: 'FB_S' is declared by the libraries 'lib_a' and 'lib_b', and this program needs each one's: they cannot
+share one C++ name
+```
+
+A `--test` build, which otherwise emits every library POU, keeps the declaration the program needs, or, when it
+needs neither, the first library loaded (the one a bare name in a test file resolves to), and leaves out the other
+with every POU of its library that uses it.
 
 ## Error Output
 
