@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `fa5f84a` (S20 item 87, #426); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `3ae32f0` (S20 item 88, #428); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -359,6 +359,26 @@ This file is the summary; that file is the detail.
     (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
     subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
     refused although both are one C++ type (predates it).
+  - **Item 88 merged (#428, `3ae32f0`):** a dereference past a subscript was untyped:
+    `inferVariableType`'s subscript step keeps only the element's name (`resolveArrayElementType`), so the `^` after it
+    found no reference and `ar[i]^ := 5` (`ar : ARRAY[..] OF REF_TO STRING(10)`) passed and failed g++ ("no match for
+    'operator='"); only plain `v := ar[i]^` was refused (`dereferencedValueType`). Now a `^` the old rules leave untyped
+    is typed from the declarations (`reachedPointee`, `type-checker.ts:21653`, called at `:4376`; `resolveAccessType`
+    over the chain up to that `^`): as the last step an elementary target other than CHAR/WCHAR, counted as a typed
+    `p^` so `softenTypedDereferences` treats it as `r^` (`elementaryPointee`, split from `declaredPointee`); before
+    another step a non-elementary target or an ARRAY. Covers REF_TO and POINTER TO elements, 2-D, named ARRAY types,
+    STRUCT member arrays (`h.a[i]^`), `ars[i]^.v`, `pa^[i]^` and `pai^[i]` (a pointer to an ARRAY). Each gets in every
+    mode exactly what the plain `r^` of its target gets ("Cannot assign INT to STRING", "Cannot compare INT with
+    STRING; a STRING compares only with a STRING", "Argument 'IN1' of 'CONCAT' expects ANY_STRING, got INT", the
+    softened condition warning, narrowing warnings / --strict errors). Only STRING targets failed g++ before; an INT
+    target given a STRING (`ai[i]^ := 'abc'`, `pai^[i] := 'abc'`, `ars[i]^.v := 'abc'`) built at `95d7596` and is now
+    refused, as `ri^ := 'abc'` is. Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. Tests
+    `tests/semantic/s20-ar-deref-typing.test.ts`, `tests/integration/s20-ar-deref-typing-e2e.test.ts`. **Left:**
+    `^^` (`arr[i]^^`, and plain `rr^^` with `rr : REF_TO REF_TO INT`) stays untyped (predates it); `pa^` as a whole
+    ARRAY is not typed; `ARRAY[..] OF ARRAY[..] OF T` does not parse ("Expected `Identifier`, found `ARRAY`"): not
+    IEC 61131-3 (an element is a type name) but TwinCAT/CODESYS accept it ("Array of arrays", Beckhoff InfoSys
+    tc3_plc_intro, access `a[i][j]`); left as a separate demand (parser, AST, `elementTypeName` users, codegen). A
+    named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
