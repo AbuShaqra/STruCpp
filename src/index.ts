@@ -257,7 +257,7 @@ function inDependencyOrder(archives: StlibArchive[]): StlibArchive[] {
   const visit = (archive: StlibArchive): void => {
     if (seen.has(archive)) return;
     seen.add(archive);
-    for (const dep of archive.dependencies) {
+    for (const dep of archive.dependencies ?? []) {
       const found = byName.get(dep.name);
       if (found !== undefined) visit(found);
     }
