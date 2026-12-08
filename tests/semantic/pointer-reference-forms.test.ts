@@ -177,7 +177,7 @@ describe("a dereferenced POINTER TO STRING", () => {
   it("refuses arithmetic and a comparison with a number", () => {
     expect(run("", vars, "x := ps^ + b;\nt := ps^ = 1;").errors).toEqual([
       "1: Operator '+' does not apply to STRING; join strings with CONCAT",
-      "2: Cannot compare STRING with INT",
+      "2: Cannot compare STRING with INT; a STRING compares only with a STRING",
     ]);
   });
 

@@ -418,6 +418,12 @@ or REF_TO argument is refused (`VAR_IN_OUT 'v' of type REFERENCE TO DINT cannot 
 pass the variable it points to`), and so is a FUNCTION_BLOCK or STRUCT of another type, a derived one
 included (`... cannot be bound to 'd', of type FDER: it refers only to a FBASE`).
 
+A `POINTER TO T` or `REF_TO T` VAR_IN_OUT takes a pointer variable. Given a value it is refused: a
+`REFERENCE TO`, a variable of `T` or of another known type that is no address-width integer, or a pointer
+to another type that is not derived from `T` (`VAR_IN_OUT 'io' of type POINTER TO DINT cannot be bound to
+'x', of type DINT: pass a POINTER TO DINT variable, set with ADR(...)`). A `LWORD`/`__XWORD` variable and a
+`REF_TO T` into a `POINTER TO T` are still passed by copy-in / copy-out, with the warning.
+
 A `REFERENCE TO` VAR_OUTPUT (or one of a TYPE alias of a REFERENCE TO) is not allowed in TwinCAT or CODESYS,
 and IEC has no REFERENCE TO. A FUNCTION's or METHOD's is passed by C++ reference, so capturing it with `=>` is
 refused (`Cannot capture 'r' from a REFERENCE TO output: a function or method's REFERENCE TO output cannot be
@@ -1023,6 +1029,9 @@ This compiler generates C++ for a 64-bit target, so under `platform_types` each 
   `EQ`, `NE`, `GT`, `GE`, `LT`, `LE`, or a `TO_*` conversion is its integer value (`MAX(ADR(x), 0)`,
   `AND(ADR(x), 16#FF)`, `TO_UDINT(ADR(x))`), and a `TO_*` conversion of a `POINTER TO` or `REF_TO` variable
   converts its address. A selection of addresses only (`p := SEL(c, ADR(x), ADR(y))`) is still an address.
+  Passed to a POINTER TO or REF_TO input (`F(SEL(c, ADR(x), ADR(y)))`), no integer other than 0 may be
+  selected beside them. A POINTER TO input takes an ADR of any type, as `F(ADR(i))` does; into a REF_TO
+  input or target, every ADR must be of its target type.
 - A TYPE, FUNCTION_BLOCK, PROGRAM or INTERFACE of the same name, in the sources or in a library, wins and
   the name means that declaration in every dialect. A variable named `xint` is unaffected.
 - With the feature off, each use is refused at the type, instead of `Undefined type`.
