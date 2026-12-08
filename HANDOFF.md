@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `fa5f84a` (S20 item 87, #426); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `3ae32f0` (S20 item 88, #428); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -359,7 +359,7 @@ This file is the summary; that file is the detail.
     (REF_TO FB beside ADR of an interface variable); `ADR(itf) = ADR(it2)` (two POINTERs, no REF_TO); an ARRAY of
     subrange elements and a library subrange target are not judged; `rai := rai3b` (same bounds, other ARRAY name) is
     refused although both are one C++ type (predates it).
-  - **Item 88 (fixed on `bugfix/s20-ar-deref-typing`, not merged):** a dereference past a subscript was untyped:
+  - **Item 88 merged (#428, `3ae32f0`):** a dereference past a subscript was untyped:
     `inferVariableType`'s subscript step keeps only the element's name (`resolveArrayElementType`), so the `^` after it
     found no reference and `ar[i]^ := 5` (`ar : ARRAY[..] OF REF_TO STRING(10)`) passed and failed g++ ("no match for
     'operator='"); only plain `v := ar[i]^` was refused (`dereferencedValueType`). Now a `^` the old rules leave untyped
