@@ -76,7 +76,8 @@ describe("S20 item 87: subranges with expression bounds start at their low bound
     expect(low("LSRX")).toBe("2");
     expect(low("LTY")).toBe("3");
     expect(low("LPW")).toBe("8");
-    expect(low("LBIG")).toBeUndefined();
+    // Item 89: a CONSTANT bound past 2^53 folds exactly
+    expect(low("LBIG")).toBe("9007199254740993");
   });
 
   for (const old of [false, true]) {
@@ -88,10 +89,10 @@ describe("S20 item 87: subranges with expression bounds start at their low bound
       expect(result.headerCode).toContain("LSRX C{2};");
       expect(result.headerCode).toContain("LTY T{3};");
       expect(result.headerCode).toContain("LPW W{8};");
-      expect(result.headerCode).toContain("LBIG B{::strucpp::LBIG_MIN};");
+      expect(result.headerCode).toContain("LBIG B{9007199254740993};");
       expect(result.headerCode).toContain("SRX LC{2};");
-      // A typed literal is not folded: the constant its `_MIN` holds
-      expect(result.headerCode).toContain("STY LT{::strucpp::STY_MIN};");
+      // Item 89: a bound with a typed literal folds as well
+      expect(result.headerCode).toContain("STY LT{3};");
     });
   }
 
