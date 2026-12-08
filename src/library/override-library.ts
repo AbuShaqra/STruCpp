@@ -390,6 +390,17 @@ const literal = (name: string): string =>
   name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
+ * The upper-cased `upper` as `archive`'s sources spell its declaration (a
+ * POU, TYPE, INTERFACE or global), else as the manifest has it.
+ */
+export function librarySpelling(archive: StlibArchive, upper: string): string {
+  const decl = declarationsOf(archive.manifest).find(
+    (d) => d.name.toUpperCase() === upper,
+  );
+  return decl === undefined ? upper : declaredSpelling(archive, decl);
+}
+
+/**
  * `decl`'s name as the archive's ST sources spell it (manifests keep it
  * upper-cased), or the manifest's name when the archive has no sources.
  */
