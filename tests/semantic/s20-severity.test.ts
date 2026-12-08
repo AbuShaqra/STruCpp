@@ -138,8 +138,9 @@ END_PROGRAM`);
       "'SEL' mixes REF_TO DWORD and POINTER TO INT; a selection takes one type",
     ],
     [
-      "o := SEL(g, p, ADR(x) + 4);",
-      "'SEL' mixes POINTER TO DWORD and __XWORD; a selection takes one type",
+      // `ADR(x) + 4` is accepted as `ADR(x)` is (item 26)
+      "o := SEL(g, p, ADR(i) + 4);",
+      "'SEL' mixes POINTER TO DWORD and POINTER TO INT; a selection takes one type",
     ],
   ])("refuses %s", (body, message) => {
     for (const [, options] of MODES) {

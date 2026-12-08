@@ -22,6 +22,8 @@ import type {
 } from "../frontend/ast.js";
 import type { POUInfo } from "./test-main-gen.js";
 import { CodeGenerator } from "./codegen.js";
+import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import { FbInitPlan } from "../semantic/fb-init.js";
 import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
@@ -30,6 +32,8 @@ import { charLiteralUnits } from "../literal-utils.js";
 import { collectFileScopeGlobals } from "../project-model.js";
 
 export class TestCodeGenerator extends CodeGenerator {
+  /** Library FBs (upper case) whose chunk cannot take the mock hooks, by library name. */
+  private unhookableLibraryFBs = new Map<string, string>();
   private pouMap: Map<string, POUInfo>;
   private setupVarNames = new Set<string>();
   /** User-defined function names (upper case) — skip std registry for these */
@@ -108,6 +112,70 @@ export class TestCodeGenerator extends CodeGenerator {
     emit: () => void,
   ): void {
     this.withFaultPou(section, undefined, emit);
+  }
+
+  /**
+   * Register library metadata as the base class does, and note each library
+   * function block whose compiled C++ cannot take the test-build mock hooks.
+   */
+  override registerLibraryArchives(archives: StlibArchive[]): void {
+    super.registerLibraryArchives(archives);
+    for (const archive of archives) {
+      for (const chunk of archive.chunks ?? []) {
+        if (
+          chunk.kind === "functionBlock" &&
+          !libraryChunkTakesMockHooks(chunk)
+        ) {
+          this.unhookableLibraryFBs.set(
+            chunk.name.toUpperCase(),
+            archive.manifest.name,
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Report a MOCK (or MOCK_VERIFY_*) of an instance whose type is a library
+   * function block the test build could not give its mock hooks, instead of
+   * leaving it to fail in the C++ compiler. A path whose type does not
+   * resolve is left alone.
+   */
+  checkMockTarget(
+    path: string[],
+    site: {
+      what: string;
+      written: string;
+      line: number;
+      column: number;
+      file?: string;
+    },
+  ): void {
+    const typeName = this.memberPathType(path);
+    if (typeName === undefined) return;
+    const library = this.unhookableLibraryFBs.get(typeName.toUpperCase());
+    if (library === undefined) return;
+    this.codegenErrors.push({
+      message: `${site.what}: '${site.written}' is an instance of '${typeName}' from library '${library}', whose compiled C++ this compiler cannot give the mock hooks; rebuild the library with this compiler (--compile-lib)`,
+      line: site.line,
+      column: site.column,
+      ...(site.file !== undefined && site.file !== ""
+        ? { file: site.file }
+        : {}),
+    });
+  }
+
+  /** The type at the end of a test's instance path, or undefined. */
+  private memberPathType(path: string[]): string | undefined {
+    const root = path[0];
+    if (root === undefined) return undefined;
+    let currentType =
+      this.currentScopeVarTypes.get(root.toUpperCase()) ??
+      (this.knownProgramTypes.has(root.toUpperCase()) ? root : undefined);
+    for (let i = 1; i < path.length && currentType !== undefined; i++) {
+      currentType = this.resolveMemberType(currentType, path[i]!);
+    }
+    return currentType;
   }
 
   /**
