@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `8f72c4a` (S20 item 84, #418); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `3072266` (S20 item 85 locks, #420); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -572,7 +572,7 @@ This file is the summary; that file is the detail.
     known at run time (`lockedMemberBinding`, `codegen.ts`; `referenceInputArgument`, `generateRefAssignStatement`).
     Into a composite global's member (`gs.arr[0].r REF= gt.ri.arr[1]`) the source is bound before gs's lock is
     taken. A part of a plain locked local reference (`f(rd := lr.a)`) now keeps lr's lock too. Same tests as item 72.
-  - **Item 85 locks (fixed on `bugfix/s20-ref-member-locks-rest`, not merged):** item 72's
+  - **Item 85 locks merged (#420, `3072266`):** item 72's
     four gaps (`codegen.ts`). (1) A statement reaching one member reference twice (`gs.r := gs.r + 1`) read its
     binding twice (base, two tasks rebinding `gs.r` between g1 and g2: g1+g2 = 24487 for 20000 increments); now a
     binding read under a lock (composite-global root or inside a target) is read once into `__grb_N`
