@@ -6,8 +6,8 @@
  * itself, under that global's lock, not the copy `with_lock` returns (g++
  * failed on `iec_bind_shared` of an rvalue; `gs.r REF= lv` bound the copy and
  * did nothing). An index reading another global is read before the lock.
- * A REF= of a shared global into a plain reference whose accesses take the
- * global's lock does not warn "not serialized". Built and run plain and with
+ * A REF= of a shared global into a plain or member reference whose accesses
+ * take the global's lock does not warn "not serialized". Built and run plain and with
  * STRUCPP_THREADED.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -161,11 +161,11 @@ END_PROGRAM
     const lines = r.warnings
       .filter((w) => /not serialized/.test(w.message))
       .map((w) => w.line);
-    // gs.r REF= g (accesses through gs.r skip g's lock) and ADR(g) still warn
-    expect(lines).toEqual([17, 18]);
+    // Only ADR(g) warns: accesses through gs.r take g's lock (item 72)
+    expect(lines).toEqual([18]);
     expect(
       r.warnings.filter((w) => NOT_SERIALIZED.test(w.message)),
-    ).toHaveLength(1);
+    ).toHaveLength(0);
     expect(r.cppCode).toContain(
       'strucpp::iec_ref_read(GR->read(), "gr", strucpp::iec_site{"PB", 23})',
     );
