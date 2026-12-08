@@ -753,15 +753,23 @@ END_PROGRAM
 - **Library FUNCTION_BLOCKs.** An instance of a library block runs the same work as the same block
   declared in the program, in the same order: its chain's FB_init (bases in other libraries included),
   its members' FB_init with their init arguments (the library's `__fb_init_members`), per element of an
-  array, as a global, as a member of a program FB, and in a `--test` SETUP or TEST. Init arguments on it
-  are checked against its chain's FB_init inputs as for a program block (`'TON' has no FB_init method to
-  take init arguments` for one without). A library built with the feature records which blocks have
-  work (manifest `fbInit`, `fbInitMembers`; absent on the others, so other archives are unchanged). An
-  archive without that record (an older compiler, or built with the feature off) whose block has a
-  METHOD FB_init, or members with work, is refused by compile where an instance needs it: `FB_init of
-  'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the library with
-  this compiler and the feature fb_init`. With the feature off in the program, no FB_init runs, library
-  ones included.
+  array (a library ARRAY TYPE of blocks included), as a global, as a member of a program FB, and in a
+  `--test` SETUP or TEST. A library STRUCT holding a block with work is refused as a program one is.
+  Init arguments on it are checked against its chain's FB_init inputs as for a program block (`'TON' has
+  no FB_init method to take init arguments` for one without; inputs named as declared). A library built
+  with the feature records which blocks have work (manifest `fbInit`, `fbInitMembers`) and which of its
+  own `VAR_GLOBAL` instances run FB_init (global `fbInit`; absent on the others, so other archives are
+  unchanged). A library's own global instance runs its FB_init right after that global is created,
+  before the program's globals. A global's initial value that reads a library instance before its
+  FB_init is a warning (an error under `--strict` and iec-3), since what the library's FB_init changes
+  is not known; for a program block it stays an error. An archive without that record (an older
+  compiler, or built with the feature off) whose block has a METHOD FB_init, or members with work, or
+  that lists no `methods` or `locals` for a block, is refused by compile where an instance needs it
+  (`FB_init of 'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the
+  library with this compiler and the feature fb_init`), and so is such a library's own global instance
+  (`FB_init of the global 'LG' of library 'L1' cannot run: ...`). A FUNCTION's or METHOD's by-value
+  VAR_INPUT of such a block is a copy and is not refused. With the feature off in the program, no
+  FB_init runs, library ones included.
 - In the generated C++, the global instances' work runs once, right after the globals of their storage
   segment are created (`__fb_init_segment2`, and `__fb_init_segment3` for globals created after a
   PROGRAM instance they use), before any later global; a FUNCTION_BLOCK with member work gets `__fb_init_members(...)`, whose parameters are its chain's

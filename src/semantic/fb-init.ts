@@ -157,12 +157,11 @@ export function symbolTableFbInitLookup(
     return block;
   };
   // Elementary types are registered without a declaration
-  const type: TypeDefinitionLookup = (upper) =>
-    (
-      symbolTables?.lookupType(upper)?.declaration as
-        | TypeDeclaration
-        | undefined
-    )?.definition;
+  const type: TypeDefinitionLookup = (upper) => {
+    const declaration: Partial<TypeDeclaration> | undefined =
+      symbolTables?.lookupType(upper)?.declaration;
+    return declaration?.definition;
+  };
   return { block, type };
 }
 

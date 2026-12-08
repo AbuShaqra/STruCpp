@@ -883,31 +883,35 @@ This file is the summary; that file is the detail.
     `tests/backend/s20-library-subrange-init-codegen.test.ts`; item 80's codegen test now drops LSRX's `subrangeLow`
     to model a pre-87 archive. **Left:** CONSTANT bounds past 2^53 and typed-literal bounds are item 89. An in-range
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
-  - **Item 97 (fixed on `bugfix/s20-library-fb-init`, not merged):** an instance of a library FUNCTION_BLOCK
-    skipped its FB_init work (no-input FB_init setting 7 gave 0; `inst : FB_Q(s := 3)` storing `s * 100` gave 0):
-    `FbInitPlan` indexed only the unit's own blocks. A library built with `fb_init` now records per block
-    `fbInit: true` (its METHOD FB_init is a start-up one) and `fbInitMembers: true` (its class has
-    `__fb_init_members`), optional fields with no format bump, absent elsewhere; FB_init signatures were already
-    in `methods`. `FbInitPlan` takes a library lookup (`symbolTableFbInitLookup`, codegen's
-    `libraryFbInitBlocks`) whose stubs (`libraryFbInitBlock`) carry base, recorded FB_init and the members flag,
-    so `chainFbs` follows unit and library chains together: own FB_init, members with init args, bases across
-    libraries, nested library blocks, arrays, globals, program-FB members/bases (a member's init arg may read a
-    library base's FB_init input), `--test` SETUP/TEST. Init arguments on a library FB are now checked at
-    analysis (`'TON' has no FB_init method to take init arguments` replaces the compile-only "comes from a
-    library"). Library blocks with work now also hit the VAR_TEMP / FUNCTION-local / STRUCT refusals and the
-    global-read-before-FB_init check (library work counts as changing everything). An archive without the
-    record whose block has a METHOD FB_init, or members with work, is a compile error where an instance needs
-    it ("FB_init of 'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; rebuild the
-    library with this compiler and the feature fb_init"): an error, as no committed or bundled archive has one.
-    No bundled library has FB_init (libs/ byte-identical); corpus 165 files × default/strict/iec3/+fb_init:
-    0 diffs vs `72f3770`. Tests `tests/semantic/s20-library-fb-init.test.ts`,
-    `tests/backend/s20-library-fb-init-codegen.test.ts`, `tests/integration/s20-library-fb-init-e2e.test.ts`
-    (fixtures `tests/support/library-fb-init.ts`); `tests/cli/cli-fb-init.test.ts` updated. **Left:** with
-    `fb_init` off in the program no FB_init runs, library ones included, with no warning for library blocks;
-    a library block's member types are matched through the program's array TYPEs only (`storedInstance`), so
-    an old archive's member held through a library array TYPE is not detected; CONFIGURATION globals cannot
-    hold FBs (unchanged). Overlap with item 92 (`feature/s20-two-library-same-name`): see its e2e comment
-    "FB_init of a library block's members never runs" — it becomes stale (both builds then give 300).
+  - **Item 97 (fixed on `bugfix/s20-library-fb-init`, not merged; development merged in at `93fca9cc`):** an
+    instance of a library FUNCTION_BLOCK skipped its FB_init work (no-input FB_init setting 7 gave 0;
+    `inst : FB_Q(s := 3)` storing `s * 100` gave 0): `FbInitPlan` indexed only the unit's own blocks. A library
+    built with `fb_init` now records per block `fbInit: true` / `fbInitMembers: true` and per own global
+    `fbInit: true` (optional fields, no format bump, absent elsewhere). `FbInitPlan` takes a
+    `LibraryFbInitLookup` (`{ block, type }`: `symbolTableFbInitLookup`, codegen's `libraryFbInitBlocks` /
+    `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
+    archive leaves out, so `chainFbs` follows unit and library chains and `storedInstance` follows library
+    ARRAY TYPEs. Runs: own FB_init, members with init args, bases across libraries, nested library blocks,
+    arrays, program and library globals (a library global's FB_init runs in a lambda
+    `__fb_init_global_<NAME>` in its own header chunk), program-FB members/bases, `--test`. Init args on a
+    library FB are checked at analysis, messages use the declared input spelling. Refused like program blocks:
+    VAR_TEMP, FUNCTION-local, held in a STRUCT (a library STRUCT too). A global initial value reading a library
+    instance before its FB_init: warning, error under `--strict`/iec-3 (program blocks: error, unchanged). An
+    archive without the records (or without `methods`/`locals`, i.e. built before #50 `3997211c`) whose block
+    may have work is a compile error where an instance needs it ("... cannot run: the library does not record
+    ...; rebuild the library with this compiler and the feature fb_init"); a by-value FUNCTION/METHOD VAR_INPUT
+    is exempt; an old library's own global gets a codegen error. libs/ byte-identical; corpus 165 files ×
+    default/strict/iec3/+fb_init: 0 diffs vs `93fca9cc`; 73 targeted test files, 1530 tests pass. Tests
+    `tests/semantic/s20-library-fb-init.test.ts`, `tests/backend/s20-library-fb-init-codegen.test.ts`,
+    `tests/integration/s20-library-fb-init-e2e.test.ts` (fixtures `tests/support/library-fb-init.ts`);
+    `tests/cli/cli-fb-init.test.ts` and item 92's `s20-two-library-same-name-e2e` (now asserts 300) updated.
+    **Left:** with `fb_init` off in the program no FB_init runs, library ones included, with no warning; a
+    library global's FB_init runs right after that global, not after its whole segment, so one storing into a
+    later global of the same library segment sees it overwritten; a consumer built with `fb_init` off still
+    runs a library's own global FB_init (it is in the library's chunk); an old archive's ARRAY global of a
+    block is not detected (the global entry names only an inline array type); some variable names show
+    upper-cased in these messages (`q` as 'Q'): `decl.names[0]`, as in the existing refusals, cause not traced; CONFIGURATION globals cannot
+    hold FBs (unchanged).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s
