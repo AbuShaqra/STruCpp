@@ -762,6 +762,25 @@ function referenceShapeOf(type: AccessType): ReferenceShape | undefined {
   };
 }
 
+/**
+ * An ARRAY element as `refuseArrayArguments` keys it: type name, reference
+ * levels and, for a STRING or WSTRING, its length (254 when none is
+ * written); undefined when that length is not a number.
+ */
+function arrayElementKey(
+  name: string | undefined,
+  chain: readonly ReferenceKind[] | undefined,
+  length: number | string | undefined,
+): unknown[] | undefined {
+  const upper = name?.toUpperCase();
+  let size: number | null = null;
+  if (upper === "STRING" || upper === "WSTRING") {
+    size = length === undefined ? 254 : Number(length);
+    if (!Number.isInteger(size)) return undefined;
+  }
+  return [upper, chain ?? [], size];
+}
+
 /** An integer literal array bound (`3`, `-1`), else undefined. */
 function literalBound(expr: Expression | undefined): number | undefined {
   if (expr === undefined) return undefined;
@@ -23818,7 +23837,8 @@ export class TypeChecker {
       .slice(1)
       .map((a) => unparenthesized(a.value));
     if (!values.some(isArray)) return false;
-    // An inline ARRAY's bounds and element, a named one's "array", a scalar's "scalar"
+    // An ARRAY's bounds and element (name, reference levels, STRING length),
+    // a named one of unknown shape "array", a scalar's "scalar"
     const shape = (v: Expression): string | undefined => {
       if (v.kind === "LiteralExpression") return "scalar";
       if (v.kind !== "VariableExpression" || v.isDereference) return undefined;
@@ -23827,12 +23847,17 @@ export class TypeChecker {
         return undefined;
       }
       if (isArray(v)) {
-        return access.arrayDimensions === undefined
-          ? (this.namedArrayShape(access.name) ?? "array")
-          : JSON.stringify([
-              access.arrayDimensions,
-              access.elementTypeName?.toUpperCase(),
-            ]);
+        if (access.arrayDimensions === undefined) {
+          return this.namedArrayShape(access.name) ?? "array";
+        }
+        const element = arrayElementKey(
+          access.elementTypeName,
+          access.elementReferenceChain,
+          access.elementMaxLength,
+        );
+        return element === undefined
+          ? undefined
+          : JSON.stringify([access.arrayDimensions, element]);
       }
       return access.arrayDimensions === undefined &&
         ELEMENTARY_TYPES[
@@ -23861,7 +23886,8 @@ export class TypeChecker {
   /**
    * A named ARRAY type's shape as `refuseArrayArguments` keys an inline one
    * (bounds and element), TYPE aliases followed; undefined unless every bound
-   * is a literal and the element is a plain named type.
+   * is a literal and the element a named type, its pointer or reference, or
+   * a STRING of numeric length.
    */
   private namedArrayShape(name: string): string | undefined {
     let upper = name.toUpperCase();
@@ -23871,10 +23897,14 @@ export class TypeChecker {
         (t) => t.name.toUpperCase() === current,
       )?.definition;
       if (def?.kind === "ArrayDefinition") {
-        const element = def.elementType;
+        const element = arrayElementKey(
+          def.elementType.name,
+          accessLevels(def.elementType),
+          def.elementType.maxLength,
+        );
         if (
-          element.arrayDimensions !== undefined ||
-          accessLevels(element).length > 0
+          def.elementType.arrayDimensions !== undefined ||
+          element === undefined
         ) {
           return undefined;
         }
@@ -23887,18 +23917,20 @@ export class TypeChecker {
           }
           bounds.push({ start, end });
         }
-        return JSON.stringify([bounds, element.name.toUpperCase()]);
+        return JSON.stringify([bounds, element]);
       }
       if (def?.kind !== "TypeReference" || accessLevels(def).length > 0) {
         return undefined;
       }
       if (def.arrayDimensions !== undefined) {
-        return def.elementReferenceChain !== undefined
+        const element = arrayElementKey(
+          def.elementTypeName,
+          def.elementReferenceChain,
+          def.elementMaxLength,
+        );
+        return element === undefined
           ? undefined
-          : JSON.stringify([
-              def.arrayDimensions,
-              def.elementTypeName?.toUpperCase(),
-            ]);
+          : JSON.stringify([def.arrayDimensions, element]);
       }
       upper = def.name.toUpperCase();
     }
