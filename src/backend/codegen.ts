@@ -11943,6 +11943,18 @@ export class CodeGenerator {
   }
 
   /**
+   * `io.M()` with `io` a by-reference VAR_IN_OUT member of the block (own or
+   * inherited): the member is an `IEC_INOUT` handle, so the call goes to the
+   * caller's instance it is bound to (`(*IO).M()`).
+   */
+  private isBlockInOutInstance(name: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      this.scopeInOutRefs.has(upper) && !this.isCurrentFunctionResult(upper)
+    );
+  }
+
+  /**
    * Render an expression's access chain (subscripts / field access / bit access /
    * dereference) onto a given base string. Factored out of
    * generateVariableExpression so the same access logic can be rendered onto a
@@ -14280,7 +14292,9 @@ export class CodeGenerator {
                         "reference_to" ||
                       this.isGlobalReferenceRoot(prefix.toUpperCase())
                     ? this.refTarget(instance(), prefix, expr)
-                    : this.resolveVariableBaseName(prefix);
+                    : this.isBlockInOutInstance(prefix)
+                      ? instance()
+                      : this.resolveVariableBaseName(prefix);
         const hiddenOwner =
           ownerType === undefined
             ? undefined

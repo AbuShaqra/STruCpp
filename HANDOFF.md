@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `11f93e1` (S20 item 25, #386); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `fd37884` (S20 item 77, #390); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -242,9 +242,18 @@ This file is the summary; that file is the detail.
     dereferenced member and an expression all truncate toward zero (`ps^.di + ps^.r` with 3 and 4.6 gives 7, `rv`
     4.6 gives 4, -4.6 gives -4), `REAL_TO_DINT` rounds (5): the documented open question in
     `docs/IEC_COMPLIANCE.md` ("kept as it is"). Pinned by g++ `tests/integration/s20-implicit-real-e2e.test.ts`.
-  - **Items 28–30 (open; found by item 8 and its reviews; predate it):** 28, `REF(THIS^)` is a parse error
-    ("Unexpected `THIS` after `(`") and `o := ADR(THIS^)` into a `REF_TO FDer` output reads "Cannot assign __XWORD
-    to FDer"; 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
+  - **Item 28 merged (#388, `8d576ad`):** `REF(THIS^)`, `REF(THIS.x)` and
+    `r REF= THIS^` (also `THIS.r`/`SUPER.r REF=`) were parse errors; they now parse (`refSource`, `parser.ts`) and
+    build as `REF(fb)` does into a REF_TO of the block or a base. `r := ADR(THIS^)`, `ADR(THIS)` and `ADR(fb)` into
+    a REF_TO of an FB read "Cannot assign __XWORD to FDer"; as `ADR(x)` into a REF_TO INT already was, they are
+    taken as `REF(...)` and checked by type (`isAddressIntoRefTo`, `type-checker.ts`). THIS operands now have a
+    reference shape (`selfShape`: bare THIS a POINTER TO the block, the block under `iec-3`), so a bare THIS given
+    to a REF_TO input (accepted, failed g++), `r := THIS`, `REF(THIS)` and `r REF= THIS` are refused like a POINTER
+    TO, with "; THIS is a pointer to the instance, use REF(THIS^)" (`THIS^` for REF=). `THIS^.member` and THIS^ into
+    a VAR_IN_OUT or REFERENCE TO input already built. Tests `tests/frontend/this-ref-operand-parse.test.ts`,
+    `tests/integration/s20-this-deref-operand-e2e.test.ts`; 165 corpus files identical in 3 modes. What it left (a value into a REF_TO
+    input, `rb = ADR(d)`, a METHOD call on a VAR_IN_OUT FB) is fixed by item 77.
+  - **Items 29–30 (open; found by item 8 and its reviews; predate it):** 29, a function or method `REFERENCE TO` output fails g++ even captured into its own type ("invalid
     initialization of reference of type 'IEC_REFERENCE_TO<FDER>&' from … 'FDER'"; accepted, so it breaks the severity
     rule); 30, a REF_TO alias output (`o : RI`, `TYPE RI : REF_TO DINT`) is refused even into an `RI` ("Cannot
     assign RI to REF_TO DINT: a REF_TO takes REF(...), another reference or 0"; the alias skips the `ref_to` branch),
@@ -252,6 +261,22 @@ This file is the summary; that file is the detail.
   - **Item 31 (open, predates item 8):** a method call on a library FB (`f.M(o => rb)`, `f : LImpl` from a
     `--compile-lib` library) gets no output check (`methodParametersOf` knows only FBs and interfaces of the unit;
     library interfaces are checked), so a mismatched REF_TO or POINTER TO output passes and fails g++.
+  - **Item 77 merged (#390, `fd37884`):** (1) a value given to a REF_TO input
+    of an FB, FUNCTION or METHOD (`t(rt := f)`, `Fn(f)`, `f.M(rm := d)`, a STRUCT, ARRAY, STRING, REAL or BOOL, an
+    element, member or dereference of one, `THIS^`, `THIS.x`, bare THIS under iec-3) passed and failed g++ (an FB's
+    REAL/BOOL input built and stored the bits as an address). Refused in every mode, "Cannot pass FB1 to the REF_TO
+    FB1 input 'rt': a REF_TO takes REF(...), another reference or 0" (`refuseValueIntoRefToArgument`,
+    `plainValueText`, `plainValueType`, called inside `refuseIntegerPointerArguments`, `type-checker.ts`); integers
+    keep their text; bare THIS in default mode is item 28's (a pointer there). (2) `rb = ADR(d)`, `ADR(d) <> rb`,
+    `EQ(rb, ADR(d))` (a base REF_TO against a derived address), `ADR(x) = r` of the same type and `Fn(ADR(d))` into a
+    FUNCTION's `REF_TO FB1` input failed g++; they build as `rb = REF(d)` did: `IEC_REF_TO`'s pointer constructor takes
+    any pointer converting to its own, and reverse `==`/`!=` take an address on the left (`iec_pointer.hpp`). (3)
+    `io.Add(1)` on a block's VAR_IN_OUT FB (own, inherited, from the block's METHOD) emitted `IO.ADD` on the
+    `IEC_INOUT` handle; now `(*IO).ADD` (`isBlockInOutInstance`, `codegen.ts`). FUNCTION and METHOD in-outs and `io.P`
+    already built. Corpus (165 files x 3 modes) differ=0. Tests `tests/semantic/s20-instance-ref-operands.test.ts`,
+    `tests/integration/s20-instance-ref-operands-e2e.test.ts`. **Left (predate it, fail g++ unrefused):** a REF_TO
+    compared with a REF_TO, POINTER TO or address of another type (`rb = ro`, `rd = rb`, `rd = ADR(f)`, `rb = ADR(i)`,
+    `rb = pb`, `rb = REF(i)`); REF_TO ordering (`rb > ADR(f)`); `rb = SEL(c, ADR(d), ADR(d))` (an integer).
   - **Item 32 merged (#308, `eb2b5fb`):** `x := DINT_TO_INT(a)` with `a` an ARRAY passed the checker and
     failed g++ ("no match for 'operator='", also `TO_LINT(a)`, a named ARRAY type, an `ARRAY[*]` in/out). Now refused
     in every mode (`refuseArrayConversion`, `type-checker.ts`): "Argument 'IN' of 'DINT_TO_INT' is an ARRAY: a

@@ -14712,6 +14712,10 @@ export class TypeChecker {
           break;
         }
         if (this.isAddressIntoPointer(stmt.target, valueType, scope)) break;
+        if (this.isAddressIntoRefTo(stmt.target, stmt.value, scope)) {
+          this.validateReferenceAssignment(stmt.target, stmt.value, scope);
+          break;
+        }
         if (this.isZeroIntoPointer(stmt.target, stmt.value, scope)) break;
         if (this.checkArrayScalarAssignment(stmt.target, stmt.value, scope)) {
           break;
@@ -15823,7 +15827,7 @@ export class TypeChecker {
       if (expanded.chain.length > 0) {
         if (this.sameReferenceShape(shape, expanded)) return false;
         this.addError(
-          `Cannot assign ${describeReferenceShape(expanded)} to ${describeReferenceShape(shape)}: a REF_TO can only hold a reference to its declared type`,
+          `Cannot assign ${describeReferenceShape(expanded)} to ${describeReferenceShape(shape)}: a REF_TO can only hold a reference to its declared type${this.selfPointerHint(valueExpr, "REF(THIS^)")}`,
           value.sourceSpan.startLine,
           value.sourceSpan.startCol,
           value.sourceSpan.file,
@@ -15878,6 +15882,104 @@ export class TypeChecker {
       value.sourceSpan.file,
     );
     return true;
+  }
+
+  /**
+   * `t(rt := f)`, `F(rs := s)`, `fb.M(f)`: a value (an FB instance, STRUCT,
+   * ARRAY, STRING, REAL, ...) bound to a REF_TO input, refused as the
+   * assignment `rt := f` is (C++ has no conversion; an FB input stores its
+   * bits as an address). Integers have their own check. True when refused.
+   */
+  private refuseValueIntoRefToArgument(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const what = this.plainValueText(unparenthesized(value), scope);
+    if (what === undefined) return false;
+    const shape = referenceShapeOf(input.type);
+    if (shape === undefined) return false;
+    this.addError(
+      `Cannot pass ${what} to the ${describeReferenceShape(shape)} input '${input.name}': a REF_TO takes REF(...), another reference or 0`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * The type of `expr` when it is known to be a value and no reference or
+   * integer: a non-integer literal, or a variable, member, element or
+   * dereference declared (through aliases) as an FB, STRUCT, UNION, ARRAY,
+   * enumeration or non-integer elementary type. Undefined otherwise.
+   */
+  private plainValueText(expr: Expression, scope: Scope): string | undefined {
+    if (expr.kind === "LiteralExpression") {
+      return expr.literalType === "INT" || expr.literalType === "NULL"
+        ? undefined
+        : expr.literalType;
+    }
+    if (expr.kind !== "VariableExpression") return undefined;
+    const type = this.plainValueType(expr, scope);
+    if (type === undefined || (type.referenceKind ?? "none") !== "none") {
+      return undefined;
+    }
+    if (type.arrayDimensions !== undefined) return "an ARRAY";
+    const shape = referenceShapeOf(type);
+    if (
+      shape === undefined ||
+      this.aliasExpandedShape(shape).chain.length > 0
+    ) {
+      return undefined;
+    }
+    const name = this.aliasBase(type.name);
+    const base = canonicalElementaryName(name);
+    if (INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)) {
+      return undefined;
+    }
+    return this.isExactlyKnownType(name) ||
+      this.compositeTypeKind(name) !== undefined ||
+      this.isUnionType(name)
+      ? name
+      : undefined;
+  }
+
+  /**
+   * The declared type of a variable, member, element or dereference, or of
+   * the own instance inside a FUNCTION_BLOCK: `THIS^`, `THIS.x`, and bare
+   * THIS where it is the instance (no pointer_to; else a pointer, checked as
+   * one). Undefined for a result variable or what does not resolve.
+   */
+  private plainValueType(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (expr.name.toUpperCase() === "THIS") {
+      const fb = this.currentFBName;
+      if (fb === undefined) return undefined;
+      const self: AccessType = { name: fb, referenceKind: "none" };
+      if (
+        expr.fieldAccess.length === 0 &&
+        (expr.accessChain ?? []).length === 0
+      ) {
+        if (expr.subscripts.length > 0) return undefined;
+        return expr.isDereference || !this.features.has("pointer_to")
+          ? self
+          : undefined;
+      }
+      return resolveAccessType(self, expr, this.accessLookup);
+    }
+    if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
+      return undefined;
+    }
+    const sym = scope.lookup(expr.name);
+    if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
+    const declared = sym.declaration as VarDeclaration | undefined;
+    if (!declared) return undefined;
+    return this.hasMemberAccess(expr)
+      ? resolveAccessType(declared.type, expr, this.accessLookup)
+      : declared.type;
   }
 
   /**
@@ -17235,7 +17337,7 @@ export class TypeChecker {
         return undefined;
       }
     }
-    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(this.aliasBase(source.base)) : ""}`;
+    return `${describeReferenceShape(target)} cannot refer to ${withArticle(describeReferenceShape(source))} variable${levelsOk ? this.referenceMismatchReason(this.aliasBase(source.base)) : ""}${this.selfPointerHint(value, "THIS^")}`;
   }
 
   /**
@@ -19874,6 +19976,33 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `r := ADR(x)` into a REF_TO: taken as `REF(x)` and checked by the
+   * referenced type alone (validateReferenceValue); the checker types `r` as
+   * that type, which a STRUCT or FB target would refuse as a value.
+   */
+  private isAddressIntoRefTo(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const inner = unparenthesized(value);
+    if (
+      inner.kind !== "FunctionCallExpression" ||
+      inner.functionName.toUpperCase() !== "ADR" ||
+      this.findUserFunction("ADR") !== undefined
+    ) {
+      return false;
+    }
+    const declared = this.declaredReferenceShape(target, scope);
+    if (declared === undefined) return false;
+    const shape =
+      declared.chain.length === 0
+        ? this.aliasExpandedShape(declared)
+        : declared;
+    return shape.chain[0] === "ref_to";
+  }
+
   /** An address operand of `+` / `-`: ADR(), a POINTER TO or REF_TO itself, or address arithmetic. */
   private isAddressOperand(expr: Expression, scope: Scope): boolean {
     if (expr.kind === "ParenthesizedExpression") {
@@ -20266,6 +20395,12 @@ export class TypeChecker {
           );
           return;
         }
+      }
+      if (
+        level === "ref_to" &&
+        this.refuseValueIntoRefToArgument(input, arg.value, scope)
+      ) {
+        return;
       }
       if (
         isUntypedZero(arg.value) ||
@@ -20996,10 +21131,13 @@ export class TypeChecker {
         adrOperand = source.operand;
       }
     }
+    // `ADR(THIS)` is the own instance's address, as `ADR(THIS^)` is
     const adrShape =
-      adrOperand !== undefined
-        ? this.declaredReferenceShape(adrOperand, scope)
-        : undefined;
+      adrOperand === undefined
+        ? undefined
+        : isBareThis(adrOperand) && this.currentFBName !== undefined
+          ? { chain: [], base: this.currentFBName }
+          : this.declaredReferenceShape(adrOperand, scope);
     const declaredValue: ReferenceShape | undefined =
       inner.kind === "NewExpression"
         ? { chain: ["pointer_to"], base: inner.allocationType.name }
@@ -21019,7 +21157,7 @@ export class TypeChecker {
     const v = this.referenceShapeMismatch(target, declared);
     if (v === undefined) return false;
     this.addError(
-      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(this.stringAliasResolved(target))}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type`,
+      `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(this.stringAliasResolved(target))}: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type${this.selfPointerHint(value, "REF(THIS^)")}`,
       value.sourceSpan.startLine,
       value.sourceSpan.startCol,
       value.sourceSpan.file,
@@ -21080,6 +21218,7 @@ export class TypeChecker {
       return selected ? referenceShapeOf(selected) : undefined;
     }
     if (expr.kind !== "VariableExpression") return undefined;
+    if (expr.name.toUpperCase() === "THIS") return this.selfShape(expr);
     // The METHOD / FUNCTION result or PROPERTY value itself, by its declared type
     if (!this.hasMemberAccess(expr) && !expr.isDereference) {
       const result = this.resultVariableType(expr.name);
@@ -21107,6 +21246,46 @@ export class TypeChecker {
       shape.lengthUnknown = true;
     }
     return shape;
+  }
+
+  /**
+   * The shape of a THIS operand inside a FUNCTION_BLOCK: bare THIS is a
+   * POINTER TO the block (the block itself without pointer_to), `THIS^` the
+   * block, and `THIS.x` / `THIS^.x` the member as declared. Undefined
+   * outside a FUNCTION_BLOCK.
+   */
+  private selfShape(expr: VariableExpression): ReferenceShape | undefined {
+    const fb = this.currentFBName;
+    if (fb === undefined) return undefined;
+    if (
+      expr.fieldAccess.length === 0 &&
+      (expr.accessChain ?? []).length === 0
+    ) {
+      if (expr.subscripts.length > 0) return undefined;
+      return expr.isDereference || !this.features.has("pointer_to")
+        ? { chain: [], base: fb }
+        : { chain: ["pointer_to"], base: fb };
+    }
+    const type = resolveAccessType(
+      { name: fb, referenceKind: "none" },
+      expr,
+      this.accessLookup,
+    );
+    return type ? referenceShapeOf(type) : undefined;
+  }
+
+  /**
+   * The hint for a bare THIS (or `REF(THIS)`) given where the instance is
+   * meant: THIS is a pointer to it, so `form` names the instance instead.
+   */
+  private selfPointerHint(value: Expression, form: string): string {
+    const e = unparenthesized(value);
+    const operand = e.kind === "RefExpression" ? unparenthesized(e.operand) : e;
+    return isBareThis(operand) &&
+      this.features.has("pointer_to") &&
+      this.currentFBName !== undefined
+      ? `; THIS is a pointer to the instance, use ${form}`
+      : "";
   }
 
   /**
