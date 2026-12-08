@@ -355,6 +355,8 @@ export interface LibraryTypeEntry {
   cppName?: string;
   /** Type kind (struct, union, enum, alias); `union` is a UNION (feature union). */
   kind: "struct" | "union" | "enum" | "alias";
+  /** A STRUCT: as {@link LibraryFBEntry.fbInitReads}, through its fields' initial values and types. */
+  fbInitReads?: string[];
   /** Base type (for alias/enum/subrange). Recorded for an alias of a named or
    *  elementary type, not of an ARRAY, POINTER TO or REF_TO, and for a
    *  subrange; absent in older archives. */

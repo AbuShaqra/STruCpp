@@ -907,9 +907,11 @@ This file is the summary; that file is the detail.
     (named as the manifest stores it, upper-cased: no declared spelling is recorded). A program global
     (top level, CONFIGURATION, RESOURCE) whose creation reads a library global with recorded FB_init (initial
     value, or member/field defaults of its FB/STRUCT type) is an error, as in a program build
-    (`creationFbInitReads`, fb-init.ts). ADR/REF= are not reads; library-base members hide the global; a library
-    block's member reads come from its archive (`fbInitReads`, optional, per FB, written only when non-empty).
-    Not followed: reads through called code, a library STRUCT's field initial values (not in the archive). Library chunks are
+    (`creationFbInitReads`, fb-init.ts). ADR/REF= are not reads; a POINTER TO / REFERENCE TO type (root, member,
+    array element) creates no instance and is not followed; library-base members hide the global; a library
+    block's or STRUCT's reads come from its archive (`fbInitReads`, optional, on the FB entry and the STRUCT type
+    entry, written only when non-empty). Limits: reads through called code are not followed; an archive built
+    before `fbInitReads` (only earlier commits of this unmerged branch) counts as reading nothing, no warning. Library chunks are
     emitted in dependency order (`inDependencyOrder`, index.ts; stable, load order otherwise): this fixes
     **item 99's third case** (libraries loaded in reverse dependency order, "'FB_D' does not name a type").
     `libraryGlobalsFbInitName` escapes a non-alphanumeric character as `_x<hex>_` (injective). libs/ byte-identical; corpus 165 files ×

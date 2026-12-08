@@ -762,7 +762,9 @@ export interface CodeGenResult {
    * With emitChunkMarkers and feature fb_init (a library compile): the
    * FUNCTION_BLOCKs with start-up work by upper-case name, whether their own
    * METHOD FB_init is one (`method`) and whether their class defines
-   * `__fb_init_members` (`members`); see manifest `fbInit`/`fbInitMembers`.
+   * `__fb_init_members` (`members`); see manifest `fbInit`/`fbInitMembers`;
+   * and the FUNCTION_BLOCKs and STRUCTs whose creation reads a global with
+   * FB_init work (`reads`, manifest `fbInitReads`).
    */
   fbInitBlocks?: Map<
     string,
@@ -6047,6 +6049,31 @@ export class CodeGenerator {
           method,
           members,
           ...(reads.length > 0 ? { reads } : {}),
+        });
+      }
+    }
+    // A STRUCT: what creating one reads (manifest type `fbInitReads`)
+    for (const t of ast.types) {
+      if (t.definition.kind !== "StructDefinition") continue;
+      const reads = creationFbInitReads(
+        ast,
+        {
+          kind: "TypeReference",
+          sourceSpan: t.sourceSpan,
+          name: t.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        undefined,
+        isFbInitGlobal,
+        library,
+        libraryType,
+      ).map((r) => r.toUpperCase());
+      if (reads.length > 0) {
+        blocks.set(t.name.toUpperCase(), {
+          method: false,
+          members: false,
+          reads,
         });
       }
     }

@@ -813,6 +813,9 @@ export function registerLibrarySymbols(
             : {}),
         },
         resolvedType,
+        ...(Array.isArray(t.fbInitReads)
+          ? { fbInitReads: [...t.fbInitReads] }
+          : {}),
       });
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;

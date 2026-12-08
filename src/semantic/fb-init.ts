@@ -220,7 +220,12 @@ export function symbolTableCreationBlock(
       reads.push(...(symbol.fbInitReads ?? []));
       current = symbol.declaration.extends?.toUpperCase();
     }
-    return found ? { names, reads } : undefined;
+    if (found) return { names, reads };
+    // A library STRUCT
+    const type = symbolTables?.lookupType(upper);
+    return type?.fbInitReads !== undefined
+      ? { names, reads: type.fbInitReads }
+      : undefined;
   };
 }
 
@@ -277,6 +282,14 @@ export function creationFbInitReads(
   if (initial) scan(initial, new Set());
   const seen = new Set<string>();
   const addType = (type: TypeReference): void => {
+    // A POINTER TO or REFERENCE TO creates no instance
+    if (
+      type.referenceKind !== "none" ||
+      (type.elementTypeName !== undefined &&
+        (type.elementReferenceChain?.length ?? 0) > 0)
+    ) {
+      return;
+    }
     const upper = (type.elementTypeName ?? type.name).toUpperCase();
     if (seen.has(upper)) return;
     seen.add(upper);

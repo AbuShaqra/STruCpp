@@ -1359,6 +1359,9 @@ export function compileLibrary(
               ? "enum"
               : "alias";
         const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+        // What creating one reads of the globals with FB_init work (fbInitReads)
+        const reads = result.fbInitBlocks?.get(t.name.toUpperCase())?.reads;
+        if (reads !== undefined) entry.fbInitReads = [...reads];
         // Export struct (and UNION) member fields so consumers can type
         // `x.field` access on a dependency struct.
         if (t.definition.kind === "StructDefinition") {
