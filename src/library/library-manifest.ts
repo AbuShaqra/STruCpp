@@ -90,6 +90,9 @@ export interface LibraryFunctionEntry {
     /** Length of a STRING / WSTRING array element declared with one, an
      *  ARRAY[*] parameter's included. Absent in older archives. */
     elementMaxLength?: number | string;
+    /** An input declared `ANY` or `ANY_<type>` (its `type`): the function
+     *  takes a `__SYSTEM.AnyType` descriptor of the argument. */
+    anyInput?: true;
   }>;
   /** Set by the loader on an older archive's function whose C++ prototype
    *  gave every parameter's shape and STRING length; never written. */

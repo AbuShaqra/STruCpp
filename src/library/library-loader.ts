@@ -40,6 +40,7 @@ import type {
 import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { isPragmaDefineName } from "../frontend/conditional-pragmas.js";
 import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
+import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
 import { libraryMethodDeclarations } from "./library-methods.js";
 
@@ -686,7 +687,8 @@ export function registerLibrarySymbols(
         const sym = makeVarSymbol(
           {
             name: p.name,
-            type: p.type,
+            // An ANY input is the descriptor in the callee (any-inputs.ts)
+            type: p.anyInput === true ? ANY_TYPE_NAME : p.type,
             ...(p.referenceKind ? { referenceKind: p.referenceKind } : {}),
             // Older archives have none of these but a recovered `referenceChain`.
             ...parameterShapeOf(p),

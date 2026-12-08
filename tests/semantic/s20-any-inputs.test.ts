@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * S20 item 93: `VAR_INPUT v : ANY;` (and ANY_NUM, ANY_REAL, ...) in a user
+ * FUNCTION was "Undefined type 'ANY'". It is now the descriptor
+ * `__SYSTEM.AnyType` (typeclass, pvalue, diSize) in the body, and each
+ * argument is checked against the generic type at the call. A generic type
+ * anywhere else is refused, and under iec-3 everywhere
+ * (tests/integration/s20-any-inputs-e2e.test.ts builds and runs the calls).
+ */
+import { describe, it, expect } from "vitest";
+import { compile } from "../../src/index.js";
+import { lowerAnyInputs } from "../../src/semantic/any-inputs.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
+
+const FUNCTIONS = `FUNCTION F_Any : DINT
+VAR_INPUT v : ANY; END_VAR
+VAR pi : POINTER TO INT; ps : POINTER TO STRING; s : STRING; END_VAR
+F_Any := v.diSize;
+IF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_INT THEN
+  pi := v.pvalue;
+  F_Any := pi^;
+ELSIF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_STRING THEN
+  ps := v.pvalue;
+  s := ps^;
+END_IF;
+END_FUNCTION
+FUNCTION F_Gen : INT
+VAR_INPUT r : ANY_REAL; n : ANY_NUM; t : ANY_STRING; b : ANY_BIT; d : ANY_DATE; END_VAR
+VAR c : __SYSTEM.TYPE_CLASS; a : __SYSTEM.AnyType; END_VAR
+c := r.typeclass;
+a := n;
+CASE t.typeclass OF
+  __SYSTEM.TYPE_CLASS.TYPE_STRING: F_Gen := 1;
+  __SYSTEM.TYPE_CLASS.TYPE_WSTRING: F_Gen := 2;
+END_CASE;
+END_FUNCTION
+FUNCTION F_Fwd : DINT
+VAR_INPUT v : ANY_NUM; END_VAR
+F_Fwd := F_Any(v);
+END_FUNCTION
+`;
+
+const program = (body: string, decls = ""): string =>
+  `${FUNCTIONS}TYPE E : (A, B); END_TYPE
+TYPE S1 : STRUCT x : INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR i : INT; l : LREAL; r : REAL; st : STRING(10); ws : WSTRING; w : WORD;
+  t : TIME; dt1 : DATE; k : DINT; e1 : E; s1 : S1; arr : ARRAY[0..1] OF INT;
+  c : CHAR; p : POINTER TO INT;
+${decls}END_VAR
+${body}
+END_PROGRAM`;
+
+const messages = (
+  source: string,
+  options: { strict?: boolean; dialect?: string } = {},
+): { errors: string[]; warnings: string[] } => {
+  const r = compile(source, options);
+  return {
+    errors: r.errors.map((e) => `${e.line}:${e.column} ${e.message}`),
+    warnings: r.warnings.map((e) => e.message),
+  };
+};
+
+describe("S20 item 93: ANY inputs of a user FUNCTION", () => {
+  it.each([[{}], [{ strict: true }]])(
+    "accepts a variable of each class in it (%o)",
+    (options) => {
+      const r = messages(
+        program(`k := F_Any(i);
+k := F_Any(v := l);
+k := F_Any(st);
+k := F_Any(arr[1]);
+k := F_Any(s1.x);
+k := F_Any(p^);
+i := F_Gen(r, k, ws, w, dt1);
+i := F_Gen(l, l, st, w, t);
+k := F_Fwd(i);`),
+        options,
+      );
+      expect(r.errors).toEqual([]);
+      expect(r.warnings.filter((w) => w.includes("ANY"))).toEqual([]);
+    },
+  );
+
+  it("refuses an argument outside the input's class", () => {
+    const r = messages(program(`i := F_Gen(i, st, l, w, dt1);`));
+    expect(r.errors).toEqual([
+      "34:12 Argument 'r' of 'F_Gen' expects ANY_REAL, got INT",
+      "34:15 Argument 'n' of 'F_Gen' expects ANY_NUM, got STRING",
+      "34:19 Argument 't' of 'F_Gen' expects ANY_STRING, got LREAL",
+    ]);
+  });
+
+  it("refuses an argument that is no elementary value", () => {
+    const r = messages(
+      program(`k := F_Any(e1);
+k := F_Any(s1);
+k := F_Any(arr);
+k := F_Any(c);`),
+    );
+    expect(r.errors).toEqual([
+      "34:12 Argument 'v' of 'F_Any' is an enumeration: an ANY input takes an elementary value here",
+      "35:12 Argument 'v' of 'F_Any' is of type S1: an ANY input takes an elementary value here",
+      "36:12 Argument 'v' of 'F_Any' is of type ARRAY OF INT: an ANY input takes an elementary value here",
+      "37:12 Argument 'v' of 'F_Any' is a CHAR, which has no __SYSTEM.TYPE_CLASS: an ANY input does not take it",
+    ]);
+  });
+
+  it.each([[{}], [{ strict: true }], [{ dialect: "tc" }]])(
+    "refuses a constant, an expression and a call result in every mode (user 2026-12-08) (%o)",
+    (mode) => {
+      const body = `k := F_Any(42);
+k := F_Any(i + 1);
+k := F_Any('abc');
+k := F_Any(ABS(i));
+k := F_Any(INT#5);
+k := F_Any(w.3);`;
+      const text = (at: string): string =>
+        `${at} Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`;
+      const options =
+        mode.dialect === "tc"
+          ? {
+              dialect: {
+                id: "tc",
+                name: "tc",
+                extends: "iec-3",
+                features: ["pointer_to" as const],
+                semantics: {},
+              },
+            }
+          : mode;
+      const r = compile(program(body), options);
+      expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
+        ["34:12", "35:12", "36:12", "37:12", "38:12", "39:12"].map(text),
+      );
+      expect(r.warnings.map((w) => w.message)).not.toContainEqual(
+        expect.stringContaining("F_Any"),
+      );
+    },
+  );
+
+  it("refuses a descriptor passed on to an input narrower than ANY", () => {
+    const source = `FUNCTION F_R : INT
+VAR_INPUT x : ANY_REAL; END_VAR
+F_R := 1;
+END_FUNCTION
+FUNCTION F_Pass : INT
+VAR_INPUT v : ANY; END_VAR
+F_Pass := F_R(v);
+END_FUNCTION`;
+    expect(messages(source).errors).toEqual([
+      "7:15 Argument 'x' of 'F_R' is an ANY descriptor, whose type is known only when the program runs: pass it to an input of type ANY",
+    ]);
+  });
+
+  it("refuses a generic type anywhere but a FUNCTION's VAR_INPUT", () => {
+    const source = `FUNCTION F_O : INT
+VAR_OUTPUT o : ANY; END_VAR
+VAR_IN_OUT io : ANY_NUM; END_VAR
+VAR loc : ANY_INT; pa : POINTER TO ANY; END_VAR
+F_O := 1;
+END_FUNCTION
+FUNCTION F_S : ANY_NUM
+VAR_INPUT x : INT; END_VAR
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT a : ANY; END_VAR
+METHOD M : INT
+VAR_INPUT b : ANY_BIT; END_VAR
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE ST : STRUCT f : ANY; END_STRUCT END_TYPE`;
+    expect(messages(source).errors).toEqual([
+      "2:16 Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
+      "3:17 Generic type 'ANY_NUM' is not supported for VAR_IN_OUT 'io' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
+      "4:11 Generic type 'ANY_INT' is not supported for VAR 'loc' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
+      "4:25 Generic type 'ANY' is not supported for VAR 'pa' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
+      "7:16 Generic type 'ANY_NUM' is not supported as the result of FUNCTION 'F_S': only a VAR_INPUT takes ANY or ANY_<type>",
+      "11:15 Generic type 'ANY' is not supported for VAR_INPUT 'a' of FUNCTION_BLOCK 'FB': only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
+      "13:15 Generic type 'ANY_BIT' is not supported for VAR_INPUT 'b' of METHOD 'FB.M': only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
+      "16:22 Generic type 'ANY' is not supported here: only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
+    ]);
+  });
+
+  it("refuses a referenced generic input", () => {
+    const source = `FUNCTION F_P : INT
+VAR_INPUT p : POINTER TO ANY; END_VAR
+F_P := 1;
+END_FUNCTION`;
+    expect(messages(source).errors).toEqual([
+      "2:15 Generic type 'ANY' cannot be referenced in VAR_INPUT 'p' of FUNCTION 'F_P': declare the input 'ANY' itself",
+    ]);
+  });
+
+  it("refuses a generic input under iec-3, without an undefined-type error", () => {
+    const source = `FUNCTION F_I : INT
+VAR_INPUT v : ANY_NUM; END_VAR
+F_I := 1;
+END_FUNCTION`;
+    expect(messages(source, { dialect: "iec-3" }).errors).toEqual([
+      "2:15 Generic type 'ANY_NUM' in VAR_INPUT 'v' of FUNCTION 'F_I' is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs",
+    ]);
+  });
+
+  it("accepts it under a profile that extends iec-3 without pointer_to", () => {
+    const source = `FUNCTION F_C : DINT
+VAR_INPUT v : ANY; END_VAR
+IF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_INT THEN F_C := v.diSize; END_IF
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; k : DINT; END_VAR
+k := F_C(i);
+END_PROGRAM`;
+    const r = compile(source, {
+      dialect: {
+        id: "tc",
+        name: "tc",
+        extends: "iec-3",
+        features: [],
+        semantics: {},
+      },
+    });
+    expect(r.errors).toEqual([]);
+  });
+
+  it("keeps a TYPE of a generic name declared by the sources", () => {
+    const source = `TYPE ANY_NUM : INT; END_TYPE
+FUNCTION F_T : INT
+VAR_INPUT v : ANY_NUM; END_VAR
+F_T := v + 1;
+END_FUNCTION`;
+    expect(messages(source).errors).toEqual([]);
+  });
+});
+
+describe("S20 item 93: the lowering", () => {
+  it("adds the __SYSTEM types only to a unit that uses them", () => {
+    const used = compile(`FUNCTION F : INT
+VAR_INPUT v : ANY; END_VAR
+F := 1;
+END_FUNCTION`);
+    expect(
+      used.ast?.types.filter((t) => t.systemType === true).map((t) => t.name),
+    ).toEqual(["__SYSTEM_TYPE_CLASS", "__SYSTEM_ANYTYPE"]);
+    const plain = compile(`FUNCTION F : INT
+VAR_INPUT v : INT; END_VAR
+F := 1;
+END_FUNCTION`);
+    expect(plain.ast?.types).toEqual([]);
+  });
+
+  it("returns no error for a unit without a generic type", () => {
+    const r = compile(`PROGRAM P
+VAR x : INT; END_VAR
+x := ABS(x);
+END_PROGRAM`);
+    expect(r.ast).toBeDefined();
+    expect(lowerAnyInputs(r.ast!, [], false)).toEqual([]);
+  });
+});
+
+describe("S20 item 93: a library FUNCTION with an ANY input", () => {
+  const lib = compileStlib(
+    [
+      {
+        source: `FUNCTION F_Lib : DINT
+VAR_INPUT v : ANY_INT; x : INT; END_VAR
+F_Lib := v.diSize + x;
+END_FUNCTION`,
+        fileName: "lib.st",
+      },
+    ],
+    { name: "any-lib", version: "1.0.0", namespace: "any_lib" },
+  );
+
+  it("records the generic input in its manifest, without the __SYSTEM types", () => {
+    expect(lib.success).toBe(true);
+    expect(lib.archive.manifest.types).toEqual([]);
+    expect(lib.archive.manifest.functions[0]!.parameters).toEqual([
+      { name: "v", type: "ANY_INT", direction: "input", anyInput: true },
+      { name: "x", type: "INT", direction: "input" },
+    ]);
+  });
+
+  it("checks a caller's argument against the generic type", () => {
+    const source = `PROGRAM Main
+VAR i : INT; l : LREAL; k : DINT; END_VAR
+k := F_Lib(i, 1);
+k := F_Lib(l, 1);
+END_PROGRAM`;
+    const r = compile(source, { libraries: [lib.archive] });
+    expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
+      "4:12 Argument 'v' of 'F_LIB' expects ANY_INT, got LREAL",
+    ]);
+    // A library's generic input is a standard function's under iec-3
+    const ok = compile(source.replace("k := F_Lib(l, 1);\n", ""), {
+      libraries: [lib.archive],
+      dialect: "iec-3",
+    });
+    expect(ok.errors).toEqual([]);
+  });
+});

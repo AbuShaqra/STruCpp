@@ -295,6 +295,12 @@ without `--strict` (a vendor profile), every such literal is accepted as before.
 the same way under `--dialect iec-3` and under `--strict`, its declarations (STRING lengths, ARRAY bounds)
 included.
 
+**Generic inputs.** A generic type (`ANY`, `ANY_<type>`) written in a user POU is an error under
+`--dialect iec-3`, where it types only the standard functions' inputs: `Generic type 'ANY_NUM' in VAR_INPUT
+'v' of FUNCTION 'F_I' is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`.
+A library FUNCTION's generic input is called as a standard function's is. With no dialect flag and under a
+profile that extends `iec-3`, a FUNCTION's generic input is accepted ([Generic inputs](#generic-inputs)).
+
 **Addresses and argument types.** Under `--dialect iec-3`, and under `--strict` in any dialect, a few stores
 that build in C++ but lose or misread a value are errors; with no dialect flag and under a profile that extends
 `iec-3` they are warnings. A REF_TO (or POINTER TO) value assigned to an integer narrower than an address
@@ -1006,6 +1012,56 @@ END_FUNCTION
   parenthesis (`RETURN (a) OR b;`): the condition is the one parenthesised expression.
 - In a `--test` file, `RETURN (cond);` follows the dialect flags of the run, as conditional pragmas do: it is
   refused without the feature, and with it a TEST ends there (passing) when `cond` holds.
+
+## Generic inputs
+
+TwinCAT and CODESYS let a user FUNCTION declare an input of a generic type, `ANY` or `ANY_<type>`. This
+compiler accepts `ANY`, `ANY_ELEMENTARY`, `ANY_MAGNITUDE`, `ANY_NUM`, `ANY_REAL`, `ANY_INT`, `ANY_BIT`,
+`ANY_STRING` and `ANY_DATE` (the classes the standard functions use) as the type of a `VAR_INPUT` of a
+FUNCTION, in the sources and in a library. It needs no feature: it is accepted with no dialect flag and
+under every profile that extends `iec-3`, and refused under the built-in `iec-3` itself (see
+[Rules of the iec-3 profile itself](#rules-of-the-iec-3-profile-itself)).
+
+```iecst
+FUNCTION F_Size : DINT
+VAR_INPUT v : ANY_NUM; END_VAR
+VAR pi : POINTER TO INT; END_VAR
+IF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_INT THEN
+  pi := v.pvalue;
+  F_Size := pi^;
+END_IF;
+END_FUNCTION
+```
+
+- In the body the input is the descriptor `__SYSTEM.AnyType`: `typeclass : __SYSTEM.TYPE_CLASS`, `pvalue :
+  POINTER TO BYTE` (the argument's address) and `diSize : DINT` (its size in bytes, as `SIZEOF` gives it:
+  `n + 1` for a `STRING(n)`). `pvalue` may be stored into a `POINTER TO` of any type (`ps := v.pvalue` with
+  `ps : POINTER TO STRING`). A write through it changes the argument.
+- `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`), with
+  CODESYS's values: `TYPE_BOOL` 0, `TYPE_BIT` 1, `TYPE_BYTE` 2, `TYPE_WORD` 3, `TYPE_DWORD` 4, `TYPE_LWORD`
+  5, `TYPE_SINT` 6, `TYPE_INT` 7, `TYPE_DINT` 8, `TYPE_LINT` 9, `TYPE_USINT` 10, `TYPE_UINT` 11,
+  `TYPE_UDINT` 12, `TYPE_ULINT` 13, `TYPE_REAL` 14, `TYPE_LREAL` 15, `TYPE_STRING` 16, `TYPE_WSTRING` 17,
+  `TYPE_TIME` 18, `TYPE_DATE` 19, `TYPE_DATEANDTIME` 20, `TYPE_TIMEOFDAY` 21, then `TYPE_POINTER` 22 to
+  `TYPE_BITCONST` 38 in CODESYS's order (`TYPE_LTIME` is 37), and `TYPE_UXINT` 39, `TYPE_XWORD` 40,
+  `TYPE_XINT` 41, `TYPE_LDATE` 46, `TYPE_LDATEANDTIME` 47, `TYPE_LTIMEOFDAY` 48. An `__XWORD` (`XWORD`,
+  `PVOID`) is `TYPE_XWORD`; the other platform types are their 64-bit types.
+- A call passes the argument's descriptor. The argument must be in the input's class (`Argument 'r' of
+  'F_Gen' expects ANY_REAL, got INT`) and an elementary value: an enumeration, a STRUCT, an ARRAY, a
+  function block, a pointer and a CHAR or WCHAR are refused. A descriptor (an ANY input of the caller) is
+  passed on as it is to an `ANY` input, and refused for a narrower one.
+- Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
+  and CODESYS. A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
+  `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
+  variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
+  as in TwinCAT`.
+- A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of
+  FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT, VAR_IN_OUT or local, a
+  FUNCTION's result, a `POINTER TO ANY`, a STRUCT field, a global, and every input of a FUNCTION_BLOCK, a
+  METHOD or a PROGRAM. A TYPE named like a generic type wins.
+- A library records the input with its generic type and `anyInput`; a program calls it as it calls a
+  FUNCTION of the sources, under `iec-3` too. The two `__SYSTEM` types are declared by the runtime
+  (`iec_any.hpp`), not by the program or the library.
+- Not supported: a call from a `--test` file to such a FUNCTION.
 
 ## Platform types
 

@@ -142,7 +142,8 @@ function buildSymbolOwnership(
   }
 
   // Own AST: every top-level decl is owned by this library
-  for (const t of ast.types)
+  // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
+  for (const t of ast.types.filter((d) => d.systemType !== true))
     ownership.set(t.name.toUpperCase(), ownLibraryName);
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))

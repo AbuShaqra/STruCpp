@@ -51,6 +51,7 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { ANY_ARGUMENT_CALL, SYSTEM_TYPES_FILE } from "./any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
@@ -6666,6 +6667,8 @@ export class SemanticAnalyzer {
 
   /** POINTER TO and REFERENCE TO are dialect features: refuse them where the feature is off. */
   private requireReferenceFeatures(typeRef: TypeReference): void {
+    // `pvalue` of `__SYSTEM.AnyType` is the runtime's, in every dialect
+    if (typeRef.sourceSpan.file === SYSTEM_TYPES_FILE) return;
     const kinds = new Set<string>([
       ...(typeRef.referenceChain ?? [typeRef.referenceKind]),
       ...(typeRef.elementReferenceChain ?? []),
@@ -6768,6 +6771,8 @@ export class SemanticAnalyzer {
       );
       return;
     }
+    // A generic type refused where it is written (any-inputs.ts)
+    if (typeRef.anyRefused === true) return;
     if (!this.isKnownType(nameToCheck)) {
       // A POU the parser left unnamed is not named in the message.
       const where = context.includes("''") ? "" : context;
@@ -8812,6 +8817,7 @@ export class SemanticAnalyzer {
     if (this.stdRegistry.isStandardFunction(upper)) return;
     if (this.symbolTables.lookupFunction(upper) !== undefined) return;
     if (RUNTIME_CALLABLE_NAMES.has(upper)) return;
+    if (upper === ANY_ARGUMENT_CALL) return;
     if (TABLE35_FUNCTIONS.has(upper)) return;
     // Inline C++ may declare the name (a macro, a lambda)
     if (this.hasExternalCode) return;

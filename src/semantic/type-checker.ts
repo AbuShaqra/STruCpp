@@ -17,10 +17,13 @@ import {
   table35ResultKind,
 } from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
+import { ANY_TYPE_NAME, isAnyArgument, typeClassOf } from "./any-inputs.js";
+import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
+  AnyArgument,
   AssertCall,
   ASTNode,
   ReferenceKind,
@@ -187,6 +190,15 @@ function temporalName(t: IECType): string | undefined {
 }
 
 /** The long form of an instant or duration type (DT → LDT); itself when long. */
+/** How an argument an ANY input does not take is named, by its type kind. */
+const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
+  array: "an ARRAY",
+  struct: "a STRUCT",
+  enum: "an enumeration",
+  reference: "a pointer or reference",
+  functionBlock: "a function block instance",
+};
+
 const LONG_FORM: Record<string, string> = {
   DT: "LDT",
   DATE: "LDATE",
@@ -8227,6 +8239,7 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    if (isAnyArgument(expr)) return this.inferAnyArgument(expr, scope);
     const type = this.inferCallType(expr, scope);
     if (this.refuseTemporalTimeFunction(expr, scope)) return undefined;
     if (this.checkTemporalFunction(expr, scope)) return undefined;
@@ -8234,6 +8247,92 @@ export class TypeChecker {
     if (charType === undefined) return type;
     expr.resolvedType = ELEMENTARY_TYPES[charType]!;
     return expr.resolvedType;
+  }
+
+  /**
+   * The argument of an ANY / ANY_<type> input (any-inputs.ts): typed as the
+   * descriptor `__SYSTEM_ANYTYPE`, its value checked against the generic type
+   * and given its type class. Only a variable is passed, as in TwinCAT: a
+   * constant or an expression is refused in every mode (user 2026-12-08). A
+   * descriptor given to an ANY input is passed on as it is.
+   */
+  private inferAnyArgument(
+    expr: FunctionCallExpression & { anyArgument: AnyArgument },
+    scope: Scope,
+  ): IECType | undefined {
+    const any = expr.anyArgument;
+    const value = expr.arguments[0]!.value;
+    const descriptor = this.resolveNamedType(ANY_TYPE_NAME);
+    expr.resolvedType = descriptor;
+    const valueType = this.resolveExprType(value, scope);
+    const what = `Argument '${any.input}' of '${any.callee}'`;
+    const { startLine, startCol, file } = value.sourceSpan;
+    const inner = unparenthesized(value);
+    const variable =
+      inner.kind === "VariableExpression" &&
+      inner.typedLiteral !== true &&
+      inner.namedBitIndex !== true &&
+      !/^\d+$/.test(inner.fieldAccess[inner.fieldAccess.length - 1] ?? "");
+    if (!variable) {
+      this.addError(
+        `${what} is no variable: an ${any.constraint} input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
+        startLine,
+        startCol,
+        file,
+      );
+      return descriptor;
+    }
+    if (valueType === undefined) return descriptor;
+    if (typeNameUtil(valueType).toUpperCase() === ANY_TYPE_NAME) {
+      if (any.constraint === "ANY") {
+        any.forward = true;
+      } else {
+        this.addError(
+          `${what} is an ANY descriptor, whose type is known only when the program runs: pass it to an input of type ANY`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+      return descriptor;
+    }
+    if (valueType.typeKind !== "elementary") {
+      const kind = ANY_ARGUMENT_KINDS[valueType.typeKind] ?? valueType.typeKind;
+      this.addError(
+        `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
+        startLine,
+        startCol,
+        file,
+      );
+      return descriptor;
+    }
+    const base = this.subrangeBase(
+      this.aliasBase((valueType as ElementaryType).name),
+    );
+    const typeClass = typeClassOf(base);
+    if (typeClass === undefined) {
+      const char = ["CHAR", "WCHAR"].includes(base.toUpperCase());
+      this.addError(
+        char
+          ? `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`
+          : `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
+        startLine,
+        startCol,
+        file,
+      );
+      return descriptor;
+    }
+    if (!matchesConstraint(base, any.constraint as TypeConstraint)) {
+      this.addError(
+        `${what} expects ${any.constraint}, got ${base}`,
+        startLine,
+        startCol,
+        file,
+      );
+      return descriptor;
+    }
+    any.typeClass = typeClass;
+    return descriptor;
   }
 
   private inferCallType(
@@ -13690,6 +13789,44 @@ export class TypeChecker {
     return resolveAccessType(declared, target, this.accessLookup);
   }
 
+  /**
+   * `p := v.pvalue` of a `__SYSTEM.AnyType` `v` (an ANY input) into any
+   * POINTER TO: the descriptor's address is the value's, of whatever type its
+   * type class names, so it is not checked as a POINTER TO BYTE.
+   */
+  private isDescriptorAddressStore(
+    target: Expression,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const v = unparenthesized(value);
+    if (
+      v.kind !== "VariableExpression" ||
+      v.fieldAccess.length !== 1 ||
+      v.subscripts.length > 0 ||
+      v.isDereference ||
+      v.fieldAccess[0]!.toUpperCase() !== "PVALUE"
+    ) {
+      return false;
+    }
+    const sym = scope.lookup(v.name);
+    const declared =
+      sym?.kind === "variable"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    if (
+      declared?.name.toUpperCase() !== ANY_TYPE_NAME ||
+      declared.referenceKind !== "none"
+    ) {
+      return false;
+    }
+    const accessed = this.accessedType(target, scope);
+    return (
+      accessed?.referenceKind === "pointer_to" &&
+      (accessed.referenceChain?.length ?? 1) === 1
+    );
+  }
+
   /** `p^`, `s.p^`, `p^.x`: a store that reaches through a dereference. */
   private reachesThroughDereference(target: Expression): boolean {
     return (
@@ -15024,12 +15161,14 @@ export class TypeChecker {
         if (reached !== undefined) {
           this.dereferencedStores.set(stmt.value, reached);
         }
-        this.validateAssignment(
-          targetType,
-          valueType ?? reached,
-          stmt.target,
-          stmt.value,
-        );
+        if (!this.isDescriptorAddressStore(stmt.target, stmt.value, scope)) {
+          this.validateAssignment(
+            targetType,
+            valueType ?? reached,
+            stmt.target,
+            stmt.value,
+          );
+        }
         if (reached !== undefined) {
           this.softenDereferencedStore(errorsBefore, targetType, reached);
           // What it keeps an error stays one (softenTypedDereferences)
