@@ -4,7 +4,8 @@
  * libraries, in a plain and a test build. With it, a program may need one
  * library's declaration of the name; a test build, which emits every chunk,
  * keeps the one the program needs (else the first loaded) and leaves out the
- * other with the chunks depending on it.
+ * other with the chunks depending on it. A program needing both gets the
+ * second one renamed (item 92, clash-renames.ts).
  */
 import { describe, it, expect } from "vitest";
 import * as fs from "fs";
@@ -136,17 +137,17 @@ describe("two libraries declaring one name, library_namespaces on", () => {
     }
   });
 
-  it("refuses a program needing both, in a plain and a test build", () => {
+  it("builds a program needing both, in a plain and a test build: lib_b's is renamed (item 92)", () => {
     for (const isTestBuild of [false, true]) {
       const r = compile(program("r := lib_a.FA(1) + lib_b.FB_USE(3);"), {
         libraries: [A, B],
         isTestBuild,
         ...ON,
       });
-      expect(messages(r)).toEqual([
-        "'FB_S' is declared by the libraries 'lib_a' and 'lib_b', and this program needs " +
-          "each one's: they cannot share one C++ name",
-      ]);
+      expect(messages(r)).toEqual([]);
+      expect(emittedFbS(r)).toEqual({ classes: 1, libB: true, fa: true });
+      expect(r.headerCode).toMatch(/class FB_S__LIB_B\s*\{/);
+      expect(r.cppCode).toMatch(/FB_S__LIB_B S;|FB_S__LIB_B S\b/);
     }
   });
 
