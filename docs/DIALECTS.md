@@ -1055,14 +1055,19 @@ END_FUNCTION
   and CODESYS. A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
   `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
   variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
-  as in TwinCAT`. A PROPERTY (`F(fb.P)`), read through its getter, is no variable either.
+  as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO` or a pointer, and of a library FB),
+  read through its getter, is no variable either.
 - A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
-  a `VAR_GLOBAL CONSTANT` (also through `VAR_EXTERNAL CONSTANT`), a library's constant and an enumeration
-  value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
+  a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL`, with or without `CONSTANT`), a library's constant
+  and an enumeration value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
   through which the callee can write; a constant is refused`).
 - The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
-  `FUNCTION F_Self : REAL` is `TYPE_REAL`). An argument whose type is not known is an error, never a
-  descriptor of no class.
+  `FUNCTION F_Self : REAL` is `TYPE_REAL`), also through a member, an element or a dereference (`F(F_S.a)`,
+  `F(F_P^)`); a pointer or ARRAY result itself is refused as such. An argument whose type is not known is an
+  error, never a descriptor of no class; an undeclared name or a variable of an undefined type gets only the
+  analyzer's error.
+- Not refused: the target of a pointer to a constant (`p := ADR(kc); F(p^)`), since `ADR` of a constant is
+  accepted.
 - A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of
   FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT, VAR_IN_OUT or local, a
   FUNCTION's result, a `POINTER TO ANY`, a STRUCT field, a global, and every input of a FUNCTION_BLOCK, a

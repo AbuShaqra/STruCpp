@@ -8278,7 +8278,7 @@ export class TypeChecker {
       return descriptor;
     };
     // A PROPERTY is read through its getter: a value, not the variable
-    if (!variable || this.namesProperty(inner, scope)) {
+    if (!variable || this.namesProperty(inner, scope, true)) {
       return fail(
         `${what} is no variable: an ${any.constraint} input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
       );
@@ -8290,19 +8290,37 @@ export class TypeChecker {
         `${what} is ${constant}: an ${any.constraint} input passes the address of a variable, through which the callee can write; a constant is refused`,
       );
     }
-    // The FUNCTION or METHOD result itself, by its declared type
-    const resultType =
-      valueType === undefined && !this.hasMemberAccess(inner)
+    const notElementary = (kind: string): IECType =>
+      fail(
+        `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
+      );
+    let argumentType = valueType;
+    // The FUNCTION or METHOD result itself (`F_S.a`, `F_P^`), by its declared type
+    const result =
+      argumentType === undefined &&
+      scope.lookup(inner.name)?.kind !== "variable"
         ? this.resultVariableType(inner.name)
         : undefined;
-    const argumentType =
-      valueType ??
-      (resultType !== undefined &&
-      (resultType.referenceKind ?? "none") === "none" &&
-      resultType.arrayDimensions === undefined
-        ? this.resolveNamedType(resultType.name)
-        : undefined);
+    const access =
+      result !== undefined
+        ? resolveAccessType(result, inner, this.accessLookup)
+        : undefined;
+    if (access !== undefined) {
+      const levels =
+        access.referenceChain ??
+        ((access.referenceKind ?? "none") === "none"
+          ? []
+          : [access.referenceKind]);
+      const chain = levels[0] === "reference_to" ? levels.slice(1) : levels;
+      if (chain.length > 0) return notElementary(ANY_ARGUMENT_KINDS.reference!);
+      if (access.arrayDimensions !== undefined) {
+        return notElementary(ANY_ARGUMENT_KINDS.array!);
+      }
+      argumentType = this.resolveNamedType(access.name);
+    }
     if (argumentType === undefined) {
+      // An undeclared name or an undefined type is reported by the analyzer
+      if (this.unresolvedElsewhere(inner, scope)) return descriptor;
       return fail(
         `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
       );
@@ -8321,20 +8339,18 @@ export class TypeChecker {
       return descriptor;
     }
     if (argumentType.typeKind !== "elementary") {
-      const kind =
-        ANY_ARGUMENT_KINDS[argumentType.typeKind] ?? argumentType.typeKind;
-      this.addError(
-        `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
-        startLine,
-        startCol,
-        file,
+      return notElementary(
+        ANY_ARGUMENT_KINDS[argumentType.typeKind] ?? argumentType.typeKind,
       );
-      return descriptor;
     }
     const base = this.subrangeBase(
       this.aliasBase((argumentType as ElementaryType).name),
     );
     const typeClass = typeClassOf(base);
+    // A type the analyzer refused (`x : NoSuch`) adds no error of its own
+    if (typeClass === undefined && this.unresolvedElsewhere(inner, scope)) {
+      return descriptor;
+    }
     if (typeClass === undefined) {
       const char = ["CHAR", "WCHAR"].includes(base.toUpperCase());
       this.addError(
@@ -8370,12 +8386,17 @@ export class TypeChecker {
     scope: Scope,
   ): string | undefined {
     const sym = scope.lookup(expr.name);
-    if (
-      sym?.kind === "constant" ||
-      (sym?.kind === "variable" &&
-        (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
-          true)
-    ) {
+    const constant = (s: typeof sym): boolean =>
+      s?.kind === "constant" ||
+      (s?.kind === "variable" &&
+        (s.declaration as VarDeclaration | undefined)?.libraryConstant ===
+          true);
+    // A VAR_EXTERNAL is the global it names, CONSTANT or not
+    const external =
+      sym?.kind === "variable" && sym.isExternal
+        ? this.symbolTables.globalScope.lookup(expr.name)
+        : undefined;
+    if (constant(sym) || constant(external)) {
       return `the constant '${expr.name.toUpperCase()}'`;
     }
     const enumValue =
@@ -8390,6 +8411,48 @@ export class TypeChecker {
     if (!enumValue) return undefined;
     const spelled = [expr.name, ...expr.fieldAccess].join(".");
     return `the enumeration value '${spelled.toUpperCase()}'`;
+  }
+
+  /**
+   * Whether the analyzer already refused the root of a variable path: an
+   * undeclared name, or a variable of an undefined type. The checker adds no
+   * error of its own for it.
+   */
+  private unresolvedElsewhere(expr: VariableExpression, scope: Scope): boolean {
+    const root = expr.name.toUpperCase();
+    if (root === "THIS" || root === "SUPER") return false;
+    const sym = scope.lookup(expr.name);
+    const result =
+      sym?.kind === "variable" ? undefined : this.resultVariableType(expr.name);
+    if (result !== undefined) return this.typeNameUnknown(result.name);
+    if (sym === undefined) {
+      return (
+        !this.isEnumValueName(expr.name) &&
+        this.symbolTables.lookupType(expr.name) === undefined
+      );
+    }
+    if (sym.kind !== "variable") return false;
+    const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+    return (
+      declared !== undefined &&
+      declared.arrayDimensions === undefined &&
+      this.typeNameUnknown(declared.name)
+    );
+  }
+
+  /** Whether no elementary type, TYPE, FB or INTERFACE has the name (the analyzer reports it). */
+  private typeNameUnknown(name: string): boolean {
+    const upper = name.toUpperCase();
+    const named = (d: { name: string }): boolean =>
+      d.name.toUpperCase() === upper;
+    return (
+      ELEMENTARY_TYPES[upper] === undefined &&
+      this.symbolTables.lookupType(upper) === undefined &&
+      this.symbolTables.lookupFunctionBlock(upper) === undefined &&
+      !(this.ast?.types.some(named) ?? false) &&
+      !(this.ast?.functionBlocks.some(named) ?? false) &&
+      !(this.ast?.interfaces.some(named) ?? false)
+    );
   }
 
   private inferCallType(
@@ -15765,7 +15828,11 @@ export class TypeChecker {
    * Whether a variable path ends at a PROPERTY of an FB of this compile: the
    * enclosing FB's by its bare name or through THIS^/SUPER^, or a member's.
    */
-  private namesProperty(expr: VariableExpression, scope: Scope): boolean {
+  private namesProperty(
+    expr: VariableExpression,
+    scope: Scope,
+    anyOwner = false,
+  ): boolean {
     const steps: AccessStep[] = expr.accessChain ?? [
       ...(expr.subscripts.length > 0
         ? [{ kind: "subscript" as const, indices: expr.subscripts }]
@@ -15811,17 +15878,45 @@ export class TypeChecker {
       { ...expr, accessChain: steps.slice(0, -1) },
       this.aliasedMemberLookup,
     );
+    // `anyOwner`: also through a REFERENCE TO the FB, and of a library FB
+    const ownerKind = owner?.referenceKind ?? "none";
     if (
       owner === undefined ||
       owner.arrayDimensions !== undefined ||
-      (owner.referenceKind ?? "none") !== "none"
+      (owner.referenceChain?.length ?? 0) > 1 ||
+      (ownerKind !== "none" && !(anyOwner && ownerKind === "reference_to"))
     ) {
       return false;
     }
     return (
       this.lookupMember(owner.name, last.name) === undefined &&
-      this.fbPropertyType(owner.name, last.name) !== undefined
+      (this.fbPropertyType(owner.name, last.name) !== undefined ||
+        (anyOwner && this.libraryFbHasProperty(owner.name, last.name)))
     );
+  }
+
+  /** Whether a library FB, or a library base of it, declares the PROPERTY `name`. */
+  private libraryFbHasProperty(fbName: string, name: string): boolean {
+    const upper = name.toUpperCase();
+    const seen = new Set<string>();
+    let fb = this.symbolTables.lookupFunctionBlock(
+      (this.ast && undeclaredFbAncestor(fbName, this.ast)) ?? fbName,
+    );
+    while (fb !== undefined && !seen.has(fb.name.toUpperCase())) {
+      seen.add(fb.name.toUpperCase());
+      if (fb.libraryName === undefined) return false;
+      if (
+        fb.declaration.properties.some((p) => p.name.toUpperCase() === upper)
+      ) {
+        return true;
+      }
+      const base = fb.declaration.extends;
+      fb =
+        base !== undefined
+          ? this.symbolTables.lookupFunctionBlock(base)
+          : undefined;
+    }
+    return false;
   }
 
   /** Integer powers reportZeroToNegativePower has seen (a value is marked by two routes). */

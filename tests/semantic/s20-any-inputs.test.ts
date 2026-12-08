@@ -206,15 +206,106 @@ END_PROGRAM`,
     ]);
   });
 
-  it("types a FUNCTION's own result, and refuses a name of no known type", () => {
-    const r = messages(`${FUNCTIONS}FUNCTION F_Self : REAL
+  it("types a FUNCTION's own result through members, elements and a dereference", () => {
+    const r =
+      messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; b : ARRAY[0..1] OF INT; END_STRUCT END_TYPE
+FUNCTION F_Self : REAL
 VAR k : DINT; END_VAR
 k := F_Any(F_Self);
-k := F_Any(nosuch);
+END_FUNCTION
+FUNCTION F_S : S2
+VAR k : DINT; END_VAR
+k := F_Any(F_S.a);
+k := F_Any(F_S.b[1]);
+k := F_Any(F_S.b);
+END_FUNCTION
+FUNCTION F_P : POINTER TO INT
+VAR k : DINT; END_VAR
+k := F_Any(F_P^);
+k := F_Any(F_P);
 END_FUNCTION`);
     expect(r.errors).toEqual([
-      "30:12 Argument 'v' of 'F_Any': the type of 'NOSUCH' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given",
-      "30:12 Undeclared variable 'nosuch'",
+      "36:12 Argument 'v' of 'F_Any' is an ARRAY: an ANY input takes an elementary value here",
+      "41:12 Argument 'v' of 'F_Any' is a pointer or reference: an ANY input takes an elementary value here",
+    ]);
+  });
+
+  it("adds no error to an undeclared name or a variable of an undefined type", () => {
+    const r = messages(
+      program(
+        `k := F_Any(nosuch);
+k := F_Any(x);`,
+        "x : NoSuch;\n",
+      ),
+    );
+    expect(r.errors).toEqual([
+      "33:5 Undefined type 'NoSuch' in PROGRAM 'Main'",
+      "35:12 Undeclared variable 'nosuch'",
+    ]);
+  });
+
+  it("refuses a VAR_EXTERNAL without CONSTANT bound to a CONSTANT global", () => {
+    // `gc := 3` through such an external is accepted too: a separate, older bug
+    const r = messages(`${FUNCTIONS}VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION_BLOCK FB
+VAR_EXTERNAL gc : INT; END_VAR
+VAR k : DINT; END_VAR
+k := F_Any(gc);
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([
+      "31:12 Argument 'v' of 'F_Any' is the constant 'gc': an ANY input passes the address of a variable, through which the callee can write; a constant is refused",
+    ]);
+  });
+
+  it("refuses a PROPERTY through a REFERENCE TO, a POINTER TO, an element and a member", () => {
+    const r = messages(`${FUNCTIONS}FUNCTION_BLOCK FB
+VAR x : INT; END_VAR
+PROPERTY P : INT
+GET P := x; END_GET
+SET x := P; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+TYPE SW : STRUCT f : FB; END_STRUCT END_TYPE
+PROGRAM Main
+VAR k : DINT; pfb : POINTER TO FB; rfb : REFERENCE TO FB; afb : ARRAY[1..2] OF FB; sw : SW; END_VAR
+k := F_Any(pfb^.P);
+k := F_Any(rfb.P);
+k := F_Any(afb[1].P);
+k := F_Any(sw.f.P);
+END_PROGRAM`);
+    expect(r.errors).toEqual(
+      ["37:12", "38:12", "39:12", "40:12"].map(
+        (at) =>
+          `${at} Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`,
+      ),
+    );
+  });
+
+  it("refuses a PROPERTY of a library FB", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LFB
+VAR x : INT; END_VAR
+PROPERTY LP : INT
+GET LP := x; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK`,
+          fileName: "p.st",
+        },
+      ],
+      { name: "prop-lib", version: "1.0.0", namespace: "prop_lib" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `${FUNCTIONS}PROGRAM Main
+VAR k : DINT; fb : LFB; END_VAR
+k := F_Any(fb.LP);
+END_PROGRAM`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
+      "29:12 Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
     ]);
   });
 

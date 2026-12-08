@@ -59,7 +59,7 @@ describe("S20 item 93: ANY inputs in C++", () => {
     expect(result.cppCode).toContain("F_NUM_result = F_ANY(N);");
   });
 
-  it("gives a FUNCTION's or METHOD's own result its type class", () => {
+  it("gives a FUNCTION's or METHOD's own result, and a member or dereference of it, its type class", () => {
     const own = compile(`FUNCTION W : DWORD
 VAR_INPUT v : ANY; END_VAR
 W := TO_DWORD(v.typeclass);
@@ -73,6 +73,15 @@ END_FUNCTION_BLOCK
 FUNCTION F_Self : REAL
 VAR x : DWORD; END_VAR
 x := W(F_Self);
+END_FUNCTION
+TYPE S2 : STRUCT a : INT; END_STRUCT END_TYPE
+FUNCTION F_S : S2
+VAR y : DWORD; END_VAR
+y := W(F_S.a);
+END_FUNCTION
+FUNCTION F_P : POINTER TO LREAL
+VAR z : DWORD; END_VAR
+z := W(F_P^);
 END_FUNCTION`);
     expect(own.errors).toEqual([]);
     expect(own.cppCode).toContain(
@@ -80,6 +89,12 @@ END_FUNCTION`);
     );
     expect(own.cppCode).toContain(
       "X = W(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_REAL, F_SELF_result));",
+    );
+    expect(own.cppCode).toContain(
+      "Y = W(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, F_S_result.A));",
+    );
+    expect(own.cppCode).toMatch(
+      /Z = W\(strucpp::iec_any\(__SYSTEM_TYPE_CLASS::TYPE_LREAL, \(\*.*F_P_result.*\)\)\);/,
     );
     expect(own.cppCode).not.toContain("TYPE_NONE");
   });
