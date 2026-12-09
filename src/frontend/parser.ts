@@ -1637,8 +1637,9 @@ export class STParser extends CstParser {
         return false;
       }
       if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
-        // A prefix: only where a value is due, and never twice in a row.
-        if (!needValue || previousPrefix === t) return false;
+        // A prefix: only where a value is due, and never right after another
+        // prefix (the expression grammar has no `- -x`, `NOT NOT x` or `-NOT x`).
+        if (!needValue || previousPrefix !== undefined) return false;
         previousPrefix = t;
         continue;
       } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {

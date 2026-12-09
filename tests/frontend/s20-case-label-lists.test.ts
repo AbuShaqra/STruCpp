@@ -111,6 +111,10 @@ END_CASE`,
     ["a run of NOT", Array.from({ length: 2000 }, () => "NOT").join(" ")],
     ["two binary operators", "AND OR"],
     [
+      "alternating prefixes",
+      Array.from({ length: 1000 }, () => "- NOT").join(" ") + " 1",
+    ],
+    [
       "operator keywords only",
       Array.from({ length: 50 }, () => "AND OR XOR MOD").join(" "),
     ],
