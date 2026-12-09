@@ -441,7 +441,11 @@ This file is the summary; that file is the detail.
     (`iec_ref`, was `iec_ref_read`, a copy: writes lost; FUNCTION path too, pre-existing since #434). The
     `__SYSTEM_TYPE_CLASS` values are qualified-only (the TYPE carries `inline.owner = "__SYSTEM"`, which every
     global enum-member table skips): a source enum with `TYPE_BOOL`/`TYPE_INT` was "Ambiguous enum member"
-    beside any ANY input (FUNCTION too, since #434) and, after the first review, beside any such library. Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    beside any ANY input (FUNCTION too, since #434) and, after the first review, beside any such library.
+    Review 3: a `--test` file now lowers `__SYSTEM.TYPE_CLASS[.#]M` and `__SYSTEM.TYPE_CLASS` / `AnyType` types
+    as the sources do (`lowerTestFileSystemNames`, called from `analyzeTestFile` when the sources declare the
+    descriptor); and `isCaseLabelStart` (parser.ts) scans to the label's colon with no 8-token cap, so
+    `MyE.A1, MyE.B1, MyE.C1:` and qualified TYPE_CLASS label lists parse (pre-existing for user enums). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file's call (as item 93); a message names a library input or method as the manifest spells it

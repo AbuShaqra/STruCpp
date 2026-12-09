@@ -538,6 +538,38 @@ export function lowerAnyInputs(
   return errors;
 }
 
+/**
+ * `__SYSTEM.AnyType`, `__SYSTEM.TYPE_CLASS` and `__SYSTEM.TYPE_CLASS.M` (or
+ * `#M`) in a `--test` file, lowered as in the sources. Only when the sources
+ * declare the two TYPEs (`declared`), which a test file cannot add.
+ */
+export function lowerTestFileSystemNames(
+  testFile: object,
+  declared: boolean,
+): void {
+  if (!declared) return;
+  const seen = new Set<object>();
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    const kind = (node as { kind?: unknown }).kind;
+    if (kind === "TypeReference") {
+      const type = node as TypeReference;
+      type.name = systemTypeNamed(type.name) ?? type.name;
+      const element = systemTypeNamed(type.elementTypeName);
+      if (element !== undefined) type.elementTypeName = element;
+    } else if (kind === "VariableExpression") {
+      lowerTypeClassValue(node as VariableExpression);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  visit(testFile);
+}
+
 /** The iec-3 refusal of a generic type written in a user POU. */
 function iec3Message(name: string, what: string): string {
   return `Generic type '${name}' in ${what} is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`;

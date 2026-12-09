@@ -52,7 +52,12 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
-import { ANY_ARGUMENT_CALL, SYSTEM_TYPES_FILE } from "./any-inputs.js";
+import {
+  ANY_ARGUMENT_CALL,
+  ANY_TYPE_NAME,
+  SYSTEM_TYPES_FILE,
+  lowerTestFileSystemNames,
+} from "./any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
@@ -8992,6 +8997,10 @@ export class SemanticAnalyzer {
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.errors = [];
     this.warnings = [];
+    lowerTestFileSystemNames(
+      testFile,
+      sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
+    );
     this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
     this.testFileSource =

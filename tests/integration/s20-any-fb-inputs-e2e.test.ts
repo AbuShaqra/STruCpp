@@ -259,6 +259,41 @@ int main() {
 }
 `;
 
+// CASE label lists longer than eight tokens (review of item 95: they did not parse)
+const LABEL_LISTS = `
+TYPE MyE : (A1, B1, C1, D1); END_TYPE
+FUNCTION F_Class : DINT
+VAR_INPUT v : ANY; END_VAR
+CASE v.typeclass OF
+  __SYSTEM.TYPE_CLASS.TYPE_INT, __SYSTEM.TYPE_CLASS.TYPE_DINT: F_Class := 1;
+  __SYSTEM.TYPE_CLASS.TYPE_REAL, __SYSTEM.TYPE_CLASS.TYPE_LREAL: F_Class := 2;
+ELSE
+  F_Class := 3;
+END_CASE
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; l : LREAL; b : BOOL; e : MyE := MyE.C1; o1, o2, o3, o4 : DINT; END_VAR
+o1 := F_Class(i);
+o2 := F_Class(l);
+o3 := F_Class(b);
+CASE e OF
+  MyE.A1, MyE.B1, MyE.C1: o4 := 10;
+  MyE.D1: o4 := 20;
+END_CASE
+END_PROGRAM
+`;
+
+const LABEL_LISTS_MAIN = `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.O1.get() << " " << p.O2.get() << " " << p.O3.get() << " "
+              << p.O4.get() << std::endl;
+    return 0;
+}
+`;
+
 describe.skipIf(!hasGpp)(
   "S20 item 95: ANY inputs of FBs and METHODs, built and run",
   () => {
@@ -380,6 +415,21 @@ describe.skipIf(!hasGpp)(
       });
       console.log(`ANY of a REFERENCE TO: ${stdout}`);
       expect(stdout).toBe("77 4 99");
+    });
+
+    it("runs CASE label lists of TYPE_CLASS values and of enumeration values", () => {
+      const result = compile(LABEL_LISTS, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_any_fb_inputs_label_lists",
+        mainCode: LABEL_LISTS_MAIN,
+      });
+      console.log(`CASE label lists: ${stdout}`);
+      expect(stdout).toBe("1 2 3 10");
     });
   },
 );

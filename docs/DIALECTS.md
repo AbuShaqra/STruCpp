@@ -1109,7 +1109,9 @@ END_FUNCTION
   `n + 1` for a `STRING(n)`). `pvalue` may be stored into a `POINTER TO` of any type (`ps := v.pvalue` with
   `ps : POINTER TO STRING`). A write through it changes the argument.
 - `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`) only: a
-  bare `TYPE_INT` is not its value, so a value or variable of the sources of that name keeps it. It has
+  bare `TYPE_INT` is not its value, so a value or variable of the sources of that name keeps it. A `--test`
+  file writes the type and its values the same way (`__SYSTEM.TYPE_CLASS.TYPE_INT`, `__SYSTEM.TYPE_CLASS#TYPE_INT`)
+  when the sources have an ANY input. It has
   CODESYS's values: `TYPE_BOOL` 0, `TYPE_BIT` 1, `TYPE_BYTE` 2, `TYPE_WORD` 3, `TYPE_DWORD` 4, `TYPE_LWORD`
   5, `TYPE_SINT` 6, `TYPE_INT` 7, `TYPE_DINT` 8, `TYPE_LINT` 9, `TYPE_USINT` 10, `TYPE_UINT` 11,
   `TYPE_UDINT` 12, `TYPE_ULINT` 13, `TYPE_REAL` 14, `TYPE_LREAL` 15, `TYPE_STRING` 16, `TYPE_WSTRING` 17,
