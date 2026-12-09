@@ -492,8 +492,18 @@ This file is the summary; that file is the detail.
     nested and named array elements, stops at a dereference after the constant (`THIS^.kp^`); a VAR_INPUT
     CONSTANT counts only as the own instance's (THIS^/SUPER^) or a PROGRAM's (`ConstantSymbol.isInput`), so
     `inner.ic := 3` is accepted again; calls resolve the whole path (`THIS^.kd()`, `pr.kc()`); a test file
-    follows FB internals. Checks on `960deed`: 443 targeted test files 7281 passed (batches of 8), tsc clean, lint
-    0 errors/522 warnings, `.stlib`s byte-identical, corpus 477 keys 0 diffs. Tests `tests/semantic/s20-constant-writes.test.ts` (50),
+    follows FB internals. Review 3 (`055ad94`): calls go through the same member walk (`walkConstantPath`,
+    `constantInstanceAt`), so a call through a constant REF_TO/POINTER TO/REFERENCE TO is accepted again
+    (`r^(i := 1)`, `r.M()`) and a call or method call of a constant FB reached by subscript, dereference, STRUCT,
+    SUPER^ or THIS^ (`gs[1].kc()`, `ps^.fa[1].kc()`, `ks.c()`, `SUPER^.kb.M()`) is refused, also in test files;
+    an inline `ARRAY OF POINTER TO` keeps its pointer level (`aps[1]^.fa[0].kf := 3` refused). Review 4
+    (`e508cfb`): a REFERENCE TO member or field clears the constant, a call resolves to the longest prefix naming
+    an FB instance (`fbInstanceAt`), and another FB's VAR_INPUT/OUTPUT/IN_OUT resolve in the walk, so `kh.rc()`,
+    `ks.rc.M()` are accepted again (as on development). Review 5 (`32f8226`, review 6 approved it): `REF=` to a constant REFERENCE TO,
+    or to one inside a constant (`kr`, `kh.rc`, `ks.rc`, `THIS^.kh.rc`), is refused (`constantReboundAt`; it changed
+    the constant, or failed g++). Checks on `32f8226`: 269 targeted test files 5397 passed (batches of 8; 443
+    files 7288 passed on `055ad94`), tsc clean, lint 0 errors/522 warnings, format clean, `.stlib`s byte-identical,
+    corpus 477 keys 0 diffs. Tests `tests/semantic/s20-constant-writes.test.ts` (62),
     `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
     (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
     acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
@@ -501,8 +511,17 @@ This file is the summary; that file is the detail.
     outright ("has no matching VAR_GLOBAL declaration"), as before; METHOD/PROPERTY/ACTION cannot declare
     VAR_EXTERNAL (grammar); a `THIS^.k`/`SUPER^.k` message names it upper-cased (`'THIS^.KC'`: FB member
     declarations are stored upper-cased); `kp^ := 1` of a `VAR CONSTANT kp : POINTER TO INT` is refused (older,
-    unrelated); a `--test` file's own `VAR CONSTANT` is a plain variable; in a METHOD, a PROPERTY named like a
-    global constant is taken for the constant (`Inc(P)` refused on development already).
+    unrelated); a `--test` file's own `VAR CONSTANT` is a plain variable (the test parser drops CONSTANT); in a METHOD, a PROPERTY named like a
+    global constant is taken for the constant (`Inc(P)` refused on development already); review 3 follow-ups: a library FB's
+    VAR CONSTANT is no constant in a derived FB (archive has no read-only flag), a PROPERTY returning a pointer is
+    not followed (`THIS^.PG^.kf := 3`), `pr(ic := 11)` on a PROGRAM's VAR_INPUT CONSTANT is accepted (g++ fails),
+    `itf.kf` is not checked, message path case is mixed; `THIS^.gs[1].kc(i := 3)` parses as `THIS.GS(...)` and drops
+    `[1].kc` (parser, on development too); review 4 follow-ups: `ks.rc.i := 5` stays refused by the root check
+    (as development), g++ fails on `THIS^.c(i := 2)`/`cs[0](...)` in a METHOD and a test file's call into an FB's
+    internal FB (development too), parse gaps `kps^.fa[1]()`, `kh.pc^()`, `SUPER^.cb[1].M()`; review 5: a call through a VAR_IN_OUT FB member of a
+    constant (`kb.bio()`) is refused, whether VAR_IN_OUT counts like REFERENCE TO is open. Review 6: `kh.rk REF= y` of a
+    constant instance's VAR_INPUT CONSTANT reference is accepted (g++ refuses; `visible` in `walkConstantPath` counts
+    only "variable" members); `r REF= kh.rc` is refused on the source side, as on development.
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
