@@ -202,7 +202,9 @@ END_PROGRAM
     ).toEqual(["13", "23", "12", "1"]);
   });
 
-  it("takes ADR of constants for reading, as on development (recheck 4)", () => {
+  // Recheck 4 accepted these reads; S20 item 96 refuses ADR of a constant
+  // in every form (user ruling, 2026-12-09)
+  it("refuses ADR of constants, also for reading (S20 item 96)", () => {
     const src = `TYPE ST_E : STRUCT a : INT; b : INT; END_STRUCT; END_TYPE
 VAR_GLOBAL CONSTANT
   tab : ARRAY[0..1] OF ST_E := [(a := 10, b := 11), (a := 20, b := 21)];
@@ -210,8 +212,6 @@ END_VAR
 FUNCTION_BLOCK FB_K
 VAR CONSTANT kk : INT := 4; END_VAR
 VAR pk : POINTER TO INT := ADR(kk); END_VAR
-VAR_OUTPUT o : INT; END_VAR
-o := pk^;
 END_FUNCTION_BLOCK
 PROGRAM MAIN
 VAR CONSTANT
@@ -224,36 +224,46 @@ VAR
   pt : POINTER TO ST_E;
   copy : ARRAY[0..2] OF INT;
   n : ULINT;
-  fb : FB_K;
-  o1, o2, o3, o4 : INT;
 END_VAR
 pe := ADR(arr[1]);
 pt := ADR(tab[1]);
 n := MEMCPY(ADR(copy), ADR(arr), SIZEOF(arr));
-fb();
-o1 := p^;
-o2 := pe^;
-o3 := pt^.b;
-o4 := copy[2] + fb.o;
 END_PROGRAM
 `;
     const r = compile(src, {
       headerFileName: "generated.hpp",
       features: ["+pointer_to"],
     });
-    expect(r.errors).toEqual([]);
+    const msg = (line: number, col: number, k: string): string =>
+      `${line}:${col}: ADR() cannot take the constant '${k}': a write through the address would change it`;
     expect(
-      compileAndRunStandalone({
-        tempDir,
-        pchPath,
-        headerCode: r.headerCode,
-        cppCode: r.cppCode,
-        testName: "cfgrev_adr_const",
-        mainCode: `#include <iostream>\nint main() {\n using namespace strucpp;\n Program_MAIN m; m.run();\n ${["m.O1.get()", "m.O2.get()", "m.O3.get()", "m.O4.get()"].map(p).join(" ")}\n return 0;\n}\n`,
-      })
-        .trim()
-        .split(/\s+/),
-    ).toEqual(["3", "6", "21", "11"]);
+      r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`).sort(),
+    ).toEqual([
+      msg(15, 29, "k"),
+      msg(21, 11, "arr"),
+      msg(22, 11, "tab"),
+      msg(23, 28, "arr"),
+      msg(7, 32, "kk"),
+    ]);
+  });
+
+  it("copies a constant array by assignment instead (S20 item 96)", () => {
+    expect(
+      run(
+        `VAR_GLOBAL CONSTANT tab : ARRAY[0..1] OF INT := [10, 20]; END_VAR
+PROGRAM MAIN
+VAR CONSTANT arr : ARRAY[0..2] OF INT := [5, 6, 7]; END_VAR
+VAR copy : ARRAY[0..2] OF INT; t : ARRAY[0..1] OF INT; o1, o2 : INT; END_VAR
+copy := arr;
+t := tab;
+o1 := copy[0] + copy[1] + copy[2];
+o2 := t[1];
+END_PROGRAM
+`,
+        "cfgrev_const_copy",
+        `Program_MAIN m; m.run(); ${["m.O1.get()", "m.O2.get()"].map(p).join(" ")}`,
+      ),
+    ).toEqual(["18", "20"]);
   });
 
   it("reads an FB's VAR_EXTERNAL in its initial values (recheck #2)", () => {
