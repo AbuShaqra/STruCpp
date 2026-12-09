@@ -453,7 +453,12 @@ This file is the summary; that file is the detail.
     call reached g++). The CASE label scan also stops at two adjacent operands (`2: k k k ...` gave one error
     per token since the cap went; now 4, the first at the stray `k`). `__SYSTEM.TYPE_CLASS` / `AnyType` in a test
     file whose sources use no ANY input says so (`lowerTestFileSystemNames` returns the errors and they replace
-    the "Undefined type" / "Undeclared variable" at the same place). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    the "Undefined type" / "Undeclared variable" at the same place). Review 5: `checkTestCallArguments` checks
+    the other arguments of such a call again (review 4 skipped them all: `f(n := 'abc')` passed); an FB's
+    positional call skips its VAR_OUTPUTs in the refusal (`f2(i)`); an FB in a STRUCT field, a library FUNCTION
+    (its descriptor-typed parameter) and a METHOD of an `EXTENDS`ed INTERFACE are refused too; the `#` spelling
+    `__SYSTEM_TYPE_CLASS#M` gets the message, reworded to "only when the sources use __SYSTEM types". Not reached:
+    `f.Self().M(i)` (an older error first) and `tl.LF(i)` (a namespace in a test file, pre-existing). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/semantic/s20-any-test-file-refusals.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a

@@ -7,6 +7,8 @@
  * METHOD, and a store into such an input, is refused with one message
  * instead of failing the C++ build. The callee is resolved through the
  * symbol tables (and the sources' INTERFACEs); one not resolved is left.
+ * A library FUNCTION's generic input is its parameter typed as the
+ * descriptor (library-loader.ts records no `anyConstraint` there).
  */
 
 import type {
@@ -17,6 +19,7 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   MethodDeclaration,
+  TypeDeclaration,
   TypeReference,
   VarBlock,
   VariableExpression,
@@ -29,11 +32,17 @@ import type {
   Scope,
 } from "./symbol-table.js";
 import { walkAST } from "../ast-utils.js";
+import { ANY_TYPE_NAME } from "./any-inputs.js";
 
-/** One input of a callee: its name, declared type and place in a positional call. */
+/** One input of a callee (or a member): its name and whether it is generic. */
 interface Input {
   name: string;
-  type: TypeReference;
+  generic: boolean;
+}
+
+/** `name` typed `type`, generic when lowered from ANY / ANY_<type>. */
+function inputOf(name: string, type: TypeReference): Input {
+  return { name, generic: type.anyConstraint !== undefined };
 }
 
 /** The refusal of a value given to the generic input `input` in a test file. */
@@ -41,19 +50,21 @@ export function testAnyInputMessage(input: string): string {
   return `Passing a value to the generic (ANY) input '${input}' is not supported in a test file yet`;
 }
 
-/** The VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT of `blocks`, in call order. */
-function parametersOf(blocks: readonly VarBlock[]): Input[] {
+/**
+ * The VAR_INPUT and VAR_IN_OUT of `blocks`, and the VAR_OUTPUT with
+ * `outputs` (a FUNCTION's or METHOD's positional call counts them, an FB
+ * instance's does not), in call order.
+ */
+function parametersOf(blocks: readonly VarBlock[], outputs: boolean): Input[] {
   return blocks
     .filter(
       (b) =>
         b.blockType === "VAR_INPUT" ||
-        b.blockType === "VAR_OUTPUT" ||
+        (outputs && b.blockType === "VAR_OUTPUT") ||
         b.blockType === "VAR_IN_OUT",
     )
     .flatMap((b) =>
-      b.declarations.flatMap((d) =>
-        d.names.map((name) => ({ name, type: d.type })),
-      ),
+      b.declarations.flatMap((d) => d.names.map((n) => inputOf(n, d.type))),
     );
 }
 
@@ -83,7 +94,23 @@ export function testAnyInputErrors(
       ? sym
       : undefined;
   };
-  const memberOf = (typeName: string, member: string): Input | undefined => {
+  // A member's name and declared type, of a block or a STRUCT
+  const memberOf = (
+    typeName: string,
+    member: string,
+  ): { name: string; type: TypeReference } | undefined => {
+    const struct = pouOf(typeName);
+    const definition =
+      struct?.kind === "type"
+        ? (struct.declaration as TypeDeclaration | undefined)?.definition
+        : undefined;
+    if (definition?.kind === "StructDefinition") {
+      for (const dc of definition.fields) {
+        const name = dc.names.find((n) => upper(n) === upper(member));
+        if (name !== undefined) return { name, type: dc.type };
+      }
+      return undefined;
+    }
     for (
       let t: string | undefined = typeName, d = 0;
       t !== undefined && d < 32;
@@ -115,7 +142,21 @@ export function testAnyInputErrors(
   ): MethodDeclaration | undefined => {
     const itf = ast?.interfaces.find((i) => upper(i.name) === upper(typeName));
     if (itf !== undefined) {
-      return itf.methods.find((m) => upper(m.name) === upper(method));
+      // Its own METHODs, then those of the INTERFACEs it extends
+      const queue = [itf];
+      for (let k = 0; k < queue.length && k < 64; k++) {
+        const hit = queue[k]!.methods.find(
+          (m) => upper(m.name) === upper(method),
+        );
+        if (hit !== undefined) return hit;
+        for (const base of queue[k]!.extends ?? []) {
+          const next = ast?.interfaces.find(
+            (i) => upper(i.name) === upper(base),
+          );
+          if (next !== undefined && !queue.includes(next)) queue.push(next);
+        }
+      }
+      return undefined;
     }
     for (
       let t: string | undefined = typeName, d = 0;
@@ -151,12 +192,12 @@ export function testAnyInputErrors(
     return chain.flatMap((t) => {
       const sym = pouOf(t);
       if (sym?.kind !== "functionBlock") return [];
-      const own = parametersOf(sym.declaration.varBlocks);
+      const own = parametersOf(sym.declaration.varBlocks, false);
       return own.length > 0
         ? own
-        : [...sym.inputs, ...sym.outputs, ...sym.inouts].flatMap((v) =>
+        : [...sym.inputs, ...sym.inouts].flatMap((v) =>
             v.declaration !== undefined
-              ? [{ name: v.name, type: v.declaration.type }]
+              ? [inputOf(v.name, v.declaration.type)]
               : [],
           );
     });
@@ -185,19 +226,24 @@ export function testAnyInputErrors(
     if (path.length === 1) {
       const sym = symbolOf(path[0]!);
       if (sym?.kind === "function") {
-        const own = parametersOf(sym.declaration?.varBlocks ?? []);
+        const own = parametersOf(sym.declaration?.varBlocks ?? [], true);
         if (own.length > 0) return own;
-        return sym.parameters.flatMap((p) =>
-          p.declaration !== undefined
-            ? [{ name: p.name, type: p.declaration.type }]
-            : [],
-        );
+        return sym.parameters.flatMap((p) => {
+          const type = p.declaration?.type;
+          if (type === undefined) return [];
+          const input = inputOf(p.name, type);
+          return [
+            sym.libraryName !== undefined && type.name === ANY_TYPE_NAME
+              ? { ...input, generic: true }
+              : input,
+          ];
+        });
       }
     }
     const owner = path.length > 1 ? typeOf(path.slice(0, -1)) : undefined;
     const method =
       owner !== undefined ? methodOf(owner, path[path.length - 1]!) : undefined;
-    if (method !== undefined) return parametersOf(method.varBlocks);
+    if (method !== undefined) return parametersOf(method.varBlocks, true);
     const instance = typeOf(path);
     return instance !== undefined ? blockInputs(instance) : undefined;
   };
@@ -215,9 +261,7 @@ export function testAnyInputErrors(
     args: readonly Argument[],
     inputs: readonly Input[] | undefined,
   ): void => {
-    if (inputs?.some((i) => i.type.anyConstraint !== undefined) !== true) {
-      return;
-    }
+    if (inputs?.some((i) => i.generic) !== true) return;
     let position = 0;
     for (const arg of args) {
       const argName = arg.name?.toUpperCase();
@@ -227,7 +271,7 @@ export function testAnyInputErrors(
           ? inputs.find((i) => upper(i.name) === argName)
           : inputs[position];
       if (argName === undefined) position++;
-      if (arg.isOutput || input?.type.anyConstraint === undefined) continue;
+      if (arg.isOutput || input?.generic !== true) continue;
       refuse(input.name, arg.value);
     }
   };

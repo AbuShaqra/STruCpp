@@ -1525,7 +1525,7 @@ export class TypeChecker {
       sym?.kind === "variable"
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : undefined;
-    const inputs =
+    const allInputs =
       declared !== undefined
         ? declared.referenceKind === "none" &&
           declared.arrayDimensions === undefined
@@ -1544,13 +1544,13 @@ export class TypeChecker {
     ) {
       this.checkFunctionCallArgumentNames(call, scope);
     }
-    // A call binding a generic input is refused whole (test-any-inputs.ts)
-    if (
-      inputs === undefined ||
-      inputs.some((i) => i.type.anyConstraint !== undefined)
-    ) {
-      return;
-    }
+    if (allInputs === undefined) return;
+    // A value for a generic input is refused by test-any-inputs.ts: the
+    // other arguments are checked, each generic input keeping its position
+    const positioned = allInputs.some((i) => i.position !== undefined);
+    const inputs = allInputs
+      .map((i, k) => (positioned ? i : { ...i, position: k }))
+      .filter((i) => i.type.anyConstraint === undefined);
     if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
     // A test variable's type, where the expression typing gives none: its
     // declared elementary type, for this check only

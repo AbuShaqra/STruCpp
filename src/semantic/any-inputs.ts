@@ -555,7 +555,7 @@ export function lowerTestFileSystemNames(
   ): void => {
     const { startLine, startCol, file } = node.sourceSpan;
     errors.push({
-      message: `'${name}' is available in a test file only when the sources use an ANY input`,
+      message: `'${name}' is available in a test file only when the sources use __SYSTEM types (an ANY input or a __SYSTEM.TYPE_CLASS declaration)`,
       line: startLine,
       column: startCol,
       severity: "error",
@@ -576,7 +576,10 @@ export function lowerTestFileSystemNames(
       const named = systemTypeNamed(type.name);
       const element = systemTypeNamed(type.elementTypeName);
       if (!declared) {
-        const system = named ?? element;
+        const system =
+          named ??
+          element ??
+          internalSystemType(type.name, type.elementTypeName);
         if (system !== undefined) refuse(systemSpelling(system), type);
       } else {
         type.name = named ?? type.name;
@@ -591,6 +594,9 @@ export function lowerTestFileSystemNames(
         ) {
           const system = systemTypeNamed(`__SYSTEM.${expr.fieldAccess[0]!}`);
           if (system !== undefined) refuse(systemSpelling(system), expr);
+        } else if (expr.name.toUpperCase() === TYPE_CLASS_NAME) {
+          // `__SYSTEM_TYPE_CLASS#M`, the internal spelling
+          refuse(systemSpelling(TYPE_CLASS_NAME), expr);
         }
       } else {
         lowerTypeClassValue(expr);
@@ -600,6 +606,17 @@ export function lowerTestFileSystemNames(
   };
   visit(testFile);
   return errors;
+}
+
+/** The internal system type name among `names` (any case), or undefined. */
+function internalSystemType(
+  ...names: ReadonlyArray<string | undefined>
+): string | undefined {
+  for (const name of names) {
+    const upper = name?.toUpperCase();
+    if (upper === ANY_TYPE_NAME || upper === TYPE_CLASS_NAME) return upper;
+  }
+  return undefined;
 }
 
 /** `__SYSTEM.AnyType` or `__SYSTEM.TYPE_CLASS`, for the internal name of one. */
