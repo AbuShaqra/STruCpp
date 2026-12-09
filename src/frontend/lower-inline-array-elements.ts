@@ -501,6 +501,11 @@ export function displayInlineElementTypes(diagnostics: CompileError[]): void {
         return written;
       },
     );
+    // The other side of the same message (a VAR_EXTERNAL's named element)
+    d.message = d.message.replace(
+      /(?<![A-Za-z0-9_])__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g,
+      "ARRAY OF $1",
+    );
   }
 }
 
@@ -539,10 +544,23 @@ export function sameInlineElementTypes(
         dims.push(`${String(d.start.value)}..${String(d.end.value)}`);
       }
     }
-    const element = def.elementType;
-    const inner = byName.has(element.name.toUpperCase())
-      ? shapeOf(element.name, depth + 1)
-      : `${element.name.toUpperCase()}(${String(element.maxLength ?? "")})`;
+    // The whole element type (pointer, reference kind and chain, inline
+    // definition), an inner element as its own shape
+    let inner: string | undefined = "";
+    const element = JSON.stringify(def.elementType, (key, value: unknown) => {
+      if (key === "sourceSpan") return undefined;
+      if (
+        key === "name" &&
+        typeof value === "string" &&
+        byName.has(value.toUpperCase())
+      ) {
+        const nested = shapeOf(value, depth + 1);
+        if (nested === undefined) inner = undefined;
+        return nested;
+      }
+      return value;
+    });
+    if (inner !== undefined) inner = element.toUpperCase();
     return inner === undefined ? undefined : `[${dims.join(",")}]${inner}`;
   };
   const canonical = (name: string): string =>

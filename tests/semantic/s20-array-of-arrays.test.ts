@@ -617,3 +617,54 @@ END_PROGRAM`),
     ).toEqual([]);
   });
 });
+
+describe("S20 item 94: fifth review", () => {
+  const external = (global: string, ext: string): string[] =>
+    errors(`VAR_GLOBAL CONSTANT N : INT := 1; END_VAR
+TYPE E3 : ARRAY[0..1] OF INT; END_TYPE
+VAR_GLOBAL g : ${global}; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : ${ext}; END_VAR
+END_PROGRAM`);
+  const mismatch = (expected: string, found: string): string[] => [
+    `5:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected '${expected}' but found '${found}'`,
+  ];
+
+  it.each([
+    ["POINTER TO INT", "INT"],
+    ["REF_TO INT", "INT"],
+    ["INT", "REF_TO INT"],
+    ["REFERENCE TO INT", "INT"],
+    ["REF_TO REF_TO INT", "REF_TO INT"],
+  ])("refuses a VAR_EXTERNAL element of %s against %s", (theirs, ours) => {
+    expect(
+      external(
+        `ARRAY[0..1] OF ARRAY[0..N] OF ${theirs}`,
+        `ARRAY[0..1] OF ARRAY[0..1] OF ${ours}`,
+      ),
+    ).toEqual(
+      mismatch(
+        `ARRAY OF ARRAY[0..N] OF ${theirs}`,
+        `ARRAY OF ARRAY[0..1] OF ${ours}`,
+      ),
+    );
+  });
+
+  it.each(["POINTER TO INT", "REF_TO REF_TO INT", "REFERENCE TO INT"])(
+    "accepts a VAR_EXTERNAL element of %s spelled otherwise",
+    (element) => {
+      expect(
+        external(
+          `ARRAY[0..1] OF ARRAY[0..N] OF ${element}`,
+          `ARRAY[0..1] OF ARRAY[0..1] OF ${element}`,
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it("names a named element against an inline one without an internal name", () => {
+    expect(
+      external("ARRAY[0..1] OF E3", "ARRAY[0..1] OF ARRAY[0..1] OF INT"),
+    ).toEqual(mismatch("ARRAY OF E3", "ARRAY OF ARRAY[0..1] OF INT"));
+  });
+});
