@@ -252,6 +252,8 @@ export function constantStorageName(
 /** What a step of an access path stands on: an FB or PROGRAM, a STRUCT, an array, a pointer. */
 interface PathContainer {
   scope?: Scope | undefined;
+  /** A library FUNCTION_BLOCK, whose members are not followed. */
+  libraryFb?: true;
   fields?: readonly VarDeclaration[] | undefined;
   element?: TypeReference | undefined;
   pointee?: TypeReference | undefined;
@@ -284,6 +286,51 @@ export function constantMemberAt(
   ownFb: string | undefined,
   internals = false,
 ): ConstantMember | undefined {
+  const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
+  return walked?.constant?.root === false ? walked.constant : undefined;
+}
+
+/**
+ * The CONSTANT FUNCTION_BLOCK instance `expr` names, as written (`kfb`,
+ * `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`, `s.fa[..].kc`): the path ends at
+ * an FB instance that is, or lies in, a constant with no dereference after
+ * it. Calling it changes its state.
+ */
+export function constantInstanceAt(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+  internals = false,
+): string | undefined {
+  const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
+  if (walked?.constant === undefined) return undefined;
+  const end = walked.end;
+  return end.libraryFb === true ||
+    (end.scope !== undefined && tables.isFBScope(end.scope))
+    ? walked.path
+    : undefined;
+}
+
+/** How far walkConstantPath got: the path walked, where it ends, and the constant it passed. */
+interface WalkedPath {
+  path: string;
+  end: PathContainer;
+  constant?: (ConstantMember & { root: boolean }) | undefined;
+}
+
+/**
+ * Walk the access path of `expr` (see constantMemberAt), recording the
+ * first constant it passes (its root, or a member) unless a dereference
+ * leaves it; an unresolved step ends the walk where it is.
+ */
+function walkConstantPath(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+  internals: boolean,
+): WalkedPath | undefined {
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   if (e.kind !== "VariableExpression") return undefined;
@@ -300,6 +347,7 @@ export function constantMemberAt(
     const scope = tables.getFBScope(name) ?? tables.getProgramScope(name);
     if (scope !== undefined) return { scope };
     const sym = tables.globalScope.lookup(name);
+    if (sym?.kind === "functionBlock") return { libraryFb: true };
     if (sym?.kind !== "type" || depth > 16) return {};
     const def = sym.declaration?.definition;
     if (def?.kind === "StructDefinition") return { fields: def.fields };
@@ -321,17 +369,18 @@ export function constantMemberAt(
         : {};
     }
     if (type.arrayDimensions !== undefined) {
-      return type.elementTypeName === undefined
-        ? {}
-        : {
-            element: {
-              kind: "TypeReference",
-              sourceSpan: type.sourceSpan,
-              name: type.elementTypeName,
-              isReference: false,
-              referenceKind: "none",
-            },
-          };
+      if (type.elementTypeName === undefined) return {};
+      // The element keeps its reference levels (`ARRAY OF POINTER TO SH`)
+      const levels = type.elementReferenceChain ?? [];
+      const element: TypeReference = {
+        kind: "TypeReference",
+        sourceSpan: type.sourceSpan,
+        name: type.elementTypeName,
+        isReference: levels[0] === "ref_to",
+        referenceKind: levels[0] ?? "none",
+      };
+      if (levels.length > 1) element.referenceChain = [...levels];
+      return { element };
     }
     return named(type.name, depth);
   };
@@ -339,6 +388,7 @@ export function constantMemberAt(
     e.accessChain ?? e.fieldAccess.map((name) => ({ kind: "field", name }));
   let at: PathContainer;
   let path: string;
+  let constant: WalkedPath["constant"];
   // The own instance, where a VAR_INPUT CONSTANT is constant too
   let ownInstance = false;
   const upper = e.name.toUpperCase();
@@ -349,26 +399,32 @@ export function constantMemberAt(
     ownInstance = true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
   } else {
-    if (e.isDereference && steps.length === 0) return undefined;
     const sym = scope.lookupStorage(e.name);
     if (sym?.kind === "program") {
       at = { scope: tables.getProgramScope(sym.name) };
       path = sym.declaration.name;
-    } else if (sym?.kind === "variable" && !isConstantSymbol(sym)) {
-      const declaration = sym.declaration as VarDeclaration | undefined;
-      at = containerOf(declaration?.type);
+    } else if (sym?.kind === "variable" || sym?.kind === "constant") {
+      const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+      at = containerOf(declared);
       path = spelledName(sym, e.name);
+      // A constant REFERENCE TO is the reference: what it refers to is not
+      if (isConstantSymbol(sym) && declared?.referenceKind !== "reference_to") {
+        constant = { path, member: sym, root: true };
+      }
       if (e.isDereference && e.accessChain === undefined) {
         at = at.pointee === undefined ? {} : containerOf(at.pointee);
         path += "^";
+        constant = undefined;
       }
     } else {
       return undefined;
     }
   }
-  for (const [i, step] of steps.entries()) {
+  for (const step of steps) {
     if (step.kind === "dereference") {
-      if (at.pointee === undefined) return undefined;
+      // A dereference leaves the constant (`THIS^.kp^`)
+      constant = undefined;
+      if (at.pointee === undefined) return { path, end: {}, constant };
       at = containerOf(at.pointee);
       path += "^";
       ownInstance = false;
@@ -385,7 +441,7 @@ export function constantMemberAt(
       const field = at.fields.find((f) =>
         f.names.some((n) => n.toUpperCase() === upperField),
       );
-      if (field === undefined) return undefined;
+      if (field === undefined) return { path, end: {}, constant };
       path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
       at = containerOf(field.type);
       ownInstance = false;
@@ -393,26 +449,29 @@ export function constantMemberAt(
     }
     const container = at.scope;
     const member = container?.lookupMember(step.name);
-    if (member === undefined || !reachable(container!)) return undefined;
+    if (member === undefined || !reachable(container!)) {
+      return { path, end: {}, constant };
+    }
     const spelled = spelledName(member, step.name);
     const input =
       member.kind === "constant" &&
       member.isInput === true &&
       !ownInstance &&
       tables.isFBScope(container!);
-    if (isConstantSymbol(member) && !input) {
-      const declared = (member.declaration as VarDeclaration | undefined)?.type;
-      // A dereference leaves the constant (`THIS^.kp^`), as for a root
-      return declared?.referenceKind === "reference_to" ||
-        steps.slice(i + 1).some((st) => st.kind === "dereference")
-        ? undefined
-        : { path: `${path}.${spelled}`, member };
-    }
-    at = containerOf((member.declaration as VarDeclaration | undefined)?.type);
     path += `.${spelled}`;
+    const declared = (member.declaration as VarDeclaration | undefined)?.type;
+    if (
+      constant === undefined &&
+      isConstantSymbol(member) &&
+      !input &&
+      declared?.referenceKind !== "reference_to"
+    ) {
+      constant = { path, member, root: false };
+    }
+    at = containerOf(declared);
     ownInstance = false;
   }
-  return undefined;
+  return { path, end: at, constant };
 }
 
 /** The path of constantMemberAt's constant member. */

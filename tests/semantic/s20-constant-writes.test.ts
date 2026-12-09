@@ -1015,3 +1015,278 @@ END_TEST`,
     ]);
   });
 });
+
+describe("S20 item 96 review 3: calls through and into constants", () => {
+  const CALL = (k: string): string =>
+    `Cannot call the CONSTANT function block instance '${k}': a call changes its inputs, outputs and state`;
+
+  it("accepts calling an FB through a constant REF_TO, POINTER TO or REFERENCE TO", () => {
+    expect(
+      errors(`FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+  gc : C; gr : REF_TO C; gp : POINTER TO C;
+END_VAR
+FUNCTION F : INT
+VAR_INPUT CONSTANT r : REF_TO C; p : POINTER TO C; END_VAR
+r^(i := 1);
+p^(i := 2);
+F := r^.o;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT CONSTANT r : REF_TO C; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+r^(i := 3);
+o := r^.o;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL CONSTANT gr : REF_TO C; gp : POINTER TO C; END_VAR
+VAR x : INT; fb : FB; END_VAR
+gr^(i := 4);
+gp^(i := 5);
+x := F(r := REF(gc), p := ADR(gc));
+fb(r := REF(gc));
+END_PROGRAM
+PROGRAM Init
+VAR_EXTERNAL gr : REF_TO C; gp : POINTER TO C; END_VAR
+gr := REF(gc); gp := ADR(gc);
+END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errors(`INTERFACE I
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK C IMPLEMENTS I
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+o := o + 1; M := o;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+VAR_GLOBAL
+  gc : C;
+END_VAR
+FUNCTION_BLOCK FB
+VAR_INPUT CONSTANT itf : I; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := itf.M();
+END_FUNCTION_BLOCK
+FUNCTION F : INT
+VAR_INPUT CONSTANT r : REFERENCE TO C; END_VAR
+r(i := 1);
+F := r.M();
+END_FUNCTION
+PROGRAM Main
+VAR x : INT; fb : FB; END_VAR
+x := F(r := gc);
+fb(itf := gc);
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("refuses a method call or a call of a constant FB reached through a subscript, a dereference or a STRUCT", () => {
+    expect(
+      errors(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+o := o + 1; M := o;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT kc : C := (i := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kc.o;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS G
+VAR gs : ARRAY[0..1] OF G; x : INT; END_VAR
+(*A*) gs[1].kc();
+(*B*) x := gs[0].kc.M();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; x : INT; END_VAR
+VAR CONSTANT kfbs : ARRAY[0..1] OF C := [(i := 1), (i := 2)]; kfb : C := (i := 1); END_VAR
+(*D*) x := kfbs[1].M();
+(*E*) x := kfb.M();
+(*F*) kfbs[0]();
+d();
+END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ).sort(),
+    ).toEqual([
+      `16:7 ${CALL("gs[..].kc")}`,
+      `17:12 ${CALL("gs[..].kc")}`,
+      `22:12 ${CALL("kfbs[..]")}`,
+      `23:12 ${CALL("kfb")}`,
+      `24:7 ${CALL("kfbs[..]")}`,
+    ]);
+  });
+
+  it("refuses calls of a constant FB inside a STRUCT constant", () => {
+    expect(
+      errors(`TYPE SC : STRUCT c : C; END_STRUCT; END_TYPE
+FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT ks : SC := (c := (i := 1)); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+ks.c();
+o := ks.c.o;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; END_VAR
+VAR CONSTANT ks : SC := (c := (i := 1)); END_VAR
+ks.c(i := 2);
+g();
+END_PROGRAM`).sort(),
+    ).toEqual([`10:1 ${CALL("ks.C")}`, `16:1 ${CALL("ks.C")}`]);
+  });
+
+  it("refuses calls through a pointer to a STRUCT and keeps an inline ARRAY OF POINTER TO's pointer level", () => {
+    expect(
+      errors(`TYPE SH : STRUCT fa : ARRAY[0..1] OF G; nn : ARRAY[0..1] OF SI; END_STRUCT; END_TYPE
+TYPE SI : STRUCT g : G; END_STRUCT; END_TYPE
+FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT kf : INT := 4; kc : C := (i := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kf + kc.o;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS G
+VAR ps : POINTER TO SH; aps : ARRAY[0..1] OF POINTER TO SH; s : SH; END_VAR
+ps := ADR(s); aps[1] := ps;
+(*F*) ps^.fa[1].kc();
+(*G*) ps^.nn[0].g.kc(i := 2);
+(*H*) aps[1]^.fa[0].kf := 3;
+(*K*) s.fa[1].kc();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; END_VAR
+d();
+END_PROGRAM`).sort(),
+    ).toEqual([
+      `16:7 ${CALL("PS^.FA[..].KC")}`,
+      `17:7 ${CALL("PS^.NN[..].G.KC")}`,
+      `18:7 ${ASSIGN("APS[..]^.FA[..].KF")}`,
+      `19:7 ${CALL("s.fa[..].kc")}`,
+    ]);
+  });
+
+  it("refuses method calls on SUPER^ and THIS^ constant members", () => {
+    expect(
+      errors(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+o := o + 1; M := o;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Base
+VAR CONSTANT kb : C := (i := 1); END_VAR
+VAR_OUTPUT ob : INT; END_VAR
+ob := kb.o;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS Base
+VAR CONSTANT kd : C := (i := 2); END_VAR
+VAR x : INT; END_VAR
+x := SUPER^.kb.M();
+x := THIS^.kd.M();
+x := kb.M();
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : D; END_VAR
+d();
+END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ).sort(),
+    ).toEqual([
+      `17:6 ${CALL("SUPER^.KB")}`,
+      `18:6 ${CALL("THIS^.KD")}`,
+      `19:6 ${CALL("kb")}`,
+    ]);
+  });
+
+  it("refuses calling a PROGRAM's constant FB through a REF_TO the PROGRAM", () => {
+    expect(
+      errors(`TYPE S : STRUCT m : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION Inc : INT
+VAR_IN_OUT x : INT; END_VAR
+x := x + 1; Inc := x;
+END_FUNCTION
+FUNCTION_BLOCK FO
+VAR_OUTPUT q : INT; END_VAR
+q := 9;
+END_FUNCTION_BLOCK
+PROGRAM Prg
+VAR CONSTANT k : INT := 5; ks : S := (m := 2); kc : C := (i := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := k + ks.m + kc.o;
+END_PROGRAM
+PROGRAM Main
+VAR pr : Prg; rp : REFERENCE TO Prg; rr : REF_TO Prg; x : INT; p : POINTER TO INT; fo : FO; r : REFERENCE TO INT; END_VAR
+rp REF= pr; rr := REF(pr);
+(*H*) rr^.kc(i := 2);
+pr();
+END_PROGRAM`).sort(),
+    ).toEqual([`23:7 ${CALL("RR^.KC")}`]);
+  });
+
+  it("refuses a test file's method call and call of an FB's constant FB through a subscript", () => {
+    const result = compile(
+      `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+o := o + 1; M := o;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT kc : C := (i := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kc.o;
+END_FUNCTION_BLOCK
+TYPE SH : STRUCT fa : ARRAY[0..1] OF G; END_STRUCT; END_TYPE
+PROGRAM MAIN END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const parsed = parseTestFile(
+      `TEST 'a'
+VAR s : SH; x : INT; END_VAR
+s.fa[1].kc();
+x := s.fa[0].kc.M();
+x := s.fa[0].o;
+END_TEST`,
+      "t.test.st",
+      {},
+    );
+    expect(parsed.errors).toEqual([]);
+    expect(
+      analyzeTestFile(parsed.testFile!, result.symbolTables!, result.ast)
+        .errors.map((e) => `${e.line}:${e.column} ${e.message}`)
+        .sort(),
+    ).toEqual([`3:1 ${CALL("s.fa[..].kc")}`, `4:6 ${CALL("s.fa[..].kc")}`]);
+  });
+});
