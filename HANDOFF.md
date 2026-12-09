@@ -1013,7 +1013,9 @@ This file is the summary; that file is the detail.
     (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
     `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
     other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a>`, so the array takes the named-inner-array
-    path everywhere. The pass resolves no constant (third review: three reviews each found a place where its own
+    path everywhere. Item 98's `ambiguousBareNameWarnings` runs before it, on the unlowered AST, and walks an inline
+    element's bounds and type in its own POU (`UseCollector`, `ambiguous-library-names.ts`): one warning per name per
+    POU, a POU's own constants hiding a library's. The pass resolves no constant (third review: three reviews each found a place where its own
     scoping disagreed with the compiler's). An element whose bounds and lengths are literals at every depth is one
     TYPE wherever written; one naming anything is one TYPE per declaring POU (and METHOD) and shape, and records that
     scope as `TypeDeclaration.inlineScope`; `resolveArrayBounds` (`src/semantic/array-bounds.ts`) enters exactly that
