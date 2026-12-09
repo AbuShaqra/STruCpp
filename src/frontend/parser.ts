@@ -1640,13 +1640,23 @@ export class STParser extends CstParser {
     }
   }
 
-  /** A name or literal: one value of a CASE label (`.`, `,`, `..` and `-` join them). */
+  /** A name or literal: one value of a CASE label (`.`, `,`, `..`, `-` and the operator keywords join them). */
   private isLabelOperand(tokenType: TokenType): boolean {
+    if (STParser.OPERATOR_KEYWORDS.includes(tokenType)) return false;
     return (
       this.isIdentifierOrKeywordToken(tokenType) ||
       tokenType.name.endsWith("Literal")
     );
   }
+
+  /** Operator keywords: an operator between label values (`NOT 16#00F0:`), not a value. */
+  private static readonly OPERATOR_KEYWORDS: TokenType[] = [
+    tokens.AND,
+    tokens.OR,
+    tokens.XOR,
+    tokens.NOT,
+    tokens.MOD,
+  ];
 
   /**
    * CONTINUE starts the statement unless the next token makes it a name

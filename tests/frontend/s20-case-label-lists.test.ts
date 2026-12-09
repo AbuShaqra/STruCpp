@@ -67,6 +67,20 @@ END_CASE`),
     ).toEqual([[4, 1]]);
   });
 
+  it("parses labels written with operator keywords (NOT 16#00F0)", () => {
+    expect(
+      shape(`CASE x OF
+  NOT 16#00F0: y := 1;
+  1, NOT 16#0F, 16#1 OR 16#2: y := 2;
+  7 MOD 4, 16#3 AND 16#1, 16#3 XOR 16#1: y := 3;
+END_CASE`),
+    ).toEqual([
+      [1, 1],
+      [3, 1],
+      [3, 1],
+    ]);
+  });
+
   it("keeps the statements of an element apart from the next label", () => {
     expect(
       shape(
