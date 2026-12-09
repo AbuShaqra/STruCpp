@@ -61,7 +61,11 @@ import {
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
-import { constantStorageName, isConstantSymbol } from "./symbol-table.js";
+import {
+  constantMemberPath,
+  isConstantSymbol,
+  isEnumValueNameIn,
+} from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
 import { TypeRegistry, isElementaryType } from "./type-registry.js";
 import {
@@ -486,25 +490,21 @@ interface UndeclaredVarContext {
  */
 function constantGlobalNames(ast: CompilationUnit): Set<string> {
   const constants = new Set<string>();
-  // A name declared twice in one place is refused as such (also across the top level and a CONFIGURATION)
+  // A name declared twice (in one place, or in two of them) is refused as such
   const duplicated = new Set<string>();
-  const topLevel = new Set<string>();
+  const declaredIn = new Map<string, number>();
   const containers = [
     ast.globalVarBlocks,
     ...ast.configurations.map((c) => c.varBlocks),
   ];
   containers.forEach((blocks, i) => {
-    const seen = new Set<string>();
     for (const block of blocks) {
       if (block.blockType !== "VAR_GLOBAL") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
-          if (seen.has(upper) || (i > 0 && topLevel.has(upper))) {
-            duplicated.add(upper);
-          }
-          seen.add(upper);
-          if (i === 0) topLevel.add(upper);
+          if (declaredIn.has(upper)) duplicated.add(upper);
+          declaredIn.set(upper, i);
           if (block.isConstant) constants.add(upper);
         }
       }
@@ -4055,17 +4055,69 @@ export class SemanticAnalyzer {
    * included) and an FB's PROPERTY accessors.
    */
   private validateConstantAssignments(ast: CompilationUnit): void {
+    this.constantCheckTypes = ast.types;
     this.forEachPouBody(ast, (body, scope, ctx) => {
       // The result of a METHOD or PROPERTY is no global of the same name
       const results = [ctx.methodName, ctx.propertyName].flatMap((n) =>
         n === undefined ? [] : [n.toUpperCase()],
       );
-      const own =
-        ctx.fbName === undefined
-          ? undefined
-          : this.symbolTables.getFBScope(ctx.fbName);
-      this.validateStatementsForConstantAssignment(body, scope, results, own);
+      this.validateStatementsForConstantAssignment(
+        body,
+        scope,
+        results,
+        ctx.fbName,
+      );
+      this.refuseConstantInstanceCalls(body, scope);
     });
+  }
+
+  /** The TYPEs whose enumeration values the constant checks set apart. */
+  private constantCheckTypes: readonly TypeDeclaration[] = [];
+
+  /**
+   * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
+   * `kfb.M()`, `kfbs[1]()`): the call writes its inputs, outputs and state.
+   */
+  private refuseConstantInstanceCalls(
+    stmts: readonly ASTNode[],
+    scope: Scope,
+  ): void {
+    for (const stmt of stmts) {
+      walkAST(stmt, (node) => {
+        if (node.kind !== "FunctionCallExpression") return;
+        const call = node as FunctionCallExpression;
+        const root =
+          call.instance?.kind === "VariableExpression"
+            ? call.instance.name
+            : call.functionName.split(".")[0]!;
+        const sym = scope.lookupStorage(root);
+        if (!isConstantSymbol(sym)) return;
+        const type = (sym as { declaration?: VarDeclaration }).declaration
+          ?.type;
+        const typeName =
+          type?.arrayDimensions !== undefined
+            ? type.elementTypeName
+            : type?.name;
+        if (
+          typeName === undefined ||
+          (this.symbolTables.getFBScope(typeName) === undefined &&
+            this.symbolTables.globalScope.lookup(typeName)?.kind !==
+              "functionBlock")
+        ) {
+          return;
+        }
+        const spelled =
+          (sym as { declaration: VarDeclaration }).declaration.names.find(
+            (n) => n.toUpperCase() === root.toUpperCase(),
+          ) ?? root;
+        this.addError(
+          `Cannot call the CONSTANT function block instance '${spelled}': a call changes its inputs, outputs and state`,
+          call.sourceSpan.startLine,
+          call.sourceSpan.startCol,
+          call.sourceSpan.file,
+        );
+      });
+    }
   }
 
   /**
@@ -4111,48 +4163,15 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * A test file's `ADR(kc)`, `REF_LINK(kc)` and `REF(kc)` of a constant, in
-   * the VARs and statements of `roots` (the type checker never sees them),
-   * and a VAR_EXTERNAL without CONSTANT of a VAR_GLOBAL CONSTANT.
+   * A test file's VAR_EXTERNAL without CONSTANT of a VAR_GLOBAL CONSTANT.
+   * Its `ADR(kc)` and `REF(kc)` are refused by checkTestAddressStores.
    */
-  private refuseTestConstantAddresses(
-    roots: ReadonlyArray<VarBlock | TestStatement>,
-    scope: Scope,
+  private refuseTestConstantExternals(
+    blocks: readonly VarBlock[],
     sourceAst: CompilationUnit | undefined,
   ): void {
-    if (sourceAst !== undefined) {
-      this.refuseNonConstantExternals(
-        roots.filter((r): r is VarBlock => r.kind === "VarBlock"),
-        constantGlobalNames(sourceAst),
-      );
-    }
-    const refuse = (operand: Expression | undefined, what: string): void => {
-      if (operand === undefined) return;
-      const constant = constantStorageName(operand, scope);
-      if (constant === undefined) return;
-      this.addError(
-        `${what} cannot take the constant '${constant}': a write through the address would change it`,
-        operand.sourceSpan.startLine,
-        operand.sourceSpan.startCol,
-        operand.sourceSpan.file,
-      );
-    };
-    for (const root of roots) {
-      walkAST(root as ASTNode, (node) => {
-        if (node.kind === "RefExpression") {
-          refuse(
-            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
-            "REF()",
-          );
-          return;
-        }
-        if (node.kind !== "FunctionCallExpression") return;
-        const call = node as FunctionCallExpression;
-        const name = call.functionName.toUpperCase();
-        if ((name !== "ADR" && name !== "REF_LINK") || call.instance) return;
-        refuse(stripEnEno(call.arguments)[0]?.value, `${name}()`);
-      });
-    }
+    if (sourceAst === undefined) return;
+    this.refuseNonConstantExternals(blocks, constantGlobalNames(sourceAst));
   }
 
   /**
@@ -4164,12 +4183,24 @@ export class SemanticAnalyzer {
     stmts: Statement[],
     scope: ReturnType<typeof this.symbolTables.createProgramScope>,
     results: readonly string[] = [],
-    /** The FUNCTION_BLOCK's own scope, for `THIS^.kc`. */
-    own?: Scope,
+    /** The FUNCTION_BLOCK whose body this is, for `THIS^.kc` and `SUPER^.kc`. */
+    fbName?: string,
   ): void {
-    const refuse = (name: string, span: SourceSpan): void => {
-      if (results.includes(name.toUpperCase())) return;
-      if (!isConstantSymbol(scope.lookupStorage(name))) return;
+    const constant = (name: string): boolean => {
+      if (results.includes(name.toUpperCase())) return false;
+      const sym = scope.lookupStorage(name);
+      if (!isConstantSymbol(sym)) return false;
+      // A library constant named like an enumeration value is reported as ambiguous
+      return (
+        sym!.kind === "constant" ||
+        !isEnumValueNameIn(
+          name,
+          this.constantCheckTypes,
+          this.symbolTables.globalScope,
+        )
+      );
+    };
+    const report = (name: string, span: SourceSpan): void => {
       this.addError(
         `Cannot assign to CONSTANT variable '${name}'`,
         span.startLine,
@@ -4181,28 +4212,29 @@ export class SemanticAnalyzer {
       if (stmt.kind === "AssignmentStatement") {
         const target = stmt.target;
         if (target.kind === "VariableExpression") {
-          const member = target.fieldAccess[0];
-          if (target.name.toUpperCase() !== "THIS" || member === undefined) {
-            refuse(target.name, stmt.sourceSpan);
-          } else if (isConstantSymbol(own?.lookupLocal(member))) {
-            const declared = own!.lookupLocal(member) as {
-              declaration: VarDeclaration;
-            };
-            const spelled =
-              declared.declaration.names.find(
-                (n) => n.toUpperCase() === member.toUpperCase(),
-              ) ?? member;
-            this.addError(
-              `Cannot assign to CONSTANT variable 'THIS^.${spelled}'`,
-              stmt.sourceSpan.startLine,
-              stmt.sourceSpan.startCol,
-              stmt.sourceSpan.file,
+          if (constant(target.name)) {
+            report(target.name, stmt.sourceSpan);
+          } else if (scope.lookup(target.name)?.kind !== "program") {
+            // `m.k`, `THIS^.kb`, `SUPER^.kb` (`Main.k` is refused with the PROGRAM's reach)
+            const member = constantMemberPath(
+              target,
+              scope,
+              this.symbolTables,
+              fbName,
             );
+            if (member !== undefined) report(member, stmt.sourceSpan);
           }
         }
       }
       if (stmt.kind === "ForStatement") {
-        refuse(stmt.controlVariable, stmt.sourceSpan);
+        // No ambiguity is reported for a loop variable: the constant is
+        const loopVar = stmt.controlVariable;
+        if (
+          !results.includes(loopVar.toUpperCase()) &&
+          isConstantSymbol(scope.lookupStorage(loopVar))
+        ) {
+          report(loopVar, stmt.sourceSpan);
+        }
       }
       // Recurse into control flow statements
       if (stmt.kind === "IfStatement") {
@@ -4215,21 +4247,21 @@ export class SemanticAnalyzer {
           ifStmt.thenStatements,
           scope,
           results,
-          own,
+          fbName,
         );
         for (const clause of ifStmt.elsifClauses) {
           this.validateStatementsForConstantAssignment(
             clause.statements,
             scope,
             results,
-            own,
+            fbName,
           );
         }
         this.validateStatementsForConstantAssignment(
           ifStmt.elseStatements,
           scope,
           results,
-          own,
+          fbName,
         );
       }
       if (stmt.kind === "ForStatement") {
@@ -4238,7 +4270,7 @@ export class SemanticAnalyzer {
           forStmt.body,
           scope,
           results,
-          own,
+          fbName,
         );
       }
       if (stmt.kind === "WhileStatement") {
@@ -4247,7 +4279,7 @@ export class SemanticAnalyzer {
           whileStmt.body,
           scope,
           results,
-          own,
+          fbName,
         );
       }
       if (stmt.kind === "RepeatStatement") {
@@ -4256,7 +4288,7 @@ export class SemanticAnalyzer {
           repeatStmt.body,
           scope,
           results,
-          own,
+          fbName,
         );
       }
       if (stmt.kind === "CaseStatement") {
@@ -4269,14 +4301,14 @@ export class SemanticAnalyzer {
             c.statements,
             scope,
             results,
-            own,
+            fbName,
           );
         }
         this.validateStatementsForConstantAssignment(
           caseStmt.elseStatements,
           scope,
           results,
-          own,
+          fbName,
         );
       }
     }
@@ -9247,6 +9279,7 @@ export class SemanticAnalyzer {
       this.resolveTestGlobalListAccess(testFile, sourceAst, setupScope);
     }
 
+    this.constantCheckTypes = sourceAst?.types ?? [];
     // Walk SETUP body
     if (testFile.setup) {
       this.checkTestInitialValueNames(
@@ -9259,11 +9292,8 @@ export class SemanticAnalyzer {
         testFile.setup.body as Statement[],
         setupScope,
       );
-      this.refuseTestConstantAddresses(
-        [...testFile.setup.varBlocks, ...testFile.setup.body],
-        setupScope,
-        sourceAst,
-      );
+      this.refuseConstantInstanceCalls(testFile.setup.body, setupScope);
+      this.refuseTestConstantExternals(testFile.setup.varBlocks, sourceAst);
       this.checkTestMemberAccess(testFile.setup.body, setupScope, sourceAst);
     }
 
@@ -9277,11 +9307,7 @@ export class SemanticAnalyzer {
         testFile.teardown.body as Statement[],
         setupScope,
       );
-      this.refuseTestConstantAddresses(
-        testFile.teardown.body,
-        setupScope,
-        sourceAst,
-      );
+      this.refuseConstantInstanceCalls(testFile.teardown.body, setupScope);
       this.checkTestMemberAccess(testFile.teardown.body, setupScope, sourceAst);
     }
 
@@ -9409,11 +9435,8 @@ export class SemanticAnalyzer {
         tc.body as Statement[],
         testScope,
       );
-      this.refuseTestConstantAddresses(
-        [...tc.varBlocks, ...tc.body],
-        testScope,
-        sourceAst,
-      );
+      this.refuseConstantInstanceCalls(tc.body, testScope);
+      this.refuseTestConstantExternals(tc.varBlocks, sourceAst);
       this.checkTestMemberAccess(
         tc.body,
         testScope,

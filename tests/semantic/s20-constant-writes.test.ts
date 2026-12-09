@@ -592,3 +592,240 @@ END_TEST`),
     ).toEqual([]);
   });
 });
+
+describe("S20 item 96 review: what a constant check must not take, and more paths to a constant", () => {
+  const CALLS = `FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+FUNCTION_BLOCK FO VAR_OUTPUT o : INT; END_VAR o := 2; END_FUNCTION_BLOCK
+`;
+
+  it.each(["gc", "LK"])(
+    "takes a PROPERTY's own name %s in its SET for the value, not the constant",
+    (k) => {
+      expect(
+        messages(`${CALLS}FUNCTION_BLOCK FB
+VAR v : INT; p : POINTER TO INT; r : REF_TO INT; rr : REFERENCE TO INT; fo : FO; END_VAR
+PROPERTY ${k} : INT
+GET ${k} := v; END_GET
+SET
+v := ${k}; p := ADR(${k}); r := REF(${k}); v := Inc(${k});
+fo(o => ${k}); rr REF= ${k}; ${k} := 4;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB; END_VAR f.${k} := 3; END_PROGRAM`),
+      ).toEqual([]);
+    },
+  );
+
+  it("refuses the address of a constant nested in a structured initial value", () => {
+    expect(
+      messages(`TYPE SP : STRUCT pp : POINTER TO INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FBP VAR_INPUT ip : POINTER TO INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR CONSTANT k : INT := 5; END_VAR
+VAR
+  s : SP := (pp := ADR(k));
+  ra : ARRAY[0..1] OF REF_TO INT := [REF(gc), REF(LA[0])];
+  a : ARRAY[0..1] OF POINTER TO INT := [ADR(k), ADR(LK)];
+  f : FBP := (ip := ADR(garr[1]));
+  n : ARRAY[0..1] OF SP := [(pp := ADR(gs.m)), (pp := ADR(LSC.m))];
+END_VAR
+END_PROGRAM`),
+    ).toEqual([
+      ADDRESS("ADR()", "k"),
+      ADDRESS("REF()", "gc"),
+      ADDRESS("REF()", "LA"),
+      ADDRESS("ADR()", "k"),
+      ADDRESS("ADR()", "LK"),
+      ADDRESS("ADR()", "garr"),
+      ADDRESS("ADR()", "gs"),
+      ADDRESS("ADR()", "LSC"),
+    ]);
+  });
+
+  it("reports an enumeration value named like a library constant once, as ambiguous", () => {
+    const found = messages(`TYPE E : (LK, EX); END_TYPE
+PROGRAM MAIN
+VAR p : POINTER TO INT; END_VAR
+LK := 1;
+p := ADR(LK);
+END_PROGRAM`);
+    expect(found).toEqual([
+      "'LK' is both a value of enumeration E and a library global; write E#LK for the value",
+      "'LK' is both a value of enumeration E and a library global; write E#LK for the value",
+    ]);
+    // A loop variable gets no ambiguity message: the constant is refused
+    expect(
+      messages(`TYPE E : (LK, EX); END_TYPE
+PROGRAM MAIN VAR v : INT; END_VAR
+FOR LK := 1 TO 2 DO v := v + 1; END_FOR;
+END_PROGRAM`),
+    ).toEqual([ASSIGN("LK")]);
+  });
+
+  it("leaves a global of two CONFIGURATIONs to the duplicate error", () => {
+    const cfg = (n: string, block: string): string => `CONFIGURATION ${n}
+${block}
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : MAIN;
+END_RESOURCE
+END_CONFIGURATION`;
+    expect(
+      errors(`PROGRAM MAIN
+VAR_EXTERNAL x : DINT; END_VAR
+x := 3;
+END_PROGRAM
+${cfg("C1", "VAR_GLOBAL CONSTANT x : DINT := 1; END_VAR")}
+${cfg("C2", "VAR_GLOBAL x : DINT := 1; END_VAR")}`),
+    ).toEqual([
+      "13:12 Global 'x' of CONFIGURATION C2 is also declared in CONFIGURATION C1; rename one of them",
+    ]);
+  });
+
+  it("refuses a base FB's VAR CONSTANT through SUPER^ and THIS^", () => {
+    expect(
+      messages(
+        `FUNCTION_BLOCK B VAR CONSTANT kb : INT := 3; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR p : POINTER TO INT; v : INT; END_VAR
+METHOD M
+SUPER^.kb := 2;
+p := ADR(SUPER^.kb);
+p := ADR(THIS^.kb);
+THIS^.kb := 4;
+v := SUPER^.kb + THIS^.kb;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR d : D; END_VAR d.M(); END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ).sort(),
+    ).toEqual([
+      ADDRESS("ADR()", "SUPER^.KB"),
+      ADDRESS("ADR()", "THIS^.KB"),
+      ASSIGN("SUPER^.KB"),
+      ASSIGN("THIS^.KB"),
+    ]);
+  });
+
+  it("refuses a PROGRAM's VAR CONSTANT through an instance and the PROGRAM's name", () => {
+    expect(
+      messages(`${CALLS}PROGRAM P1
+VAR CONSTANT k : INT := 5; END_VAR
+VAR r : INT; END_VAR
+r := k;
+END_PROGRAM
+PROGRAM MAIN
+VAR m : P1; p : POINTER TO INT; r : REF_TO INT; v : INT; fo : FO; END_VAR
+m.k := 1;
+p := ADR(m.k);
+r := REF(m.k);
+v := Inc(m.k);
+fo(o => m.k);
+v := m.k;
+END_PROGRAM`),
+    ).toEqual([
+      ADDRESS("ADR()", "m.k"),
+      ADDRESS("REF()", "m.k"),
+      "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'm.k'",
+      ASSIGN("m.k"),
+      ASSIGN("m.k"),
+    ]);
+    expect(
+      messages(
+        `PROGRAM P1 VAR CONSTANT k : INT := 5; END_VAR END_PROGRAM
+PROGRAM MAIN VAR p : POINTER TO INT; END_VAR
+p := ADR(P1.k);
+END_PROGRAM`,
+        { features: ["+program_methods"] },
+      ),
+    ).toEqual([ADDRESS("ADR()", "P1.k")]);
+  });
+
+  it("refuses a call of an FB instance declared CONSTANT, and keeps reading it", () => {
+    expect(
+      messages(`FUNCTION_BLOCK FB
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M END_METHOD
+o := i;
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR CONSTANT kfb : FB := (i := 1); END_VAR
+VAR r : INT; END_VAR
+kfb(i := 4);
+kfb();
+kfb.M();
+kfb.i := 2;
+r := kfb.o;
+END_PROGRAM`),
+    ).toEqual([
+      ASSIGN("kfb"),
+      "Cannot call the CONSTANT function block instance 'kfb': a call changes its inputs, outputs and state",
+      "Cannot call the CONSTANT function block instance 'kfb': a call changes its inputs, outputs and state",
+      "Cannot call the CONSTANT function block instance 'kfb': a call changes its inputs, outputs and state",
+    ]);
+  });
+
+  it("keeps ADR() through a VAR_EXTERNAL CONSTANT of a variable and of a VAR_INPUT CONSTANT refused", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR_EXTERNAL CONSTANT gv : INT; END_VAR
+VAR p : POINTER TO INT; END_VAR
+p := ADR(gv);
+END_PROGRAM`),
+    ).toEqual([ADDRESS("ADR()", "gv")]);
+    expect(
+      messages(`FUNCTION F : INT
+VAR_INPUT CONSTANT ki : INT; END_VAR
+VAR p : POINTER TO INT; END_VAR
+p := ADR(ki);
+F := ki;
+END_FUNCTION
+PROGRAM MAIN END_PROGRAM`),
+    ).toEqual([ADDRESS("ADR()", "ki")]);
+  });
+});
+
+describe("S20 item 96 review: a test file", () => {
+  const SOURCE = `VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+PROGRAM MAIN END_PROGRAM`;
+
+  const testErrors = (test: string): string[] => {
+    const result = compile(SOURCE, {
+      headerFileName: "generated.hpp",
+      libraries: [library()],
+    });
+    expect(result.errors).toEqual([]);
+    const parsed = parseTestFile(test, "t.test.st", {});
+    expect(parsed.errors).toEqual([]);
+    return analyzeTestFile(
+      parsed.testFile!,
+      result.symbolTables!,
+      result.ast,
+    ).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+  };
+
+  it("refuses REF= of a constant, a constant bound to a VAR_IN_OUT and a REFERENCE TO bound to one", () => {
+    expect(
+      testErrors(`TEST 'a'
+VAR r : REFERENCE TO INT; v : INT; END_VAR
+r REF= gc;
+r REF= LK;
+v := Inc(gc) + Inc(x := LK);
+END_TEST`),
+    ).toEqual([
+      "3:8 REF= cannot be bound to the constant 'gc'",
+      "4:8 REF= cannot be bound to the constant 'LK'",
+      "5:10 VAR_IN_OUT 'x' must be bound to a variable, not the constant 'gc'",
+      "5:25 VAR_IN_OUT 'x' must be bound to a variable, not the constant 'LK'",
+    ]);
+    expect(
+      testErrors(`TEST 'b'
+VAR r : REFERENCE TO INT := REF(gc); END_VAR
+r := 9;
+END_TEST`),
+    ).toEqual(["2:33 REFERENCE TO 'r' cannot be bound to the constant 'gc'"]);
+  });
+});

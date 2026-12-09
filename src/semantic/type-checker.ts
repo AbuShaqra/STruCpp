@@ -76,7 +76,12 @@ import type {
   Scope,
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
-import { constantStorageName, isConstantSymbol } from "./symbol-table.js";
+import {
+  constantMemberPath,
+  constantStorageName,
+  isConstantSymbol,
+  isEnumValueNameIn,
+} from "./symbol-table.js";
 import type { StdFunctionRegistry } from "./std-function-registry.js";
 import { conversionFunctionFor } from "./std-function-registry.js";
 import type { CompileError, SourceSpan } from "../types.js";
@@ -1504,11 +1509,52 @@ export class TypeChecker {
         } else if (node.kind === "FunctionCallExpression") {
           const call = node as FunctionCallExpression;
           this.refuseNarrowAddressArguments(call, scope);
+          this.refuseConstantAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
+        } else if (node.kind === "RefExpression") {
+          this.refuseConstantAddress(
+            (node as Extract<Expression, { kind: "RefExpression" }>).operand,
+            "REF()",
+            scope,
+          );
+        } else if (node.kind === "RefAssignStatement") {
+          // `r REF= kc`: a write through `r` would change the constant
+          const source = (node as RefAssignStatement).source;
+          if (source.kind === "VariableExpression") {
+            this.refuseReferenceToUnbindable(source, "REF=", scope, false);
+          }
         }
       });
     }
     return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** A test file's constant bound to a VAR_IN_OUT (`Inc(kc)`), which the callee writes. */
+  private refuseTestConstantInOuts(
+    inputs: readonly CallInput[],
+    call: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const positioned = inputs.some((i) => i.position !== undefined);
+    stripEnEno(call.arguments).forEach((arg, k) => {
+      if (arg.isOutput || arg.value.kind !== "VariableExpression") return;
+      const named = arg.name?.toUpperCase();
+      const input =
+        named !== undefined
+          ? inputs.find((i) => i.name.toUpperCase() === named)
+          : positioned
+            ? inputs.find((i) => i.position === k)
+            : inputs[k];
+      if (input?.inOut !== true) return;
+      const constant = this.writtenConstant(arg.value, scope);
+      if (constant === undefined) return;
+      this.addError(
+        `VAR_IN_OUT '${input.name}' must be bound to a variable, not the constant '${constant}'`,
+        arg.value.sourceSpan.startLine,
+        arg.value.sourceSpan.startCol,
+        arg.value.sourceSpan.file,
+      );
+    });
   }
 
   /**
@@ -1546,6 +1592,7 @@ export class TypeChecker {
       this.checkFunctionCallArgumentNames(call, scope);
     }
     if (allInputs === undefined) return;
+    this.refuseTestConstantInOuts(allInputs, call, scope);
     // A value for a generic input is refused by test-any-inputs.ts: the
     // other arguments are checked, each generic input keeping its position
     const positioned = allInputs.some((i) => i.position !== undefined);
@@ -10145,23 +10192,12 @@ export class TypeChecker {
         for (const decl of block.declarations) {
           const value = decl.initialValue;
           if (!value) continue;
+          // `ADR(kc)` and `REF(kc)`, which the body checks do not reach here
+          this.refuseConstantAddressesIn(value, scope);
           let hasOperator = false;
           walkAST(value, (node) => {
-            // `ADR(kc)` and `REF(kc)`, which the body checks do not reach here
-            if (
-              node.kind === "RefExpression" &&
-              !this.referenceToInitializers.has(node as Expression)
-            ) {
-              this.refuseConstantAddress(
-                (node as Extract<Expression, { kind: "RefExpression" }>)
-                  .operand,
-                "REF()",
-                scope,
-              );
-            }
             if (node.kind !== "FunctionCallExpression") return;
             const call = node as FunctionCallExpression;
-            this.refuseConstantAddressArgument(call, scope);
             this.vendorOperatorCallType(
               call,
               call.functionName.toUpperCase(),
@@ -12985,6 +13021,14 @@ export class TypeChecker {
           continue;
         }
         if (this.refuseInOutInInitialValue(blocks, decl, scope)) continue;
+        // `(pp := ADR(k))`, `[ADR(k)]`: also nested in a structured value
+        // (a REFERENCE TO's REF= source is checked as such, below)
+        if (
+          decl.type.referenceKind !== "reference_to" &&
+          !this.isReferenceToAlias(decl.type)
+        ) {
+          this.refuseConstantAddressesIn(decl.initialValue, scope);
+        }
         if (
           this.refuseInterfaceAddress(decl.type, decl.initialValue, scope) ||
           this.refuseInterfaceAddressNested(decl.type, decl.initialValue, scope)
@@ -13491,10 +13535,14 @@ export class TypeChecker {
       );
       return true;
     };
-    if (this.isWriteProtected(sym, source.name)) {
+    if (this.isWriteProtected(scope.lookupStorage(source.name), source.name)) {
       return fail(
         `${what} cannot be bound to the constant '${source.name.toUpperCase()}'`,
       );
+    }
+    const member = this.constantMember(source, scope);
+    if (member !== undefined) {
+      return fail(`${what} cannot be bound to the constant '${member}'`);
     }
     const enumValue =
       sym?.kind === "type"
@@ -15102,26 +15150,11 @@ export class TypeChecker {
 
   /** `name` is a value of an enumeration of this compile or a library. */
   private isEnumValueName(name: string): boolean {
-    const upper = name.toUpperCase();
-    const named = (values: readonly string[]): boolean =>
-      values.some((v) => v.toUpperCase() === upper);
-    if (
-      this.ast?.types.some(
-        (t) =>
-          t.definition.kind === "EnumDefinition" &&
-          named(t.definition.members.map((m) => m.name)),
-      ) === true
-    ) {
-      return true;
-    }
-    return this.symbolTables.globalScope
-      .getAllSymbols()
-      .some(
-        (sym) =>
-          sym.kind === "type" &&
-          sym.resolvedType?.typeKind === "enum" &&
-          named((sym.resolvedType as EnumType).values),
-      );
+    return isEnumValueNameIn(
+      name,
+      this.ast?.types ?? [],
+      this.symbolTables.globalScope,
+    );
   }
 
   /** Nesting depth of FOR/WHILE/REPEAT bodies (for CONTINUE). */
@@ -18019,7 +18052,7 @@ export class TypeChecker {
         );
         return;
       }
-      if (this.isWriteProtected(scope.lookup(value.name), value.name)) {
+      if (this.writtenConstant(value, scope) !== undefined) {
         fail(
           `REFERENCE TO input '${input.name}' needs a variable to refer to, not a constant`,
         );
@@ -18342,9 +18375,20 @@ export class TypeChecker {
       fail("a bit of a variable");
       return;
     }
+    const member = this.constantMember(value, scope);
+    if (member !== undefined) {
+      fail(`the constant '${member}'`);
+      return;
+    }
     const upper = value.name.toUpperCase();
     if (upper === "THIS" || upper === "SUPER") return;
     const sym = scope.lookup(value.name);
+    // A base FB's VAR CONSTANT, which lookup does not inherit
+    const stored = scope.lookupStorage(value.name);
+    if (stored !== sym && this.isWriteProtected(stored, value.name)) {
+      fail(`the constant '${value.name}'`);
+      return;
+    }
     if (!sym) {
       if (value.resolvedType?.typeKind === "enum") fail("an enumeration value");
       return;
@@ -19070,13 +19114,15 @@ export class TypeChecker {
   /**
    * A constant no write may reach: as isConstantSymbol, except a library
    * constant also named by a user enumeration value, whose ambiguity is
-   * reported on its own.
+   * reported on its own, and a PROPERTY's own name in its accessors (the
+   * value it returns or receives).
    */
   private isWriteProtected(
     sym: ReturnType<Scope["lookup"]>,
     name: string,
   ): boolean {
     if (!isConstantSymbol(sym)) return false;
+    if (name.toUpperCase() === this.currentPropertyName) return false;
     return sym?.kind === "constant" || !this.isEnumValueName(name);
   }
 
@@ -19089,19 +19135,45 @@ export class TypeChecker {
   private constantStorage(expr: Expression, scope: Scope): string | undefined {
     const e = unparenthesized(expr);
     if (e.kind !== "VariableExpression") return undefined;
-    if (this.isSelfMember(e)) {
-      // `THIS^.kc`: a VAR CONSTANT of the block itself
-      const chain = e.accessChain ?? [];
-      const member = chain[0]?.kind === "field" ? chain[0].name : undefined;
-      const own = this.symbolTables
-        .getFBScope(this.currentFBName!)
-        ?.lookupLocal(member ?? e.fieldAccess[0]!);
-      return isConstantSymbol(own) &&
-        !chain.some((st) => st.kind === "dereference")
-        ? `THIS^.${declaredSpelling(own!)}`
+    const root = constantStorageName(e, scope);
+    if (root !== undefined) {
+      return this.isWriteProtected(scope.lookupStorage(e.name), e.name)
+        ? root
         : undefined;
     }
-    return constantStorageName(e, scope);
+    return this.constantMember(e, scope);
+  }
+
+  /**
+   * The constant a write to `value` would change, as the message names it:
+   * the variable itself (`kc`, also `kc.m`), or a constant member it reaches.
+   */
+  private writtenConstant(
+    value: VariableExpression,
+    scope: Scope,
+  ): string | undefined {
+    return this.isWriteProtected(scope.lookupStorage(value.name), value.name)
+      ? value.name
+      : this.constantMember(value, scope);
+  }
+
+  /** The constant member `expr` reaches (`m.k`, `THIS^.kb`, `SUPER^.kb`, `Main.k`). */
+  private constantMember(expr: Expression, scope: Scope): string | undefined {
+    const e = unparenthesized(expr);
+    // `Main.k` without program_methods is refused as such
+    if (
+      e.kind === "VariableExpression" &&
+      !this.features.has("program_methods") &&
+      scope.lookup(e.name)?.kind === "program"
+    ) {
+      return undefined;
+    }
+    return constantMemberPath(
+      expr,
+      scope,
+      this.symbolTables,
+      this.currentFBName,
+    );
   }
 
   /**
@@ -19125,14 +19197,38 @@ export class TypeChecker {
     this.refuseConstantAddress(args[0]!.value, `${name}()`, scope);
   }
 
+  /** `ADR(kc)`, `REF_LINK(kc)` and `REF(kc)` anywhere in initial value `value`. */
+  private refuseConstantAddressesIn(value: Expression, scope: Scope): void {
+    walkAST(value, (node) => {
+      if (node.kind === "RefExpression") {
+        if (this.referenceToInitializers.has(node as Expression)) return;
+        this.refuseConstantAddress(
+          (node as Extract<Expression, { kind: "RefExpression" }>).operand,
+          "REF()",
+          scope,
+        );
+      } else if (node.kind === "FunctionCallExpression") {
+        this.refuseConstantAddressArgument(
+          node as FunctionCallExpression,
+          scope,
+        );
+      }
+    });
+  }
+
+  /** Operands already refused (an initial value is walked more than once). */
+  private readonly reportedConstantAddresses = new WeakSet<Expression>();
+
   /** Report `operand` of `what` (`ADR()`, `REF()`) when it names a constant. */
   private refuseConstantAddress(
     operand: Expression,
     what: string,
     scope: Scope,
   ): boolean {
+    if (this.reportedConstantAddresses.has(operand)) return true;
     const constant = this.constantStorage(operand, scope);
     if (constant === undefined) return false;
+    this.reportedConstantAddresses.add(operand);
     this.addError(
       `${what} cannot take the constant '${constant}': a write through the address would change it`,
       operand.sourceSpan.startLine,
@@ -20553,9 +20649,10 @@ export class TypeChecker {
       return;
     }
     const sym = scope.lookup(value.name);
-    if (this.isWriteProtected(sym, value.name)) {
+    const written = this.writtenConstant(value, scope);
+    if (written !== undefined) {
       this.addError(
-        `Cannot assign to CONSTANT variable '${value.name}'`,
+        `Cannot assign to CONSTANT variable '${written}'`,
         value.sourceSpan.startLine,
         value.sourceSpan.startCol,
         value.sourceSpan.file,
@@ -22901,13 +22998,10 @@ export class TypeChecker {
   ): void {
     for (const arg of args) {
       if (!arg.isOutput || arg.value.kind !== "VariableExpression") continue;
-      if (
-        !this.isWriteProtected(scope.lookup(arg.value.name), arg.value.name)
-      ) {
-        continue;
-      }
+      const written = this.writtenConstant(arg.value, scope);
+      if (written === undefined) continue;
       this.addError(
-        `Cannot assign to CONSTANT variable '${arg.value.name}'`,
+        `Cannot assign to CONSTANT variable '${written}'`,
         arg.value.sourceSpan.startLine,
         arg.value.sourceSpan.startCol,
         arg.value.sourceSpan.file,
@@ -22999,9 +23093,10 @@ export class TypeChecker {
       ) {
         continue;
       }
-      if (this.isWriteProtected(scope.lookup(arg.value.name), arg.value.name)) {
+      const written = this.writtenConstant(arg.value, scope);
+      if (written !== undefined) {
         this.addError(
-          `Cannot assign to CONSTANT variable '${arg.value.name}'`,
+          `Cannot assign to CONSTANT variable '${written}'`,
           arg.value.sourceSpan.startLine,
           arg.value.sourceSpan.startCol,
           arg.value.sourceSpan.file,
@@ -27539,17 +27634,6 @@ function takesAddress(expr: Expression): boolean {
 }
 
 /** `expr` without its enclosing parentheses, at any depth. */
-/** `sym`'s name as its declaration spells it. */
-function declaredSpelling(sym: AnySymbol): string {
-  const names =
-    sym.kind === "constant" || sym.kind === "variable"
-      ? sym.declaration.names
-      : [];
-  return (
-    names.find((n) => n.toUpperCase() === sym.name.toUpperCase()) ?? sym.name
-  );
-}
-
 function unparenthesized(expr: Expression): Expression {
   let inner = expr;
   while (inner.kind === "ParenthesizedExpression") inner = inner.expression;

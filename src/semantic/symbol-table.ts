@@ -8,12 +8,15 @@
  */
 
 import type {
+  AccessStep,
+  EnumType,
   Expression,
   FunctionDeclaration,
   FunctionBlockDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
   TypeDeclaration,
+  TypeReference,
   VarDeclaration,
   IECType,
 } from "../frontend/ast.js";
@@ -244,6 +247,134 @@ export function constantStorageName(
   return e.name;
 }
 
+/**
+ * The constant member a path through a variable reaches, as written
+ * (`m.k`, `THIS^.kb`, `SUPER^.kb`, `Main.k`, `a[..].kf`): a `VAR CONSTANT`
+ * of a PROGRAM or FUNCTION_BLOCK (or of its base), reached through an
+ * instance, the PROGRAM's name, or THIS^/SUPER^ in `ownFb`. Undefined when
+ * the path holds no constant member, or a dereference leaves it. A constant
+ * root is constantStorageName's. An FB member is reported only from inside
+ * that FB or a block derived from it: outside, the access itself is refused.
+ */
+export function constantMemberPath(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+): string | undefined {
+  let e = expr;
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  if (e.kind !== "VariableExpression" || e.isDereference) return undefined;
+  const own = ownFb === undefined ? undefined : tables.getFBScope(ownFb);
+  const reachable = (container: Scope): boolean => {
+    if (!tables.isFBScope(container)) return true;
+    for (let s = own, d = 0; s !== undefined && d < 32; d++) {
+      if (s === container) return true;
+      s = s.baseScope;
+    }
+    return false;
+  };
+  const containerOf = (
+    type: TypeReference | undefined,
+  ): { scope?: Scope | undefined; element?: string } => {
+    if (type === undefined || type.referenceKind === "pointer_to") return {};
+    if (type.referenceKind === "ref_to") return {};
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName === undefined
+        ? {}
+        : { element: type.elementTypeName };
+    }
+    return {
+      scope: tables.getFBScope(type.name) ?? tables.getProgramScope(type.name),
+    };
+  };
+  let steps: readonly AccessStep[] =
+    e.accessChain ?? e.fieldAccess.map((name) => ({ kind: "field", name }));
+  let at: { scope?: Scope | undefined; element?: string };
+  let path: string;
+  const upper = e.name.toUpperCase();
+  if (upper === "THIS" || upper === "SUPER") {
+    if (own === undefined) return undefined;
+    at = { scope: upper === "THIS" ? own : own.baseScope };
+    path = `${upper}^`;
+    if (steps[0]?.kind === "dereference") steps = steps.slice(1);
+  } else {
+    const sym = scope.lookupStorage(e.name);
+    if (sym?.kind === "program") {
+      at = { scope: tables.getProgramScope(sym.name) };
+      path = sym.declaration.name;
+    } else if (sym?.kind === "variable" && !isConstantSymbol(sym)) {
+      const declaration = sym.declaration as VarDeclaration | undefined;
+      at = containerOf(declaration?.type);
+      path = spelledName(sym, e.name);
+    } else {
+      return undefined;
+    }
+  }
+  for (const step of steps) {
+    if (step.kind === "dereference") return undefined;
+    if (step.kind === "subscript") {
+      at =
+        at.element === undefined
+          ? {}
+          : containerOf({ name: at.element } as TypeReference);
+      path += "[..]";
+      continue;
+    }
+    const member = at.scope?.lookupMember(step.name);
+    if (member === undefined || !reachable(at.scope!)) return undefined;
+    const spelled = spelledName(member, step.name);
+    if (isConstantSymbol(member)) {
+      const declared = (member.declaration as VarDeclaration | undefined)?.type;
+      return declared?.referenceKind === "reference_to"
+        ? undefined
+        : `${path}.${spelled}`;
+    }
+    at = containerOf((member.declaration as VarDeclaration | undefined)?.type);
+    path += `.${spelled}`;
+  }
+  return undefined;
+}
+
+/** `sym`'s name as its declaration spells it, else `fallback`. */
+function spelledName(
+  sym: VariableSymbol | ConstantSymbol,
+  fallback: string,
+): string {
+  const names = (sym.declaration as VarDeclaration | undefined)?.names ?? [];
+  return (
+    names.find((n) => n.toUpperCase() === sym.name.toUpperCase()) ?? fallback
+  );
+}
+
+/** `name` is a value of an enumeration of `types` or of `globalScope` (a library's). */
+export function isEnumValueNameIn(
+  name: string,
+  types: readonly TypeDeclaration[],
+  globalScope: Scope,
+): boolean {
+  const upper = name.toUpperCase();
+  const named = (values: readonly string[]): boolean =>
+    values.some((v) => v.toUpperCase() === upper);
+  if (
+    types.some(
+      (t) =>
+        t.definition.kind === "EnumDefinition" &&
+        named(t.definition.members.map((m) => m.name)),
+    )
+  ) {
+    return true;
+  }
+  return globalScope
+    .getAllSymbols()
+    .some(
+      (sym) =>
+        sym.kind === "type" &&
+        sym.resolvedType?.typeKind === "enum" &&
+        named((sym.resolvedType as EnumType).values),
+    );
+}
+
 // =============================================================================
 // Symbol Table
 // =============================================================================
@@ -329,6 +460,25 @@ export class Scope {
     const inherited = this.inheritedScope?.lookupInheritedStorage(upper);
     if (inherited !== undefined) return inherited;
     return this.parent?.lookupStorage(upper);
+  }
+
+  /** The base FB's scope (what SUPER^ reaches); undefined without EXTENDS. */
+  get baseScope(): Scope | undefined {
+    return this.inheritedScope;
+  }
+
+  /**
+   * A variable or constant this FB or PROGRAM scope declares, or a base FB
+   * declares and a derived FB sees; never a global.
+   */
+  lookupMember(name: string): VariableSymbol | ConstantSymbol | undefined {
+    const upper = name.toUpperCase();
+    const symbol = this.symbols.get(upper);
+    if (symbol?.kind === "variable" || symbol?.kind === "constant") {
+      return symbol;
+    }
+    if (symbol !== undefined) return undefined;
+    return this.inheritedScope?.lookupInheritedStorage(upper);
   }
 
   /** A variable or constant this scope or its bases declare that a derived FB sees. */
@@ -638,6 +788,11 @@ export class SymbolTables {
    */
   getFBScope(name: string): Scope | undefined {
     return this.fbScopes.get(name.toUpperCase());
+  }
+
+  /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
+  isFBScope(scope: Scope): boolean {
+    return [...this.fbScopes.values()].includes(scope);
   }
 
   /**
