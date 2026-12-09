@@ -1799,10 +1799,6 @@ function runPipeline(
       ...lowerInlineArrayElements(
         ast,
         iec3Rules,
-        (mergedOptions.libraries ?? []).map((a) => ({
-          name: a.manifest.name,
-          types: new Set(a.manifest.types.map((t) => t.name.toUpperCase())),
-        })),
         mergedOptions.libraryName ?? "",
       ),
     );

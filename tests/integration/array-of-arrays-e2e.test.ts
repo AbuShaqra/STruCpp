@@ -356,6 +356,68 @@ int main() {
     expect(out).toBe("2 57 46 8");
   });
 
+  it("passes a program's own arrays to a library and assigns between them (second review)", () => {
+    const libDir = path.join(tempDir, "libs-io");
+    fs.mkdirSync(libDir, { recursive: true });
+    const lib = compileStlib(
+      [
+        {
+          source: `VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+VAR_GLOBAL gl : ARRAY[0..1] OF ARRAY[0..K] OF INT := [[1,2,3],[4,5,6]]; END_VAR
+FUNCTION_BLOCK FB_IO
+VAR_INPUT vi : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+VAR_IN_OUT vio : ARRAY[0..1] OF ARRAY[0..2] OF INT; END_VAR
+VAR_OUTPUT vo : ARRAY[0..1] OF ARRAY[0..2] OF INT; q : DINT; END_VAR
+vo := vi; vo[0][0] := 9; vio[1][2] := vio[1][2] + vi[1][1]; q := vi[0][2];
+END_FUNCTION_BLOCK`,
+          fileName: "lio.st",
+        },
+      ],
+      { name: "lio", version: "1.0.0", namespace: "lio" },
+    );
+    expect(lib.errors).toEqual([]);
+    fs.writeFileSync(
+      path.join(libDir, "lio.stlib"),
+      JSON.stringify(lib.archive),
+    );
+    const r = compile(
+      `PROGRAM MAIN
+VAR
+  f : FB_IO;
+  a : ARRAY[0..1] OF ARRAY[0..2] OF INT := [[10,20,30],[40,50,60]];
+  b : ARRAY[0..1] OF ARRAY[0..2] OF INT;
+  c : ARRAY[0..1] OF ARRAY[0..2] OF INT;
+  n1, n2, n3 : DINT;
+END_VAR
+b := gl;
+gl := a;
+f(vi := a, vio := b);
+c := f.vo;
+n1 := f.q * 100 + b[1][2];
+n2 := c[0][0] * 1000 + c[1][1];
+n3 := gl[1][0] * 10 + b[0][0];
+END_PROGRAM`,
+      { libraries: discoverStlibs(libDir), headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "aoa_lib_io",
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << (int)p.N1 << " " << (int)p.N2 << " " << (int)p.N3 << std::endl;
+  return 0;
+}
+`,
+    });
+    expect(out).toBe("3056 9050 401");
+  });
+
   it("refuses a library's array of arrays under iec-3", () => {
     const lib = compileStlib([{ source: LIB_B, fileName: "l2.st" }], {
       name: "l2",

@@ -977,11 +977,16 @@ This file is the summary; that file is the detail.
     path everywhere. The hash is of the lowered definition (bounds, element with its inner TYPE's name, STRING length),
     after a POU's VAR CONSTANT in a bound or an element `STRING(N)` is replaced by its value (the TYPE sees only
     globals): one TYPE per distinct element, so VAR_GLOBAL/VAR_EXTERNAL and in-out bindings match, and two POUs whose
-    constants differ get two (first review, bug 1). A library compile mixes its name into the hash (two libraries
-    never declare one name, item 92's check); a program reuses a loaded library's TYPE only when bounds and STRING
-    lengths are literals at every depth (review bugs 2, 3: a constant may differ there). Messages show the written
-    element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`, so project-model messages
-    too; it rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names, a library's from its archive shape; review bug 4). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
+    constants differ get two (first review, bug 1). Scope is one level per enclosing POU; a constant's value is read
+    from its own level outward (a METHOD's `M` never changes its FB's `K := M`), a `STRING(N)` length through global
+    constants too; a local that is no CONSTANT with a value, in a bound or length, is an error, never the same-named
+    global (second review, 1-2). A library compile mixes its name into the hash (two libraries never declare one
+    name, item 92's check); a program never reuses a library's element TYPE (second review, 4: reuse made the
+    program's own `g[0]` an unknown array, so wrong stores reached g++); binding across the two is by shape
+    (`sameElementArrays`). Messages show the written element (`displayInlineElementTypes`, run in the analyzer and
+    in `respellDiagnostics`; it rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names; a library's from its archive
+    shape, which overrides a spelling the same process compiled from its source); when one TYPE is written two ways
+    (`[0..N]`, `[0..K]`) messages give the resolved form `ARRAY[0..2] OF INT` (second review, 3). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
     declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
     and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
@@ -993,8 +998,12 @@ This file is the summary; that file is the detail.
     byte-identical. Tests `tests/frontend/s20-array-of-arrays-parser.test.ts`,
     `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
     `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
-    libraries, POU and library constants kept apart). **Left:** a local *variable* named like a global constant in an element's bounds uses the constant
-    with no "hides the constant" warning (the inline path warns); `x := a[0].foo` on an array element is not
+    libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
+    and assigned to and from a library global). **Left:** the analyzer does not know a *library's* ARRAY TYPE (named
+    or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
+    element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
+    for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages
+    spell an element's identifiers in upper case (`ARRAY[0..V]`: the lexer sees uppercased source); `x := a[0].foo` on an array element is not
     checked, nor `a[0](1)` (pre-existing, g++ catches both); `REF_TO ARRAY[..]` is a parse error for any array
     (pre-existing); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
     refuses the flat initializer and fails g++ with the nested one (pre-existing).

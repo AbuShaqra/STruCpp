@@ -10,6 +10,7 @@ import { describe, it, expect } from "vitest";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { parseTestFile } from "../../src/testing/test-parser.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import {
   displayInlineElementTypes,
   lowerInlineArrayElements,
@@ -228,20 +229,9 @@ END_PROGRAM`);
     const two = parse(
       "PROGRAM P VAR a : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR END_PROGRAM",
     ).ast!;
-    lowerInlineArrayElements(one, false, [], "LIB_A");
-    lowerInlineArrayElements(two, false, [], "LIB_B");
+    lowerInlineArrayElements(one, false, "LIB_A");
+    lowerInlineArrayElements(two, false, "LIB_B");
     expect(one.types[0]!.name).not.toBe(two.types[0]!.name);
-    // A program reuses a loaded library's TYPE for the same element
-    const user = parse(
-      "PROGRAM Q VAR a : ARRAY[0..9] OF ARRAY[0..1] OF INT; END_VAR END_PROGRAM",
-    ).ast!;
-    lowerInlineArrayElements(user, false, [
-      { name: "LIB_B", types: new Set([two.types[0]!.name]) },
-    ]);
-    expect(user.types).toEqual([]);
-    expect(
-      user.programs[0]!.varBlocks[0]!.declarations[0]!.type.elementTypeName,
-    ).toBe(two.types[0]!.name);
   });
 });
 
@@ -311,5 +301,126 @@ END_PROGRAM`),
     );
     displayInlineElementTypes(d);
     expect(d[0]!.message).toBe("x ARRAY[*] OF ARRAY[0..3] OF INT y");
+  });
+});
+
+const LIB_IO = `VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+FUNCTION LK_F : DINT
+VAR_IN_OUT x : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+LK_F := x[1][2];
+END_FUNCTION`;
+
+describe("S20 item 94: second review", () => {
+  it("reads a local CONSTANT's value through a global CONSTANT in an inner STRING(N)", () => {
+    const r = compile(`VAR_GLOBAL CONSTANT N : INT := 10; G : INT := 3; END_VAR
+FUNCTION_BLOCK FB_A
+VAR CONSTANT N : INT := G; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF STRING(N); END_VAR
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<3>, 0, 1>;/);
+    expect(r.headerCode).not.toMatch(/IECStringVar<10>/);
+  });
+
+  it("refuses a bound or length naming a local that is no CONSTANT, never reading the global", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT V : INT := 3; L : INT := 5; END_VAR
+FUNCTION_BLOCK FB_A
+VAR V : INT; L : INT; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..V] OF INT;
+  b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(L); END_VAR
+END_FUNCTION_BLOCK`),
+    ).toEqual([
+      "4:33: The bounds of ARRAY[0..V] OF INT must be integer constants: 'V' is not a CONSTANT whose value can be read here",
+      "5:37: The length of STRING(L) in ARRAY[0..1] OF STRING(L) must be an integer constant: 'L' is not a CONSTANT whose value can be read here",
+    ]);
+  });
+
+  it("refuses a local CONSTANT length with no integer value", () => {
+    expect(
+      errors(`FUNCTION_BLOCK FB_A
+VAR CONSTANT R : REAL := 2.5; END_VAR
+VAR b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(R); END_VAR
+END_FUNCTION_BLOCK`),
+    ).toEqual([
+      "3:39: The length of STRING(R) in ARRAY[0..1] OF STRING(R) must be an integer constant: the value of 'R' is not an integer",
+    ]);
+  });
+
+  it("reads each CONSTANT in the scope that declares it", () => {
+    const r = compile(`VAR_GLOBAL CONSTANT N : INT := 10; M : INT := 20; END_VAR
+FUNCTION_BLOCK FB_A
+VAR CONSTANT N : INT := 2; K : INT := M; END_VAR
+METHOD Run
+VAR CONSTANT N : INT := 4; M : INT := 7; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT;
+  b : ARRAY[0..1] OF ARRAY[0..K] OF INT;
+  c : ARRAY[0..1] OF ARRAY[0..N+1] OF INT; END_VAR
+END_METHOD
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    for (const upper of [4, 20, 5]) {
+      expect(r.headerCode).toContain(`= Array1D<IEC_INT, 0, ${upper}>;`);
+    }
+    expect(r.headerCode).not.toContain("= Array1D<IEC_INT, 0, 7>;");
+  });
+
+  it("names a shared element by its resolved form when its spellings differ", () => {
+    expect(
+      errors(`FUNCTION_BLOCK X
+VAR CONSTANT N : INT := 2; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Y
+VAR CONSTANT K : INT := 2; END_VAR
+VAR b : ARRAY[0..1] OF ARRAY[0..K] OF INT; r : REF_TO INT; END_VAR
+r := REF(b[0]);
+END_FUNCTION_BLOCK`),
+    ).toEqual([
+      "8:6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+  });
+
+  it("names a library's element as its archive does, not its source compiled in-process", () => {
+    const lib = compileStlib([{ source: LIB_IO, fileName: "lk.st" }], {
+      name: "lk",
+      version: "1.0.0",
+      namespace: "lk",
+    });
+    expect(lib.errors).toEqual([]);
+    expect(
+      errors(
+        `PROGRAM MAIN
+VAR b : ARRAY[0..1] OF ARRAY[0..3] OF INT; n : DINT; END_VAR
+n := LK_F(x := b);
+END_PROGRAM`,
+        { libraries: [lib.archive] },
+      ),
+    ).toEqual([
+      "3:16: VAR_IN_OUT 'x' of type ARRAY[0..1] OF ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..1] OF ARRAY[0..3] OF INT",
+    ]);
+  });
+
+  it("checks a program's own element with a library that declares the same one loaded", () => {
+    const lib = compileStlib([{ source: LIB_IO, fileName: "lk.st" }], {
+      name: "lk",
+      version: "1.0.0",
+      namespace: "lk",
+    });
+    expect(
+      errors(
+        `PROGRAM MAIN
+VAR g : ARRAY[0..1] OF ARRAY[0..2] OF INT; y : INT; r : REF_TO INT; END_VAR
+y := g[0];
+g[0] := 5;
+r := REF(g[0]);
+END_PROGRAM`,
+        { libraries: [lib.archive] },
+      ),
+    ).toEqual([
+      "3:6: Cannot assign an array to a single value",
+      "4:9: Cannot assign a single value to an array",
+      "5:6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
   });
 });
