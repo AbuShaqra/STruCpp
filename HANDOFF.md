@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `84da6f9` (S20 item 98, #438); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `4881fb4` (S20 item 94, #440); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -1008,7 +1008,7 @@ This file is the summary; that file is the detail.
     fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
     type"); a program global initialised from a library global gives "'LG1' was not declared" (with
     `fb_init` on, one reading a library global with FB_init work is now refused instead).
-  - **Item 94 (fixed on `feature/s20-arrays-of-arrays`, not merged):** `ARRAY[0..2] OF ARRAY[0..1] OF INT` was a
+  - **Item 94 merged (#440, `4881fb4`):** `ARRAY[0..2] OF ARRAY[0..1] OF INT` was a
     parse error. The parser reads `OF ARRAY[..]` (`arrayType`); the builder keeps the element as an `ArrayDefinition`
     (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
     `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
