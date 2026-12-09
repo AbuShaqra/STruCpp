@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `4881fb4` (S20 item 94, #440); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `d491b1f` (S20 item 95, #442); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -416,7 +416,7 @@ This file is the summary; that file is the detail.
     symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
     ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
     categories; Beckhoff lists ANY_BIT without BOOL).
-  - **Item 95 (fixed on `feature/s20-any-fb-inputs`, not merged):** item 93's ANY input, now on a
+  - **Item 95 merged (#442, `d491b1f`):** item 93's ANY input, now on a
     FUNCTION_BLOCK and a METHOD (of a block, a PROGRAM, an INTERFACE), as TwinCAT has it: the same descriptor,
     pointing at the caller's variable; an FB keeps it in the instance until the next call or store sets it
     (reading it after that variable is gone is undefined, unchecked, DIALECTS.md). `lowerAnyInputs` lowers the
