@@ -94,6 +94,8 @@ export interface VariableSymbol extends BaseSymbol {
 export interface ConstantSymbol extends BaseSymbol {
   kind: "constant";
   declaration: VarDeclaration;
+  /** A `VAR_INPUT CONSTANT`: constant inside its own instance only. */
+  isInput?: true;
   value?: unknown;
   /** Set on a global reached through a list-qualified name (`name` is then `LIST.NAME`). */
   globalList?: string;
@@ -247,58 +249,107 @@ export function constantStorageName(
   return e.name;
 }
 
+/** What a step of an access path stands on: an FB or PROGRAM, a STRUCT, an array, a pointer. */
+interface PathContainer {
+  scope?: Scope | undefined;
+  fields?: readonly VarDeclaration[] | undefined;
+  element?: TypeReference | undefined;
+  pointee?: TypeReference | undefined;
+}
+
+/** A constant member and the path that reaches it. */
+export interface ConstantMember {
+  /** The path as written (`m.k`, `THIS^.KB`, `pp^.k`, `g3[..][..].kf`). */
+  path: string;
+  member: VariableSymbol | ConstantSymbol;
+}
+
 /**
  * The constant member a path through a variable reaches, as written
- * (`m.k`, `THIS^.kb`, `SUPER^.kb`, `Main.k`, `a[..].kf`): a `VAR CONSTANT`
- * of a PROGRAM or FUNCTION_BLOCK (or of its base), reached through an
- * instance, the PROGRAM's name, or THIS^/SUPER^ in `ownFb`. Undefined when
- * the path holds no constant member, or a dereference leaves it. A constant
- * root is constantStorageName's. An FB member is reported only from inside
- * that FB or a block derived from it: outside, the access itself is refused.
+ * (`m.k`, `THIS^.kb`, `SUPER^.kb`, `Main.k`, `a[..].kf`, `pg^.kf`,
+ * `sg.g.kf`): a `VAR CONSTANT` of a PROGRAM or FUNCTION_BLOCK (or of its
+ * base), reached through an instance (directly, as an array element, a
+ * STRUCT field, through a REFERENCE TO or a dereferenced pointer), the
+ * PROGRAM's name, or THIS^/SUPER^ in `ownFb`. A `VAR_INPUT CONSTANT` counts
+ * only as the own instance's (THIS^, SUPER^) or a PROGRAM's: another FB
+ * instance's is how its input is set. A constant root is
+ * constantStorageName's. An FB member is reported only from inside that FB
+ * or a block derived from it (`internals`: anywhere, as a test file may);
+ * outside, the access itself is refused.
  */
-export function constantMemberPath(
+export function constantMemberAt(
   expr: Expression,
   scope: Scope,
   tables: SymbolTables,
   ownFb: string | undefined,
-): string | undefined {
+  internals = false,
+): ConstantMember | undefined {
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
-  if (e.kind !== "VariableExpression" || e.isDereference) return undefined;
+  if (e.kind !== "VariableExpression") return undefined;
   const own = ownFb === undefined ? undefined : tables.getFBScope(ownFb);
   const reachable = (container: Scope): boolean => {
-    if (!tables.isFBScope(container)) return true;
+    if (internals || !tables.isFBScope(container)) return true;
     for (let s = own, d = 0; s !== undefined && d < 32; d++) {
       if (s === container) return true;
       s = s.baseScope;
     }
     return false;
   };
+  const named = (name: string, depth: number): PathContainer => {
+    const scope = tables.getFBScope(name) ?? tables.getProgramScope(name);
+    if (scope !== undefined) return { scope };
+    const sym = tables.globalScope.lookup(name);
+    if (sym?.kind !== "type" || depth > 16) return {};
+    const def = sym.declaration?.definition;
+    if (def?.kind === "StructDefinition") return { fields: def.fields };
+    if (def?.kind === "ArrayDefinition") return { element: def.elementType };
+    return def?.kind === "TypeReference" ? containerOf(def, depth + 1) : {};
+  };
   const containerOf = (
     type: TypeReference | undefined,
-  ): { scope?: Scope | undefined; element?: string } => {
-    if (type === undefined || type.referenceKind === "pointer_to") return {};
-    if (type.referenceKind === "ref_to") return {};
+    depth = 0,
+  ): PathContainer => {
+    if (type === undefined) return {};
+    if (
+      type.referenceKind === "pointer_to" ||
+      type.referenceKind === "ref_to"
+    ) {
+      // A multi-level pointer is not followed
+      return type.referenceChain === undefined
+        ? { pointee: { ...type, referenceKind: "none", isReference: false } }
+        : {};
+    }
     if (type.arrayDimensions !== undefined) {
       return type.elementTypeName === undefined
         ? {}
-        : { element: type.elementTypeName };
+        : {
+            element: {
+              kind: "TypeReference",
+              sourceSpan: type.sourceSpan,
+              name: type.elementTypeName,
+              isReference: false,
+              referenceKind: "none",
+            },
+          };
     }
-    return {
-      scope: tables.getFBScope(type.name) ?? tables.getProgramScope(type.name),
-    };
+    return named(type.name, depth);
   };
   let steps: readonly AccessStep[] =
     e.accessChain ?? e.fieldAccess.map((name) => ({ kind: "field", name }));
-  let at: { scope?: Scope | undefined; element?: string };
+  let at: PathContainer;
   let path: string;
+  // The own instance, where a VAR_INPUT CONSTANT is constant too
+  let ownInstance = false;
   const upper = e.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
     if (own === undefined) return undefined;
     at = { scope: upper === "THIS" ? own : own.baseScope };
     path = `${upper}^`;
+    ownInstance = true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
   } else {
+    if (e.isDereference && steps.length === 0) return undefined;
     const sym = scope.lookupStorage(e.name);
     if (sym?.kind === "program") {
       at = { scope: tables.getProgramScope(sym.name) };
@@ -307,33 +358,72 @@ export function constantMemberPath(
       const declaration = sym.declaration as VarDeclaration | undefined;
       at = containerOf(declaration?.type);
       path = spelledName(sym, e.name);
+      if (e.isDereference && e.accessChain === undefined) {
+        at = at.pointee === undefined ? {} : containerOf(at.pointee);
+        path += "^";
+      }
     } else {
       return undefined;
     }
   }
-  for (const step of steps) {
-    if (step.kind === "dereference") return undefined;
-    if (step.kind === "subscript") {
-      at =
-        at.element === undefined
-          ? {}
-          : containerOf({ name: at.element } as TypeReference);
-      path += "[..]";
+  for (const [i, step] of steps.entries()) {
+    if (step.kind === "dereference") {
+      if (at.pointee === undefined) return undefined;
+      at = containerOf(at.pointee);
+      path += "^";
+      ownInstance = false;
       continue;
     }
-    const member = at.scope?.lookupMember(step.name);
-    if (member === undefined || !reachable(at.scope!)) return undefined;
+    if (step.kind === "subscript") {
+      at = at.element === undefined ? {} : containerOf(at.element);
+      path += "[..]";
+      ownInstance = false;
+      continue;
+    }
+    if (at.fields !== undefined) {
+      const upperField = step.name.toUpperCase();
+      const field = at.fields.find((f) =>
+        f.names.some((n) => n.toUpperCase() === upperField),
+      );
+      if (field === undefined) return undefined;
+      path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
+      at = containerOf(field.type);
+      ownInstance = false;
+      continue;
+    }
+    const container = at.scope;
+    const member = container?.lookupMember(step.name);
+    if (member === undefined || !reachable(container!)) return undefined;
     const spelled = spelledName(member, step.name);
-    if (isConstantSymbol(member)) {
+    const input =
+      member.kind === "constant" &&
+      member.isInput === true &&
+      !ownInstance &&
+      tables.isFBScope(container!);
+    if (isConstantSymbol(member) && !input) {
       const declared = (member.declaration as VarDeclaration | undefined)?.type;
-      return declared?.referenceKind === "reference_to"
+      // A dereference leaves the constant (`THIS^.kp^`), as for a root
+      return declared?.referenceKind === "reference_to" ||
+        steps.slice(i + 1).some((st) => st.kind === "dereference")
         ? undefined
-        : `${path}.${spelled}`;
+        : { path: `${path}.${spelled}`, member };
     }
     at = containerOf((member.declaration as VarDeclaration | undefined)?.type);
     path += `.${spelled}`;
+    ownInstance = false;
   }
   return undefined;
+}
+
+/** The path of constantMemberAt's constant member. */
+export function constantMemberPath(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+  internals = false,
+): string | undefined {
+  return constantMemberAt(expr, scope, tables, ownFb, internals)?.path;
 }
 
 /** `sym`'s name as its declaration spells it, else `fallback`. */

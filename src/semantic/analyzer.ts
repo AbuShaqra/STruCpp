@@ -62,6 +62,7 @@ import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import {
+  constantMemberAt,
   constantMemberPath,
   isConstantSymbol,
   isEnumValueNameIn,
@@ -2615,6 +2616,9 @@ export class SemanticAnalyzer {
                 kind: "constant",
                 declaration: decl,
                 type: varType,
+                ...(block.blockType === "VAR_INPUT"
+                  ? { isInput: true as const }
+                  : {}),
               });
             } else {
               scope.define({
@@ -4056,6 +4060,7 @@ export class SemanticAnalyzer {
    */
   private validateConstantAssignments(ast: CompilationUnit): void {
     this.constantCheckTypes = ast.types;
+    this.constantCheckInternals = false;
     this.forEachPouBody(ast, (body, scope, ctx) => {
       // The result of a METHOD or PROPERTY is no global of the same name
       const results = [ctx.methodName, ctx.propertyName].flatMap((n) =>
@@ -4067,12 +4072,14 @@ export class SemanticAnalyzer {
         results,
         ctx.fbName,
       );
-      this.refuseConstantInstanceCalls(body, scope);
+      this.refuseConstantInstanceCalls(body, scope, ctx.fbName);
     });
   }
 
   /** The TYPEs whose enumeration values the constant checks set apart. */
   private constantCheckTypes: readonly TypeDeclaration[] = [];
+  /** The constant checks follow FB members from anywhere (a test file). */
+  private constantCheckInternals = false;
 
   /**
    * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
@@ -4081,37 +4088,83 @@ export class SemanticAnalyzer {
   private refuseConstantInstanceCalls(
     stmts: readonly ASTNode[],
     scope: Scope,
+    fbName?: string,
   ): void {
+    const isFbType = (type: TypeReference | undefined): boolean => {
+      const name =
+        type?.arrayDimensions !== undefined ? type.elementTypeName : type?.name;
+      return (
+        name !== undefined &&
+        (type?.referenceKind ?? "none") !== "pointer_to" &&
+        (this.symbolTables.getFBScope(name) !== undefined ||
+          this.symbolTables.globalScope.lookup(name)?.kind === "functionBlock")
+      );
+    };
+    // The CONSTANT FB instance `target` names, as written, or undefined
+    const constantInstance = (
+      target: VariableExpression,
+    ): string | undefined => {
+      if (target.fieldAccess.length === 0 && target.subscripts.length === 0) {
+        const sym = scope.lookupStorage(target.name);
+        if (!isConstantSymbol(sym)) return undefined;
+        const declaration = (sym as { declaration?: VarDeclaration })
+          .declaration;
+        if (!isFbType(declaration?.type)) return undefined;
+        return (
+          declaration!.names.find(
+            (n) => n.toUpperCase() === target.name.toUpperCase(),
+          ) ?? target.name
+        );
+      }
+      const found = constantMemberAt(
+        target,
+        scope,
+        this.symbolTables,
+        fbName,
+        this.constantCheckInternals,
+      );
+      return found !== undefined &&
+        isFbType((found.member.declaration as VarDeclaration | undefined)?.type)
+        ? found.path
+        : undefined;
+    };
+    const variable = (parts: readonly string[]): VariableExpression => ({
+      kind: "VariableExpression",
+      sourceSpan: {
+        file: "",
+        startLine: 0,
+        startCol: 0,
+        endLine: 0,
+        endCol: 0,
+      },
+      name: parts[0]!,
+      subscripts: [],
+      fieldAccess: parts.slice(1),
+      isDereference: false,
+    });
     for (const stmt of stmts) {
       walkAST(stmt, (node) => {
         if (node.kind !== "FunctionCallExpression") return;
         const call = node as FunctionCallExpression;
-        const root =
-          call.instance?.kind === "VariableExpression"
-            ? call.instance.name
-            : call.functionName.split(".")[0]!;
-        const sym = scope.lookupStorage(root);
-        if (!isConstantSymbol(sym)) return;
-        const type = (sym as { declaration?: VarDeclaration }).declaration
-          ?.type;
-        const typeName =
-          type?.arrayDimensions !== undefined
-            ? type.elementTypeName
-            : type?.name;
-        if (
-          typeName === undefined ||
-          (this.symbolTables.getFBScope(typeName) === undefined &&
-            this.symbolTables.globalScope.lookup(typeName)?.kind !==
-              "functionBlock")
-        ) {
-          return;
+        let found: string | undefined;
+        if (call.instance?.kind === "VariableExpression") {
+          // `kfbs[1]()`: the instance, or a constant on its path
+          const instance = call.instance;
+          const root = scope.lookupStorage(instance.name);
+          found = isConstantSymbol(root)
+            ? constantInstance(variable([instance.name]))
+            : constantInstance(instance);
+        } else {
+          // `kfb()`, `kfb.M()`, `THIS^.kd()`, `pr.kc()`: the shortest
+          // prefix of the dotted name that is a CONSTANT FB instance
+          const parts = call.functionName.split(".");
+          for (let n = 1; n <= parts.length && found === undefined; n++) {
+            found = constantInstance(variable(parts.slice(0, n)));
+          }
         }
-        const spelled =
-          (sym as { declaration: VarDeclaration }).declaration.names.find(
-            (n) => n.toUpperCase() === root.toUpperCase(),
-          ) ?? root;
+        if (found === undefined) return;
         this.addError(
-          `Cannot call the CONSTANT function block instance '${spelled}': a call changes its inputs, outputs and state`,
+          `Cannot call the CONSTANT function block instance '${found}': a call changes its inputs, outputs and state`,
           call.sourceSpan.startLine,
           call.sourceSpan.startCol,
           call.sourceSpan.file,
@@ -4221,6 +4274,7 @@ export class SemanticAnalyzer {
               scope,
               this.symbolTables,
               fbName,
+              this.constantCheckInternals,
             );
             if (member !== undefined) report(member, stmt.sourceSpan);
           }
@@ -9280,6 +9334,8 @@ export class SemanticAnalyzer {
     }
 
     this.constantCheckTypes = sourceAst?.types ?? [];
+    // A test file reaches an FB's internals
+    this.constantCheckInternals = true;
     // Walk SETUP body
     if (testFile.setup) {
       this.checkTestInitialValueNames(

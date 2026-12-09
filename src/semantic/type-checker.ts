@@ -19168,11 +19168,13 @@ export class TypeChecker {
     ) {
       return undefined;
     }
+    // A test file reaches an FB's internals
     return constantMemberPath(
       expr,
       scope,
       this.symbolTables,
       this.currentFBName,
+      this.testBody,
     );
   }
 

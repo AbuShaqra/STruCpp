@@ -829,3 +829,189 @@ END_TEST`),
     ).toEqual(["2:33 REFERENCE TO 'r' cannot be bound to the constant 'gc'"]);
   });
 });
+
+describe("S20 item 96 review 2: member paths to a constant", () => {
+  const CALLS = `FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+FUNCTION_BLOCK FO VAR_OUTPUT q : INT; END_VAR q := 9; END_FUNCTION_BLOCK
+`;
+  const G = `FUNCTION_BLOCK G
+VAR CONSTANT kf : INT := 4; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kf;
+END_FUNCTION_BLOCK
+`;
+
+  it("accepts setting another instance's VAR_INPUT CONSTANT, and refuses a PROGRAM's", () => {
+    expect(
+      errors(`FUNCTION_BLOCK B
+VAR_INPUT CONSTANT ic : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := ic;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR inner : B; END_VAR
+inner.ic := 3;
+inner();
+o := inner.o;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK X
+VAR_INPUT CONSTANT ic : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD Copy : INT
+VAR_IN_OUT other : X; END_VAR
+other.ic := ic;
+Copy := 0;
+END_METHOD
+o := ic;
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR d : D; b : B; x : X; y : X; v : INT; END_VAR
+b.ic := 2; b(); d(); v := x.Copy(y);
+END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errors(`PROGRAM Prg
+VAR_INPUT CONSTANT ic : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := ic;
+END_PROGRAM
+PROGRAM MAIN
+VAR pr : Prg; v : INT; END_VAR
+pr.ic := 3;
+pr();
+v := pr.o;
+END_PROGRAM`),
+    ).toEqual([`8:1 ${ASSIGN("pr.ic")}`]);
+  });
+
+  it("follows a dereference, a STRUCT field and nested array elements to an FB's VAR CONSTANT", () => {
+    expect(
+      messages(`${CALLS}${G}TYPE SG : STRUCT g : G; END_STRUCT; END_TYPE
+TYPE AG : ARRAY[0..1] OF G; END_TYPE
+FUNCTION_BLOCK D EXTENDS G
+VAR pg : POINTER TO G; sg : SG; g3 : ARRAY[0..1] OF ARRAY[0..1] OF G; ag : AG;
+  i : INT; p : POINTER TO INT; x : INT; fo : FO; END_VAR
+pg^.kf := 1;
+sg.g.kf := 1;
+g3[i][1].kf := 1;
+ag[1].kf := 1;
+p := ADR(pg^.kf);
+p := ADR(sg.g.kf);
+x := Inc(g3[0][0].kf);
+fo(q => ag[0].kf);
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR d : D; END_VAR d(); END_PROGRAM`),
+    ).toEqual([
+      ADDRESS("ADR()", "PG^.KF"),
+      ADDRESS("ADR()", "SG.G.kf"),
+      "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'g3[..][..].kf'",
+      ASSIGN("AG[..].kf"),
+      ASSIGN("PG^.KF"),
+      ASSIGN("SG.G.kf"),
+      ASSIGN("g3[..][..].kf"),
+      ASSIGN("AG[..].kf"),
+    ]);
+  });
+
+  it("follows a POINTER TO a PROGRAM, and leaves what a constant pointer member points to", () => {
+    expect(
+      messages(`PROGRAM Prg
+VAR CONSTANT k : INT := 5; kp : POINTER TO INT := ADR(gv); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := k + kp^;
+END_PROGRAM
+PROGRAM MAIN
+VAR pr : Prg; pp : POINTER TO Prg; p : POINTER TO INT; END_VAR
+pp := ADR(pr);
+pp^.k := 1;
+p := ADR(pp^.k);
+pr.kp^ := 5;
+p := ADR(pr.kp^);
+pr();
+END_PROGRAM`),
+    ).toEqual([ADDRESS("ADR()", "PP^.K"), ASSIGN("PP^.K")]);
+  });
+
+  it("refuses a call of a CONSTANT FB instance reached through THIS^, SUPER^ and a PROGRAM instance", () => {
+    expect(
+      messages(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Base
+VAR CONSTANT kb : C := (i := 1); END_VAR
+VAR_OUTPUT ob : INT; END_VAR
+ob := kb.o;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS Base
+VAR CONSTANT kd : C := (i := 2); END_VAR
+VAR x : INT; END_VAR
+THIS^.kd();
+SUPER^.kb(i := 3);
+kb();
+x := kd.o + THIS^.kd.o;
+END_FUNCTION_BLOCK
+PROGRAM Prg
+VAR CONSTANT kc : C := (i := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kc.o;
+END_PROGRAM
+PROGRAM MAIN
+VAR pr : Prg; d : D; x : INT; END_VAR
+pr.kc();
+x := pr.kc.o;
+pr(); d();
+END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ),
+    ).toEqual(
+      ["pr.kc", "THIS^.KD", "SUPER^.KB", "kb"].map(
+        (k) =>
+          `Cannot call the CONSTANT function block instance '${k}': a call changes its inputs, outputs and state`,
+      ),
+    );
+  });
+});
+
+describe("S20 item 96 review 2: a test file reaches an FB's internals", () => {
+  const SOURCE = `FUNCTION_BLOCK G
+VAR CONSTANT kf : INT := 4; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := kf;
+END_FUNCTION_BLOCK
+FUNCTION Inc : INT VAR_IN_OUT x : INT; END_VAR x := x + 1; Inc := x; END_FUNCTION
+FUNCTION_BLOCK FO VAR_OUTPUT q : INT; END_VAR q := 9; END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM`;
+
+  it("refuses every write form and ADR() of an FB's VAR CONSTANT through an instance", () => {
+    const result = compile(SOURCE, { headerFileName: "generated.hpp" });
+    expect(result.errors).toEqual([]);
+    const parsed = parseTestFile(
+      `TEST 'a'
+VAR g : G; p : POINTER TO INT; x : INT; r : REFERENCE TO INT; fo : FO; END_VAR
+g.kf := 1;
+p := ADR(g.kf);
+x := Inc(g.kf);
+r REF= g.kf;
+fo(q => g.kf);
+x := g.o;
+END_TEST`,
+      "t.test.st",
+      {},
+    );
+    expect(parsed.errors).toEqual([]);
+    expect(
+      analyzeTestFile(parsed.testFile!, result.symbolTables!, result.ast)
+        .errors.map((e) => `${e.line}:${e.column} ${e.message}`)
+        .sort(),
+    ).toEqual([
+      `3:1 ${ASSIGN("G.kf")}`,
+      `4:10 ${ADDRESS("ADR()", "G.kf")}`,
+      "5:10 VAR_IN_OUT 'x' must be bound to a variable, not the constant 'G.kf'",
+      "6:8 REF= cannot be bound to the constant 'G.kf'",
+      `7:9 ${ASSIGN("G.kf")}`,
+    ]);
+  });
+});
