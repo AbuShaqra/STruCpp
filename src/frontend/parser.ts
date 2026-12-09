@@ -1614,18 +1614,17 @@ export class STParser extends CstParser {
       return false;
     }
     // Scan to the label list's colon. A label list (`1, 2:`, `1..10:`,
-    // `E.A, E.B, E.C:`, `__SYSTEM.TYPE_CLASS.TYPE_INT, ...:`) holds no `:=`,
-    // `REF=`, `;` or `(`, and every statement reaches one of them (or the
-    // CASE's ELSE / END_CASE) before any colon: no fixed window is needed.
-    // Two operands in a row (`k k`) end it too: no label list has them.
+    // `E.A, E.B, E.C:`, `NOT 16#00F0, 16#3 AND 16#1:`) holds no `:=`, `REF=`,
+    // `;` or `(`, and every statement reaches one of them (or the CASE's ELSE
+    // / END_CASE) before any colon: no fixed window is needed. The values and
+    // operators must also alternate: two values in a row (`k k`), two binary
+    // operators in a row (`AND OR`) or a repeated prefix (`NOT NOT`) end it.
     // The AT_LEAST_ONE_SEP in caseElement parses the labels themselves.
-    let previousOperand = this.isLabelOperand(la1Type);
-    for (let i = 2; ; i++) {
+    let needValue = true;
+    let previous: TokenType | undefined;
+    for (let i = 1; ; i++) {
       const t = this.LA(i).tokenType;
       if (t === tokens.Colon) return true;
-      const operand = this.isLabelOperand(t);
-      if (operand && previousOperand) return false;
-      previousOperand = operand;
       if (
         t === EOF ||
         t === tokens.Assign ||
@@ -1637,24 +1636,39 @@ export class STParser extends CstParser {
       ) {
         return false;
       }
+      if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
+        // A prefix: only where a value is due, and never twice in a row.
+        if (!needValue || previous === t) return false;
+      } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {
+        if (needValue) return false;
+        needValue = true;
+      } else if (this.isLabelOperand(t)) {
+        if (!needValue) return false;
+        needValue = false;
+      } else {
+        // `.`, `,`, `..`, `-` and the other operators join two values.
+        needValue = true;
+      }
+      previous = t;
     }
   }
 
-  /** A name or literal: one value of a CASE label (`.`, `,`, `..`, `-` and the operator keywords join them). */
+  /** A name or literal: one value of a CASE label. */
   private isLabelOperand(tokenType: TokenType): boolean {
-    if (STParser.OPERATOR_KEYWORDS.includes(tokenType)) return false;
     return (
-      this.isIdentifierOrKeywordToken(tokenType) ||
+      tokenType === tokens.Identifier ||
+      (STParser.CONTEXTUAL_KEYWORDS.includes(tokenType) &&
+        tokenType !== tokens.NOT &&
+        !STParser.BINARY_OPERATOR_KEYWORDS.includes(tokenType)) ||
       tokenType.name.endsWith("Literal")
     );
   }
 
-  /** Operator keywords: an operator between label values (`NOT 16#00F0:`), not a value. */
-  private static readonly OPERATOR_KEYWORDS: TokenType[] = [
+  /** Operator keywords that join two label values (`16#3 AND 16#1:`). */
+  private static readonly BINARY_OPERATOR_KEYWORDS: TokenType[] = [
     tokens.AND,
     tokens.OR,
     tokens.XOR,
-    tokens.NOT,
     tokens.MOD,
   ];
 

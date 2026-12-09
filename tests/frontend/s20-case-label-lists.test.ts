@@ -105,6 +105,28 @@ END_CASE`,
     ]);
   });
 
+  it.each([
+    ["a run of NOT", Array.from({ length: 2000 }, () => "NOT").join(" ")],
+    ["two binary operators", "AND OR"],
+    [
+      "operator keywords only",
+      Array.from({ length: 50 }, () => "AND OR XOR MOD").join(" "),
+    ],
+  ])("stops at stray operator keywords (%s): a few errors", (_name, stray) => {
+    const started = Date.now();
+    const result = parse(`PROGRAM P
+VAR x, k : INT; END_VAR
+CASE x OF
+1: k := 1;
+2: ${stray}
+3: k := 3;
+END_CASE
+END_PROGRAM`);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.errors.length).toBeLessThanOrEqual(4);
+  });
+
   it("stops at a stray operand: a few errors, the first at it", () => {
     const stray = Array.from({ length: 2000 }, () => "k").join(" ");
     const started = Date.now();
