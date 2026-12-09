@@ -58,6 +58,7 @@ import {
   SYSTEM_TYPES_FILE,
   lowerTestFileSystemNames,
 } from "./any-inputs.js";
+import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
@@ -8997,7 +8998,7 @@ export class SemanticAnalyzer {
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.errors = [];
     this.warnings = [];
-    lowerTestFileSystemNames(
+    const systemNameErrors = lowerTestFileSystemNames(
       testFile,
       sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
     );
@@ -9237,7 +9238,15 @@ export class SemanticAnalyzer {
         sourceAst,
       );
       this.checkTestStatementOperands(tc.body, testScope, sourceAst);
+      this.errors.push(...testAnyInputErrors(tc.body, testScope, sourceAst));
     }
+    this.errors.push(
+      ...testAnyInputErrors(
+        [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
+        setupScope,
+        sourceAst,
+      ),
+    );
     this.checkTestStatementOperands(
       [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
       setupScope,
@@ -9269,7 +9278,16 @@ export class SemanticAnalyzer {
     }
 
     this.testTypeNames.clear();
-    return { errors: [...this.errors], warnings: [...this.warnings] };
+    // A system name refused above stands in for the errors reported at it
+    const at = (e: CompileError): string => `${e.file}:${e.line}:${e.column}`;
+    const refused = new Set(systemNameErrors.map(at));
+    return {
+      errors: [
+        ...systemNameErrors,
+        ...this.errors.filter((e) => !refused.has(at(e))),
+      ],
+      warnings: [...this.warnings],
+    };
   }
 
   /**

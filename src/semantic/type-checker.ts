@@ -1544,7 +1544,13 @@ export class TypeChecker {
     ) {
       this.checkFunctionCallArgumentNames(call, scope);
     }
-    if (inputs === undefined) return;
+    // A call binding a generic input is refused whole (test-any-inputs.ts)
+    if (
+      inputs === undefined ||
+      inputs.some((i) => i.type.anyConstraint !== undefined)
+    ) {
+      return;
+    }
     if (declared !== undefined) this.checkFbInstanceCallNames(call, scope);
     // A test variable's type, where the expression typing gives none: its
     // declared elementary type, for this check only

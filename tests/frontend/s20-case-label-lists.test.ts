@@ -90,4 +90,22 @@ END_CASE`,
       [3, 1],
     ]);
   });
+
+  it("stops at a stray operand: a few errors, the first at it", () => {
+    const stray = Array.from({ length: 2000 }, () => "k").join(" ");
+    const started = Date.now();
+    const result = parse(`PROGRAM P
+VAR x, k : INT; END_VAR
+CASE x OF
+1: k := 1;
+2: ${stray}
+3: k := 3;
+END_CASE
+END_PROGRAM`);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.errors.length).toBeLessThanOrEqual(4);
+    const first = result.errors[0]!.token;
+    expect([first.startLine, first.startColumn]).toEqual([5, 4]);
+  });
 });

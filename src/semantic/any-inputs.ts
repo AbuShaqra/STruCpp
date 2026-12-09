@@ -541,13 +541,27 @@ export function lowerAnyInputs(
 /**
  * `__SYSTEM.AnyType`, `__SYSTEM.TYPE_CLASS` and `__SYSTEM.TYPE_CLASS.M` (or
  * `#M`) in a `--test` file, lowered as in the sources. Only when the sources
- * declare the two TYPEs (`declared`), which a test file cannot add.
+ * declare the two TYPEs (`declared`), which a test file cannot add: otherwise
+ * each use is refused, and the errors returned.
  */
 export function lowerTestFileSystemNames(
   testFile: object,
   declared: boolean,
-): void {
-  if (!declared) return;
+): CompileError[] {
+  const errors: CompileError[] = [];
+  const refuse = (
+    name: string,
+    node: TypeReference | VariableExpression,
+  ): void => {
+    const { startLine, startCol, file } = node.sourceSpan;
+    errors.push({
+      message: `'${name}' is available in a test file only when the sources use an ANY input`,
+      line: startLine,
+      column: startCol,
+      severity: "error",
+      ...(file !== undefined ? { file } : {}),
+    });
+  };
   const seen = new Set<object>();
   const visit = (node: unknown): void => {
     if (node === null || typeof node !== "object" || seen.has(node)) return;
@@ -559,15 +573,40 @@ export function lowerTestFileSystemNames(
     const kind = (node as { kind?: unknown }).kind;
     if (kind === "TypeReference") {
       const type = node as TypeReference;
-      type.name = systemTypeNamed(type.name) ?? type.name;
+      const named = systemTypeNamed(type.name);
       const element = systemTypeNamed(type.elementTypeName);
-      if (element !== undefined) type.elementTypeName = element;
+      if (!declared) {
+        const system = named ?? element;
+        if (system !== undefined) refuse(systemSpelling(system), type);
+      } else {
+        type.name = named ?? type.name;
+        if (element !== undefined) type.elementTypeName = element;
+      }
     } else if (kind === "VariableExpression") {
-      lowerTypeClassValue(node as VariableExpression);
+      const expr = node as VariableExpression;
+      if (!declared) {
+        if (
+          expr.name.toUpperCase() === "__SYSTEM" &&
+          expr.fieldAccess.length > 0
+        ) {
+          const system = systemTypeNamed(`__SYSTEM.${expr.fieldAccess[0]!}`);
+          if (system !== undefined) refuse(systemSpelling(system), expr);
+        }
+      } else {
+        lowerTypeClassValue(expr);
+      }
     }
     for (const value of Object.values(node)) visit(value);
   };
   visit(testFile);
+  return errors;
+}
+
+/** `__SYSTEM.AnyType` or `__SYSTEM.TYPE_CLASS`, for the internal name of one. */
+function systemSpelling(internal: string): string {
+  return internal === ANY_TYPE_NAME
+    ? "__SYSTEM.AnyType"
+    : "__SYSTEM.TYPE_CLASS";
 }
 
 /** The iec-3 refusal of a generic type written in a user POU. */

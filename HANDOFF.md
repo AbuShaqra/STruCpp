@@ -445,11 +445,20 @@ This file is the summary; that file is the detail.
     Review 3: a `--test` file now lowers `__SYSTEM.TYPE_CLASS[.#]M` and `__SYSTEM.TYPE_CLASS` / `AnyType` types
     as the sources do (`lowerTestFileSystemNames`, called from `analyzeTestFile` when the sources declare the
     descriptor); and `isCaseLabelStart` (parser.ts) scans to the label's colon with no 8-token cap, so
-    `MyE.A1, MyE.B1, MyE.C1:` and qualified TYPE_CLASS label lists parse (pre-existing for user enums). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    `MyE.A1, MyE.B1, MyE.C1:` and qualified TYPE_CLASS label lists parse (pre-existing for user enums).
+    Review 4: a `--test` file's value for an ANY input (FUNCTION, FB local or reached through members, METHOD of a
+    block or INTERFACE, a store `f.v := x`) is refused with one message, "Passing a value to the generic (ANY)
+    input 'v' is not supported in a test file yet" (`src/semantic/test-any-inputs.ts`, from `analyzeTestFile`;
+    the FB/FUNCTION path had a STRUCT-type error, `checkTestCallArguments` now skips such a call, and a METHOD
+    call reached g++). The CASE label scan also stops at two adjacent operands (`2: k k k ...` gave one error
+    per token since the cap went; now 4, the first at the stray `k`). `__SYSTEM.TYPE_CLASS` / `AnyType` in a test
+    file whose sources use no ANY input says so (`lowerTestFileSystemNames` returns the errors and they replace
+    the "Undefined type" / "Undeclared variable" at the same place). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    `tests/semantic/s20-any-test-file-refusals.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
-    `--test` file's call (as item 93); a message names a library input or method as the manifest spells it
-    (`'V' of 'd'`, `'it.SHOW'`).
+    `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
+    method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`

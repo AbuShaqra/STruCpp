@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * A `--test` file's calls are not wrapped as a POU's are (any-inputs.ts):
+ * an argument bound to an ANY / ANY_<type> input of a FUNCTION, a
+ * FUNCTION_BLOCK (a test variable or one reached through members) or a
+ * METHOD, and a store into such an input, is refused with one message
+ * instead of failing the C++ build. The callee is resolved through the
+ * symbol tables (and the sources' INTERFACEs); one not resolved is left.
+ */
+
+import type {
+  Argument,
+  ASTNode,
+  AssignmentStatement,
+  CompilationUnit,
+  FunctionCallExpression,
+  MethodCallExpression,
+  MethodDeclaration,
+  TypeReference,
+  VarBlock,
+  VariableExpression,
+} from "../frontend/ast.js";
+import type { CompileError } from "../types.js";
+import type {
+  AnySymbol,
+  FunctionBlockSymbol,
+  ProgramSymbol,
+  Scope,
+} from "./symbol-table.js";
+import { walkAST } from "../ast-utils.js";
+
+/** One input of a callee: its name, declared type and place in a positional call. */
+interface Input {
+  name: string;
+  type: TypeReference;
+}
+
+/** The refusal of a value given to the generic input `input` in a test file. */
+export function testAnyInputMessage(input: string): string {
+  return `Passing a value to the generic (ANY) input '${input}' is not supported in a test file yet`;
+}
+
+/** The VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT of `blocks`, in call order. */
+function parametersOf(blocks: readonly VarBlock[]): Input[] {
+  return blocks
+    .filter(
+      (b) =>
+        b.blockType === "VAR_INPUT" ||
+        b.blockType === "VAR_OUTPUT" ||
+        b.blockType === "VAR_IN_OUT",
+    )
+    .flatMap((b) =>
+      b.declarations.flatMap((d) =>
+        d.names.map((name) => ({ name, type: d.type })),
+      ),
+    );
+}
+
+/**
+ * The refusals of a test file's arguments and stores bound to an ANY input.
+ * `roots` are its statements; `scope` holds the test's and the sources' names.
+ */
+export function testAnyInputErrors(
+  roots: readonly ASTNode[],
+  scope: Scope,
+  ast: CompilationUnit | undefined,
+): CompileError[] {
+  const errors: CompileError[] = [];
+  const upper = (s: string): string => s.toUpperCase();
+  const symbolOf = (name: string): AnySymbol | undefined => scope.lookup(name);
+  // A POU or type name, which a test variable of the same name (`h : H`) hides
+  let global = scope;
+  while (global.parent !== undefined) global = global.parent;
+  const pouOf = (name: string): AnySymbol | undefined => global.lookup(name);
+
+  // A block's own and inherited members, and its methods
+  const blockOf = (
+    typeName: string,
+  ): FunctionBlockSymbol | ProgramSymbol | undefined => {
+    const sym = pouOf(typeName);
+    return sym?.kind === "functionBlock" || sym?.kind === "program"
+      ? sym
+      : undefined;
+  };
+  const memberOf = (typeName: string, member: string): Input | undefined => {
+    for (
+      let t: string | undefined = typeName, d = 0;
+      t !== undefined && d < 32;
+      d++
+    ) {
+      const sym = blockOf(t);
+      if (sym === undefined) return undefined;
+      const vars =
+        sym.kind === "functionBlock"
+          ? [...sym.inputs, ...sym.outputs, ...sym.inouts, ...sym.locals]
+          : sym.variables;
+      const hit = vars.find((v) => upper(v.name) === upper(member));
+      if (hit?.declaration !== undefined) {
+        return { name: hit.name, type: hit.declaration.type };
+      }
+      for (const dc of sym.declaration.varBlocks.flatMap(
+        (b) => b.declarations,
+      )) {
+        const name = dc.names.find((n) => upper(n) === upper(member));
+        if (name !== undefined) return { name, type: dc.type };
+      }
+      t = sym.kind === "functionBlock" ? sym.declaration.extends : undefined;
+    }
+    return undefined;
+  };
+  const methodOf = (
+    typeName: string,
+    method: string,
+  ): MethodDeclaration | undefined => {
+    const itf = ast?.interfaces.find((i) => upper(i.name) === upper(typeName));
+    if (itf !== undefined) {
+      return itf.methods.find((m) => upper(m.name) === upper(method));
+    }
+    for (
+      let t: string | undefined = typeName, d = 0;
+      t !== undefined && d < 32;
+      d++
+    ) {
+      const sym = blockOf(t);
+      if (sym === undefined) return undefined;
+      const methods =
+        sym.kind === "functionBlock"
+          ? [...sym.declaration.methods, ...(sym.libraryMethods?.() ?? [])]
+          : sym.declaration.methods;
+      const hit = methods.find((m) => upper(m.name) === upper(method));
+      if (hit !== undefined) return hit;
+      t = sym.kind === "functionBlock" ? sym.declaration.extends : undefined;
+    }
+    return undefined;
+  };
+  // The inputs of an FB type, its inherited ones first
+  const blockInputs = (typeName: string): Input[] | undefined => {
+    const chain: string[] = [];
+    for (
+      let t: string | undefined = typeName, d = 0;
+      t !== undefined && d < 32;
+      d++
+    ) {
+      const sym = pouOf(t);
+      if (sym?.kind !== "functionBlock") break;
+      chain.unshift(t);
+      t = sym.declaration.extends;
+    }
+    if (chain.length === 0) return undefined;
+    return chain.flatMap((t) => {
+      const sym = pouOf(t);
+      if (sym?.kind !== "functionBlock") return [];
+      const own = parametersOf(sym.declaration.varBlocks);
+      return own.length > 0
+        ? own
+        : [...sym.inputs, ...sym.outputs, ...sym.inouts].flatMap((v) =>
+            v.declaration !== undefined
+              ? [{ name: v.name, type: v.declaration.type }]
+              : [],
+          );
+    });
+  };
+  // The type a path of names reaches (`m.f`), an element's for an ARRAY
+  const typeOf = (path: readonly string[]): string | undefined => {
+    const first = symbolOf(path[0]!);
+    let type: TypeReference | undefined =
+      first?.kind === "variable" ? first.declaration?.type : undefined;
+    let name =
+      type === undefined
+        ? first?.kind === "program"
+          ? first.name
+          : undefined
+        : (type.elementTypeName ?? type.name);
+    for (const step of path.slice(1)) {
+      if (name === undefined) return undefined;
+      type = memberOf(name, step)?.type;
+      name =
+        type === undefined ? undefined : (type.elementTypeName ?? type.name);
+    }
+    return name;
+  };
+  // The inputs a call of `path` (`F`, `fb`, `m.f`, `fb.M`, `m.f.M`) binds
+  const calleeInputs = (path: readonly string[]): Input[] | undefined => {
+    if (path.length === 1) {
+      const sym = symbolOf(path[0]!);
+      if (sym?.kind === "function") {
+        const own = parametersOf(sym.declaration?.varBlocks ?? []);
+        if (own.length > 0) return own;
+        return sym.parameters.flatMap((p) =>
+          p.declaration !== undefined
+            ? [{ name: p.name, type: p.declaration.type }]
+            : [],
+        );
+      }
+    }
+    const owner = path.length > 1 ? typeOf(path.slice(0, -1)) : undefined;
+    const method =
+      owner !== undefined ? methodOf(owner, path[path.length - 1]!) : undefined;
+    if (method !== undefined) return parametersOf(method.varBlocks);
+    const instance = typeOf(path);
+    return instance !== undefined ? blockInputs(instance) : undefined;
+  };
+  const refuse = (input: string, at: ASTNode): void => {
+    const { startLine, startCol, file } = at.sourceSpan;
+    errors.push({
+      message: testAnyInputMessage(input),
+      line: startLine,
+      column: startCol,
+      severity: "error",
+      ...(file !== undefined ? { file } : {}),
+    });
+  };
+  const checkArguments = (
+    args: readonly Argument[],
+    inputs: readonly Input[] | undefined,
+  ): void => {
+    if (inputs?.some((i) => i.type.anyConstraint !== undefined) !== true) {
+      return;
+    }
+    let position = 0;
+    for (const arg of args) {
+      const argName = arg.name?.toUpperCase();
+      if (argName === "EN" || argName === "ENO") continue;
+      const input =
+        argName !== undefined
+          ? inputs.find((i) => upper(i.name) === argName)
+          : inputs[position];
+      if (argName === undefined) position++;
+      if (arg.isOutput || input?.type.anyConstraint === undefined) continue;
+      refuse(input.name, arg.value);
+    }
+  };
+  const pathOf = (v: VariableExpression): string[] => [
+    v.name,
+    ...v.fieldAccess,
+  ];
+
+  for (const root of roots) {
+    walkAST(root, (node: ASTNode) => {
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        checkArguments(
+          call.arguments,
+          calleeInputs(call.functionName.split(".")),
+        );
+      } else if (node.kind === "MethodCallExpression") {
+        const call = node as MethodCallExpression;
+        if (call.object.kind !== "VariableExpression") return;
+        checkArguments(
+          call.arguments,
+          calleeInputs([...pathOf(call.object), call.methodName]),
+        );
+      } else if (node.kind === "AssignmentStatement") {
+        const target = (node as AssignmentStatement).target;
+        if (target.kind !== "VariableExpression") return;
+        const path = pathOf(target);
+        if (path.length < 2) return;
+        const owner = typeOf(path.slice(0, -1));
+        const member =
+          owner !== undefined
+            ? memberOf(owner, path[path.length - 1]!)
+            : undefined;
+        if (member?.type.anyConstraint !== undefined) {
+          refuse(member.name, target);
+        }
+      }
+    });
+  }
+  return errors;
+}

@@ -1617,10 +1617,15 @@ export class STParser extends CstParser {
     // `E.A, E.B, E.C:`, `__SYSTEM.TYPE_CLASS.TYPE_INT, ...:`) holds no `:=`,
     // `REF=`, `;` or `(`, and every statement reaches one of them (or the
     // CASE's ELSE / END_CASE) before any colon: no fixed window is needed.
+    // Two operands in a row (`k k`) end it too: no label list has them.
     // The AT_LEAST_ONE_SEP in caseElement parses the labels themselves.
+    let previousOperand = this.isLabelOperand(la1Type);
     for (let i = 2; ; i++) {
       const t = this.LA(i).tokenType;
       if (t === tokens.Colon) return true;
+      const operand = this.isLabelOperand(t);
+      if (operand && previousOperand) return false;
+      previousOperand = operand;
       if (
         t === EOF ||
         t === tokens.Assign ||
@@ -1633,6 +1638,14 @@ export class STParser extends CstParser {
         return false;
       }
     }
+  }
+
+  /** A name or literal: one value of a CASE label (`.`, `,`, `..` and `-` join them). */
+  private isLabelOperand(tokenType: TokenType): boolean {
+    return (
+      this.isIdentifierOrKeywordToken(tokenType) ||
+      tokenType.name.endsWith("Literal")
+    );
   }
 
   /**
