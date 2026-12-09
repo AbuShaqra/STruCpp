@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `bd678e4` (S20 item 97, #436); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `84da6f9` (S20 item 98, #438); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -565,11 +565,50 @@ This file is the summary; that file is the detail.
     the library-compile refusal, spelling), `tests/integration/s20-two-library-same-name-e2e.test.ts` (4, g++ run,
     distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`, a member's FB_init); three tests that
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
-    `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries (first `-L` path's,
-    undecided); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
+    `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries is the first `-L` path's, and now warns
+    (item 98, below); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
     and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
     (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from
     the lowering names `NS.X` upper-cased (as every lowering message does).
+  - **Item 98 merged (#438, `84da6f9`):** settles item 92's open question.
+    **Decided (user, 2026-12-08):** a bare `X` two loaded libraries declare stays the first `-L` library's and
+    warns, naming every declaring library: `'F_X' is ambiguous: the libraries 'LA' and 'LB' declare it, and the bare
+    name takes the declaration of 'LA', the first loaded. Write LA.F_X or LB.F_X to choose one`.
+    `src/semantic/ambiguous-library-names.ts`, called in `runPipeline` just before `lowerLibraryNamespaces` (after
+    it `NS.X` is bare and indistinguishable) and in `src/node/cli.ts` for each `--test` file. Names are found
+    syntactically (call, variable, type/element type, EXTENDS/IMPLEMENTS, `E#M`/`E.M`, MOCK_FUNCTION; METHOD,
+    PROPERTY and ACTION bodies, an `ACTION P.A` outside its POU included: `walkAST` does not enter an ACTION, so
+    the module walks `body` itself, `getChildren` unchanged), skipping what the sources declare (and their
+    enumeration values, added in the module: `sourceDeclaredNames` also drives the lowering's refusals, left as
+    is), a POU's own and inherited VARs, METHODs, PROPERTYs and ACTIONs (a base `NS.FB` looked up in that library
+    only), and a METHOD's, GET's or SET's own VARs in that body only; the
+    ambiguous set comes from the archives as analysis sees them (`withLibraryOverrides(withYieldedFunctions(..))`,
+    computed before any clash rename), without the standard functions' library (its FUNCTIONs overload: OSCAT's
+    `ROUND`, `ATAN2`). Once per name per POU (per TEST/SETUP/TEARDOWN of a test file), at the first use: per unit
+    would hide every POU after the first. Applies in every mode; with the feature off two non-bundled libraries are
+    already item 91's error (no warning added); two bundled ones would warn, but none declare one name today
+    (checked: only `ATAN2`/`ROUND` beside the standard functions, and `DAY_OF_WEEK`, yielded). `--strict` keeps it
+    a warning: `--strict` is a fixed list of matiec's refusals (CLI.md), not "every warning is an error", and
+    libraries are outside it (the other ambiguities, enum members and global lists, were errors already).
+    The hint lists only the qualified forms that build (not a global/INTERFACE/`cppName` past the first, nor past
+    the first in a library compile). Corpus (165 files x 3 modes, and x1 with `+library_namespaces`): C++,
+    errors and warnings identical to `93fca9c`; bundled `libs/` byte-identical. Docs `docs/DIALECTS.md` "Library
+    namespaces", `docs/CLI.md`. A type or base name inside a longer span (`ARRAY[..] OF X`, `POINTER TO X`,
+    `EXTENDS X`) is placed at the name (`sourceNameLocator`). Tests `tests/semantic/ambiguous-library-names.test.ts`
+    (20), `tests/integration/s20-ambiguous-bare-name-e2e.test.ts` (3: two `--compile-lib` archives, warning text,
+    a qualified program silent, a `--test` run using the names in a VAR and a TEST body). An independent review
+    found ACTION bodies unchecked, false warnings for a source enumeration value and a POU's own ACTION/METHOD
+    named like a library POU, and locals pooled across METHODs; a second found GET's VARs hiding names in SET and a
+    namespaced base `EXTENDS NS.FB` not found (a false warning on its inherited member); all fixed. Left: the test-file warning is CLI-only
+    (`analyzeTestFile` has no archives); the name is spelled as the first library's sources declare it
+    (upper-cased for a `--no-source` archive); the walk is syntactic, so a use the semantic pass resolves another
+    way is not seen (a library enumeration value used unqualified, `GREEN`, is not a declared name); a
+    `VAR_EXTERNAL` of a library global is refused on its own ("has no matching VAR_GLOBAL declaration", predates
+    this). Found, predates this (also on `93fca9c`): a `--test` file does not lower `NS.X` (`lib_a.F_S(1)` there
+    is "Undeclared variable 'lib_a'"); a program calling LC's bare `G_S` beside `EXTENDS LD.FB_Q_d`, whose
+    input is named `G_S`, is refused ("Library 'lib_d' has a member named 'G_S', like the 'G_S' of library
+    'lib_d' that is renamed beside another library's: not supported") though LD's `G_S` is never used. Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
+    runs), and g++ in `--test` e2e tests failed with "No space left on device"; check `df -h /` before a g++ run.
   - **Item 90 merged (#392, `38db1c6`; user report 2026-12-07):** MOCK /
     MOCK_VERIFY_CALLED / MOCK_VERIFY_CALL_COUNT on a library FB instance failed g++ (`'class strucpp::TON' has no
     member named '__mocked_'`): a `.stlib` carries each FB as pre-generated C++ chunks (sources optional,

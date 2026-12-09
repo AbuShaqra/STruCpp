@@ -489,7 +489,7 @@ function variableNames(blocks: readonly VarBlock[], pou: ASTNode): Set<string> {
 }
 
 /** Upper-cased names the sources declare at the top: POUs, types, globals, global lists. */
-function sourceDeclaredNames(ast: CompilationUnit): Set<string> {
+export function sourceDeclaredNames(ast: CompilationUnit): Set<string> {
   const names = new Set<string>();
   for (const d of [
     ...ast.programs,

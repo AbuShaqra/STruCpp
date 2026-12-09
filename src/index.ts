@@ -14,6 +14,7 @@ import {
   AnalysisResult,
 } from "./types.js";
 import { withYieldedFunctions } from "./library/yield-library.js";
+import { ambiguousBareNameWarnings } from "./semantic/ambiguous-library-names.js";
 import {
   withLibraryOverrides,
   overrideWarning,
@@ -1800,6 +1801,18 @@ function runPipeline(
         ast,
         iec3Rules,
         mergedOptions.libraryName ?? "",
+      ),
+    );
+    // A bare name two libraries declare is the first's: warned, before the lowering makes `NS.X` bare
+    warnings.push(
+      ...ambiguousBareNameWarnings(
+        ast,
+        mergedOptions.libraries ?? [],
+        {
+          namespaces: dialect.features.has("library_namespaces"),
+          libraryCompile: mergedOptions.cppNamesAsDeclared === true,
+        },
+        locateSuperArgument,
       ),
     );
     // First: a qualified library name is its bare name for every pass after.
