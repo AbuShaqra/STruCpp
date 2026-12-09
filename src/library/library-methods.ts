@@ -23,6 +23,7 @@ import type {
 import { parse } from "../frontend/parser.js";
 import { buildAST } from "../frontend/ast-builder.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
+import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
 
 const REFERENCE_SPELLING = {
   pointer_to: "POINTER TO ",
@@ -108,6 +109,25 @@ function respellParameters(
   }
 }
 
+/** Each `anyInput` parameter typed as the descriptor it holds, its generic type kept (any-inputs.ts). */
+function lowerAnyParameters(
+  method: Pick<MethodDeclaration, "varBlocks">,
+  params: ReadonlyArray<{ name: string; anyInput?: true }>,
+): void {
+  const generic = new Set(
+    params.filter((p) => p.anyInput === true).map((p) => p.name.toUpperCase()),
+  );
+  if (generic.size === 0) return;
+  for (const block of method.varBlocks) {
+    if (block.blockType !== "VAR_INPUT") continue;
+    for (const decl of block.declarations) {
+      if (!generic.has(decl.names[0]?.toUpperCase() ?? "")) continue;
+      decl.type.anyConstraint = decl.type.name.toUpperCase();
+      decl.type.name = ANY_TYPE_NAME;
+    }
+  }
+}
+
 /** The ST text of a method prototype from its manifest entry. */
 function methodSource(m: LibraryMethodEntry): string {
   const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
@@ -160,6 +180,7 @@ export function libraryInterfaceDeclaration(
     declared.methods.forEach((method, i) => {
       applyElementLengths(method.varBlocks, itf.methods[i]?.parameters ?? []);
       respellParameters(method, itf.methods[i]?.parameters ?? []);
+      lowerAnyParameters(method, itf.methods[i]?.parameters ?? []);
       withCppName(method, itf.methods[i]);
     });
     if (stringDefaultLength !== undefined) {
@@ -192,6 +213,7 @@ export function libraryMethodDeclarations(
     declared?.forEach((method, i) => {
       applyElementLengths(method.varBlocks, fb.methods?.[i]?.parameters ?? []);
       respellParameters(method, fb.methods?.[i]?.parameters ?? []);
+      lowerAnyParameters(method, fb.methods?.[i]?.parameters ?? []);
       withCppName(method, fb.methods?.[i]);
     });
     if (declared !== undefined && stringDefaultLength !== undefined) {

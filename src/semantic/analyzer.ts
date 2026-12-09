@@ -52,7 +52,13 @@ import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
-import { ANY_ARGUMENT_CALL, SYSTEM_TYPES_FILE } from "./any-inputs.js";
+import {
+  ANY_ARGUMENT_CALL,
+  ANY_TYPE_NAME,
+  SYSTEM_TYPES_FILE,
+  lowerTestFileSystemNames,
+} from "./any-inputs.js";
+import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import { TypeChecker } from "./type-checker.js";
@@ -8992,6 +8998,10 @@ export class SemanticAnalyzer {
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.errors = [];
     this.warnings = [];
+    const systemNameErrors = lowerTestFileSystemNames(
+      testFile,
+      sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
+    );
     this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
     this.testFileSource =
@@ -9228,7 +9238,15 @@ export class SemanticAnalyzer {
         sourceAst,
       );
       this.checkTestStatementOperands(tc.body, testScope, sourceAst);
+      this.errors.push(...testAnyInputErrors(tc.body, testScope, sourceAst));
     }
+    this.errors.push(
+      ...testAnyInputErrors(
+        [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
+        setupScope,
+        sourceAst,
+      ),
+    );
     this.checkTestStatementOperands(
       [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
       setupScope,
@@ -9260,7 +9278,16 @@ export class SemanticAnalyzer {
     }
 
     this.testTypeNames.clear();
-    return { errors: [...this.errors], warnings: [...this.warnings] };
+    // A system name refused above stands in for the errors reported at it
+    const at = (e: CompileError): string => `${e.file}:${e.line}:${e.column}`;
+    const refused = new Set(systemNameErrors.map(at));
+    return {
+      errors: [
+        ...systemNameErrors,
+        ...this.errors.filter((e) => !refused.has(at(e))),
+      ],
+      warnings: [...this.warnings],
+    };
   }
 
   /**
