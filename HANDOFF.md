@@ -987,7 +987,7 @@ This file is the summary; that file is the detail.
     compile mixes its name into the hash (two libraries never declare one name, item 92's check); a program never
     reuses a library's element TYPE (second review: reuse made the program's own `g[0]` an unknown array). Messages
     show the written element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`; it
-    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names, never a TYPE the sources declare under such a name; a library's from its archive shape, which overrides a
+    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names by prefix; a library's from its archive shape, which overrides a
     spelling the same process compiled from its source); a TYPE written two ways, or two TYPEs one message would
     spell alike (`[0..K]` in two scopes), are shown resolved (`ARRAY[0..2] OF INT`). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
@@ -1012,7 +1012,10 @@ This file is the summary; that file is the detail.
     shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
     differs by a local `N` is accepted; `STRING(GM)` with a global `GM := SIZEOF(INT)` passes and fails g++, plain
     and element alike; a VAR_EXTERNAL's outer bounds are never compared with its global's, and its messages drop them (plain too); a plain
-    `ARRAY OF POINTER TO INT` global against an external `ARRAY OF INT` is accepted. The analyzer does not know a *library's* ARRAY TYPE (named
+    `ARRAY OF POINTER TO INT` global against an external `ARRAY OF INT` is accepted. Known limit (coordinator decision,
+    seventh review): a user or library TYPE named with the compiler's `__INLINE_ARRAY_` prefix is shown as an array
+    (`ARRAY OF X`) in a message that also names an array of arrays; a user name cannot be told from a generated one
+    after the fact. The analyzer does not know a *library's* ARRAY TYPE (named
     or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
     element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
     for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages

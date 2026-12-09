@@ -710,7 +710,7 @@ END_PROGRAM`,
     );
   });
 
-  it("keeps a TYPE the sources name like a synthesized inline array", () => {
+  it("shows a TYPE named with the compiler's inline-array prefix as an array (known limit)", () => {
     expect(
       errors(`TYPE __INLINE_ARRAY_X : STRUCT a : INT; END_STRUCT END_TYPE
 VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..3] OF INT; END_VAR
@@ -718,7 +718,7 @@ PROGRAM MAIN
 VAR_EXTERNAL g : __INLINE_ARRAY_X; END_VAR
 END_PROGRAM`),
     ).toEqual([
-      "4:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF INT' but found '__INLINE_ARRAY_X'",
+      "4:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF INT' but found 'ARRAY OF X'",
     ]);
   });
 });

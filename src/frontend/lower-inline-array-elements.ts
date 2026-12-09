@@ -278,9 +278,6 @@ interface Spelling {
   mixed: boolean;
 }
 
-/** Upper-case names of the TYPEs the last unit lowered declares itself. */
-const USER_TYPES = new Set<string>();
-
 /**
  * Hoisted element TYPE name to its spelling, for messages. A compile that
  * hoists a name replaces what an earlier compile recorded for it.
@@ -404,8 +401,6 @@ export function lowerInlineArrayElements(
   /** The library being compiled, if one is. */
   owner = "",
 ): CompileError[] {
-  USER_TYPES.clear();
-  for (const t of unit.types) USER_TYPES.add(t.name.toUpperCase());
   const walk: Walk = {
     hoisted: [],
     byKey: new Map(),
@@ -507,12 +502,11 @@ export function displayInlineElementTypes(diagnostics: CompileError[]): void {
         return written;
       },
     );
-    // The other side of the same message (a VAR_EXTERNAL's named element);
-    // a TYPE the sources declare under such a name keeps it
+    // The other side of the same message (a VAR_EXTERNAL's named element).
+    // By prefix: a TYPE declared under the compiler's own prefix reads as an array too
     d.message = d.message.replace(
       /(?<![A-Za-z0-9_])__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g,
-      (whole: string, element: string) =>
-        USER_TYPES.has(whole.toUpperCase()) ? whole : `ARRAY OF ${element}`,
+      "ARRAY OF $1",
     );
   }
 }
