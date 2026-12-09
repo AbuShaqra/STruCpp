@@ -1621,7 +1621,7 @@ export class STParser extends CstParser {
     // operators in a row (`AND OR`) or a repeated prefix (`NOT NOT`) end it.
     // The AT_LEAST_ONE_SEP in caseElement parses the labels themselves.
     let needValue = true;
-    let previous: TokenType | undefined;
+    let previousPrefix: TokenType | undefined;
     for (let i = 1; ; i++) {
       const t = this.LA(i).tokenType;
       if (t === tokens.Colon) return true;
@@ -1638,7 +1638,9 @@ export class STParser extends CstParser {
       }
       if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
         // A prefix: only where a value is due, and never twice in a row.
-        if (!needValue || previous === t) return false;
+        if (!needValue || previousPrefix === t) return false;
+        previousPrefix = t;
+        continue;
       } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {
         if (needValue) return false;
         needValue = true;
@@ -1649,7 +1651,7 @@ export class STParser extends CstParser {
         // `.`, `,`, `..`, `-` and the other operators join two values.
         needValue = true;
       }
-      previous = t;
+      previousPrefix = undefined;
     }
   }
 
