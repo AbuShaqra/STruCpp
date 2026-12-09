@@ -9,7 +9,11 @@ import { describe, it, expect } from "vitest";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { compile } from "../../src/index.js";
 import { compileLibrary } from "../../src/library/library-compiler.js";
-import { tagNameForTypeName, sizeForTypeName, TAG } from "../../src/backend/debug-table-gen.js";
+import {
+  tagNameForTypeName,
+  sizeForTypeName,
+  TAG,
+} from "../../src/backend/debug-table-gen.js";
 
 describe("debug-table-gen helpers", () => {
   it("maps common IEC names to tag names", () => {
@@ -168,8 +172,14 @@ END_CONFIGURATION
     const map = result.debugMap!;
     const labelLeaf = map.leaves.find((l) => l.path === "INSTANCE0.LABEL");
     const noteLeaf = map.leaves.find((l) => l.path === "INSTANCE0.NOTE");
-    expect(labelLeaf, "STRING leaf must be emitted into the debug table").toBeDefined();
-    expect(noteLeaf, "WSTRING leaf must be emitted into the debug table").toBeDefined();
+    expect(
+      labelLeaf,
+      "STRING leaf must be emitted into the debug table",
+    ).toBeDefined();
+    expect(
+      noteLeaf,
+      "WSTRING leaf must be emitted into the debug table",
+    ).toBeDefined();
     expect(labelLeaf!.type).toBe("STRING");
     expect(labelLeaf!.size).toBe(127); // 1 + DEBUG_STRING_CAP
     expect(noteLeaf!.type).toBe("WSTRING");
@@ -190,8 +200,8 @@ END_CONFIGURATION
     // drag in `<avr/pgmspace.h>` → `<avr/io.h>` and AVR's register
     // macros (e.g. `SP`) would mangle user variable references like
     // PID's `SP` setpoint.  See runtime/include/debug_table.hpp.
-    expect(cpp).toContain("#include \"debug_table.hpp\"");
-    expect(cpp).not.toContain("#include \"debug_dispatch.hpp\"");
+    expect(cpp).toContain('#include "debug_table.hpp"');
+    expect(cpp).not.toContain('#include "debug_dispatch.hpp"');
     expect(cpp).toContain("extern ::strucpp::Configuration_CONFIG0 g_config;");
     expect(cpp).toContain("namespace strucpp { namespace debug {");
     expect(cpp).toContain("const Entry debug_arr_0[");
@@ -703,7 +713,9 @@ END_PROGRAM${CFG_RO}`,
     // flag is rare, so absence is the encoding for "writable".
     expect(byPath.get("INSTANCE0.LIVE")).not.toHaveProperty("readOnly");
     // The emitted table names the constant, not a bare bitmask.
-    expect(cpp).toContain("TAG_DINT, LEAF_FLAG_READONLY },  // INSTANCE0.LIMIT");
+    expect(cpp).toContain(
+      "TAG_DINT, LEAF_FLAG_READONLY },  // INSTANCE0.LIMIT",
+    );
     expect(cpp).toContain("TAG_DINT, 0 },  // INSTANCE0.LIVE");
   });
 
@@ -756,7 +768,8 @@ END_PROGRAM${CFG_RO}`,
   it("flags a CONFIGURATION VAR_GLOBAL CONSTANT and not its plain sibling", () => {
     const { byPath } = leaves(
       `PROGRAM Main
-VAR_EXTERNAL G_MAX : DINT; G_LIVE : DINT; END_VAR
+VAR_EXTERNAL CONSTANT G_MAX : DINT; END_VAR
+VAR_EXTERNAL G_LIVE : DINT; END_VAR
   G_LIVE := G_MAX;
 END_PROGRAM
 CONFIGURATION Config0
@@ -1014,7 +1027,9 @@ END_PROGRAM${CFG_R}`,
       { libraries: withoutLocals(discoverStlibs("libs")) },
     );
     expect(r.success).toBe(true);
-    expect(r.warnings.map((w) => w.message).join("\n")).not.toMatch(/RETAIN on/);
+    expect(r.warnings.map((w) => w.message).join("\n")).not.toMatch(
+      /RETAIN on/,
+    );
     expect(r.debugMap!.leaves.map((l) => l.path)).toContain("INSTANCE0.T.Q");
   });
 
@@ -1119,7 +1134,10 @@ CONFIGURATION C VAR_GLOBAL RETAIN cg : INT; END_VAR RESOURCE R ON PLC TASK T(INT
         fileName: "aux/GVL_C.st",
       };
       const layout = (add: { source: string; fileName: string }[]) => {
-        const r = compile(MAIN, { fileName: "main.st", additionalSources: add });
+        const r = compile(MAIN, {
+          fileName: "main.st",
+          additionalSources: add,
+        });
         expect(r.errors).toEqual([]);
         return [
           r.debugMap!.retainLayoutHash,
@@ -1136,9 +1154,9 @@ CONFIGURATION C VAR_GLOBAL RETAIN cg : INT; END_VAR RESOURCE R ON PLC TASK T(INT
 
     it("changes when retained variables are reordered", () => {
       // Order is the blob's packing order, so a swap has to invalidate it.
-      expect(hashOf("VAR RETAIN a : DINT; b : INT; END_VAR", "a := 1;")).not.toBe(
-        hashOf("VAR RETAIN b : INT; a : DINT; END_VAR", "a := 1;"),
-      );
+      expect(
+        hashOf("VAR RETAIN a : DINT; b : INT; END_VAR", "a := 1;"),
+      ).not.toBe(hashOf("VAR RETAIN b : INT; a : DINT; END_VAR", "a := 1;"));
     });
   });
 
@@ -1185,19 +1203,26 @@ END_FUNCTION_BLOCK
 `;
 
     const archive = () => {
-      const built = compileLibrary([{ source: LIB_SOURCE, fileName: "gauge.st" }], {
-        name: "user-gauge",
-        version: "1.0.0",
-        namespace: "usergauge",
-      });
+      const built = compileLibrary(
+        [{ source: LIB_SOURCE, fileName: "gauge.st" }],
+        {
+          name: "user-gauge",
+          version: "1.0.0",
+          namespace: "usergauge",
+        },
+      );
       expect(built.errors).toEqual([]);
       expect(built.success).toBe(true);
       return built;
     };
 
     it("records the mangled member name only where mangling happened", () => {
-      const gauge = archive().manifest.functionBlocks.find((f) => f.name.toUpperCase() === "GAUGE")!;
-      const byName = new Map(gauge.locals!.map((l) => [l.name.toUpperCase(), l]));
+      const gauge = archive().manifest.functionBlocks.find(
+        (f) => f.name.toUpperCase() === "GAUGE",
+      )!;
+      const byName = new Map(
+        gauge.locals!.map((l) => [l.name.toUpperCase(), l]),
+      );
       // `Tally : Tally` collides with its own type name — codegen emits TALLY_.
       expect(byName.get("TALLY")!.cppName).toBe("TALLY_");
       // Nothing else needed it, so nothing else carries the field.
@@ -1215,7 +1240,11 @@ VAR RETAIN g : Gauge; END_VAR
 VAR go : BOOL; END_VAR
   g(bump := go);
 END_PROGRAM${CFG_R}`,
-        { libraries: [{ manifest: built.manifest, chunks: built.chunks }] as never },
+        {
+          libraries: [
+            { manifest: built.manifest, chunks: built.chunks },
+          ] as never,
+        },
       );
       expect(r.errors.map((e) => e.message)).toEqual([]);
       const retained = (r.debugMap!.retainVars ?? []).map((v) => v.path);
@@ -1242,7 +1271,11 @@ VAR g : Gauge; END_VAR
 VAR go : BOOL; END_VAR
   g(bump := go);
 END_PROGRAM${CFG_R}`,
-        { libraries: [{ manifest: built.manifest, chunks: built.chunks }] as never },
+        {
+          libraries: [
+            { manifest: built.manifest, chunks: built.chunks },
+          ] as never,
+        },
       );
       expect(r.errors.map((e) => e.message)).toEqual([]);
       const retained = (r.debugMap!.retainVars ?? []).map((v) => v.path);

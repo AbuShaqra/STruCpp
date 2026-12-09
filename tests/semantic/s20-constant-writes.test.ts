@@ -1,0 +1,594 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * S20 item 96: no write reaches a constant, in every mode.
+ *
+ * - A VAR_EXTERNAL that names a VAR_GLOBAL CONSTANT must be declared
+ *   VAR_EXTERNAL CONSTANT, even when it is only read.
+ * - ADR(), REF_LINK() and REF() of a constant (a VAR CONSTANT, a VAR_GLOBAL
+ *   or VAR_EXTERNAL CONSTANT, a library's constant), or of an element or
+ *   member of one, are refused.
+ * - A library's constant is written by no assignment, `=>`, FOR, REF= or
+ *   VAR_IN_OUT, as a source constant is not; a METHOD, ACTION or PROPERTY
+ *   body and a FOR loop variable are checked as a POU body is.
+ */
+import { describe, it, expect } from "vitest";
+import { compile, compileStlib } from "../../src/index.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import { parseTestFile } from "../../src/testing/test-parser.js";
+import { analyzeTestFile } from "../../src/semantic/analyzer.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import type { CompileOptions } from "../../src/types.js";
+
+const MODES: ReadonlyArray<[string, Partial<CompileOptions>]> = [
+  ["default", {}],
+  ["strict", { strict: true }],
+  ["iec-3", { dialect: "iec-3" }],
+];
+
+const GLOBALS = `TYPE S : STRUCT m : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT
+  gc : INT := 5;
+  garr : ARRAY[1..3] OF INT := [1, 2, 3];
+  gs : S := (m := 1);
+END_VAR
+VAR_GLOBAL gv : INT; END_VAR
+`;
+
+const LIB = `TYPE LS : STRUCT m : INT; END_STRUCT; END_TYPE
+VAR_GLOBAL CONSTANT
+  LK : INT := 7;
+  LA : ARRAY[0..1] OF INT := [1, 2];
+  LSC : LS := (m := 1);
+END_VAR
+VAR_GLOBAL LV : INT; END_VAR
+FUNCTION LF : INT
+LF := LK;
+END_FUNCTION`;
+
+let archive: StlibArchive | undefined;
+const library = (): StlibArchive => {
+  if (archive === undefined) {
+    const lib = compileStlib([{ source: LIB, fileName: "lib.st" }], {
+      name: "s20-96-lib",
+      version: "1.0.0",
+      namespace: "strucpp",
+    });
+    expect(lib.errors).toEqual([]);
+    archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+  }
+  return archive;
+};
+
+/** `line:col message` of each error of `source` under `options`. */
+function errors(
+  source: string,
+  options: Partial<CompileOptions> = {},
+): string[] {
+  return compile(source, options).errors.map(
+    (e) => `${e.line}:${e.column} ${e.message}`,
+  );
+}
+
+/** The error messages of `source` (with GLOBALS and the library) under `options`. */
+function messages(
+  source: string,
+  options: Partial<CompileOptions> = {},
+): string[] {
+  return compile(GLOBALS + source, {
+    libraries: [library()],
+    ...options,
+  }).errors.map((e) => e.message);
+}
+
+const EXTERNAL = (name: string): string =>
+  `VAR_EXTERNAL '${name}' names the VAR_GLOBAL CONSTANT '${name}': declare it VAR_EXTERNAL CONSTANT`;
+const ADDRESS = (what: string, name: string): string =>
+  `${what} cannot take the constant '${name}': a write through the address would change it`;
+const ASSIGN = (name: string): string =>
+  `Cannot assign to CONSTANT variable '${name}'`;
+
+const CFG = (globals: string, resource = ""): string => `CONFIGURATION C
+${globals}
+RESOURCE R ON PLC
+${resource}
+TASK t(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P1 WITH t : MAIN;
+END_RESOURCE
+END_CONFIGURATION`;
+
+describe("S20 item 96: a VAR_EXTERNAL of a VAR_GLOBAL CONSTANT", () => {
+  it.each(MODES)(
+    "is refused without CONSTANT in every POU, also when only read (%s)",
+    (_m, o) => {
+      expect(
+        errors(
+          `VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION_BLOCK FB
+VAR_EXTERNAL gc : INT; END_VAR
+VAR x : INT; END_VAR
+x := gc;
+END_FUNCTION_BLOCK
+FUNCTION FN : INT
+VAR_EXTERNAL gc : INT; END_VAR
+FN := gc;
+END_FUNCTION
+PROGRAM MAIN
+VAR_EXTERNAL gc : INT; END_VAR
+VAR f : FB; y : INT; END_VAR
+f();
+y := FN() + gc;
+END_PROGRAM`,
+          o,
+        ).sort(),
+      ).toEqual([
+        `12:14 ${EXTERNAL("gc")}`,
+        `3:14 ${EXTERNAL("gc")}`,
+        `8:14 ${EXTERNAL("gc")}`,
+      ]);
+    },
+  );
+
+  it("is refused for a write too, at the declaration (it was undefined behaviour)", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION_BLOCK FB
+VAR_EXTERNAL gc : INT; END_VAR
+gc := 3;
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB; END_VAR f(); END_PROGRAM`),
+    ).toEqual([`3:14 ${EXTERNAL("gc")}`]);
+  });
+
+  it.each(MODES)(
+    "covers CONFIGURATION and RESOURCE constants (%s)",
+    (_m, o) => {
+      expect(
+        errors(
+          `PROGRAM MAIN
+VAR_EXTERNAL cc : INT; rc : INT; END_VAR
+VAR x : INT; END_VAR
+x := cc + rc;
+END_PROGRAM
+${CFG("VAR_GLOBAL CONSTANT cc : INT := 3; END_VAR", "VAR_GLOBAL CONSTANT rc : INT := 4; END_VAR")}`,
+          o,
+        ),
+      ).toEqual([`2:14 ${EXTERNAL("cc")}`, `2:24 ${EXTERNAL("rc")}`]);
+    },
+  );
+
+  it("covers a constant of a named global list", () => {
+    expect(
+      errors(
+        `PROGRAM MAIN
+VAR_EXTERNAL k : INT; END_VAR
+VAR x : INT; END_VAR
+x := k;
+END_PROGRAM`,
+        {
+          fileName: "main.st",
+          features: ["+named_global_lists"],
+          additionalSources: [
+            {
+              source: "VAR_GLOBAL CONSTANT k : INT := 7; END_VAR",
+              fileName: "GVL_A.st",
+            },
+          ],
+        },
+      ),
+    ).toEqual([`2:14 ${EXTERNAL("k")}`]);
+  });
+
+  it.each(MODES)("accepts VAR_EXTERNAL CONSTANT and reads it (%s)", (_m, o) => {
+    expect(
+      errors(
+        `VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION_BLOCK FB
+VAR_EXTERNAL CONSTANT gc : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := gc * 2;
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR_EXTERNAL CONSTANT cc : INT; END_VAR
+VAR f : FB; y : INT; END_VAR
+f();
+y := f.o + cc;
+END_PROGRAM
+${CFG("VAR_GLOBAL CONSTANT cc : INT := 3; END_VAR")}`,
+        o,
+      ),
+    ).toEqual([]);
+  });
+
+  it("keeps VAR_EXTERNAL CONSTANT of a variable global: read accepted, write refused", () => {
+    expect(
+      errors(`VAR_GLOBAL gv : INT; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL CONSTANT gv : INT; END_VAR
+VAR x : INT; END_VAR
+x := gv;
+END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errors(`VAR_GLOBAL gv : INT; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL CONSTANT gv : INT; END_VAR
+gv := 1;
+END_PROGRAM`),
+    ).toEqual([`4:1 ${ASSIGN("gv")}`]);
+  });
+
+  it("leaves a VAR_EXTERNAL of a library global refused as before", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR_EXTERNAL CONSTANT LK : INT; END_VAR
+VAR x : INT; END_VAR
+x := LK;
+END_PROGRAM`),
+    ).toEqual([
+      "VAR_EXTERNAL 'LK' in program 'MAIN' has no matching VAR_GLOBAL declaration",
+    ]);
+  });
+});
+
+describe("S20 item 96: the address of a constant", () => {
+  it.each([MODES[0]!, MODES[1]!])(
+    "refuses ADR of every kind of constant (%s)",
+    (_m, o) => {
+      const body = (stmt: string, decls = ""): string =>
+        `PROGRAM MAIN
+VAR p : POINTER TO INT; END_VAR
+${decls}
+${stmt}
+END_PROGRAM`;
+      expect(messages(body("p := ADR(gc);"), o)).toEqual([
+        ADDRESS("ADR()", "gc"),
+      ]);
+      expect(messages(body("p := ADR(garr[2]);"), o)).toEqual([
+        ADDRESS("ADR()", "garr"),
+      ]);
+      expect(messages(body("p := ADR(gs.m);"), o)).toEqual([
+        ADDRESS("ADR()", "gs"),
+      ]);
+      expect(
+        messages(
+          body("p := ADR(kc);", "VAR CONSTANT kc : INT := 1; END_VAR"),
+          o,
+        ),
+      ).toEqual([ADDRESS("ADR()", "kc")]);
+      expect(
+        messages(
+          body("p := ADR(gc);", "VAR_EXTERNAL CONSTANT gc : INT; END_VAR"),
+          o,
+        ),
+      ).toEqual([ADDRESS("ADR()", "gc")]);
+      expect(messages(body("p := ADR(LK);"), o)).toEqual([
+        ADDRESS("ADR()", "LK"),
+      ]);
+      expect(messages(body("p := ADR(LA[1]);"), o)).toEqual([
+        ADDRESS("ADR()", "LA"),
+      ]);
+      expect(messages(body("p := ADR(LSC.m);"), o)).toEqual([
+        ADDRESS("ADR()", "LSC"),
+      ]);
+      // ADR in an expression, and MEMCPY's destination
+      expect(
+        messages(body("lw := ADR(gc) + 2;", "VAR lw : LWORD; END_VAR"), o),
+      ).toEqual([ADDRESS("ADR()", "gc")]);
+      expect(messages(body("MEMCPY(ADR(gc), ADR(gv), 2);"), o)).toEqual([
+        ADDRESS("ADR()", "gc"),
+      ]);
+    },
+  );
+
+  it("refuses ADR of an FB's VAR CONSTANT, also as THIS^.member", () => {
+    expect(
+      messages(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kc : INT := 1; END_VAR
+VAR p : POINTER TO INT; END_VAR
+p := ADR(kc);
+p := ADR(THIS^.kc);
+END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ),
+    ).toEqual([ADDRESS("ADR()", "kc"), ADDRESS("ADR()", "THIS^.KC")]);
+  });
+
+  it("refuses REF() and REF_LINK() of a constant", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR r : REF_TO INT; END_VAR
+r := REF(gc);
+r := REF(gs.m);
+r := REF(LK);
+r := REF_LINK(gc);
+END_PROGRAM`),
+    ).toEqual([
+      ADDRESS("REF()", "gc"),
+      ADDRESS("REF()", "gs"),
+      ADDRESS("REF()", "LK"),
+      ADDRESS("REF_LINK()", "gc"),
+    ]);
+  });
+
+  it("refuses the address of a constant in an initial value", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR p : POINTER TO INT := ADR(gc); END_VAR
+END_PROGRAM`),
+    ).toEqual([ADDRESS("ADR()", "gc")]);
+    expect(
+      messages(`VAR_GLOBAL gp : POINTER TO INT := ADR(gc); gr : REF_TO INT := REF(LK); END_VAR
+PROGRAM MAIN END_PROGRAM`),
+    ).toEqual([ADDRESS("ADR()", "gc"), ADDRESS("REF()", "LK")]);
+    expect(
+      errors(`PROGRAM MAIN END_PROGRAM
+${CFG(`VAR_GLOBAL CONSTANT cc : INT := 3; END_VAR
+VAR_GLOBAL q : POINTER TO INT := ADR(cc); r : REF_TO INT := REF(cc); END_VAR`)}`),
+    ).toEqual([
+      `4:38 ${ADDRESS("ADR()", "cc")}`,
+      `4:65 ${ADDRESS("REF()", "cc")}`,
+    ]);
+    // A REFERENCE TO bound to a constant keeps its one message
+    expect(
+      messages(`PROGRAM MAIN
+VAR r : REFERENCE TO INT REF= gc; END_VAR
+END_PROGRAM`),
+    ).toEqual(["REFERENCE TO 'r' cannot be bound to the constant 'gc'"]);
+  });
+
+  it.each(MODES)("refuses REF() of a constant under %s", (_m, o) => {
+    expect(
+      errors(
+        `VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+PROGRAM MAIN
+VAR r : REF_TO INT; END_VAR
+r := REF(gc);
+END_PROGRAM`,
+        o,
+      ),
+    ).toEqual([`4:10 ${ADDRESS("REF()", "gc")}`]);
+  });
+
+  it("accepts the address of a variable, of what a constant pointer points to, and SIZEOF of a constant", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR CONSTANT kp : POINTER TO INT := ADR(gv); END_VAR
+VAR p : POINTER TO INT; n : UDINT; y : INT; r : REF_TO INT; END_VAR
+p := ADR(gv);
+p := ADR(kp^);
+r := REF(LV);
+n := SIZEOF(gc) + SIZEOF(garr[1]);
+y := gc * 2 + garr[2] + gs.m + LK + LA[1] + LSC.m;
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("accepts the address of a local that hides a constant", () => {
+    expect(
+      messages(`PROGRAM MAIN
+VAR gc : INT; p : POINTER TO INT; END_VAR
+p := ADR(gc);
+gc := 1;
+FOR gc := 1 TO 2 DO p := 0; END_FOR;
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("keeps the in-out and ANY refusals of a constant", () => {
+    expect(
+      messages(`FUNCTION F : INT VAR_IN_OUT x : INT; END_VAR x := 1; F := 1; END_FUNCTION
+FUNCTION FA : INT VAR_INPUT v : ANY; END_VAR FA := 1; END_FUNCTION
+PROGRAM MAIN
+VAR y : INT; END_VAR
+y := F(gc) + F(garr[1]) + FA(gc);
+END_PROGRAM`),
+    ).toEqual([
+      "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'gc'",
+      "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'garr'",
+      "Argument 'v' of 'FA' is the constant 'gc': an ANY input passes the address of a variable, through which the callee can write; a constant is refused",
+    ]);
+  });
+});
+
+describe("S20 item 96: every write to a constant", () => {
+  const FBO = `FUNCTION_BLOCK FBO VAR_OUTPUT o : INT; END_VAR o := 1; END_FUNCTION_BLOCK
+FUNCTION FO : INT VAR_OUTPUT o : INT; END_VAR o := 1; FO := 1; END_FUNCTION
+FUNCTION FIO : INT VAR_IN_OUT x : INT; END_VAR x := 1; FIO := 1; END_FUNCTION
+`;
+
+  it.each(["gc", "LK"])("refuses each write form of %s", (k) => {
+    const prog = (body: string, decls = ""): string =>
+      `${FBO}PROGRAM MAIN
+VAR f : FBO; y : INT; ${decls} END_VAR
+${body}
+END_PROGRAM`;
+    expect(messages(prog(`${k} := 1;`))).toEqual([ASSIGN(k)]);
+    expect(messages(prog(`IF y = 0 THEN ${k} := 1; END_IF`))).toEqual([
+      ASSIGN(k),
+    ]);
+    expect(messages(prog(`f(o => ${k});`))).toEqual([ASSIGN(k)]);
+    expect(messages(prog(`y := FO(o => ${k});`))).toEqual([ASSIGN(k)]);
+    expect(messages(prog(`FOR ${k} := 1 TO 3 DO y := 1; END_FOR;`))).toEqual([
+      ASSIGN(k),
+    ]);
+    expect(messages(prog(`${k} := MOVE(3);`))).toEqual([ASSIGN(k)]);
+    expect(messages(prog(`y := FIO(${k});`))).toEqual([
+      `VAR_IN_OUT 'x' must be bound to a variable, not the constant '${k}'`,
+    ]);
+    expect(messages(prog(`r REF= ${k};`, "r : REFERENCE TO INT;"))).toEqual([
+      `REF= cannot be bound to the constant '${k}'`,
+    ]);
+  });
+
+  it("refuses writes to a library constant's element and member", () => {
+    expect(
+      messages(`PROGRAM MAIN
+LA[0] := 1;
+LSC.m := 1;
+END_PROGRAM`),
+    ).toEqual([ASSIGN("LA"), ASSIGN("LSC")]);
+  });
+
+  it("refuses a PROGRAM output captured into a constant", () => {
+    expect(
+      messages(
+        `PROGRAM PO VAR_OUTPUT o : INT; END_VAR o := 1; END_PROGRAM
+PROGRAM MAIN
+PO(o => gc);
+PO(o => LK);
+END_PROGRAM`,
+        { features: ["+program_methods"] },
+      ),
+    ).toEqual([ASSIGN("gc"), ASSIGN("LK")]);
+  });
+
+  it("checks METHOD, ACTION and PROPERTY bodies", () => {
+    expect(
+      messages(`FUNCTION_BLOCK FB
+VAR CONSTANT kc : INT := 1; END_VAR
+VAR v : INT; END_VAR
+METHOD M
+gc := 1;
+kc := 2;
+LK := 3;
+END_METHOD
+PROPERTY P : INT
+GET P := v; END_GET
+SET gc := P; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM
+ACTION MAIN.A :
+LK := 1;
+END_ACTION`).sort(),
+    ).toEqual([
+      ASSIGN("LK"),
+      ASSIGN("LK"),
+      ASSIGN("gc"),
+      ASSIGN("gc"),
+      ASSIGN("kc"),
+    ]);
+  });
+
+  it("refuses THIS^.member := of an FB's VAR CONSTANT", () => {
+    expect(
+      messages(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kc : INT := 1; END_VAR
+THIS^.kc := 2;
+END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ),
+    ).toEqual([ASSIGN("THIS^.KC")]);
+  });
+
+  it("refuses a write and ADR of a base FB's VAR CONSTANT from a derived FB", () => {
+    expect(
+      messages(`FUNCTION_BLOCK B
+VAR CONSTANT kb : INT := 1; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR p : POINTER TO INT; x : INT; END_VAR
+METHOD M
+p := ADR(kb);
+END_METHOD
+kb := 2;
+x := kb;
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR d : D; END_VAR d(); END_PROGRAM`).sort(),
+    ).toEqual([ADDRESS("ADR()", "kb"), ASSIGN("kb")]);
+  });
+
+  it("does not take a METHOD's or PROPERTY's result for a global constant of its name", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT M : INT := 5; P : INT := 6; END_VAR
+FUNCTION_BLOCK FB
+VAR v : INT; END_VAR
+METHOD M : INT
+M := 1;
+END_METHOD
+PROPERTY P : INT
+GET P := v; END_GET
+SET v := P; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("does not take a member or a parameter for a global constant it hides", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+FUNCTION_BLOCK B VAR gc : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+METHOD M
+VAR_INPUT q : INT; END_VAR
+gc := q;
+END_METHOD
+gc := 2;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK E
+METHOD N
+VAR_INPUT gc : INT; END_VAR
+gc := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR d : D; END_VAR d(); END_PROGRAM`),
+    ).toEqual([]);
+  });
+});
+
+describe("S20 item 96: in a test file", () => {
+  const SOURCE = `VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
+VAR_GLOBAL gv : INT; END_VAR
+PROGRAM MAIN END_PROGRAM`;
+
+  const testErrors = (test: string): string[] => {
+    const result = compile(SOURCE, { headerFileName: "generated.hpp" });
+    expect(result.errors).toEqual([]);
+    const parsed = parseTestFile(test, "t.test.st", {});
+    expect(parsed.errors).toEqual([]);
+    return analyzeTestFile(
+      parsed.testFile!,
+      result.symbolTables!,
+      result.ast,
+    ).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+  };
+
+  it("refuses a VAR_EXTERNAL without CONSTANT, ADR(), REF() and writes of a constant", () => {
+    expect(
+      testErrors(`TEST 'a'
+VAR_EXTERNAL gc : INT; END_VAR
+ASSERT_EQ(gc, 5);
+END_TEST`),
+    ).toEqual([`2:14 ${EXTERNAL("gc")}`]);
+    expect(
+      testErrors(`TEST 'a'
+VAR p : POINTER TO INT; r : REF_TO INT; END_VAR
+p := ADR(gc);
+r := REF(gc);
+gc := 1;
+FOR gc := 1 TO 2 DO gv := 1; END_FOR;
+END_TEST`).sort(),
+    ).toEqual([
+      `3:10 ${ADDRESS("ADR()", "gc")}`,
+      `4:10 ${ADDRESS("REF()", "gc")}`,
+      `5:1 ${ASSIGN("gc")}`,
+      `6:1 ${ASSIGN("gc")}`,
+    ]);
+  });
+
+  it("accepts reading a constant and the address of a variable", () => {
+    expect(
+      testErrors(`TEST 'a'
+VAR p : POINTER TO INT; END_VAR
+p := ADR(gv);
+ASSERT_EQ(gc, 5);
+END_TEST`),
+    ).toEqual([]);
+  });
+});

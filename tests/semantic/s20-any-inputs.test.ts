@@ -337,7 +337,7 @@ END_FUNCTION`);
   });
 
   it("refuses a VAR_EXTERNAL without CONSTANT bound to a CONSTANT global", () => {
-    // `gc := 3` through such an external is accepted too: a separate, older bug
+    // The external itself is refused since S20 item 96
     const r = messages(`${FUNCTIONS}VAR_GLOBAL CONSTANT gc : INT := 5; END_VAR
 FUNCTION_BLOCK FB
 VAR_EXTERNAL gc : INT; END_VAR
@@ -346,6 +346,7 @@ k := F_Any(gc);
 END_FUNCTION_BLOCK`);
     expect(r.errors).toEqual([
       "31:12 Argument 'v' of 'F_Any' is the constant 'gc': an ANY input passes the address of a variable, through which the callee can write; a constant is refused",
+      "29:14 VAR_EXTERNAL 'gc' names the VAR_GLOBAL CONSTANT 'gc': declare it VAR_EXTERNAL CONSTANT",
     ]);
   });
 

@@ -8,6 +8,7 @@
  */
 
 import type {
+  Expression,
   FunctionDeclaration,
   FunctionBlockDeclaration,
   MethodDeclaration,
@@ -203,6 +204,46 @@ export type AnySymbol =
   | TypeSymbol
   | EnumValueSymbol;
 
+/**
+ * Whether `sym` names a constant: a VAR CONSTANT, a VAR_GLOBAL CONSTANT, a
+ * VAR_EXTERNAL CONSTANT, or a library's constant global (a variable symbol
+ * whose declaration carries `libraryConstant`).
+ */
+export function isConstantSymbol(sym: AnySymbol | undefined): boolean {
+  return (
+    sym?.kind === "constant" ||
+    // A result or PROPERTY value symbol may carry no declaration
+    (sym?.kind === "variable" &&
+      (sym.declaration as VarDeclaration | undefined)?.libraryConstant === true)
+  );
+}
+
+/**
+ * The constant whose storage `expr` names in `scope`, as written (`kc`, also
+ * for `karr[1]` or `ks.m`); undefined for a variable, and where a dereference
+ * leaves the constant (`kp^`, a REFERENCE TO). `THIS^.m` is not resolved here.
+ */
+export function constantStorageName(
+  expr: Expression,
+  scope: Scope,
+): string | undefined {
+  let e = expr;
+  while (e.kind === "ParenthesizedExpression") e = e.expression;
+  if (e.kind !== "VariableExpression") return undefined;
+  if (
+    e.isDereference ||
+    e.accessChain?.some((st) => st.kind === "dereference") === true
+  ) {
+    return undefined;
+  }
+  const sym = scope.lookupStorage(e.name);
+  if (sym?.kind !== "constant" && sym?.kind !== "variable") return undefined;
+  if (!isConstantSymbol(sym)) return undefined;
+  const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+  if (declared?.referenceKind === "reference_to") return undefined;
+  return e.name;
+}
+
 // =============================================================================
 // Symbol Table
 // =============================================================================
@@ -274,6 +315,36 @@ export class Scope {
     }
     if (symbol !== undefined || depth > 32) return undefined;
     return this.inheritedScope?.lookupInheritedVariable(upper, depth + 1);
+  }
+
+  /**
+   * The storage `name` names here, as `lookup` finds it, except that a base
+   * FB's `VAR CONSTANT` is found too (lookup inherits variables only): what
+   * a write or an address taken would reach.
+   */
+  lookupStorage(name: string): AnySymbol | undefined {
+    const upper = name.toUpperCase();
+    const symbol = this.symbols.get(upper);
+    if (symbol !== undefined) return symbol;
+    const inherited = this.inheritedScope?.lookupInheritedStorage(upper);
+    if (inherited !== undefined) return inherited;
+    return this.parent?.lookupStorage(upper);
+  }
+
+  /** A variable or constant this scope or its bases declare that a derived FB sees. */
+  private lookupInheritedStorage(
+    upper: string,
+    depth = 0,
+  ): VariableSymbol | ConstantSymbol | undefined {
+    const symbol = this.symbols.get(upper);
+    if (symbol?.kind === "variable" || symbol?.kind === "constant") {
+      return this.privateNames.has(upper) ||
+        (symbol.kind === "variable" && symbol.access === "PRIVATE")
+        ? undefined
+        : symbol;
+    }
+    if (symbol !== undefined || depth > 32) return undefined;
+    return this.inheritedScope?.lookupInheritedStorage(upper, depth + 1);
   }
 
   /**
