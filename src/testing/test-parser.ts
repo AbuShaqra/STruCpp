@@ -12,6 +12,7 @@ import { parseTestSource } from "../frontend/parser.js";
 import { toCompileErrors } from "../frontend/parse-errors.js";
 import { buildTestAST } from "../frontend/ast-builder.js";
 import { lowerTestInlineTypes } from "../frontend/lower-inline-types.js";
+import { refuseTestInlineArrayElements } from "../frontend/lower-inline-array-elements.js";
 import { lowerTestPlatformTypes } from "../semantic/platform-types.js";
 import {
   defaultStringLength,
@@ -138,6 +139,7 @@ export function parseTestFile(
   try {
     const testFile = buildTestAST(parseResult.cst, fileName);
     errors.push(...lowerTestInlineTypes(testFile));
+    errors.push(...refuseTestInlineArrayElements(testFile));
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));
     if (dialect.features.has("platform_types")) {

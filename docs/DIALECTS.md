@@ -329,6 +329,13 @@ included.
 A library FUNCTION's generic input is called as a standard function's is. With no dialect flag and under a
 profile that extends `iec-3`, a FUNCTION's generic input is accepted ([Generic inputs](#generic-inputs)).
 
+**Arrays of arrays.** An inline ARRAY as an array's element type (`ARRAY[0..2] OF ARRAY[0..1] OF INT`,
+TwinCAT and CODESYS) is an error under `--dialect iec-3`, where an element type is a type name, once per
+declaration at its first inline element: `ARRAY[0..1] OF INT as the element type of an ARRAY is not IEC
+61131-3 Ed. 3: an element type is a type name; declare it as a TYPE`. With no dialect flag and under a
+profile that extends `iec-3` it is accepted, as an ARRAY OF a named ARRAY type ([IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)).
+A named inner ARRAY type is accepted everywhere.
+
 **Addresses and argument types.** Under `--dialect iec-3`, and under `--strict` in any dialect, a few stores
 that build in C++ but lose or misread a value are errors; with no dialect flag and under a profile that extends
 `iec-3` they are warnings. A REF_TO (or POINTER TO) value assigned to an integer narrower than an address

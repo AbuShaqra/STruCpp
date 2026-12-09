@@ -18,6 +18,7 @@ import type {
   EnumDefinition,
   Expression,
   FunctionCallExpression,
+  InlineElementScope,
   LiteralExpression,
   SubrangeDefinition,
   TypeReference,
@@ -740,6 +741,10 @@ export function resolveArrayBounds(
   // type needs as a constant expression.
   // In a TYPE or a VAR_GLOBAL only a global constant is in scope.
   let globalScope = false;
+  /** The POU whose names the element TYPE being resolved reads (lower-inline-array-elements.ts). */
+  let elementScope:
+    | { pou: string; blocks: readonly VarBlock[]; names: readonly string[] }
+    | undefined;
   /** The CONFIGURATION declaring a constant `name`, if any. */
   const configurationOf = (name: string): string | undefined => {
     const upper = name.toUpperCase();
@@ -757,6 +762,21 @@ export function resolveArrayBounds(
     const length = (name: string, written: string): number | string => {
       const value = resolver.stringLength(name);
       if (value !== undefined) return value;
+      // The element TYPE of an array of arrays is declared outside its POU,
+      // where none of the POU's names is in scope
+      if (
+        elementScope !== undefined &&
+        (localDeclaration(name, elementScope.blocks) !== undefined ||
+          elementScope.names.includes(name.toUpperCase()))
+      ) {
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) in the element of an array of arrays must be an integer constant whose value is known here: '${name}' of '${elementScope.pou}' has none`,
+          ),
+        );
+        return 1;
+      }
       if (
         globalScope &&
         !resolver.namesGlobalConstant(name) &&
@@ -1077,8 +1097,44 @@ export function resolveArrayBounds(
     });
   };
 
-  resolver.enter([]);
+  /** The names in scope in a POU (and its METHOD), as the POU loops below enter them. */
+  const pouScope = (
+    scope: InlineElementScope,
+  ): { blocks: VarBlock[]; names: string[] } | undefined => {
+    const pou = scope.pou.toUpperCase();
+    const fn = unit.functions.find((f) => f.name.toUpperCase() === pou);
+    if (fn !== undefined) return { blocks: fn.varBlocks, names: [] };
+    const owner = [...unit.programs, ...unit.functionBlocks].find(
+      (p) => p.name.toUpperCase() === pou,
+    );
+    if (owner === undefined) return undefined;
+    const base = inheritedNames(
+      "extends" in owner ? owner.extends : undefined,
+      unit,
+      options.libraryBase,
+    );
+    const method =
+      scope.method === undefined
+        ? undefined
+        : owner.methods.find(
+            (m) => m.name.toUpperCase() === scope.method!.toUpperCase(),
+          );
+    return {
+      blocks: [
+        ...base.blocks,
+        ...owner.varBlocks,
+        ...(method?.varBlocks ?? []),
+      ],
+      names: base.names,
+    };
+  };
+
   for (const type of unit.types) {
+    // The element of an array of arrays naming a constant: the scope it was
+    // written in (lower-inline-array-elements.ts)
+    const scoped =
+      type.inlineScope === undefined ? undefined : pouScope(type.inlineScope);
+    resolver.enter(scoped?.blocks ?? [], scoped?.names ?? []);
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
     // An enumeration value naming a library constant: its value, as the C++
@@ -1095,10 +1151,16 @@ export function resolveArrayBounds(
         if (end !== undefined) dim.end = literal(dim.end, end);
       }
     }
-    globalScope = true;
-    visit(type);
+    globalScope = scoped === undefined;
+    elementScope =
+      scoped === undefined
+        ? undefined
+        : { pou: type.inlineScope!.pou, ...scoped };
+    visit(type, scoped?.blocks ?? []);
     globalScope = false;
+    elementScope = undefined;
   }
+  resolver.enter([]);
   globalScope = true;
   for (const block of unit.globalVarBlocks) visit(block);
   globalScope = false;

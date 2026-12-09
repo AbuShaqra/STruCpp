@@ -79,7 +79,7 @@ describe("names the parser could not read", () => {
   it("are not reported as an undefined type, program type or instance", () => {
     expect(
       all("PROGRAM P\nVAR a : ARRAY[0..2] OF ; END_VAR\nEND_PROGRAM\n"),
-    ).toEqual(["2:24: Expected `Identifier`, found `;`."]);
+    ).toEqual(["2:24: Unexpected `;` after `OF` while parsing an ARRAY type."]);
     expect(
       unnamed(
         "PROGRAM P\nEND_PROGRAM\nCONFIGURATION C\nRESOURCE R ON PLC\nTASK T(INTERVAL := T#10ms);\nPROGRAM I WITH T : ;\nEND_RESOURCE\nEND_CONFIGURATION\n",

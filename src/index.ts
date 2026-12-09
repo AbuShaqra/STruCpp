@@ -65,6 +65,10 @@ import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import {
+  lowerInlineArrayElements,
+  registerLibraryElementTypes,
+} from "./frontend/lower-inline-array-elements.js";
+import {
   libraryConstantTable,
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
@@ -1788,7 +1792,9 @@ function runPipeline(
     // Actions first, so lowerInlineTypes qualifies inline enum members in
     // action bodies as it does in the owner's methods.
     const locateSuperArgument = sourceNameLocator(sourcesByFile);
-    // A bare name two libraries declare is the first's: warned, before the lowering makes `NS.X` bare
+    // A bare name two libraries declare is the first's: warned, before the
+    // lowerings make `NS.X` bare and hoist an array of arrays' element out of
+    // its POU (each use is seen in its own POU, with its locals)
     warnings.push(
       ...ambiguousBareNameWarnings(
         ast,
@@ -1798,6 +1804,17 @@ function runPipeline(
           libraryCompile: mergedOptions.cppNamesAsDeclared === true,
         },
         locateSuperArgument,
+      ),
+    );
+    // Before every other lowering: an array of arrays is an ARRAY OF a TYPE.
+    for (const archive of mergedOptions.libraries ?? []) {
+      registerLibraryElementTypes(archive.manifest.types);
+    }
+    errors.push(
+      ...lowerInlineArrayElements(
+        ast,
+        iec3Rules,
+        mergedOptions.libraryName ?? "",
       ),
     );
     // First: a qualified library name is its bare name for every pass after.

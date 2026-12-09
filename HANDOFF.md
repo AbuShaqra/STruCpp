@@ -1008,6 +1008,62 @@ This file is the summary; that file is the detail.
     fixed here):** a library global whose block type is declared later is emitted before its class ("incomplete
     type"); a program global initialised from a library global gives "'LG1' was not declared" (with
     `fb_init` on, one reading a library global with FB_init work is now refused instead).
+  - **Item 94 (fixed on `feature/s20-arrays-of-arrays`, not merged):** `ARRAY[0..2] OF ARRAY[0..1] OF INT` was a
+    parse error. The parser reads `OF ARRAY[..]` (`arrayType`); the builder keeps the element as an `ArrayDefinition`
+    (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
+    `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
+    other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a>`, so the array takes the named-inner-array
+    path everywhere. Item 98's `ambiguousBareNameWarnings` runs before it, on the unlowered AST, and walks an inline
+    element's bounds and type in its own POU (`UseCollector`, `ambiguous-library-names.ts`): one warning per name per
+    POU, a POU's own constants hiding a library's. The pass resolves no constant (third review: three reviews each found a place where its own
+    scoping disagreed with the compiler's). An element whose bounds and lengths are literals at every depth is one
+    TYPE wherever written; one naming anything is one TYPE per declaring POU (and METHOD) and shape, and records that
+    scope as `TypeDeclaration.inlineScope`; `resolveArrayBounds` (`src/semantic/array-bounds.ts`) enters exactly that
+    POU's scope for it (inheritance, library bases, library and GVL globals, typed literals: the plain declarations'
+    resolver). A VAR_EXTERNAL's element is resolved in its POU like any other; the project model matches it to its
+    VAR_GLOBAL by the elements' resolved shapes (`sameInlineElementTypes`, fourth review: `[0..N]` vs `[0..3]` was
+    refused; the shape holds the whole element TypeReference, fifth review: POINTER/REF_TO/REFERENCE were dropped; a STRING
+    with no length is the default length, 254 or string_default_80's 80, sixth review); in-out, input, output and assignment bind two TYPEs of one shape (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
+    error: the TYPE is declared outside the POU (the plain `STRING(M)` is emitted as C++ `M` in the class). A library
+    compile mixes its name into the hash (two libraries never declare one name, item 92's check); a program never
+    reuses a library's element TYPE (second review: reuse made the program's own `g[0]` an unknown array). Messages
+    show the written element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`; it
+    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names by prefix; a library's from its archive shape, which overrides a
+    spelling the same process compiled from its source); a TYPE written two ways, or two TYPEs one message would
+    spell alike (`[0..K]` in two scopes), are shown resolved (`ARRAY[0..2] OF INT`). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
+    inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
+    declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
+    and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
+    types hoisted non-enum TYPEs as opaque elementary). Pre-existing named-path bugs fixed on the way (all failed
+    g++ before): a STRUCT field `ARRAY OF T` with T declared later was emitted before T (`getTypesInDependencyOrder`);
+    `fbs[i][j](…)` emitted `FBS(3)` (`getFBInvocationType`); a whole store of arrays whose element arrays differ is
+    an error ("…; the element arrays differ"), and in-out/output binding accepts two element-array TYPEs of one shape
+    (two libraries' copies, one C++ type). Corpus 165 files × default/strict/iec3: 0 diffs vs `cd020a1`; libs/
+    byte-identical. Tests `tests/frontend/s20-array-of-arrays-parser.test.ts`,
+    `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
+    `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
+    libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
+    and assigned to and from a library global, inherited constants with a VAR_EXTERNAL and bindings across scopes).
+    **Left:** pre-existing in the plain path, which the elements now share or differ from: the AST builder resolves a
+    METHOD's plain `ARRAY[0..N]` with its FB's `N` where the METHOD declares its own (`ast-builder.ts`
+    `scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds` does), and `resolveArrayBounds`
+    reads a constant's initializer in the flat POU+METHOD scope (FB `K := M` in a METHOD declaring `M` takes the
+    METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
+    the global's value), plain and element alike; a plain `VAR_EXTERNAL p : ARRAY[0..N]` takes a local `N` that
+    shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
+    differs by a local `N` is accepted; `STRING(GM)` with a global `GM := SIZEOF(INT)` passes and fails g++, plain
+    and element alike; a VAR_EXTERNAL's outer bounds are never compared with its global's, and its messages drop them (plain too); a plain
+    `ARRAY OF POINTER TO INT` global against an external `ARRAY OF INT` is accepted. Known limit (coordinator decision,
+    seventh review): a user or library TYPE named with the compiler's `__INLINE_ARRAY_` prefix is shown as an array
+    (`ARRAY OF X`) in a message that also names an array of arrays; a user name cannot be told from a generated one
+    after the fact. The analyzer does not know a *library's* ARRAY TYPE (named
+    or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
+    element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
+    for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages
+    spell an element's identifiers in upper case (`ARRAY[0..V]`: the lexer sees uppercased source); `x := a[0].foo` on an array element is not
+    checked, nor `a[0](1)` (pre-existing, g++ catches both); `REF_TO ARRAY[..]` is a parse error for any array
+    (pre-existing); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
+    refuses the flat initializer and fails g++ with the nested one (pre-existing).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s

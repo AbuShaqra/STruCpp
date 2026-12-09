@@ -494,3 +494,63 @@ END_TEST
     ]);
   });
 });
+
+describe("a bare name in an array of arrays (items 94 and 98)", () => {
+  it("warns on the element type of an inner ARRAY, and not on a qualified one", () => {
+    const r = compile(
+      `PROGRAM MAIN
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF ST_X;
+b : ARRAY[0..1] OF ARRAY[0..1] OF LB.ST_X; END_VAR
+b[0][0].a := 5;
+END_PROGRAM`,
+      { fileName: "m.st", libraries: [LA, LB], ...ON },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => `${w.line}:${w.column}`)).toEqual(["2:39"]);
+    expect(warned(r)[0]).toContain("'ST_X' is ambiguous");
+  });
+
+  const NA = library("NA", "VAR_GLOBAL CONSTANT N : INT := 1; END_VAR");
+  const NB = library("NB", "VAR_GLOBAL CONSTANT N : INT := 2; END_VAR");
+
+  it("takes a POU's own CONSTANT in an inner bound, as in a plain one", () => {
+    const r = compile(
+      `FUNCTION_BLOCK FB
+VAR CONSTANT N : INT := 3; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT; b : ARRAY[0..N] OF INT; END_VAR
+METHOD M
+VAR c : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+c[0][3] := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR CONSTANT N : INT := 3; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+a[0][3] := 1;
+END_PROGRAM`,
+      { fileName: "m.st", libraries: [NA, NB], ...ON },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+  });
+
+  it("warns once in each POU that writes the same inner element", () => {
+    const r = compile(
+      `PROGRAM MAIN
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF ST_X; c : ARRAY[0..1] OF ST_X; END_VAR
+END_PROGRAM
+PROGRAM P2
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF ST_X; c : ARRAY[0..1] OF ST_X; END_VAR
+END_PROGRAM`,
+      { fileName: "m.st", libraries: [LA, LB], ...ON },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.map((w) => `${w.line}:${w.column}`)).toEqual([
+      "2:39",
+      "5:39",
+    ]);
+    expect(warned(r).every((w) => w.includes("'ST_X' is ambiguous"))).toBe(
+      true,
+    );
+  });
+});
