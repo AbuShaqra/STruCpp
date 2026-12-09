@@ -487,15 +487,21 @@ This file is the summary; that file is the detail.
     (`isWriteProtected`); nested `ADR(k)` in STRUCT/ARRAY/FB initializers (`refuseConstantAddressesIn`); a global
     of two CONFIGURATIONs gets only the duplicate error; a test file refuses REF= and in-out of a constant
     (`checkTestAddressStores`). Still accepted: `ADR(kp^)`, SIZEOF, locals hiding a constant. Kept refused
-    (coordinator): ADR through a `VAR_EXTERNAL CONSTANT` of a variable, ADR of a `VAR_INPUT CONSTANT`. Tests `tests/semantic/s20-constant-writes.test.ts` (45),
+    (coordinator): ADR through a `VAR_EXTERNAL CONSTANT` of a variable, ADR of a `VAR_INPUT CONSTANT`. Review 2
+    (`960deed`): `constantMemberAt` follows `pg^.kf`, `pp^.k` (POINTER TO PROGRAM), STRUCT fields (`sg.g.kf`),
+    nested and named array elements, stops at a dereference after the constant (`THIS^.kp^`); a VAR_INPUT
+    CONSTANT counts only as the own instance's (THIS^/SUPER^) or a PROGRAM's (`ConstantSymbol.isInput`), so
+    `inner.ic := 3` is accepted again; calls resolve the whole path (`THIS^.kd()`, `pr.kc()`); a test file
+    follows FB internals. Tests `tests/semantic/s20-constant-writes.test.ts` (50),
     `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
     (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
     acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
     `s20-any-inputs.test.ts` (the new external error). **Left:** a `VAR_EXTERNAL` of a library global is refused
     outright ("has no matching VAR_GLOBAL declaration"), as before; METHOD/PROPERTY/ACTION cannot declare
     VAR_EXTERNAL (grammar); a `THIS^.k`/`SUPER^.k` message names it upper-cased (`'THIS^.KC'`: FB member
-    declarations are stored upper-cased); an FB's VAR CONSTANT reached through an element of a named ARRAY TYPE
-    (`a[0].kf`, `TYPE AF : ARRAY OF FB`) is not followed (an inline ARRAY is).
+    declarations are stored upper-cased); `kp^ := 1` of a `VAR CONSTANT kp : POINTER TO INT` is refused (older,
+    unrelated); a `--test` file's own `VAR CONSTANT` is a plain variable; in a METHOD, a PROPERTY named like a
+    global constant is taken for the constant (`Inc(P)` refused on development already).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
