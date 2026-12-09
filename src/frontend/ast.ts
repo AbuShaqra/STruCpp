@@ -420,6 +420,8 @@ export interface TypeDeclaration extends ASTNode {
   inline?: InlineTypeOrigin;
   /** Set on a TYPE hoisted from the element of an array of arrays: the element as written. */
   inlineElement?: string;
+  /** Set on such a TYPE whose bounds or lengths name a constant: the scope that resolves them. */
+  inlineScope?: InlineElementScope;
   /** The STRUCT keyword of `TYPE X STRUCT`, written without the colon; needs the feature type_colon_optional. */
   colonOmittedSpan?: SourceSpan;
   /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
@@ -512,6 +514,12 @@ export interface ArrayDefinition extends ASTNode {
   elementType: TypeReference;
   /** The element written as an inline ARRAY; see {@link InlineArrayElement}. */
   elementArray?: InlineArrayElement;
+}
+
+/** The POU, and METHOD in it, an array of arrays' element is declared in. */
+export interface InlineElementScope {
+  pou: string;
+  method?: string;
 }
 
 /**

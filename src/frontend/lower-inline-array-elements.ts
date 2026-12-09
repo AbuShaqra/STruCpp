@@ -22,10 +22,10 @@ import type {
   CompilationUnit,
   Expression,
   InlineArrayElement,
+  InlineElementScope,
   TestFile,
   TypeDeclaration,
   TypeReference,
-  VarBlock,
 } from "./ast.js";
 import { INLINE_ARRAY_ELEMENT_PLACEHOLDER } from "./ast-builder.js";
 import type { CompileError } from "../types.js";
@@ -33,22 +33,33 @@ import type { CompileError } from "../types.js";
 /** Prefix of every hoisted element type's name. */
 const PREFIX = "__INLINE_ELEMENT_";
 
-/** AST kinds whose variable blocks are in scope for the declarations inside them. */
-const SCOPES = new Set([
+/** AST kinds that start a scope of their own for array bounds. */
+const POUS = new Set([
   "ProgramDeclaration",
   "FunctionDeclaration",
   "FunctionBlockDeclaration",
-  "MethodDeclaration",
-  "PropertyDeclaration",
-  "ActionDeclaration",
+]);
+
+/** AST kinds whose declarations see only global constants. */
+const GLOBAL_SCOPES = new Set([
   "InterfaceDeclaration",
   "ConfigurationDeclaration",
+]);
+
+/** Expression kinds a literal bound is made of. */
+const LITERAL_KINDS = new Set([
+  "LiteralExpression",
+  "UnaryExpression",
+  "BinaryExpression",
+  "ParenthesizedExpression",
 ]);
 
 interface Walk {
   hoisted: TypeDeclaration[];
   /** An element's key ({@link hoist}) to the TYPE that declares it. */
   byKey: Map<string, string>;
+  /** Hoisted TYPEs whose bounds and lengths are literals at every depth. */
+  literal: Set<string>;
   /** Upper-case names of the unit's own TYPEs. */
   declared: Set<string>;
   /** Upper-case name of the library being compiled; it qualifies the names it hoists. */
@@ -56,10 +67,10 @@ interface Walk {
   errors: CompileError[];
   iec3: boolean;
   seen: WeakSet<object>;
-  /** The variable blocks in scope, one level per enclosing POU, innermost first. */
-  levels: ReadonlyArray<readonly VarBlock[]>;
-  /** Upper-case global CONSTANT names to their values' expressions. */
-  globals: ReadonlyMap<string, Expression>;
+  /** The POU (and METHOD) whose scope the bounds being walked are resolved in; none for global scope. */
+  scope: InlineElementScope | undefined;
+  /** Hoisted names whose spelling this walk has recorded. */
+  spelled: Set<string>;
 }
 
 function error(
@@ -86,170 +97,37 @@ function hash(text: string): string {
 }
 
 /**
- * `expr` with each name of a local CONSTANT replaced by its value's
- * expression, as an inline array's bounds read it: the hoisted TYPE sees only
- * global constants. A constant's value is read in the scope that declares it
- * (`levels` from its level outward), so an inner scope's same-named constant
- * never changes it. `unresolved` is the first local name that is no CONSTANT
- * with a value (or whose value names itself): the TYPE would read a global of
- * that name in its place.
+ * Whether `definition`'s bounds and lengths are literals at every depth: such
+ * an element means one type wherever it is written.
  */
-function localize(
-  expr: Expression,
-  levels: ReadonlyArray<readonly VarBlock[]>,
-): { expr: Expression; local: boolean; unresolved?: string } {
-  let local = false;
-  let unresolved: string | undefined;
-  const copy = (
-    node: unknown,
-    scope: ReadonlyArray<readonly VarBlock[]>,
-    depth: number,
-  ): unknown => {
-    if (Array.isArray(node)) return node.map((n) => copy(n, scope, depth));
-    if (typeof node !== "object" || node === null) return node;
+function literalShape(definition: ArrayDefinition, walk: Walk): boolean {
+  let literal = true;
+  const check = (node: unknown): void => {
+    if (!literal || typeof node !== "object" || node === null) return;
+    if (Array.isArray(node)) {
+      for (const n of node) check(n);
+      return;
+    }
     const record = node as Record<string, unknown>;
+    const kind = String(record["kind"]);
     if (
-      record["kind"] === "VariableExpression" &&
-      record["typedLiteral"] !== true &&
-      ((record["subscripts"] as unknown[] | undefined) ?? []).length === 0 &&
-      ((record["fieldAccess"] as unknown[] | undefined) ?? []).length === 0 &&
-      record["isDereference"] !== true
+      (kind.endsWith("Expression") && !LITERAL_KINDS.has(kind)) ||
+      typeof record["maxLength"] === "string" ||
+      typeof record["elementMaxLength"] === "string" ||
+      (kind === "TypeReference" &&
+        String(record["name"]).toUpperCase().startsWith(PREFIX) &&
+        !walk.literal.has(String(record["name"]).toUpperCase()))
     ) {
-      const name = String(record["name"]);
-      const upper = name.toUpperCase();
-      for (let level = 0; level < scope.length; level++) {
-        for (const block of scope[level]!) {
-          const decl = block.declarations.find((d) =>
-            d.names.some((n) => n.toUpperCase() === upper),
-          );
-          if (decl === undefined) continue;
-          if (
-            !block.isConstant ||
-            decl.initialValue === undefined ||
-            depth >= 32
-          ) {
-            unresolved ??= name;
-            return node;
-          }
-          local = true;
-          return {
-            kind: "ParenthesizedExpression",
-            sourceSpan: record["sourceSpan"],
-            expression: copy(decl.initialValue, scope.slice(level), depth + 1),
-          };
-        }
-      }
-      return node;
+      literal = false;
+      return;
     }
-    const out: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(record)) {
-      out[key] = key === "sourceSpan" ? value : copy(value, scope, depth);
+      if (key !== "sourceSpan") check(value);
     }
-    return out;
   };
-  const result = copy(expr, levels, 0) as Expression;
-  return {
-    expr: local ? result : expr,
-    local,
-    ...(unresolved !== undefined ? { unresolved } : {}),
-  };
-}
-
-/**
- * The integer value of a constant expression of literals and `globals`
- * (global CONSTANTs), if it has one.
- */
-function integerValue(
-  expr: Expression,
-  globals: ReadonlyMap<string, Expression>,
-  depth = 0,
-): number | undefined {
-  if (depth > 32) return undefined;
-  switch (expr.kind) {
-    case "VariableExpression": {
-      const value =
-        expr.subscripts.length === 0 &&
-        expr.fieldAccess.length === 0 &&
-        !expr.isDereference
-          ? globals.get(expr.name.toUpperCase())
-          : undefined;
-      return value === undefined
-        ? undefined
-        : integerValue(value, globals, depth + 1);
-    }
-    case "LiteralExpression":
-      return typeof expr.value === "number" && Number.isInteger(expr.value)
-        ? expr.value
-        : undefined;
-    case "ParenthesizedExpression":
-      return integerValue(expr.expression, globals, depth + 1);
-    case "UnaryExpression": {
-      const v = integerValue(expr.operand, globals, depth + 1);
-      if (v === undefined) return undefined;
-      return expr.operator === "-" ? -v : expr.operator === "+" ? v : undefined;
-    }
-    case "BinaryExpression": {
-      const l = integerValue(expr.left, globals, depth + 1);
-      const r = integerValue(expr.right, globals, depth + 1);
-      if (l === undefined || r === undefined) return undefined;
-      switch (expr.operator) {
-        case "+":
-          return l + r;
-        case "-":
-          return l - r;
-        case "*":
-          return l * r;
-        case "/":
-          return r === 0 ? undefined : Math.trunc(l / r);
-        case "MOD":
-          return r === 0 ? undefined : l % r;
-        default:
-          return undefined;
-      }
-    }
-    default:
-      return undefined;
-  }
-}
-
-/**
- * The element's `STRING(N)` with `N` a local CONSTANT: its value, as the
- * inline form reads it (the hoisted TYPE sees only global constants). A local
- * `N` with no integer value is refused, never read as a global of that name.
- */
-function localizeLength(element: InlineArrayElement, walk: Walk): void {
-  const type = element.definition.elementType;
-  if (typeof type.maxLength !== "string") return;
-  const length = type.maxLength;
-  const name: Expression = {
-    kind: "VariableExpression",
-    sourceSpan: type.sourceSpan,
-    name: length,
-    subscripts: [],
-    fieldAccess: [],
-    isDereference: false,
-  } as Expression;
-  const result = localize(name, walk.levels);
-  if (!result.local && result.unresolved === undefined) return;
-  const value =
-    result.unresolved === undefined
-      ? integerValue(result.expr, walk.globals)
-      : undefined;
-  if (value !== undefined) {
-    type.maxLength = value;
-    return;
-  }
-  walk.errors.push(
-    error(
-      `The length of STRING(${length}) in ${element.written} must be an ` +
-        `integer constant: ` +
-        (result.unresolved !== undefined
-          ? `'${result.unresolved}' is not a CONSTANT whose value can be read here`
-          : `the value of '${length}' is not an integer`),
-      type.sourceSpan,
-    ),
-  );
-  type.maxLength = 1;
+  check(definition.dimensions);
+  check(definition.elementType);
+  return literal;
 }
 
 /** `node` as text with no source positions, to compare two bounds. */
@@ -261,10 +139,10 @@ function shape(node: unknown): string {
 
 /**
  * Declare `element` as a TYPE (its own inline element first) and return its
- * name. The name follows from the element's lowered definition (and the
- * library being compiled), so the same element written twice (a VAR_GLOBAL
- * and its VAR_EXTERNAL, an argument and its parameter, a library and its user)
- * is one type, and two libraries never declare one name.
+ * name. The name follows from the element's definition, its scope when it
+ * names a constant, and the library being compiled: the same element written
+ * twice is one type, and two libraries never declare one name. Binding by
+ * shape (type-checker `sameElementArrays`) matches two TYPEs of one shape.
  */
 function hoist(
   element: InlineArrayElement,
@@ -292,44 +170,22 @@ function hoist(
     );
   }
   lowerDefinition(definition, walk, refused || walk.iec3);
-  // A bound or STRING length naming a local CONSTANT takes its value
-  for (const dim of definition.dimensions) {
-    for (const end of ["start", "end"] as const) {
-      const bound = dim[end];
-      if (bound === undefined) continue;
-      const result = localize(bound, walk.levels);
-      if (result.unresolved === undefined) {
-        dim[end] = result.expr;
-        continue;
-      }
-      walk.errors.push(
-        error(
-          `The bounds of ${element.written} must be integer constants: ` +
-            `'${result.unresolved}' is not a CONSTANT whose value can be read here`,
-          bound.sourceSpan,
-        ),
-      );
-      dim[end] = {
-        kind: "LiteralExpression",
-        sourceSpan: bound.sourceSpan,
-        literalType: "INT",
-        value: 0,
-        rawValue: "0",
-      } as Expression;
-    }
-  }
-  localizeLength(element, walk);
-  // The key is the definition after lowering: its inner element's TYPE name
-  // and local constants' values included, so two POUs whose constants differ
-  // get two TYPEs
-  const key = shape({
+  // A literal element is one type wherever it is written. One naming a
+  // constant is one type per scope: array-bounds.ts resolves it there, as it
+  // does the plain declarations beside it.
+  const literal = literalShape(definition, walk);
+  const scope = literal ? undefined : walk.scope;
+  const where =
+    scope === undefined
+      ? ""
+      : `${scope.pou.toUpperCase()}.${(scope.method ?? "").toUpperCase()}`;
+  const key = `${where}|${shape({
     dimensions: definition.dimensions,
     elementType: definition.elementType,
-  }).toUpperCase();
-  const resolved = resolvedText(definition, walk) ?? element.written;
+  }).toUpperCase()}`;
   const known = walk.byKey.get(key);
   if (known !== undefined) {
-    spell(known, element.written, resolved);
+    spell(known, element.written, definition, walk);
     return known;
   }
   const owner = walk.owner === "" ? "" : `${walk.owner.toUpperCase()}|`;
@@ -338,13 +194,15 @@ function hoist(
   for (let n = 2; walk.declared.has(name); n++) name = `${base}_${n}`;
   walk.byKey.set(key, name);
   walk.declared.add(name);
-  spell(name, element.written, resolved);
+  if (literal) walk.literal.add(name);
+  spell(name, element.written, definition, walk);
   walk.hoisted.push({
     kind: "TypeDeclaration",
     sourceSpan: span,
     name,
     definition,
     inlineElement: element.written,
+    ...(scope !== undefined ? { inlineScope: scope } : {}),
   });
   return name;
 }
@@ -388,10 +246,19 @@ function visit(node: unknown, walk: Walk): void {
     return;
   }
   const record = node as Record<string, unknown>;
-  const outer = walk.levels;
-  const blocks = record["varBlocks"];
-  if (SCOPES.has(String(record["kind"])) && Array.isArray(blocks)) {
-    walk.levels = [blocks as VarBlock[], ...outer];
+  const outer = walk.scope;
+  const kind = String(record["kind"]);
+  const name = String(record["name"]);
+  if (POUS.has(kind)) walk.scope = { pou: name };
+  // A VAR_EXTERNAL names a global: its element is the VAR_GLOBAL's TYPE when
+  // written alike, as the project model matches the two by type name
+  else if (
+    GLOBAL_SCOPES.has(kind) ||
+    (kind === "VarBlock" && record["blockType"] === "VAR_EXTERNAL")
+  ) {
+    walk.scope = undefined;
+  } else if (kind === "MethodDeclaration" && outer !== undefined) {
+    walk.scope = { pou: outer.pou, method: name };
   }
   if (record["kind"] === "TypeReference") {
     lowerReference(node as TypeReference, walk);
@@ -403,70 +270,83 @@ function visit(node: unknown, walk: Walk): void {
     if (key === "body" || key === "sourceSpan") continue;
     visit(value, walk);
   }
-  walk.levels = outer;
+  walk.scope = outer;
 }
 
 /** How messages spell one hoisted element TYPE. */
 interface Spelling {
   /** The element as first written. */
   written: string;
-  /** The element with its bounds and lengths as integers. */
-  resolved: string;
-  /** Another site wrote it otherwise (`ARRAY[0..N]` and `ARRAY[0..K]`). */
+  /** Its definition, whose bounds are integers once array-bounds.ts ran. */
+  definition?: ArrayDefinition;
+  /** Another site wrote it otherwise (`ARRAY[0..N]` and `ARRAY[0..n + 0]`). */
   mixed: boolean;
 }
 
 /**
- * Hoisted element TYPE name to its spelling, for messages. Names are hashes of
- * the element, so one name always means one element; the map only grows with
- * distinct elements.
+ * Hoisted element TYPE name to its spelling, for messages. A compile that
+ * hoists a name replaces what an earlier compile recorded for it.
  */
 const WRITTEN = new Map<string, Spelling>();
+
+/** `name`'s element with integer bounds, if they are integers by now. */
+function resolvedText(name: string, depth = 0): string | undefined {
+  const s = WRITTEN.get(name.toUpperCase());
+  if (s === undefined) return undefined;
+  if (s.definition === undefined) return s.written;
+  if (depth > 32) return undefined;
+  const value = (e: Expression | undefined): string | undefined =>
+    e?.kind === "LiteralExpression" && typeof e.value === "number"
+      ? String(e.value)
+      : e?.kind === "UnaryExpression" &&
+          e.operator === "-" &&
+          e.operand.kind === "LiteralExpression" &&
+          typeof e.operand.value === "number"
+        ? String(-e.operand.value)
+        : undefined;
+  const dims: string[] = [];
+  for (const d of s.definition.dimensions) {
+    const start = value(d.start);
+    const end = value(d.end);
+    if (start === undefined || end === undefined) return undefined;
+    dims.push(`${start}..${end}`);
+  }
+  const type = s.definition.elementType;
+  const element = type.name.toUpperCase().startsWith(PREFIX)
+    ? resolvedText(type.name, depth + 1)
+    : type.maxLength !== undefined
+      ? `${type.name}(${type.maxLength})`
+      : type.name;
+  return element === undefined
+    ? undefined
+    : `ARRAY[${dims.join(", ")}] OF ${element}`;
+}
 
 /** The spelling messages give `name`: as written, unless two sites differ. */
 function spelled(name: string): string | undefined {
   const s = WRITTEN.get(name.toUpperCase());
-  return s === undefined ? undefined : s.mixed ? s.resolved : s.written;
+  if (s === undefined) return undefined;
+  return s.mixed ? (resolvedText(name) ?? s.written) : s.written;
 }
 
 /**
- * Record one site's spelling of `name`. Sites that write it differently name
- * constants each other's scope may not have, so messages then give the
- * resolved form.
+ * Record one site's spelling of `name`. Sites that write it differently may
+ * name constants of different scopes, so messages then give the resolved form.
  */
-function spell(name: string, written: string, resolved: string): void {
+function spell(
+  name: string,
+  written: string,
+  definition: ArrayDefinition,
+  walk: Walk,
+): void {
   const known = WRITTEN.get(name);
   const plain = (t: string): string => t.replace(/\s+/g, "").toUpperCase();
-  if (known === undefined) {
-    WRITTEN.set(name, { written, resolved, mixed: false });
+  if (known === undefined || !walk.spelled.has(name)) {
+    walk.spelled.add(name);
+    WRITTEN.set(name, { written, definition, mixed: false });
   } else if (plain(known.written) !== plain(written)) {
     known.mixed = true;
   }
-}
-
-/** `definition` with integer bounds and lengths, if each has a value. */
-function resolvedText(
-  definition: ArrayDefinition,
-  walk: Walk,
-): string | undefined {
-  const dims: string[] = [];
-  for (const d of definition.dimensions) {
-    const start = d.start && integerValue(d.start, walk.globals);
-    const end = d.end && integerValue(d.end, walk.globals);
-    if (typeof start !== "number" || typeof end !== "number") return undefined;
-    dims.push(`${start}..${end}`);
-  }
-  const type = definition.elementType;
-  const element = type.name.toUpperCase().startsWith(PREFIX)
-    ? spelled(type.name)
-    : typeof type.maxLength === "number"
-      ? `${type.name}(${type.maxLength})`
-      : typeof type.maxLength === "string"
-        ? undefined
-        : type.name;
-  return element === undefined
-    ? undefined
-    : `ARRAY[${dims.join(", ")}] OF ${element}`;
 }
 
 /** A loaded library's element TYPE as written, from its archive's shape. */
@@ -508,7 +388,7 @@ export function registerLibraryElementTypes(
   for (const name of byName.keys()) {
     const written = libraryWritten(name, byName);
     if (written !== undefined) {
-      WRITTEN.set(name, { written, resolved: written, mixed: false });
+      WRITTEN.set(name, { written, mixed: false });
     }
   }
 }
@@ -516,9 +396,9 @@ export function registerLibraryElementTypes(
 /**
  * Declare the element of every array of arrays in `unit` as a TYPE and point
  * the array at it. Mutates `unit`; a unit with none is untouched. Returns the
- * refusals: under the built-in iec-3 profile (`iec3`) any array of arrays, in
- * every dialect a variable-length element, and a bound or STRING length naming
- * a local that is no CONSTANT with an integer value.
+ * refusals: under the built-in iec-3 profile (`iec3`) any array of arrays, and
+ * in every dialect a variable-length element. Bounds and lengths are left to
+ * array-bounds.ts, in the scope recorded on each TYPE (`inlineScope`).
  */
 export function lowerInlineArrayElements(
   unit: CompilationUnit,
@@ -526,18 +406,6 @@ export function lowerInlineArrayElements(
   /** The library being compiled, if one is. */
   owner = "",
 ): CompileError[] {
-  const globals = new Map<string, Expression>();
-  for (const block of [
-    ...unit.globalVarBlocks,
-    ...unit.configurations.flatMap((c) => c.varBlocks),
-  ]) {
-    if (!block.isConstant) continue;
-    for (const decl of block.declarations) {
-      if (decl.initialValue === undefined) continue;
-      for (const n of decl.names)
-        globals.set(n.toUpperCase(), decl.initialValue);
-    }
-  }
   const walk: Walk = {
     hoisted: [],
     byKey: new Map(),
@@ -546,8 +414,9 @@ export function lowerInlineArrayElements(
     errors: [],
     iec3,
     seen: new WeakSet(),
-    levels: [],
-    globals,
+    literal: new Set(),
+    scope: undefined,
+    spelled: new Set(),
   };
   visit(unit, walk);
   unit.types.push(...walk.hoisted);
@@ -605,12 +474,30 @@ export function refuseTestInlineArrayElements(
  * `__VLA_1D___INLINE_ELEMENT_<hash>` reads `ARRAY[*] OF ARRAY[0..1] OF INT`.
  */
 export function displayInlineElementTypes(diagnostics: CompileError[]): void {
+  const pattern =
+    /(?<![A-Za-z0-9_])(?:(__INLINE_ARRAY_)|__VLA_(\d+)D_)?(__INLINE_ELEMENT_[0-9A-Fa-f]{8}(?:_\d+)?)(?![A-Za-z0-9_])/g;
   for (const d of diagnostics) {
     if (!/__INLINE_ELEMENT_/i.test(d.message)) continue;
+    // Two TYPEs one message would spell alike (`ARRAY[0..K]` in two scopes)
+    // are given their resolved forms
+    const text = new Map<string, string | undefined>();
+    for (const m of d.message.matchAll(pattern)) {
+      const name = (m[3] ?? "").toUpperCase();
+      if (!text.has(name)) text.set(name, spelled(name));
+    }
+    for (const [name, t] of text) {
+      const alike = [...text].filter(
+        ([other, u]) => other !== name && u !== undefined && u === t,
+      );
+      if (alike.length === 0) continue;
+      for (const n of [name, ...alike.map(([other]) => other)]) {
+        text.set(n, resolvedText(n) ?? text.get(n));
+      }
+    }
     d.message = d.message.replace(
-      /(?<![A-Za-z0-9_])(?:(__INLINE_ARRAY_)|__VLA_(\d+)D_)?(__INLINE_ELEMENT_[0-9A-Fa-f]{8}(?:_\d+)?)(?![A-Za-z0-9_])/g,
+      pattern,
       (whole: string, inline?: string, rank?: string, name?: string) => {
-        const written = spelled(name ?? "");
+        const written = text.get((name ?? "").toUpperCase());
         if (written === undefined) return whole;
         if (inline !== undefined) return `ARRAY OF ${written}`;
         if (rank !== undefined) {

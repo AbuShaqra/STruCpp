@@ -418,6 +418,51 @@ int main() {
     expect(out).toBe("3056 9050 401");
   });
 
+  it("resolves elements in their own scope: inherited, external, across POUs (third review)", () => {
+    const r = compile(
+      `VAR_GLOBAL CONSTANT N : INT := 9; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+FUNCTION_BLOCK Base
+VAR CONSTANT N : INT := 2; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR_INPUT vi : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR_OUTPUT vo : ARRAY[0..1] OF ARRAY[0..N] OF INT; u : DINT; END_VAR
+vo := vi; io[1][2] := vi[1][2] + 1; u := UPPER_BOUND(vo[0], 1);
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR CONSTANT J : INT := 2; END_VAR
+VAR x, y, z : ARRAY[0..1] OF ARRAY[0..J] OF INT; d : Derived; n1, n2 : DINT; END_VAR
+x[1][2] := 5;
+g[1][9] := 4;
+d(io := y, vi := x, vo => z);
+x := y;
+n1 := x[1][2] * 100 + z[1][2] * 10 + d.u;
+n2 := g[1][9] * 10 + UPPER_BOUND(g[0], 1);
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "aoa_scopes",
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << (int)p.N1 << " " << (int)p.N2 << std::endl;
+  return 0;
+}
+`,
+    });
+    expect(out).toBe("652 49");
+  });
+
   it("refuses a library's array of arrays under iec-3", () => {
     const lib = compileStlib([{ source: LIB_B, fileName: "l2.st" }], {
       name: "l2",

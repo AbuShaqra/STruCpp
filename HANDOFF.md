@@ -974,19 +974,21 @@ This file is the summary; that file is the detail.
     (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
     `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
     other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a>`, so the array takes the named-inner-array
-    path everywhere. The hash is of the lowered definition (bounds, element with its inner TYPE's name, STRING length),
-    after a POU's VAR CONSTANT in a bound or an element `STRING(N)` is replaced by its value (the TYPE sees only
-    globals): one TYPE per distinct element, so VAR_GLOBAL/VAR_EXTERNAL and in-out bindings match, and two POUs whose
-    constants differ get two (first review, bug 1). Scope is one level per enclosing POU; a constant's value is read
-    from its own level outward (a METHOD's `M` never changes its FB's `K := M`), a `STRING(N)` length through global
-    constants too; a local that is no CONSTANT with a value, in a bound or length, is an error, never the same-named
-    global (second review, 1-2). A library compile mixes its name into the hash (two libraries never declare one
-    name, item 92's check); a program never reuses a library's element TYPE (second review, 4: reuse made the
-    program's own `g[0]` an unknown array, so wrong stores reached g++); binding across the two is by shape
-    (`sameElementArrays`). Messages show the written element (`displayInlineElementTypes`, run in the analyzer and
-    in `respellDiagnostics`; it rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names; a library's from its archive
-    shape, which overrides a spelling the same process compiled from its source); when one TYPE is written two ways
-    (`[0..N]`, `[0..K]`) messages give the resolved form `ARRAY[0..2] OF INT` (second review, 3). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
+    path everywhere. The pass resolves no constant (third review: three reviews each found a place where its own
+    scoping disagreed with the compiler's). An element whose bounds and lengths are literals at every depth is one
+    TYPE wherever written; one naming anything is one TYPE per declaring POU (and METHOD) and shape, and records that
+    scope as `TypeDeclaration.inlineScope`; `resolveArrayBounds` (`src/semantic/array-bounds.ts`) enters exactly that
+    POU's scope for it (inheritance, library bases, library and GVL globals, typed literals: the plain declarations'
+    resolver). A VAR_EXTERNAL's element is hoisted in global scope, so it is the VAR_GLOBAL's TYPE (the project model
+    matches the two by name); in-out, input, output and assignment bind two TYPEs of one shape
+    (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
+    error: the TYPE is declared outside the POU (the plain `STRING(M)` is emitted as C++ `M` in the class). A library
+    compile mixes its name into the hash (two libraries never declare one name, item 92's check); a program never
+    reuses a library's element TYPE (second review: reuse made the program's own `g[0]` an unknown array). Messages
+    show the written element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`; it
+    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names; a library's from its archive shape, which overrides a
+    spelling the same process compiled from its source); a TYPE written two ways, or two TYPEs one message would
+    spell alike (`[0..K]` in two scopes), are shown resolved (`ARRAY[0..2] OF INT`). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
     declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
     and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
@@ -999,7 +1001,13 @@ This file is the summary; that file is the detail.
     `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
     `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
     libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
-    and assigned to and from a library global). **Left:** the analyzer does not know a *library's* ARRAY TYPE (named
+    and assigned to and from a library global, inherited constants with a VAR_EXTERNAL and bindings across scopes).
+    **Left:** pre-existing in the plain path, which the elements now share or differ from: the AST builder resolves a
+    METHOD's plain `ARRAY[0..N]` with its FB's `N` where the METHOD declares its own (`ast-builder.ts`
+    `scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds` does), and `resolveArrayBounds`
+    reads a constant's initializer in the flat POU+METHOD scope (FB `K := M` in a METHOD declaring `M` takes the
+    METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
+    the global's value), plain and element alike. The analyzer does not know a *library's* ARRAY TYPE (named
     or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
     element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
     for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages

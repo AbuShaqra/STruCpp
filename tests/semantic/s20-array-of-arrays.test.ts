@@ -322,50 +322,57 @@ END_FUNCTION_BLOCK`);
     expect(r.headerCode).not.toMatch(/IECStringVar<10>/);
   });
 
-  it("refuses a bound or length naming a local that is no CONSTANT, never reading the global", () => {
-    expect(
-      errors(`VAR_GLOBAL CONSTANT V : INT := 3; L : INT := 5; END_VAR
+  it("treats a local variable in an element's bounds as the plain declaration beside it", () => {
+    const r = compile(`VAR_GLOBAL CONSTANT V : INT := 3; END_VAR
 FUNCTION_BLOCK FB_A
-VAR V : INT; L : INT; END_VAR
-VAR a : ARRAY[0..1] OF ARRAY[0..V] OF INT;
-  b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(L); END_VAR
-END_FUNCTION_BLOCK`),
-    ).toEqual([
-      "4:33: The bounds of ARRAY[0..V] OF INT must be integer constants: 'V' is not a CONSTANT whose value can be read here",
-      "5:37: The length of STRING(L) in ARRAY[0..1] OF STRING(L) must be an integer constant: 'L' is not a CONSTANT whose value can be read here",
+VAR V : INT; w : INT; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..V] OF INT; pa : ARRAY[0..V] OF INT;
+  b : ARRAY[0..1] OF ARRAY[0..w] OF INT; pb : ARRAY[0..w] OF INT; END_VAR
+END_FUNCTION_BLOCK`);
+    const at = (e: { line: number; column: number; message: string }) =>
+      `${e.line}:${e.column}: ${e.message}`;
+    expect(r.warnings.map(at)).toEqual([
+      "4:33: 'V' in the bounds of an ARRAY is a variable here, which hides the constant 'V'; the constant's value is used",
+      "4:58: 'V' in the bounds of an ARRAY is a variable here, which hides the constant 'V'; the constant's value is used",
+    ]);
+    expect(r.errors.map(at)).toEqual([
+      "5:31: The bounds of an ARRAY must be integer constants: 'w' is not a constant",
+      "5:56: The bounds of an ARRAY must be integer constants: 'w' is not a constant",
     ]);
   });
 
-  it("refuses a local CONSTANT length with no integer value", () => {
+  it("refuses a length naming a POU constant whose value is not known at compile time", () => {
     expect(
       errors(`FUNCTION_BLOCK FB_A
-VAR CONSTANT R : REAL := 2.5; END_VAR
-VAR b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(R); END_VAR
+VAR CONSTANT M : INT := SIZEOF(INT); END_VAR
+VAR pm : STRING(M); am : ARRAY[0..1] OF ARRAY[0..1] OF STRING(M); END_VAR
 END_FUNCTION_BLOCK`),
     ).toEqual([
-      "3:39: The length of STRING(R) in ARRAY[0..1] OF STRING(R) must be an integer constant: the value of 'R' is not an integer",
+      "3:56: The length of STRING(M) in the element of an array of arrays must be an integer constant whose value is known here: 'M' of 'FB_A' has none",
     ]);
   });
 
-  it("reads each CONSTANT in the scope that declares it", () => {
+  it("reads a METHOD's names before its FB's, as array-bounds.ts does", () => {
     const r = compile(`VAR_GLOBAL CONSTANT N : INT := 10; M : INT := 20; END_VAR
 FUNCTION_BLOCK FB_A
 VAR CONSTANT N : INT := 2; K : INT := M; END_VAR
 METHOD Run
-VAR CONSTANT N : INT := 4; M : INT := 7; END_VAR
+VAR CONSTANT N : INT := 4; END_VAR
 VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT;
   b : ARRAY[0..1] OF ARRAY[0..K] OF INT;
   c : ARRAY[0..1] OF ARRAY[0..N+1] OF INT; END_VAR
 END_METHOD
 END_FUNCTION_BLOCK`);
     expect(r.errors).toEqual([]);
-    for (const upper of [4, 20, 5]) {
-      expect(r.headerCode).toContain(`= Array1D<IEC_INT, 0, ${upper}>;`);
-    }
-    expect(r.headerCode).not.toContain("= Array1D<IEC_INT, 0, 7>;");
+    const elements = [
+      ...r.headerCode.matchAll(
+        /using __INLINE_ELEMENT_\w+ = Array1D<IEC_INT, 0, (\d+)>;/g,
+      ),
+    ].map((m) => Number(m[1]));
+    expect(elements.sort((x, y) => x - y)).toEqual([4, 5, 20]);
   });
 
-  it("names a shared element by its resolved form when its spellings differ", () => {
+  it("names each scope's element as written there", () => {
     expect(
       errors(`FUNCTION_BLOCK X
 VAR CONSTANT N : INT := 2; END_VAR
@@ -377,7 +384,7 @@ VAR b : ARRAY[0..1] OF ARRAY[0..K] OF INT; r : REF_TO INT; END_VAR
 r := REF(b[0]);
 END_FUNCTION_BLOCK`),
     ).toEqual([
-      "8:6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "8:6: Cannot assign REF_TO ARRAY[0..K] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 
@@ -422,5 +429,146 @@ END_PROGRAM`,
       "4:9: Cannot assign a single value to an array",
       "5:6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
+  });
+});
+
+describe("S20 item 94: third review", () => {
+  /** The C++ upper bound of each one-dimensional INT array the header declares. */
+  const uppers = (code: string): number[] =>
+    [...code.matchAll(/Array1D<IEC_INT, 0, (\d+)>/g)].map((m) => Number(m[1]));
+
+  it("reads an inherited CONSTANT before a global of its name", () => {
+    const r = compile(`VAR_GLOBAL CONSTANT N : INT := 9; END_VAR
+FUNCTION_BLOCK Base
+VAR CONSTANT N : INT := 3; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT; p : ARRAY[0..N] OF INT; END_VAR
+METHOD M : INT
+VAR b : ARRAY[0..1] OF ARRAY[0..N] OF STRING(N); END_VAR
+M := 0;
+END_METHOD
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    const all = r.headerCode + r.cppCode;
+    expect(uppers(all)).toEqual(expect.arrayContaining([3]));
+    expect(uppers(all)).not.toContain(9);
+    expect(all).toMatch(/= Array1D<IECStringVar<3>, 0, 3>;/);
+  });
+
+  it("reads an inherited CONSTANT with no global of its name", () => {
+    const r = compile(`FUNCTION_BLOCK Base
+VAR CONSTANT N : INT := 3; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base
+VAR a : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+METHOD M : INT
+VAR b : ARRAY[0..1] OF ARRAY[0..N] OF STRING(N); END_VAR
+M := 0;
+END_METHOD
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/= Array1D<IEC_INT, 0, 3>;/);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<3>, 0, 3>;/);
+  });
+
+  it("gives a library base FB's constant the value the plain declaration gets", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LBase
+VAR CONSTANT N : INT := 3; END_VAR
+VAR_OUTPUT q : INT; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "lb.st",
+        },
+      ],
+      { name: "lb", version: "1.0.0", namespace: "lb" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `VAR_GLOBAL CONSTANT N : INT := 9; END_VAR
+FUNCTION_BLOCK Derived EXTENDS LBase
+VAR p : ARRAY[0..N] OF INT; a : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK`,
+      { libraries: [lib.archive] },
+    );
+    expect(r.errors).toEqual([]);
+    // The archive records no base constant: both read the global alike
+    const found = uppers(r.headerCode + r.cppCode);
+    expect(new Set(found).size).toBe(1);
+  });
+
+  it("reads lengths through a library global, a typed literal and a qualified global", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "VAR_GLOBAL CONSTANT LN : INT := 5; END_VAR",
+          fileName: "ln.st",
+        },
+      ],
+      { name: "ln", version: "1.0.0", namespace: "ln" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `PROGRAM MAIN
+VAR CONSTANT L : INT := LN * 2; T : INT := INT#4; Q : INT := GVL.G; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..L] OF STRING(L);
+  b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(T);
+  c : ARRAY[0..1] OF ARRAY[0..Q] OF STRING(Q); END_VAR
+END_PROGRAM`,
+      {
+        libraries: [lib.archive],
+        additionalSources: [
+          {
+            source: "VAR_GLOBAL CONSTANT G : INT := 6; END_VAR",
+            fileName: "GVL.st",
+            globalListName: "GVL",
+          },
+        ],
+        features: ["named_global_lists"],
+      } as Partial<CompileOptions>,
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<10>, 0, 10>;/);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<4>, 0, 1>;/);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<6>, 0, 6>;/);
+  });
+
+  it("names two different element TYPEs a message would spell alike by their resolved forms", () => {
+    expect(
+      errors(`FUNCTION_BLOCK FA
+VAR CONSTANT K : INT := 2; END_VAR
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR CONSTANT K : INT := 3; END_VAR
+VAR x : ARRAY[0..1] OF ARRAY[0..K] OF INT; fa : FA; END_VAR
+fa(io := x);
+END_PROGRAM`),
+    ).toEqual([
+      "8:10: VAR_IN_OUT 'io' of type ARRAY[0..1] OF ARRAY[0..2] OF INT cannot be bound to a variable of type ARRAY[0..1] OF ARRAY[0..3] OF INT",
+    ]);
+  });
+
+  it("matches a VAR_EXTERNAL and binds across scopes by shape", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT N : INT := 2; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+FUNCTION_BLOCK FA
+VAR CONSTANT K : INT := 2; END_VAR
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+VAR_INPUT vi : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+VAR_OUTPUT vo : ARRAY[0..1] OF ARRAY[0..K] OF INT; END_VAR
+vo := vi;
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR CONSTANT J : INT := 2; END_VAR
+VAR x : ARRAY[0..1] OF ARRAY[0..J] OF INT; fa : FA; END_VAR
+fa(io := x, vi := g, vo => x);
+g := x;
+END_PROGRAM`),
+    ).toEqual([]);
   });
 });
