@@ -135,6 +135,9 @@ export interface LibraryVarType {
   elementTypeName?: string;
   /** Element reference levels for an inline array of pointers or references */
   elementReferenceChain?: ReferenceKind[];
+  /** An FB or METHOD input declared `ANY` or `ANY_<type>` (its `type`): it
+   *  holds a `__SYSTEM.AnyType` descriptor of the argument. */
+  anyInput?: true;
   /** Reference/pointer qualifier ("pointer_to" | "ref_to" | "reference_to") */
   referenceKind?: ReferenceKind;
   /** Every reference level, outermost first, when there is more than one */
@@ -640,8 +643,9 @@ export interface StlibArchive {
    * Format version for forward compatibility: 2 when a global's `cppName`
    * differs from the one older compilers derive (`Sqrt` as `Sqrt__` beside a
    * global `Sqrt_`), so that they refuse the archive instead of misreading it;
-   * 3 when a function takes an `ANY`/`ANY_<type>` input (`anyInput`), which
-   * older compilers would call with a plain value; 1 otherwise.
+   * 3 when a function, function block or method takes an `ANY`/`ANY_<type>`
+   * input (`anyInput`), which older compilers would call with a plain value;
+   * 1 otherwise.
    */
   formatVersion: 1 | 2 | 3;
   /** Library metadata (function/FB/type signatures for symbol registration) */

@@ -607,7 +607,7 @@ export interface TypeReference extends ASTNode {
     dimensions: Array<{ start: Expression; end: Expression }>;
     elementTypeName: string;
   };
-  /** A FUNCTION input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
+  /** A FUNCTION, FUNCTION_BLOCK or METHOD input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
   anyConstraint?: string;
   /** A generic type (`ANY`, `ANY_<type>`) refused where it is written: not reported again as undefined. */
   anyRefused?: true;
@@ -975,7 +975,7 @@ export interface FunctionCallExpression extends TypedNode {
   rotateWidth?: string;
   /** Set by the type checker: an ARRAY result a VAR_INPUT ARRAY[*] views, held for the enclosing call. */
   viewedResult?: true;
-  /** The argument of an ANY / ANY_<type> FUNCTION input, wrapped by any-inputs.ts: its one argument is the value. */
+  /** The argument of an ANY / ANY_<type> input, wrapped by any-inputs.ts or the type checker: its one argument is the value. */
   anyArgument?: AnyArgument;
 }
 
@@ -985,7 +985,7 @@ export interface AnyArgument {
   constraint: string;
   /** The input, as declared. */
   input: string;
-  /** The called FUNCTION, as written. */
+  /** The called FUNCTION, METHOD or instance, as written. */
   callee: string;
   /** Set by the type checker: the value's `__SYSTEM.TYPE_CLASS` member (`TYPE_INT`). */
   typeClass?: string;

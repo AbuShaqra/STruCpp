@@ -408,7 +408,7 @@ This file is the summary; that file is the detail.
     `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
     TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
     `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
-    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD (item 95, below) or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
     locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
     arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
     has no C++ operator. **Found, pre-existing, not fixed here (queued as its own item):** a `VAR_EXTERNAL gc
@@ -416,6 +416,59 @@ This file is the summary; that file is the detail.
     symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
     ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
     categories; Beckhoff lists ANY_BIT without BOOL).
+  - **Item 95 (fixed on `feature/s20-any-fb-inputs`, not merged):** item 93's ANY input, now on a
+    FUNCTION_BLOCK and a METHOD (of a block, a PROGRAM, an INTERFACE), as TwinCAT has it: the same descriptor,
+    pointing at the caller's variable; an FB keeps it in the instance until the next call or store sets it
+    (reading it after that variable is gone is undefined, unchecked, DIALECTS.md). `lowerAnyInputs` lowers the
+    inputs (`lowerBlocks`); the arguments are wrapped by the checker, which alone knows the instance's type:
+    `wrapAnyArguments` at the top of `inferCallType` (`argumentInputs`), `wrapMethodAnyArguments` in
+    `inferMethodCallType` (both paths, library methods included), `wrapAnyInputStore` for `fb.v := x`, all gated
+    on the unit having the descriptor TYPE (`declaresAnyInputs`); the FUNCTION path is item 93's, unchanged.
+    `anyArgumentOf` builds the wrapper for both. Works: `fb(v := x)` by name or position, `fb.v := x; fb();`,
+    `fb.M(a := x)`, `itf.M(x)`, `THIS^.M`, `SUPER^.M`, array elements, `p^(...)`, members `s.f(...)`, a derived
+    FB, the block's descriptor passed on to its METHOD. Refused, every mode: a constant, expression or call
+    result, a class mismatch (`Argument 'k' of 'fi' expects ANY_INT, got LREAL`), CHAR, a generic input in an
+    instance's initial value (`refuseAnyInputInitializer`), and now an initial value on any generic input, a
+    FUNCTION's too (it built `F(5)`, a g++ failure, under #434). Kept refused: VAR_OUTPUT, VAR_IN_OUT, results
+    (as item 93), a PROGRAM's own inputs; iec-3 refuses them all in user POUs. Libraries: `anyInput` on
+    `LibraryVarType` (`serializeVarType`; FB inputs, METHOD and INTERFACE METHOD parameters), `formatVersion` 3
+    (`hasAnyInput`), loader `makeTypeRef` / `lowerAnyParameters` (library-methods.ts); the __SYSTEM types are
+    added whenever a loaded library records an FB or INTERFACE `anyInput` (review: a block reached only through
+    a library global or STRUCT field was not wrapped and failed g++). Review: a CONFIGURATION global passed to
+    an ANY input (FUNCTION path too) was described as a copy (`N->read()`, dangling; writes lost); it is now
+    its storage, as `ADR(n)` takes it (`addressedOperand`, `N->value`, unlocked, with ADR's race warning).
+    Review 2: every variable argument is now generated as ADR's operand, so a REFERENCE TO is its referent
+    (`iec_ref`, was `iec_ref_read`, a copy: writes lost; FUNCTION path too, pre-existing since #434). The
+    `__SYSTEM_TYPE_CLASS` values are qualified-only (the TYPE carries `inline.owner = "__SYSTEM"`, which every
+    global enum-member table skips): a source enum with `TYPE_BOOL`/`TYPE_INT` was "Ambiguous enum member"
+    beside any ANY input (FUNCTION too, since #434) and, after the first review, beside any such library.
+    Review 3: a `--test` file now lowers `__SYSTEM.TYPE_CLASS[.#]M` and `__SYSTEM.TYPE_CLASS` / `AnyType` types
+    as the sources do (`lowerTestFileSystemNames`, called from `analyzeTestFile` when the sources declare the
+    descriptor); and `isCaseLabelStart` (parser.ts) scans to the label's colon with no 8-token cap, so
+    `MyE.A1, MyE.B1, MyE.C1:` and qualified TYPE_CLASS label lists parse (pre-existing for user enums).
+    Review 4: a `--test` file's value for an ANY input (FUNCTION, FB local or reached through members, METHOD of a
+    block or INTERFACE, a store `f.v := x`) is refused with one message, "Passing a value to the generic (ANY)
+    input 'v' is not supported in a test file yet" (`src/semantic/test-any-inputs.ts`, from `analyzeTestFile`;
+    the FB/FUNCTION path had a STRUCT-type error, `checkTestCallArguments` now skips such a call, and a METHOD
+    call reached g++). The CASE label scan also stops at two adjacent operands (`2: k k k ...` gave one error
+    per token since the cap went; now 4, the first at the stray `k`). `__SYSTEM.TYPE_CLASS` / `AnyType` in a test
+    file whose sources use no ANY input says so (`lowerTestFileSystemNames` returns the errors and they replace
+    the "Undefined type" / "Undeclared variable" at the same place). Review 5: `checkTestCallArguments` checks
+    the other arguments of such a call again (review 4 skipped them all: `f(n := 'abc')` passed); an FB's
+    positional call skips its VAR_OUTPUTs in the refusal (`f2(i)`); an FB in a STRUCT field, a library FUNCTION
+    (its descriptor-typed parameter) and a METHOD of an `EXTENDS`ed INTERFACE are refused too; the `#` spelling
+    `__SYSTEM_TYPE_CLASS#M` gets the message. Review 6: the loader keeps a library FUNCTION's `anyInput` as the
+    parameter's `anyConstraint` (`library-loader.ts`, as `makeTypeRef` does), so an input declared
+    `__SYSTEM.AnyType` (also REFERENCE TO / POINTER TO / VAR_IN_OUT of it) is no longer refused as ANY (review 5's
+    descriptor-type heuristic, a regression against d98 for `LPTR(0)`); test-any-inputs.ts follows type aliases
+    (`resolveType`: `TYPE FAL : FBA;`, `TYPE STA : ST;`) and walks `call.instance` (`s.fbs[1](v := i)`); the message
+    reads "only when the sources use an ANY input or any __SYSTEM type". Not reached:
+    `f.Self().M(i)` (an older error first) and `tl.LF(i)` (a namespace in a test file, pre-existing). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    `tests/semantic/s20-any-test-file-refusals.test.ts`,
+    `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
+    (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
+    `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
+    method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`

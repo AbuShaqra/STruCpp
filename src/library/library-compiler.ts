@@ -208,7 +208,11 @@ function serializeVarType(
   name: string,
   typeRef: TypeReference,
 ): LibraryVarType {
-  const entry: LibraryVarType = { name, type: typeRef.name };
+  // An ANY input keeps its generic type; the consumer builds the descriptor
+  const entry: LibraryVarType =
+    typeRef.anyConstraint !== undefined
+      ? { name, type: typeRef.anyConstraint, anyInput: true }
+      : { name, type: typeRef.name };
   if (typeRef.arrayDimensions && typeRef.arrayDimensions.length > 0) {
     entry.arrayDimensions = typeRef.arrayDimensions;
   }
@@ -252,10 +256,22 @@ function libraryOwnTypes(ast: CompilationUnit): TypeDeclaration[] {
   return ast.types.filter((t) => t.systemType !== true);
 }
 
-/** Whether a FUNCTION of the library takes an ANY/ANY_<type> input. */
+/** Whether a FUNCTION, FUNCTION_BLOCK or METHOD of the library takes an ANY/ANY_<type> input. */
 function hasAnyInput(manifest: LibraryManifest): boolean {
-  return manifest.functions.some((f) =>
-    f.parameters.some((p) => p.anyInput === true),
+  return (
+    manifest.functions.some((f) =>
+      f.parameters.some((p) => p.anyInput === true),
+    ) ||
+    manifest.functionBlocks.some(
+      (fb) =>
+        fb.inputs.some((i) => i.anyInput === true) ||
+        (fb.methods ?? []).some((m) =>
+          m.parameters.some((p) => p.anyInput === true),
+        ),
+    ) ||
+    (manifest.interfaces ?? []).some((itf) =>
+      itf.methods.some((m) => m.parameters.some((p) => p.anyInput === true)),
+    )
   );
 }
 

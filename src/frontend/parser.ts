@@ -1591,9 +1591,9 @@ export class STParser extends CstParser {
 
   /**
    * Lookahead helper to detect if the current position starts a CASE label.
-   * Scans forward looking for a bare Colon (:) before finding Assign (:=),
-   * Semicolon, or LParen — which would indicate a statement, not a label.
-   * Handles: `42:`, `x:`, `MyEnum.RED:`, `1..5:`
+   * Scans forward, however far, for a bare Colon (:) before finding Assign
+   * (:=), REF=, Semicolon, or LParen — which would indicate a statement, not a
+   * label. Handles: `42:`, `x:`, `MyEnum.RED:`, `1..5:`, long label lists.
    */
   private isCaseLabelStart(): boolean {
     const la1Type = this.LA(1).tokenType;
@@ -1613,18 +1613,22 @@ export class STParser extends CstParser {
     ) {
       return false;
     }
-    // Scan forward looking for Colon before Assign/Semicolon/LParen.
-    // 8-token cap covers all realistic label patterns:
-    //   42:                → 2 tokens    EnumType.MEMBER:  → 4 tokens
-    //   -5:                → 3 tokens    1, 2, 3, 4:       → 8 tokens
-    //   1..10:             → 4 tokens
-    // The AT_LEAST_ONE_SEP in caseElement handles comma-separated labels
-    // internally, so the gate only needs to detect the first label's colon.
-    for (let i = 2; i <= 8; i++) {
+    // Scan to the label list's colon. A label list (`1, 2:`, `1..10:`,
+    // `E.A, E.B, E.C:`, `NOT 16#00F0, 16#3 AND 16#1:`) holds no `:=`, `REF=`,
+    // `;` or `(`, and every statement reaches one of them (or the CASE's ELSE
+    // / END_CASE) before any colon: no fixed window is needed. The values and
+    // operators must also alternate: two values in a row (`k k`), two binary
+    // operators in a row (`AND OR`) or a repeated prefix (`NOT NOT`) end it.
+    // The AT_LEAST_ONE_SEP in caseElement parses the labels themselves.
+    let needValue = true;
+    let previousPrefix: TokenType | undefined;
+    for (let i = 1; ; i++) {
       const t = this.LA(i).tokenType;
       if (t === tokens.Colon) return true;
       if (
+        t === EOF ||
         t === tokens.Assign ||
+        t === tokens.RefAssign ||
         t === tokens.Semicolon ||
         t === tokens.LParen ||
         t === tokens.END_CASE ||
@@ -1632,9 +1636,44 @@ export class STParser extends CstParser {
       ) {
         return false;
       }
+      if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
+        // A prefix: only where a value is due, and never right after another
+        // prefix (the expression grammar has no `- -x`, `NOT NOT x` or `-NOT x`).
+        if (!needValue || previousPrefix !== undefined) return false;
+        previousPrefix = t;
+        continue;
+      } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {
+        if (needValue) return false;
+        needValue = true;
+      } else if (this.isLabelOperand(t)) {
+        if (!needValue) return false;
+        needValue = false;
+      } else {
+        // `.`, `,`, `..`, `-` and the other operators join two values.
+        needValue = true;
+      }
+      previousPrefix = undefined;
     }
-    return false;
   }
+
+  /** A name or literal: one value of a CASE label. */
+  private isLabelOperand(tokenType: TokenType): boolean {
+    return (
+      tokenType === tokens.Identifier ||
+      (STParser.CONTEXTUAL_KEYWORDS.includes(tokenType) &&
+        tokenType !== tokens.NOT &&
+        !STParser.BINARY_OPERATOR_KEYWORDS.includes(tokenType)) ||
+      tokenType.name.endsWith("Literal")
+    );
+  }
+
+  /** Operator keywords that join two label values (`16#3 AND 16#1:`). */
+  private static readonly BINARY_OPERATOR_KEYWORDS: TokenType[] = [
+    tokens.AND,
+    tokens.OR,
+    tokens.XOR,
+    tokens.MOD,
+  ];
 
   /**
    * CONTINUE starts the statement unless the next token makes it a name

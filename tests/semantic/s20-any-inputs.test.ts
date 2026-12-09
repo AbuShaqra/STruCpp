@@ -495,7 +495,7 @@ END_FUNCTION`;
     ]);
   });
 
-  it("refuses a generic type anywhere but a FUNCTION's VAR_INPUT", () => {
+  it("refuses a generic type anywhere but a VAR_INPUT of a FUNCTION, FUNCTION_BLOCK or METHOD", () => {
     const source = `FUNCTION F_O : INT
 VAR_OUTPUT o : ANY; END_VAR
 VAR_IN_OUT io : ANY_NUM; END_VAR
@@ -505,12 +505,10 @@ END_FUNCTION
 FUNCTION F_S : ANY_NUM
 VAR_INPUT x : INT; END_VAR
 END_FUNCTION
-FUNCTION_BLOCK FB
+PROGRAM PR
 VAR_INPUT a : ANY; END_VAR
-METHOD M : INT
-VAR_INPUT b : ANY_BIT; END_VAR
-END_METHOD
-END_FUNCTION_BLOCK
+VAR b : ANY_BIT; END_VAR
+END_PROGRAM
 TYPE ST : STRUCT f : ANY; END_STRUCT END_TYPE`;
     expect(messages(source).errors).toEqual([
       "2:16 Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
@@ -518,9 +516,9 @@ TYPE ST : STRUCT f : ANY; END_STRUCT END_TYPE`;
       "4:11 Generic type 'ANY_INT' is not supported for VAR 'loc' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
       "4:25 Generic type 'ANY' is not supported for VAR 'pa' of FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>",
       "7:16 Generic type 'ANY_NUM' is not supported as the result of FUNCTION 'F_S': only a VAR_INPUT takes ANY or ANY_<type>",
-      "11:15 Generic type 'ANY' is not supported for VAR_INPUT 'a' of FUNCTION_BLOCK 'FB': only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
-      "13:15 Generic type 'ANY_BIT' is not supported for VAR_INPUT 'b' of METHOD 'FB.M': only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
-      "16:22 Generic type 'ANY' is not supported here: only a VAR_INPUT of a FUNCTION takes ANY or ANY_<type>",
+      "11:15 Generic type 'ANY' is not supported for VAR_INPUT 'a' of PROGRAM 'PR': only a VAR_INPUT of a FUNCTION, FUNCTION_BLOCK or METHOD takes ANY or ANY_<type>",
+      "12:9 Generic type 'ANY_BIT' is not supported for VAR 'b' of PROGRAM 'PR': only a VAR_INPUT of a FUNCTION, FUNCTION_BLOCK or METHOD takes ANY or ANY_<type>",
+      "14:22 Generic type 'ANY' is not supported here: only a VAR_INPUT of a FUNCTION, FUNCTION_BLOCK or METHOD takes ANY or ANY_<type>",
     ]);
   });
 
