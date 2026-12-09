@@ -63,6 +63,7 @@ import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import {
   constantMemberPath,
+  constantReboundAt,
   fbInstanceAt,
   isConstantSymbol,
   isEnumValueNameIn,
@@ -4281,6 +4282,30 @@ export class SemanticAnalyzer {
             );
             if (member !== undefined) report(member, stmt.sourceSpan);
           }
+        }
+      }
+      if (
+        stmt.kind === "RefAssignStatement" &&
+        stmt.target.kind === "VariableExpression" &&
+        !results.includes(stmt.target.name.toUpperCase()) &&
+        scope.lookup(stmt.target.name)?.kind !== "program"
+      ) {
+        // `kr REF= y`, `kh.rc REF= y`: the reference is the constant's storage
+        const rebound = constantReboundAt(
+          stmt.target,
+          scope,
+          this.symbolTables,
+          fbName,
+          this.constantCheckInternals,
+        );
+        if (rebound !== undefined) {
+          const span = stmt.sourceSpan;
+          this.addError(
+            `REF= cannot rebind '${rebound}': the reference is part of a constant`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
         }
       }
       if (stmt.kind === "ForStatement") {

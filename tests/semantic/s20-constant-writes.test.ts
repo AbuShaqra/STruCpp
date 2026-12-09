@@ -1380,3 +1380,141 @@ END_PROGRAM`),
     ]);
   });
 });
+
+describe("S20 item 96 review 5: REF= rebinding a REFERENCE TO inside a constant", () => {
+  const REBIND = (k: string): string =>
+    `REF= cannot rebind '${k}': the reference is part of a constant`;
+
+  it("refuses REF= to a constant REFERENCE TO, or to one inside a constant FB or STRUCT", () => {
+    expect(
+      errors(`FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; rc : REFERENCE TO INT; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+TYPE SR : STRUCT rc : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); ks : SR := (n := 1); END_VAR
+VAR y : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+kh.rc REF= y;
+ks.rc REF= y;
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; y : INT; END_VAR
+VAR CONSTANT ks : SR := (n := 1); kh : H := (d := 1); END_VAR
+g();
+END_PROGRAM`),
+    ).toEqual([`15:1 ${REBIND("kh.rc")}`, `16:1 ${REBIND("ks.rc")}`]);
+    expect(
+      errors(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; rc : REFERENCE TO INT; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+TYPE SR : STRUCT rc : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); ks : SR := (n := 1); END_VAR
+VAR y : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+THIS^.kh.rc REF= y;
+THIS^.ks.rc REF= y;
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; y : INT; END_VAR
+VAR CONSTANT ks : SR := (n := 1); kh : H := (d := 1); END_VAR
+g();
+END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ),
+    ).toEqual([
+      `15:1 ${REBIND("THIS^.KH.RC")}`,
+      `16:1 ${REBIND("THIS^.KS.RC")}`,
+    ]);
+    expect(
+      errors(`TYPE SR : STRUCT rc : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR y : INT; z : INT; END_VAR
+VAR CONSTANT kr : REFERENCE TO INT REF= z; ks : SR := (n := 1); kn : INT := 1; END_VAR
+kr REF= y;
+ks.rc REF= y;
+END_PROGRAM`),
+    ).toEqual([`5:1 ${REBIND("kr")}`, `6:1 ${REBIND("ks.rc")}`]);
+  });
+
+  it("accepts a write through such a REFERENCE TO, and a call through it", () => {
+    expect(
+      errors(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; rc : REFERENCE TO INT; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+TYPE SR : STRUCT rc : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); ks : SR := (n := 1); END_VAR
+VAR y : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+THIS^.kh.rc := 3;
+THIS^.ks.rc := 3;
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; y : INT; END_VAR
+VAR CONSTANT ks : SR := (n := 1); kh : H := (d := 1); END_VAR
+g();
+END_PROGRAM`,
+        { features: ["+self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("refuses a test file's REF= to a REFERENCE TO inside an FB's constant", () => {
+    const result = compile(
+      `FUNCTION_BLOCK H
+VAR_INPUT d : INT; rc : REFERENCE TO INT; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM MAIN END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const parsed = parseTestFile(
+      `TEST 'a'
+VAR g : G; y : INT; END_VAR
+g.kh.rc REF= y;
+g.kh.rc := 3;
+END_TEST`,
+      "t.test.st",
+      {},
+    );
+    expect(parsed.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        parsed.testFile!,
+        result.symbolTables!,
+        result.ast,
+      ).errors.map((e) => `${e.line}:${e.column} ${e.message}`),
+    ).toEqual([`3:1 ${REBIND("G.kh.rc")}`]);
+  });
+});

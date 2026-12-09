@@ -312,17 +312,39 @@ export function fbInstanceAt(
     : undefined;
 }
 
+/**
+ * The constant a `REF=` to `expr` rebinds, as written (`kr`, `kh.rc`,
+ * `ks.rc`, `THIS^.kh.rc`): `expr` ends at a REFERENCE TO that is, or lies
+ * in, a constant. Rebinding it changes that constant.
+ */
+export function constantReboundAt(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+  internals = false,
+): string | undefined {
+  const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true);
+  return walked?.reference === true && walked.constant !== undefined
+    ? walked.path
+    : undefined;
+}
+
 /** How far walkConstantPath got: the path walked, where it ends, and the constant it passed. */
 interface WalkedPath {
   path: string;
   end: PathContainer;
   constant?: (ConstantMember & { root: boolean }) | undefined;
+  /** The path's last step (or its root, with no step) is declared REFERENCE TO. */
+  reference?: boolean;
 }
 
 /**
  * Walk the access path of `expr` (see constantMemberAt), recording the
  * first constant it passes (its root, or a member) unless a dereference
- * leaves it; an unresolved step ends the walk where it is.
+ * or a REFERENCE TO leaves it; an unresolved step ends the walk where it
+ * is. With `rebind`, a REFERENCE TO as the last step keeps the constant:
+ * `REF=` rebinds the reference itself, which is the constant's storage.
  */
 function walkConstantPath(
   expr: Expression,
@@ -330,6 +352,7 @@ function walkConstantPath(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals: boolean,
+  rebind = false,
 ): WalkedPath | undefined {
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
@@ -389,6 +412,7 @@ function walkConstantPath(
   let at: PathContainer;
   let path: string;
   let constant: WalkedPath["constant"];
+  let reference = false;
   // The own instance, where a VAR_INPUT CONSTANT is constant too
   let ownInstance = false;
   const upper = e.name.toUpperCase();
@@ -408,7 +432,13 @@ function walkConstantPath(
       at = containerOf(declared);
       path = spelledName(sym, e.name);
       // A constant REFERENCE TO is the reference: what it refers to is not
-      if (isConstantSymbol(sym) && declared?.referenceKind !== "reference_to") {
+      reference =
+        declared?.referenceKind === "reference_to" && !e.isDereference;
+      const bound = rebind && steps.length === 0 && reference;
+      if (
+        isConstantSymbol(sym) &&
+        (declared?.referenceKind !== "reference_to" || bound)
+      ) {
         constant = { path, member: sym, root: true };
       }
       if (e.isDereference && e.accessChain === undefined) {
@@ -420,7 +450,9 @@ function walkConstantPath(
       return undefined;
     }
   }
-  for (const step of steps) {
+  for (const [index, step] of steps.entries()) {
+    const last = index === steps.length - 1;
+    reference = false;
     if (step.kind === "dereference") {
       // A dereference leaves the constant (`THIS^.kp^`)
       constant = undefined;
@@ -444,7 +476,10 @@ function walkConstantPath(
       if (field === undefined) return { path, end: {}, constant };
       path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
       // A REFERENCE TO field leaves the constant, as a dereference does
-      if (field.type.referenceKind === "reference_to") constant = undefined;
+      if (field.type.referenceKind === "reference_to") {
+        reference = last;
+        if (!(rebind && last)) constant = undefined;
+      }
       at = containerOf(field.type);
       ownInstance = false;
       continue;
@@ -468,14 +503,21 @@ function walkConstantPath(
     const declared = (member.declaration as VarDeclaration | undefined)?.type;
     if (declared?.referenceKind === "reference_to") {
       // A REFERENCE TO member leaves the constant, as a dereference does
-      constant = undefined;
+      reference = last;
+      if (rebind && last) {
+        if (constant === undefined && isConstantSymbol(member) && !input) {
+          constant = { path, member, root: false };
+        }
+      } else {
+        constant = undefined;
+      }
     } else if (constant === undefined && isConstantSymbol(member) && !input) {
       constant = { path, member, root: false };
     }
     at = containerOf(declared);
     ownInstance = false;
   }
-  return { path, end: at, constant };
+  return { path, end: at, constant, reference };
 }
 
 /** The path of constantMemberAt's constant member. */
