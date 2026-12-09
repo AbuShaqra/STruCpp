@@ -16,6 +16,7 @@
 
 import type {
   ActionDeclaration,
+  ArrayDefinition,
   ASTNode,
   CompilationUnit,
   FunctionCallExpression,
@@ -254,6 +255,17 @@ class UseCollector {
             const bare = text.replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "");
             if (bare.includes(".")) continue;
             this.use(scope, bare, t.sourceSpan, locals, true);
+          }
+          // An array of arrays' element, before lowering hoists it to a TYPE
+          if (t.elementArray !== undefined) {
+            this.walk(scope, t.elementArray.definition, locals);
+          }
+          break;
+        }
+        case "ArrayDefinition": {
+          const element = (n as ArrayDefinition).elementArray;
+          if (element !== undefined) {
+            this.walk(scope, element.definition, locals);
           }
           break;
         }

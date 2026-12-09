@@ -19481,7 +19481,10 @@ export class TypeChecker {
       const storage = (base: string): string | undefined =>
         INTEGER_STORAGE[base];
       const elements =
-        sameChain && actual.base === expected.base
+        sameChain &&
+        (actual.base === expected.base ||
+          (actual.chain.length === 0 &&
+            this.sameElementArrays(expected.base, actual.base)))
           ? "same"
           : sameChain &&
               actual.chain.length === 0 &&
@@ -19663,6 +19666,25 @@ export class TypeChecker {
         t === undefined ||
         v === undefined
       ) {
+        // An array of arrays: element arrays of another shape do not build
+        if (
+          expected.chain.length === 0 &&
+          actual.chain.length === 0 &&
+          this.elementArraysDiffer(tBase, vBase)
+        ) {
+          const span = value.sourceSpan;
+          this.addError(
+            `Cannot store ${describe(actual)} in ${
+              input === undefined
+                ? `a variable of type ${describe(expected)}`
+                : `input '${input}' of type ${describe(expected)}`
+            }; the element arrays differ`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return true;
+        }
         // Elements of other STRUCT, FB, pointer or alias types: left as before.
         return false;
       }
@@ -19692,6 +19714,53 @@ export class TypeChecker {
       this.addWarning(message, span.startLine, span.startCol, span.file);
     }
     return true;
+  }
+
+  /**
+   * `a` and `b` are both ARRAY types of one shape at every level (two
+   * libraries' types for one array-of-arrays element), so one C++ type.
+   */
+  private sameElementArrays(a: string, b: string): boolean {
+    const shape = (name: string): ArrayShape | undefined =>
+      this.bindingShapeOf({ name, referenceKind: "none" });
+    const x = shape(a);
+    const y = shape(b);
+    return (
+      x?.kind === "array" &&
+      y?.kind === "array" &&
+      x.dims !== undefined &&
+      y.dims !== undefined &&
+      !this.elementArraysDiffer(a, b)
+    );
+  }
+
+  /**
+   * `a` and `b` are both ARRAY types and differ in bounds or elements at some
+   * level (an array of arrays assigned whole), which C++ does not build.
+   */
+  private elementArraysDiffer(a: string, b: string, depth = 0): boolean {
+    const shape = (name: string): ArrayShape | undefined =>
+      this.bindingShapeOf({ name, referenceKind: "none" });
+    const x = shape(a);
+    const y = shape(b);
+    if (x?.kind !== "array" || y?.kind !== "array") return false;
+    if (x.dims === undefined || y.dims === undefined) return false;
+    if (
+      x.dims.length !== y.dims.length ||
+      x.dims.some(
+        (d, i) => d.start !== y.dims![i]!.start || d.end !== y.dims![i]!.end,
+      ) ||
+      x.chain.join(" ") !== y.chain.join(" ")
+    ) {
+      return true;
+    }
+    const xBase = this.subrangeBase(x.base);
+    const yBase = this.subrangeBase(y.base);
+    if (xBase === yBase) return false;
+    if (ELEMENTARY_TYPES[xBase] !== undefined) {
+      return ELEMENTARY_TYPES[yBase] !== undefined;
+    }
+    return depth < 32 && this.elementArraysDiffer(xBase, yBase, depth + 1);
   }
 
   /**

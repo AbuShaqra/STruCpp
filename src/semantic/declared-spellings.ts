@@ -13,6 +13,7 @@
  * in different cases keep the message's spelling.
  */
 
+import { displayInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import type { CompilationUnit, TestFile } from "../frontend/ast.js";
 import { allTokens } from "../frontend/lexer.js";
 import type { CompileError } from "../types.js";
@@ -394,6 +395,8 @@ export function respellDiagnostics(
   /** The file of a diagnostic that names none. */
   defaultFile?: string,
 ): void {
+  // An array of arrays' element as written, not its hoisted TYPE's name
+  displayInlineElementTypes(diagnostics);
   const lines = sources !== undefined ? new SourceLines(sources) : undefined;
   for (const d of diagnostics) {
     const file = d.file ?? defaultFile;

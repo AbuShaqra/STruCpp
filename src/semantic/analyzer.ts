@@ -47,6 +47,7 @@ import type {
 } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
+import { displayInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
@@ -676,6 +677,8 @@ export class SemanticAnalyzer {
     this.displayGlobalListNames(this.warnings);
     displayInternalTypeNames(this.errors);
     displayInternalTypeNames(this.warnings);
+    displayInlineElementTypes(this.errors);
+    displayInlineElementTypes(this.warnings);
 
     return {
       success: this.errors.length === 0,

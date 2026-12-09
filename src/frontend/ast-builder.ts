@@ -29,6 +29,7 @@ import type {
   EnumMember,
   ArrayDefinition,
   ArrayDimension,
+  InlineArrayElement,
   SubrangeDefinition,
   ConfigurationDeclaration,
   ResourceDeclaration,
@@ -170,6 +171,43 @@ function nodeToSourceSpan(node: CstNode): SourceSpan {
 
 /** Type name of an anonymous enumeration until `lowerInlineTypes` names it. */
 export const INLINE_ENUM_PLACEHOLDER = "__INLINE_ENUM";
+
+/** Element type name of an array of arrays until `lowerInlineArrayElements` names it. */
+export const INLINE_ARRAY_ELEMENT_PLACEHOLDER = "__INLINE_ELEMENT";
+
+/** Every token under `node`, in source order. */
+function tokensOf(node: CstNode, into: IToken[] = []): IToken[] {
+  for (const childArray of Object.values(node.children as CstChildren)) {
+    for (const child of childArray ?? []) {
+      if ("image" in child) into.push(child);
+      else tokensOf(child, into);
+    }
+  }
+  return into.sort((a, b) => a.startOffset - b.startOffset);
+}
+
+/** A type as written, one space between words: `ARRAY[-1..1, 0..2] OF STRING(10)`. */
+function writtenTypeText(node: CstNode): string {
+  const noSpaceBefore = new Set(["[", "]", "(", ")", "..", ",", "#", "."]);
+  const noSpaceAfter = new Set(["[", "(", "..", "#", "."]);
+  const operandStart = new Set(["[", "(", "..", ","]);
+  let text = "";
+  const seen: string[] = [];
+  for (const { image } of tokensOf(node)) {
+    const previous = seen[seen.length - 1];
+    const unarySign =
+      (previous === "-" || previous === "+") &&
+      operandStart.has(seen[seen.length - 2] ?? "");
+    const space =
+      previous !== undefined &&
+      !noSpaceBefore.has(image) &&
+      !noSpaceAfter.has(previous) &&
+      !unarySign;
+    text += (space ? " " : "") + image;
+    seen.push(image);
+  }
+  return text;
+}
 
 /**
  * Widen a span so it starts at `token`.
@@ -1299,12 +1337,15 @@ export class ASTBuilder {
 
     // Get element type from dataType
     const dataTypeNode = getFirstNode(children.dataType);
+    const elementArray = this.buildInlineArrayElement(children);
     const elementType: TypeReference = dataTypeNode
       ? this.buildTypeReference(dataTypeNode)
       : {
           kind: "TypeReference",
-          sourceSpan: nodeToSourceSpan(node),
-          name: "INT",
+          sourceSpan: elementArray
+            ? elementArray.definition.sourceSpan
+            : nodeToSourceSpan(node),
+          name: elementArray ? INLINE_ARRAY_ELEMENT_PLACEHOLDER : "INT",
           isReference: false,
           referenceKind: "none",
         };
@@ -1314,6 +1355,23 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       dimensions,
       elementType,
+      ...(elementArray ? { elementArray } : {}),
+    };
+  }
+
+  /**
+   * The element of an array of arrays (`ARRAY[0..1] OF INT` in
+   * `ARRAY[0..2] OF ARRAY[0..1] OF INT`), from an arrayType node's children;
+   * undefined when the element is a type name.
+   */
+  private buildInlineArrayElement(
+    arrayChildren: CstChildren,
+  ): InlineArrayElement | undefined {
+    const inner = getFirstNode(arrayChildren.arrayType);
+    if (!inner) return undefined;
+    return {
+      definition: this.buildArrayDefinition(inner),
+      written: writtenTypeText(inner),
     };
   }
 
@@ -1327,7 +1385,10 @@ export class ASTBuilder {
 
     // Get element type from nested dataType
     const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    let elementTypeName = "INT";
+    const elementArray = this.buildInlineArrayElement(arrayChildren);
+    let elementTypeName = elementArray
+      ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
+      : "INT";
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemNameToken = getFirstToken(elemChildren.Identifier);
@@ -1358,6 +1419,7 @@ export class ASTBuilder {
       isReference: true,
       referenceKind: "pointer_to",
     };
+    if (elementArray) result.elementArray = elementArray;
     if (arrayDimensions.length > 0) {
       result.arrayDimensions = arrayDimensions;
       result.elementTypeName = elementTypeName;
@@ -2051,7 +2113,10 @@ export class ASTBuilder {
 
     // Get element type from nested dataType
     const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    let elementTypeName = "INT";
+    const elementArray = this.buildInlineArrayElement(arrayChildren);
+    let elementTypeName = elementArray
+      ? INLINE_ARRAY_ELEMENT_PLACEHOLDER
+      : "INT";
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemNameToken = getFirstToken(elemChildren.Identifier);
@@ -2119,6 +2184,7 @@ export class ASTBuilder {
       result.elementTypeName = elementTypeName;
     }
     if (unresolved) result.unresolvedArray = unresolved;
+    if (elementArray) result.elementArray = elementArray;
     // `ARRAY[..] OF REFERENCE TO ARRAY[..]`: refused by the analyzer
     if (
       elementTypeNode !== undefined &&

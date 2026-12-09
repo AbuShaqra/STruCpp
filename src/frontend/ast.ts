@@ -418,6 +418,10 @@ export interface TypeDeclaration extends ASTNode {
   extendsKeywordSpan?: SourceSpan;
   /** Set on a TYPE hoisted from an inline enumeration or subrange. */
   inline?: InlineTypeOrigin;
+  /** Set on a TYPE hoisted from the element of an array of arrays: the element as written. */
+  inlineElement?: string;
+  /** Set on such a TYPE whose bounds or lengths name a constant: the scope that resolves them. */
+  inlineScope?: InlineElementScope;
   /** The STRUCT keyword of `TYPE X STRUCT`, written without the colon; needs the feature type_colon_optional. */
   colonOmittedSpan?: SourceSpan;
   /** Set on a library's subrange TYPE that its archive records a `subrangeLow` for (its definition is the base). */
@@ -508,6 +512,26 @@ export interface ArrayDefinition extends ASTNode {
   kind: "ArrayDefinition";
   dimensions: ArrayDimension[];
   elementType: TypeReference;
+  /** The element written as an inline ARRAY; see {@link InlineArrayElement}. */
+  elementArray?: InlineArrayElement;
+}
+
+/** The POU, and METHOD in it, an array of arrays' element is declared in. */
+export interface InlineElementScope {
+  pou: string;
+  method?: string;
+}
+
+/**
+ * The element of an array of arrays, `ARRAY[0..1] OF INT` in
+ * `ARRAY[0..2] OF ARRAY[0..1] OF INT` (TwinCAT and CODESYS; IEC 61131-3 wants
+ * a type name). Until `lowerInlineArrayElements` declares it as a TYPE, the
+ * array's element type name is a placeholder, `__INLINE_ELEMENT`.
+ */
+export interface InlineArrayElement {
+  definition: ArrayDefinition;
+  /** The element type as written, for messages: `ARRAY[0..1] OF INT`. */
+  written: string;
 }
 
 /**
@@ -552,6 +576,8 @@ export interface TypeReference extends ASTNode {
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
   arrayDimensions?: Array<{ start: number; end: number }>; // For __INLINE_ARRAY_* types
   elementTypeName?: string; // Element type for inline arrays (e.g. "BYTE" for ARRAY[0..7] OF BYTE)
+  /** The element of an inline array written as an inline ARRAY; see {@link InlineArrayElement}. */
+  elementArray?: InlineArrayElement;
   /** In a test file: the platform type written (`XINT`) where `name` is its lowered type. */
   platformTypeName?: string;
   /** In a test file: the platform type written for the element where `elementTypeName` is lowered. */
