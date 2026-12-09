@@ -492,7 +492,8 @@ This file is the summary; that file is the detail.
     nested and named array elements, stops at a dereference after the constant (`THIS^.kp^`); a VAR_INPUT
     CONSTANT counts only as the own instance's (THIS^/SUPER^) or a PROGRAM's (`ConstantSymbol.isInput`), so
     `inner.ic := 3` is accepted again; calls resolve the whole path (`THIS^.kd()`, `pr.kc()`); a test file
-    follows FB internals. Tests `tests/semantic/s20-constant-writes.test.ts` (50),
+    follows FB internals. Checks on `960deed`: 443 targeted test files 7281 passed (batches of 8), tsc clean, lint
+    0 errors/522 warnings, `.stlib`s byte-identical, corpus 477 keys 0 diffs. Tests `tests/semantic/s20-constant-writes.test.ts` (50),
     `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
     (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
     acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
