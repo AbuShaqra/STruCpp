@@ -291,24 +291,24 @@ export function constantMemberAt(
 }
 
 /**
- * The CONSTANT FUNCTION_BLOCK instance `expr` names, as written (`kfb`,
- * `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`, `s.fa[..].kc`): the path ends at
- * an FB instance that is, or lies in, a constant with no dereference after
- * it. Calling it changes its state.
+ * The FUNCTION_BLOCK instance `expr` names, when its whole path resolves to
+ * one: the path as written (`kfb`, `kfbs[..]`, `ks.c`, `pr.kc`, `THIS^.KD`,
+ * `s.fa[..].kc`), and whether it is, or lies in, a constant with no
+ * dereference or REFERENCE TO after it. Calling such an instance changes it.
  */
-export function constantInstanceAt(
+export function fbInstanceAt(
   expr: Expression,
   scope: Scope,
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
-): string | undefined {
+): { path: string; constant: boolean } | undefined {
   const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
-  if (walked?.constant === undefined) return undefined;
+  if (walked === undefined) return undefined;
   const end = walked.end;
   return end.libraryFb === true ||
     (end.scope !== undefined && tables.isFBScope(end.scope))
-    ? walked.path
+    ? { path: walked.path, constant: walked.constant !== undefined }
     : undefined;
 }
 
@@ -443,13 +443,19 @@ function walkConstantPath(
       );
       if (field === undefined) return { path, end: {}, constant };
       path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
+      // A REFERENCE TO field leaves the constant, as a dereference does
+      if (field.type.referenceKind === "reference_to") constant = undefined;
       at = containerOf(field.type);
       ownInstance = false;
       continue;
     }
     const container = at.scope;
     const member = container?.lookupMember(step.name);
-    if (member === undefined || !reachable(container!)) {
+    // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable
+    const visible =
+      member?.kind === "variable" &&
+      (member.isInput || member.isOutput || member.isInOut);
+    if (member === undefined || !(visible || reachable(container!))) {
       return { path, end: {}, constant };
     }
     const spelled = spelledName(member, step.name);
@@ -460,12 +466,10 @@ function walkConstantPath(
       tables.isFBScope(container!);
     path += `.${spelled}`;
     const declared = (member.declaration as VarDeclaration | undefined)?.type;
-    if (
-      constant === undefined &&
-      isConstantSymbol(member) &&
-      !input &&
-      declared?.referenceKind !== "reference_to"
-    ) {
+    if (declared?.referenceKind === "reference_to") {
+      // A REFERENCE TO member leaves the constant, as a dereference does
+      constant = undefined;
+    } else if (constant === undefined && isConstantSymbol(member) && !input) {
       constant = { path, member, root: false };
     }
     at = containerOf(declared);

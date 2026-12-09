@@ -62,8 +62,8 @@ import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionSymbol } from "./symbol-table.js";
 import {
-  constantInstanceAt,
   constantMemberPath,
+  fbInstanceAt,
   isConstantSymbol,
   isEnumValueNameIn,
 } from "./symbol-table.js";
@@ -4090,15 +4090,25 @@ export class SemanticAnalyzer {
     scope: Scope,
     fbName?: string,
   ): void {
-    // The CONSTANT FB instance `target` names, as written, or undefined
-    const constantInstance = (target: Expression): string | undefined =>
-      constantInstanceAt(
-        target,
-        scope,
-        this.symbolTables,
-        fbName,
-        this.constantCheckInternals,
-      );
+    // The called instance is the longest target naming an FB instance; its
+    // path as written when that instance is, or lies in, a constant
+    const constantCalled = (
+      targets: readonly Expression[],
+    ): string | undefined => {
+      for (const target of targets) {
+        const instance = fbInstanceAt(
+          target,
+          scope,
+          this.symbolTables,
+          fbName,
+          this.constantCheckInternals,
+        );
+        if (instance !== undefined) {
+          return instance.constant ? instance.path : undefined;
+        }
+      }
+      return undefined;
+    };
     const variable = (parts: readonly string[]): VariableExpression => ({
       kind: "VariableExpression",
       sourceSpan: {
@@ -4130,25 +4140,26 @@ export class SemanticAnalyzer {
       walkAST(stmt, (node) => {
         let found: string | undefined;
         if (node.kind === "MethodCallExpression") {
-          // `kfbs[1].M()`, `gs[0].kc.M()`: a method of a CONSTANT instance;
-          // `s.fa[1].kc()`, `rr^.kc()`: a CONSTANT member instance called
+          // `s.fa[1].kc()`, `rr^.kc()`: a member instance called; else
+          // `kfbs[1].M()`, `gs[0].kc.M()`: a method of the object's instance
           const call = node as MethodCallExpression;
           if (call.object.kind !== "VariableExpression") return;
-          found =
-            constantInstance(call.object) ??
-            constantInstance(member(call.object, call.methodName));
+          found = constantCalled([
+            member(call.object, call.methodName),
+            call.object,
+          ]);
         } else if (node.kind === "FunctionCallExpression") {
           const call = node as FunctionCallExpression;
           if (call.instance !== undefined) {
             // `kfbs[1]()`: the instance itself
-            found = constantInstance(call.instance);
+            found = constantCalled([call.instance]);
           } else {
-            // `kfb()`, `kfb.M()`, `ks.c()`, `THIS^.kd()`, `pr.kc()`: the
-            // shortest prefix of the dotted name that is a CONSTANT FB instance
+            // `kfb()`, `kfb.M()`, `ks.c()`, `THIS^.kd()`, `pr.kc()`,
+            // `kh.rc()`: the longest prefix of the dotted name
             const parts = call.functionName.split(".");
-            for (let n = 1; n <= parts.length && found === undefined; n++) {
-              found = constantInstance(variable(parts.slice(0, n)));
-            }
+            found = constantCalled(
+              parts.map((_, i) => variable(parts.slice(0, parts.length - i))),
+            );
           }
         } else {
           return;

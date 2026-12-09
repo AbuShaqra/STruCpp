@@ -1290,3 +1290,93 @@ END_TEST`,
     ).toEqual([`3:1 ${CALL("s.fa[..].kc")}`, `4:6 ${CALL("s.fa[..].kc")}`]);
   });
 });
+
+describe("S20 item 96 review 4: a REFERENCE TO inside a constant", () => {
+  it("accepts calling an FB through a REFERENCE TO member or field of a constant", () => {
+    expect(
+      errors(`FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+M := i;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; END_VAR
+VAR_OUTPUT rc : REFERENCE TO C; pc : REF_TO C; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+TYPE SR : STRUCT rc : REFERENCE TO C; n : INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); ks : SR := (n := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+kh.rc();
+kh.rc(i := 2);
+kh.rc.M();
+kh.pc^.M();
+ks.rc();
+ks.rc.M();
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; END_VAR
+g();
+END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errors(`FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+METHOD M : INT
+M := i;
+END_METHOD
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; END_VAR
+VAR rc : REFERENCE TO C; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G EXTENDS H
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+kh.rc.M();
+o := 1;
+END_FUNCTION_BLOCK
+TYPE SR : STRUCT rc : REFERENCE TO C; pc : REF_TO C; n : INT; END_STRUCT; END_TYPE
+PROGRAM Main
+VAR g : G; c : C; END_VAR
+VAR CONSTANT ks : SR := (n := 1); END_VAR
+g();
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("still refuses calling the constant FB that holds the REFERENCE TO", () => {
+    expect(
+      errors(`FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := o + i;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK H
+VAR_INPUT d : INT; END_VAR
+VAR_OUTPUT rc : REFERENCE TO C; END_VAR
+d := d;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK G
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR_OUTPUT o : INT; END_VAR
+kh(d := 2);
+o := 1;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR g : G; END_VAR
+g();
+END_PROGRAM`),
+    ).toEqual([
+      "14:1 Cannot call the CONSTANT function block instance 'kh': a call changes its inputs, outputs and state",
+    ]);
+  });
+});
