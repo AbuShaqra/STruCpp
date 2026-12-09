@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-06)
 
-- **`development`:** last code change `d491b1f` (S20 item 95, #442); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `eb30d9f` (S20 item 96, #444); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -467,7 +467,7 @@ This file is the summary; that file is the detail.
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
     method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
-  - **Item 96 (branch `bugfix/s20-constant-writes`, open; PR text in the session scratchpad `pr96.md`):** nothing
+  - **Item 96 merged (#444, `eb30d9f`):** nothing
     writes a constant, in every mode. `validateExternalConstness` (analyzer.ts) refuses a `VAR_EXTERNAL` without
     CONSTANT that names a `VAR_GLOBAL CONSTANT` (top-level, named global list, CONFIGURATION, RESOURCE; names
     declared twice are left to the duplicate error) in PROGRAM/FB/FUNCTION and `--test` files, also when only
