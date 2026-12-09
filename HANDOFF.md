@@ -979,9 +979,9 @@ This file is the summary; that file is the detail.
     TYPE wherever written; one naming anything is one TYPE per declaring POU (and METHOD) and shape, and records that
     scope as `TypeDeclaration.inlineScope`; `resolveArrayBounds` (`src/semantic/array-bounds.ts`) enters exactly that
     POU's scope for it (inheritance, library bases, library and GVL globals, typed literals: the plain declarations'
-    resolver). A VAR_EXTERNAL's element is hoisted in global scope, so it is the VAR_GLOBAL's TYPE (the project model
-    matches the two by name); in-out, input, output and assignment bind two TYPEs of one shape
-    (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
+    resolver). A VAR_EXTERNAL's element is resolved in its POU like any other; the project model matches it to its
+    VAR_GLOBAL by the elements' resolved shapes (`sameInlineElementTypes`, fourth review: `[0..N]` vs `[0..3]` was
+    refused); in-out, input, output and assignment bind two TYPEs of one shape (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
     error: the TYPE is declared outside the POU (the plain `STRING(M)` is emitted as C++ `M` in the class). A library
     compile mixes its name into the hash (two libraries never declare one name, item 92's check); a program never
     reuses a library's element TYPE (second review: reuse made the program's own `g[0]` an unknown array). Messages
@@ -1007,7 +1007,10 @@ This file is the summary; that file is the detail.
     `scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds` does), and `resolveArrayBounds`
     reads a constant's initializer in the flat POU+METHOD scope (FB `K := M` in a METHOD declaring `M` takes the
     METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
-    the global's value), plain and element alike. The analyzer does not know a *library's* ARRAY TYPE (named
+    the global's value), plain and element alike; a plain `VAR_EXTERNAL p : ARRAY[0..N]` takes a local `N` that
+    shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
+    differs by a local `N` is accepted; `STRING(GM)` with a global `GM := SIZEOF(INT)` passes and fails g++, plain
+    and element alike; a VAR_EXTERNAL's outer bounds are not compared with its global's (plain too). The analyzer does not know a *library's* ARRAY TYPE (named
     or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]` and `gl := b` (other
     element bounds) pass and fail g++ (pre-existing; repro: library `TYPE T3 : ARRAY[0..2] OF INT`); `r := REF(ss)`
     for `ss : ARRAY[0..1] OF T` (T an ARRAY TYPE) into a `REF_TO INT` passes and fails g++ (pre-existing); messages

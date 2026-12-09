@@ -463,6 +463,38 @@ int main() {
     expect(out).toBe("652 49");
   });
 
+  it("matches a VAR_EXTERNAL spelled otherwise than its global (fourth review)", () => {
+    const r = compile(
+      `VAR_GLOBAL CONSTANT N : INT := 3; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT; h : ARRAY[0..1] OF ARRAY[0..3] OF INT; END_VAR
+PROGRAM MAIN
+VAR CONSTANT K2 : INT := 3; END_VAR
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..K2] OF INT; h : ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR n : DINT; END_VAR
+g[1][3] := 7; h[1][3] := 8;
+n := UPPER_BOUND(g[0], 1) * 1000 + UPPER_BOUND(h[0], 1) * 100 + g[1][3] * 10 + h[1][3];
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "aoa_external",
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << (int)p.N << std::endl;
+  return 0;
+}
+`,
+    });
+    expect(out).toBe("3378");
+  });
+
   it("refuses a library's array of arrays under iec-3", () => {
     const lib = compileStlib([{ source: LIB_B, fileName: "l2.st" }], {
       name: "l2",

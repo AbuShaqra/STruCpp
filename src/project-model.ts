@@ -25,6 +25,7 @@ import type {
 } from "./frontend/ast.js";
 import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
+import { sameInlineElementTypes } from "./frontend/lower-inline-array-elements.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
 
 // =============================================================================
@@ -1082,7 +1083,13 @@ export class ProjectModelBuilder {
       varExternal.push(ext);
       return;
     }
-    if (fileScope.typeName.toUpperCase() !== ext.typeName.toUpperCase()) {
+    if (
+      !sameInlineElementTypes(
+        fileScope.typeName,
+        ext.typeName,
+        this.unit?.types ?? [],
+      )
+    ) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${fileScope.typeName}' but found '${ext.typeName}'`,
         ext.sourceSpan?.startLine ?? 0,
@@ -1188,7 +1195,11 @@ export class ProjectModelBuilder {
           span?.file,
         );
       } else if (
-        globalVar.typeName.toUpperCase() !== ext.typeName.toUpperCase()
+        !sameInlineElementTypes(
+          globalVar.typeName,
+          ext.typeName,
+          this.unit?.types ?? [],
+        )
       ) {
         this.addError(
           `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${globalVar.typeName}' but found '${ext.typeName}'`,

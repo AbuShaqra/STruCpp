@@ -250,14 +250,8 @@ function visit(node: unknown, walk: Walk): void {
   const kind = String(record["kind"]);
   const name = String(record["name"]);
   if (POUS.has(kind)) walk.scope = { pou: name };
-  // A VAR_EXTERNAL names a global: its element is the VAR_GLOBAL's TYPE when
-  // written alike, as the project model matches the two by type name
-  else if (
-    GLOBAL_SCOPES.has(kind) ||
-    (kind === "VarBlock" && record["blockType"] === "VAR_EXTERNAL")
-  ) {
-    walk.scope = undefined;
-  } else if (kind === "MethodDeclaration" && outer !== undefined) {
+  else if (GLOBAL_SCOPES.has(kind)) walk.scope = undefined;
+  else if (kind === "MethodDeclaration" && outer !== undefined) {
     walk.scope = { pou: outer.pou, method: name };
   }
   if (record["kind"] === "TypeReference") {
@@ -508,4 +502,55 @@ export function displayInlineElementTypes(diagnostics: CompileError[]): void {
       },
     );
   }
+}
+
+/**
+ * Whether two type names are one type once each hoisted element in them is
+ * read as its resolved shape: a VAR_EXTERNAL's `ARRAY[0..1] OF ARRAY[0..3]`
+ * and its VAR_GLOBAL's `ARRAY[0..1] OF ARRAY[0..N]` (N = 3) are two TYPEs of
+ * one shape. Call once array bounds are integers.
+ */
+export function sameInlineElementTypes(
+  a: string,
+  b: string,
+  types: readonly TypeDeclaration[],
+): boolean {
+  if (a.toUpperCase() === b.toUpperCase()) return true;
+  const byName = new Map(
+    types
+      .filter((t) => t.inlineElement !== undefined)
+      .map((t) => [t.name.toUpperCase(), t.definition] as const),
+  );
+  if (byName.size === 0) return false;
+  const shapeOf = (name: string, depth: number): string | undefined => {
+    const def = byName.get(name.toUpperCase());
+    if (def?.kind !== "ArrayDefinition" || depth > 32) return undefined;
+    const dims: string[] = [];
+    for (const d of def.dimensions) {
+      const start = d.start === undefined ? undefined : shape(d.start);
+      const end = d.end === undefined ? undefined : shape(d.end);
+      if (
+        d.start?.kind !== "LiteralExpression" ||
+        d.end?.kind !== "LiteralExpression"
+      ) {
+        // A bound that is no integer yet is compared as written
+        dims.push(`${start ?? "*"}..${end ?? "*"}`);
+      } else {
+        dims.push(`${String(d.start.value)}..${String(d.end.value)}`);
+      }
+    }
+    const element = def.elementType;
+    const inner = byName.has(element.name.toUpperCase())
+      ? shapeOf(element.name, depth + 1)
+      : `${element.name.toUpperCase()}(${String(element.maxLength ?? "")})`;
+    return inner === undefined ? undefined : `[${dims.join(",")}]${inner}`;
+  };
+  const canonical = (name: string): string =>
+    name
+      .replace(
+        /__INLINE_ELEMENT_[0-9A-Fa-f]{8}(?:_\d+)?/g,
+        (found) => shapeOf(found, 0) ?? found.toUpperCase(),
+      )
+      .toUpperCase();
+  return canonical(a) === canonical(b);
 }

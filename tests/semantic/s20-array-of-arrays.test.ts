@@ -572,3 +572,48 @@ END_PROGRAM`),
     ).toEqual([]);
   });
 });
+
+describe("S20 item 94: fourth review", () => {
+  it("matches a VAR_EXTERNAL whose element is spelled otherwise but has the global's shape", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT N : INT := 3; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT;
+  h : ARRAY[0..1] OF ARRAY[0..3] OF INT;
+  i : ARRAY[0..1] OF ARRAY[0..1+2] OF INT;
+  j : ARRAY[0..1] OF ARRAY[0..16#3] OF ARRAY[0..N] OF STRING(N); END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..3] OF INT;
+  h : ARRAY[0..1] OF ARRAY[0..N] OF INT;
+  i : ARRAY[0..1] OF ARRAY[0..3] OF INT;
+  j : ARRAY[0..1] OF ARRAY[0..3] OF ARRAY[0..3] OF STRING(3); END_VAR
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("still refuses a VAR_EXTERNAL whose element has another shape", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT N : INT := 3; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..N] OF INT;
+  s : ARRAY[0..1] OF ARRAY[0..1] OF STRING(N); END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..4] OF INT;
+  s : ARRAY[0..1] OF ARRAY[0..1] OF STRING(4); END_VAR
+END_PROGRAM`),
+    ).toEqual([
+      "5:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..N] OF INT' but found 'ARRAY OF ARRAY[0..4] OF INT'",
+      "6:3: Type mismatch for VAR_EXTERNAL 's' in program 'MAIN': expected 'ARRAY OF ARRAY[0..1] OF STRING(N)' but found 'ARRAY OF ARRAY[0..1] OF STRING(4)'",
+    ]);
+  });
+
+  it("reads a POU's own CONSTANT in a VAR_EXTERNAL's element, as the plain declaration does", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT K : INT := 3; END_VAR
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..K] OF INT; p : ARRAY[0..K] OF INT; END_VAR
+PROGRAM MAIN
+VAR CONSTANT K2 : INT := 3; END_VAR
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..K2] OF INT; p : ARRAY[0..K2] OF INT; END_VAR
+g[1][3] := 7;
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+});
