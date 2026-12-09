@@ -408,7 +408,7 @@ This file is the summary; that file is the detail.
     `__SYSTEM.TYPE_CLASS` (verified); 39..48 follow CODESYS's Base Interfaces `TypeClass` (not verified for
     TwinCAT). Tests `tests/semantic/s20-any-inputs.test.ts`, `tests/backend/s20-any-inputs-codegen.test.ts`,
     `tests/integration/s20-any-inputs-e2e.test.ts` (sources and `.stlib`, g++). Corpus differ=0, `.stlib`s
-    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
+    byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD (item 95, below) or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
     locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
     arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
     has no C++ operator. **Found, pre-existing, not fixed here (queued as its own item):** a `VAR_EXTERNAL gc
@@ -416,6 +416,28 @@ This file is the summary; that file is the detail.
     symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
     ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
     categories; Beckhoff lists ANY_BIT without BOOL).
+  - **Item 95 (fixed on `feature/s20-any-fb-inputs`, not merged):** item 93's ANY input, now on a
+    FUNCTION_BLOCK and a METHOD (of a block, a PROGRAM, an INTERFACE), as TwinCAT has it: the same descriptor,
+    pointing at the caller's variable; an FB keeps it in the instance until the next call or store sets it
+    (reading it after that variable is gone is undefined, unchecked, DIALECTS.md). `lowerAnyInputs` lowers the
+    inputs (`lowerBlocks`); the arguments are wrapped by the checker, which alone knows the instance's type:
+    `wrapAnyArguments` at the top of `inferCallType` (`argumentInputs`), `wrapMethodAnyArguments` in
+    `inferMethodCallType` (both paths, library methods included), `wrapAnyInputStore` for `fb.v := x`, all gated
+    on the unit having the descriptor TYPE (`declaresAnyInputs`); the FUNCTION path is item 93's, unchanged.
+    `anyArgumentOf` builds the wrapper for both. Works: `fb(v := x)` by name or position, `fb.v := x; fb();`,
+    `fb.M(a := x)`, `itf.M(x)`, `THIS^.M`, `SUPER^.M`, array elements, `p^(...)`, members `s.f(...)`, a derived
+    FB, the block's descriptor passed on to its METHOD. Refused, every mode: a constant, expression or call
+    result, a class mismatch (`Argument 'k' of 'fi' expects ANY_INT, got LREAL`), CHAR, a generic input in an
+    instance's initial value (`refuseAnyInputInitializer`), and now an initial value on any generic input, a
+    FUNCTION's too (it built `F(5)`, a g++ failure, under #434). Kept refused: VAR_OUTPUT, VAR_IN_OUT, results
+    (as item 93), a PROGRAM's own inputs; iec-3 refuses them all in user POUs. Libraries: `anyInput` on
+    `LibraryVarType` (`serializeVarType`; FB inputs, METHOD and INTERFACE METHOD parameters), `formatVersion` 3
+    (`hasAnyInput`), loader `makeTypeRef` / `lowerAnyParameters` (library-methods.ts); the __SYSTEM types are
+    added when a library block with one is named or extended. Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
+    (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
+    `--test` file's call (as item 93); a message names a library input or method as the manifest spells it
+    (`'V' of 'd'`, `'it.SHOW'`).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`

@@ -17,7 +17,12 @@ import {
   table35ResultKind,
 } from "./table35-functions.js";
 import { spellingsOf } from "./declared-spellings.js";
-import { ANY_TYPE_NAME, isAnyArgument, typeClassOf } from "./any-inputs.js";
+import {
+  ANY_TYPE_NAME,
+  anyArgumentOf,
+  isAnyArgument,
+  typeClassOf,
+} from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
@@ -8272,6 +8277,124 @@ export class TypeChecker {
     return expr.resolvedType;
   }
 
+  /** Whether the unit has an ANY input (any-inputs.ts added its descriptor TYPE). */
+  private declaresAnyInputs(): boolean {
+    this.anyInputsDeclared ??=
+      this.ast?.types.some(
+        (t) => t.systemType === true && t.name === ANY_TYPE_NAME,
+      ) === true;
+    return this.anyInputsDeclared;
+  }
+
+  private anyInputsDeclared: boolean | undefined;
+
+  /**
+   * Wrap each argument bound to an ANY / ANY_<type> input of a
+   * FUNCTION_BLOCK or METHOD as any-inputs.ts wraps a FUNCTION's: only the
+   * checker knows the instance's type. Returns whether one was wrapped.
+   */
+  private wrapAnyArguments(
+    args: Argument[],
+    inputs: readonly CallInput[] | undefined,
+    callee: string,
+  ): boolean {
+    if (inputs?.some((i) => i.type.anyConstraint !== undefined) !== true) {
+      return false;
+    }
+    let wrapped = false;
+    stripEnEno([...args]).forEach((arg, i) => {
+      if (arg.isOutput || isAnyArgument(arg.value)) return;
+      const input = boundInput(inputs, arg, i);
+      const constraint = input?.type.anyConstraint;
+      if (input === undefined || constraint === undefined) return;
+      arg.value = anyArgumentOf(arg.value, constraint, input.name, callee);
+      wrapped = true;
+    });
+    return wrapped;
+  }
+
+  /**
+   * `fb.v := x` into an ANY / ANY_<type> input of an instance: `x` is wrapped
+   * as the argument of a call is, so the instance keeps the descriptor of `x`.
+   */
+  private wrapAnyInputStore(stmt: AssignmentStatement, scope: Scope): void {
+    if (!this.declaresAnyInputs() || isAnyArgument(stmt.value)) return;
+    const target = stmt.target;
+    if (target.kind !== "VariableExpression") return;
+    const constraint = this.storeTargetDeclaredType(
+      target,
+      scope,
+    )?.anyConstraint;
+    if (constraint === undefined) return;
+    const text = this.chainText(target);
+    const dot = text.lastIndexOf(".");
+    stmt.value = anyArgumentOf(
+      stmt.value,
+      constraint,
+      dot < 0 ? text : text.slice(dot + 1),
+      dot < 0 ? (this.currentFBName ?? text) : text.slice(0, dot),
+    );
+  }
+
+  /**
+   * `fb : FB_A := (v := i)`: an ANY / ANY_<type> input given in an instance's
+   * initial value (also an ARRAY's element's) is refused, since a descriptor
+   * is built only at a call or a store. True when refused.
+   */
+  private refuseAnyInputInitializer(decl: VarDeclaration): boolean {
+    if (!this.declaresAnyInputs() || decl.initialValue === undefined) {
+      return false;
+    }
+    const fbType =
+      decl.type.arrayDimensions !== undefined
+        ? decl.type.elementTypeName
+        : decl.type.name;
+    if (fbType === undefined) return false;
+    const generic = (this.fbInputsOf(fbType) ?? []).filter(
+      (i) => i.type.anyConstraint !== undefined,
+    );
+    if (generic.length === 0) return false;
+    let refused = false;
+    const visit = (e: Expression): void => {
+      if (e.kind === "ArrayLiteralExpression") {
+        e.elements.forEach(visit);
+        if (e.fillRest !== undefined) visit(e.fillRest);
+        return;
+      }
+      if (e.kind !== "StructInitializerExpression") return;
+      for (const el of e.elements) {
+        const input = generic.find(
+          (i) => i.name.toUpperCase() === el.name.toUpperCase(),
+        );
+        if (input === undefined) continue;
+        const { startLine, startCol, file } = el.sourceSpan;
+        this.addError(
+          `VAR_INPUT '${input.name}' of '${fbType}' is of generic type '${input.type.anyConstraint}': it cannot be given in an initial value; assign it or pass it at a call`,
+          startLine,
+          startCol,
+          file,
+        );
+        refused = true;
+      }
+    };
+    visit(decl.initialValue);
+    return refused;
+  }
+
+  /** `wrapAnyArguments` for a METHOD call on an expression, its wrapped arguments then typed. */
+  private wrapMethodAnyArguments(
+    expr: MethodCallExpression,
+    inputs: readonly CallInput[] | undefined,
+    scope: Scope,
+  ): void {
+    if (!this.declaresAnyInputs()) return;
+    const callee = `${this.callText(expr.object)}.${expr.methodName}`;
+    if (!this.wrapAnyArguments(expr.arguments, inputs, callee)) return;
+    for (const arg of expr.arguments) {
+      if (isAnyArgument(arg.value)) this.resolveExprType(arg.value, scope);
+    }
+  }
+
   /**
    * The argument of an ANY / ANY_<type> input (any-inputs.ts): typed as the
    * descriptor `__SYSTEM_ANYTYPE`, its value checked against the generic type
@@ -8440,6 +8563,13 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
+    if (this.declaresAnyInputs()) {
+      this.wrapAnyArguments(
+        expr.arguments,
+        this.argumentInputs(expr, scope),
+        expr.functionName,
+      );
+    }
     this.bindStdFunctionCallArguments(expr, scope);
     // A bare value of a library enumeration an input's type is: its value
     // there, before the argument is typed (`LF(Blue)` beside a user `Blue`)
@@ -8910,6 +9040,14 @@ export class TypeChecker {
       );
       if (method) this.calledMethods.set(expr, method);
       const chainInputs = this.methodInputsOf(owner?.name, expr.methodName);
+      this.wrapMethodAnyArguments(
+        expr,
+        chainInputs ??
+          (owner?.name !== undefined
+            ? this.libraryMethodInputs(owner.name, expr.methodName)
+            : undefined),
+        scope,
+      );
       if (owner?.name !== undefined) {
         this.checkMethodCallShapes(owner.name, expr, scope);
       }
@@ -8946,6 +9084,21 @@ export class TypeChecker {
     }
 
     const methodInputs = this.methodInputs(objType, expr, scope);
+    this.wrapMethodAnyArguments(
+      expr,
+      methodInputs ??
+        (objType?.typeKind === "elementary"
+          ? (this.interfaceMethodInputs(
+              (objType as ElementaryType).name,
+              expr.methodName,
+            ) ??
+            this.libraryMethodInputs(
+              (objType as ElementaryType).name,
+              expr.methodName,
+            ))
+          : undefined),
+      scope,
+    );
     this.checkMethodOutputBindings(expr, objType, scope);
     if (objType?.typeKind === "elementary") {
       this.checkMethodCallShapes((objType as ElementaryType).name, expr, scope);
@@ -12792,6 +12945,7 @@ export class TypeChecker {
           this.checkFbInitArguments(decl, argumentScope);
         }
         if (!decl.initialValue) continue;
+        if (this.refuseAnyInputInitializer(decl)) continue;
         if (
           this.bindReferenceInitializer(
             decl,
@@ -15158,6 +15312,7 @@ export class TypeChecker {
   private checkStatementKind(stmt: Statement, scope: Scope): void {
     switch (stmt.kind) {
       case "AssignmentStatement": {
+        this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
           this.storeTargetDeclaredType(stmt.target, scope),

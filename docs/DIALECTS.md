@@ -327,7 +327,8 @@ included.
 `--dialect iec-3`, where it types only the standard functions' inputs: `Generic type 'ANY_NUM' in VAR_INPUT
 'v' of FUNCTION 'F_I' is not IEC 61131-3 Ed. 3: ANY and ANY_<type> type only the standard functions' inputs`.
 A library FUNCTION's generic input is called as a standard function's is. With no dialect flag and under a
-profile that extends `iec-3`, a FUNCTION's generic input is accepted ([Generic inputs](#generic-inputs)).
+profile that extends `iec-3`, a generic input of a FUNCTION, FUNCTION_BLOCK or METHOD is accepted
+([Generic inputs](#generic-inputs)). A library FUNCTION_BLOCK's or METHOD's is called there too.
 
 **Arrays of arrays.** An inline ARRAY as an array's element type (`ARRAY[0..2] OF ARRAY[0..1] OF INT`,
 TwinCAT and CODESYS) is an error under `--dialect iec-3`, where an element type is a type name, once per
@@ -1084,10 +1085,11 @@ END_FUNCTION
 
 ## Generic inputs
 
-TwinCAT and CODESYS let a user FUNCTION declare an input of a generic type, `ANY` or `ANY_<type>`. This
-compiler accepts `ANY`, `ANY_ELEMENTARY`, `ANY_MAGNITUDE`, `ANY_NUM`, `ANY_REAL`, `ANY_INT`, `ANY_BIT`,
-`ANY_STRING` and `ANY_DATE` (the classes the standard functions use) as the type of a `VAR_INPUT` of a
-FUNCTION, in the sources and in a library. It needs no feature: it is accepted with no dialect flag and
+TwinCAT and CODESYS let a user FUNCTION, FUNCTION_BLOCK or METHOD declare an input of a generic type, `ANY`
+or `ANY_<type>`. This compiler accepts `ANY`, `ANY_ELEMENTARY`, `ANY_MAGNITUDE`, `ANY_NUM`, `ANY_REAL`,
+`ANY_INT`, `ANY_BIT`, `ANY_STRING` and `ANY_DATE` (the classes the standard functions use) as the type of a
+`VAR_INPUT` of a FUNCTION, a FUNCTION_BLOCK or a METHOD (of a block, a PROGRAM or an INTERFACE), in the
+sources and in a library. It needs no feature: it is accepted with no dialect flag and
 under every profile that extends `iec-3`, and refused under the built-in `iec-3` itself (see
 [Rules of the iec-3 profile itself](#rules-of-the-iec-3-profile-itself)).
 
@@ -1139,15 +1141,31 @@ END_FUNCTION
   (`x : NoSuch`, `q : POINTER TO NoSuch`).
 - Not refused: the target of a pointer to a constant (`p := ADR(kc); F(p^)`), since `ADR` of a constant is
   accepted.
+- A FUNCTION_BLOCK's input is the same descriptor, held in the instance like any other input: a call
+  (`fb(v := x)`, by name or position, also of an array element, through a pointer or a member, and of a
+  derived block that inherits the input) or a store (`fb.v := x;` before `fb();`) sets it to the descriptor
+  of `x`, and it stays as set until the next call or store sets it. It points at the caller's variable, as in
+  TwinCAT: read after that variable is gone (a METHOD's or FUNCTION's local, a VAR_TEMP), it reads freed
+  memory. There is no run-time check. Before the first call it is all zero (`pvalue` 0). A METHOD's input
+  (`fb.M(a := x)`, `itf.M(x)`, `THIS^.M(...)`, `SUPER^.M(...)`) is the descriptor for that call only. The
+  argument rules are the FUNCTION's, at a call and at a store alike (`Argument 'k' of 'fi' expects ANY_INT,
+  got LREAL`). A generic input cannot be given in an instance's initial value (`fb : FB_A := (v := i)`:
+  `VAR_INPUT 'v' of 'FB_A' is of generic type 'ANY': it cannot be given in an initial value; assign it or
+  pass it at a call`).
+- A generic input has no initial value, of a FUNCTION too (`VAR_INPUT 'v' of FUNCTION 'F' of generic type
+  'ANY' cannot have an initial value: it takes the address of a variable at the call`).
 - A generic type anywhere else is refused (`Generic type 'ANY' is not supported for VAR_OUTPUT 'o' of
-  FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT, VAR_IN_OUT or local, a
-  FUNCTION's result, a `POINTER TO ANY`, a STRUCT field, a global, and every input of a FUNCTION_BLOCK, a
-  METHOD or a PROGRAM. A TYPE named like a generic type wins.
-- A library records the input with its generic type and `anyInput`, and its archive is `formatVersion` 3,
-  which an older compiler refuses; a program calls it as it calls a FUNCTION of the sources, under `iec-3`
-  too (as a standard function's generic input). The two `__SYSTEM` types are declared by the runtime
+  FUNCTION 'F_O': only a VAR_INPUT takes ANY or ANY_<type>`): a VAR_OUTPUT or VAR_IN_OUT (of a
+  FUNCTION_BLOCK or METHOD too), a local, a FUNCTION's or METHOD's result, a `POINTER TO ANY`, a STRUCT
+  field, a global, and a PROGRAM's own input (its METHODs' inputs are accepted). A TYPE named like a generic
+  type wins.
+- A library records the input (a FUNCTION's, a FUNCTION_BLOCK's, a METHOD's or an INTERFACE METHOD's) with
+  its generic type and `anyInput`, and its archive is `formatVersion` 3, which an older compiler refuses; a
+  program calls it as it calls one of the sources, under `iec-3` too (as a standard function's generic
+  input), and a block of the program may extend the library's block. The two `__SYSTEM` types are declared by the runtime
   (`iec_any.hpp`), not by the program or the library.
 - Not supported: a call from a `--test` file to such a FUNCTION.
+- Not checked: whether a FUNCTION_BLOCK's descriptor outlives the variable it points at.
 
 ## Platform types
 

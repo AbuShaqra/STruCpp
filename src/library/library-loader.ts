@@ -68,9 +68,11 @@ export function makeTypeRef(
   const ref: TypeReference = {
     kind: "TypeReference",
     sourceSpan: createDefaultSourceSpan(),
-    name: v.type,
+    // An ANY input is the descriptor in the block (any-inputs.ts)
+    name: v.anyInput === true ? ANY_TYPE_NAME : v.type,
     isReference: referenceKind !== "none",
     referenceKind,
+    ...(v.anyInput === true ? { anyConstraint: v.type.toUpperCase() } : {}),
   };
   if (v.arrayDimensions) ref.arrayDimensions = v.arrayDimensions;
   if (v.elementTypeName) ref.elementTypeName = v.elementTypeName;
@@ -347,16 +349,17 @@ function makeVarSymbol(
   direction: "input" | "output" | "inout" | "local",
   stringDefaultLength?: number,
 ): VariableSymbol {
-  const varType: ElementaryType = ELEMENTARY_TYPES[v.type.toUpperCase()] ?? {
+  const type = makeTypeRef(v, stringDefaultLength);
+  const varType: ElementaryType = ELEMENTARY_TYPES[type.name.toUpperCase()] ?? {
     typeKind: "elementary",
-    name: v.type,
+    name: type.name,
     sizeBits: 0,
   };
   const declaration: VarDeclaration = {
     kind: "VarDeclaration",
     sourceSpan: createDefaultSourceSpan(),
     names: [v.name],
-    type: makeTypeRef(v, stringDefaultLength),
+    type,
   };
   return {
     name: v.name,
