@@ -479,15 +479,23 @@ This file is the summary; that file is the detail.
     `refuseTestConstantAddresses`). Library constants (`declaration.libraryConstant`) are write-protected like
     source ones: assignment, `=>` (FUNCTION, METHOD, FB, PROGRAM), FOR, REF=, VAR_IN_OUT (`isConstantSymbol`,
     `isWriteProtected` in symbol-table.ts / type-checker.ts; an enum value named like a library constant keeps its
-    one message). METHOD/ACTION/PROPERTY bodies and FOR variables are now checked by
-    `validateConstantAssignments`; `Scope.lookupStorage` finds a base FB's VAR CONSTANT. Still accepted: `ADR(kp^)`,
-    SIZEOF, locals hiding a constant. Tests `tests/semantic/s20-constant-writes.test.ts` (35),
+    one message; a FOR variable is refused anyway). METHOD/ACTION/PROPERTY bodies and FOR variables are checked by
+    `validateConstantAssignments`; `Scope.lookupStorage` finds a base FB's VAR CONSTANT. Review 1 (`a1b5645`):
+    `constantMemberPath` (symbol-table.ts) refuses `SUPER^.k`, `THIS^.k` of a base, `m.k` of an instance and
+    `P1.k` (program_methods) as write, address, in-out and output targets; `refuseConstantInstanceCalls` refuses
+    calling a CONSTANT FB instance (g++ failed); a PROPERTY's name in its accessors is its value
+    (`isWriteProtected`); nested `ADR(k)` in STRUCT/ARRAY/FB initializers (`refuseConstantAddressesIn`); a global
+    of two CONFIGURATIONs gets only the duplicate error; a test file refuses REF= and in-out of a constant
+    (`checkTestAddressStores`). Still accepted: `ADR(kp^)`, SIZEOF, locals hiding a constant. Kept refused
+    (coordinator): ADR through a `VAR_EXTERNAL CONSTANT` of a variable, ADR of a `VAR_INPUT CONSTANT`. Tests `tests/semantic/s20-constant-writes.test.ts` (45),
     `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
     (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
     acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
     `s20-any-inputs.test.ts` (the new external error). **Left:** a `VAR_EXTERNAL` of a library global is refused
     outright ("has no matching VAR_GLOBAL declaration"), as before; METHOD/PROPERTY/ACTION cannot declare
-    VAR_EXTERNAL (grammar); a `THIS^.k` message names it upper-cased (`'THIS^.KC'`).
+    VAR_EXTERNAL (grammar); a `THIS^.k`/`SUPER^.k` message names it upper-cased (`'THIS^.KC'`: FB member
+    declarations are stored upper-cased); an FB's VAR CONSTANT reached through an element of a named ARRAY TYPE
+    (`a[0].kf`, `TYPE AF : ARRAY OF FB`) is not followed (an inline ARRAY is).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`
