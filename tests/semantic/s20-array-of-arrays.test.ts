@@ -668,3 +668,57 @@ END_PROGRAM`);
     ).toEqual(mismatch("ARRAY OF E3", "ARRAY OF ARRAY[0..1] OF INT"));
   });
 });
+
+describe("S20 item 94: sixth review", () => {
+  const DEFAULT_80: DialectProfile = {
+    id: "vendor-80",
+    name: "vendor-80",
+    extends: "iec-3",
+    features: ["string_default_80"],
+    semantics: {},
+  };
+  const external = (
+    global: string,
+    ext: string,
+    opts: Partial<CompileOptions> = {},
+  ): string[] =>
+    errors(
+      `VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..3] OF ${global}; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..3] OF ${ext}; END_VAR
+END_PROGRAM`,
+      opts,
+    );
+  const mismatch = (global: string, ext: string): string[] => [
+    `3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF ${global}' but found 'ARRAY OF ARRAY[0..3] OF ${ext}'`,
+  ];
+
+  it("matches a STRING or WSTRING element with no length to the default length", () => {
+    expect(external("STRING", "STRING(254)")).toEqual([]);
+    expect(external("WSTRING(254)", "WSTRING")).toEqual([]);
+    expect(external("STRING", "STRING(80)")).toEqual(
+      mismatch("STRING", "STRING(80)"),
+    );
+  });
+
+  it("matches the default length of string_default_80", () => {
+    const opts = { dialect: DEFAULT_80 };
+    expect(external("STRING", "STRING(80)", opts)).toEqual([]);
+    expect(external("WSTRING(80)", "WSTRING", opts)).toEqual([]);
+    expect(external("STRING", "STRING(254)", opts)).toEqual(
+      mismatch("STRING", "STRING(254)"),
+    );
+  });
+
+  it("keeps a TYPE the sources name like a synthesized inline array", () => {
+    expect(
+      errors(`TYPE __INLINE_ARRAY_X : STRUCT a : INT; END_STRUCT END_TYPE
+VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..3] OF INT; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : __INLINE_ARRAY_X; END_VAR
+END_PROGRAM`),
+    ).toEqual([
+      "4:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..3] OF INT' but found '__INLINE_ARRAY_X'",
+    ]);
+  });
+});

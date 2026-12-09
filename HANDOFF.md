@@ -981,12 +981,13 @@ This file is the summary; that file is the detail.
     POU's scope for it (inheritance, library bases, library and GVL globals, typed literals: the plain declarations'
     resolver). A VAR_EXTERNAL's element is resolved in its POU like any other; the project model matches it to its
     VAR_GLOBAL by the elements' resolved shapes (`sameInlineElementTypes`, fourth review: `[0..N]` vs `[0..3]` was
-    refused; the shape holds the whole element TypeReference, fifth review: POINTER/REF_TO/REFERENCE were dropped); in-out, input, output and assignment bind two TYPEs of one shape (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
+    refused; the shape holds the whole element TypeReference, fifth review: POINTER/REF_TO/REFERENCE were dropped; a STRING
+    with no length is the default length, 254 or string_default_80's 80, sixth review); in-out, input, output and assignment bind two TYPEs of one shape (`sameElementArrays`). A `STRING(M)` length naming a POU constant with no compile-time value (`SIZEOF(INT)`) is an
     error: the TYPE is declared outside the POU (the plain `STRING(M)` is emitted as C++ `M` in the class). A library
     compile mixes its name into the hash (two libraries never declare one name, item 92's check); a program never
     reuses a library's element TYPE (second review: reuse made the program's own `g[0]` an unknown array). Messages
     show the written element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`; it
-    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names; a library's from its archive shape, which overrides a
+    rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names, never a TYPE the sources declare under such a name; a library's from its archive shape, which overrides a
     spelling the same process compiled from its source); a TYPE written two ways, or two TYPEs one message would
     spell alike (`[0..K]` in two scopes), are shown resolved (`ARRAY[0..2] OF INT`). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per

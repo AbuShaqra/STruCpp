@@ -29,6 +29,7 @@ import type {
 } from "./ast.js";
 import { INLINE_ARRAY_ELEMENT_PLACEHOLDER } from "./ast-builder.js";
 import type { CompileError } from "../types.js";
+import { IEC_DEFAULT_STRING_LENGTH } from "../semantic/string-default-length.js";
 
 /** Prefix of every hoisted element type's name. */
 const PREFIX = "__INLINE_ELEMENT_";
@@ -277,6 +278,9 @@ interface Spelling {
   mixed: boolean;
 }
 
+/** Upper-case names of the TYPEs the last unit lowered declares itself. */
+const USER_TYPES = new Set<string>();
+
 /**
  * Hoisted element TYPE name to its spelling, for messages. A compile that
  * hoists a name replaces what an earlier compile recorded for it.
@@ -400,6 +404,8 @@ export function lowerInlineArrayElements(
   /** The library being compiled, if one is. */
   owner = "",
 ): CompileError[] {
+  USER_TYPES.clear();
+  for (const t of unit.types) USER_TYPES.add(t.name.toUpperCase());
   const walk: Walk = {
     hoisted: [],
     byKey: new Map(),
@@ -501,10 +507,12 @@ export function displayInlineElementTypes(diagnostics: CompileError[]): void {
         return written;
       },
     );
-    // The other side of the same message (a VAR_EXTERNAL's named element)
+    // The other side of the same message (a VAR_EXTERNAL's named element);
+    // a TYPE the sources declare under such a name keeps it
     d.message = d.message.replace(
       /(?<![A-Za-z0-9_])__INLINE_ARRAY_([A-Za-z_][A-Za-z0-9_]*)/g,
-      "ARRAY OF $1",
+      (whole: string, element: string) =>
+        USER_TYPES.has(whole.toUpperCase()) ? whole : `ARRAY OF ${element}`,
     );
   }
 }
@@ -547,8 +555,26 @@ export function sameInlineElementTypes(
     // The whole element type (pointer, reference kind and chain, inline
     // definition), an inner element as its own shape
     let inner: string | undefined = "";
+    // A STRING's length as it is (the dialect's default lowered in), not
+    // whether it was written
     const element = JSON.stringify(def.elementType, (key, value: unknown) => {
-      if (key === "sourceSpan") return undefined;
+      if (
+        key === "sourceSpan" ||
+        key === "defaultLength" ||
+        key === "elementDefaultLength"
+      ) {
+        return undefined;
+      }
+      // With no string_default_80 lowering, a STRING written without a length
+      if (
+        typeof value === "object" &&
+        value !== null &&
+        !Array.isArray(value) &&
+        /^W?STRING$/i.test(String((value as { name?: unknown }).name)) &&
+        (value as { maxLength?: unknown }).maxLength === undefined
+      ) {
+        return { ...value, maxLength: IEC_DEFAULT_STRING_LENGTH };
+      }
       if (
         key === "name" &&
         typeof value === "string" &&
