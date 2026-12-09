@@ -63,3 +63,59 @@ describe("S20 item 95: ANY inputs of FBs and METHODs in C++", () => {
     expect(result.cppCode).toContain("O = SIZE(V);");
   });
 });
+
+describe("S20 item 95 review: a shared global given to an ANY input", () => {
+  const source = `CONFIGURATION Cfg
+VAR_GLOBAL n : DINT; END_VAR
+RESOURCE R ON PLC
+TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+TASK T2(INTERVAL := T#10ms, PRIORITY := 2);
+PROGRAM ia WITH T1 : PA;
+PROGRAM ib WITH T2 : PB;
+END_RESOURCE
+END_CONFIGURATION
+FUNCTION FN : DINT
+VAR_INPUT a : ANY; END_VAR
+FN := a.diSize;
+END_FUNCTION
+FUNCTION_BLOCK FB_P
+VAR_INPUT v : ANY; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM PA
+VAR_EXTERNAL n : DINT; END_VAR
+VAR fb : FB_P; z : DINT; p : POINTER TO DINT; END_VAR
+z := FN(n);
+fb(v := n);
+p := ADR(n);
+END_PROGRAM
+PROGRAM PB
+VAR_EXTERNAL n : DINT; END_VAR
+n := n + 1;
+END_PROGRAM`;
+  const result = compile(source);
+
+  it("describes its storage, as ADR takes it, not a copy", () => {
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain(
+      "Z = FN(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_DINT, N->value));",
+    );
+    expect(result.cppCode).toContain(
+      "FB.V = strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_DINT, N->value);",
+    );
+    expect(result.cppCode).toContain("P = &(N->value);");
+    expect(result.cppCode).not.toContain("N->read())");
+  });
+
+  it("warns, as ADR does, that the access is not serialized by the global's lock", () => {
+    const race = (what: string): string =>
+      `${what} of the shared global 'n': in a build with STRUCPP_THREADED, accesses through the result are not serialized by the global's lock, so another task using 'n' at the same time races with them`;
+    const warnings = result.warnings.map((w) => `${w.line} ${w.message}`);
+    expect(warnings).toContain(
+      `20 ${race("The address passed to ANY input 'a'")}`,
+    );
+    expect(warnings).toContain(
+      `21 ${race("The address passed to ANY input 'v'")}`,
+    );
+    expect(warnings).toContain(`22 ${race("ADR")}`);
+  });
+});

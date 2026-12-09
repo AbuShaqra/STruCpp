@@ -473,35 +473,20 @@ export function lowerAnyInputs(
     }
   }
 
-  // A library FUNCTION_BLOCK or INTERFACE with a generic input, when named
-  const genericBlocks = new Set<string>();
-  for (const a of libraries) {
-    for (const d of [
-      ...a.manifest.functionBlocks,
-      ...(a.manifest.interfaces ?? []),
-    ]) {
-      const inputs = "inputs" in d ? d.inputs : [];
-      if (
-        inputs.some((i) => i.anyInput === true) ||
-        (d.methods ?? []).some((m) =>
-          m.parameters.some((p) => p.anyInput === true),
-        )
-      ) {
-        genericBlocks.add(d.name.toUpperCase());
-      }
-    }
-  }
-  if (!used && genericBlocks.size > 0) {
-    const named = (name: string | undefined): boolean =>
-      name !== undefined && genericBlocks.has(name.toUpperCase());
-    used = ast.functionBlocks.some(
-      (fb) => named(fb.extends) || (fb.implements ?? []).some((i) => named(i)),
-    );
-    walkAST(ast, (node: ASTNode) => {
-      if (node.kind !== "TypeReference") return;
-      const type = node as TypeReference;
-      if (named(type.name) || named(type.elementTypeName)) used = true;
-    });
+  // A library FUNCTION_BLOCK or INTERFACE with a generic input brings the
+  // descriptor TYPE however it is reached (a field, a global, a result)
+  if (
+    libraries.some((a) =>
+      [...a.manifest.functionBlocks, ...(a.manifest.interfaces ?? [])].some(
+        (d) =>
+          ("inputs" in d ? d.inputs : []).some((i) => i.anyInput === true) ||
+          (d.methods ?? []).some((m) =>
+            m.parameters.some((p) => p.anyInput === true),
+          ),
+      ),
+    )
+  ) {
+    used = true;
   }
 
   // The arguments bound to a generic input (of a library FUNCTION under iec-3 too)

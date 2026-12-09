@@ -115,6 +115,105 @@ int main() {
 const EXPECTED =
   "7 2 -7|15 8 2.5|16 11 abc|8 4 100000|d 16 6 hello|15 8 7.5|8|4";
 
+// A CONFIGURATION global is described at its storage, as ADR(n) takes it:
+// a write through `pvalue` reaches it (it was a copy, review of item 95)
+const SHARED = `
+FUNCTION F_Set : DINT
+VAR_INPUT a : ANY; END_VAR
+VAR pd : POINTER TO DINT; END_VAR
+pd := a.pvalue;
+F_Set := pd^;
+pd^ := 7;
+END_FUNCTION
+FUNCTION_BLOCK FB_Set
+VAR_INPUT v : ANY; END_VAR
+VAR_OUTPUT got : DINT; END_VAR
+VAR pd : POINTER TO DINT; END_VAR
+METHOD Put : DINT
+VAR_INPUT a : ANY; END_VAR
+VAR p2 : POINTER TO DINT; END_VAR
+p2 := a.pvalue;
+Put := p2^;
+p2^ := 42;
+END_METHOD
+pd := v.pvalue;
+got := pd^;
+pd^ := 99;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL n : DINT; END_VAR
+VAR fb : FB_Set; o1, o2, o3, o4, o5, o6 : DINT; END_VAR
+fb(v := n);
+o1 := fb.got;
+o2 := n;
+o3 := F_Set(n);
+o4 := n;
+o5 := fb.Put(a := n);
+o6 := n;
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL n : DINT := 5; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+const SHARED_MAIN = `
+#include <iostream>
+int main() {
+    static strucpp::Configuration_CFG cfg;
+    cfg.INST.run();
+    auto& p = cfg.INST;
+    std::cout << p.O1.get() << " " << p.O2.get() << " " << p.O3.get() << " "
+              << p.O4.get() << " " << p.O5.get() << " " << p.O6.get() << std::endl;
+    return 0;
+}
+`;
+
+// A library block reached only through a library global and a library
+// STRUCT's field (review of item 95: the descriptor TYPE was missing)
+const REACHED_LIBRARY = `
+FUNCTION_BLOCK FB_L
+VAR_INPUT v : ANY; END_VAR
+VAR_OUTPUT sz : DINT; END_VAR
+METHOD M : DINT
+VAR_INPUT a : ANY; END_VAR
+M := a.diSize;
+END_METHOD
+sz := v.diSize;
+END_FUNCTION_BLOCK
+TYPE S_L : STRUCT f : FB_L; END_STRUCT END_TYPE
+VAR_GLOBAL gL : FB_L; END_VAR
+`;
+
+const REACHED_PROGRAM = `
+PROGRAM Main
+VAR s : S_L; l : LREAL; i : INT; z1, z2, z3, z4, z5 : DINT; END_VAR
+gL(v := l);
+z1 := gL.sz;
+z2 := gL.M(a := i);
+s.f(v := i);
+z3 := s.f.sz;
+z4 := s.f.M(l);
+gL.v := i;
+gL();
+z5 := gL.sz;
+END_PROGRAM
+`;
+
+const REACHED_MAIN = `
+#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.Z1.get() << " " << p.Z2.get() << " " << p.Z3.get() << " "
+              << p.Z4.get() << " " << p.Z5.get() << std::endl;
+    return 0;
+}
+`;
+
 describe.skipIf(!hasGpp)(
   "S20 item 95: ANY inputs of FBs and METHODs, built and run",
   () => {
@@ -173,6 +272,53 @@ describe.skipIf(!hasGpp)(
       });
       console.log(`ANY FB inputs (.stlib): ${stdout}`);
       expect(stdout).toBe(EXPECTED);
+    });
+
+    it("describes a CONFIGURATION global at its storage: a write through it reaches it", () => {
+      const result = compile(SHARED, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      expect(result.cppCode).toContain(
+        "FB.V = strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_DINT, N->value);",
+      );
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_any_fb_inputs_shared",
+        mainCode: SHARED_MAIN,
+      });
+      console.log(`ANY of a CONFIGURATION global: ${stdout}`);
+      expect(stdout).toBe("5 99 99 7 7 42");
+    });
+
+    it("wraps the arguments of a library block reached through a library global or STRUCT", () => {
+      const lib = compileStlib(
+        [{ source: REACHED_LIBRARY, fileName: "reached.st" }],
+        { name: "any-reached-lib", version: "1.0.0", namespace: "any_reached" },
+      );
+      expect(lib.errors).toEqual([]);
+      const libDir = path.join(tempDir, "any-reached-lib");
+      fs.mkdirSync(libDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(libDir, "any-reached-lib.stlib"),
+        JSON.stringify(lib.archive),
+      );
+      const result = compile(REACHED_PROGRAM, {
+        headerFileName: "generated.hpp",
+        libraries: discoverStlibs(libDir),
+      });
+      expect(result.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_any_fb_inputs_reached",
+        mainCode: REACHED_MAIN,
+      });
+      console.log(`ANY of a reached library block: ${stdout}`);
+      expect(stdout).toBe("8 2 2 8 2");
     });
   },
 );

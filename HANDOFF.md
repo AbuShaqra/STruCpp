@@ -433,7 +433,10 @@ This file is the summary; that file is the detail.
     (as item 93), a PROGRAM's own inputs; iec-3 refuses them all in user POUs. Libraries: `anyInput` on
     `LibraryVarType` (`serializeVarType`; FB inputs, METHOD and INTERFACE METHOD parameters), `formatVersion` 3
     (`hasAnyInput`), loader `makeTypeRef` / `lowerAnyParameters` (library-methods.ts); the __SYSTEM types are
-    added when a library block with one is named or extended. Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    added whenever a loaded library records an FB or INTERFACE `anyInput` (review: a block reached only through
+    a library global or STRUCT field was not wrapped and failed g++). Review: a CONFIGURATION global passed to
+    an ANY input (FUNCTION path too) was described as a copy (`N->read()`, dangling; writes lost); it is now
+    its storage, as `ADR(n)` takes it (`addressedOperand`, `N->value`, unlocked, with ADR's race warning). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file's call (as item 93); a message names a library input or method as the manifest spells it

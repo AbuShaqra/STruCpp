@@ -1123,7 +1123,10 @@ END_FUNCTION
   only an elementary variable. A descriptor (an ANY input of the caller) is passed on as it is to an `ANY`
   input, and refused for a narrower one.
 - Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
-  and CODESYS. A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
+  and CODESYS. A CONFIGURATION global is passed at its storage, as `ADR(n)` takes it: a write through
+  `pvalue` reaches it, and with tasks that may race it warns as `ADR` does (`The address passed to ANY input
+  'v' of the shared global 'n': in a build with STRUCPP_THREADED, accesses through the result are not
+  serialized by the global's lock, ...`). A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
   `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
   variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
   as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO` or a pointer, of a FUNCTION's result,
