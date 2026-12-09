@@ -289,3 +289,65 @@ END_PROGRAM`;
     expect(errors("iec-3")).toEqual(expected);
   });
 });
+
+describe("S20 item 95 review: TYPE_CLASS values are written qualified only", () => {
+  const ENUM = `TYPE E_K : (TYPE_BOOL, TYPE_INT, TYPE_REAL); END_TYPE
+`;
+  const MAIN = `PROGRAM Main
+VAR e : E_K; TYPE_DINT : INT; k : INT; END_VAR
+e := TYPE_INT;
+IF e = TYPE_REAL THEN k := 1; END_IF;
+TYPE_DINT := 3;
+CASE e OF TYPE_BOOL: k := 2; END_CASE;
+END_PROGRAM`;
+  const library = compileStlib(
+    [
+      {
+        source: `FUNCTION_BLOCK FB_L
+VAR_INPUT v : ANY; END_VAR
+END_FUNCTION_BLOCK`,
+        fileName: "lib.st",
+      },
+    ],
+    { name: "any-enum-lib", version: "1.0.0", namespace: "any_enum_lib" },
+  );
+
+  it("leaves the sources' values of those names theirs, beside a library block's ANY input", () => {
+    const r = compile(ENUM + MAIN, { libraries: [library.archive] });
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("E = E_K::TYPE_INT;");
+  });
+
+  it("leaves them theirs beside the unit's own FB or FUNCTION ANY input", () => {
+    for (const pou of [
+      "FUNCTION_BLOCK FB_P\nVAR_INPUT v : ANY; END_VAR\nEND_FUNCTION_BLOCK\n",
+      "FUNCTION F_P : INT\nVAR_INPUT v : ANY; END_VAR\nF_P := 1;\nEND_FUNCTION\n",
+    ]) {
+      expect(compile(ENUM + pou + MAIN).errors).toEqual([]);
+    }
+  });
+
+  it("keeps the qualified value, and refuses a bare one the sources do not declare", () => {
+    const source = `FUNCTION_BLOCK FB_P
+VAR_INPUT v : ANY; END_VAR
+VAR_OUTPUT k : INT; END_VAR
+IF v.typeclass = __SYSTEM.TYPE_CLASS.TYPE_INT THEN k := 1; END_IF;
+IF v.typeclass = TYPE_INT THEN k := 2; END_IF;
+END_FUNCTION_BLOCK`;
+    expect(
+      compile(source).errors.map((e) => `${e.line}:${e.column} ${e.message}`),
+    ).toEqual(["5:18 Undeclared variable 'TYPE_INT'"]);
+  });
+
+  it("leaves a program that names no ANY input unchanged by such a library", () => {
+    const source = `PROGRAM Main
+VAR x : DINT; END_VAR
+x := x + 1;
+END_PROGRAM`;
+    const plain = compile(source);
+    const linked = compile(source, { libraries: [library.archive] });
+    expect(linked.errors).toEqual([]);
+    expect(linked.headerCode).toBe(plain.headerCode);
+    expect(linked.cppCode).toBe(plain.cppCode);
+  });
+});

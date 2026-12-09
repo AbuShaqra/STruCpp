@@ -15183,17 +15183,20 @@ export class CodeGenerator {
     any: AnyArgument,
   ): string {
     const operand = expr.arguments[0]!.value;
-    // A shared global is described at its storage, as ADR takes it (not a copy)
-    const value =
+    // The variable is described at its storage, as ADR takes it, not a copy
+    // (a shared global's `g->value`, a REFERENCE TO's referent)
+    const shared =
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
-      this.programExternals.has(operand.name.toUpperCase())
-        ? this.addressedOperand(
+      this.programExternals.has(operand.name.toUpperCase());
+    const value =
+      operand.kind !== "VariableExpression"
+        ? this.generateExpression(operand)
+        : this.addressedOperand(
             operand,
-            `The address passed to ANY input '${any.input}'`,
+            shared ? `The address passed to ANY input '${any.input}'` : "ADR",
             expr,
-          )
-        : this.generateExpression(operand);
+          );
     if (any.forward === true) return value;
     // The checker gives every argument it accepts a type class
     if (any.typeClass === undefined) {

@@ -214,6 +214,51 @@ int main() {
 }
 `;
 
+// A REFERENCE TO is described at its referent, as ADR(r) takes it, not at a
+// copy of its value (review of item 95; the FUNCTION path too)
+const REFERENCED = `
+FUNCTION FN_W : DINT
+VAR_INPUT v : ANY; END_VAR
+VAR pd : POINTER TO DINT; END_VAR
+pd := v.pvalue;
+pd^ := 77;
+FN_W := v.diSize;
+END_FUNCTION
+FUNCTION_BLOCK FB_W
+VAR_INPUT v : ANY; END_VAR
+VAR pd : POINTER TO DINT; END_VAR
+pd := v.pvalue;
+pd^ := 99;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL t : DINT; END_VAR
+VAR fb : FB_W; r : REFERENCE TO DINT; loc : DINT; r2 : REFERENCE TO DINT; z : DINT; END_VAR
+r REF= t;
+z := FN_W(r);
+r2 REF= loc;
+fb(v := r2);
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL t : DINT; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+
+const REFERENCED_MAIN = `
+#include <iostream>
+int main() {
+    static strucpp::Configuration_CFG cfg;
+    cfg.INST.run();
+    auto& p = cfg.INST;
+    std::cout << strucpp::T.value.get() << " " << p.Z.get() << " "
+              << p.LOC.get() << std::endl;
+    return 0;
+}
+`;
+
 describe.skipIf(!hasGpp)(
   "S20 item 95: ANY inputs of FBs and METHODs, built and run",
   () => {
@@ -319,6 +364,22 @@ describe.skipIf(!hasGpp)(
       });
       console.log(`ANY of a reached library block: ${stdout}`);
       expect(stdout).toBe("8 2 2 8 2");
+    });
+
+    it("describes a REFERENCE TO at its referent: a write through it reaches the variable", () => {
+      const result = compile(REFERENCED, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      expect(result.cppCode).not.toContain("iec_ref_read");
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: result.headerCode,
+        cppCode: result.cppCode,
+        testName: "s20_any_fb_inputs_reference",
+        mainCode: REFERENCED_MAIN,
+      });
+      console.log(`ANY of a REFERENCE TO: ${stdout}`);
+      expect(stdout).toBe("77 4 99");
     });
   },
 );

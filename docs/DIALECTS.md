@@ -1108,7 +1108,8 @@ END_FUNCTION
   POINTER TO BYTE` (the argument's address) and `diSize : DINT` (its size in bytes, as `SIZEOF` gives it:
   `n + 1` for a `STRING(n)`). `pvalue` may be stored into a `POINTER TO` of any type (`ps := v.pvalue` with
   `ps : POINTER TO STRING`). A write through it changes the argument.
-- `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`), with
+- `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`) only: a
+  bare `TYPE_INT` is not its value, so a value or variable of the sources of that name keeps it. It has
   CODESYS's values: `TYPE_BOOL` 0, `TYPE_BIT` 1, `TYPE_BYTE` 2, `TYPE_WORD` 3, `TYPE_DWORD` 4, `TYPE_LWORD`
   5, `TYPE_SINT` 6, `TYPE_INT` 7, `TYPE_DINT` 8, `TYPE_LINT` 9, `TYPE_USINT` 10, `TYPE_UINT` 11,
   `TYPE_UDINT` 12, `TYPE_ULINT` 13, `TYPE_REAL` 14, `TYPE_LREAL` 15, `TYPE_STRING` 16, `TYPE_WSTRING` 17,
@@ -1123,7 +1124,8 @@ END_FUNCTION
   only an elementary variable. A descriptor (an ANY input of the caller) is passed on as it is to an `ANY`
   input, and refused for a narrower one.
 - Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
-  and CODESYS. A CONFIGURATION global is passed at its storage, as `ADR(n)` takes it: a write through
+  and CODESYS. A `REFERENCE TO` is passed at its referent, as `ADR(r)` takes it. A CONFIGURATION global is
+  passed at its storage, as `ADR(n)` takes it: a write through
   `pvalue` reaches it, and with tasks that may race it warns as `ADR` does (`The address passed to ANY input
   'v' of the shared global 'n': in a build with STRUCPP_THREADED, accesses through the result are not
   serialized by the global's lock, ...`). A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,

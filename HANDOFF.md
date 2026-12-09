@@ -436,7 +436,12 @@ This file is the summary; that file is the detail.
     added whenever a loaded library records an FB or INTERFACE `anyInput` (review: a block reached only through
     a library global or STRUCT field was not wrapped and failed g++). Review: a CONFIGURATION global passed to
     an ANY input (FUNCTION path too) was described as a copy (`N->read()`, dangling; writes lost); it is now
-    its storage, as `ADR(n)` takes it (`addressedOperand`, `N->value`, unlocked, with ADR's race warning). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
+    its storage, as `ADR(n)` takes it (`addressedOperand`, `N->value`, unlocked, with ADR's race warning).
+    Review 2: every variable argument is now generated as ADR's operand, so a REFERENCE TO is its referent
+    (`iec_ref`, was `iec_ref_read`, a copy: writes lost; FUNCTION path too, pre-existing since #434). The
+    `__SYSTEM_TYPE_CLASS` values are qualified-only (the TYPE carries `inline.owner = "__SYSTEM"`, which every
+    global enum-member table skips): a source enum with `TYPE_BOOL`/`TYPE_INT` was "Ambiguous enum member"
+    beside any ANY input (FUNCTION too, since #434) and, after the first review, beside any such library. Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file's call (as item 93); a message names a library input or method as the manifest spells it

@@ -227,7 +227,16 @@ function systemTypeDeclarations(): TypeDeclaration[] {
     throw new Error("the __SYSTEM types do not parse");
   }
   const unit = buildAST(parsed.cst, SYSTEM_TYPES_FILE);
-  for (const t of unit.types) t.systemType = true;
+  for (const t of unit.types) {
+    t.systemType = true;
+    // Owned by no POU: TYPE_CLASS's values are written qualified only, so
+    // they never clash with a value or variable of the sources' names
+    t.inline = {
+      variable: "",
+      container: SYSTEM_TYPES_FILE,
+      owner: SYSTEM_TYPES_FILE,
+    };
+  }
   return unit.types;
 }
 
