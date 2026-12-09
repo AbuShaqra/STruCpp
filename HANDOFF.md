@@ -411,10 +411,8 @@ This file is the summary; that file is the detail.
     byte-identical (re-run after the review fixes). **Left:** ANY in a FUNCTION_BLOCK, METHOD (item 95, below) or PROGRAM input, in VAR_OUTPUT / VAR_IN_OUT /
     locals / results (refused with a clear error); enumeration, STRUCT, ARRAY, pointer, FB and CHAR/WCHAR
     arguments (refused); a call from a `--test` file to such a FUNCTION is not wrapped; `=` of two descriptors
-    has no C++ operator. **Found, pre-existing, not fixed here (queued as its own item):** a `VAR_EXTERNAL gc
-    : INT` without CONSTANT bound to a `VAR_GLOBAL CONSTANT gc` accepts `gc := 3` (no error; the external
-    symbol is a plain variable). Also left: `p := ADR(kc); F(p^)` passes a constant's address (ADR of a constant is accepted);
-    ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
+    has no C++ operator. The non-CONSTANT `VAR_EXTERNAL` of a constant and `ADR(kc)` are item 96 (below).
+    Also left: ANY_BIT here includes BOOL and ANY_DATE includes TIME/LTIME (the compiler's
     categories; Beckhoff lists ANY_BIT without BOOL).
   - **Item 95 merged (#442, `d491b1f`):** item 93's ANY input, now on a
     FUNCTION_BLOCK and a METHOD (of a block, a PROGRAM, an INTERFACE), as TwinCAT has it: the same descriptor,
@@ -469,6 +467,27 @@ This file is the summary; that file is the detail.
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
     method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
+  - **Item 96 (branch `bugfix/s20-constant-writes`, open; PR text in the session scratchpad `pr96.md`):** nothing
+    writes a constant, in every mode. `validateExternalConstness` (analyzer.ts) refuses a `VAR_EXTERNAL` without
+    CONSTANT that names a `VAR_GLOBAL CONSTANT` (top-level, named global list, CONFIGURATION, RESOURCE; names
+    declared twice are left to the duplicate error) in PROGRAM/FB/FUNCTION and `--test` files, also when only
+    read: `VAR_EXTERNAL 'gc' names the VAR_GLOBAL CONSTANT 'gc': declare it VAR_EXTERNAL CONSTANT` (before, `gc :=
+    3` compiled to UB on a const). `ADR()`, `REF_LINK()`, `REF()` of a constant (VAR CONSTANT, an FB's and its
+    base FB's, VAR_GLOBAL/VAR_EXTERNAL CONSTANT, a library constant, element or member, `THIS^.k`) are refused
+    (`ADR() cannot take the constant 'gc': a write through the address would change it`), also in POU, global and
+    CONFIGURATION initial values and test files (`refuseConstantAddressArgument`, `refuseConstantAddress`,
+    `refuseTestConstantAddresses`). Library constants (`declaration.libraryConstant`) are write-protected like
+    source ones: assignment, `=>` (FUNCTION, METHOD, FB, PROGRAM), FOR, REF=, VAR_IN_OUT (`isConstantSymbol`,
+    `isWriteProtected` in symbol-table.ts / type-checker.ts; an enum value named like a library constant keeps its
+    one message). METHOD/ACTION/PROPERTY bodies and FOR variables are now checked by
+    `validateConstantAssignments`; `Scope.lookupStorage` finds a base FB's VAR CONSTANT. Still accepted: `ADR(kp^)`,
+    SIZEOF, locals hiding a constant. Tests `tests/semantic/s20-constant-writes.test.ts` (35),
+    `tests/integration/s20-constant-writes-e2e.test.ts` (2, g++). Changed fixtures: `debug-table-gen.test.ts`
+    (`VAR_EXTERNAL CONSTANT G_MAX`), `configuration-references-review-e2e.test.ts` (recheck 4's ADR-of-constant
+    acceptance now asserts the refusal, user ruling 2026-12-09, plus a g++ `copy := arr` case),
+    `s20-any-inputs.test.ts` (the new external error). **Left:** a `VAR_EXTERNAL` of a library global is refused
+    outright ("has no matching VAR_GLOBAL declaration"), as before; METHOD/PROPERTY/ACTION cannot declare
+    VAR_EXTERNAL (grammar); a `THIS^.k` message names it upper-cased (`'THIS^.KC'`).
   - **Item 86 merged (#424, `40c41fb`):** `s := CONCAT(ar[i]^, 'k')`, `ar : ARRAY
     OF REF_TO STRING(10)`, failed g++ ("'IEC___INLINE_ARRAY_STRING' does not name a type"; also FIND, WSTRING,
     POINTER TO elements, 2-D, a named ARRAY type (`IEC_TARR`), a STRUCT field array). The checker leaves `ar[i]^`

@@ -1137,7 +1137,7 @@ END_FUNCTION
   of a library FB, and one a block inherits from a library FB named bare, which inside the block hides a global
   of its name), read through its getter, is no variable either.
 - A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
-  a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL`, with or without `CONSTANT`), a library's constant
+  a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL CONSTANT`; one without CONSTANT is refused itself), a library's constant
   and an enumeration value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
   through which the callee can write; a constant is refused`).
 - The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
