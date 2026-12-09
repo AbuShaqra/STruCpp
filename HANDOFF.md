@@ -457,7 +457,12 @@ This file is the summary; that file is the detail.
     the other arguments of such a call again (review 4 skipped them all: `f(n := 'abc')` passed); an FB's
     positional call skips its VAR_OUTPUTs in the refusal (`f2(i)`); an FB in a STRUCT field, a library FUNCTION
     (its descriptor-typed parameter) and a METHOD of an `EXTENDS`ed INTERFACE are refused too; the `#` spelling
-    `__SYSTEM_TYPE_CLASS#M` gets the message, reworded to "only when the sources use __SYSTEM types". Not reached:
+    `__SYSTEM_TYPE_CLASS#M` gets the message. Review 6: the loader keeps a library FUNCTION's `anyInput` as the
+    parameter's `anyConstraint` (`library-loader.ts`, as `makeTypeRef` does), so an input declared
+    `__SYSTEM.AnyType` (also REFERENCE TO / POINTER TO / VAR_IN_OUT of it) is no longer refused as ANY (review 5's
+    descriptor-type heuristic, a regression against d98 for `LPTR(0)`); test-any-inputs.ts follows type aliases
+    (`resolveType`: `TYPE FAL : FBA;`, `TYPE STA : ST;`) and walks `call.instance` (`s.fbs[1](v := i)`); the message
+    reads "only when the sources use an ANY input or any __SYSTEM type". Not reached:
     `f.Self().M(i)` (an older error first) and `tl.LF(i)` (a namespace in a test file, pre-existing). Tests `tests/semantic/s20-any-fb-inputs.test.ts`,
     `tests/semantic/s20-any-test-file-refusals.test.ts`,
     `tests/backend/s20-any-fb-inputs-codegen.test.ts`, `tests/integration/s20-any-fb-inputs-e2e.test.ts`

@@ -690,8 +690,10 @@ export function registerLibrarySymbols(
         const sym = makeVarSymbol(
           {
             name: p.name,
-            // An ANY input is the descriptor in the callee (any-inputs.ts)
-            type: p.anyInput === true ? ANY_TYPE_NAME : p.type,
+            // An ANY input is the descriptor in the callee, its generic type
+            // kept as the constraint (makeTypeRef, any-inputs.ts)
+            type: p.type,
+            ...(p.anyInput === true ? { anyInput: true as const } : {}),
             ...(p.referenceKind ? { referenceKind: p.referenceKind } : {}),
             // Older archives have none of these but a recovered `referenceChain`.
             ...parameterShapeOf(p),

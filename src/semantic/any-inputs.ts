@@ -555,7 +555,7 @@ export function lowerTestFileSystemNames(
   ): void => {
     const { startLine, startCol, file } = node.sourceSpan;
     errors.push({
-      message: `'${name}' is available in a test file only when the sources use __SYSTEM types (an ANY input or a __SYSTEM.TYPE_CLASS declaration)`,
+      message: `'${name}' is available in a test file only when the sources use an ANY input or any __SYSTEM type`,
       line: startLine,
       column: startCol,
       severity: "error",

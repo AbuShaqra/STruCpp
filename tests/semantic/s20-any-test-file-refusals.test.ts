@@ -7,7 +7,9 @@
  * test file whose sources use no ANY input name what is missing. Review 5:
  * the other arguments of such a call are still checked; an FB's positional
  * call skips its outputs; an FB in a STRUCT field, a library FUNCTION and a
- * METHOD of an extended INTERFACE are refused too.
+ * METHOD of an extended INTERFACE are refused too. Review 6: a library
+ * FUNCTION input declared `__SYSTEM.AnyType` is no generic input; an FB in a
+ * STRUCT's ARRAY field and one reached through a type alias are refused.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -47,7 +49,9 @@ VAR_OUTPUT o : INT; END_VAR
 VAR_INPUT v : ANY; END_VAR
 o := 1;
 END_FUNCTION_BLOCK
-TYPE SF : STRUCT fb : FB; END_STRUCT; END_TYPE
+TYPE SF : STRUCT fb : FB; fbs : ARRAY[1..2] OF FB; END_STRUCT; END_TYPE
+TYPE STA : SF; END_TYPE
+TYPE FAL : FB; END_TYPE
 PROGRAM Main
 VAR i : INT; f : FB; h : H; sf : SF; END_VAR
 f(v := i);
@@ -66,12 +70,32 @@ LF := v.diSize;
 END_FUNCTION
 `;
 
-/** LIBRARY as a loaded archive. */
-const library = (): StlibArchive => {
-  const r = compileStlib([{ source: LIBRARY, fileName: "l.st" }], {
-    name: "tl",
+/** Library FUNCTIONs taking the descriptor itself, no generic input. */
+const DESCRIPTOR_LIBRARY = `
+FUNCTION LSYS : INT
+VAR_INPUT d : __SYSTEM.AnyType; END_VAR
+LSYS := DINT_TO_INT(d.diSize);
+END_FUNCTION
+FUNCTION LREF : INT
+VAR_INPUT d : REFERENCE TO __SYSTEM.AnyType; END_VAR
+LREF := 1;
+END_FUNCTION
+FUNCTION LPTR : INT
+VAR_INPUT d : POINTER TO __SYSTEM.AnyType; END_VAR
+LPTR := 1;
+END_FUNCTION
+FUNCTION LIO : INT
+VAR_IN_OUT d : __SYSTEM.AnyType; END_VAR
+LIO := 1;
+END_FUNCTION
+`;
+
+/** `source` as a loaded archive named `name`. */
+const library = (source = LIBRARY, name = "tl"): StlibArchive => {
+  const r = compileStlib([{ source, fileName: `${name}.st` }], {
+    name,
     version: "1.0.0",
-    namespace: "tl",
+    namespace: name,
   });
   expect(r.errors).toEqual([]);
   return r.archive;
@@ -89,7 +113,7 @@ const errorsOf = (body: string, libraries: StlibArchive[] = []): string[] => {
   const src = compile(SOURCE, { isTestBuild: true, libraries });
   expect(src.errors).toEqual([]);
   const parsed = parseTestFile(
-    `TEST 't'\nVAR m : Main; f : FB; h : H; itf : I; i2 : I2; f2 : FB2; sf : SF; s : ST; lf : LFB; i : INT; z : DINT; END_VAR\n${body}\nEND_TEST\n`,
+    `TEST 't'\nVAR m : Main; f : FB; h : H; itf : I; i2 : I2; f2 : FB2; sf : SF; sa : STA; fl : FAL; s : ST; lf : LFB; a : __SYSTEM.AnyType; i : INT; z : DINT; END_VAR\n${body}\nEND_TEST\n`,
     "t.st",
   );
   expect(parsed.errors).toEqual([]);
@@ -121,6 +145,11 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
     ["a store into an FB in a STRUCT field", "sf.fb.v := i;", "3:1", "v"],
     ["an FB in a member's STRUCT field", "m.sf.fb(v := i);", "3:14", "v"],
     ["a METHOD of an extended INTERFACE", "z := i2.M(i);", "3:11", "a"],
+    ["an FB in a STRUCT's ARRAY field", "sf.fbs[1](v := i);", "3:16", "v"],
+    ["a store into it", "sf.fbs[2].v := i;", "3:1", "v"],
+    ["an FB in a STRUCT reached by an alias", "sa.fb(v := i);", "3:12", "v"],
+    ["a store into it", "sa.fb.v := i;", "3:1", "v"],
+    ["an FB reached by an alias", "fl(v := i);", "3:9", "v"],
   ])("refuses a value for %s with one message", (_what, body, at, input) => {
     expect(errorsOf(body, [library()])).toEqual([`${at} ${refused(input)}`]);
   });
@@ -170,6 +199,53 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
     },
   );
 
+  it("leaves a library FUNCTION's input declared as the descriptor", () => {
+    expect(
+      errorsOf(
+        `z := LSYS(d := a);
+z := LSYS(a);
+z := LREF(d := a);
+z := LPTR(d := ADR(a));
+z := LPTR(0);
+z := LIO(d := a);`,
+        [library(), library(DESCRIPTOR_LIBRARY, "dl")],
+      ),
+    ).toEqual([]);
+  });
+
+  it("leaves a descriptor input when the sources have no generic input", () => {
+    const src = compile(NO_ANY, {
+      isTestBuild: true,
+      libraries: [library(DESCRIPTOR_LIBRARY, "dl")],
+    });
+    const parsed = parseTestFile(
+      "TEST 't'\nVAR r : INT; END_VAR\nr := LPTR(d := 0);\nr := LPTR(0);\nEND_TEST\n",
+      "t.st",
+    );
+    expect(
+      analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast).errors,
+    ).toEqual([]);
+  });
+
+  it("unlocks the __SYSTEM names for sources with only a descriptor input", () => {
+    const src = compile(
+      `FUNCTION SSYS : INT
+VAR_INPUT d : __SYSTEM.AnyType; END_VAR
+SSYS := DINT_TO_INT(d.diSize);
+END_FUNCTION
+${NO_ANY}`,
+      { isTestBuild: true },
+    );
+    expect(src.errors).toEqual([]);
+    const parsed = parseTestFile(
+      "TEST 't'\nVAR a : __SYSTEM.AnyType; x : INT; END_VAR\nx := SSYS(a);\nEND_TEST\n",
+      "t.st",
+    );
+    expect(
+      analyzeTestFile(parsed.testFile!, src.symbolTables!, src.ast).errors,
+    ).toEqual([]);
+  });
+
   it("leaves a call that gives the ANY input no value", () => {
     expect(errorsOf("f(n := 3);\nm();\nf2();", [library()])).toEqual([]);
   });
@@ -209,7 +285,7 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
         src.ast,
       ).errors.map((e) => e.message);
       expect(errors).toEqual([
-        `'${name}' is available in a test file only when the sources use __SYSTEM types (an ANY input or a __SYSTEM.TYPE_CLASS declaration)`,
+        `'${name}' is available in a test file only when the sources use an ANY input or any __SYSTEM type`,
       ]);
     },
   );

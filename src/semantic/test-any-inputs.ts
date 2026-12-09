@@ -7,8 +7,7 @@
  * METHOD, and a store into such an input, is refused with one message
  * instead of failing the C++ build. The callee is resolved through the
  * symbol tables (and the sources' INTERFACEs); one not resolved is left.
- * A library FUNCTION's generic input is its parameter typed as the
- * descriptor (library-loader.ts records no `anyConstraint` there).
+ * Type aliases are followed to the block, STRUCT or element they name.
  */
 
 import type {
@@ -32,7 +31,6 @@ import type {
   Scope,
 } from "./symbol-table.js";
 import { walkAST } from "../ast-utils.js";
-import { ANY_TYPE_NAME } from "./any-inputs.js";
 
 /** One input of a callee (or a member): its name and whether it is generic. */
 interface Input {
@@ -85,11 +83,35 @@ export function testAnyInputErrors(
   while (global.parent !== undefined) global = global.parent;
   const pouOf = (name: string): AnySymbol | undefined => global.lookup(name);
 
+  // `typeName` with its aliases followed (`TYPE FAL : FBA;`), an ARRAY
+  // type's to its element
+  const resolveType = (typeName: string): string => {
+    let t = typeName;
+    for (let d = 0; d < 32; d++) {
+      const sym = pouOf(t);
+      const definition =
+        sym?.kind === "type"
+          ? (sym.declaration as TypeDeclaration | undefined)?.definition
+          : undefined;
+      if (definition?.kind === "ArrayDefinition") {
+        t = definition.elementType.name;
+      } else if (
+        definition?.kind === "TypeReference" &&
+        (definition.referenceKind ?? "none") === "none"
+      ) {
+        t = definition.elementTypeName ?? definition.name;
+      } else {
+        break;
+      }
+    }
+    return t;
+  };
+
   // A block's own and inherited members, and its methods
   const blockOf = (
     typeName: string,
   ): FunctionBlockSymbol | ProgramSymbol | undefined => {
-    const sym = pouOf(typeName);
+    const sym = pouOf(resolveType(typeName));
     return sym?.kind === "functionBlock" || sym?.kind === "program"
       ? sym
       : undefined;
@@ -99,7 +121,7 @@ export function testAnyInputErrors(
     typeName: string,
     member: string,
   ): { name: string; type: TypeReference } | undefined => {
-    const struct = pouOf(typeName);
+    const struct = pouOf(resolveType(typeName));
     const definition =
       struct?.kind === "type"
         ? (struct.declaration as TypeDeclaration | undefined)?.definition
@@ -140,7 +162,8 @@ export function testAnyInputErrors(
     typeName: string,
     method: string,
   ): MethodDeclaration | undefined => {
-    const itf = ast?.interfaces.find((i) => upper(i.name) === upper(typeName));
+    const resolved = resolveType(typeName);
+    const itf = ast?.interfaces.find((i) => upper(i.name) === upper(resolved));
     if (itf !== undefined) {
       // Its own METHODs, then those of the INTERFACEs it extends
       const queue = [itf];
@@ -179,7 +202,7 @@ export function testAnyInputErrors(
   const blockInputs = (typeName: string): Input[] | undefined => {
     const chain: string[] = [];
     for (
-      let t: string | undefined = typeName, d = 0;
+      let t: string | undefined = resolveType(typeName), d = 0;
       t !== undefined && d < 32;
       d++
     ) {
@@ -228,16 +251,11 @@ export function testAnyInputErrors(
       if (sym?.kind === "function") {
         const own = parametersOf(sym.declaration?.varBlocks ?? [], true);
         if (own.length > 0) return own;
-        return sym.parameters.flatMap((p) => {
-          const type = p.declaration?.type;
-          if (type === undefined) return [];
-          const input = inputOf(p.name, type);
-          return [
-            sym.libraryName !== undefined && type.name === ANY_TYPE_NAME
-              ? { ...input, generic: true }
-              : input,
-          ];
-        });
+        return sym.parameters.flatMap((p) =>
+          p.declaration !== undefined
+            ? [inputOf(p.name, p.declaration.type)]
+            : [],
+        );
       }
     }
     const owner = path.length > 1 ? typeOf(path.slice(0, -1)) : undefined;
@@ -284,10 +302,12 @@ export function testAnyInputErrors(
     walkAST(root, (node: ASTNode) => {
       if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
-        checkArguments(
-          call.arguments,
-          calleeInputs(call.functionName.split(".")),
-        );
+        // `s.fbs[1](...)`: the instance's path is in `instance`
+        const path =
+          call.instance?.kind === "VariableExpression"
+            ? pathOf(call.instance)
+            : call.functionName.split(".");
+        checkArguments(call.arguments, calleeInputs(path));
       } else if (node.kind === "MethodCallExpression") {
         const call = node as MethodCallExpression;
         if (call.object.kind !== "VariableExpression") return;
