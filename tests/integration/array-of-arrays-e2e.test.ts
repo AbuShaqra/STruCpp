@@ -275,6 +275,87 @@ int main() {
     expect(out).toBe("8 5670 30039 8011");
   });
 
+  it("keeps each POU's and each library's constants apart (review)", () => {
+    const libDir = path.join(tempDir, "libs-const");
+    fs.mkdirSync(libDir, { recursive: true });
+    const lib = compileStlib(
+      [
+        {
+          source: `VAR_GLOBAL CONSTANT N : INT := 2; L : INT := 3; END_VAR
+FUNCTION F_L : DINT
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+F_L := UPPER_BOUND(io[0][0], 1);
+END_FUNCTION
+FUNCTION F_S : DINT
+VAR_IN_OUT io : ARRAY[0..1] OF ARRAY[0..1] OF STRING(L); END_VAR
+F_S := LEN(io[0][0]);
+END_FUNCTION`,
+          fileName: "lconst.st",
+        },
+      ],
+      { name: "lconst", version: "1.0.0", namespace: "lconst" },
+    );
+    expect(lib.errors).toEqual([]);
+    fs.writeFileSync(
+      path.join(libDir, "lconst.stlib"),
+      JSON.stringify(lib.archive),
+    );
+    const r = compile(
+      `VAR_GLOBAL CONSTANT L : INT := 10; END_VAR
+FUNCTION_BLOCK FB_A
+VAR CONSTANT N : INT := 2; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR_OUTPUT u : DINT; END_VAR
+a[0][0][2] := 5;
+u := UPPER_BOUND(a[0][0], 1);
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B
+VAR CONSTANT N : INT := 5; END_VAR
+VAR b : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+VAR_OUTPUT u : DINT; END_VAR
+b[1][1][5] := 7;
+u := UPPER_BOUND(b[0][0], 1) * 10 + b[1][1][5];
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_C
+VAR CONSTANT N : INT := 4; L : INT := 6; END_VAR
+VAR c : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT;
+  s : ARRAY[0..1] OF ARRAY[0..1] OF STRING(L); END_VAR
+VAR_OUTPUT u : DINT; END_VAR
+c[1][1][4] := 1;
+s[0][0] := 'abcdefgh';
+u := UPPER_BOUND(c[0][0], 1) * 10 + LEN(s[0][0]);
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR fa : FB_A; fb : FB_B; fc : FB_C;
+  t : ARRAY[0..1] OF ARRAY[0..1] OF STRING(L);
+  n1, n2, n3, n4 : DINT;
+END_VAR
+fa(); fb(); fc();
+t[0][0] := 'abcdefgh';
+n1 := fa.u; n2 := fb.u; n3 := fc.u; n4 := LEN(t[0][0]);
+END_PROGRAM`,
+      { libraries: discoverStlibs(libDir), headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "aoa_constants",
+      mainCode: `#include <iostream>
+int main() {
+  strucpp::Program_MAIN p;
+  p.run();
+  std::cout << (int)p.N1 << " " << (int)p.N2 << " " << (int)p.N3 << " "
+            << (int)p.N4 << std::endl;
+  return 0;
+}
+`,
+    });
+    expect(out).toBe("2 57 46 8");
+  });
+
   it("refuses a library's array of arrays under iec-3", () => {
     const lib = compileStlib([{ source: LIB_B, fileName: "l2.st" }], {
       name: "l2",

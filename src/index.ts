@@ -63,7 +63,10 @@ import { createDefaultSourceSpan } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerReferenceArrayAliases } from "./frontend/lower-reference-array-aliases.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
-import { lowerInlineArrayElements } from "./frontend/lower-inline-array-elements.js";
+import {
+  lowerInlineArrayElements,
+  registerLibraryElementTypes,
+} from "./frontend/lower-inline-array-elements.js";
 import {
   libraryConstantTable,
   resolveArrayBounds,
@@ -1789,6 +1792,9 @@ function runPipeline(
     // action bodies as it does in the owner's methods.
     const locateSuperArgument = sourceNameLocator(sourcesByFile);
     // Before every other lowering: an array of arrays is an ARRAY OF a TYPE.
+    for (const archive of mergedOptions.libraries ?? []) {
+      registerLibraryElementTypes(archive.manifest.types);
+    }
     errors.push(
       ...lowerInlineArrayElements(
         ast,

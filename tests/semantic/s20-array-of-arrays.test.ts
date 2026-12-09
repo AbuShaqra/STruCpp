@@ -10,7 +10,10 @@ import { describe, it, expect } from "vitest";
 import { compile, type CompileOptions } from "../../src/index.js";
 import type { DialectProfile } from "../../src/dialect.js";
 import { parseTestFile } from "../../src/testing/test-parser.js";
-import { lowerInlineArrayElements } from "../../src/frontend/lower-inline-array-elements.js";
+import {
+  displayInlineElementTypes,
+  lowerInlineArrayElements,
+} from "../../src/frontend/lower-inline-array-elements.js";
 import { parse } from "../../src/index.js";
 
 const VENDOR: DialectProfile = {
@@ -239,5 +242,74 @@ END_PROGRAM`);
     expect(
       user.programs[0]!.varBlocks[0]!.declarations[0]!.type.elementTypeName,
     ).toBe(two.types[0]!.name);
+  });
+});
+
+describe("S20 item 94: review fixes", () => {
+  it("gives two POUs whose local CONSTANTs differ two element TYPEs at every depth", () => {
+    const r = compile(`FUNCTION_BLOCK FB_A
+VAR CONSTANT N : INT := 2; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B
+VAR CONSTANT N : INT := 5; END_VAR
+VAR b : ARRAY[0..1] OF ARRAY[0..1] OF ARRAY[0..N] OF INT; END_VAR
+b[1][1][5] := 7;
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    const two = /using (__INLINE_ELEMENT_\w+) = Array1D<IEC_INT, 0, 2>;/.exec(
+      r.headerCode,
+    )![1]!;
+    const five = /using (__INLINE_ELEMENT_\w+) = Array1D<IEC_INT, 0, 5>;/.exec(
+      r.headerCode,
+    )![1]!;
+    expect(r.headerCode).toContain(`= Array1D<${two}, 0, 1>;`);
+    expect(r.headerCode).toContain(`= Array1D<${five}, 0, 1>;`);
+  });
+
+  it("gives an inner STRING(N) a local CONSTANT's length", () => {
+    const r = compile(`FUNCTION_BLOCK FB_A
+VAR CONSTANT N : INT := 3; END_VAR
+VAR a : ARRAY[0..1] OF ARRAY[0..1] OF STRING(N); END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_B
+VAR CONSTANT N : INT := 6; END_VAR
+VAR b : ARRAY[0..1] OF ARRAY[0..1] OF STRING(N); END_VAR
+END_FUNCTION_BLOCK`);
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<3>, 0, 1>;/);
+    expect(r.headerCode).toMatch(/= Array1D<IECStringVar<6>, 0, 1>;/);
+  });
+
+  it("names the element as written in a VAR_EXTERNAL mismatch", () => {
+    expect(
+      errors(`VAR_GLOBAL g : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
+PROGRAM MAIN
+VAR_EXTERNAL g : ARRAY[0..1] OF ARRAY[0..2] OF INT; END_VAR
+END_PROGRAM`),
+    ).toEqual([
+      "3:14: Type mismatch for VAR_EXTERNAL 'g' in program 'MAIN': expected 'ARRAY OF ARRAY[0..1] OF INT' but found 'ARRAY OF ARRAY[0..2] OF INT'",
+    ]);
+  });
+
+  it("names a VLA of arrays as written", () => {
+    const d = [
+      {
+        message: "x __VLA_1D___INLINE_ELEMENT_00000000 y",
+        line: 0,
+        column: 0,
+        severity: "error" as const,
+      },
+    ];
+    const ast = parse(
+      "PROGRAM P VAR a : ARRAY[0..1] OF ARRAY[0..3] OF INT; END_VAR END_PROGRAM",
+    ).ast!;
+    lowerInlineArrayElements(ast, false);
+    d[0]!.message = d[0]!.message.replace(
+      "00000000",
+      ast.types[0]!.name.slice(-8),
+    );
+    displayInlineElementTypes(d);
+    expect(d[0]!.message).toBe("x ARRAY[*] OF ARRAY[0..3] OF INT y");
   });
 });

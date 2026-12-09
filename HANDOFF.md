@@ -973,12 +973,15 @@ This file is the summary; that file is the detail.
     parse error. The parser reads `OF ARRAY[..]` (`arrayType`); the builder keeps the element as an `ArrayDefinition`
     (`elementArray` with its written text, element name `__INLINE_ELEMENT` until lowered).
     `lowerInlineArrayElements` (`src/frontend/lower-inline-array-elements.ts`), run on the merged unit before every
-    other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a of the written text>`, so the array takes
-    the named-inner-array path everywhere. Same spelling = one TYPE (VAR_GLOBAL/VAR_EXTERNAL and in-out bindings need
-    it); a library compile mixes its name into the hash (two libraries never declare one name, item 92's check), and a
-    program reuses a loaded library's TYPE for the same literal-bounds element. A bound naming a POU's VAR CONSTANT is
-    replaced by its value first (the TYPE sees only globals). Messages show the written element
-    (`displayInlineElementTypes`, analyzer). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
+    other lowering, hoists each element to `TYPE __INLINE_ELEMENT_<FNV-1a>`, so the array takes the named-inner-array
+    path everywhere. The hash is of the lowered definition (bounds, element with its inner TYPE's name, STRING length),
+    after a POU's VAR CONSTANT in a bound or an element `STRING(N)` is replaced by its value (the TYPE sees only
+    globals): one TYPE per distinct element, so VAR_GLOBAL/VAR_EXTERNAL and in-out bindings match, and two POUs whose
+    constants differ get two (first review, bug 1). A library compile mixes its name into the hash (two libraries
+    never declare one name, item 92's check); a program reuses a loaded library's TYPE only when bounds and STRING
+    lengths are literals at every depth (review bugs 2, 3: a constant may differ there). Messages show the written
+    element (`displayInlineElementTypes`, run in the analyzer and in `respellDiagnostics`, so project-model messages
+    too; it rewrites `__INLINE_ARRAY_`/`__VLA_<n>D_`-wrapped names, a library's from its archive shape; review bug 4). Gated as an Ed. 3 rule of the built-in iec-3 (like item 93's generic
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
     declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
     and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
@@ -990,9 +993,11 @@ This file is the summary; that file is the detail.
     byte-identical. Tests `tests/frontend/s20-array-of-arrays-parser.test.ts`,
     `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
     `tests/integration/array-of-arrays-e2e.test.ts` (g++: every declaration site, inner-index fault, three
-    libraries). **Left:** a local *variable* named like a global constant in an element's bounds uses the constant
+    libraries, POU and library constants kept apart). **Left:** a local *variable* named like a global constant in an element's bounds uses the constant
     with no "hides the constant" warning (the inline path warns); `x := a[0].foo` on an array element is not
-    checked (pre-existing, g++ catches it); `REF_TO ARRAY[..]` is a parse error for any array (pre-existing).
+    checked, nor `a[0](1)` (pre-existing, g++ catches both); `REF_TO ARRAY[..]` is a parse error for any array
+    (pre-existing); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
+    refuses the flat initializer and fails g++ with the nested one (pre-existing).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s

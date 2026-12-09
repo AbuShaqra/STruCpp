@@ -677,8 +677,8 @@ export class SemanticAnalyzer {
     this.displayGlobalListNames(this.warnings);
     displayInternalTypeNames(this.errors);
     displayInternalTypeNames(this.warnings);
-    displayInlineElementTypes(this.errors, ast.types);
-    displayInlineElementTypes(this.warnings, ast.types);
+    displayInlineElementTypes(this.errors);
+    displayInlineElementTypes(this.warnings);
 
     return {
       success: this.errors.length === 0,
