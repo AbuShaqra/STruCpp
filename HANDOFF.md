@@ -11,9 +11,9 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-10)
 
-- **`development`:** last code change `52e851c` (S20 item 99, #446); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `58713fd` (S20 item 100, #448); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 paused after item 99 (user, 2026-12-10); items 100–121 open, 100 next** (list in the toolkit's
+- **S20 paused after item 100 (user, 2026-12-10); items 101–121 open, 101 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -469,6 +469,22 @@ This file is the summary; that file is the detail.
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
     method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
+  - **Item 100 merged (#448, `58713fd`):** a library chunk's dependencies leave out the names it declares. A
+    block's input named like a FUNCTION of its library (LQD's `FB_Q_d` with `VAR_INPUT G_S`) made its chunk
+    depend on that FUNCTION (`collectReferencedNames`, library-chunks.ts), so a program using LQC's bare `G_S` and
+    extending `LQD.FB_Q_d` needed both and item 92's rename refused it ("has a member named 'G_S'"). Now a read of a
+    variable or property the code declares (own, inherited from the AST or a dependency's manifest, a METHOD's or
+    property's result variable in its own body) and a call through a declared block instance are no dependency; a
+    call by any other local's name, a read of a METHOD name and a VAR_EXTERNAL still are (the compiler resolves
+    them to the library's declaration: the first review's two blockers); a METHOD's local hides the block's
+    instance of its name (the recheck's blocker). Only `oscat-basic.stlib` changes: 40 of 564 chunks lose
+    dependencies, each a local; a program using all 40 builds with g++. `library-name-shadowing.test.ts` relied on
+    `DEG → RAD → MATH` (DEG's input is `rad`) and now calls `RAD`. CLI corpus 435 cases: 0 diffs; suite 761 files,
+    10840 tests. Tests `tests/library/s20-chunk-deps-locals.test.ts`,
+    `tests/integration/s20-member-like-renamed-e2e.test.ts`. **Left:** needing both libraries' `G_S` beside LQD's
+    member `G_S` is still refused (the C++ rename is by token); `getChildren` (ast-utils.ts) visits no
+    `actions` of an FB or PROGRAM and no property getter/setter VAR blocks (pre-existing); archives built by an
+    earlier compiler keep the extra dependencies until rebuilt.
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
     pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
