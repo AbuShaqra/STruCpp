@@ -9,10 +9,12 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-06)
+## State (2026-12-10)
 
-- **`development`:** last code change `eb30d9f` (S20 item 96, #444); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `52e851c` (S20 item 99, #446); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
+- **S20 paused after item 99 (user, 2026-12-10); items 100–121 open, 100 next** (list in the toolkit's
+  docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
@@ -467,6 +469,21 @@ This file is the summary; that file is the detail.
     (g++, sources and `.stlib`). Corpus (165 files x 3 modes) differ=0, `.stlib`s byte-identical. **Left:** a
     `--test` file cannot pass a value to an ANY input (refused, above); a message names a library input or
     method as the manifest spells it (`'V' of 'd'`, `'it.SHOW'`).
+  - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
+    block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
+    pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
+    same library in place (the archive's chunk order is that library's header order), except a FUNCTION: a
+    global's initial value may call it, and the library compile writes that prototype outside any chunk
+    (`emitGlobalInitFunctionPrototypes`), so its chunk follows the global's (the first review's blocker). (2) A
+    program global reading a library global of a block type (`cg : INT := lg1.q`, "'LG1' was not declared") or
+    typed `POINTER TO <library FB>` was created at segment 0, before the late library chunks; `planGlobals` puts
+    it at segment 1 (`lateLibraryGlobals` by declared name, a program global of that name hides it;
+    `lateLibraryTypes`). (3) was item 97's. Corpus 174 files x 4 modes and 145 files x 3 modes with the bundled
+    libraries: 0 diffs; `.stlib`s byte-identical; suite 759 files, 10828 tests. Two reviews (blocker fixed, recheck
+    clean). Tests `tests/integration/s20-library-global-order-e2e.test.ts`,
+    `tests/backend/s20-library-global-order-codegen.test.ts`. **Left (new item 121):** a STRUCT field default
+    reading a member of a global instance (`a : INT := lh.q`) or a non-constant library global is accepted, where
+    a plain global (`g0`) is refused as not constant; `lh.q` then fails g++.
   - **Item 96 merged (#444, `eb30d9f`):** nothing
     writes a constant, in every mode. `validateExternalConstness` (analyzer.ts) refuses a `VAR_EXTERNAL` without
     CONSTANT that names a `VAR_GLOBAL CONSTANT` (top-level, named global list, CONFIGURATION, RESOURCE; names
