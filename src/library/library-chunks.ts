@@ -16,7 +16,15 @@
 
 import { walkAST } from "../ast-utils.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
-import type { ASTNode, CompilationUnit } from "../frontend/ast.js";
+import type {
+  ASTNode,
+  CompilationUnit,
+  FunctionBlockDeclaration,
+  MethodDeclaration,
+  PropertyDeclaration,
+  VarBlock,
+  VarDeclaration,
+} from "../frontend/ast.js";
 import type {
   LibraryChunk,
   LibraryChunkDep,
@@ -203,23 +211,57 @@ function populateManifestSymbols(
  *     inheritance and interface implementation
  *   - `InterfaceDeclaration.extends` — interface inheritance
  */
-function collectReferencedNames(node: ASTNode, out: Set<string>): void {
+function collectReferencedNames(
+  node: ASTNode,
+  out: Set<string>,
+  /** Upper-cased names the code at `node` declares itself. */
+  locals: Scope = EMPTY_SCOPE,
+  /** Whether an upper-cased type name is a FUNCTION_BLOCK. */
+  isBlock: (upper: string) => boolean = () => false,
+): void {
   walkAST(node, (n) => {
-    switch (n.kind) {
-      case "FunctionCallExpression":
-        out.add(
-          (n as unknown as { functionName: string }).functionName.toUpperCase(),
+    // A METHOD, accessor or ACTION adds its own locals to its block's members
+    if (n !== node) {
+      const inner = nestedScopeLocals(n, isBlock);
+      if (inner !== undefined) {
+        collectReferencedNames(
+          n,
+          out,
+          {
+            reads: new Set([...locals.reads, ...inner.reads]),
+            // A local the nested body declares hides an outer instance of its name
+            instances: new Set([
+              ...[...locals.instances].filter((x) => !inner.reads.has(x)),
+              ...inner.instances,
+            ]),
+          },
+          isBlock,
         );
+        return false;
+      }
+    }
+    switch (n.kind) {
+      case "FunctionCallExpression": {
+        // An FB instance the code declares (`inst(i := 1)`) is no library's;
+        // a call of any other local's name is the library FUNCTION's
+        const upper = (
+          n as unknown as { functionName: string }
+        ).functionName.toUpperCase();
+        if (!locals.instances.has(upper)) out.add(upper);
         break;
+      }
       case "MethodCallExpression": {
         // method call on an FB / interface: object resolution covers
         // the type via its own VariableExpression child; the method
         // name doesn't need its own dep (methods live with the FB).
         break;
       }
-      case "VariableExpression":
-        out.add((n as unknown as { name: string }).name.toUpperCase());
+      case "VariableExpression": {
+        // A local or member hides a library's declaration of its name
+        const upper = (n as unknown as { name: string }).name.toUpperCase();
+        if (!locals.reads.has(upper)) out.add(upper);
         break;
+      }
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
         out.add(tr.name.toUpperCase());
@@ -251,7 +293,144 @@ function collectReferencedNames(node: ASTNode, out: Set<string>): void {
         break;
       }
     }
+    return true;
   });
+}
+
+/**
+ * Upper-cased names a body declares itself. `reads`: its variables, the
+ * properties of its block and the result variable of its METHOD or property,
+ * each of which a bare read resolves to, not to a library's declaration of
+ * the name. `instances`: those of its variables that are FUNCTION_BLOCK
+ * instances (or arrays of them), which a call by name invokes; a call of any
+ * other variable's name is still the FUNCTION's. A block's METHOD name hides
+ * nothing: a bare read of it is the global's.
+ */
+interface Scope {
+  reads: ReadonlySet<string>;
+  instances: ReadonlySet<string>;
+}
+
+const EMPTY_SCOPE: Scope = { reads: new Set(), instances: new Set() };
+
+/** `blocks`' declarations, but VAR_EXTERNAL (a global's own name). */
+function ownDeclarations(
+  blocks: readonly VarBlock[] | undefined,
+): VarDeclaration[] {
+  return (blocks ?? [])
+    .filter((b) => b.blockType !== "VAR_EXTERNAL")
+    .flatMap((b) => b.declarations);
+}
+
+/** The scope `blocks` declare, plus `extra` read-hiding names. */
+function scopeOf(
+  blocks: readonly VarBlock[] | undefined,
+  isBlock: (upper: string) => boolean,
+  extra: readonly string[] = [],
+): Scope {
+  const reads = new Set(extra.map((n) => n.toUpperCase()));
+  const instances = new Set<string>();
+  for (const d of ownDeclarations(blocks)) {
+    const instance =
+      isBlock(d.type.name.toUpperCase()) ||
+      (d.type.elementTypeName !== undefined &&
+        isBlock(d.type.elementTypeName.toUpperCase()));
+    for (const n of d.names) {
+      reads.add(n.toUpperCase());
+      if (instance) instances.add(n.toUpperCase());
+    }
+  }
+  return { reads, instances };
+}
+
+/**
+ * The locals a METHOD, property or ACTION inside a block adds to the block's
+ * members, or undefined for any other node.
+ */
+function nestedScopeLocals(
+  n: ASTNode,
+  isBlock: (upper: string) => boolean,
+): Scope | undefined {
+  switch (n.kind) {
+    case "MethodDeclaration": {
+      const m = n as unknown as MethodDeclaration;
+      // The method's name is its result variable, in its own body only
+      return scopeOf(m.varBlocks, isBlock, [m.name]);
+    }
+    case "PropertyDeclaration": {
+      const p = n as unknown as PropertyDeclaration;
+      return scopeOf(
+        [...(p.getterVarBlocks ?? []), ...(p.setterVarBlocks ?? [])],
+        isBlock,
+        [p.name],
+      );
+    }
+    case "ActionDeclaration":
+      return EMPTY_SCOPE;
+    default:
+      return undefined;
+  }
+}
+
+/**
+ * The scope of block `fb`'s members and of each base it inherits, from this
+ * library's AST or a dependency's manifest: its variables (not VAR_EXTERNAL)
+ * and properties.
+ */
+function blockMemberScope(
+  fb: FunctionBlockDeclaration,
+  ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
+  isBlock: (upper: string) => boolean,
+): Scope {
+  const reads = new Set<string>();
+  const instances = new Set<string>();
+  const add = (s: Scope): void => {
+    for (const n of s.reads) reads.add(n);
+    for (const n of s.instances) instances.add(n);
+  };
+  const seen = new Set<string>();
+  let own: FunctionBlockDeclaration | undefined = fb;
+  let base: string | undefined;
+  while (own !== undefined) {
+    seen.add(own.name.toUpperCase());
+    add(
+      scopeOf(
+        own.varBlocks,
+        isBlock,
+        own.properties.map((p) => p.name),
+      ),
+    );
+    base = own.extends?.toUpperCase();
+    own =
+      base === undefined || seen.has(base)
+        ? undefined
+        : ast.functionBlocks.find((f) => f.name.toUpperCase() === base);
+  }
+  // The rest of the chain is a dependency's
+  while (base !== undefined && !seen.has(base)) {
+    seen.add(base);
+    let entry: LibraryManifest["functionBlocks"][number] | undefined;
+    for (const dep of dependencies) {
+      entry = dep.manifest.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      if (entry !== undefined) break;
+    }
+    if (entry === undefined) break;
+    for (const m of [
+      ...entry.inputs,
+      ...entry.outputs,
+      ...entry.inouts,
+      ...(entry.locals ?? []),
+    ]) {
+      reads.add(m.name.toUpperCase());
+      if (isBlock(m.type.toUpperCase())) instances.add(m.name.toUpperCase());
+    }
+    for (const p of entry.properties ?? []) reads.add(p.name.toUpperCase());
+    base = entry.extends?.toUpperCase();
+  }
+  return { reads, instances };
 }
 
 /**
@@ -266,8 +445,16 @@ function computeChunkDeps(
   ownership: Map<string, string>,
   /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
   fbInitGlobals?: ReadonlySet<string>,
+  dependencies: readonly StlibArchive[] = [],
 ): LibraryChunkDep[] {
   const referenced = new Set<string>();
+  const blocks = new Set([
+    ...ast.functionBlocks.map((f) => f.name.toUpperCase()),
+    ...dependencies.flatMap((d) =>
+      d.manifest.functionBlocks.map((f) => f.name.toUpperCase()),
+    ),
+  ]);
+  const isBlock = (upper: string): boolean => blocks.has(upper);
 
   // The library's global FB_init function: its globals and what their FB_init reads
   if (fbInitGlobals !== undefined) {
@@ -285,18 +472,38 @@ function computeChunkDeps(
   switch (kind) {
     case "function": {
       const fn = ast.functions.find((f) => f.name === name);
-      if (fn) collectReferencedNames(fn as unknown as ASTNode, referenced);
+      if (fn) {
+        collectReferencedNames(
+          fn as unknown as ASTNode,
+          referenced,
+          scopeOf(fn.varBlocks, isBlock),
+          isBlock,
+        );
+      }
       break;
     }
     case "functionBlock": {
       if (name.startsWith("Program_")) {
         const progName = name.slice("Program_".length);
         const prog = ast.programs.find((p) => p.name === progName);
-        if (prog)
-          collectReferencedNames(prog as unknown as ASTNode, referenced);
+        if (prog) {
+          collectReferencedNames(
+            prog as unknown as ASTNode,
+            referenced,
+            scopeOf(prog.varBlocks, isBlock),
+            isBlock,
+          );
+        }
       } else {
         const fb = ast.functionBlocks.find((f) => f.name === name);
-        if (fb) collectReferencedNames(fb as unknown as ASTNode, referenced);
+        if (fb) {
+          collectReferencedNames(
+            fb as unknown as ASTNode,
+            referenced,
+            blockMemberScope(fb, ast, dependencies, isBlock),
+            isBlock,
+          );
+        }
       }
       break;
     }
@@ -421,6 +628,7 @@ export function buildChunks(
         slice.name === libraryGlobalsFbInitName(ownLibraryName)
           ? fbInitGlobals
           : undefined,
+        dependencies,
       ),
     });
   }

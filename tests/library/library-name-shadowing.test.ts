@@ -75,13 +75,24 @@ END_PROGRAM`);
 VAR_GLOBAL MATH : INT; END_VAR
 PROGRAM P
 VAR x : REAL; END_VAR
-x := DEG(1.0);
+x := RAD(1.0);
 END_PROGRAM`);
     expect(r.errors).toHaveLength(1);
     expect(r.errors[0]!.message).toMatch(
       /^'MATH' is declared here and also by library 'oscat-basic'/,
     );
     expect(r.errors[0]!.line).toBe(2);
+  });
+
+  it("does not refuse it for a function that only names an input like one that reads it", () => {
+    // DEG's input is named RAD: no use of the FUNCTION RAD, which reads MATH (S20 item 100)
+    const r = build(`
+VAR_GLOBAL MATH : INT; END_VAR
+PROGRAM P
+VAR x : REAL; END_VAR
+x := DEG(1.0);
+END_PROGRAM`);
+    expect(r.errors).toEqual([]);
   });
 
   it("a test build leaves out the shadowed chunk and its dependents", () => {
