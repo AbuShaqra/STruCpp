@@ -1480,6 +1480,10 @@ export class CodeGenerator {
   private earlyCapableLibraryChunks: Set<string> = new Set();
   /** Upper-cased names of the types in `earlyCapableLibraryChunks`. */
   private earlyCapableLibraryTypes: Set<string> = new Set();
+  /** Upper-cased names of the library FBs and TYPEs emitted after this compile's types (not early-capable). */
+  private lateLibraryTypes: Set<string> = new Set();
+  /** Upper-cased declared names of the library globals emitted after this compile's types (not early-capable). */
+  private lateLibraryGlobals: Set<string> = new Set();
   /** The reachable early-capable chunks in dependency order (computed for the header). */
   private earlyLibraryTypeOrder: Array<{
     archive: StlibArchive;
@@ -1523,6 +1527,19 @@ export class CodeGenerator {
           if (c.kind === "type") {
             this.earlyCapableLibraryTypes.add(c.name.toUpperCase());
           }
+        } else if (c.kind === "type" || c.kind === "functionBlock") {
+          this.lateLibraryTypes.add(c.name.toUpperCase());
+        }
+      }
+      // A global's chunk is named by its C++ name
+      for (const g of archive.manifest.globals ?? []) {
+        const chunk = (g.cppName ?? g.name).toUpperCase();
+        if (
+          !this.earlyCapableLibraryChunks.has(
+            `${archive.manifest.name}/${chunk}`,
+          )
+        ) {
+          this.lateLibraryGlobals.add(g.name.toUpperCase());
         }
       }
     }
@@ -1625,19 +1642,19 @@ export class CodeGenerator {
   }> {
     const byKey = new Map<
       string,
-      { archive: StlibArchive; chunk: LibraryChunk }
+      { archive: StlibArchive; chunk: LibraryChunk; index: number }
     >();
     for (const { archive, reachable } of this.libraryEmissions) {
-      for (const chunk of archive.chunks ?? []) {
+      (archive.chunks ?? []).forEach((chunk, index) => {
         const key = `${archive.manifest.name}/${chunk.name}`;
         if (
           chunk.header.length > 0 &&
           reachable.has(chunk.name) &&
           !this.earlyLibraryTypeChunks.has(key)
         ) {
-          byKey.set(key, { archive, chunk });
+          byKey.set(key, { archive, chunk, index });
         }
-      }
+      });
     }
     const blocks: Array<{ archive: StlibArchive; chunks: LibraryChunk[] }> = [];
     const done = new Set<string>();
@@ -1645,13 +1662,17 @@ export class CodeGenerator {
       const entry = byKey.get(key);
       if (entry === undefined || done.has(key)) return;
       done.add(key);
-      // A function block's class is declared ahead in its run, so a
-      // dependency on one needs no reordering (FB classes may refer to each other).
+      // A later FB, TYPE or global of the same library is a body's dependency
+      // (archive order is its header order) and is not pulled forward. A later
+      // FUNCTION is: a global's initial value may call it before its chunk.
       for (const d of entry.chunk.deps) {
         const dep = `${d.library}/${d.name}`;
+        const target = byKey.get(dep);
         if (
-          byKey.get(dep)?.chunk.kind === "functionBlock" &&
-          d.library === entry.archive.manifest.name
+          target !== undefined &&
+          d.library === entry.archive.manifest.name &&
+          target.index > entry.index &&
+          target.chunk.kind !== "function"
         ) {
           continue;
         }
@@ -3651,6 +3672,40 @@ export class CodeGenerator {
     segment: Map<string, number>;
   };
 
+  /** Upper-cased names of this compile's own globals, file-level and CONFIGURATION. */
+  private programGlobalNames(ast: CompilationUnit): Set<string> {
+    const names = new Set<string>();
+    for (const block of ast.globalVarBlocks) {
+      for (const d of block.declarations) {
+        for (const n of d.names) names.add(n.toUpperCase());
+      }
+    }
+    for (const config of ast.configurations) {
+      for (const block of config.varBlocks) {
+        for (const d of block.declarations) {
+          for (const n of d.names) names.add(n.toUpperCase());
+        }
+      }
+    }
+    return names;
+  }
+
+  /** Whether `expr` names a library global emitted after this compile's types (not one `declared` hides). */
+  private readsLateLibraryGlobal(
+    expr: Expression,
+    declared: ReadonlySet<string>,
+  ): boolean {
+    let found = false;
+    walkAST(expr, (n) => {
+      if (n.kind !== "VariableExpression") return;
+      const upper = (n as VariableExpression).name.toUpperCase();
+      if (this.lateLibraryGlobals.has(upper) && !declared.has(upper)) {
+        found = true;
+      }
+    });
+    return found;
+  }
+
   private planGlobals(
     ast: CompilationUnit,
   ): NonNullable<typeof this.globalPlan> {
@@ -3668,6 +3723,18 @@ export class CodeGenerator {
       });
     const { order, dependencies, configurationOf, programUsers } =
       orderAllGlobals(ast, this.fbInitPlan !== undefined);
+    // A global naming a library type, or reading a library global, emitted
+    // after segment 0 waits for it (segment 1 follows the library chunks).
+    const declaredGlobals = this.programGlobalNames(ast);
+    const namesLateLibrary = (item: GlobalItem): boolean =>
+      [item.decl.type.name, item.decl.type.elementTypeName].some(
+        (n) =>
+          n !== undefined &&
+          this.lateLibraryTypes.has(n.toUpperCase()) &&
+          !ownTypes.has(n.toUpperCase()),
+      ) ||
+      (item.decl.initialValue !== undefined &&
+        this.readsLateLibraryGlobal(item.decl.initialValue, declaredGlobals));
     const segment = new Map<string, number>();
     for (const item of order) {
       const upper = item.name.toUpperCase();
@@ -3682,7 +3749,9 @@ export class CodeGenerator {
           : 1
         : holdsFB(item.decl.type)
           ? 2
-          : 0;
+          : namesLateLibrary(item)
+            ? 1
+            : 0;
       for (const d of dependencies.get(upper) ?? []) {
         // A PROGRAM instance it uses is created after the PROGRAM classes
         at = Math.max(at, d.startsWith("PROGRAM ") ? 3 : (segment.get(d) ?? 0));
