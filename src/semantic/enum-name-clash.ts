@@ -211,10 +211,18 @@ export interface LibraryNames {
   valueOwner(upper: string): { enumType: string; member: string } | undefined;
   /** The name of the library enumeration TYPE `upper`, if it is one. */
   enumNamed(upper: string): string | undefined;
-  /** The member declarations and base of library FUNCTION_BLOCK `upper`. */
+  /** The member declarations, base and library of library FUNCTION_BLOCK `upper`. */
   functionBlock(
     upper: string,
-  ): { declarations: VarDeclaration[]; extends?: string } | undefined;
+    fromLibrary?: string,
+    fromBlock?: string,
+  ):
+    | {
+        declarations: VarDeclaration[];
+        extends?: string;
+        library?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -320,6 +328,8 @@ export function enumNameClashes(
       [];
     const seen = new Set<string>([fb.name.toUpperCase()]);
     let current = fb.extends?.toUpperCase();
+    let fromLibrary: string | undefined;
+    let fromBlock: string | undefined;
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const base: string = current;
@@ -329,12 +339,16 @@ export function enumNameClashes(
           declarations: own.varBlocks.flatMap((b) => b.declarations),
           library: false,
         });
+        fromLibrary = undefined;
+        fromBlock = undefined;
         current = own.extends?.toUpperCase();
         continue;
       }
-      const lib = library?.functionBlock(base);
+      const lib = library?.functionBlock(base, fromLibrary, fromBlock);
       if (lib === undefined) break;
       chain.push({ declarations: lib.declarations, library: true });
+      fromLibrary = lib.library;
+      fromBlock = base;
       current = lib.extends?.toUpperCase();
     }
     const vars = new Map<string, Variable>();

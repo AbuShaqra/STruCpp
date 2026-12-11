@@ -34,6 +34,8 @@ export interface SuperCallLibraryBlock {
   outputs: readonly string[];
   inouts: readonly string[];
   extends?: string | undefined;
+  /** The library that declares this block, so its own base is resolved there. */
+  library?: string | undefined;
 }
 
 type Direction = "input" | "output" | "inout";
@@ -42,7 +44,11 @@ type Direction = "input" | "output" | "inout";
 function baseParameters(
   base: string,
   unit: CompilationUnit,
-  libraryFB: (upper: string) => SuperCallLibraryBlock | undefined,
+  libraryFB: (
+    upper: string,
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) => SuperCallLibraryBlock | undefined,
 ): Map<string, { dir: Direction; owner: string }> | undefined {
   const result = new Map<string, { dir: Direction; owner: string }>();
   const add = (name: string, dir: Direction, owner: string): void => {
@@ -51,6 +57,8 @@ function baseParameters(
     }
   };
   const seen = new Set<string>();
+  let library: string | undefined;
+  let ownerBlock: string | undefined;
   let current: string | undefined = base.toUpperCase();
   while (current !== undefined) {
     if (seen.has(current)) return undefined;
@@ -72,14 +80,18 @@ function baseParameters(
           for (const n of d.names) add(n, dir, fb.name);
         }
       }
+      library = undefined;
+      ownerBlock = undefined;
       current = fb.extends?.toUpperCase();
       continue;
     }
-    const lib = libraryFB(upper);
+    const lib = libraryFB(upper, library, ownerBlock);
     if (lib === undefined) return undefined;
     for (const n of lib.inputs) add(n, "input", upper);
     for (const n of lib.outputs) add(n, "output", upper);
     for (const n of lib.inouts) add(n, "inout", upper);
+    library = lib.library;
+    ownerBlock = upper;
     current = lib.extends?.toUpperCase();
   }
   return result;
@@ -237,7 +249,11 @@ function rewriteStatementLists(
  */
 export function lowerSuperCallArguments(
   unit: CompilationUnit,
-  libraryFB: (upper: string) => SuperCallLibraryBlock | undefined,
+  libraryFB: (
+    upper: string,
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) => SuperCallLibraryBlock | undefined,
   spelling: (name: string, span: ASTNode["sourceSpan"]) => string = (n) => n,
 ): CompileError[] {
   const errors: CompileError[] = [];

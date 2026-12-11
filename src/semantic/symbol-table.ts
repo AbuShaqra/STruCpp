@@ -138,6 +138,14 @@ export interface FunctionBlockSymbol extends BaseSymbol {
    * not exist.
    */
   libraryName?: string;
+  /** The C++ name the archive records, when it cannot keep the declared name (`ABS__L`). */
+  cppName?: string;
+  /**
+   * The library that declares the block this library block extends, when the
+   * extending archive records it. A bare base name resolved through the global
+   * scope would take another loaded library's block of that name.
+   */
+  libraryBaseLibrary?: string;
   /** The archive lists the library FB's own VAR members (`locals`), none included. */
   localsRecorded?: boolean;
   /** A library FB's `VAR_TEMP` members, from archives that list them. */
@@ -833,6 +841,71 @@ export class SymbolTables {
     return this.libraryFunctions.get(name.toUpperCase()) ?? [];
   }
 
+  /** Every library FUNCTION_BLOCK by upper-case library name and upper-case block name. */
+  private libraryFunctionBlocks: Map<string, Map<string, FunctionBlockSymbol>> =
+    new Map();
+
+  /** Record a FUNCTION_BLOCK a library declares, whether or not its name was free. */
+  addLibraryFunctionBlock(symbol: FunctionBlockSymbol): void {
+    const library = symbol.libraryName?.toUpperCase();
+    if (library === undefined) return;
+    const blocks =
+      this.libraryFunctionBlocks.get(library) ??
+      new Map<string, FunctionBlockSymbol>();
+    blocks.set(symbol.name.toUpperCase(), symbol);
+    // An archive records a base under the base's C++ name (`ABS__L`).
+    if (
+      symbol.cppName !== undefined &&
+      !blocks.has(symbol.cppName.toUpperCase())
+    ) {
+      blocks.set(symbol.cppName.toUpperCase(), symbol);
+    }
+    this.libraryFunctionBlocks.set(library, blocks);
+  }
+
+  /** The FUNCTION_BLOCK `name` that `library` declares, undefined when it declares none. */
+  lookupLibraryFunctionBlock(
+    library: string,
+    name: string,
+  ): FunctionBlockSymbol | undefined {
+    return this.libraryFunctionBlocks
+      .get(library.toUpperCase())
+      ?.get(name.toUpperCase());
+  }
+
+  /**
+   * The base of a library FUNCTION_BLOCK: the declaration of the library its
+   * archive records for the base, else the global symbol of the base name (an
+   * archive that records neither its chunks nor its dependencies).
+   */
+  lookupFunctionBlockBase(
+    fb: FunctionBlockSymbol,
+  ): FunctionBlockSymbol | undefined {
+    const base = fb.declaration.extends;
+    if (base === undefined) return undefined;
+    if (fb.libraryBaseLibrary !== undefined) {
+      const found = this.lookupLibraryFunctionBlock(
+        fb.libraryBaseLibrary,
+        base,
+      );
+      if (found !== undefined) return found;
+    }
+    return this.lookupFunctionBlock(base);
+  }
+
+  /** A library FUNCTION_BLOCK and its library bases, nearest first; stops on a cycle. */
+  libraryFunctionBlockChain(fb: FunctionBlockSymbol): FunctionBlockSymbol[] {
+    const chain: FunctionBlockSymbol[] = [];
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = fb;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      chain.push(current);
+      current = this.lookupFunctionBlockBase(current);
+    }
+    return chain;
+  }
+
   constructor() {
     this.globalScope = new Scope("global");
     this.initializeBuiltinTypes();
@@ -928,18 +1001,15 @@ export class SymbolTables {
       }
     }
     const libraryScopes = new Map<string, Scope>();
-    const baseScope = (base: string, depth: number): Scope | undefined => {
-      const upper = base.toUpperCase();
-      const own = this.fbScopes.get(upper);
-      if (own !== undefined) return own;
-      const cached = libraryScopes.get(upper);
+    const libraryScope = (
+      sym: FunctionBlockSymbol,
+      depth: number,
+    ): Scope | undefined => {
+      const key = `${sym.libraryName?.toUpperCase() ?? ""}:${sym.name.toUpperCase()}`;
+      const cached = libraryScopes.get(key);
       if (cached !== undefined) return cached;
-      const sym = this.globalScope.lookupLocal(upper);
-      if (sym?.kind !== "functionBlock" || sym.libraryName === undefined) {
-        return undefined;
-      }
       const scope = new Scope(sym.name);
-      libraryScopes.set(upper, scope);
+      libraryScopes.set(key, scope);
       for (const v of [
         ...sym.inputs,
         ...sym.outputs,
@@ -948,11 +1018,24 @@ export class SymbolTables {
       ]) {
         if (!scope.hasLocal(v.name)) scope.define(v);
       }
-      const next = sym.declaration?.extends;
-      if (next !== undefined && depth < 32) {
-        scope.setInheritedScope(baseScope(next, depth + 1));
+      if (depth < 32) {
+        // The base in the library the archive records, not one of the name.
+        const base = this.lookupFunctionBlockBase(sym);
+        if (base !== undefined && base.libraryName !== undefined) {
+          scope.setInheritedScope(libraryScope(base, depth + 1));
+        }
       }
       return scope;
+    };
+    const baseScope = (base: string, depth: number): Scope | undefined => {
+      const upper = base.toUpperCase();
+      const own = this.fbScopes.get(upper);
+      if (own !== undefined) return own;
+      const sym = this.lookupFunctionBlock(upper);
+      if (sym === undefined || sym.libraryName === undefined) {
+        return undefined;
+      }
+      return libraryScope(sym, depth);
     };
     for (const fb of fbs) {
       if (fb.extends === undefined) continue;
