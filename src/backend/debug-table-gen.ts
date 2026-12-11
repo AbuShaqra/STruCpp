@@ -784,8 +784,10 @@ export function generateDebugTable(
     hiddenByMethods: ReadonlySet<string> = new Set(),
   ): void => {
     const name = fbSym.name.toUpperCase();
-    if (seen.has(name)) return;
-    seen.add(name);
+    const cppName = (fbSym.cppName ?? fbSym.name).toUpperCase();
+    const seenKey = `${fbSym.libraryName?.toUpperCase() ?? ""}:${name}`;
+    if (seen.has(seenKey)) return;
+    seen.add(seenKey);
     // A derived METHOD hides a member of its name unless this block renamed it
     const ownFunctions = fbInterfaceMethods.get(name);
     /** A member's path step and C++ member, qualified when a derived block hides it. */
@@ -794,17 +796,17 @@ export function generateDebugTable(
       (hiddenByMethods.has(member) &&
         ownFunctions?.has(member) !== true &&
         cppMember.toUpperCase() === member)
-        ? [`${name}::${member}`, `${name}::${cppMember}`]
+        ? [`${name}::${member}`, `${cppName}::${cppMember}`]
         : [member, cppMember];
     const base = fbSym.declaration.extends;
     if (base !== undefined) {
-      const baseSym = symbolTables.lookupFunctionBlock(base.toUpperCase());
+      const baseSym = symbolTables.lookupFunctionBlockBase(fbSym);
       if (baseSym !== undefined) {
         visitFunctionBlock(
           path,
           cppExpr,
           baseSym,
-          base,
+          baseSym.name,
           flags,
           seen,
           new Set([...hiddenBy, ...ownMemberNames(fbSym)]),

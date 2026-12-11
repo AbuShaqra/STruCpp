@@ -105,6 +105,41 @@ const LIBRARY_MEMBER_TYPES = new WeakMap<
   readonly TypeReference[]
 >();
 
+/** A synthetic FB_init method's upper-cased VAR_INPUT names → the spelling its archive declared. */
+const LIBRARY_INPUT_SPELLINGS = new WeakMap<
+  MethodDeclaration,
+  ReadonlyMap<string, string>
+>();
+
+/** The METHOD with its VAR_INPUT names upper-cased, as its C++ signature spells them. */
+function upperCasedInputs(method: MethodDeclaration): MethodDeclaration {
+  const spellings = new Map<string, string>();
+  const copy: MethodDeclaration = {
+    ...method,
+    varBlocks: method.varBlocks.map((block) =>
+      block.blockType === "VAR_INPUT"
+        ? {
+            ...block,
+            declarations: block.declarations.map((d) => ({
+              ...d,
+              names: d.names.map((n) => {
+                spellings.set(n.toUpperCase(), n);
+                return n.toUpperCase();
+              }),
+            })),
+          }
+        : block,
+    ),
+  };
+  LIBRARY_INPUT_SPELLINGS.set(copy, spellings);
+  return copy;
+}
+
+/** The spelling a library FB_init declared for an upper-cased input name. */
+function declaredInputName(method: MethodDeclaration, upper: string): string {
+  return LIBRARY_INPUT_SPELLINGS.get(method)?.get(upper) ?? upper;
+}
+
 /**
  * A library FUNCTION_BLOCK as the chain helpers read it: its base, its
  * FB_init when its archive records one (manifest `fbInit`) and whether its
@@ -139,6 +174,32 @@ export function libraryFbInitBlock(
   return fb;
 }
 
+/** Separates a library name from a block name in an internal lookup key. */
+const LIBRARY_KEY_SEPARATOR = "\u0001";
+
+/** A library block's declared name, when its synthetic declaration is named by its C++ name. */
+const LIBRARY_DECLARED_NAMES = new WeakMap<FunctionBlockDeclaration, string>();
+
+/** The name a message uses for a library block: its declared one, not its C++ name. */
+function declaredLibraryName(fb: FunctionBlockDeclaration): string {
+  return LIBRARY_DECLARED_NAMES.get(fb) ?? fb.name;
+}
+
+/** The internal key of a library block: two libraries' blocks of one name differ. */
+function libraryKey(library: string, name: string): string {
+  return `${library.toUpperCase()}${LIBRARY_KEY_SEPARATOR}${name.toUpperCase()}`;
+}
+
+/** `key` as library and block name, or undefined for a bare name. */
+function splitLibraryKey(
+  key: string,
+): { library: string; name: string } | undefined {
+  const at = key.indexOf(LIBRARY_KEY_SEPARATOR);
+  return at < 0
+    ? undefined
+    : { library: key.slice(0, at), name: key.slice(at + 1) };
+}
+
 /**
  * The library blocks of `symbolTables` (those `registerLibrarySymbols`
  * registered) as {@link libraryFbInitBlock}s, each built once.
@@ -147,9 +208,14 @@ export function symbolTableFbInitLookup(
   symbolTables: SymbolTables | undefined,
 ): LibraryFbInitLookup {
   const built = new Map<string, FunctionBlockDeclaration | undefined>();
-  const block = (upper: string): FunctionBlockDeclaration | undefined => {
-    if (built.has(upper)) return built.get(upper);
-    const symbol = symbolTables?.lookupFunctionBlock(upper);
+  const block = (name: string): FunctionBlockDeclaration | undefined => {
+    const key = name.toUpperCase();
+    if (built.has(key)) return built.get(key);
+    const parts = splitLibraryKey(key);
+    const symbol =
+      parts !== undefined
+        ? symbolTables?.lookupLibraryFunctionBlock(parts.library, parts.name)
+        : symbolTables?.lookupFunctionBlock(key);
     let block: FunctionBlockDeclaration | undefined;
     if (symbol?.libraryName !== undefined) {
       const isFbInit = (m: { name: string }): boolean =>
@@ -158,10 +224,19 @@ export function symbolTableFbInitLookup(
         symbol.fbInit === true
           ? symbol.libraryMethods?.()?.find(isFbInit)
           : undefined;
+      // Its base is the declaration of the library that owns it, not one of
+      // its name another loaded library declares.
+      const base = symbolTables?.lookupFunctionBlockBase(symbol);
+      const extendsName =
+        symbol.declaration.extends === undefined
+          ? undefined
+          : base?.libraryName !== undefined
+            ? libraryKey(base.libraryName, base.name)
+            : symbol.declaration.extends;
       block = libraryFbInitBlock(
-        symbol.declaration.name,
-        symbol.declaration.extends,
-        method,
+        symbol.cppName ?? symbol.name,
+        extendsName,
+        method === undefined ? undefined : upperCasedInputs(method),
         symbol.fbInitMembers === true,
         symbol.fbInitUnknown === true
           ? `the library does not record the methods and members of '${symbol.declaration.name}'`
@@ -172,8 +247,14 @@ export function symbolTableFbInitLookup(
           (v) => v.declaration.type,
         ),
       );
+      LIBRARY_DECLARED_NAMES.set(block, symbol.declaration.name);
     }
-    built.set(upper, block);
+    built.set(key, block);
+    // A bare request found the first-loaded library's block: make it the
+    // library's own chain steps reachable by key.
+    if (symbol?.libraryName !== undefined && parts === undefined) {
+      built.set(libraryKey(symbol.libraryName, symbol.name), block);
+    }
     return block;
   };
   // Elementary types are registered without a declaration
@@ -200,14 +281,12 @@ export function symbolTableCreationBlock(
   return (upper) => {
     const names = new Set<string>();
     const reads: string[] = [];
-    const seen = new Set<string>();
-    let current: string | undefined = upper;
+    const seen = new Set<FunctionBlockSymbol>();
     let found = false;
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const symbol: FunctionBlockSymbol | undefined =
-        symbolTables?.lookupFunctionBlock(current);
-      if (symbol?.libraryName === undefined) break;
+    let symbol = symbolTables?.lookupFunctionBlock(upper);
+    while (symbol !== undefined && !seen.has(symbol)) {
+      seen.add(symbol);
+      if (symbol.libraryName === undefined) break;
       found = true;
       for (const v of [
         ...symbol.inputs,
@@ -218,7 +297,8 @@ export function symbolTableCreationBlock(
         names.add(v.name.toUpperCase());
       }
       reads.push(...(symbol.fbInitReads ?? []));
-      current = symbol.declaration.extends?.toUpperCase();
+      if (symbol.declaration.extends === undefined) break;
+      symbol = symbolTables?.lookupFunctionBlockBase(symbol);
     }
     if (found) return { names, reads };
     // A library TYPE (a STRUCT, an alias, an ARRAY)
@@ -766,7 +846,7 @@ function fbInitArgumentChecker(
     const inits = fbInitChain(fbs, upper);
     if (inits.length === 0) {
       error(
-        `'${fbs.get(upper)!.name}' has no FB_init method to take init arguments`,
+        `'${declaredLibraryName(fbs.get(upper)!)}' has no FB_init method to take init arguments`,
         at,
       );
       return;
@@ -776,7 +856,7 @@ function fbInitArgumentChecker(
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         const n = input?.names.find((x) => x.toUpperCase() === name);
-        if (n !== undefined) return n;
+        if (n !== undefined) return declaredInputName(method, n);
       }
       return name;
     };
@@ -811,7 +891,7 @@ function fbInitArgumentChecker(
       seen.add(name);
       if (!inits.some((i) => fbInitInput(i.method, name))) {
         error(
-          `'${fbs.get(upper)!.name}' has no FB_init input '${name}'`,
+          `'${declaredLibraryName(fbs.get(upper)!)}' has no FB_init input '${name}'`,
           arg.sourceSpan,
         );
       }
@@ -903,7 +983,7 @@ export class FbInitPlan {
           this.needs(upper) ||
           this.unrecordedWork(upper, seen) !== undefined
         ) {
-          return `the library does not record the FB_init of the members of '${fb.name}'`;
+          return `the library does not record the FB_init of the members of '${declaredLibraryName(fb)}'`;
         }
       }
     }
