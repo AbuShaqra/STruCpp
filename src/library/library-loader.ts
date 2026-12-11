@@ -18,6 +18,7 @@ import type {
 import { STD_FUNCTIONS_LIBRARY } from "./library-manifest.js";
 import type {
   AnySymbol,
+  FunctionBlockSymbol,
   FunctionSymbol,
   SymbolTables,
   VariableSymbol,
@@ -634,15 +635,94 @@ function structAliasOf<T>(
 }
 
 /**
+ * The library that declares each FUNCTION_BLOCK that `archive`'s blocks
+ * extend, by upper-case block name. The base's chunk dependency names its
+ * library; an archive without that records the load-order list in
+ * `dependencies`, searched nearest first. A base none of them declares is left
+ * out, so the global symbol of its name is used as before.
+ */
+export function libraryBaseLibraries(
+  archive: StlibArchive,
+  archivesByName: ReadonlyMap<string, StlibArchive>,
+): Map<string, string> {
+  const byUpper = new Map<string, StlibArchive>();
+  for (const [name, other] of archivesByName) {
+    byUpper.set(name.toUpperCase(), other);
+  }
+  const declares = (candidate: StlibArchive, upper: string): boolean =>
+    candidate.manifest.functionBlocks.some(
+      (fb) =>
+        fb.name.toUpperCase() === upper || fb.cppName?.toUpperCase() === upper,
+    );
+  /** A breadth-first walk of `archive`'s dependencies, nearest first. */
+  const dependencies = (): StlibArchive[] => {
+    const found: StlibArchive[] = [];
+    const seen = new Set<string>([archive.manifest.name.toUpperCase()]);
+    const queue = [...(archive.dependencies ?? [])];
+    while (queue.length > 0) {
+      const dep = queue.shift()!;
+      const key = dep.name.toUpperCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const candidate = byUpper.get(key);
+      if (candidate === undefined) continue;
+      found.push(candidate);
+      queue.push(...(candidate.dependencies ?? []));
+    }
+    return found;
+  };
+  const owners = new Map<string, string>();
+  const dependencyArchives = dependencies();
+  for (const fb of archive.manifest.functionBlocks) {
+    // A chain step names the block as the archive records it, the C++ name
+    // when the block was renamed.
+    const recordOwner = (library: string): void => {
+      owners.set(fb.name.toUpperCase(), library);
+      if (fb.cppName !== undefined) {
+        owners.set(fb.cppName.toUpperCase(), library);
+      }
+    };
+    const base = fb.extends?.toUpperCase();
+    if (base === undefined) continue;
+    if (declares(archive, base)) {
+      recordOwner(archive.manifest.name);
+      continue;
+    }
+    let owner: StlibArchive | undefined;
+    const emittedName = (fb.cppName ?? fb.name).toUpperCase();
+    const chunk = archive.chunks.find(
+      (c) => c.kind === "functionBlock" && c.name.toUpperCase() === emittedName,
+    );
+    for (const dep of chunk?.deps ?? []) {
+      if (dep.name.toUpperCase() !== base) continue;
+      const candidate = byUpper.get(dep.library.toUpperCase());
+      if (candidate !== undefined && declares(candidate, base)) {
+        owner = candidate;
+        break;
+      }
+    }
+    owner ??= dependencyArchives.find((candidate) => declares(candidate, base));
+    if (owner !== undefined) {
+      recordOwner(owner.manifest.name);
+    }
+  }
+  return owners;
+}
+
+/**
  * Register a library's symbols into the compiler's symbol tables.
  * This makes library functions, FBs, and types available for semantic analysis.
  * `sharedNames` (upper-case) are names several loaded libraries declare: a
  * constant of one is registered without its recorded value.
+ * `baseLibraries` maps an upper-case FUNCTION_BLOCK name to the library that
+ * declares the block it extends, resolved from the archive by
+ * `libraryBaseLibraries`.
  */
 export function registerLibrarySymbols(
   manifest: LibraryManifest,
   symbolTables: SymbolTables,
   sharedNames: ReadonlySet<string> = new Set(),
+  baseLibraries: ReadonlyMap<string, string> = new Map(),
 ): void {
   // Register functions
   for (const fn of manifest.functions) {
@@ -861,7 +941,7 @@ export function registerLibrarySymbols(
   // interface.
   for (const fb of manifest.functionBlocks) {
     try {
-      defineLibraryDeclaration(symbolTables, fb, {
+      const symbol: FunctionBlockSymbol = {
         name: fb.name,
         kind: "functionBlock",
         declaration: {
@@ -941,8 +1021,13 @@ export function registerLibrarySymbols(
                 .map((m) => m.name.toUpperCase()),
             }
           : {}),
+        ...(fb.cppName !== undefined ? { cppName: fb.cppName } : {}),
         libraryName: manifest.name,
-      });
+      };
+      const baseLibrary = baseLibraries.get(fb.name.toUpperCase());
+      if (baseLibrary !== undefined) symbol.libraryBaseLibrary = baseLibrary;
+      symbolTables.addLibraryFunctionBlock(symbol);
+      defineLibraryDeclaration(symbolTables, fb, symbol);
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }

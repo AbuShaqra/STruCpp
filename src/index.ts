@@ -116,6 +116,7 @@ import {
 } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import {
+  libraryBaseLibraries,
   makeTypeRef,
   registerLibrarySymbols,
 } from "./library/library-loader.js";
@@ -132,7 +133,11 @@ import {
   renameRuntimeCollidingPous,
 } from "./backend/pou-naming.js";
 import { withGlobalCppNames } from "./backend/global-naming.js";
-import type { LibraryChunk, StlibArchive } from "./library/library-manifest.js";
+import type {
+  LibraryChunk,
+  LibraryFBEntry,
+  StlibArchive,
+} from "./library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "./library/library-manifest.js";
 import { annotateErrorsWithPouContext } from "./diagnostic-pou-context.js";
 import {
@@ -1847,6 +1852,54 @@ function runPipeline(
     const refusedAt = new Set(
       namespaceErrors.map((e) => `${e.file ?? ""}:${e.line}:${e.column}`),
     );
+    // A library FB's entry, and the library declaring it. The first hop from a
+    // source block takes the bare name (the first loaded library, as always);
+    // a base is then resolved in the library the extending archive records.
+    const librariesByName = new Map(
+      (mergedOptions.libraries ?? []).map(
+        (a) => [a.manifest.name.toUpperCase(), a] as const,
+      ),
+    );
+    const baseOwners = new Map<string, ReadonlyMap<string, string>>();
+    const libraryFbFor = (
+      name: string,
+      fromLibrary?: string,
+      fromBlock?: string,
+    ): (LibraryFBEntry & { library: string }) | undefined => {
+      const upper = name.toUpperCase();
+      let owner: StlibArchive | undefined;
+      if (fromLibrary !== undefined && fromBlock !== undefined) {
+        const from = librariesByName.get(fromLibrary.toUpperCase());
+        if (from !== undefined) {
+          const key = from.manifest.name.toUpperCase();
+          let owners = baseOwners.get(key);
+          if (owners === undefined) {
+            owners = libraryBaseLibraries(from, librariesByName);
+            baseOwners.set(key, owners);
+          }
+          const ownerName = owners.get(fromBlock.toUpperCase());
+          owner =
+            ownerName === undefined
+              ? undefined
+              : librariesByName.get(ownerName.toUpperCase());
+        }
+      }
+      const findFb = (a: StlibArchive): LibraryFBEntry | undefined =>
+        a.manifest.functionBlocks.find(
+          (f) =>
+            f.name.toUpperCase() === upper ||
+            f.cppName?.toUpperCase() === upper,
+        );
+      if (owner !== undefined) {
+        const fb = findFb(owner);
+        if (fb !== undefined) return { ...fb, library: owner.manifest.name };
+      }
+      for (const a of mergedOptions.libraries ?? []) {
+        const fb = findFb(a);
+        if (fb !== undefined) return { ...fb, library: a.manifest.name };
+      }
+      return undefined;
+    };
     const loweringErrors = [
       ...namespaceErrors,
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
@@ -1863,25 +1916,22 @@ function runPipeline(
                   ...(a.manifest.globals ?? []),
                 ].some((d) => d.name.toUpperCase() === name),
               ),
-            libraryFB: (name) => {
-              for (const a of mergedOptions.libraries ?? []) {
-                const fb = a.manifest.functionBlocks.find(
-                  (f) => f.name.toUpperCase() === name,
-                );
-                if (fb === undefined) continue;
-                const members = [
-                  ...fb.inputs,
-                  ...fb.outputs,
-                  ...fb.inouts,
-                  ...(fb.locals ?? []),
-                  ...(fb.temps ?? []),
-                  ...(fb.methods ?? []),
-                ].map((m) => m.name.toUpperCase());
-                return fb.extends === undefined
-                  ? { members }
-                  : { members, extends: fb.extends };
-              }
-              return undefined;
+            libraryFB: (name, fromLibrary, fromBlock) => {
+              const fb = libraryFbFor(name, fromLibrary, fromBlock);
+              if (fb === undefined) return undefined;
+              const members = [
+                ...fb.inputs,
+                ...fb.outputs,
+                ...fb.inouts,
+                ...(fb.locals ?? []),
+                ...(fb.temps ?? []),
+                ...(fb.methods ?? []),
+              ].map((m) => m.name.toUpperCase());
+              return {
+                members,
+                ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+                library: fb.library,
+              };
             },
           })
         : []),
@@ -1899,24 +1949,21 @@ function runPipeline(
                 ),
               ),
             ),
-            libraryBase: (upper) => {
-              for (const a of mergedOptions.libraries ?? []) {
-                const fb = a.manifest.functionBlocks.find(
-                  (f) => f.name.toUpperCase() === upper,
-                );
-                if (fb === undefined) continue;
-                const members = [
-                  ...fb.inputs,
-                  ...fb.outputs,
-                  ...fb.inouts,
-                  ...(fb.locals ?? []),
-                  ...(fb.temps ?? []),
-                ].map((m) => m.name);
-                return fb.extends === undefined
-                  ? { members }
-                  : { members, extends: fb.extends };
-              }
-              return undefined;
+            libraryBase: (upper, fromLibrary, fromBlock) => {
+              const fb = libraryFbFor(upper, fromLibrary, fromBlock);
+              if (fb === undefined) return undefined;
+              const members = [
+                ...fb.inputs,
+                ...fb.outputs,
+                ...fb.inouts,
+                ...(fb.locals ?? []),
+                ...(fb.temps ?? []),
+              ].map((m) => m.name);
+              return {
+                members,
+                ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+                library: fb.library,
+              };
             },
           },
         ),
@@ -1924,42 +1971,34 @@ function runPipeline(
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
-      ...lowerAccessorLocals(ast, (upper) => {
-        for (const a of mergedOptions.libraries ?? []) {
-          const fb = a.manifest.functionBlocks.find(
-            (f) => f.name.toUpperCase() === upper,
-          );
-          if (fb === undefined) continue;
-          return {
-            members: [
-              ...fb.inputs,
-              ...fb.outputs,
-              ...fb.inouts,
-              ...(fb.locals ?? []),
-              ...(fb.properties ?? []),
-            ].map((m) => m.name),
-            methods: (fb.methods ?? []).map((m) => m.name),
-            ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
-          };
-        }
-        return undefined;
+      ...lowerAccessorLocals(ast, (upper, fromLibrary, fromBlock) => {
+        const fb = libraryFbFor(upper, fromLibrary, fromBlock);
+        if (fb === undefined) return undefined;
+        return {
+          members: [
+            ...fb.inputs,
+            ...fb.outputs,
+            ...fb.inouts,
+            ...(fb.locals ?? []),
+            ...(fb.properties ?? []),
+          ].map((m) => m.name),
+          methods: (fb.methods ?? []).map((m) => m.name),
+          ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+          library: fb.library,
+        };
       }),
       ...lowerSuperCallArguments(
         ast,
-        (upper) => {
-          for (const a of mergedOptions.libraries ?? []) {
-            const fb = a.manifest.functionBlocks.find(
-              (f) => f.name.toUpperCase() === upper,
-            );
-            if (fb === undefined) continue;
-            return {
-              inputs: fb.inputs.map((v) => v.name),
-              outputs: fb.outputs.map((v) => v.name),
-              inouts: fb.inouts.map((v) => v.name),
-              extends: fb.extends,
-            };
-          }
-          return undefined;
+        (upper, fromLibrary, fromBlock) => {
+          const fb = libraryFbFor(upper, fromLibrary, fromBlock);
+          if (fb === undefined) return undefined;
+          return {
+            inputs: fb.inputs.map((v) => v.name),
+            outputs: fb.outputs.map((v) => v.name),
+            inouts: fb.inouts.map((v) => v.name),
+            extends: fb.extends,
+            library: fb.library,
+          };
         },
         (name, span) => locateSuperArgument(name, span).spelling,
       ),
@@ -2130,8 +2169,16 @@ function runPipeline(
           .filter(([, c]) => c.shared)
           .map(([name]) => name),
       );
+      const archivesByName = new Map(
+        allArchives.map((a) => [a.manifest.name, a] as const),
+      );
       for (const archive of allArchives) {
-        registerLibrarySymbols(archive.manifest, tables, shared);
+        registerLibrarySymbols(
+          archive.manifest,
+          tables,
+          shared,
+          libraryBaseLibraries(archive, archivesByName),
+        );
       }
     }
     // Register global constants in symbol tables

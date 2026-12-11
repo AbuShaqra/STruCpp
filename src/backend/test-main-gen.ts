@@ -45,6 +45,7 @@ import type {
   FunctionCallExpression,
 } from "../frontend/ast.js";
 import { translateIECString } from "./codegen-utils.js";
+import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
 import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
@@ -104,6 +105,8 @@ export interface TestMainGenOptions {
   fbInit?: boolean;
   /** Resolved library archives (stdlib + user) — used to register FB types */
   libraryArchives?: StlibArchive[];
+  /** The source analysis' symbol tables: a library base resolves in its archive's library. */
+  symbolTables?: SymbolTables;
   /**
    * Known functions for mock dispatch generation.
    * @deprecated Use `ast` instead for correct type resolution.
@@ -212,9 +215,13 @@ function emitTestMain(
   const lines: string[] = [];
   // Test code names POUs as the program declares them in ST.
   if (options.ast) renamePouReferencesInTests(options.ast, testFiles);
-  const testCodegen = new TestCodeGenerator(options.pous, {
-    fbInit: options.fbInit === true,
-  });
+  const testCodegen = new TestCodeGenerator(
+    options.pous,
+    {
+      fbInit: options.fbInit === true,
+    },
+    options.symbolTables,
+  );
   const inlineTypes = collectTestInlineTypes(testFiles);
 
   // Initialize type sets from AST if provided

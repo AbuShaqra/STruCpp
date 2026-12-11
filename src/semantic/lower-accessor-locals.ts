@@ -118,18 +118,23 @@ export interface LibraryBaseShape {
   members: string[];
   methods: string[];
   extends?: string;
+  /** The library that declares it, so its own base is resolved there. */
+  library?: string;
 }
 
 /**
  * Move every accessor body that declares locals into a method of its FB.
  * Mutates `unit`. Returns the errors found; a refused accessor keeps its
  * body and loses its declarations. `libraryBase` gives a library base by
- * upper-cased name.
+ * upper-cased name, resolved in `fromLibrary` when one is given.
  */
 export function lowerAccessorLocals(
   unit: CompilationUnit,
-  libraryBase: (upper: string) => LibraryBaseShape | undefined = () =>
-    undefined,
+  libraryBase: (
+    upper: string,
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) => LibraryBaseShape | undefined = () => undefined,
 ): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
@@ -251,11 +256,17 @@ function getterChangesInstance(
   unit: CompilationUnit,
   fb: FunctionBlockDeclaration,
   prop: PropertyDeclaration,
-  libraryBase: (upper: string) => LibraryBaseShape | undefined,
+  libraryBase: (
+    upper: string,
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) => LibraryBaseShape | undefined,
 ): boolean {
   const members = new Set<string>();
   const methods = new Set<string>();
   const seen = new Set<string>();
+  let library: string | undefined;
+  let ownerBlock: string | undefined;
   let current: FunctionBlockDeclaration | undefined = fb;
   while (current !== undefined && !seen.has(current.name.toUpperCase())) {
     seen.add(current.name.toUpperCase());
@@ -268,6 +279,8 @@ function getterChangesInstance(
     // Writing another property calls its (non-const) setter.
     for (const p of current.properties) members.add(p.name.toUpperCase());
     let base: string | undefined = current.extends?.toUpperCase();
+    library = undefined;
+    ownerBlock = undefined;
     current =
       base === undefined
         ? undefined
@@ -275,10 +288,12 @@ function getterChangesInstance(
     // A library base, and its own bases
     while (current === undefined && base !== undefined && !seen.has(base)) {
       seen.add(base);
-      const shape = libraryBase(base);
+      const shape = libraryBase(base, library, ownerBlock);
       if (shape === undefined) break;
       for (const n of shape.members) members.add(n.toUpperCase());
       for (const n of shape.methods) methods.add(n.toUpperCase());
+      library = shape.library;
+      ownerBlock = base;
       base = shape.extends?.toUpperCase();
       current =
         base === undefined

@@ -60,7 +60,7 @@ import {
 } from "./any-inputs.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
-import type { FunctionSymbol } from "./symbol-table.js";
+import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
 import {
   constantMemberPath,
   constantReboundAt,
@@ -1008,12 +1008,12 @@ export class SemanticAnalyzer {
       if (fb.extends === undefined) continue;
       /** Upper-cased inherited name → the block declaring it (nearest first). */
       const inherited = new Map<string, string>();
-      const seen = new Set<string>([fb.name.toUpperCase()]);
-      let base: string | undefined = fb.extends;
-      while (base !== undefined && !seen.has(base.toUpperCase())) {
-        seen.add(base.toUpperCase());
-        const sym = this.symbolTables.lookupFunctionBlock(base.toUpperCase());
-        if (sym === undefined) break;
+      const visited = new Set<FunctionBlockSymbol>();
+      const own = this.symbolTables.lookupFunctionBlock(fb.name);
+      if (own !== undefined) visited.add(own);
+      let sym = this.symbolTables.lookupFunctionBlock(fb.extends);
+      while (sym !== undefined && !visited.has(sym)) {
+        visited.add(sym);
         const names =
           sym.libraryName !== undefined
             ? [
@@ -1031,7 +1031,7 @@ export class SemanticAnalyzer {
             inherited.set(n.toUpperCase(), sym.declaration.name);
           }
         }
-        base = sym.declaration.extends;
+        sym = this.symbolTables.lookupFunctionBlockBase(sym);
       }
       if (inherited.size === 0) continue;
       for (const vb of fb.varBlocks) {
@@ -1361,12 +1361,12 @@ export class SemanticAnalyzer {
    * that does not resolve.
    */
   private libraryFbMayDeclareTrunc(base: string): boolean {
-    const seen = new Set<string>();
-    let name: string | undefined = base;
-    while (name !== undefined && !seen.has(name.toUpperCase())) {
-      seen.add(name.toUpperCase());
-      const fb = this.symbolTables.lookupFunctionBlock(name);
-      if (fb === undefined || fb.libraryMethodNames === undefined) return true;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(base);
+    if (fb === undefined) return true;
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (fb.libraryMethodNames === undefined) return true;
       const isTrunc = (n: { name: string }): boolean =>
         n.name.toUpperCase() === "TRUNC";
       if (
@@ -1379,9 +1379,10 @@ export class SemanticAnalyzer {
       ) {
         return true;
       }
-      name = fb.declaration.extends;
+      if (fb.declaration.extends === undefined) return false;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
-    return false;
+    return fb === undefined;
   }
 
   /** `E.M` of a global enumeration type E needs the feature enum_dot_qualify. */
@@ -5197,21 +5198,32 @@ export class SemanticAnalyzer {
     fbMap: Map<string, FunctionBlockDeclaration>,
   ): string[] | undefined {
     const names: string[] = [];
-    const visited = new Set<string>();
-    let current = fb.extends;
-    while (current !== undefined && !visited.has(current.toUpperCase())) {
-      visited.add(current.toUpperCase());
-      const user = fbMap.get(current.toUpperCase());
+    type Step =
+      | { kind: "decl"; decl: FunctionBlockDeclaration }
+      | { kind: "symbol"; symbol: FunctionBlockSymbol };
+    const visited = new Set<FunctionBlockDeclaration | FunctionBlockSymbol>();
+    let current: Step = { kind: "decl", decl: fb };
+    for (;;) {
+      const token = current.kind === "decl" ? current.decl : current.symbol;
+      if (visited.has(token)) break;
+      visited.add(token);
+      const base: FunctionBlockSymbol | undefined =
+        current.kind === "symbol"
+          ? this.symbolTables.lookupFunctionBlockBase(current.symbol)
+          : current.decl.extends === undefined
+            ? undefined
+            : this.symbolTables.lookupFunctionBlock(current.decl.extends);
+      if (base === undefined) break;
+      const user = fbMap.get(base.name.toUpperCase());
       if (user !== undefined) {
-        current = user.extends;
+        current = { kind: "decl", decl: user };
         continue;
       }
-      const lib = this.symbolTables.lookupFunctionBlock(current);
-      if (lib?.libraryName === undefined) break;
-      const methods = lib.libraryMethods?.();
+      if (base.libraryName === undefined) break;
+      const methods = base.libraryMethods?.();
       if (methods === undefined) return undefined;
       for (const m of methods) names.push(m.name.toUpperCase());
-      current = lib.declaration.extends;
+      current = { kind: "symbol", symbol: base };
     }
     return names;
   }
@@ -5427,21 +5439,18 @@ export class SemanticAnalyzer {
     }
     for (const fb of ast.functionBlocks) fbProps.set(fb.name.toUpperCase(), fb);
     // A property a base declares, written through an instance of a derived block
-    for (const [name, fb] of fbProps) {
-      const seen = new Set<string>();
-      let current: FunctionBlockDeclaration | undefined = fb;
-      while (current !== undefined && !seen.has(current.name.toUpperCase())) {
-        seen.add(current.name.toUpperCase());
-        for (const prop of current.properties) {
+    for (const name of fbProps.keys()) {
+      const seen = new Set<FunctionBlockSymbol>();
+      let current = this.symbolTables.lookupFunctionBlock(name);
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        for (const prop of current.declaration.properties) {
           const key = `${name}.${prop.name.toUpperCase()}`;
           if (!propertyInfo.has(key)) {
             propertyInfo.set(key, { hasSetter: prop.setter !== undefined });
           }
         }
-        current =
-          current.extends !== undefined
-            ? fbProps.get(current.extends.toUpperCase())
-            : undefined;
+        current = this.symbolTables.lookupFunctionBlockBase(current);
       }
     }
     // Interface properties (own and inherited) as seen through a variable
@@ -5810,12 +5819,24 @@ export class SemanticAnalyzer {
       return kind === "functionBlock" || kind === "program";
     };
     if (varTypeMap.has(upper)) return isBlock(varTypeMap.get(upper));
-    const seen = new Set<string>();
-    let fbName = this.callOwner.fbName;
-    while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
-      seen.add(fbName.toUpperCase());
-      const fb = this.symbolTables.globalScope.lookup(fbName);
-      if (fb?.kind !== "functionBlock") return false;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb =
+      this.callOwner.fbName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(this.callOwner.fbName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (fb.libraryName !== undefined) {
+        const member = [...fb.inputs, ...fb.outputs, ...fb.inouts].find(
+          (m) => m.name.toUpperCase() === upper,
+        );
+        if (member !== undefined) {
+          const type = member.declaration?.type;
+          return type?.arrayDimensions === undefined && isBlock(type?.name);
+        }
+        fb = this.symbolTables.lookupFunctionBlockBase(fb);
+        continue;
+      }
       for (const b of fb.declaration.varBlocks) {
         for (const d of b.declarations) {
           if (d.names.some((n) => n.toUpperCase() === upper)) {
@@ -5823,7 +5844,7 @@ export class SemanticAnalyzer {
           }
         }
       }
-      fbName = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -5842,16 +5863,17 @@ export class SemanticAnalyzer {
       const prog = this.symbolTables.globalScope.lookup(ctx.programName);
       return prog?.kind === "program" && has(prog.declaration.methods);
     }
-    const seen = new Set<string>();
-    let fbName = ctx.fbName;
-    while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
-      seen.add(fbName.toUpperCase());
-      const fb = this.symbolTables.globalScope.lookup(fbName);
-      if (fb?.kind !== "functionBlock") return false;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb =
+      ctx.fbName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       if (has(fb.declaration.methods) || has(fb.libraryMethods?.())) {
         return true;
       }
-      fbName = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -6403,14 +6425,12 @@ export class SemanticAnalyzer {
 
     const getAncestors = (fbName: string): Set<string> => {
       const ancestors = new Set<string>();
-      let current = fbMap.get(fbName.toUpperCase())?.extends;
-      const visited = new Set<string>();
-      while (current) {
-        const upper = current.toUpperCase();
-        if (visited.has(upper)) break;
-        visited.add(upper);
-        ancestors.add(upper);
-        current = fbMap.get(upper)?.extends;
+      const seen = new Set<FunctionBlockSymbol>();
+      let current = this.symbolTables.lookupFunctionBlock(fbName);
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        current = this.symbolTables.lookupFunctionBlockBase(current);
+        if (current !== undefined) ancestors.add(current.name.toUpperCase());
       }
       return ancestors;
     };
@@ -8165,12 +8185,10 @@ export class SemanticAnalyzer {
         ? this.symbolTables.globalScope.lookup(ctx.fbName)
         : undefined;
     if (own?.kind !== "functionBlock") return false;
-    const seen = new Set<string>([own.name.toUpperCase()]);
-    let name = own.declaration.extends;
-    while (name !== undefined && !seen.has(name.toUpperCase())) {
-      seen.add(name.toUpperCase());
-      const fb = this.symbolTables.globalScope.lookup(name);
-      if (fb?.kind !== "functionBlock") return false;
+    const seen = new Set<FunctionBlockSymbol>([own]);
+    let fb = this.symbolTables.lookupFunctionBlockBase(own);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       const members =
         fb.libraryName !== undefined
           ? [
@@ -8184,7 +8202,7 @@ export class SemanticAnalyzer {
               b.declarations.flatMap((d) => d.names),
             );
       if (members.some((m) => m.toUpperCase() === upper)) return true;
-      name = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -8197,12 +8215,14 @@ export class SemanticAnalyzer {
     upper: string,
     ctx: UndeclaredVarContext,
   ): boolean {
-    const seen = new Set<string>();
-    let name = ctx.fbName;
-    while (name !== undefined && !seen.has(name.toUpperCase())) {
-      seen.add(name.toUpperCase());
-      const fb = this.symbolTables.globalScope.lookup(name);
-      if (fb?.kind !== "functionBlock") return false;
+    const own =
+      ctx.fbName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = own;
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       if (fb.libraryName !== undefined) {
         const members = [
           ...fb.inputs,
@@ -8214,7 +8234,7 @@ export class SemanticAnalyzer {
         if (members.some((m) => m.name.toUpperCase() === upper)) return true;
         if (fb.libraryMethodNames === undefined) return true;
       }
-      name = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -8968,12 +8988,10 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
-    const visited = new Set<string>();
-    let base = own.declaration.extends;
-    while (base !== undefined && !visited.has(base.toUpperCase())) {
-      visited.add(base.toUpperCase());
-      const sym = this.symbolTables.globalScope.lookup(base);
-      if (sym?.kind !== "functionBlock") return;
+    const visited = new Set<FunctionBlockSymbol>([own]);
+    let sym = this.symbolTables.lookupFunctionBlockBase(own);
+    while (sym !== undefined && !visited.has(sym)) {
+      visited.add(sym);
       const block = sym.declaration.varBlocks.find((b) =>
         b.declarations.some((d) =>
           d.names.some((n) => n.toUpperCase() === upper),
@@ -9010,7 +9028,7 @@ export class SemanticAnalyzer {
         }
         return;
       }
-      base = sym.declaration.extends;
+      sym = this.symbolTables.lookupFunctionBlockBase(sym);
     }
   }
 
@@ -9023,8 +9041,6 @@ export class SemanticAnalyzer {
     if (ctx.fbName) {
       const fbSym = this.symbolTables.globalScope.lookup(ctx.fbName);
       if (fbSym?.kind === "functionBlock") {
-        let parentName = fbSym.declaration.extends;
-        const visited = new Set<string>();
         // A PROPERTY of the block or of a base, read or written bare
         if (
           fbSym.declaration.properties.some(
@@ -9033,34 +9049,34 @@ export class SemanticAnalyzer {
         ) {
           return true;
         }
-        while (parentName) {
-          const parentUpper = parentName.toUpperCase();
-          if (visited.has(parentUpper)) break;
-          visited.add(parentUpper);
-          const parentScope = this.symbolTables.getFBScope(parentName);
+        const visited = new Set<FunctionBlockSymbol>();
+        let current: FunctionBlockSymbol | undefined = fbSym;
+        while (current !== undefined && !visited.has(current)) {
+          visited.add(current);
+          const parent = this.symbolTables.lookupFunctionBlockBase(current);
+          if (parent === undefined) break;
+          const parentScope = this.symbolTables.getFBScope(parent.name);
           if (parentScope?.lookupLocal(upper)) return true;
-          const parentSym = this.symbolTables.globalScope.lookup(parentUpper);
-          if (parentSym?.kind !== "functionBlock") break;
           // A library block has no scope: its members are the symbol's lists
           if (
-            parentSym.libraryName !== undefined &&
+            parent.libraryName !== undefined &&
             [
-              ...parentSym.inputs,
-              ...parentSym.outputs,
-              ...parentSym.inouts,
-              ...parentSym.locals,
+              ...parent.inputs,
+              ...parent.outputs,
+              ...parent.inouts,
+              ...parent.locals,
             ].some((v) => v.name.toUpperCase() === upper)
           ) {
             return true;
           }
           if (
-            parentSym.declaration.properties.some(
+            parent.declaration.properties.some(
               (p) => p.name.toUpperCase() === upper,
             )
           ) {
             return true;
           }
-          parentName = parentSym.declaration.extends;
+          current = parent;
         }
       }
     }
@@ -10128,11 +10144,13 @@ export class SemanticAnalyzer {
       typeName = testMemberOf(this.symbolTables, fb.name, field)?.type;
     }
     const upper = method.toUpperCase();
-    const seen = new Set<string>();
-    while (typeName !== undefined && !seen.has(typeName.toUpperCase())) {
-      seen.add(typeName.toUpperCase());
-      const fb = this.symbolTables.lookupFunctionBlock(typeName);
-      if (fb === undefined) return;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb =
+      typeName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(typeName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       const library = fb.libraryName !== undefined;
       const methods = library ? fb.libraryMethods?.() : fb.declaration.methods;
       // An archive without method lists: the method is not known here
@@ -10149,7 +10167,7 @@ export class SemanticAnalyzer {
         }
         return;
       }
-      typeName = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
   }
 
@@ -10718,12 +10736,10 @@ function testMemberOf(
     }
   | undefined {
   const upper = member.toUpperCase();
-  const seen = new Set<string>();
-  let current: string | undefined = fbName;
-  while (current !== undefined && !seen.has(current.toUpperCase())) {
-    seen.add(current.toUpperCase());
-    const fb = tables.lookupFunctionBlock(current);
-    if (fb === undefined) return undefined;
+  const seen = new Set<FunctionBlockSymbol>();
+  let fb = tables.lookupFunctionBlock(fbName);
+  while (fb !== undefined && !seen.has(fb)) {
+    seen.add(fb);
     const named = (v: { name: string }): boolean =>
       v.name.toUpperCase() === upper;
     const kinds = {
@@ -10772,7 +10788,7 @@ function testMemberOf(
         ...(fb.libraryName !== undefined ? { library: true } : {}),
       };
     }
-    current = fb.declaration.extends;
+    fb = tables.lookupFunctionBlockBase(fb);
   }
   return undefined;
 }

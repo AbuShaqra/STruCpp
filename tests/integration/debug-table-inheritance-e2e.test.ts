@@ -13,6 +13,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
+import { compileStlib } from "../../src/library/library-compiler.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { hasGpp, CXX_STD } from "./test-helpers.js";
 
@@ -144,5 +145,91 @@ describe.skipIf(!hasGpp)("RETAIN of a derived FB — g++ e2e", () => {
       { encoding: "utf-8" },
     );
     expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+  });
+
+  it("qualifies a hidden member of a renamed library base by its C++ name", () => {
+    const abs = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK ABS
+VAR_INPUT F0 : INT; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "abs.st",
+        },
+      ],
+      { name: "lib_abs", version: "1.0.0", namespace: "lib_abs" },
+    );
+    expect(abs.success).toBe(true);
+    const d3 = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK FB_D3 EXTENDS ABS
+END_FUNCTION_BLOCK`,
+          fileName: "d3.st",
+        },
+      ],
+      {
+        name: "lib_n3",
+        version: "1.0.0",
+        namespace: "lib_n3",
+        dependencies: [abs.archive],
+      },
+    );
+    expect(d3.success).toBe(true);
+    const dir = fs.mkdtempSync(path.join(tempDir, "renamed-"));
+    fs.mkdirSync(path.join(dir, "lib_abs"));
+    fs.mkdirSync(path.join(dir, "lib_n3"));
+    fs.writeFileSync(
+      path.join(dir, "lib_abs", "lib_abs.stlib"),
+      JSON.stringify(abs.archive),
+    );
+    fs.writeFileSync(
+      path.join(dir, "lib_n3", "lib_n3.stlib"),
+      JSON.stringify(d3.archive),
+    );
+    const source = `FUNCTION_BLOCK FB_U EXTENDS FB_D3
+VAR_INPUT F0 : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR u : FB_U; END_VAR
+  u();
+END_PROGRAM
+CONFIGURATION Config0
+  RESOURCE Res0 ON PLC
+    TASK task0(INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH task0 : Main;
+  END_RESOURCE
+END_CONFIGURATION
+`;
+    const result = compile(source, {
+      headerFileName: "generated.hpp",
+      libraries: [
+        ...discoverStlibs(path.join(dir, "lib_abs")),
+        ...discoverStlibs(path.join(dir, "lib_n3")),
+        ...discoverStlibs("libs"),
+      ],
+    });
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.debugTableCpp).toContain("ABS__L::F0");
+    fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);
+    fs.writeFileSync(
+      path.join(dir, "generated_debug.cpp"),
+      result.debugTableCpp!,
+    );
+    fs.writeFileSync(
+      path.join(dir, "main.cpp"),
+      `#include "generated.hpp"\nstrucpp::Configuration_CONFIG0 g_config;\nint main() { return 0; }\n`,
+    );
+    const sources = (result.cppFiles ?? []).map((f) => {
+      const fp = path.join(dir, f.name);
+      fs.writeFileSync(fp, f.content);
+      return `"${fp}"`;
+    });
+    execSync(
+      `g++ -std=${CXX_STD} -I"${RUNTIME_INCLUDE}" -I"${dir}" -o "${path.join(dir, "dbg")}" ` +
+        `"${path.join(dir, "main.cpp")}" ` +
+        `"${path.join(dir, "generated_debug.cpp")}" ${sources.join(" ")}`,
+      { encoding: "utf-8" },
+    );
   });
 });

@@ -610,10 +610,22 @@ export interface BoundOptions {
   hiddenConstantIsError?: boolean;
   /** Upper-cased names of the libraries' C++ constants (an archive's `globalConstants`). */
   libraryConstantNames?: ReadonlySet<string>;
-  /** A library FUNCTION_BLOCK's member names and base, by upper-case name. */
+  /**
+   * A library FUNCTION_BLOCK's member names, base and declaring library, by
+   * upper-case name; `fromLibrary` is the library naming the block whose base
+   * is asked for.
+   */
   libraryBase?: (
     upper: string,
-  ) => { members: readonly string[]; extends?: string } | undefined;
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) =>
+    | {
+        members: readonly string[];
+        extends?: string;
+        library?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -629,6 +641,8 @@ function inheritedNames(
   const blocks: VarBlock[][] = [];
   const names: string[] = [];
   const seen = new Set<string>();
+  let library: string | undefined;
+  let ownerBlock: string | undefined;
   let current = base?.toUpperCase();
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
@@ -636,12 +650,16 @@ function inheritedNames(
     const own = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
     if (own !== undefined) {
       blocks.unshift(own.varBlocks);
+      library = undefined;
+      ownerBlock = undefined;
       current = own.extends?.toUpperCase();
       continue;
     }
-    const lib = libraryBase?.(upper);
+    const lib = libraryBase?.(upper, library, ownerBlock);
     if (lib === undefined) break;
     for (const m of lib.members) names.push(m.toUpperCase());
+    library = lib.library;
+    ownerBlock = upper;
     current = lib.extends?.toUpperCase();
   }
   return { blocks: blocks.flat(), names };

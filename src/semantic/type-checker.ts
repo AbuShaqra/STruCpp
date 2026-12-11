@@ -2377,14 +2377,12 @@ export class TypeChecker {
     fieldName: string,
   ): TypeReference | undefined {
     const fu = fieldName.toUpperCase();
-    const seen = new Set<string>();
-    let fb = this.symbolTables.lookupFunctionBlock(typeName);
-    while (
-      fb !== undefined &&
-      fb.libraryName !== undefined &&
-      !seen.has(fb.name.toUpperCase())
-    ) {
-      seen.add(fb.name.toUpperCase());
+    const first = this.symbolTables.lookupFunctionBlock(typeName);
+    if (first === undefined || first.libraryName === undefined) {
+      return undefined;
+    }
+    for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
+      if (fb.libraryName === undefined) break;
       for (const m of [
         ...fb.inputs,
         ...fb.outputs,
@@ -2395,11 +2393,6 @@ export class TypeChecker {
           return m.declaration?.type as TypeReference | undefined;
         }
       }
-      const base = fb.declaration.extends;
-      fb =
-        base === undefined
-          ? undefined
-          : this.symbolTables.lookupFunctionBlock(base);
     }
     return undefined;
   }
@@ -2415,12 +2408,12 @@ export class TypeChecker {
     // A library block's members and properties, then those of its bases
     // (also of the library block a block declared here extends).
     const fu = fieldName.toUpperCase();
-    const seen = new Set<string>();
+    const seen = new Set<FunctionBlockSymbol>();
     let fb = this.symbolTables.lookupFunctionBlock(
       (this.ast && undeclaredFbAncestor(typeName, this.ast)) ?? typeName,
     );
-    while (fb !== undefined && !seen.has(fb.name.toUpperCase())) {
-      seen.add(fb.name.toUpperCase());
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       for (const m of [
         ...fb.inputs,
         ...fb.outputs,
@@ -2436,11 +2429,9 @@ export class TypeChecker {
       if (prop !== undefined && fb.libraryName !== undefined) {
         return prop.type.name;
       }
-      const base =
-        fb.libraryName !== undefined ? fb.declaration.extends : undefined;
       fb =
-        base !== undefined
-          ? this.symbolTables.lookupFunctionBlock(base)
+        fb.libraryName !== undefined
+          ? this.symbolTables.lookupFunctionBlockBase(fb)
           : undefined;
     }
     // Dependency struct types: their member types are carried on the registered
@@ -2545,10 +2536,40 @@ export class TypeChecker {
     member: string,
   ): { name: string; kind: MemberKind; access?: VarAccess } | undefined {
     const upper = member.toUpperCase();
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = typeName.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
+    let library: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (library !== undefined) {
+        if (seenLibraries.has(library)) return undefined;
+        seenLibraries.add(library);
+        if (library.libraryName === undefined) return undefined;
+        const named = (v: { name: string }): boolean =>
+          v.name.toUpperCase() === upper;
+        if (library.inputs.some(named)) {
+          return { name: library.name, kind: "input" };
+        }
+        if (library.outputs.some(named)) {
+          return { name: library.name, kind: "output" };
+        }
+        if (library.inouts.some(named)) {
+          return { name: library.name, kind: "inout" };
+        }
+        const local = library.locals.find(named);
+        if (local !== undefined) {
+          return local.access !== undefined
+            ? { name: library.name, kind: "internal", access: local.access }
+            : { name: library.name, kind: "internal" };
+        }
+        if ((library.temps ?? []).some(named)) {
+          return { name: library.name, kind: "internal" };
+        }
+        library = this.symbolTables.lookupFunctionBlockBase(library);
+        continue;
+      }
+      if (current === undefined || seenNames.has(current)) return undefined;
+      seenNames.add(current);
       const name: string = current;
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
@@ -2571,41 +2592,20 @@ export class TypeChecker {
       }
       const lib = this.symbolTables.lookupFunctionBlock(name);
       if (lib?.libraryName === undefined) return undefined;
-      const named = (v: { name: string }): boolean =>
-        v.name.toUpperCase() === upper;
-      if (lib.inputs.some(named)) return { name: lib.name, kind: "input" };
-      if (lib.outputs.some(named)) return { name: lib.name, kind: "output" };
-      if (lib.inouts.some(named)) return { name: lib.name, kind: "inout" };
-      const local = lib.locals.find(named);
-      if (local !== undefined) {
-        return local.access !== undefined
-          ? { name: lib.name, kind: "internal", access: local.access }
-          : { name: lib.name, kind: "internal" };
-      }
-      if ((lib.temps ?? []).some(named)) {
-        return { name: lib.name, kind: "internal" };
-      }
-      current = lib.declaration.extends?.toUpperCase();
+      library = lib;
+      current = undefined;
     }
-    return undefined;
   }
 
   /** The function block `name` and the blocks it EXTENDS, upper case. */
   private fbLineage(name: string): Set<string> {
-    const out = new Set<string>();
-    let current: string | undefined = name.toUpperCase();
-    while (current !== undefined && !out.has(current)) {
-      out.add(current);
-      const upper: string = current;
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
-      current =
-        fb !== undefined
-          ? fb.extends?.toUpperCase()
-          : this.symbolTables
-              .lookupFunctionBlock(upper)
-              ?.declaration.extends?.toUpperCase();
+    const out = new Set<string>([name.toUpperCase()]);
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(name);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      out.add(fb.name.toUpperCase());
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return out;
   }
@@ -2625,23 +2625,37 @@ export class TypeChecker {
     context: string | undefined,
   ): void {
     const upper = member.toUpperCase();
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = typeName.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const name: string = current;
-      const local = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
-      const libFb =
-        local === undefined
-          ? this.symbolTables.lookupFunctionBlock(name)
-          : undefined;
-      const fb =
-        local ??
-        (libFb?.libraryName !== undefined ? libFb.declaration : undefined);
-      if (fb === undefined) return;
-      const library = local === undefined;
+    let librarySymbol: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (librarySymbol !== undefined) {
+        if (seenLibraries.has(librarySymbol)) return;
+        seenLibraries.add(librarySymbol);
+        if (librarySymbol.libraryName === undefined) return;
+      } else if (current === undefined || seenNames.has(current)) {
+        return;
+      } else {
+        seenNames.add(current);
+      }
+      let fb: FunctionBlockDeclaration;
+      const library = librarySymbol !== undefined;
+      if (librarySymbol !== undefined) {
+        fb = librarySymbol.declaration;
+      } else {
+        const local = this.ast?.functionBlocks.find(
+          (f) => f.name.toUpperCase() === current,
+        );
+        if (local !== undefined) {
+          fb = local;
+        } else {
+          const lib = this.symbolTables.lookupFunctionBlock(current!);
+          if (lib?.libraryName === undefined) return;
+          librarySymbol = lib;
+          continue;
+        }
+      }
       const prop = fb.properties.find((p) => p.name.toUpperCase() === upper);
       if (prop !== undefined) {
         if (prop.visibility === "PUBLIC") return;
@@ -2669,6 +2683,11 @@ export class TypeChecker {
           span.file,
         );
         return;
+      }
+      if (librarySymbol !== undefined) {
+        librarySymbol =
+          this.symbolTables.lookupFunctionBlockBase(librarySymbol);
+        continue;
       }
       current = fb.extends?.toUpperCase();
     }
@@ -3521,28 +3540,46 @@ export class TypeChecker {
    * block of which has a method, action or property named `memberUpper`.
    */
   private isClosedFunctionBlock(upper: string, memberUpper: string): boolean {
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = upper;
-    while (current !== undefined) {
-      if (seen.has(current)) return false;
-      seen.add(current);
+    let library: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (library !== undefined) {
+        if (seenLibraries.has(library)) return false;
+        seenLibraries.add(library);
+        // A library block whose archive lists all its members.
+        if (library.libraryMethodNames === undefined) return false;
+        if (
+          library.libraryMethodNames.some(
+            (m) => m.toUpperCase() === memberUpper,
+          ) ||
+          library.declaration.properties.some(
+            (p) => p.name.toUpperCase() === memberUpper,
+          )
+        ) {
+          return false;
+        }
+        if (library.declaration.extends === undefined) return true;
+        const next = this.symbolTables.lookupFunctionBlockBase(library);
+        if (next === undefined) return false;
+        library = next;
+        continue;
+      }
+      if (current === undefined) return true;
+      if (seenNames.has(current)) return false;
+      seenNames.add(current);
       const name: string = current;
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
       );
       const named = (n: { name: string }): boolean =>
         n.name.toUpperCase() === memberUpper;
-      if (!fb) {
-        // A library block whose archive lists all its members.
+      if (fb === undefined) {
         const lib = this.symbolTables.lookupFunctionBlock(name);
-        if (lib?.libraryMethodNames === undefined) return false;
-        if (
-          lib.libraryMethodNames.some((m) => m.toUpperCase() === memberUpper) ||
-          lib.declaration.properties.some(named)
-        ) {
-          return false;
-        }
-        current = lib.declaration.extends?.toUpperCase();
+        if (lib?.libraryName === undefined) return false;
+        library = lib;
+        current = undefined;
         continue;
       }
       if (
@@ -3554,7 +3591,6 @@ export class TypeChecker {
       }
       current = fb.extends?.toUpperCase();
     }
-    return true;
   }
 
   /**
@@ -9304,17 +9340,19 @@ export class TypeChecker {
     methodName: string,
   ): MethodDeclaration | undefined {
     const upper = methodName.toUpperCase();
-    const seen = new Set<string>();
-    let current = typeName;
-    while (current !== undefined && !seen.has(current.toUpperCase())) {
-      seen.add(current.toUpperCase());
-      const fb = this.symbolTables.lookupFunctionBlock(current);
-      if (fb?.libraryName === undefined) return undefined;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb =
+      typeName === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(typeName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (fb.libraryName === undefined) return undefined;
       const found = fb.declaration.methods.find(
         (m) => m.name.toUpperCase() === upper,
       );
       if (found) return found;
-      current = fb.declaration.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return undefined;
   }
@@ -9496,16 +9534,18 @@ export class TypeChecker {
     }
     if (this.resolveFieldTypeAnywhere(upper, methodName) !== undefined) return;
     const methodUpper = methodName.toUpperCase();
-    const seen = new Set<string>();
-    let current: string | undefined = upper;
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const lib = this.symbolTables.lookupFunctionBlock(current);
-      if (lib?.libraryMethodNames === undefined) return;
+    const seen = new Set<FunctionBlockSymbol>();
+    let lib = this.symbolTables.lookupFunctionBlock(upper);
+    if (lib === undefined) return;
+    while (lib !== undefined && !seen.has(lib)) {
+      seen.add(lib);
+      if (lib.libraryMethodNames === undefined) return;
       if (lib.libraryMethodNames.some((m) => m.toUpperCase() === methodUpper)) {
         return;
       }
-      current = lib.declaration.extends?.toUpperCase();
+      if (lib.declaration.extends === undefined) break;
+      lib = this.symbolTables.lookupFunctionBlockBase(lib);
+      if (lib === undefined) return;
     }
     const owner = this.symbolTables.lookupFunctionBlock(upper)?.name ?? upper;
     this.addError(
@@ -10067,10 +10107,25 @@ export class TypeChecker {
    */
   private libraryChainHasMethod(typeName: string, method: string): boolean {
     const upper = method.toUpperCase();
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = typeName.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
+    let library: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (library !== undefined) {
+        if (seenLibraries.has(library)) return false;
+        seenLibraries.add(library);
+        if (library.libraryName === undefined) return false;
+        const names =
+          library.libraryMethodNames ??
+          library.libraryMethods?.()?.map((m) => m.name) ??
+          [];
+        if (names.some((n) => n.toUpperCase() === upper)) return true;
+        library = this.symbolTables.lookupFunctionBlockBase(library);
+        continue;
+      }
+      if (current === undefined || seenNames.has(current)) return false;
+      seenNames.add(current);
       const name: string = current;
       const own = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
@@ -10081,14 +10136,9 @@ export class TypeChecker {
       }
       const sym = this.symbolTables.lookupFunctionBlock(name);
       if (sym?.libraryName === undefined) return false;
-      const names =
-        sym.libraryMethodNames ??
-        sym.libraryMethods?.()?.map((m) => m.name) ??
-        [];
-      if (names.some((n) => n.toUpperCase() === upper)) return true;
-      current = sym.declaration.extends?.toUpperCase();
+      library = sym;
+      current = undefined;
     }
-    return false;
   }
 
   /** The declaration of METHOD `method` of a library FB on the chain of `typeName`, when its archive lists it. */
@@ -10097,10 +10147,30 @@ export class TypeChecker {
     method: string,
   ): MethodDeclaration | undefined {
     const upper = method.toUpperCase();
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = typeName.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
+    let library: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (library !== undefined) {
+        if (seenLibraries.has(library)) return undefined;
+        seenLibraries.add(library);
+        if (library.libraryName === undefined) return undefined;
+        const methods = library.libraryMethods?.();
+        const found = methods?.find((m) => m.name.toUpperCase() === upper);
+        if (found !== undefined) return found;
+        // Listed by name only (no signature): this FB declares it, unresolved
+        if (
+          library.libraryMethodNames?.some((n) => n.toUpperCase() === upper) ===
+          true
+        ) {
+          return undefined;
+        }
+        library = this.symbolTables.lookupFunctionBlockBase(library);
+        continue;
+      }
+      if (current === undefined || seenNames.has(current)) return undefined;
+      seenNames.add(current);
       const name: string = current;
       const own = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
@@ -10111,18 +10181,9 @@ export class TypeChecker {
       }
       const sym = this.symbolTables.lookupFunctionBlock(name);
       if (sym?.libraryName === undefined) return undefined;
-      const methods = sym.libraryMethods?.();
-      const found = methods?.find((m) => m.name.toUpperCase() === upper);
-      if (found !== undefined) return found;
-      // Listed by name only (no signature): this FB declares it, unresolved
-      if (
-        sym.libraryMethodNames?.some((n) => n.toUpperCase() === upper) === true
-      ) {
-        return undefined;
-      }
-      current = sym.declaration.extends?.toUpperCase();
+      library = sym;
+      current = undefined;
     }
-    return undefined;
   }
 
   /** `a.b[...].c^` as written, for messages. */
@@ -10313,13 +10374,14 @@ export class TypeChecker {
 
   /** `dest` points at FB `pointee` or a base of it, for `__QUERYPOINTER`. */
   private pointerPointeeReaches(pointee: string, implementer: string): boolean {
-    let current: string | undefined = implementer.toUpperCase();
     const want = this.aliasBase(pointee).toUpperCase();
-    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
-      if (current === want) return true;
-      current = this.symbolTables
-        .lookupFunctionBlock(current)
-        ?.declaration.extends?.toUpperCase();
+    if (implementer.toUpperCase() === want) return true;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(implementer.toUpperCase());
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (fb.name.toUpperCase() === want) return true;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -11435,9 +11497,24 @@ export class TypeChecker {
           ? (type as EnumType).name
           : undefined;
       },
-      functionBlock: (upper) => {
-        const sym = this.symbolTables.lookupFunctionBlock(upper);
-        if (sym === undefined || !global.definedByLibrary(upper)) {
+      functionBlock: (upper, fromLibrary, fromBlock) => {
+        let sym: FunctionBlockSymbol | undefined;
+        if (fromLibrary !== undefined && fromBlock !== undefined) {
+          const from = this.symbolTables.lookupLibraryFunctionBlock(
+            fromLibrary,
+            fromBlock,
+          );
+          sym =
+            from === undefined
+              ? undefined
+              : this.symbolTables.lookupFunctionBlockBase(from);
+        }
+        sym ??=
+          fromLibrary === undefined
+            ? undefined
+            : this.symbolTables.lookupLibraryFunctionBlock(fromLibrary, upper);
+        sym ??= this.symbolTables.lookupFunctionBlock(upper);
+        if (sym === undefined || sym.libraryName === undefined) {
           return undefined;
         }
         const declarations = [
@@ -11452,6 +11529,7 @@ export class TypeChecker {
           ...(sym.declaration.extends !== undefined
             ? { extends: sym.declaration.extends }
             : {}),
+          library: sym.libraryName,
         };
       },
     };
@@ -16166,23 +16244,19 @@ export class TypeChecker {
   /** Whether a library FB, or a library base of it, declares the PROPERTY `name`. */
   private libraryFbHasProperty(fbName: string, name: string): boolean {
     const upper = name.toUpperCase();
-    const seen = new Set<string>();
+    const seen = new Set<FunctionBlockSymbol>();
     let fb = this.symbolTables.lookupFunctionBlock(
       (this.ast && undeclaredFbAncestor(fbName, this.ast)) ?? fbName,
     );
-    while (fb !== undefined && !seen.has(fb.name.toUpperCase())) {
-      seen.add(fb.name.toUpperCase());
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       if (fb.libraryName === undefined) return false;
       if (
         fb.declaration.properties.some((p) => p.name.toUpperCase() === upper)
       ) {
         return true;
       }
-      const base = fb.declaration.extends;
-      fb =
-        base !== undefined
-          ? this.symbolTables.lookupFunctionBlock(base)
-          : undefined;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -17437,17 +17511,14 @@ export class TypeChecker {
 
   /** Library block `fbName`, or a library base it extends, records that it implements `target` or an interface extending it. */
   private libraryFbImplements(fbName: string, target: string): boolean {
-    let current: string | undefined = fbName;
-    const seen = new Set<string>();
-    while (current !== undefined && !seen.has(current.toUpperCase())) {
-      seen.add(current.toUpperCase());
-      const decl: FunctionBlockDeclaration | undefined =
-        this.symbolTables.lookupFunctionBlock(current)?.declaration;
-      if (decl === undefined) return false;
-      for (const itf of decl.implements ?? []) {
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(fbName);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      for (const itf of fb.declaration.implements ?? []) {
         if (this.interfaceExtends(itf, target) === true) return true;
       }
-      current = decl.extends;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -18145,12 +18216,14 @@ export class TypeChecker {
   /** FB type `derivedName` derives from FB type `baseName` through EXTENDS (TwinCAT). */
   private fbReferenceDerived(targetBase: string, sourceBase: string): boolean {
     const want = this.aliasBase(targetBase).toUpperCase();
-    let name: string | undefined = this.aliasBase(sourceBase).toUpperCase();
-    for (let depth = 0; depth < 32 && name !== undefined; depth++) {
-      if (name === want) return true;
-      name = this.symbolTables
-        .lookupFunctionBlock(name)
-        ?.declaration.extends?.toUpperCase();
+    const source = this.aliasBase(sourceBase).toUpperCase();
+    if (source === want) return true;
+    const seen = new Set<FunctionBlockSymbol>();
+    let fb = this.symbolTables.lookupFunctionBlock(source);
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      if (fb.name.toUpperCase() === want) return true;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return false;
   }
@@ -18936,7 +19009,14 @@ export class TypeChecker {
       );
       if (!fb) {
         const lib = this.symbolTables.lookupFunctionBlock(owner);
-        return lib?.inouts.some((m) => m.name.toUpperCase() === upper) ?? false;
+        if (lib === undefined || lib.libraryName === undefined) return false;
+        for (const symbol of this.symbolTables.libraryFunctionBlockChain(lib)) {
+          if (symbol.libraryName === undefined) break;
+          if (symbol.inouts.some((m) => m.name.toUpperCase() === upper)) {
+            return true;
+          }
+        }
+        return false;
       }
       for (const block of fb.varBlocks) {
         for (const decl of block.declarations) {
@@ -23263,12 +23343,16 @@ export class TypeChecker {
   /** The inputs and in/outs of library block `name` and its library bases, bases first. */
   private libraryFbInputs(name: string | undefined): CallInput[] | undefined {
     const blocks: FunctionBlockSymbol[] = [];
-    let current = name;
-    for (let depth = 0; current !== undefined && depth < 32; depth++) {
-      const fb = this.symbolTables.lookupFunctionBlock(current);
-      if (!fb || fb.libraryName === undefined) break;
+    const first =
+      name === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(name);
+    if (first === undefined || first.libraryName === undefined) {
+      return undefined;
+    }
+    for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
+      if (fb.libraryName === undefined) break;
       blocks.unshift(fb);
-      current = fb.declaration.extends?.toUpperCase();
     }
     if (blocks.length === 0) return undefined;
     return blocks.flatMap((libraryFb) =>
@@ -23479,33 +23563,38 @@ export class TypeChecker {
     methodName: string,
   ): { method: MethodDeclaration; recorded: boolean } | undefined {
     const upper = methodName.toUpperCase();
-    const seen = new Set<string>();
     let method: MethodDeclaration | undefined;
     let recorded = false;
+    // A block of this compile that does not declare it: its base's.
+    const seenNames = new Set<string>();
     let current: string | undefined = typeName;
-    while (method === undefined && current !== undefined) {
-      if (seen.has(current.toUpperCase())) break;
-      seen.add(current.toUpperCase());
+    while (current !== undefined && !seenNames.has(current.toUpperCase())) {
+      seenNames.add(current.toUpperCase());
       const name: string = current.toUpperCase();
-      // A block of this compile that does not declare it: its base's.
       const own: FunctionBlockDeclaration | undefined =
         this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === name);
-      if (own !== undefined) {
-        if (own.methods.some((m) => m.name.toUpperCase() === upper)) {
-          return undefined;
-        }
-        current = own.extends;
-        continue;
+      if (own === undefined) break;
+      if (own.methods.some((m) => m.name.toUpperCase() === upper)) {
+        return undefined;
       }
-      const fb = this.symbolTables.lookupFunctionBlock(current);
-      if (fb?.libraryName === undefined) return undefined;
+      current = own.extends;
+    }
+    if (current === undefined) return undefined;
+    // A library block and its library bases, each resolved in its own library.
+    const first = this.symbolTables.lookupFunctionBlock(current);
+    if (first === undefined || first.libraryName === undefined)
+      return undefined;
+    for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
+      if (fb.libraryName === undefined) break;
       method = fb
         .libraryMethods?.()
         ?.find((m) => m.name.toUpperCase() === upper);
-      recorded =
-        fb.stringLengthsRecorded === true ||
-        fb.prototypeShapedMethods?.includes(upper) === true;
-      current = fb.declaration.extends;
+      if (method !== undefined) {
+        recorded =
+          fb.stringLengthsRecorded === true ||
+          fb.prototypeShapedMethods?.includes(upper) === true;
+        break;
+      }
     }
     return method === undefined ? undefined : { method, recorded };
   }
@@ -23608,11 +23697,12 @@ export class TypeChecker {
       );
     }
     // A library block, or the one a block declared here extends, and its bases.
-    let name: string | undefined =
-      (this.ast && undeclaredFbAncestor(typeName, this.ast)) ?? typeName;
-    for (let depth = 0; name !== undefined && depth < 32; depth++) {
-      const fb = this.symbolTables.lookupFunctionBlock(name);
-      if (!fb) return undefined;
+    let fb = this.symbolTables.lookupFunctionBlock(
+      (this.ast && undeclaredFbAncestor(typeName, this.ast)) ?? typeName,
+    );
+    const seen = new Set<FunctionBlockSymbol>();
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
       const member = [
         ...fb.inputs,
         ...fb.outputs,
@@ -23620,7 +23710,8 @@ export class TypeChecker {
         ...fb.locals,
       ].find((m) => m.name.toUpperCase() === upper)?.declaration;
       if (member !== undefined) return member;
-      name = fb.libraryName !== undefined ? fb.declaration.extends : undefined;
+      if (fb.libraryName === undefined) return undefined;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
     }
     return undefined;
   };
@@ -26158,33 +26249,46 @@ export class TypeChecker {
       b.blockType === "VAR_INPUT" ||
       b.blockType === "VAR_OUTPUT" ||
       b.blockType === "VAR_IN_OUT";
-    let current: string | undefined = typeName.toUpperCase();
     let found = false;
-    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+    // A block of this compile, through its AST bases.
+    const seenNames = new Set<string>();
+    let current: string | undefined = typeName.toUpperCase();
+    while (current !== undefined && !seenNames.has(current)) {
+      seenNames.add(current);
       const upper: string = current;
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === upper,
       );
-      if (fb) {
-        found = true;
-        for (const block of fb.varBlocks.filter(isParam)) {
-          for (const d of block.declarations) {
-            for (const n of d.names) names.add(n.toUpperCase());
-          }
+      if (fb === undefined) break;
+      found = true;
+      for (const block of fb.varBlocks.filter(isParam)) {
+        for (const d of block.declarations) {
+          for (const n of d.names) names.add(n.toUpperCase());
         }
-        current = fb.extends?.toUpperCase();
-        continue;
       }
-      const lib = this.symbolTables.lookupFunctionBlock(upper);
-      if (!lib) return found && current === undefined ? names : undefined;
+      current = fb.extends?.toUpperCase();
+    }
+    if (current === undefined) return found ? names : undefined;
+    // A library block and its library bases, each resolved in its own library.
+    let lib = this.symbolTables.lookupFunctionBlock(current);
+    if (lib === undefined || lib.libraryName === undefined) return undefined;
+    const seen = new Set<FunctionBlockSymbol>();
+    let complete = false;
+    while (lib !== undefined && !seen.has(lib)) {
+      seen.add(lib);
+      if (lib.libraryName === undefined) return undefined;
       found = true;
       for (const m of [...lib.inputs, ...lib.outputs, ...lib.inouts]) {
         names.add(m.name.toUpperCase());
       }
-      // A library block's base is a library block too (its manifest names it).
-      current = lib.declaration.extends?.toUpperCase();
+      if (lib.declaration.extends === undefined) {
+        complete = true;
+        break;
+      }
+      lib = this.symbolTables.lookupFunctionBlockBase(lib);
+      if (lib === undefined) return undefined;
     }
-    return found && current === undefined ? names : undefined;
+    return complete && found ? names : undefined;
   }
 
   /** Strict diagnostics already reported, so an expression visited twice reports once. */
@@ -26981,13 +27085,32 @@ export class TypeChecker {
    */
   private fbUnrelated(source: string, target: string): boolean {
     const goal = target.toUpperCase();
-    const seen = new Set<string>();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
     let current: string | undefined = source;
-    while (current !== undefined) {
+    let library: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (library !== undefined) {
+        if (seenLibraries.has(library)) return false;
+        seenLibraries.add(library);
+        if (library.name.toUpperCase() === goal) return false;
+        if (
+          library.libraryName === undefined ||
+          library.libraryMethodNames === undefined
+        ) {
+          return false;
+        }
+        if (library.declaration.extends === undefined) return true;
+        const next = this.symbolTables.lookupFunctionBlockBase(library);
+        if (next === undefined) return false;
+        library = next;
+        continue;
+      }
+      if (current === undefined) return true;
       const upper = current.toUpperCase();
       if (upper === goal) return false;
-      if (seen.has(upper)) return false;
-      seen.add(upper);
+      if (seenNames.has(upper)) return false;
+      seenNames.add(upper);
       const own = this.ast?.functionBlocks.some(
         (f) => f.name.toUpperCase() === upper,
       );
@@ -27002,9 +27125,10 @@ export class TypeChecker {
       ) {
         return false;
       }
-      current = lib.declaration.extends;
+      if (lib.name.toUpperCase() === goal) return false;
+      library = lib;
+      current = undefined;
     }
-    return true;
   }
 
   /** "STRUCT" or "ARRAY" when `name` (through aliases) is a STRUCT or named ARRAY type, here or in a library. */

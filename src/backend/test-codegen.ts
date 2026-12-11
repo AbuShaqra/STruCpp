@@ -26,6 +26,7 @@ import { libraryChunkTakesMockHooks } from "./library-mock-hooks.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CodeGenOptions } from "./codegen.js";
 import { buildEnumMemberMap } from "../semantic/type-utils.js";
+import type { SymbolTables } from "../semantic/symbol-table.js";
 import { programsReachedByName } from "../semantic/program-access.js";
 import { charLiteralUnits } from "../literal-utils.js";
 import { collectFileScopeGlobals } from "../project-model.js";
@@ -47,8 +48,12 @@ export class TestCodeGenerator extends CodeGenerator {
     { name: string; type: TypeReference }
   >();
 
-  constructor(pous: POUInfo[], options: Partial<CodeGenOptions> = {}) {
-    super(undefined, options);
+  constructor(
+    pous: POUInfo[],
+    options: Partial<CodeGenOptions> = {},
+    symbolTables?: SymbolTables,
+  ) {
+    super(symbolTables, options);
     this.fbInitEnabled = options.fbInit === true;
 
     this.pouMap = new Map<string, POUInfo>();

@@ -1407,6 +1407,9 @@ function runTestMode(options: CLIOptions): void {
   if (result.resolvedLibraries) {
     testMainOpts.libraryArchives = result.resolvedLibraries;
   }
+  if (result.symbolTables) {
+    testMainOpts.symbolTables = result.symbolTables;
+  }
   let testMainCpp: string;
   try {
     testMainCpp = generateTestMain(testFiles, testMainOpts);

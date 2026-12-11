@@ -64,12 +64,22 @@ export interface PouOperatorOptions {
   /** Whether a library declares a FUNCTION, FB, TYPE or global of the upper-case name. */
   declaredByLibrary: (nameUpper: string) => boolean;
   /**
-   * A library FB's member names (variables, methods), upper-case, and the FB
-   * it EXTENDS; undefined when no library declares the FB.
+   * A library FB's member names (variables, methods), upper-case, the FB it
+   * EXTENDS, and the library that declares it; undefined when no library
+   * declares the FB. `fromLibrary` is the library declaring the block whose
+   * base is asked for, so a base is found in the library its archive records.
    */
   libraryFB?: (
     nameUpper: string,
-  ) => { members: readonly string[]; extends?: string } | undefined;
+    fromLibrary?: string,
+    fromBlock?: string,
+  ) =>
+    | {
+        members: readonly string[];
+        extends?: string;
+        library?: string;
+      }
+    | undefined;
 }
 
 /**
@@ -395,6 +405,8 @@ export function lowerPouOperators(
     const out = new Set<string>();
     const seen = new Set<string>();
     let next: string | undefined = owner.name;
+    let library: string | undefined;
+    let ownerBlock: string | undefined;
     while (next !== undefined && !seen.has(next.toUpperCase())) {
       const upper = next.toUpperCase();
       seen.add(upper);
@@ -411,11 +423,15 @@ export function lowerPouOperators(
           current.kind === "FunctionBlockDeclaration"
             ? current.extends
             : undefined;
+        library = undefined;
+        ownerBlock = undefined;
         continue;
       }
-      const lib = opts.libraryFB?.(upper);
+      const lib = opts.libraryFB?.(upper, library, ownerBlock);
       for (const n of lib?.members ?? []) out.add(n.toUpperCase());
       next = lib?.extends;
+      library = lib?.library;
+      ownerBlock = upper;
     }
     return out;
   };

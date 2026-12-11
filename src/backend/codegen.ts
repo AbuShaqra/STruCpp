@@ -53,7 +53,10 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
-import type { SymbolTables } from "../semantic/symbol-table.js";
+import type {
+  FunctionBlockSymbol,
+  SymbolTables,
+} from "../semantic/symbol-table.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
 import {
   StdFunctionRegistry,
@@ -1351,6 +1354,16 @@ export class CodeGenerator {
   /** Extended type metadata for library FB fields (array dims, reference kind) */
   private libraryFBFieldTypeRefs: Map<string, LibraryFieldShape> = new Map();
 
+  /** `LIBRARY:FB` (upper case): a library block's own inputs, in-outs and field shapes, shadowed names included. */
+  private libraryFbInputsByLibrary = new Map<string, string[]>();
+  private libraryFbInoutsByLibrary = new Map<string, Set<string>>();
+  private libraryFbInoutsOrderByLibrary = new Map<string, string[]>();
+  private libraryFbFieldTypesByLibrary = new Map<string, string>();
+  private libraryFbFieldRefsByLibrary = new Map<string, LibraryFieldShape>();
+  private libraryLegacyInOutsByLibrary = new Set<string>();
+  /** A library block's positional parameters, inherited ones first, as the checker matches them. */
+  private libraryFbPositional = new Map<string, string[]>();
+
   /** Set of known program type names (upper case) for program invocation detection */
   protected knownProgramTypes: Set<string> = new Set();
 
@@ -2468,6 +2481,7 @@ export class CodeGenerator {
    * FB invocations from regular function calls. Private — use registerLibraryArchives().
    */
   private registerLibraryFBTypes(
+    library: string,
     fbs: Array<{
       name: string;
       inputNames: string[];
@@ -2478,37 +2492,45 @@ export class CodeGenerator {
   ): void {
     for (const fb of fbs) {
       const fbUpper = fb.name.toUpperCase();
+      const key = `${library.toUpperCase()}:${fbUpper}`;
+      const inputNames = fb.inputNames.map((n) => n.toUpperCase());
+      const inoutNames = fb.inoutNames.map((n) => n.toUpperCase());
+      const first = !this.knownFBTypes.has(fbUpper);
       this.knownFBTypes.add(fbUpper);
-      if (fb.inoutNames.length > 0 && !fb.inoutByReference) {
-        this.legacyInOutFBs.add(fbUpper);
+      // A bare name is the first loaded library's block, as in the symbols.
+      if (inoutNames.length > 0 && !fb.inoutByReference) {
+        if (first) this.legacyInOutFBs.add(fbUpper);
+        this.libraryLegacyInOutsByLibrary.add(key);
       }
-      if (fb.inputNames.length > 0) {
-        this.fbInputParams.set(
-          fbUpper,
-          fb.inputNames.map((n) => n.toUpperCase()),
-        );
+      if (inputNames.length > 0) {
+        if (!this.fbInputParams.has(fbUpper)) {
+          this.fbInputParams.set(fbUpper, inputNames);
+        }
+        this.libraryFbInputsByLibrary.set(key, inputNames);
       }
-      if (fb.inoutNames.length > 0) {
-        this.fbInoutParams.set(
-          fbUpper,
-          new Set(fb.inoutNames.map((n) => n.toUpperCase())),
-        );
+      if (inoutNames.length > 0) {
+        if (!this.fbInoutParams.has(fbUpper)) {
+          this.fbInoutParams.set(fbUpper, new Set(inoutNames));
+        }
+        this.libraryFbInoutsByLibrary.set(key, new Set(inoutNames));
+        this.libraryFbInoutsOrderByLibrary.set(key, inoutNames);
       }
       for (const f of fb.fields) {
-        this.libraryFBFieldTypes.set(
-          `${fbUpper}.${f.name.toUpperCase()}`,
-          f.type,
-        );
-        // Store array metadata for inline array type reconstruction
+        const field = f.name.toUpperCase();
+        const fieldKey = `${fbUpper}.${field}`;
+        const ref: LibraryFieldShape = {};
+        if (f.arrayDimensions) ref.arrayDimensions = f.arrayDimensions;
+        if (f.elementTypeName) ref.elementTypeName = f.elementTypeName;
+        if (f.referenceKind) ref.referenceKind = f.referenceKind;
+        this.libraryFbFieldTypesByLibrary.set(`${key}.${field}`, f.type);
         if (f.arrayDimensions || f.elementTypeName || f.referenceKind) {
-          const ref: LibraryFieldShape = {};
-          if (f.arrayDimensions) ref.arrayDimensions = f.arrayDimensions;
-          if (f.elementTypeName) ref.elementTypeName = f.elementTypeName;
-          if (f.referenceKind) ref.referenceKind = f.referenceKind;
-          this.libraryFBFieldTypeRefs.set(
-            `${fbUpper}.${f.name.toUpperCase()}`,
-            ref,
-          );
+          this.libraryFbFieldRefsByLibrary.set(`${key}.${field}`, ref);
+        }
+        if (!this.libraryFBFieldTypes.has(fieldKey)) {
+          this.libraryFBFieldTypes.set(fieldKey, f.type);
+          if (f.arrayDimensions || f.elementTypeName || f.referenceKind) {
+            this.libraryFBFieldTypeRefs.set(fieldKey, ref);
+          }
         }
       }
     }
@@ -2693,7 +2715,8 @@ export class CodeGenerator {
         if (
           Array.isArray(fb.locals) &&
           Array.isArray(fb.methods) &&
-          Array.isArray(fb.properties)
+          Array.isArray(fb.properties) &&
+          !this.libraryFBMembers.has(fb.name.toUpperCase())
         ) {
           this.libraryFBMembers.set(
             fb.name.toUpperCase(),
@@ -2711,62 +2734,77 @@ export class CodeGenerator {
           );
         }
         for (const v of fb.locals ?? []) {
-          this.libraryFBLocalTypes.set(
-            `${fb.name.toUpperCase()}.${v.name.toUpperCase()}`,
-            v.type,
-          );
+          const local = `${fb.name.toUpperCase()}.${v.name.toUpperCase()}`;
+          if (!this.libraryFBLocalTypes.has(local)) {
+            this.libraryFBLocalTypes.set(local, v.type);
+          }
         }
         // Its own members by upper-cased name, with the C++ name its archive records
-        this.libraryMemberCppNames.set(
-          fb.name.toUpperCase(),
-          new Map(
-            [
-              ...fb.inputs,
-              ...fb.outputs,
-              ...fb.inouts,
-              ...(fb.locals ?? []),
-            ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
-          ),
-        );
+        if (!this.libraryMemberCppNames.has(fb.name.toUpperCase())) {
+          this.libraryMemberCppNames.set(
+            fb.name.toUpperCase(),
+            new Map(
+              [
+                ...fb.inputs,
+                ...fb.outputs,
+                ...fb.inouts,
+                ...(fb.locals ?? []),
+              ].map((v) => [v.name.toUpperCase(), v.cppName] as const),
+            ),
+          );
+        }
         for (const m of fb.methods ?? []) {
-          if (m.effects !== undefined) {
-            this.libraryMethodEffects.set(
-              `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
-              m.effects,
-            );
+          const effect = `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`;
+          if (
+            m.effects !== undefined &&
+            !this.libraryMethodEffects.has(effect)
+          ) {
+            this.libraryMethodEffects.set(effect, m.effects);
           }
         }
         const methods = libraryMethodDeclarations(fb, stringDefault);
-        if (methods !== undefined && methods.length > 0) {
+        if (
+          methods !== undefined &&
+          methods.length > 0 &&
+          !this.libraryMethods.has(fb.name.toUpperCase())
+        ) {
           this.libraryMethods.set(fb.name.toUpperCase(), methods);
         }
-        this.libraryFbInitBlocks.set(
-          fb.name.toUpperCase(),
-          libraryFbInitBlock(
-            fb.name,
-            fb.extends,
-            fb.fbInit === true
-              ? upperCasedInputs(
-                  methods?.find((m) => m.name.toUpperCase() === FB_INIT),
-                )
-              : undefined,
-            fb.fbInitMembers === true,
-          ),
-        );
-        // Properties read and written through `get_X()` / `set_X(v)`.
-        for (const prop of fb.properties ?? []) {
-          this.propertyNameMap.set(
-            `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}`,
-            prop.name,
+        if (!this.libraryFbInitBlocks.has(fb.name.toUpperCase())) {
+          this.libraryFbInitBlocks.set(
+            fb.name.toUpperCase(),
+            libraryFbInitBlock(
+              fb.name,
+              fb.extends,
+              fb.fbInit === true
+                ? upperCasedInputs(
+                    methods?.find((m) => m.name.toUpperCase() === FB_INIT),
+                  )
+                : undefined,
+              fb.fbInitMembers === true,
+            ),
           );
         }
-        if (fb.extends !== undefined) {
+        // Properties read and written through `get_X()` / `set_X(v)`.
+        for (const prop of fb.properties ?? []) {
+          const property = `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}`;
+          if (!this.propertyNameMap.has(property)) {
+            this.propertyNameMap.set(property, prop.name);
+          }
+        }
+        if (
+          fb.extends !== undefined &&
+          !this.libraryFBExtends.has(fb.name.toUpperCase())
+        ) {
           this.libraryFBExtends.set(
             fb.name.toUpperCase(),
             fb.extends.toUpperCase(),
           );
         }
-        if (fb.implements !== undefined) {
+        if (
+          fb.implements !== undefined &&
+          !this.libraryFBImplements.has(fb.name.toUpperCase())
+        ) {
           this.libraryFBImplements.set(
             fb.name.toUpperCase(),
             fb.implements.map((i) => i.toUpperCase()),
@@ -2774,6 +2812,7 @@ export class CodeGenerator {
         }
       }
       this.registerLibraryFBTypes(
+        archive.manifest.name,
         archive.manifest.functionBlocks.map((fb) => {
           const mapVar = (v: LibraryField): LibraryField => {
             const entry: LibraryField = { name: v.name, type: v.type };
@@ -2828,28 +2867,101 @@ export class CodeGenerator {
    * bases (the manifest lists a block's own), with their member types.
    */
   private inheritLibraryInOuts(): void {
-    for (const [fb, base] of this.libraryFBExtends) {
-      const seen = new Set<string>([fb]);
-      let current: string | undefined = base;
-      while (current !== undefined && !seen.has(current)) {
-        seen.add(current);
-        for (const name of this.fbInoutParams.get(current) ?? []) {
-          const own = this.fbInoutParams.get(fb) ?? new Set<string>();
-          if (own.has(name)) continue;
-          own.add(name);
-          this.fbInoutParams.set(fb, own);
-          if (this.legacyInOutFBs.has(current)) this.legacyInOutFBs.add(fb);
-          const type = this.libraryFBFieldTypes.get(`${current}.${name}`);
-          if (type !== undefined) {
-            this.libraryFBFieldTypes.set(`${fb}.${name}`, type);
-          }
-          const shape = this.libraryFBFieldTypeRefs.get(`${current}.${name}`);
-          if (shape !== undefined) {
-            this.libraryFBFieldTypeRefs.set(`${fb}.${name}`, shape);
-          }
-        }
-        current = this.libraryFBExtends.get(current);
+    for (const fb of [...this.libraryFBExtends.keys()]) {
+      const symbol =
+        this._symbolTables !== undefined
+          ? this._symbolTables.lookupFunctionBlock(fb)
+          : undefined;
+      if (symbol !== undefined && symbol.libraryName !== undefined) {
+        this.inheritLibraryBaseMembers(fb, symbol);
+      } else {
+        this.inheritLibraryInOutsFlat(fb);
       }
+    }
+  }
+
+  /**
+   * A library block's in/outs and inputs include those of its bases, each
+   * base resolved in the library its archive records.
+   */
+  private inheritLibraryBaseMembers(
+    fb: string,
+    symbol: FunctionBlockSymbol,
+  ): void {
+    const symbolTables = this._symbolTables;
+    if (symbolTables === undefined) return;
+    const inouts = new Set(this.fbInoutParams.get(fb) ?? []);
+    const inputs = [...(this.fbInputParams.get(fb) ?? [])];
+    const chain = symbolTables.libraryFunctionBlockChain(symbol);
+    // Positional order as the checker's libraryFbInputs takes it: bases
+    // farthest first, each block's inputs then its in-outs, then the block's.
+    const positional: string[] = [];
+    for (const base of [...chain].reverse()) {
+      if (base.libraryName === undefined) continue;
+      const key = `${base.libraryName.toUpperCase()}:${(
+        base.cppName ?? base.name
+      ).toUpperCase()}`;
+      positional.push(
+        ...(this.libraryFbInputsByLibrary.get(key) ?? []),
+        ...(this.libraryFbInoutsOrderByLibrary.get(key) ?? []),
+      );
+    }
+    if (positional.length > 0) {
+      this.libraryFbPositional.set(fb.toUpperCase(), positional);
+      if (symbol.cppName !== undefined) {
+        this.libraryFbPositional.set(symbol.cppName.toUpperCase(), positional);
+      }
+    }
+    for (const base of chain.slice(1)) {
+      if (base.libraryName === undefined) break;
+      const emittedName = base.cppName ?? base.name;
+      const key = `${base.libraryName.toUpperCase()}:${emittedName.toUpperCase()}`;
+      for (const name of this.libraryFbInoutsByLibrary.get(key) ?? []) {
+        if (inouts.has(name)) continue;
+        inouts.add(name);
+        if (this.libraryLegacyInOutsByLibrary.has(key)) {
+          this.legacyInOutFBs.add(fb);
+        }
+        const type = this.libraryFbFieldTypesByLibrary.get(`${key}.${name}`);
+        if (type !== undefined) {
+          this.libraryFBFieldTypes.set(`${fb}.${name}`, type);
+        }
+        const shape = this.libraryFbFieldRefsByLibrary.get(`${key}.${name}`);
+        if (shape !== undefined) {
+          this.libraryFBFieldTypeRefs.set(`${fb}.${name}`, shape);
+        }
+      }
+      for (const name of this.libraryFbInputsByLibrary.get(key) ?? []) {
+        if (!inputs.includes(name)) inputs.push(name);
+      }
+    }
+    if (inouts.size > 0) this.fbInoutParams.set(fb, inouts);
+    if (inputs.length > 0) this.fbInputParams.set(fb, inputs);
+  }
+
+  /** The same for an archive without symbol tables: the flat, name-keyed lists. */
+  private inheritLibraryInOutsFlat(fb: string): void {
+    const base = this.libraryFBExtends.get(fb);
+    const seen = new Set<string>([fb]);
+    let current: string | undefined = base;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      for (const name of this.fbInoutParams.get(current) ?? []) {
+        const own = this.fbInoutParams.get(fb) ?? new Set<string>();
+        if (own.has(name)) continue;
+        own.add(name);
+        this.fbInoutParams.set(fb, own);
+        if (this.legacyInOutFBs.has(current)) this.legacyInOutFBs.add(fb);
+        const type = this.libraryFBFieldTypes.get(`${current}.${name}`);
+        if (type !== undefined) {
+          this.libraryFBFieldTypes.set(`${fb}.${name}`, type);
+        }
+        const shape = this.libraryFBFieldTypeRefs.get(`${current}.${name}`);
+        if (shape !== undefined) {
+          this.libraryFBFieldTypeRefs.set(`${fb}.${name}`, shape);
+        }
+      }
+      current = this.libraryFBExtends.get(current);
     }
   }
 
@@ -3988,8 +4100,31 @@ export class CodeGenerator {
     const names = new Set<string>();
     const seen = new Set<string>([fb.name.toUpperCase()]);
     let current = fb.extends;
-    while (current !== undefined && !seen.has(current.toUpperCase())) {
-      const upper = current.toUpperCase();
+    let library: FunctionBlockSymbol | undefined;
+    while (current !== undefined || library !== undefined) {
+      if (library !== undefined) {
+        const token = `${library.libraryName ?? ""}:${library.name.toUpperCase()}`;
+        if (seen.has(token)) break;
+        seen.add(token);
+        for (const m of [
+          ...library.inputs,
+          ...library.outputs,
+          ...library.inouts,
+          ...library.locals,
+          ...(library.temps ?? []),
+        ]) {
+          names.add(m.name.toUpperCase());
+        }
+        const base = this._symbolTables?.lookupFunctionBlockBase(library);
+        library =
+          base !== undefined && base.libraryName !== undefined
+            ? base
+            : undefined;
+        current = undefined;
+        continue;
+      }
+      const upper = current!.toUpperCase();
+      if (seen.has(upper)) break;
       seen.add(upper);
       const own = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === upper,
@@ -4005,16 +4140,8 @@ export class CodeGenerator {
       }
       const sym = this._symbolTables?.globalScope.lookup(upper);
       if (sym?.kind !== "functionBlock") break;
-      for (const m of [
-        ...sym.inputs,
-        ...sym.outputs,
-        ...sym.inouts,
-        ...sym.locals,
-        ...(sym.temps ?? []),
-      ]) {
-        names.add(m.name.toUpperCase());
-      }
-      current = sym.declaration.extends;
+      library = sym;
+      current = undefined;
     }
     return names;
   }
@@ -6067,6 +6194,22 @@ export class CodeGenerator {
 
   /** The FB_init plan of `ast`, which follows the chains of the library FUNCTION_BLOCKs too. */
   protected newFbInitPlan(ast: CompilationUnit): FbInitPlan {
+    // The symbol tables resolve a library base in the library its archive
+    // records; the flat maps below take the last archive of a name.
+    if (this._symbolTables !== undefined) {
+      const lookup = symbolTableFbInitLookup(this._symbolTables);
+      // The symbol tables resolve a library base in the library its archive
+      // records; the flat maps remain a fallback for an archive that was
+      // registered with the codegen but not with these tables.
+      return new FbInitPlan(ast, {
+        block: (name) =>
+          lookup.block(name) ??
+          this.libraryFbInitBlocks.get(name.toUpperCase()),
+        type: (name) =>
+          lookup.type(name) ??
+          this.libraryTypeDefinitions.get(name.toUpperCase()),
+      });
+    }
     return new FbInitPlan(ast, {
       block: (upper) => this.libraryFbInitBlocks.get(upper),
       type: (upper) => this.libraryTypeDefinitions.get(upper),
@@ -16570,7 +16713,7 @@ export class CodeGenerator {
       if (!fb) {
         if (this.fbInoutParams.get(owner)?.has(upper) !== true)
           return undefined;
-        if (this.legacyInOutFBs.has(owner)) return "legacy";
+        if (this.libraryInOutIsLegacy(owner, upper)) return "legacy";
         const typeName = this.libraryFBFieldTypes.get(`${owner}.${upper}`);
         if (typeName === undefined) return "ref";
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
@@ -16596,6 +16739,25 @@ export class CodeGenerator {
       current = fb.extends?.toUpperCase();
     }
     return undefined;
+  }
+
+  /** Whether the library block that declares in-out `name` binds it by value (an archive marker). */
+  private libraryInOutIsLegacy(owner: string, name: string): boolean {
+    const upper = name.toUpperCase();
+    const symbol = this._symbolTables?.lookupFunctionBlock(owner);
+    if (symbol !== undefined && symbol.libraryName !== undefined) {
+      for (const block of this._symbolTables!.libraryFunctionBlockChain(
+        symbol,
+      )) {
+        if (block.libraryName === undefined) break;
+        if (!block.inouts.some((m) => m.name.toUpperCase() === upper)) continue;
+        const key = `${block.libraryName.toUpperCase()}:${(
+          block.cppName ?? block.name
+        ).toUpperCase()}`;
+        return this.libraryLegacyInOutsByLibrary.has(key);
+      }
+    }
+    return this.legacyInOutFBs.has(owner);
   }
 
   /** `field` of the project FB (or a base) or STRUCT `typeName` is a REFERENCE TO. */
@@ -18250,6 +18412,10 @@ export class CodeGenerator {
     }
     if (chain.length === 0) {
       const upper = fbTypeName.toUpperCase();
+      const positional = this.libraryFbPositional.get(upper);
+      if (positional !== undefined) {
+        return positional.length > 0 ? positional : undefined;
+      }
       const inputs = this.fbInputParams.get(upper) ?? [];
       const inouts = [...(this.fbInoutParams.get(upper) ?? [])];
       return inputs.length + inouts.length > 0
