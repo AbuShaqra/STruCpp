@@ -9,11 +9,11 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-10)
+## State (2026-12-11)
 
-- **`development`:** last code change `d4550428` (S20 item 101, #450); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `92cd515d` (S20 item 102, #452); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 101 merged (2026-12-11); items 102–121 open, 102 next** (list in the toolkit's
+- **S20 underway: item 102 merged (2026-12-11); items 103–121 open, 103 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -500,6 +500,20 @@ This file is the summary; that file is the detail.
     mixed legacy/modern in-out inheritance untested; a source FB extending a library FB binds no base inputs
     positionally; a recorded dependency that is not loaded falls back to a shadow; program-time clash renames can
     drop the chunk-dep preference; the FB_init flat fallback (no symbol tables) names blocks by C++ name in messages.
+  - **Item 102 merged (#452, `92cd515d`):** a library alias TYPE's default that reads a global (`TYPE TI : INT :=
+    lg.q`) is folded to the member's constant initial value in the manifest (`7`), so a consumer's variable starts
+    there instead of at 0; self-contained, so a consumer local of the same name cannot capture it. The fold follows
+    FB bases and STRUCT `EXTENDS`, composite constants (`K + 5`, `[K, 2]`), array members and standard conversion
+    calls; an LTIME member of a TIME alias is converted and a TIME ARRAY's LTIME elements too. Anything not
+    reducible to literals (an FB-local constant/member, a reference alias, `K[1]`, a cross-library path, a cycle)
+    is left absent rather than raw or wrong; constant inlining (`(11)`) and `LEA#Q2` are preserved, an array
+    constant no longer becomes `({5, 6})`, and parameter array defaults stay omitted/required. Tests
+    `tests/integration/s20-library-alias-default-e2e.test.ts` (2, g++). Full run 764 files, 10,863 passed, 1
+    skipped, the two box-only g++ traps only. Left: an FB-local/bare or path member default drops; a library
+    STRUCT field of a global-reading alias still hits the type-before-global ordering (item 121 family); an alias
+    of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
+    an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
+    pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
     pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
