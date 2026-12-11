@@ -11,9 +11,9 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-11)
 
-- **`development`:** last code change `92cd515d` (S20 item 102, #452); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `e98e4b39` (S20 item 103, #454); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 102 merged (2026-12-11); items 103–121 open, 103 next** (list in the toolkit's
+- **S20 underway: item 103 merged (2026-12-11); items 104–121 open, 104 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -514,6 +514,15 @@ This file is the summary; that file is the detail.
     of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
+  - **Item 103 merged (#454, `e98e4b39`):** a named `ARRAY[*]` (`TYPE T : ARRAY[*] OF INT`) used as an ARRAY element
+    lowered to its base type and failed g++. `refuseVariableLengthStorage` now refuses it at every storage site
+    (PROGRAM/FB/FUNCTION/interface locals and members, parameters, globals, CONFIGURATION/RESOURCE, STRUCT fields,
+    ARRAY TYPEs, results, TEST/SETUP locals); item 94 keeps its own inline-element message, a pointer/reference
+    element stays accepted, a VLA parameter with a fixed element is unchanged, a VLA of a named VLA is refused,
+    and a self-containing ARRAY no longer recurses. Tests `tests/semantic/s20-array-star-element.test.ts` (18),
+    g++ `tests/integration/s20-array-star-element-e2e.test.ts` (3). Full run 764 files, 10,884 passed, 1 skipped,
+    the two box-only g++ traps only. Left: a library `ARRAY[*]`/ARRAY TYPE element remains invisible to the
+    consumer (item 104); a pointer/reference TO an ARRAY of a VLA element is not examined (pointee storage).
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
     pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
