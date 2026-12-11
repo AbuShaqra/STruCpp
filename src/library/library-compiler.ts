@@ -77,6 +77,7 @@ import type {
   VarBlock,
   VarBlockType,
   VarDeclaration,
+  VariableExpression,
 } from "../frontend/ast.js";
 
 /**
@@ -95,7 +96,9 @@ function serializeInitialValue(
     case "LiteralExpression":
       return expr.rawValue;
     case "VariableExpression":
-      // A bare named constant/enum used as a default (no subscripts/fields).
+      // A bare named constant/enum used as a default. A global or a member
+      // path is folded to a literal by the caller (`foldLiteralValue`); one
+      // that reaches here is dropped.
       return expr.subscripts.length === 0 &&
         expr.fieldAccess.length === 0 &&
         !expr.isDereference
@@ -118,6 +121,15 @@ function serializeInitialValue(
       return left === undefined || right === undefined
         ? undefined
         : `${left} ${expr.operator} ${right}`;
+    }
+    case "ArrayLiteralExpression": {
+      if (expr.fill === true || expr.fillRest !== undefined) return undefined;
+      const parts = expr.elements.map((e) =>
+        serializeInitialValue(e, constant),
+      );
+      return parts.some((p) => p === undefined)
+        ? undefined
+        : `[${parts.join(", ")}]`;
     }
     case "FunctionCallExpression": {
       // A standard function or conversion with positional arguments
@@ -142,22 +154,238 @@ function serializeInitialValue(
   }
 }
 
-/** An ARRAY TYPE's default list (`[11, 12]`, nested lists too) as ST text; undefined for anything else. */
-function serializeArrayDefault(
-  expr: Expression,
-  constant: (name: string) => string | undefined,
-): string | undefined {
-  if (expr.kind !== "ArrayLiteralExpression") {
-    return serializeInitialValue(expr, constant);
+/** Whether `expr` is or contains an array literal (a parameter default cannot pad one). */
+function containsArrayLiteral(expr: Expression): boolean {
+  switch (expr.kind) {
+    case "ArrayLiteralExpression":
+      return true;
+    case "ParenthesizedExpression":
+      return containsArrayLiteral(expr.expression);
+    case "UnaryExpression":
+      return containsArrayLiteral(expr.operand);
+    case "BinaryExpression":
+      return (
+        containsArrayLiteral(expr.left) || containsArrayLiteral(expr.right)
+      );
+    case "FunctionCallExpression":
+      return expr.arguments.some((a) => containsArrayLiteral(a.value));
+    default:
+      return false;
   }
-  if (expr.fill === true || expr.fillRest !== undefined) return undefined;
-  const parts = expr.elements.map((e) => serializeArrayDefault(e, constant));
-  return parts.some((p) => p === undefined)
-    ? undefined
-    : `[${parts.join(", ")}]`;
 }
 
-/** The standard functions and conversions a serialized default may call. */
+/** The declaration a name at type level names, here or in a CONFIGURATION. */
+function globalDeclaration(
+  name: string,
+  ast: CompilationUnit,
+): VarDeclaration | undefined {
+  const upper = name.toUpperCase();
+  return [
+    ...ast.globalVarBlocks,
+    ...ast.configurations.flatMap((c) => c.varBlocks),
+  ]
+    .flatMap((b) => b.declarations)
+    .find((d) => d.names.some((n) => n.toUpperCase() === upper));
+}
+
+/** Member `field` of a FUNCTION_BLOCK or STRUCT (bases included) or of an alias. */
+function memberDeclaration(
+  type: TypeReference,
+  field: string,
+  ast: CompilationUnit,
+): VarDeclaration | undefined {
+  if (
+    (type.referenceKind !== undefined && type.referenceKind !== "none") ||
+    type.arrayDimensions !== undefined
+  ) {
+    return undefined;
+  }
+  const upper = field.toUpperCase();
+  const seen = new Set<string>();
+  let name = type.name.toUpperCase();
+  while (!seen.has(name)) {
+    seen.add(name);
+    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === name);
+    if (fb !== undefined) return fbMember(fb, upper, ast, new Set());
+    const td = ast.types.find((t) => t.name.toUpperCase() === name);
+    if (td === undefined) return undefined;
+    if (td.definition.kind === "TypeReference") {
+      if (
+        (td.definition.referenceKind !== undefined &&
+          td.definition.referenceKind !== "none") ||
+        td.definition.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      name = td.definition.name.toUpperCase();
+      continue;
+    }
+    if (td.definition.kind === "StructDefinition") {
+      const declared = td.definition.fields.find((f) =>
+        f.names.some((n) => n.toUpperCase() === upper),
+      );
+      if (declared !== undefined) return declared;
+      // A STRUCT EXTENDS base: its fields are members too
+      return td.extends === undefined
+        ? undefined
+        : memberDeclaration(td.extends, field, ast);
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+/** A member of `fb` or of one of its bases. */
+function fbMember(
+  fb: FunctionBlockDeclaration,
+  upper: string,
+  ast: CompilationUnit,
+  seen: Set<string>,
+): VarDeclaration | undefined {
+  if (seen.has(fb.name.toUpperCase())) return undefined;
+  seen.add(fb.name.toUpperCase());
+  for (const block of fb.varBlocks) {
+    const declared = block.declarations.find((d) =>
+      d.names.some((n) => n.toUpperCase() === upper),
+    );
+    if (declared !== undefined) return declared;
+  }
+  const base =
+    fb.extends === undefined
+      ? undefined
+      : ast.functionBlocks.find(
+          (f) => f.name.toUpperCase() === fb.extends!.toUpperCase(),
+        );
+  return base === undefined ? undefined : fbMember(base, upper, ast, seen);
+}
+
+/** The declaration a global's name or member path (`lg.q`) ends at. */
+function globalMemberDeclaration(
+  expr: VariableExpression,
+  ast: CompilationUnit,
+): VarDeclaration | undefined {
+  if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
+  let declaration = globalDeclaration(expr.name, ast);
+  if (declaration === undefined) return undefined;
+  for (const field of expr.fieldAccess) {
+    const next = memberDeclaration(declaration.type, field, ast);
+    if (next === undefined) return undefined;
+    declaration = next;
+  }
+  return declaration;
+}
+
+/** Whether `expr` names a global, directly or through a member path. */
+function isGlobalReference(expr: Expression, ast: CompilationUnit): boolean {
+  switch (expr.kind) {
+    case "VariableExpression":
+      return (
+        expr.subscripts.length === 0 &&
+        !expr.isDereference &&
+        globalDeclaration(expr.name, ast) !== undefined
+      );
+    case "ParenthesizedExpression":
+      return isGlobalReference(expr.expression, ast);
+    case "UnaryExpression":
+      return isGlobalReference(expr.operand, ast);
+    case "BinaryExpression":
+      return (
+        isGlobalReference(expr.left, ast) || isGlobalReference(expr.right, ast)
+      );
+    case "ArrayLiteralExpression":
+      return expr.elements.some((e) => isGlobalReference(e, ast));
+    case "FunctionCallExpression":
+      return expr.arguments.some((a) => isGlobalReference(a.value, ast));
+    default:
+      return false;
+  }
+}
+
+/**
+ * `expr` with every global or member path replaced by the constant initial
+ * value it ends at. Undefined when any part is not a literal (a bare name, a
+ * non-constant value or a cycle), so the caller drops the default rather than
+ * let a consumer read a different object or a wrong value.
+ */
+function foldLiteralValue(
+  expr: Expression,
+  ast: CompilationUnit,
+  seen: Set<VarDeclaration>,
+  /** A bare name at the type's own level is a global; inside a member's initial value it may be an FB member. */
+  bareAllowed = false,
+): Expression | undefined {
+  switch (expr.kind) {
+    case "LiteralExpression":
+      return expr;
+    case "VariableExpression": {
+      if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
+      // Inside a member's initial value any name may be an FB member, whose
+      // own value the type-level fold cannot see.
+      if (!bareAllowed) return undefined;
+      const declaration = globalMemberDeclaration(expr, ast);
+      if (
+        declaration === undefined ||
+        declaration.initialValue === undefined ||
+        seen.has(declaration)
+      ) {
+        return undefined;
+      }
+      seen.add(declaration);
+      const folded = foldLiteralValue(
+        declaration.initialValue,
+        ast,
+        seen,
+        false,
+      );
+      seen.delete(declaration);
+      return folded;
+    }
+    case "UnaryExpression": {
+      const operand = foldLiteralValue(expr.operand, ast, seen, bareAllowed);
+      return operand === undefined ? undefined : { ...expr, operand };
+    }
+    case "ParenthesizedExpression": {
+      const inner = foldLiteralValue(expr.expression, ast, seen, bareAllowed);
+      return inner === undefined ? undefined : { ...expr, expression: inner };
+    }
+    case "BinaryExpression": {
+      const left = foldLiteralValue(expr.left, ast, seen, bareAllowed);
+      const right = foldLiteralValue(expr.right, ast, seen, bareAllowed);
+      return left === undefined || right === undefined
+        ? undefined
+        : { ...expr, left, right };
+    }
+    case "ArrayLiteralExpression": {
+      if (expr.fill === true || expr.fillRest !== undefined) return undefined;
+      const elements = expr.elements.map((e) =>
+        foldLiteralValue(e, ast, seen, bareAllowed),
+      );
+      return elements.some((e) => e === undefined)
+        ? undefined
+        : { ...expr, elements: elements as Expression[] };
+    }
+    case "FunctionCallExpression": {
+      if (
+        expr.instance !== undefined ||
+        expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
+        (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
+          STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
+      ) {
+        return undefined;
+      }
+      const args = expr.arguments.map((a) => {
+        const value = foldLiteralValue(a.value, ast, seen, bareAllowed);
+        return value === undefined ? undefined : { ...a, value };
+      });
+      return args.some((a) => a === undefined)
+        ? undefined
+        : { ...expr, arguments: args as typeof expr.arguments };
+    }
+    default:
+      return undefined;
+  }
+}
+
 const STD_FUNCTIONS = new StdFunctionRegistry();
 
 /**
@@ -329,7 +557,7 @@ export function functionParameterEntry(
   decl: Pick<VarDeclaration, "type" | "initialValue">,
 ): LibraryFunctionEntry["parameters"][number] {
   const initialValue =
-    decl.initialValue !== undefined
+    decl.initialValue !== undefined && !containsArrayLiteral(decl.initialValue)
       ? serializeInitialValue(decl.initialValue)
       : undefined;
   const byReference =
@@ -433,7 +661,11 @@ function libraryConstantText(
       const text = serializeInitialValue(decl.initialValue, (n) =>
         libraryConstantText(n, ast, depth + 1),
       );
-      return text === undefined ? undefined : `(${text})`;
+      return text === undefined
+        ? undefined
+        : text.startsWith("[")
+          ? text
+          : `(${text})`;
     }
   }
   return undefined;
@@ -661,7 +893,9 @@ function serializeMethod(
     if (direction === undefined) return [];
     return block.declarations.flatMap((decl) => {
       const initialValue =
-        direction === "input" && decl.initialValue !== undefined
+        direction === "input" &&
+        decl.initialValue !== undefined &&
+        !containsArrayLiteral(decl.initialValue)
           ? serializeInitialValue(decl.initialValue)
           : undefined;
       const lengths = parameterStringLengths(direction, decl.type);
@@ -1444,33 +1678,104 @@ export function compileLibrary(
             );
           if (low !== undefined) entry.subrangeLow = low.toString();
           // A subrange's own default (`INT(4..8) := 6`), where its variables start
-          const text =
-            t.defaultValue !== undefined
-              ? serializeInitialValue(t.defaultValue, (name) =>
-                  libraryConstantText(name, ast, 0),
-                )
+          const constant = (name: string) => libraryConstantText(name, ast, 0);
+          if (t.defaultValue !== undefined) {
+            const inline =
+              t.defaultValue.kind === "VariableExpression" &&
+              t.defaultValue.fieldAccess.length === 0 &&
+              t.defaultValue.subscripts.length === 0 &&
+              !t.defaultValue.isDereference
+                ? constant(t.defaultValue.name)
+                : undefined;
+            const global =
+              inline === undefined && isGlobalReference(t.defaultValue, ast);
+            const folded = global
+              ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
               : undefined;
-          if (text !== undefined) entry.defaultValue = text;
+            const text =
+              global && folded === undefined
+                ? undefined
+                : serializeInitialValue(folded ?? t.defaultValue, constant);
+            if (text !== undefined) entry.defaultValue = text;
+          }
         }
         // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
         if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
-          const text = serializeArrayDefault(t.defaultValue, (name) =>
-            libraryConstantText(name, ast, 0),
-          );
+          const constant = (name: string) => libraryConstantText(name, ast, 0);
+          const global = isGlobalReference(t.defaultValue, ast);
+          const folded = global
+            ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+            : undefined;
+          const effective = folded ?? t.defaultValue;
+          let text: string | undefined;
+          if (!global || folded !== undefined) {
+            // An LTIME element of a TIME ARRAY is converted, as the library's
+            // own variables are
+            const elementType =
+              t.definition.kind === "ArrayDefinition"
+                ? t.definition.elementType.name
+                : undefined;
+            if (
+              effective.kind === "ArrayLiteralExpression" &&
+              elementType !== undefined &&
+              aliasElementary(elementType, ast) === "TIME"
+            ) {
+              const parts = effective.elements.map((e) => {
+                const inner = serializeInitialValue(e, constant);
+                return inner !== undefined && isLtimeDefault(e, ast)
+                  ? `LTIME_TO_TIME(${inner})`
+                  : inner;
+              });
+              text = parts.some((p) => p === undefined)
+                ? undefined
+                : `[${parts.join(", ")}]`;
+            } else {
+              text = serializeInitialValue(effective, constant);
+            }
+          }
           if (text !== undefined) entry.defaultValue = text;
         }
         // An alias TYPE's own default, so a consumer's variables start at it
         if (t.definition.kind === "TypeReference" && t.defaultValue) {
-          let text =
-            enumAliasDefault(t.definition.name, t.defaultValue, ast) ??
-            serializeInitialValue(t.defaultValue, (name) =>
-              libraryConstantText(name, ast, 0),
-            );
+          const constant = (name: string) => libraryConstantText(name, ast, 0);
+          // A global or member path is folded to its literal value: the
+          // library's unqualified name would let a consumer read its own
+          // object of that name instead.
+          const enumText = isGlobalReference(t.defaultValue, ast)
+            ? undefined
+            : enumAliasDefault(t.definition.name, t.defaultValue, ast);
+          const inline =
+            enumText === undefined &&
+            t.defaultValue.kind === "VariableExpression" &&
+            t.defaultValue.fieldAccess.length === 0 &&
+            t.defaultValue.subscripts.length === 0 &&
+            !t.defaultValue.isDereference
+              ? constant(t.defaultValue.name)
+              : undefined;
+          const global =
+            enumText === undefined &&
+            inline === undefined &&
+            isGlobalReference(t.defaultValue, ast);
+          const folded = global
+            ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+            : undefined;
+          let text: string | undefined;
+          if (global) {
+            text =
+              folded === undefined
+                ? undefined
+                : serializeInitialValue(folded, constant);
+          } else {
+            text =
+              enumText ??
+              inline ??
+              serializeInitialValue(t.defaultValue, constant);
+          }
           // An LTIME default of a TIME alias is converted, as the library's own
           // variables are
           if (
             text !== undefined &&
-            isLtimeDefault(t.defaultValue, ast) &&
+            isLtimeDefault(folded ?? t.defaultValue, ast) &&
             aliasElementary(t.definition.name, ast) === "TIME"
           ) {
             text = `LTIME_TO_TIME(${text})`;
