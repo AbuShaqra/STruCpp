@@ -11,9 +11,9 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-10)
 
-- **`development`:** last code change `58713fd` (S20 item 100, #448); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `d4550428` (S20 item 101, #450); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 paused after item 100 (user, 2026-12-10); items 101–121 open, 101 next** (list in the toolkit's
+- **S20 underway: item 101 merged (2026-12-11); items 102–121 open, 102 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -485,6 +485,21 @@ This file is the summary; that file is the detail.
     member `G_S` is still refused (the C++ rename is by token); `getChildren` (ast-utils.ts) visits no
     `actions` of an FB or PROGRAM and no property getter/setter VAR blocks (pre-existing); archives built by an
     earlier compiler keep the extra dependencies until rebuilt.
+  - **Item 101 merged (#450, `d4550428`):** a library block's base is resolved in the library its archive records:
+    `libraryBaseLibraries` (the FB chunk dependency, else a BFS of the recorded dependencies; declared and C++
+    names) feeds a per-library index in `SymbolTables` (`lookupFunctionBlockBase`, `libraryFunctionBlockChain`),
+    used by the type checker, analyzer, `SUPER^`, FB_init (qualified internal keys), enum clash, inherited
+    redeclarations/scopes, the pre-semantic lowerers, the test code generator and codegen's
+    in-out/input/positional/FB_init/debug metadata. Fixes `u(F_S := 3)`, `u.F_S` and a bare `F_S` when lib_n2
+    (loaded first) also declares FB_K while lib_n3 was built against lib_n1; covers renamed bases (`ABS__L`),
+    three-hop chains and TEST-local instances. Tests `tests/library/s20-library-base-load-order.test.ts` (11),
+    g++ `tests/integration/s20-library-base-load-order-e2e.test.ts` (11), `debug-table-inheritance` (+1). Full run
+    763 files, 10,861 passed, 1 skipped, the two box-only g++ traps only (Traps). Left: member/method renaming,
+    `library-namespaces.ts`, `ambiguous-library-names.ts`, `clash-renames.ts` and `test-any-inputs.ts` still
+    resolve a library base by bare name; no cross-library tests for the accessor/vendor/array-bounds lowerers;
+    mixed legacy/modern in-out inheritance untested; a source FB extending a library FB binds no base inputs
+    positionally; a recorded dependency that is not loaded falls back to a shadow; program-time clash renames can
+    drop the chunk-dep preference; the FB_init flat fallback (no symbol tables) names blocks by C++ name in messages.
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
     pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
