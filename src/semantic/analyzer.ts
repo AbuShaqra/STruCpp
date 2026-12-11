@@ -7353,6 +7353,126 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * The variable-length ARRAY[*] an inline ARRAY names as its element
+   * (`ARRAY[0..1] OF T`, T being `ARRAY[*] OF INT`), when a named TYPE is
+   * not the one that will be refused at its declaration. Undefined otherwise.
+   */
+  private arrayElementVla(
+    type: TypeReference,
+    types: ReadonlyMap<string, TypeDeclaration>,
+  ): string | undefined {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      type.referenceChain !== undefined ||
+      // A pointer/reference element has a fixed size, whatever its target
+      (type.elementReferenceChain?.length ?? 0) > 0
+    ) {
+      return undefined;
+    }
+    if (type.arrayDimensions === undefined) {
+      // An inline ARRAY[*] has no bounds; its element is in the synthetic name
+      const vla = /^__VLA_\d+D_(.+)$/.exec(type.name.toUpperCase());
+      if (vla === null) return undefined;
+      const element = vla[1]!;
+      if (types.get(element)?.inlineElement !== undefined) return undefined;
+      const inner: TypeReference = {
+        kind: "TypeReference",
+        sourceSpan: type.sourceSpan,
+        name: element,
+        isReference: false,
+        referenceKind: "none",
+      };
+      return this.isVariableLengthType(inner, types) ? element : undefined;
+    }
+    const element = type.elementTypeName ?? type.name;
+    // Item 94 refuses a hoisted inline ARRAY[*] element with its own message
+    if (types.get(element.toUpperCase())?.inlineElement !== undefined) {
+      return undefined;
+    }
+    const inner: TypeReference = {
+      kind: "TypeReference",
+      sourceSpan: type.sourceSpan,
+      name: element,
+      isReference: false,
+      referenceKind: "none",
+    };
+    return this.isVariableLengthType(inner, types) ? element : undefined;
+  }
+
+  /** Whether an ARRAY type (through aliases) holds a variable-length ARRAY[*] element. */
+  private arrayContainsVlaElement(
+    type: TypeReference,
+    types: ReadonlyMap<string, TypeDeclaration>,
+    seen: Set<string> = new Set(),
+  ): boolean {
+    if (
+      (type.referenceKind ?? "none") !== "none" ||
+      type.referenceChain !== undefined
+    ) {
+      return false;
+    }
+    let name = type.name.toUpperCase();
+    for (;;) {
+      const decl = types.get(name);
+      if (decl === undefined || seen.has(name)) return false;
+      seen.add(name);
+      const def = decl.definition;
+      if (def.kind === "TypeReference") {
+        if (
+          (def.referenceKind ?? "none") !== "none" ||
+          def.referenceChain !== undefined
+        ) {
+          return false;
+        }
+        name = def.name.toUpperCase();
+        continue;
+      }
+      if (def.kind !== "ArrayDefinition") return false;
+      if (def.dimensions.some((d) => d.isVariableLength)) return false;
+      if (this.isVariableLengthType(def.elementType, types)) return true;
+      return this.arrayContainsVlaElement(def.elementType, types, seen);
+    }
+  }
+
+  /** Whether an inline ARRAY result's element is already refused for a VLA element. */
+  private resultElementVlaRefused(
+    ret: TypeReference,
+    types: ReadonlyMap<string, TypeDeclaration>,
+  ): boolean {
+    if (
+      ret.arrayDimensions === undefined ||
+      (ret.elementReferenceChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    const element = ret.elementTypeName ?? ret.name;
+    const inner: TypeReference = {
+      kind: "TypeReference",
+      sourceSpan: ret.sourceSpan,
+      name: element,
+      isReference: false,
+      referenceKind: "none",
+    };
+    return this.arrayContainsVlaElement(inner, types);
+  }
+
+  /** Refuses `decl` when an inline ARRAY's element is a variable-length ARRAY[*]. */
+  private refuseElementVla(
+    decl: VarDeclaration,
+    types: ReadonlyMap<string, TypeDeclaration>,
+  ): boolean {
+    const element = this.arrayElementVla(decl.type, types);
+    if (element === undefined) return false;
+    this.addError(
+      `'${decl.names.join(", ").toUpperCase()}' is an ARRAY of '${element}', a variable-length ARRAY[*]: an element needs fixed bounds`,
+      decl.type.sourceSpan?.startLine ?? decl.sourceSpan.startLine,
+      decl.type.sourceSpan?.startCol ?? decl.sourceSpan.startCol,
+      decl.type.sourceSpan?.file ?? decl.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
    * An ARRAY[*] has no size of its own, so it is only a parameter bound to
    * the caller's array (Ed. 3 6.5.3): a FUNCTION or METHOD VAR_INPUT,
    * VAR_OUTPUT or VAR_IN_OUT, or a FUNCTION_BLOCK VAR_IN_OUT. Anywhere else
@@ -7399,6 +7519,12 @@ export class SemanticAnalyzer {
       where: string,
     ): void => {
       for (const block of varBlocks) {
+        // A VAR_EXTERNAL names a global, which the global's own block refuses
+        if (block.blockType !== "VAR_EXTERNAL") {
+          for (const decl of block.declarations) {
+            this.refuseElementVla(decl, types);
+          }
+        }
         if (
           allowed.has(block.blockType) ||
           block.blockType === "VAR_EXTERNAL"
@@ -7429,7 +7555,16 @@ export class SemanticAnalyzer {
     for (const func of ast.functions) {
       blocks(func.varBlocks, parameters, `FUNCTION ${func.name.toUpperCase()}`);
       // A result is storage of its own: fixed bounds (inline or an ARRAY type)
-      if (isVariableLength(func.returnType)) {
+      const resultElement = this.arrayElementVla(func.returnType, types);
+      if (resultElement !== undefined) {
+        const at = func.returnType.sourceSpan ?? func.sourceSpan;
+        this.addError(
+          `FUNCTION '${func.name.toUpperCase()}' returns an ARRAY of '${resultElement}', a variable-length ARRAY[*]: an element needs fixed bounds`,
+          at.startLine,
+          at.startCol,
+          at.file,
+        );
+      } else if (isVariableLength(func.returnType)) {
         const at = func.returnType.sourceSpan ?? func.sourceSpan;
         this.addError(
           `FUNCTION '${func.name.toUpperCase()}' returns a variable-length ARRAY[*]: a result needs fixed bounds`,
@@ -7437,7 +7572,10 @@ export class SemanticAnalyzer {
           at.startCol,
           at.file,
         );
-      } else if (func.returnType.arrayDimensions !== undefined) {
+      } else if (
+        func.returnType.arrayDimensions !== undefined &&
+        !this.resultElementVlaRefused(func.returnType, types)
+      ) {
         this.checkInlineArrayResult(func);
       }
     }
@@ -7468,10 +7606,31 @@ export class SemanticAnalyzer {
       }
     }
     for (const t of ast.types) {
+      if (t.definition.kind === "ArrayDefinition") {
+        const element = this.isVariableLengthType(
+          t.definition.elementType,
+          types,
+        )
+          ? t.definition.elementType.name
+          : undefined;
+        if (
+          element !== undefined &&
+          types.get(element.toUpperCase())?.inlineElement === undefined
+        ) {
+          this.addError(
+            `TYPE '${t.name}' is an ARRAY of '${element}', a variable-length ARRAY[*]: an element needs fixed bounds`,
+            t.sourceSpan.startLine,
+            t.sourceSpan.startCol,
+            t.sourceSpan.file,
+          );
+        }
+        continue;
+      }
       if (t.definition.kind !== "StructDefinition" || t.definition.isUnion) {
         continue;
       }
       for (const field of ownFields(t.definition)) {
+        if (this.refuseElementVla(field, types)) continue;
         refuse(field, `in STRUCT ${t.name.toUpperCase()}`);
       }
     }
@@ -7503,7 +7662,17 @@ export class SemanticAnalyzer {
   ): void {
     const ret = method.returnType;
     if (ret === undefined) return;
-    if (this.isVariableLengthType(ret, types)) {
+    const element = this.arrayElementVla(ret, types);
+    if (element !== undefined) {
+      const at = ret.sourceSpan ?? method.sourceSpan;
+      this.addError(
+        `METHOD '${method.name.toUpperCase()}' returns an ARRAY of '${element}', a variable-length ARRAY[*]: an element needs fixed bounds`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+      return;
+    } else if (this.isVariableLengthType(ret, types)) {
       const at = ret.sourceSpan ?? method.sourceSpan;
       this.addError(
         `METHOD '${method.name.toUpperCase()}' returns a variable-length ARRAY[*]: a result needs fixed bounds`,
@@ -7513,7 +7682,10 @@ export class SemanticAnalyzer {
       );
       return;
     }
-    if (ret.arrayDimensions !== undefined) {
+    if (
+      ret.arrayDimensions !== undefined &&
+      !this.resultElementVlaRefused(ret, types)
+    ) {
       this.checkInlineArrayResultOf(
         "METHOD",
         method.name,
@@ -9358,11 +9530,22 @@ export class SemanticAnalyzer {
     );
 
     // Validate type references in SETUP and TEST var blocks
+    const sourceTypes = new Map(
+      (sourceAst?.types ?? []).map((t) => [t.name.toUpperCase(), t] as const),
+    );
     if (testFile.setup) {
-      this.validateTestVarBlocks(testFile.setup.varBlocks, "SETUP");
+      this.validateTestVarBlocks(
+        testFile.setup.varBlocks,
+        "SETUP",
+        sourceTypes,
+      );
     }
     for (const tc of testFile.testCases) {
-      this.validateTestVarBlocks(tc.varBlocks, `TEST '${tc.name}'`);
+      this.validateTestVarBlocks(
+        tc.varBlocks,
+        `TEST '${tc.name}'`,
+        sourceTypes,
+      );
     }
     this.validateTestFbInitArguments(testFile, sourceAst);
 
@@ -10288,9 +10471,14 @@ export class SemanticAnalyzer {
   /**
    * Validate type references in test var blocks.
    */
-  private validateTestVarBlocks(varBlocks: VarBlock[], context: string): void {
+  private validateTestVarBlocks(
+    varBlocks: VarBlock[],
+    context: string,
+    types: ReadonlyMap<string, TypeDeclaration> = new Map(),
+  ): void {
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
+        this.refuseElementVla(decl, types);
         this.validateSingleTypeReference(decl.type, context);
       }
     }
