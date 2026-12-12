@@ -1183,6 +1183,30 @@ export class CodeGenerator {
    *  gated here (fail-loud) until locked field/element/call codegen lands. */
   private compositeExternals: Set<string> = new Set();
 
+  /**
+   * `gp[1]` of a POINTER TO or `gs[1]` of a STRING: an index on a scalar shared
+   * global. It is applied to the value read under the lock, never while the
+   * lock is held: the lock guards the pointer, not what it points to.
+   */
+  private indexesExternalScalar(expr: VariableExpression): boolean {
+    const upper = expr.name.toUpperCase();
+    return (
+      !expr.isDereference &&
+      this.programExternals.has(upper) &&
+      !this.compositeExternals.has(upper) &&
+      this.scopeRefKind(upper) !== "reference_to" &&
+      this.accessSteps(expr)[0]?.kind === "subscript"
+    );
+  }
+
+  /** `gs[1]` of a STRING or WSTRING shared global: stored under its lock (compositeGlobalStore). */
+  private indexesExternalString(expr: VariableExpression): boolean {
+    return (
+      this.indexesExternalScalar(expr) &&
+      (this.scopeRefKind(expr.name) ?? "none") === "none"
+    );
+  }
+
   /** Composite-global arguments of a method or function call bound to a
    *  VAR_IN_OUT / VAR_OUTPUT, mapped to the copy-in temporary the call binds
    *  instead (copy-in/copy-out, see hoistGlobalInOutCopies). */
@@ -7403,7 +7427,8 @@ export class CodeGenerator {
     if (
       stmt.target.kind === "VariableExpression" &&
       !stmt.target.isDereference &&
-      this.compositeExternals.has(stmt.target.name.toUpperCase())
+      (this.compositeExternals.has(stmt.target.name.toUpperCase()) ||
+        this.indexesExternalString(stmt.target))
     ) {
       this.emitCompositeGlobalWrite(stmt.target, stmt.value, indent);
       return;
@@ -7438,6 +7463,7 @@ export class CodeGenerator {
       stmt.target.kind === "VariableExpression" &&
       stmt.target.fieldAccess.length === 0 &&
       !stmt.target.isDereference &&
+      !this.indexesExternalScalar(stmt.target) &&
       this.programExternals.has(stmt.target.name.toUpperCase())
     ) {
       const value = this.generateExpression(stmt.value);
@@ -7940,8 +7966,37 @@ export class CodeGenerator {
       );
     }
 
+    if (this.indexesExternalString(target)) {
+      return this.stringElementStore(target, tmp);
+    }
     const lv = this.renderAccessTail(base, target, nameUpper);
     return locked(`${lv} = ${tmp};`);
+  }
+
+  /** The store into `gs[i]` of a shared STRING: its index read before the lock is taken. */
+  private stringElementStore(target: VariableExpression, tmp: string): string {
+    const indices = this.accessSteps(target).flatMap((st) =>
+      st.kind === "subscript"
+        ? st.indices.filter((ix) => !this.argumentSnapshots.has(ix))
+        : [],
+    );
+    const reads = indices.map((ix) => {
+      const name = `__gri_${this.tempVarCounter++}`;
+      const code = this.generateExpression(ix);
+      this.argumentSnapshots.set(ix, name);
+      return `const auto ${name} = strucpp::iec_snapshot(${code}); `;
+    });
+    try {
+      const lv = this.renderAccessTail(
+        "(*__glk)",
+        target,
+        target.name.toUpperCase(),
+      );
+      const ptr = this.resolveVariableBaseName(target.name);
+      return `{ ${reads.join("")}${ptr}->with_lock([&](auto* __glk){ ${lv} = ${tmp}; }); }`;
+    } finally {
+      for (const ix of indices) this.argumentSnapshots.delete(ix);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -8055,10 +8110,12 @@ export class CodeGenerator {
       const store =
         this.bitStore(arg, out) ??
         (this.compositeExternals.has(upper) ||
+        this.indexesExternalString(arg) ||
         this.isLockedLocalReferenceStore(arg)
           ? this.compositeGlobalStore(arg, out)
           : this.programExternals.has(upper) &&
               arg.fieldAccess.length === 0 &&
+              !this.indexesExternalScalar(arg) &&
               !arg.isDereference
             ? this.externalScalarStore(arg, out)
             : `${read} = ${out};`);
@@ -8083,10 +8140,12 @@ export class CodeGenerator {
       bitStore !== undefined
         ? bitStore
         : this.compositeExternals.has(upper) ||
+            this.indexesExternalString(arg) ||
             this.isLockedLocalReferenceStore(arg)
           ? this.compositeGlobalStore(arg, out)
           : this.programExternals.has(upper) &&
               arg.fieldAccess.length === 0 &&
+              !this.indexesExternalScalar(arg) &&
               !arg.isDereference
             ? this.externalScalarStore(arg, out)
             : `${read} = ${out};`;
@@ -8187,6 +8246,7 @@ export class CodeGenerator {
     if (
       baseVar.fieldAccess.length === 0 &&
       !baseVar.isDereference &&
+      !this.indexesExternalScalar(baseVar) &&
       this.programExternals.has(target.name.toUpperCase()) &&
       !this.compositeExternals.has(target.name.toUpperCase())
     ) {
@@ -9745,7 +9805,8 @@ export class CodeGenerator {
     const isCompositeGlobal = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" &&
       !e.isDereference &&
-      this.compositeExternals.has(e.name.toUpperCase()) &&
+      (this.compositeExternals.has(e.name.toUpperCase()) ||
+        this.indexesExternalString(e)) &&
       this.lastFieldBitIndex(e) === undefined;
     const isUnionMember = (e: Expression): e is VariableExpression =>
       e.kind === "VariableExpression" && e.unionMember === true;
@@ -9968,8 +10029,13 @@ export class CodeGenerator {
         rendersBound(value) &&
         this.programExternals.has(value.name.toUpperCase())
       ) {
-        // A scalar VAR_EXTERNAL (or a bit of one) is read and written through its pointer
-        result.push({ value, cppType: this.inOutParamType(param.type) });
+        // A scalar VAR_EXTERNAL (or a bit of one) is read and written through its
+        // pointer; an element `gp[F()]` is bound once, so its index runs once
+        result.push({
+          value,
+          cppType: this.inOutParamType(param.type),
+          ...(this.indexesExternalScalar(value) ? { once: true as const } : {}),
+        });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
         this.isLockedLocalReferenceStore(value)
@@ -11332,6 +11398,14 @@ export class CodeGenerator {
     // A shared global is accessed under its own mutex: a scalar by
     // read()/write(), a composite through with_lock (below). Only a VAR_IN_OUT
     // binding reaches `g->value` directly, outside the lock (renderInOutBound).
+
+    if (this.indexesExternalScalar(expr)) {
+      return this.renderAccessTail(
+        this.sharedReferenceBinding(expr.name),
+        expr,
+        nameUpper,
+      );
+    }
 
     // VAR_EXTERNAL scalar read → lock the shared global and return its value.
     // read() yields the real IEC type, so it stays deduction-friendly in
@@ -18517,6 +18591,7 @@ export class CodeGenerator {
       value.unionMember !== true &&
       value.inOutInterfaceHold === undefined &&
       !this.compositeExternals.has(value.name.toUpperCase()) &&
+      !this.indexesExternalString(value) &&
       this.lastFieldBitIndex(value) === undefined
     );
   }
@@ -18549,7 +18624,13 @@ export class CodeGenerator {
           upper,
         );
       }
-      return this.renderAccessTail(storage, value, upper);
+      const viaPointer =
+        this.indexesExternalScalar(value) && !this.indexesExternalString(value);
+      return this.renderAccessTail(
+        viaPointer ? this.sharedReferenceBinding(value.name) : storage,
+        value,
+        upper,
+      );
     }
     if (
       this.scopeRefKind(upper) === "reference_to" &&
@@ -18768,7 +18849,8 @@ export class CodeGenerator {
     if (
       target.kind === "VariableExpression" &&
       !target.isDereference &&
-      this.compositeExternals.has(target.name.toUpperCase())
+      (this.compositeExternals.has(target.name.toUpperCase()) ||
+        this.indexesExternalString(target))
     ) {
       this.emit(`${indent}${this.compositeGlobalStore(target, source)}`);
       return;
@@ -18798,6 +18880,7 @@ export class CodeGenerator {
       target.kind === "VariableExpression" &&
       target.fieldAccess.length === 0 &&
       !target.isDereference &&
+      !this.indexesExternalScalar(target) &&
       this.programExternals.has(target.name.toUpperCase())
     ) {
       this.emit(`${indent}${this.externalScalarStore(target, source)}`);

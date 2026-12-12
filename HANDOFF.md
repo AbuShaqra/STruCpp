@@ -11,10 +11,17 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-12)
 
-- **`development`:** last code change S21 item 122 (#463), before it `272838ee` (S20 item 106, #461);
-  toolkit `dev` pins `95fa9e7` (S20 item 56 and earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–135, numbers kept, order
-  in the toolkit's docs/fork-followups.md "S21". Item 107 in work, 135 next.** Item 122 merged (#463): a library STRUCT pointing
+- **`development`:** last code change S21 item 107 (#464), before it `9c01aa22` (S21 item 122, #463);
+  toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
+- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–141, order in the
+  toolkit's docs/fork-followups.md "S21"; 141 next (TwinCAT's parameter names on CTU, RS, LEN…), then 135, 136.** Item 107 merged (#464): a store into a CONFIGURATION
+  POINTER TO or REF_TO global failed g++ (`GlobalVar::write` called `set()`), and an index on one was dropped
+  (`a := gp[1]`, `gp[1] := 5`, `gw[1].3`). `indexesExternalScalar` (`codegen.ts`): the index is applied to the pointer
+  read under its lock, with no lock held, as for `gp^`; a STRING element is stored by `stringElementStore`, its index
+  read first. Do not route these through `with_lock` as ARRAYs are: a first version did, and two tasks could hang and an
+  index ran before the call to its left. A POINTER TO a STRUCT still is (item 139). Tests
+  `tests/integration/s20-config-pointer-global-e2e.test.ts` (7, g++, also threaded). Full run 774 files: 11,002 passed, 1 skipped, 3 failed on a time limit only (see Traps);
+  that file passes alone. Left: items 139 and 140. Item 122 merged (#463): a library STRUCT pointing
   to (or aliasing) a STRUCT that holds an FB failed g++ in the consumer ("'INNER' was not declared"), since item 99
   (#446) for a bundled block, longer for the library's own. `lateChunksNamedBefore` (`codegen.ts`) forward-declares
   what a later chunk defines. Tests `tests/integration/library-struct-pointer-e2e.test.ts` (7, g++). Full run 773
@@ -1500,6 +1507,10 @@ This file is the summary; that file is the detail.
 Things that cost real time or effort and could catch the next session. One entry each: what happened, what it cost,
 what to do instead. Delete an entry once the trap itself is gone.
 
+- **A busy machine fails time-limited tests (2026-12-12).** With other programs loading the box, a full run took 98
+  minutes and 3 cases of `tests/frontend/s20-case-label-lists.test.ts` took 5.1–5.3 s against their 5 s limit; alone they
+  take 0.3–0.8 s, with coverage up to 3 s. Check `uptime` before a full run, and re-run such a file alone, with and
+  without the change, before calling it a regression or a flake.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
   at a time per worktree; use a second worktree for a parallel run.
