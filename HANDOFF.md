@@ -11,9 +11,9 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-12)
 
-- **`development`:** last code change `97c3c14d` (S20 item 105, #458); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `272838ee` (S20 item 106, #461); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 105 merged (2026-12-12); items 106–121 open, 106 next** (list in the toolkit's
+- **S20 underway: item 106 merged (2026-12-12); items 107–121 open, 107 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -514,6 +514,29 @@ This file is the summary; that file is the detail.
     of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
+  - **Item 106 merged (#461, `272838ee`):** ARRAY mistakes that only g++ caught are reported: extra values in rows and
+    in lists inside structure and FB initializers (dropped silently before), a single value for an element that is an
+    array and the reverse, type errors in nested rows, a call of something that is no FB instance
+    (`refuseUncallable`, `type-checker.ts`), a member of an ARRAY, and a VAR_EXTERNAL whose reference levels differ
+    from its global's (`referenceLevelsDiffer`, `project-model.ts`). 2D/3D ARRAYs of arrays build in flat and nested
+    form. **Order in the analyzer's `checkTypes`, each step needed where it is:** `useUnit`; resolve shared
+    enumeration members in TYPE defaults; `classifyInitializers` (`listForm`, `elementsAreArrays`);
+    `validateInitializerShapes` on the lists as written; `completePartialInitializers` (`type-defaults.ts`, pads in
+    place with the element default); `check()`. Padding after `check()` gave wrong LTIME values and g++ name clashes.
+    A library archive must store `writtenInitializer(value)`, not the padded list. Default nodes are shared between
+    declarations, so test each form in its own program: another variable of the type hides a fault.
+    Decisions: `T1 : ARRAY[0..2] OF D := [1]` (D = 7) is 1, 7, 7, not 1, 0, 0; `REF_TO INT` against a
+    `POINTER TO INT` global, and `REFERENCE TO INT` against `INT`, are refused at file level as in a CONFIGURATION;
+    a STRUCT TYPE default naming a shared member (`ST : S := (e := Run)`) is accepted, the field's type settles it.
+    Tests `tests/semantic/s20-array-element-gaps.test.ts`, g++ `tests/integration/s20-array-element-gaps-e2e.test.ts`
+    (58). Full run 772 files, 10,989 passed, 1 skipped, the two g++ 15 tests since fixed by #460 only.
+    Left, silently 0 instead of the type's default (HEAD before it too): a partial list inside a structure or FB
+    initializer (`h : H := (f := [4])`); the rest of a STRUCT field whose ARRAY type has its own partial default
+    (`foldStructFieldDefaults`, libraries too); `v : T1 := [6]` where T1 has its own default (`typeArrayShape`
+    returns undefined); a test-file variable without an initializer. Left, fails g++: a STRUCT field default naming a
+    global constant array; `[[1, 2.5], [3, 4]]` (mixed literal kinds) and rows mixing TIME and LTIME; outer ARRAYs of
+    4 and more dimensions; calls in test files (item 111). Left, wording: names in library STRUCT fields and aliases
+    are upper case, and one narrowing warning can repeat when a default pads both 1D and 2D lists.
   - **Item 105 merged (#458, `97c3c14d`):** a constant in an ARRAY bound was read in the wrong scope: silently wrong
     array sizes. `ast-builder.ts` folded names from a per-POU table without METHOD constants that was never cleared (a
     later CONFIGURATION or INTERFACE took another POU's `N`), and `resolveArrayBounds` had one flat scope. The builder
@@ -1279,7 +1302,7 @@ This file is the summary; that file is the detail.
     spell an element's identifiers in upper case (`ARRAY[0..V]`: the lexer sees uppercased source); `x := a[0].foo` on an array element is not
     checked, nor `a[0](1)` (pre-existing, g++ catches both); `REF_TO ARRAY[..]` is a parse error for any array
     (pre-existing); a two-dimensional outer array of an array element (`ARRAY[0..1, 1..2] OF T_E`, named or inline)
-    refuses the flat initializer and fails g++ with the nested one (pre-existing).
+    refused the flat initializer and failed g++ with the nested one (fixed by item 106, as are `a[0].foo` and `a[0](1)`).
   - **Item 89 merged (#430, `4328629`):** a subrange bounded by a CONSTANT past
     2^53 (`LINT(BIG..BIG + 10)`, ULINT, LWORD, INT64's minimum) did not build: `resolveArrayBounds` folded a named
     bound only to a safe integer, so `constexpr LINT_t SB_MIN = BIG;` was emitted before `BIG` and called `IECVar`'s
