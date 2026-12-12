@@ -372,6 +372,8 @@ exceptions the same text reaches `iec_runtime_fault`; an index fault names the s
 Defining `STRUCPP_NO_BOUNDS_CHECK` when building the C++ leaves all of these checks out (every array, ARRAY[*]
 and UNION array member, every pointer and reference), for targets that cannot
 afford them; an out-of-range index, a NULL dereference or an unbound reference is then undefined behaviour.
+libstdc++ 15 also checks `std::array` indexes itself in builds without `-O`, and aborts; add
+`-D_GLIBCXX_NO_ASSERTIONS` to leave that out too.
 
 Where the fork dispatches the programs itself, it names the task:
 
