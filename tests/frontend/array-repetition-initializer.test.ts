@@ -18,6 +18,7 @@ import { describe, it, expect } from "vitest";
 import { parse } from "../../src/frontend/parser.js";
 import { buildAST } from "../../src/frontend/ast-builder.js";
 import { uppercaseSource } from "../../src/frontend/lexer.js";
+import { resolveArrayBounds } from "../../src/semantic/array-bounds.js";
 import type {
   ArrayLiteralExpression,
   CompilationUnit,
@@ -246,9 +247,8 @@ describe("array repetition initializer — no effect on other syntax", () => {
     expect(firstProgramVar(ast).initialValue?.kind).toBe("BinaryExpression");
   });
 
-  it("still resolves a CONSTANT used as an array dimension", () => {
-    // The constant scanner reads the same initializer rule; a scalar CONSTANT
-    // must still be picked up for `ARRAY[0..SIZE]`.
+  it("leaves a CONSTANT used as an array dimension to array-bounds.ts", () => {
+    // The builder folds literals only: which SIZE is meant depends on the scope
     const ast = parseOk(`
       PROGRAM Main
         VAR CONSTANT SIZE : INT := 4; END_VAR
@@ -256,6 +256,10 @@ describe("array repetition initializer — no effect on other syntax", () => {
       END_PROGRAM
     `);
     const arrayDecl = ast.programs[0]!.varBlocks[1]!.declarations[0]!;
+    expect(arrayDecl.type.arrayDimensions).toBeUndefined();
+    expect(arrayDecl.type.unresolvedArray).toBeDefined();
+    expect(arrayDecl.type.elementTypeName).toBe("INT");
+    expect(resolveArrayBounds(ast)).toEqual([]);
     expect(arrayDecl.type.arrayDimensions).toEqual([{ start: 0, end: 4 }]);
   });
 

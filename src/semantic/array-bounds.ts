@@ -17,6 +17,7 @@ import type {
   CompilationUnit,
   EnumDefinition,
   Expression,
+  FunctionBlockDeclaration,
   FunctionCallExpression,
   InlineElementScope,
   LiteralExpression,
@@ -31,10 +32,17 @@ import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
 
-/** A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name. */
-function shiftRotateCall(
+/**
+ * A SHL/SHR/ROL/ROR call anywhere in `expr`, by its written name.
+ * `initializerOf` gives a constant's initial value and the scope it is read in.
+ */
+function shiftRotateCall<S>(
   expr: Expression,
-  initializerOf: (name: string) => Expression | undefined,
+  scope: S,
+  initializerOf: (
+    name: string,
+    scope: S,
+  ) => { initial: Expression; scope: S } | undefined,
   depth = 0,
 ): string | undefined {
   if (depth > 32) return undefined;
@@ -58,9 +66,14 @@ function shiftRotateCall(
     ) {
       return true;
     }
-    const initial = initializerOf(v.name);
-    if (initial === undefined) return true;
-    const inner = shiftRotateCall(initial, initializerOf, depth + 1);
+    const named = initializerOf(v.name, scope);
+    if (named === undefined) return true;
+    const inner = shiftRotateCall(
+      named.initial,
+      named.scope,
+      initializerOf,
+      depth + 1,
+    );
     if (inner !== undefined) {
       found = inner;
       return false;
@@ -71,10 +84,17 @@ function shiftRotateCall(
 }
 
 /**
- * A value, or the name that is not a constant (`shared`: a library constant
+ * A value, or the name that is no constant with a value (`shared`: a library constant
  * the bare name cannot pick, as several libraries declare it).
  */
-type Evaluated = { value: number } | { unknown: string; shared?: true };
+type Evaluated =
+  | { value: number }
+  | {
+      unknown: string;
+      shared?: true;
+      /** A constant of a library FUNCTION_BLOCK whose archive records no value. */
+      libraryMember?: true;
+    };
 
 /** A name some library declares as a constant, by upper case. */
 export interface LibraryConstant {
@@ -142,6 +162,40 @@ const VARIABLE = "variable";
 /** Each constant's declaration (VARIABLE for a variable), by upper-case name. */
 type Declared = Map<string, VarDeclaration | typeof VARIABLE>;
 
+/**
+ * The member names of one library FUNCTION_BLOCK, by upper case: a CONSTANT's
+ * recorded value (null when the archive has none), VARIABLE for a variable.
+ */
+type LibraryMembers = ReadonlyMap<string, number | null | typeof VARIABLE>;
+
+/** The names one declaration level adds: a POU's, a METHOD's or a library base's. */
+type ScopeLevel =
+  | { blocks: readonly VarBlock[]; members?: undefined }
+  | { blocks?: undefined; members: LibraryMembers };
+
+/**
+ * Nested declaration levels, the outermost first: the furthest EXTENDS base,
+ * ..., the POU, its METHOD or accessor. A name is the innermost level's, and a
+ * constant's initial value is read at its own level.
+ */
+type Scope = readonly ScopeLevel[];
+
+/** A level's tables, as {@link BoundResolver} looks names up. */
+interface LocalLevel {
+  constants: Constants;
+  decls: Declared;
+  /** The level of a library FUNCTION_BLOCK. */
+  library?: true;
+}
+
+/** Integer values of the FUNCTION_BLOCK constants the last `resolveArrayBounds` of their unit folded. */
+const LOCAL_VALUES = new WeakMap<VarDeclaration, number>();
+
+/** The integer value of a FUNCTION_BLOCK's `VAR CONSTANT`, when its initial value folds to one. */
+export function localConstantValue(decl: VarDeclaration): number | undefined {
+  return LOCAL_VALUES.get(decl);
+}
+
 /** The value range of an integer or bit-string type, by upper-case name. */
 function valueRange(name: string): { min: bigint; max: bigint } | undefined {
   const bits = BIT_STRING_BITS[name];
@@ -195,16 +249,17 @@ class BoundResolver {
   private readonly enumNames = new Set<string>();
   /** Library constants, under the sources' declarations (enumeration values included). */
   private readonly library: ReadonlyMap<string, LibraryConstant>;
-  private locals: Constants = new Map();
-  private readonly evaluating = new Set<string>();
+  /** The declaration levels in scope, the outermost first. */
+  private locals: readonly LocalLevel[] = [];
+  /** The initial values being evaluated (a cycle has none). */
+  private readonly evaluating = new Set<Expression>();
   /** Names of the caller-supplied constants, emitted as C++ constants. */
   private readonly suppliedNames = new Set<string>();
   /** Each constant's declaration, kept for `exact` (the tables above cache doubles). */
   private readonly globalDecls: Declared = new Map();
-  private localDecls: Declared = new Map();
 
   constructor(
-    ast: CompilationUnit,
+    private readonly ast: CompilationUnit,
     supplied: Readonly<Record<string, number>>,
     library: ReadonlyMap<string, LibraryConstant> = new Map(),
   ) {
@@ -249,11 +304,14 @@ class BoundResolver {
     decls: Declared = new Map(),
   ): void {
     for (const block of blocks) {
-      if (block.blockType === "VAR_EXTERNAL" && !block.isConstant) continue;
+      const external = block.blockType === "VAR_EXTERNAL";
+      if (external && !block.isConstant) continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
-          if (block.isConstant) {
+          if (external && decl.initialValue === undefined) {
+            into.set(upper, this.externalConstant(upper) ?? null);
+          } else if (block.isConstant) {
             into.set(upper, decl.initialValue ?? null);
             decls.set(upper, decl);
           } else if (!keep.has(upper)) {
@@ -266,18 +324,63 @@ class BoundResolver {
   }
 
   /**
-   * Use the names of `blocks` (a POU and its method, an EXTENDS base's
-   * first) until the next call; `inherited` are further member names of a
-   * library base.
+   * The value of the global constant a `VAR_EXTERNAL CONSTANT` names: the
+   * file-level one, else the one a single CONFIGURATION declares.
    */
-  enter(blocks: readonly VarBlock[], inherited: Iterable<string> = []): void {
-    this.locals = new Map();
-    this.localDecls = new Map();
-    for (const name of inherited) {
-      this.locals.set(name, VARIABLE);
-      this.localDecls.set(name, VARIABLE);
+  externalConstant(upper: string): number | undefined {
+    const entry = this.globals.get(upper);
+    const outer = this.locals;
+    this.locals = [];
+    let result: Evaluated | undefined;
+    if (entry !== undefined) {
+      if (entry !== VARIABLE) result = this.constant(upper);
+    } else {
+      const owners = this.ast.configurations.filter((c) =>
+        c.varBlocks.some(
+          (b) =>
+            b.isConstant &&
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+        ),
+      );
+      if (owners.length === 1) {
+        this.enter([{ blocks: owners[0]!.varBlocks }]);
+        result = this.constant(upper);
+      } else if (owners.length === 0) {
+        result = this.libraryConstant(upper, false);
+      }
     }
-    this.addConstants(blocks, this.locals, new Set(), this.localDecls);
+    this.locals = outer;
+    return result !== undefined && "value" in result ? result.value : undefined;
+  }
+
+  /** Use the names of `scope` until the next call. */
+  enter(scope: Scope): void {
+    this.locals = scope.map((level) => {
+      if (level.members !== undefined) {
+        return {
+          constants: new Map(level.members),
+          decls: new Map(),
+          library: true,
+        };
+      }
+      const local: LocalLevel = { constants: new Map(), decls: new Map() };
+      this.addConstants(level.blocks, local.constants, new Set(), local.decls);
+      return local;
+    });
+  }
+
+  /** Whether `name` is declared in the levels `enter` set. */
+  namesLocal(name: string): boolean {
+    const upper = name.toUpperCase();
+    return this.locals.some((level) => level.constants.has(upper));
+  }
+
+  /** Whether the sources declare a file-level global `name`, constant or not, the caller supplies no value for. */
+  namesSourceGlobal(name: string): boolean {
+    const upper = name.toUpperCase();
+    return this.globalDecls.has(upper) && !this.suppliedNames.has(upper);
   }
 
   /** Constants of the sources a variable hid where they were taken, since the last call. */
@@ -300,14 +403,23 @@ class BoundResolver {
   ): Evaluated {
     const upper = name.toUpperCase();
     if (scope === "library") return this.libraryConstant(upper, true);
-    const tables =
-      scope === "global"
-        ? [this.globals, this.locals]
-        : [this.locals, this.globals];
+    // Each table with the levels its initial values are read in
+    const locals = this.locals
+      .map((level, i) => ({
+        table: level.constants,
+        levels: this.locals.slice(0, i + 1),
+      }))
+      .reverse();
+    const globals = {
+      table: this.globals,
+      levels: [] as readonly LocalLevel[],
+    };
     // A variable hides the constants of its name; a constant of the
     // sources it hides is still taken (as before), and reported
     let hidden = false;
-    for (const table of tables) {
+    for (const { table, levels } of scope === "global"
+      ? [globals, ...locals]
+      : [...locals, globals]) {
       const entry = table.get(upper);
       if (entry === undefined) continue;
       if (entry === VARIABLE) {
@@ -316,16 +428,19 @@ class BoundResolver {
       }
       let result: Evaluated;
       if (typeof entry === "number") result = { value: entry };
-      else if (entry === null || this.evaluating.has(upper)) {
+      else if (entry === null) {
+        return levels[levels.length - 1]?.library === true
+          ? { unknown: upper, libraryMember: true }
+          : { unknown: upper };
+      } else if (this.evaluating.has(entry)) {
         return { unknown: upper };
       } else {
-        this.evaluating.add(upper);
-        // A global's initial value names no POU's locals
-        const locals = this.locals;
-        if (table === this.globals) this.locals = new Map();
+        this.evaluating.add(entry);
+        const outer = this.locals;
+        this.locals = levels;
         result = this.evaluate(entry);
-        this.locals = locals;
-        this.evaluating.delete(upper);
+        this.locals = outer;
+        this.evaluating.delete(entry);
         if ("value" in result) table.set(upper, result.value);
       }
       if (!("value" in result)) return { unknown: upper };
@@ -382,14 +497,9 @@ class BoundResolver {
    */
   stringLength(name: string): number | undefined {
     const upper = name.toUpperCase();
-    if (!this.locals.has(upper) && this.suppliedNames.has(upper)) {
-      return undefined;
-    }
-    if (
-      !this.locals.has(upper) &&
-      !this.globals.has(upper) &&
-      !this.library.has(upper)
-    ) {
+    const local = this.namesLocal(upper);
+    if (!local && this.suppliedNames.has(upper)) return undefined;
+    if (!local && !this.globals.has(upper) && !this.library.has(upper)) {
       return undefined;
     }
     const result = this.constant(upper);
@@ -458,22 +568,37 @@ class BoundResolver {
 
   /** The exact value of the constant `upper` names, as `constant` finds it. */
   private exactConstant(upper: string, depth: number): bigint | undefined {
-    const tables: Array<[Declared, boolean]> = [
-      [this.localDecls, false],
-      [this.globalDecls, true],
-    ];
-    for (const [table, global] of tables) {
-      const decl = table.get(upper);
-      if (decl === undefined || decl === VARIABLE) continue;
-      if (decl.initialValue === undefined || this.evaluating.has(upper)) {
+    const tables: Array<{
+      decls: Declared;
+      constants: Constants;
+      levels: readonly LocalLevel[];
+    }> = this.locals
+      .map((level, i) => ({ ...level, levels: this.locals.slice(0, i + 1) }))
+      .reverse();
+    tables.push({
+      decls: this.globalDecls,
+      constants: this.globals,
+      levels: [],
+    });
+    for (const { decls, constants, levels } of tables) {
+      const decl = decls.get(upper);
+      if (decl === VARIABLE) continue;
+      if (decl === undefined) {
+        // A library base's constant or an external one: its recorded value
+        const entry = constants.get(upper);
+        if (entry === undefined || entry === VARIABLE) continue;
+        break;
+      }
+      const initial = decl.initialValue;
+      if (initial === undefined || this.evaluating.has(initial)) {
         return undefined;
       }
-      this.evaluating.add(upper);
-      const locals = this.localDecls;
-      if (global) this.localDecls = new Map();
-      const value = this.exact(decl.initialValue, depth + 1);
-      this.localDecls = locals;
-      this.evaluating.delete(upper);
+      this.evaluating.add(initial);
+      const outer = this.locals;
+      this.locals = levels;
+      const value = this.exact(initial, depth + 1);
+      this.locals = outer;
+      this.evaluating.delete(initial);
       // A value its own type does not hold wraps: no exact value
       const range = valueRange(decl.type.name.toUpperCase());
       if (
@@ -622,6 +747,8 @@ export interface BoundOptions {
   ) =>
     | {
         members: readonly string[];
+        /** Its `VAR CONSTANT`s by upper-case name, undefined when the archive records no value. */
+        constants?: ReadonlyMap<string, number | undefined>;
         extends?: string;
         library?: string;
       }
@@ -629,17 +756,16 @@ export interface BoundOptions {
 }
 
 /**
- * The variable blocks of `base` and each further EXTENDS base in the sources (the
- * furthest first), and the member names of a library base: a member of a
- * base is in scope in the derived block.
+ * The declaration level of `base` and of each further EXTENDS base (the
+ * furthest first), in the sources and the libraries: a member of a base is in
+ * scope in the derived block.
  */
-function inheritedNames(
+function inheritedScope(
   base: string | undefined,
   unit: CompilationUnit,
   libraryBase: BoundOptions["libraryBase"],
-): { blocks: VarBlock[]; names: string[] } {
-  const blocks: VarBlock[][] = [];
-  const names: string[] = [];
+): ScopeLevel[] {
+  const levels: ScopeLevel[] = [];
   const seen = new Set<string>();
   let library: string | undefined;
   let ownerBlock: string | undefined;
@@ -649,7 +775,7 @@ function inheritedNames(
     const upper: string = current;
     const own = unit.functionBlocks.find((f) => f.name.toUpperCase() === upper);
     if (own !== undefined) {
-      blocks.unshift(own.varBlocks);
+      levels.unshift({ blocks: own.varBlocks });
       library = undefined;
       ownerBlock = undefined;
       current = own.extends?.toUpperCase();
@@ -657,12 +783,17 @@ function inheritedNames(
     }
     const lib = libraryBase?.(upper, library, ownerBlock);
     if (lib === undefined) break;
-    for (const m of lib.members) names.push(m.toUpperCase());
+    const members = new Map<string, number | null | typeof VARIABLE>();
+    for (const m of lib.members) members.set(m.toUpperCase(), VARIABLE);
+    for (const [name, value] of lib.constants ?? []) {
+      members.set(name, value ?? null);
+    }
+    levels.unshift({ members });
     library = lib.library;
     ownerBlock = upper;
     current = lib.extends?.toUpperCase();
   }
-  return { blocks: blocks.flat(), names };
+  return levels;
 }
 
 /**
@@ -681,6 +812,8 @@ export function resolveArrayBounds(
   const resolver = new BoundResolver(unit, supplied, libraryConstants);
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
+  const memberNote = (name: string): string =>
+    `'${name}' is a constant of a library FUNCTION_BLOCK, which carries no value here`;
   const diagnostic = (
     expr: { sourceSpan: Expression["sourceSpan"] },
     message: string,
@@ -723,7 +856,9 @@ export function resolveArrayBounds(
       message: `The bounds of an ARRAY must be integer constants: ${
         result.shared === true
           ? sharedNote(result.unknown)
-          : `'${result.unknown}' is not a constant`
+          : result.libraryMember === true
+            ? memberNote(result.unknown)
+            : `'${result.unknown}' is not a constant`
       }`,
       line: expr.sourceSpan.startLine,
       column: expr.sourceSpan.startCol,
@@ -749,20 +884,20 @@ export function resolveArrayBounds(
     for (const dim of pending.dimensions) {
       const start = bound(dim.start);
       const end = bound(dim.end);
-      if (start === undefined || end === undefined) return;
+      if (start === undefined || end === undefined) {
+        delete type.elementTypeName;
+        return;
+      }
       dims.push({ start, end });
     }
     type.arrayDimensions = dims;
-    type.elementTypeName = pending.elementTypeName;
   };
   // STRING(N) / WSTRING(N) with N an ST constant: its value, which the C++
   // type needs as a constant expression.
   // In a TYPE or a VAR_GLOBAL only a global constant is in scope.
   let globalScope = false;
   /** The POU whose names the element TYPE being resolved reads (lower-inline-array-elements.ts). */
-  let elementScope:
-    | { pou: string; blocks: readonly VarBlock[]; names: readonly string[] }
-    | undefined;
+  let elementScope: string | undefined;
   /** The CONFIGURATION declaring a constant `name`, if any. */
   const configurationOf = (name: string): string | undefined => {
     const upper = name.toUpperCase();
@@ -782,15 +917,26 @@ export function resolveArrayBounds(
       if (value !== undefined) return value;
       // The element TYPE of an array of arrays is declared outside its POU,
       // where none of the POU's names is in scope
+      if (elementScope !== undefined && resolver.namesLocal(name)) {
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) in the element of an array of arrays must be an integer constant whose value is known here: '${name}' of '${elementScope}' has none`,
+          ),
+        );
+        return 1;
+      }
+      // The C++ template argument must be a constant expression, which the
+      // C++ of no declared name is (a supplied constant's is)
       if (
-        elementScope !== undefined &&
-        (localDeclaration(name, elementScope.blocks) !== undefined ||
-          elementScope.names.includes(name.toUpperCase()))
+        resolver.namesLocal(name) ||
+        (resolver.namesSourceGlobal(name) &&
+          options.libraryConstantNames?.has(name.toUpperCase()) !== true)
       ) {
         errors.push(
           diagnostic(
             type,
-            `The length of ${written}(${name}) in the element of an array of arrays must be an integer constant whose value is known here: '${name}' of '${elementScope.pou}' has none`,
+            `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
           ),
         );
         return 1;
@@ -887,7 +1033,9 @@ export function resolveArrayBounds(
             ? `'${result.unknown}' is a library constant, which carries no value here`
             : result.shared === true
               ? sharedNote(result.unknown)
-              : `'${result.unknown}' is not a constant`
+              : result.libraryMember === true
+                ? memberNote(result.unknown)
+                : `'${result.unknown}' is not a constant`
         }`,
         line: expr.sourceSpan.startLine,
         column: expr.sourceSpan.startCol,
@@ -911,49 +1059,69 @@ export function resolveArrayBounds(
     }
     return undefined;
   };
-  /** The declaration of a POU-local name in `blocks` (the owning POU only). */
-  const localDeclaration = (
+  /**
+   * What `name` is in `scope`, at the innermost level declaring it: null for a
+   * variable or a constant without a value; for a constant its initial value
+   * and the levels that is read in, or the value itself of a library base's
+   * and of a `VAR_EXTERNAL CONSTANT`.
+   */
+  const localConstant = (
     name: string,
-    blocks: ReadonlyArray<VarBlock>,
-  ): VarDeclaration | undefined => {
+    scope: Scope,
+  ):
+    | { initial: Expression; scope: Scope }
+    | { value: number }
+    | null
+    | undefined => {
     const upper = name.toUpperCase();
-    for (const block of blocks) {
-      for (const decl of block.declarations) {
-        if (decl.names.some((n) => n.toUpperCase() === upper)) return decl;
+    for (let i = scope.length - 1; i >= 0; i--) {
+      const level = scope[i]!;
+      const member = level.members?.get(upper);
+      if (member !== undefined) {
+        return typeof member === "number" ? { value: member } : null;
+      }
+      for (const block of level.blocks ?? []) {
+        const decl = block.declarations.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (decl === undefined) continue;
+        if (!block.isConstant) return null;
+        if (decl.initialValue !== undefined) {
+          return { initial: decl.initialValue, scope: scope.slice(0, i + 1) };
+        }
+        const value =
+          block.blockType === "VAR_EXTERNAL"
+            ? resolver.externalConstant(upper)
+            : undefined;
+        return value === undefined ? null : { value };
       }
     }
     return undefined;
   };
-  /** A local name's initial value when it is a CONSTANT; null when it is a variable. */
-  const localConstantInitializer = (
-    name: string,
-    blocks: ReadonlyArray<VarBlock>,
-  ): Expression | null | undefined => {
-    const decl = localDeclaration(name, blocks);
-    if (decl === undefined) return undefined;
-    const block = blocks.find((b) => b.declarations.includes(decl));
-    return block?.isConstant === true ? decl.initialValue : null;
-  };
+  /** The initial value `name` stands for in `scope` and the levels it is read in. */
   const constantInitializer = (
     name: string,
-    blocks: ReadonlyArray<VarBlock>,
-  ): Expression | undefined => {
-    const local = localConstantInitializer(name, blocks);
-    if (local === null) return undefined;
-    return local ?? globalConstantInitializer(name);
+    scope: Scope,
+  ): { initial: Expression; scope: Scope } | undefined => {
+    const local = localConstant(name, scope);
+    if (local !== undefined) {
+      return local !== null && "initial" in local ? local : undefined;
+    }
+    const initial = globalConstantInitializer(name);
+    return initial === undefined ? undefined : { initial, scope: [] };
   };
   /** The integer a constant expression of the owning POU's scope evaluates to. */
   const localInteger = (
     expr: Expression,
-    blocks: ReadonlyArray<VarBlock>,
+    scope: Scope,
     depth = 0,
   ): number | undefined => {
     if (depth > 32) return undefined;
     switch (expr.kind) {
       case "ParenthesizedExpression":
-        return localInteger(expr.expression, blocks, depth + 1);
+        return localInteger(expr.expression, scope, depth + 1);
       case "UnaryExpression": {
-        const v = localInteger(expr.operand, blocks, depth + 1);
+        const v = localInteger(expr.operand, scope, depth + 1);
         if (v === undefined) return undefined;
         return expr.operator === "-"
           ? -v
@@ -967,16 +1135,18 @@ export function resolveArrayBounds(
         if (expr.fieldAccess.length > 0 || expr.subscripts.length > 0) {
           return undefined;
         }
-        const local = localConstantInitializer(expr.name, blocks);
-        if (local === null) return undefined;
-        const init = local ?? globalConstantInitializer(expr.name);
-        return init === undefined
+        const local = localConstant(expr.name, scope);
+        if (local !== undefined && local !== null && "value" in local) {
+          return local.value;
+        }
+        const named = constantInitializer(expr.name, scope);
+        return named === undefined
           ? undefined
-          : localInteger(init, blocks, depth + 1);
+          : localInteger(named.initial, named.scope, depth + 1);
       }
       case "BinaryExpression": {
-        const l = localInteger(expr.left, blocks, depth + 1);
-        const r = localInteger(expr.right, blocks, depth + 1);
+        const l = localInteger(expr.left, scope, depth + 1);
+        const r = localInteger(expr.right, scope, depth + 1);
         if (l === undefined || r === undefined) return undefined;
         switch (expr.operator) {
           case "+":
@@ -1002,7 +1172,7 @@ export function resolveArrayBounds(
   const checkEnum = (
     def: EnumDefinition,
     where: string,
-    blocks: ReadonlyArray<VarBlock> = [],
+    scope: Scope = [],
   ): void => {
     // The full-unit walk reaches a POU's enum again with no scope
     if (checkedEnums.has(def)) return;
@@ -1021,7 +1191,7 @@ export function resolveArrayBounds(
       }
       // A POU-local name is not in scope where the C++ enumerator is emitted:
       // an integer expression of the POU's constants is folded to its value
-      const folded = localInteger(member.value, blocks);
+      const folded = localInteger(member.value, scope);
       if (folded !== undefined && Number.isSafeInteger(folded)) {
         member.value = literal(member.value, folded);
         continue;
@@ -1033,11 +1203,7 @@ export function resolveArrayBounds(
         if (node.kind !== "VariableExpression") return true;
         const v = node as VariableExpression;
         if (v.fieldAccess.length > 0 || v.subscripts.length > 0) return true;
-        if (
-          localConstantInitializer(v.name, blocks) === null ||
-          (localConstantInitializer(v.name, blocks) === undefined &&
-            globalConstantInitializer(v.name) === undefined)
-        ) {
+        if (constantInitializer(v.name, scope) === undefined) {
           localVariable = v.name;
           return false;
         }
@@ -1054,9 +1220,7 @@ export function resolveArrayBounds(
         continue;
       }
       // A shift/rotate call (directly or through a constant) is no C++ constant
-      const call = shiftRotateCall(member.value, (name) =>
-        constantInitializer(name, blocks),
-      );
+      const call = shiftRotateCall(member.value, scope, constantInitializer);
       if (call !== undefined) {
         const message = `The value of '${member.name}' in ${where} must be a constant expression: '${call}' is not a C++ constant`;
         const span = member.value.sourceSpan;
@@ -1068,7 +1232,7 @@ export function resolveArrayBounds(
       }
       // Any other call (also through a local constant) is no C++ constant
       let called: string | undefined;
-      const findCall = (expr: Expression, depth: number): void => {
+      const findCall = (expr: Expression, at: Scope, depth: number): void => {
         if (called !== undefined || depth > 32) return;
         walkAST(expr, (node) => {
           if (called !== undefined) return false;
@@ -1080,13 +1244,15 @@ export function resolveArrayBounds(
             const v = node as VariableExpression;
             if (v.fieldAccess.length > 0 || v.subscripts.length > 0)
               return true;
-            const init = constantInitializer(v.name, blocks);
-            if (init !== undefined) findCall(init, depth + 1);
+            const named = constantInitializer(v.name, at);
+            if (named !== undefined) {
+              findCall(named.initial, named.scope, depth + 1);
+            }
           }
           return called === undefined;
         });
       };
-      findCall(member.value, 0);
+      findCall(member.value, scope, 0);
       if (called !== undefined) {
         const message = `The value of '${member.name}' in ${where} must be a constant expression: '${called}' is not a C++ constant`;
         const span = member.value.sourceSpan;
@@ -1098,61 +1264,106 @@ export function resolveArrayBounds(
       }
     }
   };
-  const visit = (
-    root: Parameters<typeof walkAST>[0],
-    blocks: ReadonlyArray<VarBlock> = [],
+  /** Keep the integer values of `fb`'s constants for a library's manifest (`localConstantValue`). */
+  const recordConstants = (
+    fb: FunctionBlockDeclaration,
+    scope: Scope,
   ): void => {
-    walkAST(root, (node) => {
-      if (node.kind === "TypeReference") {
-        inline(node as TypeReference);
-        stringLength(node as TypeReference);
-        const def = (node as TypeReference).inlineDefinition;
-        if (def?.kind === "SubrangeDefinition") subrange(def);
-        if (def?.kind === "EnumDefinition") {
-          checkEnum(def, "an inline enumeration", blocks);
+    resolver.enter(scope);
+    for (const block of fb.varBlocks) {
+      if (!block.isConstant || block.blockType === "VAR_EXTERNAL") continue;
+      for (const decl of block.declarations) {
+        LOCAL_VALUES.delete(decl);
+        if (decl.initialValue === undefined) continue;
+        const result = resolver.evaluate(decl.initialValue);
+        if (
+          "value" in result &&
+          Number.isSafeInteger(result.value) &&
+          holdsValue(unit, decl.type.name, result.value)
+        ) {
+          LOCAL_VALUES.set(decl, result.value);
         }
+      }
+    }
+    resolver.takeHidden();
+  };
+
+  // A type is resolved once, in the innermost scope that reaches it first
+  const resolved = new WeakSet<object>();
+  /** Resolve the types under `root` in `scope`. */
+  const visit = (
+    root: Parameters<typeof walkAST>[0] | undefined,
+    scope: Scope,
+  ): void => {
+    if (root === undefined) return;
+    resolver.enter(scope);
+    walkAST(root, (node) => {
+      if (node.kind !== "TypeReference" || resolved.has(node)) return;
+      resolved.add(node);
+      inline(node as TypeReference);
+      stringLength(node as TypeReference);
+      const def = (node as TypeReference).inlineDefinition;
+      if (def?.kind === "SubrangeDefinition") subrange(def);
+      if (def?.kind === "EnumDefinition") {
+        checkEnum(def, "an inline enumeration", scope);
       }
     });
   };
 
-  /** The names in scope in a POU (and its METHOD), as the POU loops below enter them. */
-  const pouScope = (
-    scope: InlineElementScope,
-  ): { blocks: VarBlock[]; names: string[] } | undefined => {
-    const pou = scope.pou.toUpperCase();
-    const fn = unit.functions.find((f) => f.name.toUpperCase() === pou);
-    if (fn !== undefined) return { blocks: fn.varBlocks, names: [] };
-    const owner = [...unit.programs, ...unit.functionBlocks].find(
-      (p) => p.name.toUpperCase() === pou,
-    );
-    if (owner === undefined) return undefined;
-    const base = inheritedNames(
-      "extends" in owner ? owner.extends : undefined,
+  type Owner = (typeof unit.programs)[number] | FunctionBlockDeclaration;
+  /** The levels in scope in a PROGRAM or FUNCTION_BLOCK. */
+  const ownerScope = (pou: Owner): Scope => [
+    ...inheritedScope(
+      "extends" in pou ? pou.extends : undefined,
       unit,
       options.libraryBase,
-    );
+    ),
+    { blocks: pou.varBlocks },
+  ];
+  /** The levels in scope where a hoisted element TYPE was written, as the loops below enter them. */
+  const writtenScope = (at: InlineElementScope): Scope | undefined => {
+    const named = <T extends { name: string }>(
+      list: readonly T[],
+      name: string,
+    ): T | undefined =>
+      list.find((n) => n.name.toUpperCase() === name.toUpperCase());
+    if (at.configuration === true) {
+      const config = named(unit.configurations, at.pou);
+      return config && [{ blocks: config.varBlocks }];
+    }
+    const fn = named(unit.functions, at.pou);
+    if (fn !== undefined) return [{ blocks: fn.varBlocks }];
+    const owner =
+      named<Owner>(unit.programs, at.pou) ??
+      named<Owner>(unit.functionBlocks, at.pou);
+    if (owner === undefined) return undefined;
+    const outer = ownerScope(owner);
+    if (at.accessor !== undefined) {
+      const property =
+        "properties" in owner
+          ? named(owner.properties, at.accessor.property)
+          : undefined;
+      const blocks =
+        at.accessor.kind === "get"
+          ? property?.getterVarBlocks
+          : property?.setterVarBlocks;
+      return [...outer, { blocks: blocks ?? [] }];
+    }
     const method =
-      scope.method === undefined
-        ? undefined
-        : owner.methods.find(
-            (m) => m.name.toUpperCase() === scope.method!.toUpperCase(),
-          );
-    return {
-      blocks: [
-        ...base.blocks,
-        ...owner.varBlocks,
-        ...(method?.varBlocks ?? []),
-      ],
-      names: base.names,
-    };
+      at.method === undefined ? undefined : named(owner.methods, at.method);
+    return method === undefined
+      ? outer
+      : [...outer, { blocks: method.varBlocks }];
   };
 
   for (const type of unit.types) {
     // The element of an array of arrays naming a constant: the scope it was
     // written in (lower-inline-array-elements.ts)
     const scoped =
-      type.inlineScope === undefined ? undefined : pouScope(type.inlineScope);
-    resolver.enter(scoped?.blocks ?? [], scoped?.names ?? []);
+      type.inlineScope === undefined
+        ? undefined
+        : writtenScope(type.inlineScope);
+    resolver.enter(scoped ?? []);
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
     // An enumeration value naming a library constant: its value, as the C++
@@ -1170,42 +1381,37 @@ export function resolveArrayBounds(
       }
     }
     globalScope = scoped === undefined;
-    elementScope =
-      scoped === undefined
-        ? undefined
-        : { pou: type.inlineScope!.pou, ...scoped };
-    visit(type, scoped?.blocks ?? []);
+    elementScope = scoped === undefined ? undefined : type.inlineScope!.pou;
+    visit(type, scoped ?? []);
     globalScope = false;
     elementScope = undefined;
   }
-  resolver.enter([]);
   globalScope = true;
-  for (const block of unit.globalVarBlocks) visit(block);
+  for (const block of unit.globalVarBlocks) visit(block, []);
   globalScope = false;
-  for (const fn of unit.functions) {
-    resolver.enter(fn.varBlocks);
-    visit(fn, fn.varBlocks);
-  }
+  for (const fn of unit.functions) visit(fn, [{ blocks: fn.varBlocks }]);
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
-    const base = inheritedNames(
-      "extends" in pou ? pou.extends : undefined,
-      unit,
-      options.libraryBase,
-    );
+    const scope = ownerScope(pou);
     for (const method of pou.methods) {
-      const methodBlocks = [
-        ...base.blocks,
-        ...pou.varBlocks,
-        ...method.varBlocks,
-      ];
-      resolver.enter(methodBlocks, base.names);
-      visit(method, methodBlocks);
+      visit(method, [...scope, { blocks: method.varBlocks }]);
     }
-    resolver.enter([...base.blocks, ...pou.varBlocks], base.names);
-    visit(pou, [...base.blocks, ...pou.varBlocks]);
+    for (const property of "properties" in pou ? pou.properties : []) {
+      for (const blocks of [
+        property.getterVarBlocks,
+        property.setterVarBlocks,
+      ]) {
+        for (const block of blocks ?? []) {
+          visit(block, [...scope, { blocks: blocks ?? [] }]);
+        }
+      }
+    }
+    visit(pou, scope);
   }
-  // Interfaces, configurations and anything else: global constants only.
-  resolver.enter([]);
-  visit(unit);
+  for (const fb of unit.functionBlocks) recordConstants(fb, ownerScope(fb));
+  for (const config of unit.configurations) {
+    visit(config, [{ blocks: config.varBlocks }]);
+  }
+  // Interfaces and anything else: global constants only.
+  visit(unit, []);
   return errors;
 }

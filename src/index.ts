@@ -1611,13 +1611,8 @@ function runPipeline(
   }
 
   try {
-    const globalConstants = mergedOptions.globalConstants;
     const primaryFileName = mergedOptions.fileName ?? "main.st";
-    const primaryAst = buildAST(
-      parseResult.cst,
-      primaryFileName,
-      globalConstants,
-    );
+    const primaryAst = buildAST(parseResult.cst, primaryFileName);
     nameGlobalLists(
       primaryAst,
       mergedOptions.globalListName ?? defaultGlobalListName(primaryFileName),
@@ -1694,11 +1689,7 @@ function runPipeline(
         }
         if (addlParseResult.cst) {
           try {
-            const addlAst = buildAST(
-              addlParseResult.cst,
-              addlSource.fileName,
-              globalConstants,
-            );
+            const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
             nameGlobalLists(
               addlAst,
               addlSource.globalListName ??
@@ -1959,8 +1950,14 @@ function runPipeline(
                 ...(fb.locals ?? []),
                 ...(fb.temps ?? []),
               ].map((m) => m.name);
+              const constants = new Map(
+                (fb.locals ?? [])
+                  .filter((m) => m.readOnly === true)
+                  .map((m) => [m.name.toUpperCase(), m.value]),
+              );
               return {
                 members,
+                constants,
                 ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
                 library: fb.library,
               };
