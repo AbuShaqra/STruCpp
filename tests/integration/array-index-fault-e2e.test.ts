@@ -232,6 +232,8 @@ int main() {
   it("leaves out the ARRAY[*] and UNION array checks under STRUCPP_NO_BOUNDS_CHECK", () => {
     const out = runCases(ARRAYS_SOURCE, "index_no_check", 5, [
       "-DSTRUCPP_NO_BOUNDS_CHECK",
+      // libstdc++ 15 checks std::array itself in unoptimized builds
+      "-D_GLIBCXX_NO_ASSERTIONS",
     ]);
     expect(out[2]).toBe("3 ok");
     expect(out[3]).toBe("4 ok");

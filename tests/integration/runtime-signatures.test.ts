@@ -41,7 +41,12 @@ function gppErrors(dir: string, file: string, lines: string[]): string {
   try {
     execSync(
       `g++ -std=c++14 -pedantic-errors -fsyntax-only -fmax-errors=0 -I${RUNTIME_INCLUDE} -I${dir} ${p}`,
-      { encoding: "utf-8", stdio: "pipe" },
+      // The messages are parsed: plain quotes, in English, whatever the locale
+      {
+        encoding: "utf-8",
+        stdio: "pipe",
+        env: { ...process.env, LC_ALL: "C" },
+      },
     );
     return "";
   } catch (e) {
@@ -114,7 +119,8 @@ describe.skipIf(!hasGpp)("runtime signatures — g++", () => {
         if (f) add(f[1]!);
         continue;
       }
-      const c = /note: candidate: '(.*)'$/.exec(line);
+      // g++ 15 numbers the candidates: `candidate 1: '...'`
+      const c = /note: candidate(?: \d+)?: '(.*)'$/.exec(line);
       if (c) add(c[1]!);
     }
     const derived = Object.fromEntries(
