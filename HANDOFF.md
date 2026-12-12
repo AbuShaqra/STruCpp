@@ -9,11 +9,11 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-11)
+## State (2026-12-12)
 
-- **`development`:** last code change `e98e4b39` (S20 item 103, #454); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `9a48df98` (S20 item 104, #456); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 103 merged (2026-12-11); items 104–121 open, 104 next** (list in the toolkit's
+- **S20 underway: item 104 merged (2026-12-12); items 105–121 open, 105 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -514,6 +514,26 @@ This file is the summary; that file is the detail.
     of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
+  - **Item 104 merged (#456, `9a48df98`):** a library's named ARRAY TYPE (`TYPE GA : ARRAY[0..1] OF INT`) was
+    registered with its `ArrayDefinition`, but the semantic layer looked for array structure only in the AST, so a
+    consumer's `gl[0]` was untyped, `gl := b`/`y := gl` unchecked, bounds and rank checks absent, a library-array
+    parameter took a scalar, and `REF(gl)` was accepted into a `REF_TO INT` (g++ rejects the C++). Library
+    `ArrayDefinition`s now resolve beside the AST for element typing (every subscript path), stores/results,
+    initializers, bounds, parameters, library globals, library STRUCT/FB fields and subscript ranks
+    (`libraryArrayElementType`, `declaredArrayShape`, `arrayElementIdentity`; `libraryArrayShape`,
+    `libraryFieldType`). A `REF_TO ARRAY` compares bounds whenever both shapes resolve, and elements by structural
+    identity (elementary/STRING with length, STRUCT, ARRAY, subrange base), leaving references, VLA and unknown forms
+    unjudged; a synthesized `__VLA_`/`__INLINE_ARRAY_` name keeps its dedicated ARRAY[*] diagnostic rather than the
+    library-array argument one. Tests `tests/semantic/s20-library-array-type.test.ts` (17), g++ e2e
+    `tests/integration/s20-library-array-type-e2e.test.ts` (2); s17-unsupported-forms (51), ref-compare-types (145),
+    ref-compare-rest (188), reference-assignment (47) and array-of-arrays (43) re-run green. A coverage run after the
+    main change showed the two box-only g++ traps and one s17 duplicate diagnostic (`compositeTypeKind` treating
+    `ARRAY[*]` as a library ARRAY), fixed and re-run green; the confirming full run was stopped for host memory, so no
+    clean full-suite count exists for this item. Left: a
+    library STRUCT/FB member declared as an inline `ARRAY[...]` gets no subscript-rank check (local inline fields are
+    the same); `libraryFieldType` does not walk a library FB `EXTENDS` chain; the archive cannot describe an ARRAY of
+    `REF_TO`, so `glrx[0]` reads as `REF_TO` and a legal store is refused (library-compiler metadata); `REF(SUPER.x)`
+    is a parser gap (`refSource` accepts THIS only); a REF of a selection operand is not examined.
   - **Item 103 merged (#454, `e98e4b39`):** a named `ARRAY[*]` (`TYPE T : ARRAY[*] OF INT`) used as an ARRAY element
     lowered to its base type and failed g++. `refuseVariableLengthStorage` now refuses it at every storage site
     (PROGRAM/FB/FUNCTION/interface locals and members, parameters, globals, CONFIGURATION/RESOURCE, STRUCT fields,
@@ -521,8 +541,9 @@ This file is the summary; that file is the detail.
     element stays accepted, a VLA parameter with a fixed element is unchanged, a VLA of a named VLA is refused,
     and a self-containing ARRAY no longer recurses. Tests `tests/semantic/s20-array-star-element.test.ts` (18),
     g++ `tests/integration/s20-array-star-element-e2e.test.ts` (3). Full run 764 files, 10,884 passed, 1 skipped,
-    the two box-only g++ traps only. Left: a library `ARRAY[*]`/ARRAY TYPE element remains invisible to the
-    consumer (item 104); a pointer/reference TO an ARRAY of a VLA element is not examined (pointee storage).
+    the two box-only g++ traps only. Left: a library `ARRAY[*]` element remains invisible to the consumer (the
+    manifest cannot express VLA; item 104 covered named ARRAY TYPEs); a pointer/reference TO an ARRAY of a VLA
+    element is not examined (pointee storage).
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)
     pulled every same-library dependency forward except FBs. It now leaves a dependency on a later chunk of the
