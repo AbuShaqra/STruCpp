@@ -349,6 +349,7 @@ VAR pm : STRING(M); am : ARRAY[0..1] OF ARRAY[0..1] OF STRING(M); END_VAR
 END_FUNCTION_BLOCK`),
     ).toEqual([
       "3:56: The length of STRING(M) in the element of an array of arrays must be an integer constant whose value is known here: 'M' of 'FB_A' has none",
+      "3:10: The length of STRING(M) must be an integer constant whose value is known here: 'M' has none",
     ]);
   });
 

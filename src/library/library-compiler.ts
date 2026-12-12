@@ -16,7 +16,10 @@ import type {
   StlibArchive,
 } from "./library-manifest.js";
 import { compile } from "../index.js";
-import { globalConstantValues } from "../semantic/array-bounds.js";
+import {
+  globalConstantValues,
+  localConstantValue,
+} from "../semantic/array-bounds.js";
 import { spellingsOf } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
 import { resolveDialect } from "../dialect.js";
@@ -946,7 +949,11 @@ function serializeLocal(
   const entry = serializeVarType(name, decl.type);
   const cppName = mangledMemberName(name, decl.type.name, ctx);
   if (cppName !== name) entry.cppName = cppName;
-  if (block.isConstant) entry.readOnly = true;
+  if (block.isConstant) {
+    entry.readOnly = true;
+    const value = localConstantValue(decl);
+    if (value !== undefined) entry.value = value;
+  }
   if (block.isRetain) entry.retain = true;
   const access = block.access?.[0];
   if (access === "PUBLIC" || access === "PRIVATE") entry.access = access;

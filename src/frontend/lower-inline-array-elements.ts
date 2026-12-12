@@ -41,12 +41,6 @@ const POUS = new Set([
   "FunctionBlockDeclaration",
 ]);
 
-/** AST kinds whose declarations see only global constants. */
-const GLOBAL_SCOPES = new Set([
-  "InterfaceDeclaration",
-  "ConfigurationDeclaration",
-]);
-
 /** Expression kinds a literal bound is made of. */
 const LITERAL_KINDS = new Set([
   "LiteralExpression",
@@ -176,10 +170,14 @@ function hoist(
   // does the plain declarations beside it.
   const literal = literalShape(definition, walk);
   const scope = literal ? undefined : walk.scope;
+  const member =
+    scope?.accessor === undefined
+      ? (scope?.method ?? "")
+      : `${scope.accessor.property}.${scope.accessor.kind}`;
   const where =
     scope === undefined
       ? ""
-      : `${scope.pou.toUpperCase()}.${(scope.method ?? "").toUpperCase()}`;
+      : `${scope.configuration === true ? "CONFIGURATION " : ""}${scope.pou}.${member}`.toUpperCase();
   const key = `${where}|${shape({
     dimensions: definition.dimensions,
     elementType: definition.elementType,
@@ -230,11 +228,6 @@ function lowerReference(type: TypeReference, walk: Walk): void {
   if (type.elementTypeName !== undefined) {
     type.elementTypeName = rename(type.elementTypeName);
   }
-  if (type.unresolvedArray !== undefined) {
-    type.unresolvedArray.elementTypeName = rename(
-      type.unresolvedArray.elementTypeName,
-    );
-  }
 }
 
 /** Walk the declarations (not the bodies) for arrays of arrays. */
@@ -251,7 +244,11 @@ function visit(node: unknown, walk: Walk): void {
   const kind = String(record["kind"]);
   const name = String(record["name"]);
   if (POUS.has(kind)) walk.scope = { pou: name };
-  else if (GLOBAL_SCOPES.has(kind)) walk.scope = undefined;
+  else if (kind === "ConfigurationDeclaration") {
+    walk.scope = { pou: name, configuration: true };
+  }
+  // An interface's declarations see only global constants
+  else if (kind === "InterfaceDeclaration") walk.scope = undefined;
   else if (kind === "MethodDeclaration" && outer !== undefined) {
     walk.scope = { pou: outer.pou, method: name };
   }
@@ -263,7 +260,22 @@ function visit(node: unknown, walk: Walk): void {
   for (const [key, value] of Object.entries(record)) {
     // Bodies hold no type written as an array of arrays
     if (key === "body" || key === "sourceSpan") continue;
+    const own = walk.scope;
+    if (
+      kind === "PropertyDeclaration" &&
+      own !== undefined &&
+      (key === "getterVarBlocks" || key === "setterVarBlocks")
+    ) {
+      walk.scope = {
+        pou: own.pou,
+        accessor: {
+          property: name,
+          kind: key === "getterVarBlocks" ? "get" : "set",
+        },
+      };
+    }
     visit(value, walk);
+    walk.scope = own;
   }
   walk.scope = outer;
 }

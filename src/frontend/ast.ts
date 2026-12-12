@@ -518,8 +518,12 @@ export interface ArrayDefinition extends ASTNode {
 
 /** The POU, and METHOD in it, an array of arrays' element is declared in. */
 export interface InlineElementScope {
+  /** The POU's name, or the CONFIGURATION's when `configuration` is set. */
   pou: string;
+  configuration?: true;
   method?: string;
+  /** The PROPERTY whose accessor declares it. */
+  accessor?: { property: string; kind: "get" | "set" };
 }
 
 /**
@@ -601,11 +605,11 @@ export interface TypeReference extends ASTNode {
   /**
    * An inline array whose bounds the AST builder could not reduce to integers
    * (a global constant, an enumeration value). `resolveArrayBounds` replaces it
-   * with `arrayDimensions` and `elementTypeName` on the merged unit.
+   * with `arrayDimensions` on the merged unit; `elementTypeName` is set beside
+   * either.
    */
   unresolvedArray?: {
     dimensions: Array<{ start: Expression; end: Expression }>;
-    elementTypeName: string;
   };
   /** A FUNCTION, FUNCTION_BLOCK or METHOD input declared `ANY` or `ANY_<type>`, lowered to `__SYSTEM_ANYTYPE`: the generic name (any-inputs.ts). */
   anyConstraint?: string;

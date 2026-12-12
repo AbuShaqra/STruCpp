@@ -341,6 +341,53 @@ function declaredStringLength(decl: {
   return typeof len === "string" ? len.toUpperCase() : len;
 }
 
+/** An array's outer bounds and element, as a global and a VAR_EXTERNAL carry them. */
+interface ArrayShape {
+  arrayDimensions?: Array<{ start: number; end: number }>;
+  elementTypeName?: string;
+  elementMaxLength?: number | string;
+}
+
+/** A CONFIGURATION global as a VAR_EXTERNAL is compared with it. */
+interface ExternalTarget extends ArrayShape {
+  typeName: string;
+  configName: string;
+  maxLength?: number | string;
+}
+
+/** The outer bounds of an inline ARRAY type, as written in ST. */
+function boundsText(dims: ArrayShape["arrayDimensions"]): string {
+  return (dims ?? []).map((d) => `${d.start}..${d.end}`).join(", ");
+}
+
+/** The element of an inline ARRAY type, as `stringLengthsDiffer` takes it. */
+function elementOf(type: ArrayShape): {
+  typeName: string;
+  maxLength?: number | string;
+} {
+  return {
+    typeName: type.elementTypeName ?? "",
+    ...(type.elementMaxLength !== undefined
+      ? { maxLength: type.elementMaxLength }
+      : {}),
+  };
+}
+
+/** Whether two inline ARRAY types have other outer bounds or STRING element lengths (an unknown shape: no). */
+function arrayShapesDiffer(a: ArrayShape, b: ArrayShape): boolean {
+  return (
+    a.arrayDimensions !== undefined &&
+    b.arrayDimensions !== undefined &&
+    (boundsText(a.arrayDimensions) !== boundsText(b.arrayDimensions) ||
+      stringLengthsDiffer(elementOf(a), elementOf(b)))
+  );
+}
+
+/** An inline ARRAY type for a message. */
+function arrayTypeText(type: ArrayShape): string {
+  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${stringTypeText(elementOf(type))}`;
+}
+
 /** Two STRING/WSTRING declarations of different lengths (constant-named lengths of the same name agree). */
 function stringLengthsDiffer(
   a: { typeName: string; maxLength?: number | string },
@@ -1103,6 +1150,13 @@ export class ProjectModelBuilder {
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
       );
+    } else if (arrayShapesDiffer(fileScope, ext)) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(fileScope)}' but found '${arrayTypeText(ext)}'`,
+        ext.sourceSpan?.startLine ?? 0,
+        ext.sourceSpan?.startCol ?? 0,
+        ext.sourceSpan?.file,
+      );
     }
   }
 
@@ -1111,10 +1165,7 @@ export class ProjectModelBuilder {
    */
   private validateExternalReferences(): void {
     // Build a map of all global variables across all configurations
-    const globalVarMap = new Map<
-      string,
-      { typeName: string; configName: string; maxLength?: number | string }
-    >();
+    const globalVarMap = new Map<string, ExternalTarget>();
 
     for (const config of this.configurations) {
       for (const globalVar of config.globalVars) {
@@ -1138,6 +1189,15 @@ export class ProjectModelBuilder {
             configName: config.name,
             ...(globalVar.maxLength !== undefined
               ? { maxLength: globalVar.maxLength }
+              : {}),
+            ...(globalVar.arrayDimensions !== undefined
+              ? { arrayDimensions: globalVar.arrayDimensions }
+              : {}),
+            ...(globalVar.elementTypeName !== undefined
+              ? { elementTypeName: globalVar.elementTypeName }
+              : {}),
+            ...(globalVar.elementMaxLength !== undefined
+              ? { elementMaxLength: globalVar.elementMaxLength }
               : {}),
           });
         }
@@ -1178,10 +1238,7 @@ export class ProjectModelBuilder {
   private checkVarExternalReferences(
     externals: VarExternalDeclaration[],
     ownerLabel: string,
-    globalVarMap: Map<
-      string,
-      { typeName: string; configName: string; maxLength?: number | string }
-    >,
+    globalVarMap: Map<string, ExternalTarget>,
   ): void {
     for (const ext of externals) {
       const globalVar = globalVarMap.get(ext.name.toUpperCase());
@@ -1211,6 +1268,13 @@ export class ProjectModelBuilder {
         // The external is a pointer to the global's storage: a STRING of another length is another C++ type.
         this.addError(
           `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(globalVar)}' but found '${stringTypeText(ext)}'`,
+          span?.startLine ?? 0,
+          span?.startCol ?? 0,
+          span?.file,
+        );
+      } else if (arrayShapesDiffer(globalVar, ext)) {
+        this.addError(
+          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(globalVar)}' but found '${arrayTypeText(ext)}'`,
           span?.startLine ?? 0,
           span?.startCol ?? 0,
           span?.file,
