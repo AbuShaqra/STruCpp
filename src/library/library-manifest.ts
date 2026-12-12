@@ -163,6 +163,12 @@ export interface LibraryVarType {
   cppName?: string;
   /** The declaring block was `VAR CONSTANT`: read-only in every instance. */
   readOnly?: true;
+  /**
+   * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a
+   * derived block's ARRAY bounds and STRING lengths may name it). Optional, no
+   * format bump: absent in older archives and on any other variable.
+   */
+  value?: number;
   /** The declaring block was `VAR RETAIN`: retained in every instance, whether
    *  or not the instance itself was declared RETAIN. */
   retain?: true;
