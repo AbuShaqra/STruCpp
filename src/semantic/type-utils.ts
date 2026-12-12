@@ -683,7 +683,7 @@ function referenceLevels(type: AccessType): ReferenceKind[] {
 }
 
 /** `type` with its outermost reference level removed. */
-function dereferenced(type: AccessType): AccessType {
+export function dereferenced(type: AccessType): AccessType {
   const rest = referenceLevels(type).slice(1);
   const next: AccessType = { ...type, referenceKind: rest[0] ?? "none" };
   if (rest.length > 1) next.referenceChain = rest;
@@ -691,7 +691,8 @@ function dereferenced(type: AccessType): AccessType {
   return next;
 }
 
-function elementOf(
+/** The type of an element of the array `type`. */
+export function elementOf(
   type: AccessType,
   lookup: AccessLookup,
 ): AccessType | undefined {

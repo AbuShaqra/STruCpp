@@ -392,7 +392,7 @@ function emitVariableExpression(
     tokens,
     ve.sourceSpan.startLine,
     ve.sourceSpan.startCol,
-    ve.name.length,
+    (ve.writtenName ?? ve.name).length,
     typeIdx,
     modBits,
   );

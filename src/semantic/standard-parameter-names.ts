@@ -1,0 +1,1081 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * TwinCAT's names for the parameters of the standard counters, bistables and
+ * string functions, rewritten to the IEC names the library declares:
+ *
+ *   ctu1(CU := x, RESET := y, PV := 3);  →  ctu1(CU := x, R := y, PV := 3);
+ *   ctu1.RESET := TRUE;                  →  ctu1.R := TRUE;
+ *   LEFT(STR := s, SIZE := 2)            →  LEFT(IN := s, L := 2)
+ *
+ * Only for the blocks of the standard library and the standard functions: a
+ * block or function of the same name declared elsewhere keeps its own names,
+ * and so does a member a derived block declares itself.
+ */
+
+import type {
+  AccessStep,
+  Argument,
+  CallResultAccessExpression,
+  CompilationUnit,
+  Expression,
+  FunctionBlockDeclaration,
+  FunctionCallExpression,
+  FunctionDeclaration,
+  InterfaceDeclaration,
+  MethodCallExpression,
+  MethodDeclaration,
+  ProgramDeclaration,
+  PropertyDeclaration,
+  StructInitializerExpression,
+  TestFile,
+  TypeDeclaration,
+  VarBlock,
+  VarDeclaration,
+  VariableExpression,
+} from "../frontend/ast.js";
+import type {
+  LibraryFBEntry,
+  LibraryFunctionEntry,
+  LibraryInterfaceEntry,
+  LibraryTypeEntry,
+  LibraryVarType,
+  StlibArchive,
+} from "../library/library-manifest.js";
+import type { CompileError, SourceSpan } from "../types.js";
+import {
+  dereferenced,
+  elementOf,
+  resolveArrayElementAccessType,
+  type AccessLookup,
+  type AccessType,
+} from "./type-utils.js";
+
+/** The library that declares the standard function blocks. */
+const STANDARD_BLOCKS = "IEC-STANDARD-FB";
+/** The library that lists the standard functions. */
+const STANDARD_FUNCTIONS = "IEC-STD-FUNCTIONS";
+
+type Names = Readonly<Record<string, string>>;
+
+const COUNTER_TYPES = ["", "_DINT", "_LINT", "_UDINT", "_ULINT"];
+
+/** Standard block → TwinCAT's name → the declared name. */
+const BLOCK_NAMES = new Map<string, Names>([
+  ["SR", { SET1: "S1", RESET: "R" }],
+  ["RS", { SET: "S", RESET1: "R1" }],
+  ...COUNTER_TYPES.flatMap(
+    (t): Array<[string, Names]> => [
+      [`CTU${t}`, { RESET: "R" }],
+      [`CTD${t}`, { LOAD: "LD" }],
+      [`CTUD${t}`, { RESET: "R", LOAD: "LD" }],
+    ],
+  ),
+]);
+
+/** Standard function → TwinCAT's name → the IEC name. */
+const FUNCTION_NAMES = new Map<string, Names>([
+  ["LEN", { STR: "IN" }],
+  ["LEFT", { STR: "IN", SIZE: "L" }],
+  ["RIGHT", { STR: "IN", SIZE: "L" }],
+  ["MID", { STR: "IN", LEN: "L", POS: "P" }],
+  ["DELETE", { STR: "IN", LEN: "L", POS: "P" }],
+  ["CONCAT", { STR1: "IN1", STR2: "IN2" }],
+  ["FIND", { STR1: "IN1", STR2: "IN2" }],
+  ["INSERT", { STR1: "IN1", STR2: "IN2", POS: "P" }],
+  ["REPLACE", { STR1: "IN1", STR2: "IN2" }],
+]);
+
+/** CONCAT takes more inputs than two: `STR3` is `IN3`. */
+const EXTRA_CONCAT_INPUT = /^STR([1-9]\d*)$/;
+
+/** A library FB by upper-cased name, resolved as a base of `fromBlock` when given. */
+export type LibraryBlockLookup = (
+  upper: string,
+  fromLibrary?: string,
+  fromBlock?: string,
+) => (LibraryFBEntry & { library: string }) | undefined;
+
+/** What a name means where an expression stands. */
+interface Context {
+  locals: ReadonlyMap<string, AccessType>;
+  /** The function block whose body it is. */
+  block?: string;
+  /** The PROGRAM whose body or METHOD it is. */
+  program?: string;
+  /** The result of the FUNCTION, METHOD or PROPERTY whose body it is. */
+  result?: { name: string; type: AccessType };
+}
+
+/** What a PROGRAM, block or interface offers by name. */
+type Unit =
+  | ProgramDeclaration
+  | FunctionBlockDeclaration
+  | (LibraryFBEntry & { library: string })
+  | InterfaceDeclaration
+  | LibraryInterfaceEntry;
+
+/** The members of a declaration: every name it takes, its values and its methods' results. */
+interface Members {
+  names: ReadonlySet<string>;
+  values: ReadonlyMap<string, AccessType>;
+  methods: ReadonlyMap<string, AccessType | undefined>;
+}
+
+/** Starts the pseudo type name of a global variable list (`GVL` in `GVL.c`). */
+const LIST_TYPE = "LIST:";
+
+function libraryVarType(v: Omit<LibraryVarType, "name">): AccessType {
+  return {
+    name: v.type,
+    referenceKind: v.referenceKind ?? "none",
+    ...(v.referenceChain !== undefined
+      ? { referenceChain: v.referenceChain }
+      : {}),
+    ...(v.arrayDimensions !== undefined
+      ? { arrayDimensions: v.arrayDimensions }
+      : {}),
+    ...(v.elementTypeName !== undefined
+      ? { elementTypeName: v.elementTypeName }
+      : {}),
+    ...(v.elementReferenceChain !== undefined
+      ? { elementReferenceChain: v.elementReferenceChain }
+      : {}),
+  };
+}
+
+function addDeclarations(
+  into: Map<string, AccessType>,
+  blocks: readonly VarBlock[] | undefined,
+): void {
+  for (const block of blocks ?? []) {
+    for (const decl of block.declarations) {
+      for (const name of decl.names) into.set(name.toUpperCase(), decl.type);
+    }
+  }
+}
+
+function libraryResult(fn: LibraryFunctionEntry): AccessType {
+  return {
+    name: fn.returnType,
+    referenceKind: fn.returnReferenceKind ?? "none",
+    ...(fn.returnArray?.arrayDimensions !== undefined
+      ? { arrayDimensions: fn.returnArray.arrayDimensions }
+      : {}),
+    ...(fn.returnArray?.elementTypeName !== undefined
+      ? { elementTypeName: fn.returnArray.elementTypeName }
+      : {}),
+    ...(fn.returnArray?.elementReferenceChain !== undefined
+      ? { elementReferenceChain: fn.returnArray.elementReferenceChain }
+      : {}),
+  };
+}
+
+function membersOf(unit: Unit): Members {
+  const names = new Set<string>();
+  const values = new Map<string, AccessType>();
+  const methods = new Map<string, AccessType | undefined>();
+  const value = (name: string, type: AccessType): void => {
+    const upper = name.toUpperCase();
+    names.add(upper);
+    if (!values.has(upper)) values.set(upper, type);
+  };
+  const method = (name: string, result: AccessType | undefined): void => {
+    const upper = name.toUpperCase();
+    names.add(upper);
+    if (!methods.has(upper)) methods.set(upper, result);
+  };
+  if ("kind" in unit) {
+    if (unit.kind !== "InterfaceDeclaration") {
+      const own = new Map<string, AccessType>();
+      addDeclarations(own, unit.varBlocks);
+      for (const [name, type] of own) value(name, type);
+      for (const a of unit.actions) method(a.name, undefined);
+    }
+    if (unit.kind !== "ProgramDeclaration") {
+      for (const p of unit.properties) value(p.name, p.type);
+    }
+    for (const m of unit.methods) method(m.name, m.returnType);
+  } else {
+    if ("inputs" in unit) {
+      for (const v of [
+        ...unit.inputs,
+        ...unit.outputs,
+        ...unit.inouts,
+        ...(unit.locals ?? []),
+        ...(unit.temps ?? []),
+      ]) {
+        value(v.name, libraryVarType(v));
+      }
+    }
+    for (const p of unit.properties ?? []) {
+      value(p.name, libraryVarType(p.type));
+    }
+    for (const m of unit.methods ?? []) {
+      method(
+        m.name,
+        m.returnType === undefined ? undefined : libraryVarType(m.returnType),
+      );
+    }
+  }
+  return { names, values, methods };
+}
+
+class StandardParameterNames {
+  private readonly errors: CompileError[] = [];
+  private readonly seen = new Set<object>();
+  private readonly seenInitializers = new Set<object>();
+  private readonly blocks = new Map<string, FunctionBlockDeclaration>();
+  private readonly programs = new Map<string, ProgramDeclaration>();
+  private readonly types = new Map<string, TypeDeclaration>();
+  private readonly libraryTypes = new Map<string, LibraryTypeEntry>();
+  private readonly globals = new Map<string, AccessType>();
+  /** Names a bare identifier may stand for besides variables. */
+  private readonly otherNames = new Set<string>();
+  /** Functions declared by the sources or by another library. */
+  private readonly declaredFunctions = new Set<string>();
+  /** The function results: the sources' first, then the libraries'. */
+  private readonly functionResults = new Map<string, AccessType>();
+  private readonly interfaces = new Map<
+    string,
+    InterfaceDeclaration | LibraryInterfaceEntry
+  >();
+  /** Each global variable list's own variables. */
+  private readonly lists = new Map<string, Map<string, AccessType>>();
+  /**
+   * Names that are not (or not surely) the standard block of that name: a
+   * TYPE, PROGRAM or INTERFACE, or another library's block.
+   */
+  private readonly otherMeanings = new Set<string>();
+  private members = new Map<object, Members>();
+  private readonly lookup: AccessLookup;
+
+  constructor(
+    private readonly ast: CompilationUnit,
+    libraries: readonly StlibArchive[],
+    private readonly libraryBlock: LibraryBlockLookup,
+    constantNames: readonly string[],
+  ) {
+    for (const t of ast.types) this.types.set(t.name.toUpperCase(), t);
+    for (const p of ast.programs) {
+      const upper = p.name.toUpperCase();
+      if (!this.programs.has(upper)) this.programs.set(upper, p);
+    }
+    for (const fb of ast.functionBlocks) {
+      const upper = fb.name.toUpperCase();
+      if (!this.blocks.has(upper)) this.blocks.set(upper, fb);
+    }
+    for (const i of ast.interfaces) {
+      this.interfaces.set(i.name.toUpperCase(), i);
+    }
+    for (const f of ast.functions) {
+      const upper = f.name.toUpperCase();
+      this.declaredFunctions.add(upper);
+      this.functionResults.set(upper, f.returnType);
+    }
+    for (const n of [
+      ...this.types.keys(),
+      ...this.programs.keys(),
+      ...this.interfaces.keys(),
+    ]) {
+      this.otherMeanings.add(n);
+    }
+    for (const { manifest } of libraries) this.addLibrary(manifest);
+    for (const c of ast.configurations) {
+      addDeclarations(this.globals, c.varBlocks);
+    }
+    addDeclarations(this.globals, ast.globalVarBlocks);
+    for (const block of ast.globalVarBlocks) {
+      if (block.globalListName === undefined) continue;
+      const upper = block.globalListName.toUpperCase();
+      const list = this.lists.get(upper) ?? new Map<string, AccessType>();
+      addDeclarations(list, [block]);
+      this.lists.set(upper, list);
+    }
+    for (const n of [
+      ...constantNames.map((c) => c.toUpperCase()),
+      ...this.otherMeanings,
+      ...this.blocks.keys(),
+      ...this.declaredFunctions,
+      ...this.lists.keys(),
+    ]) {
+      this.otherNames.add(n);
+    }
+    this.collectEnumMembers(ast, new Set());
+    this.lookup = {
+      field: (type, name): { type: AccessType } | undefined => {
+        const found = this.member(type, name);
+        return found === undefined ? undefined : { type: found };
+      },
+      arrayElement: (name): AccessType | undefined => this.arrayElement(name),
+    };
+  }
+
+  private addLibrary(manifest: StlibArchive["manifest"]): void {
+    const library = manifest.name.toUpperCase();
+    for (const t of manifest.types) {
+      const upper = t.name.toUpperCase();
+      this.otherMeanings.add(upper);
+      if (!this.libraryTypes.has(upper)) this.libraryTypes.set(upper, t);
+      for (const m of t.members ?? []) {
+        this.otherNames.add(m.name.toUpperCase());
+      }
+    }
+    for (const i of manifest.interfaces ?? []) {
+      const upper = i.name.toUpperCase();
+      this.otherMeanings.add(upper);
+      if (!this.interfaces.has(upper)) this.interfaces.set(upper, i);
+    }
+    for (const fb of manifest.functionBlocks) {
+      const upper = fb.name.toUpperCase();
+      this.otherNames.add(upper);
+      if (library !== STANDARD_BLOCKS) this.otherMeanings.add(upper);
+    }
+    for (const g of manifest.globals ?? []) {
+      this.globals.set(g.name.toUpperCase(), libraryVarType(g));
+    }
+    if (library === STANDARD_FUNCTIONS) return;
+    for (const f of manifest.functions) {
+      const upper = f.name.toUpperCase();
+      this.declaredFunctions.add(upper);
+      if (!this.functionResults.has(upper)) {
+        this.functionResults.set(upper, libraryResult(f));
+      }
+    }
+  }
+
+  /** The values of every enumeration of the sources, inline ones included. */
+  private collectEnumMembers(node: unknown, seen: Set<object>): void {
+    if (node === null || typeof node !== "object" || seen.has(node)) return;
+    seen.add(node);
+    const { kind, name } = node as { kind?: unknown; name?: unknown };
+    if (kind === "EnumMember" && typeof name === "string") {
+      this.otherNames.add(name.toUpperCase());
+    }
+    for (const child of Object.values(node)) {
+      this.collectEnumMembers(child, seen);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Types
+  // ---------------------------------------------------------------------------
+
+  private arrayElement(name: string): AccessType | undefined {
+    const own = resolveArrayElementAccessType(name, this.ast);
+    if (own !== undefined) return own;
+    const entry = this.libraryTypes.get(name.toUpperCase());
+    return entry?.elementTypeName !== undefined
+      ? { name: entry.elementTypeName, referenceKind: "none" }
+      : undefined;
+  }
+
+  /** `type` with the aliases it is named by replaced by what they stand for. */
+  private unaliased(type: AccessType): AccessType {
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      if (
+        current.referenceKind !== "none" ||
+        current.arrayDimensions !== undefined
+      ) {
+        return current;
+      }
+      const upper = current.name.toUpperCase();
+      const own = this.types.get(upper);
+      let next: AccessType | undefined;
+      if (own !== undefined) {
+        if (own.definition.kind === "TypeReference") next = own.definition;
+      } else {
+        const entry = this.libraryTypes.get(upper);
+        if (entry?.kind === "alias") next = this.libraryAlias(entry);
+      }
+      if (next === undefined || next.name.toUpperCase() === upper) {
+        return next !== undefined && next.referenceKind !== "none"
+          ? next
+          : current;
+      }
+      current = next;
+    }
+    return current;
+  }
+
+  private libraryAlias(entry: LibraryTypeEntry): AccessType | undefined {
+    if (entry.referenceArray !== undefined) {
+      return libraryVarType(entry.referenceArray);
+    }
+    if (entry.pointerTarget !== undefined) {
+      return { name: entry.pointerTarget, referenceKind: "pointer_to" };
+    }
+    if (entry.refTarget !== undefined) {
+      return { name: entry.refTarget, referenceKind: "ref_to" };
+    }
+    if (entry.referenceTarget !== undefined) {
+      return { name: entry.referenceTarget, referenceKind: "reference_to" };
+    }
+    return entry.baseType !== undefined
+      ? { name: entry.baseType, referenceKind: "none" }
+      : undefined;
+  }
+
+  /** The value a variable of `type` is used as: aliases and REFERENCE TO resolved. */
+  private value(type: AccessType): AccessType {
+    const plain = this.unaliased(type);
+    return plain.referenceKind === "reference_to"
+      ? this.unaliased(dereferenced(plain))
+      : plain;
+  }
+
+  private membersOf(unit: Unit): Members {
+    let found = this.members.get(unit);
+    if (found === undefined) {
+      found = membersOf(unit);
+      this.members.set(unit, found);
+    }
+    return found;
+  }
+
+  /**
+   * Walk the block `name` and its bases until `visit` returns something. A
+   * library block is entered only when nothing else has its name.
+   */
+  private walkBlocks<T>(
+    name: string,
+    visit: (members: Members, library?: LibraryFBEntry) => T | undefined,
+  ): T | undefined {
+    const seen = new Set<string>();
+    let current: string | undefined = name.toUpperCase();
+    let fb = this.blocks.get(current);
+    while (fb !== undefined) {
+      if (seen.has(current)) return undefined;
+      seen.add(current);
+      const found = visit(this.membersOf(fb));
+      if (found !== undefined) return found;
+      current = fb.extends?.toUpperCase();
+      if (current === undefined) return undefined;
+      fb = this.blocks.get(current);
+    }
+    let entry = this.libraryEntry(current);
+    for (let depth = 0; entry !== undefined && depth < 32; depth++) {
+      const standard = entry.library.toUpperCase() === STANDARD_BLOCKS;
+      const found = visit(this.membersOf(entry), standard ? entry : undefined);
+      if (found !== undefined) return found;
+      entry =
+        entry.extends === undefined
+          ? undefined
+          : this.libraryBlock(
+              entry.extends.toUpperCase(),
+              entry.library,
+              entry.name,
+            );
+    }
+    return undefined;
+  }
+
+  /** The library block a source names, unless the name may mean something else. */
+  private libraryEntry(
+    upper: string,
+  ): (LibraryFBEntry & { library: string }) | undefined {
+    if (
+      this.types.has(upper) ||
+      this.programs.has(upper) ||
+      this.interfaces.has(upper) ||
+      this.libraryTypes.has(upper)
+    ) {
+      return undefined;
+    }
+    const entry = this.libraryBlock(upper);
+    return entry?.library.toUpperCase() === STANDARD_BLOCKS &&
+      this.otherMeanings.has(upper)
+      ? undefined
+      : entry;
+  }
+
+  /** Walk the interface `name` and those it EXTENDS. */
+  private walkInterfaces<T>(
+    name: string,
+    visit: (members: Members) => T | undefined,
+    seen = new Set<string>(),
+  ): T | undefined {
+    const upper = name.toUpperCase();
+    const entry = this.interfaces.get(upper);
+    if (entry === undefined || seen.has(upper)) return undefined;
+    seen.add(upper);
+    const found = visit(this.membersOf(entry));
+    if (found !== undefined) return found;
+    for (const base of entry.extends ?? []) {
+      const inherited = this.walkInterfaces(base, visit, seen);
+      if (inherited !== undefined) return inherited;
+    }
+    return undefined;
+  }
+
+  /** The first of `pick` over the PROGRAM, block or interface `name` and its bases. */
+  private find<T>(
+    name: string,
+    pick: (members: Members) => T | undefined,
+  ): T | undefined {
+    const upper = name.toUpperCase();
+    const program = this.programs.get(upper);
+    if (program !== undefined) return pick(this.membersOf(program));
+    return this.interfaces.has(upper)
+      ? this.walkInterfaces(upper, pick)
+      : this.walkBlocks(upper, pick);
+  }
+
+  /** The type of member `name` of a block, STRUCT, PROGRAM, interface or global list. */
+  private member(typeName: string, name: string): AccessType | undefined {
+    const upper = name.toUpperCase();
+    if (typeName.startsWith(LIST_TYPE)) {
+      return this.lists.get(typeName.slice(LIST_TYPE.length))?.get(upper);
+    }
+    if (
+      this.types.has(typeName.toUpperCase()) ||
+      this.libraryTypes.has(typeName.toUpperCase())
+    ) {
+      return this.structMember(typeName, upper);
+    }
+    return this.find(typeName, (m) => m.values.get(upper));
+  }
+
+  private structMember(
+    typeName: string,
+    upper: string,
+  ): AccessType | undefined {
+    let current: string | undefined = typeName.toUpperCase();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      const own = this.types.get(current);
+      if (own === undefined) {
+        const field = this.libraryTypes
+          .get(current)
+          ?.fields?.find((f) => f.name.toUpperCase() === upper);
+        return field === undefined ? undefined : libraryVarType(field);
+      }
+      if (own.definition.kind !== "StructDefinition") return undefined;
+      const found = own.definition.fields.find((d) =>
+        d.names.some((n) => n.toUpperCase() === upper),
+      )?.type;
+      if (found !== undefined) return found;
+      current = own.extends?.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  private hasMethod(owner: string, name: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      this.find(owner, (m) => (m.methods.has(upper) ? true : undefined)) ??
+      false
+    );
+  }
+
+  /** The result of METHOD `name` of a PROGRAM, block or interface. */
+  private methodType(owner: string, name: string): AccessType | undefined {
+    const upper = name.toUpperCase();
+    return this.find(owner, (m) =>
+      m.methods.has(upper) ? { type: m.methods.get(upper) } : undefined,
+    )?.type;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Names
+  // ---------------------------------------------------------------------------
+
+  /** The declared name of a standard block's parameter written as TwinCAT's. */
+  private declaredName(typeName: string, name: string): string | undefined {
+    const upper = name.toUpperCase();
+    const derived: Members[] = [];
+    return this.walkBlocks<{ name?: string }>(typeName, (members, standard) => {
+      if (standard !== undefined) {
+        const to = BLOCK_NAMES.get(standard.name.toUpperCase())?.[upper];
+        // A derived block's own member of the IEC name hides the parameter
+        return to === undefined || derived.some((m) => m.names.has(to))
+          ? {}
+          : { name: to };
+      }
+      derived.push(members);
+      return members.names.has(upper) ? {} : undefined;
+    })?.name;
+  }
+
+  /** `declaredName` on a value that is a block instance. */
+  private renamed(
+    type: AccessType | undefined,
+    name: string,
+  ): string | undefined {
+    if (type === undefined) return undefined;
+    const value = this.value(type);
+    return value.referenceKind === "none" && value.arrayDimensions === undefined
+      ? this.declaredName(value.name, name)
+      : undefined;
+  }
+
+  private renameAll(
+    type: AccessType,
+    parts: ReadonlyArray<{ name?: string; sourceSpan: SourceSpan }>,
+  ): void {
+    const given = new Map<string, string>();
+    for (const part of parts) {
+      if (part.name === undefined) continue;
+      const written = part.name;
+      const to = this.renamed(type, written);
+      if (to !== undefined) part.name = to;
+      const key = part.name.toUpperCase();
+      const before = given.get(key);
+      // Only when one of the two is TwinCAT's name
+      if (
+        before !== undefined &&
+        (to !== undefined || before.toUpperCase() !== key)
+      ) {
+        const span = part.sourceSpan;
+        this.errors.push({
+          message:
+            `Parameter '${key}' of '${this.value(type).name}' is given more than once` +
+            (before.toUpperCase() === written.toUpperCase()
+              ? ""
+              : `: '${before}' and '${written}' are the same parameter`),
+          line: span.startLine,
+          column: span.startCol,
+          severity: "error",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+      }
+      if (before === undefined) given.set(key, written);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Expressions
+  // ---------------------------------------------------------------------------
+
+  private variable(
+    name: string,
+    ctx: Context,
+    result = true,
+  ): AccessType | undefined {
+    const upper = name.toUpperCase();
+    if (ctx.block !== undefined) {
+      if (upper === "THIS") return { name: ctx.block, referenceKind: "none" };
+      if (upper === "SUPER") {
+        const base = this.blocks.get(ctx.block.toUpperCase())?.extends;
+        return base === undefined
+          ? undefined
+          : { name: base, referenceKind: "none" };
+      }
+    }
+    return (
+      ctx.locals.get(upper) ??
+      (result && ctx.result?.name.toUpperCase() === upper
+        ? ctx.result.type
+        : undefined) ??
+      (ctx.block !== undefined ? this.member(ctx.block, name) : undefined) ??
+      this.globals.get(upper) ??
+      (this.programs.has(upper)
+        ? { name, referenceKind: "none" }
+        : undefined) ??
+      (this.lists.has(upper)
+        ? { name: `${LIST_TYPE}${upper}`, referenceKind: "none" }
+        : undefined)
+    );
+  }
+
+  /** Follow `steps` from `base`, renaming each member; `renamedField` hears of the n-th field's. */
+  private follow(
+    base: AccessType | undefined,
+    steps: readonly AccessStep[],
+    renamedField: (index: number, name: string) => void,
+  ): AccessType | undefined {
+    let current = base;
+    let fields = 0;
+    for (const step of steps) {
+      if (current === undefined) return undefined;
+      if (step.kind === "dereference") {
+        const pointer = this.unaliased(current);
+        if (
+          pointer.referenceKind !== "pointer_to" &&
+          pointer.referenceKind !== "ref_to"
+        ) {
+          const target = this.value(current);
+          if (
+            target.referenceKind !== "pointer_to" &&
+            target.referenceKind !== "ref_to"
+          ) {
+            return undefined;
+          }
+          current = dereferenced(target);
+        } else {
+          current = dereferenced(pointer);
+        }
+        continue;
+      }
+      const value = this.value(current);
+      if (value.referenceKind !== "none") {
+        // `p[1]` of a pointer is what it points to
+        if (step.kind !== "subscript") return undefined;
+        current = dereferenced(value);
+        continue;
+      }
+      if (step.kind === "subscript") {
+        current = elementOf(value, this.lookup);
+        continue;
+      }
+      const to = this.renamed(value, step.name);
+      if (to !== undefined) {
+        step.name = to;
+        renamedField(fields, to);
+      }
+      fields++;
+      current = this.member(value.name, step.name);
+    }
+    return current;
+  }
+
+  /** The type of `expr`, its members renamed on the way. */
+  private typeOf(expr: Expression, ctx: Context): AccessType | undefined {
+    switch (expr.kind) {
+      case "VariableExpression":
+        return this.variableType(expr, ctx);
+      case "FunctionCallExpression":
+        return this.callResult(expr, ctx);
+      case "MethodCallExpression":
+        return this.methodResult(expr, ctx);
+      case "CallResultAccessExpression":
+        return this.callAccess(expr, ctx);
+      default:
+        return undefined;
+    }
+  }
+
+  private variableType(
+    expr: VariableExpression,
+    ctx: Context,
+  ): AccessType | undefined {
+    const upper = expr.name.toUpperCase();
+    let base = this.variable(expr.name, ctx);
+    if (
+      base === undefined &&
+      ctx.block !== undefined &&
+      expr.typedLiteral !== true &&
+      !this.otherNames.has(upper)
+    ) {
+      // A base's parameter by its bare name, in a block derived from it
+      const to = this.declaredName(ctx.block, expr.name);
+      if (to !== undefined) {
+        expr.writtenName = expr.name;
+        base = this.member(ctx.block, to);
+        if (
+          ctx.locals.has(to) ||
+          ctx.result?.name.toUpperCase() === to.toUpperCase()
+        ) {
+          // A METHOD's own variable of the IEC name: `THIS.R` is the input
+          expr.name = "THIS";
+          expr.fieldAccess.unshift(to);
+          expr.accessChain?.unshift({ kind: "field", name: to });
+          return base;
+        }
+        expr.name = to;
+      }
+    }
+    let steps: AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+    if (
+      (upper === "THIS" || upper === "SUPER") &&
+      steps[0]?.kind === "dereference"
+    ) {
+      steps = steps.slice(1);
+    }
+    return this.follow(base, steps, (i, name) => {
+      if (i < expr.fieldAccess.length) expr.fieldAccess[i] = name;
+    });
+  }
+
+  private callResult(
+    call: FunctionCallExpression,
+    ctx: Context,
+  ): AccessType | undefined {
+    if (call.instance !== undefined) return undefined;
+    const upper = call.functionName.toUpperCase();
+    const dot = upper.lastIndexOf(".");
+    if (dot < 0) {
+      const owner = ctx.block ?? ctx.program;
+      return owner !== undefined && this.hasMethod(owner, upper)
+        ? this.methodType(owner, upper)
+        : this.functionResults.get(upper);
+    }
+    const owner = this.pathType(call.functionName.slice(0, dot), ctx);
+    return owner === undefined
+      ? undefined
+      : this.methodType(this.value(owner).name, upper.slice(dot + 1));
+  }
+
+  private methodResult(
+    call: MethodCallExpression,
+    ctx: Context,
+  ): AccessType | undefined {
+    const object = this.typeOf(call.object, ctx);
+    return object === undefined
+      ? undefined
+      : this.methodType(this.value(object).name, call.methodName);
+  }
+
+  private callAccess(
+    expr: CallResultAccessExpression,
+    ctx: Context,
+  ): AccessType | undefined {
+    return this.follow(
+      this.typeOf(expr.call, ctx),
+      expr.accessChain,
+      () => undefined,
+    );
+  }
+
+  /** The type of a dotted path of plain names. */
+  private pathType(path: string, ctx: Context): AccessType | undefined {
+    const [root, ...fields] = path.split(".");
+    return this.follow(
+      this.variable(root!, ctx, false),
+      fields.map((name) => ({ kind: "field" as const, name })),
+      () => undefined,
+    );
+  }
+
+  private callArguments(call: FunctionCallExpression, ctx: Context): void {
+    if (!call.arguments.some((a) => a.name !== undefined)) return;
+    const callee =
+      call.instance !== undefined
+        ? this.typeOf(call.instance, ctx)
+        : this.pathType(call.functionName, ctx);
+    if (callee !== undefined) {
+      this.renameAll(callee, call.arguments);
+      return;
+    }
+    if (call.instance !== undefined) return;
+    const upper = call.functionName.toUpperCase();
+    const names = FUNCTION_NAMES.get(upper);
+    const owner = ctx.block ?? ctx.program;
+    if (
+      names === undefined ||
+      this.declaredFunctions.has(upper) ||
+      (owner !== undefined && this.hasMethod(owner, upper))
+    ) {
+      return;
+    }
+    for (const arg of call.arguments) this.functionArgument(upper, names, arg);
+  }
+
+  private functionArgument(fn: string, names: Names, arg: Argument): void {
+    if (arg.name === undefined) return;
+    const upper = arg.name.toUpperCase();
+    const extra = fn === "CONCAT" ? EXTRA_CONCAT_INPUT.exec(upper) : null;
+    const to = names[upper] ?? (extra ? `IN${extra[1]!}` : undefined);
+    if (to !== undefined) arg.name = to;
+  }
+
+  /** An initial value of `type`: the members its structure initializers name. */
+  private initializer(type: AccessType, value: Expression | undefined): void {
+    if (value === undefined) return;
+    const plain = this.value(type);
+    if (value.kind === "ArrayLiteralExpression") {
+      const element = elementOf(plain, this.lookup);
+      for (const e of [
+        ...value.elements,
+        ...(value.fillRest !== undefined ? [value.fillRest] : []),
+      ]) {
+        const row =
+          element === undefined ||
+          (e.kind === "ArrayLiteralExpression" &&
+            elementOf(this.value(element), this.lookup) === undefined);
+        this.initializer(row ? plain : element, e);
+      }
+      return;
+    }
+    if (value.kind === "StructInitializerExpression") {
+      this.structInitializer(plain, value);
+    }
+  }
+
+  private structInitializer(
+    type: AccessType,
+    value: StructInitializerExpression,
+  ): void {
+    if (this.seenInitializers.has(value)) return;
+    this.seenInitializers.add(value);
+    if (type.referenceKind !== "none") return;
+    this.renameAll(type, value.elements);
+    for (const el of value.elements) {
+      const field = this.member(type.name, el.name);
+      if (field !== undefined) this.initializer(field, el.value);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Walk
+  // ---------------------------------------------------------------------------
+
+  private visit(node: unknown, ctx: Context): void {
+    if (node === null || typeof node !== "object" || this.seen.has(node)) {
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) this.visit(child, ctx);
+      return;
+    }
+    const { kind } = node as { kind?: unknown };
+    let inner = ctx;
+    switch (kind) {
+      case "ProgramDeclaration": {
+        const program = node as ProgramDeclaration;
+        inner = {
+          ...this.scope(program.varBlocks, undefined),
+          program: program.name,
+        };
+        break;
+      }
+      case "FunctionDeclaration": {
+        const fn = node as FunctionDeclaration;
+        inner = {
+          ...this.scope(fn.varBlocks, undefined),
+          result: { name: fn.name, type: fn.returnType },
+        };
+        break;
+      }
+      case "FunctionBlockDeclaration":
+        inner = {
+          locals: new Map(),
+          block: (node as FunctionBlockDeclaration).name,
+        };
+        break;
+      case "MethodDeclaration": {
+        const method = node as MethodDeclaration;
+        inner = {
+          ...this.scope(method.varBlocks, ctx),
+          ...(method.returnType !== undefined
+            ? { result: { name: method.name, type: method.returnType } }
+            : {}),
+        };
+        break;
+      }
+      case "PropertyDeclaration":
+        this.property(node as PropertyDeclaration, ctx);
+        return;
+      case "VarDeclaration": {
+        const decl = node as VarDeclaration;
+        this.initializer(decl.type, decl.initialValue);
+        break;
+      }
+      case "TypeDeclaration": {
+        const decl = node as TypeDeclaration;
+        this.initializer(
+          { name: decl.name, referenceKind: "none" },
+          decl.defaultValue,
+        );
+        break;
+      }
+      case "FunctionCallExpression":
+        this.callArguments(node as FunctionCallExpression, ctx);
+        break;
+      case "MethodCallExpression":
+        this.methodArguments(node as MethodCallExpression, ctx);
+        break;
+      case "VariableExpression":
+      case "CallResultAccessExpression":
+        this.typeOf(node as Expression, ctx);
+        break;
+      default:
+        break;
+    }
+    this.seen.add(node);
+    for (const [key, child] of Object.entries(node)) {
+      if (key !== "sourceSpan") this.visit(child, inner);
+    }
+  }
+
+  private methodArguments(call: MethodCallExpression, ctx: Context): void {
+    const object = this.typeOf(call.object, ctx);
+    if (object === undefined) return;
+    const value = this.value(object);
+    if (value.referenceKind !== "none") return;
+    // `a.b.ctu(…)`: the "method" is an instance
+    const instance = this.member(value.name, call.methodName);
+    if (instance !== undefined) this.renameAll(instance, call.arguments);
+  }
+
+  private property(prop: PropertyDeclaration, ctx: Context): void {
+    for (const [blocks, body] of [
+      [prop.getterVarBlocks, prop.getter],
+      [prop.setterVarBlocks, prop.setter],
+    ] as const) {
+      const inner = {
+        ...this.scope(blocks ?? [], ctx),
+        result: { name: prop.name, type: prop.type },
+      };
+      this.visit(blocks, inner);
+      this.visit(body, inner);
+    }
+  }
+
+  private scope(
+    blocks: readonly VarBlock[],
+    outer: Context | undefined,
+  ): Context {
+    const locals = new Map(outer?.locals);
+    addDeclarations(locals, blocks);
+    return { ...outer, locals };
+  }
+
+  private takeErrors(): CompileError[] {
+    return this.errors.splice(0);
+  }
+
+  lowerSources(): CompileError[] {
+    this.visit(this.ast, { locals: new Map() });
+    return this.takeErrors();
+  }
+
+  lowerTestFile(file: TestFile): CompileError[] {
+    // Passes after this one may have added declarations
+    this.members = new Map();
+    const shared = this.scope(file.setup?.varBlocks ?? [], undefined);
+    this.visit(file.setup, shared);
+    this.visit(file.teardown, shared);
+    for (const test of file.testCases) {
+      this.visit(test, this.scope(test.varBlocks, shared));
+    }
+    return this.takeErrors();
+  }
+}
+
+/** The pass that lowered each unit, for the test files analyzed against it. */
+const passes = new WeakMap<CompilationUnit, StandardParameterNames>();
+
+/**
+ * Rewrite TwinCAT's parameter names of standard blocks and functions in `ast`.
+ * Returns an error for each parameter given under both of its names.
+ */
+export function lowerStandardParameterNames(
+  ast: CompilationUnit,
+  libraries: readonly StlibArchive[],
+  libraryBlock: LibraryBlockLookup,
+  constantNames: readonly string[] = [],
+): CompileError[] {
+  const pass = new StandardParameterNames(
+    ast,
+    libraries,
+    libraryBlock,
+    constantNames,
+  );
+  passes.set(ast, pass);
+  return pass.lowerSources();
+}
+
+/** The same in a test file, against the sources `ast` was compiled from. */
+export function lowerTestFileParameterNames(
+  testFile: TestFile,
+  ast: CompilationUnit | undefined,
+): CompileError[] {
+  return (ast && passes.get(ast)?.lowerTestFile(testFile)) ?? [];
+}

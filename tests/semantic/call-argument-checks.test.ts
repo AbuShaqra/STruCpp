@@ -38,14 +38,14 @@ describe("unknown named input of a library block", () => {
   it("is an error in every mode (the C++ has no such member)", () => {
     const src = `PROGRAM Main
 VAR c : CTU; s : SR; b : BOOL; END_VAR
-c(CU := b, RESET := b, PV := 3);
-s(S1 := b, RESET := b);
+c(CU := b, LOAD := b, PV := 3);
+s(S1 := b, RESET1 := b);
 END_PROGRAM
 `;
     for (const options of [{}, IEC, STRICT]) {
       expect(diagnostics(src, options).errors).toEqual([
-        "3: CTU has no input or output named RESET",
-        "4: SR has no input or output named RESET",
+        "3: CTU has no input or output named LOAD",
+        "4: SR has no input or output named RESET1",
       ]);
     }
   });

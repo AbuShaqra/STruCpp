@@ -45,6 +45,7 @@ import {
   type DebugMapV2,
 } from "./backend/debug-table-gen.js";
 import { StdFunctionRegistry } from "./semantic/std-function-registry.js";
+import { lowerStandardParameterNames } from "./semantic/standard-parameter-names.js";
 import type {
   CompilationUnit,
   FunctionCallExpression,
@@ -1968,6 +1969,13 @@ function runPipeline(
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
       ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
       ...lowerActions(ast),
+      // After the actions are methods, before any pass reads a member's name
+      ...lowerStandardParameterNames(
+        ast,
+        mergedOptions.libraries ?? [],
+        libraryFbFor,
+        Object.keys(mergedOptions.globalConstants ?? {}),
+      ),
       ...lowerAccessorLocals(ast, (upper, fromLibrary, fromBlock) => {
         const fb = libraryFbFor(upper, fromLibrary, fromBlock);
         if (fb === undefined) return undefined;

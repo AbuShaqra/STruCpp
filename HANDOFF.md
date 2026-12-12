@@ -11,10 +11,24 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-12)
 
-- **`development`:** last code change S21 item 107 (#464), before it `9c01aa22` (S21 item 122, #463);
+- **`development`:** last code change S21 item 141 (TwinCAT's parameter names), before it `1bf32529` (S21 item 107, #464);
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–141, order in the
-  toolkit's docs/fork-followups.md "S21"; 141 next (TwinCAT's parameter names on CTU, RS, LEN…), then 135, 136.** Item 107 merged (#464): a store into a CONFIGURATION
+  toolkit's docs/fork-followups.md "S21"; 135 next, then 136.** Item 141 done: TwinCAT's parameter names were refused on the standard counters, SR, RS and the nine
+  string functions. `src/semantic/standard-parameter-names.ts` rewrites them to the IEC names before any pass reads a
+  member (`RESET` → `R`, `STR` → `IN`…, in calls, `ctu.RESET := x`, initializers, derived blocks, test files), so
+  both spellings give the same C++; both at once is an error. Names confirmed on Beckhoff's Tc2_Standard pages. The pass
+  resolves types itself, before the symbol tables exist, so it rewrites only where nothing else has the block's name:
+  a TYPE, PROGRAM, INTERFACE or another library's block called SR or CTU, a METHOD called LEFT and a bare name that is
+  a type or enumeration value are left alone (a first version broke all of these). Messages name the IEC parameter.
+  `b := ctu.RESET` stays refused as `ctu.R` is
+  (an input is written, not read, from outside). Tests `tests/integration/s21-twincat-parameter-names-e2e.test.ts` (19). Full run
+  775 files: 11,021 passed, 1 skipped, 3 failed on a time limit only (`s20-case-label-lists`, 5.3-5.7 s of 5 s; 0.7 s alone).
+  Left: a bare `RESET` in a derived block is the enumeration value when any enumeration has one, and
+  `iec_standard_fb.CTU` refuses `RESET` when another library declares a CTU too.
+  Found, not fixed, older: `p^(R := x)` with `p` of an alias of a POINTER TO an FB (`TYPE PC : POINTER TO CTU`) fails
+  g++ (`P(true)`), so do `THIS^.k(R := x)` and `p[0].c(R := x)`, and `ctu(R := a, R := b)` is accepted (a FUNCTION refuses it);
+  `THIS.CU.foo := TRUE` gets no error. Item 107 merged (#464): a store into a CONFIGURATION
   POINTER TO or REF_TO global failed g++ (`GlobalVar::write` called `set()`), and an index on one was dropped
   (`a := gp[1]`, `gp[1] := 5`, `gw[1].3`). `indexesExternalScalar` (`codegen.ts`): the index is applied to the pointer
   read under its lock, with no lock held, as for `gp^`; a STRING element is stored by `stringElementStore`, its index

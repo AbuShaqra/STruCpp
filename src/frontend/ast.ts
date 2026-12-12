@@ -1096,6 +1096,8 @@ export interface VariableExpression extends TypedNode {
   isDereference: boolean;
   /** Ordered access chain preserving interleaving of fields, subscripts, deref */
   accessChain?: AccessStep[];
+  /** The name in the source when `name` replaced another spelling of it (standard-parameter-names.ts). */
+  writtenName?: string;
   /** Written as a typed enumeration value (`E_State#Idle`). */
   typedLiteral?: true;
   /** Written as `THIS^.member`; needs the feature self_caret. */
