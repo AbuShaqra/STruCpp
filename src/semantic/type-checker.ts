@@ -67,6 +67,7 @@ import type {
   UnterminatedEnd,
   VarDeclaration,
   AccessStep,
+  TypeDefinition,
 } from "../frontend/ast.js";
 import type {
   AnySymbol,
@@ -1425,7 +1426,9 @@ export class TypeChecker {
     for (const step of rest) {
       if (type === undefined || step.kind === "dereference") return;
       if (step.kind === "subscript") {
-        type = resolveArrayElementType(this.aliasBase(type), this.ast);
+        type =
+          resolveArrayElementType(this.aliasBase(type), this.ast) ??
+          this.libraryArrayElementType(this.aliasBase(type))?.name;
         continue;
       }
       const owner = this.aliasBase(type);
@@ -2483,10 +2486,13 @@ export class TypeChecker {
       }
       if (expr.kind !== "VariableExpression" || !this.ast) return undefined;
       const sym = scope.lookup(expr.name);
-      if (sym?.kind !== "variable" && sym?.kind !== "constant") {
-        return undefined;
-      }
-      const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+      const declared =
+        (this.hasMemberAccess(expr)
+          ? undefined
+          : this.resultVariableType(expr.name)) ??
+        (sym?.kind === "variable" || sym?.kind === "constant"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined);
       if (!declared) return undefined;
       const type = this.hasMemberAccess(expr)
         ? resolveAccessType(declared, expr, this.accessLookup)
@@ -2500,6 +2506,7 @@ export class TypeChecker {
       }
       if (type.arrayDimensions !== undefined) return "array";
       const upper = this.aliasBase(type.name);
+      if (this.isArrayTypeName(upper)) return "array";
       if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return "array";
       const def = this.ast.types.find(
         (t) => t.name.toUpperCase() === upper,
@@ -2833,9 +2840,10 @@ export class TypeChecker {
     for (const step of steps) {
       if (type === undefined || step.kind === "dereference") return;
       if (step.kind === "subscript") {
-        if (this.ast) {
-          type = resolveArrayElementType(type, this.ast) ?? type;
-        }
+        type =
+          (this.ast ? resolveArrayElementType(type, this.ast) : undefined) ??
+          this.libraryArrayElementType(type)?.name ??
+          type;
         continue;
       }
       this.refuseInternalMember(type, step.name, expr);
@@ -3032,7 +3040,8 @@ export class TypeChecker {
             type.elementReferenceChain === undefined
             ? { name: type.elementTypeName, referenceKind: "none" }
             : undefined
-          : resolveArrayElementAccessType(type.name, this.ast);
+          : (resolveArrayElementAccessType(type.name, this.ast) ??
+            this.libraryArrayElementType(type.name));
       value.elements.forEach((e, i) => {
         this.checkInitializerElements(element, e, context, true);
         value.elements[i] = this.ltimeElementIntoTime(element, e);
@@ -4439,7 +4448,9 @@ export class TypeChecker {
             expr,
           );
           // Resolve array element type
-          const arrayElem = resolveArrayElementType(currentTypeName, this.ast);
+          const arrayElem =
+            resolveArrayElementType(currentTypeName, this.ast) ??
+            this.libraryArrayElementType(currentTypeName)?.name;
           const stringElem =
             arrayElem === undefined
               ? this.stringElementType(currentTypeName, step.indices.length)
@@ -4522,7 +4533,9 @@ export class TypeChecker {
           this.resolveExprType(sub, scope);
           this.refuseEnumIndex(sub, scope);
         }
-        const arrayElem = resolveArrayElementType(currentTypeName, this.ast);
+        const arrayElem =
+          resolveArrayElementType(currentTypeName, this.ast) ??
+          this.libraryArrayElementType(currentTypeName)?.name;
         const stringElem =
           arrayElem === undefined
             ? this.stringElementType(currentTypeName, expr.subscripts.length)
@@ -4707,7 +4720,9 @@ export class TypeChecker {
             );
       }
       if (step.kind === "subscript") {
-        const elemType = resolveArrayElementType(currentTypeName, this.ast);
+        const elemType =
+          resolveArrayElementType(currentTypeName, this.ast) ??
+          this.libraryArrayElementType(currentTypeName)?.name;
         if (elemType === undefined) {
           return refuse("subscript", currentTypeName);
         }
@@ -16703,6 +16718,218 @@ export class TypeChecker {
     return plan;
   }
 
+  /** The bounds and element of an ARRAY type (inline or named, of this unit or a library). */
+  private declaredArrayShape(type: AccessType):
+    | {
+        dims: ReadonlyArray<{ start: number; end: number }>;
+        elementKey: string | undefined;
+      }
+    | undefined {
+    let current: AccessType = type;
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32; depth++) {
+      if ((current.referenceKind ?? "none") !== "none") return undefined;
+      if (current.arrayDimensions !== undefined) {
+        return {
+          dims: current.arrayDimensions,
+          elementKey: this.arrayElementIdentity(
+            current.elementTypeName ?? "",
+            current.elementMaxLength,
+            current.elementReferenceChain,
+          ),
+        };
+      }
+      const upper = current.name.toUpperCase();
+      if (seen.has(upper)) return undefined;
+      seen.add(upper);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def === undefined) return undefined;
+      if (def.kind === "ArrayDefinition") {
+        const dims: Array<{ start: number; end: number }> = [];
+        for (const d of def.dimensions) {
+          if (
+            d.isVariableLength ||
+            d.start === undefined ||
+            d.end === undefined
+          ) {
+            return undefined;
+          }
+          const start = untypedIntegerConstant(d.start)?.value;
+          const end = untypedIntegerConstant(d.end)?.value;
+          if (start === undefined || end === undefined) return undefined;
+          dims.push({ start: Number(start), end: Number(end) });
+        }
+        const element = def.elementType;
+        return {
+          dims,
+          elementKey: this.arrayElementIdentity(
+            element.name,
+            element.maxLength,
+            element.referenceChain ??
+              (element.referenceKind !== undefined &&
+              element.referenceKind !== "none"
+                ? [element.referenceKind]
+                : []),
+          ),
+        };
+      }
+      if (
+        def.kind !== "TypeReference" ||
+        (def.referenceKind ?? "none") !== "none" ||
+        def.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      current = { name: def.name, referenceKind: "none" };
+    }
+    return undefined;
+  }
+
+  /** An ARRAY element's identity for a REF comparison (undefined when not judged). */
+  private arrayElementIdentity(
+    name: string,
+    maxLength: number | string | undefined,
+    chain: readonly ReferenceKind[] | undefined,
+    depth = 0,
+    seen = new Set<string>(),
+  ): string | undefined {
+    if (chain !== undefined && chain.length > 0) return undefined;
+    const elementary = this.arrayElementKey(name, maxLength);
+    if (elementary !== undefined) return elementary;
+    if (depth >= 32) return undefined;
+    const upper = name.toUpperCase();
+    if (seen.has(upper)) return undefined;
+    seen.add(upper);
+    const def =
+      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      this.symbolTables.lookupType(upper)?.declaration?.definition;
+    if (def === undefined) return undefined;
+    if (def.kind === "StructDefinition") return `STRUCT:${upper}`;
+    if (def.kind === "SubrangeDefinition") {
+      return this.arrayElementIdentity(
+        def.baseType.name,
+        def.baseType.maxLength,
+        undefined,
+        depth + 1,
+        seen,
+      );
+    }
+    if (def.kind === "ArrayDefinition") {
+      const dims: string[] = [];
+      for (const d of def.dimensions) {
+        if (
+          d.isVariableLength ||
+          d.start === undefined ||
+          d.end === undefined
+        ) {
+          return undefined;
+        }
+        const start = untypedIntegerConstant(d.start)?.value;
+        const end = untypedIntegerConstant(d.end)?.value;
+        if (start === undefined || end === undefined) return undefined;
+        dims.push(`${Number(start)}..${Number(end)}`);
+      }
+      const element = def.elementType;
+      const inner = this.arrayElementIdentity(
+        element.name,
+        element.maxLength,
+        element.referenceChain ??
+          (element.referenceKind !== undefined &&
+          element.referenceKind !== "none"
+            ? [element.referenceKind]
+            : []),
+        depth + 1,
+        seen,
+      );
+      return `ARRAY<${dims.join(",")}>${inner === undefined ? "" : `:${inner}`}`;
+    }
+    if (
+      def.kind !== "TypeReference" ||
+      (def.referenceKind ?? "none") !== "none"
+    ) {
+      return undefined;
+    }
+    if (def.arrayDimensions !== undefined) {
+      return `ARRAY<${def.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(",")}>`;
+    }
+    return this.arrayElementIdentity(
+      def.name,
+      def.maxLength,
+      undefined,
+      depth + 1,
+      seen,
+    );
+  }
+
+  /** Whether two ARRAY shapes differ in bounds or, when both elements are judged, in element. */
+  private arrayShapesDiffer(
+    a: NonNullable<ReturnType<TypeChecker["declaredArrayShape"]>>,
+    b: NonNullable<ReturnType<TypeChecker["declaredArrayShape"]>>,
+  ): boolean {
+    const dims = (shape: typeof a): string =>
+      shape.dims.map((d) => `${d.start}..${d.end}`).join(",");
+    if (dims(a) !== dims(b)) return true;
+    return (
+      a.elementKey !== undefined &&
+      b.elementKey !== undefined &&
+      a.elementKey !== b.elementKey
+    );
+  }
+
+  /** Whether `name` is an ARRAY type this compile declares (inline, or a TYPE of the AST). */
+  private isSourceArrayTypeName(name: string): boolean {
+    const upper = name.toUpperCase();
+    if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return true;
+    const seen = new Set<string>();
+    let current = upper;
+    for (;;) {
+      if (seen.has(current)) return false;
+      seen.add(current);
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def === undefined) return false;
+      if (def.kind === "ArrayDefinition") return true;
+      if (
+        def.kind !== "TypeReference" ||
+        (def.referenceKind ?? "none") !== "none" ||
+        def.arrayDimensions !== undefined
+      ) {
+        return false;
+      }
+      current = def.name.toUpperCase();
+    }
+  }
+
+  /** The declared type `name` of an ARRAY (inline or a named ARRAY type), else undefined. */
+  private declaredArrayName(type: AccessType): string | undefined {
+    if ((type.referenceKind ?? "none") !== "none") return undefined;
+    if (type.arrayDimensions !== undefined) return type.name;
+    const seen = new Set<string>();
+    let name = type.name.toUpperCase();
+    for (;;) {
+      if (seen.has(name)) return undefined;
+      seen.add(name);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === name)
+          ?.definition ??
+        this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def === undefined) return undefined;
+      if (def.kind === "ArrayDefinition") return type.name;
+      if (
+        def.kind !== "TypeReference" ||
+        (def.referenceKind ?? "none") !== "none" ||
+        def.referenceChain !== undefined
+      ) {
+        return undefined;
+      }
+      name = def.name.toUpperCase();
+    }
+  }
+
   /**
    * A REF_TO target takes `REF(...)`, another reference or 0, never a value:
    * a STRUCT, FB, UNION, ARRAY or STRING stored into it fails g++. Integers and
@@ -16733,10 +16960,74 @@ export class TypeChecker {
     }
     const valueExpr = unparenthesized(value);
     const synthetic = this.syntheticOutputs.has(value);
-    if (
-      valueExpr.kind === "RefExpression" ||
-      valueExpr.kind === "NewExpression"
-    ) {
+    if (valueExpr.kind === "RefExpression") {
+      const operand = unparenthesized(valueExpr.operand);
+      if (operand.kind === "VariableExpression") {
+        const sym = scope.lookup(operand.name);
+        const declared =
+          sym?.kind === "variable" || sym?.kind === "constant"
+            ? (sym.declaration as VarDeclaration | undefined)
+            : undefined;
+        const type =
+          this.hasMemberAccess(operand) && declared !== undefined
+            ? resolveAccessType(declared.type, operand, this.accessLookup)
+            : (this.plainValueType(operand, scope) ?? declared?.type);
+        const array =
+          type === undefined ? undefined : this.declaredArrayName(type);
+        if (array !== undefined && type !== undefined) {
+          // Item 85/94 handle a source ARRAY named as a type; a whole inline
+          // ARRAY has no shape they can compare, so this check keeps it.
+          const sourceOperand =
+            this.isSourceArrayTypeName(array) &&
+            type.arrayDimensions === undefined;
+          const targetArray =
+            shape.chain.length === 1 && this.isArrayTypeName(shape.base)
+              ? shape.base
+              : undefined;
+          if (targetArray === undefined) {
+            // A source or element array keeps the existing REF message
+            if (sourceOperand) return false;
+            this.addError(
+              `Cannot assign a REF_TO of an ARRAY to ${describeReferenceShape(shape)}: a REF_TO of an ARRAY is not a REF_TO of its element`,
+              value.sourceSpan.startLine,
+              value.sourceSpan.startCol,
+              value.sourceSpan.file,
+            );
+            return true;
+          }
+          // A source array target keeps item 85's comparison and message
+          if (
+            this.isSourceArrayTypeName(targetArray) &&
+            this.isSourceArrayTypeName(array)
+          ) {
+            return false;
+          }
+          const operandShape = this.declaredArrayShape(type);
+          const targetShape = this.declaredArrayShape({
+            name: targetArray,
+            referenceKind: "none",
+          });
+          if (
+            operandShape !== undefined &&
+            targetShape !== undefined &&
+            this.arrayShapesDiffer(operandShape, targetShape)
+          ) {
+            const shown = this.isSourceArrayTypeName(array)
+              ? "an ARRAY"
+              : `ARRAY '${array}'`;
+            this.addError(
+              `Cannot assign a REF_TO of ${shown} to ${describeReferenceShape(shape)}: the ARRAY types differ`,
+              value.sourceSpan.startLine,
+              value.sourceSpan.startCol,
+              value.sourceSpan.file,
+            );
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+    if (valueExpr.kind === "NewExpression") {
       return false;
     }
     if (valueExpr.kind === "FunctionCallExpression") {
@@ -16906,6 +17197,29 @@ export class TypeChecker {
           : undefined;
       }
       return resolveAccessType(self, expr, this.accessLookup);
+    }
+    if (expr.name.toUpperCase() === "SUPER") {
+      const fb = this.currentFBName;
+      const base =
+        fb === undefined
+          ? undefined
+          : this.ast?.functionBlocks.find(
+              (f) => f.name.toUpperCase() === fb.toUpperCase(),
+            )?.extends;
+      if (base === undefined) return undefined;
+      if (
+        expr.fieldAccess.length === 0 &&
+        (expr.accessChain ?? []).length === 0
+      ) {
+        return expr.isDereference
+          ? undefined
+          : { name: base, referenceKind: "none" };
+      }
+      return resolveAccessType(
+        { name: base, referenceKind: "none" },
+        expr,
+        this.accessLookup,
+      );
     }
     if (!this.hasMemberAccess(expr) && this.resultVariableType(expr.name)) {
       return undefined;
@@ -20932,7 +21246,8 @@ export class TypeChecker {
             type.elementReferenceChain === undefined
             ? { name: type.elementTypeName, referenceKind: "none" }
             : undefined
-          : resolveArrayElementAccessType(type.name, this.ast);
+          : (resolveArrayElementAccessType(type.name, this.ast) ??
+            this.libraryArrayElementType(type.name));
       for (const e of value.elements) this.typeInitializerNots(element, e);
       return;
     }
@@ -22964,18 +23279,29 @@ export class TypeChecker {
       ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
     ];
     if (steps.length !== 1 || steps[0]!.kind !== "subscript") return false;
-    if (type.referenceKind !== undefined && type.referenceKind !== "none") {
-      return false;
+    let current: TypeReference | undefined = type;
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+      if (
+        current.referenceKind !== undefined &&
+        current.referenceKind !== "none"
+      ) {
+        return false;
+      }
+      if (current.arrayDimensions !== undefined) return true;
+      const upper: string = current.name.toUpperCase();
+      if (seen.has(upper)) return false;
+      seen.add(upper);
+      const definition: TypeDefinition | undefined =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (definition === undefined) return false;
+      if (definition.kind === "ArrayDefinition") return true;
+      if (definition.kind !== "TypeReference") return false;
+      current = definition;
     }
-    if (type.arrayDimensions !== undefined) return true;
-    const upper = type.name.toUpperCase();
-    return (
-      this.ast?.types.some(
-        (t) =>
-          t.name.toUpperCase() === upper &&
-          t.definition.kind === "ArrayDefinition",
-      ) === true
-    );
+    return false;
   }
 
   /** Whether an access path indexes an array anywhere. */
@@ -23670,14 +23996,39 @@ export class TypeChecker {
     });
   }
 
+  /** The element type of a library ARRAY TYPE, or of an alias of one. */
+  private libraryArrayElementType(typeName: string): TypeReference | undefined {
+    const seen = new Set<string>();
+    let name = typeName.toUpperCase();
+    for (;;) {
+      if (seen.has(name)) return undefined;
+      seen.add(name);
+      const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def === undefined) return undefined;
+      if (def.kind === "ArrayDefinition") return def.elementType;
+      if (
+        def.kind !== "TypeReference" ||
+        (def.referenceKind ?? "none") !== "none" ||
+        def.referenceChain !== undefined
+      ) {
+        return undefined;
+      }
+      name = def.name.toUpperCase();
+    }
+  }
+
   /**
    * One member of a struct, FB or program: from this compile's AST, or from a
    * library function block, whose members the symbol tables carry.
    */
   private readonly accessLookup: AccessLookup = {
     field: (typeName, fieldName) => this.lookupMember(typeName, fieldName),
-    arrayElement: (typeName) =>
-      this.ast ? resolveArrayElementAccessType(typeName, this.ast) : undefined,
+    arrayElement: (typeName) => {
+      const local = this.ast
+        ? resolveArrayElementAccessType(typeName, this.ast)
+        : undefined;
+      return local ?? this.libraryArrayElementType(typeName);
+    },
   };
 
   private readonly lookupMember = (
@@ -24061,6 +24412,19 @@ export class TypeChecker {
         (t) => t.name.toUpperCase() === upper,
       )?.definition;
       if (def === undefined) {
+        const libDef =
+          this.symbolTables.lookupType(upper)?.declaration?.definition;
+        if (libDef?.kind === "ArrayDefinition") {
+          return { rank: libDef.dimensions.length };
+        }
+        if (
+          libDef?.kind === "TypeReference" &&
+          (libDef.referenceKind ?? "none") === "none" &&
+          libDef.arrayDimensions === undefined
+        ) {
+          current = { name: libDef.name, referenceKind: "none" };
+          continue;
+        }
         const elementary = ELEMENTARY_TYPES[canonicalElementaryName(upper)];
         return elementary ? { refused: elementary.name } : undefined;
       }
@@ -27136,6 +27500,10 @@ export class TypeChecker {
     const target = this.aliasTarget(name);
     if (this.isStructType(target)) return "STRUCT";
     const upper = target.toUpperCase();
+    // A synthesized VLA/inline name has its own ARRAY[*] checks.
+    if (!/^__(INLINE_ARRAY_|VLA_)/.test(upper) && this.isArrayTypeName(upper)) {
+      return "ARRAY";
+    }
     const def = this.ast?.types.find(
       (t) => t.name.toUpperCase() === upper,
     )?.definition;

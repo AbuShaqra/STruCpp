@@ -3168,6 +3168,17 @@ export class SemanticAnalyzer {
     addDecls(ast.globalVarBlocks, globals);
     for (const config of ast.configurations)
       addDecls(config.varBlocks, globals);
+    // Library globals, for the subscript counts (their types are TypeReferences)
+    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
+      if (sym.kind !== "variable") continue;
+      const declared = sym.declaration as VarDeclaration | undefined;
+      if (
+        declared?.type !== undefined &&
+        !globals.has(sym.name.toUpperCase())
+      ) {
+        globals.set(sym.name.toUpperCase(), declared.type);
+      }
+    }
     for (const typeDecl of ast.types) {
       if (typeDecl.definition.kind !== "StructDefinition") continue;
       for (const field of ownFields(typeDecl.definition)) {
@@ -3417,6 +3428,17 @@ export class SemanticAnalyzer {
     addDecls(ast.globalVarBlocks, globals);
     for (const config of ast.configurations)
       addDecls(config.varBlocks, globals);
+    // Library globals, for the subscript counts (their types are TypeReferences)
+    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
+      if (sym.kind !== "variable") continue;
+      const declared = sym.declaration as VarDeclaration | undefined;
+      if (
+        declared?.type !== undefined &&
+        !globals.has(sym.name.toUpperCase())
+      ) {
+        globals.set(sym.name.toUpperCase(), declared.type);
+      }
+    }
 
     // Declaration initializers, everywhere a declaration can appear.
     for (const block of ast.globalVarBlocks) {
@@ -3483,7 +3505,9 @@ export class SemanticAnalyzer {
     if (decl.initialValue.kind !== "ArrayLiteralExpression") return;
     // The element default every element takes (type-defaults), not a written list
     if (decl.initialValue.fill === true) return;
-    const shape = resolveArrayShape(decl.type, ast);
+    const shape =
+      resolveArrayShape(decl.type, ast) ??
+      this.libraryArrayShape(decl.type.name);
     if (!shape) return;
     this.checkArrayLiteralShape(
       decl.initialValue,
@@ -3519,6 +3543,32 @@ export class SemanticAnalyzer {
       name = def.name;
     }
     return undefined;
+  }
+
+  /** Member `field` of a library STRUCT or FUNCTION_BLOCK type, by its declared type. */
+  private libraryFieldType(
+    typeName: string,
+    field: string,
+  ): string | undefined {
+    const upper = field.toUpperCase();
+    const definition =
+      this.symbolTables.lookupType(typeName)?.declaration?.definition;
+    if (definition?.kind === "StructDefinition") {
+      const declared = definition.fields.find((f) =>
+        f.names.some((n) => n.toUpperCase() === upper),
+      );
+      return declared?.type.name;
+    }
+    const fb = this.symbolTables.lookupFunctionBlock(typeName);
+    if (fb === undefined) return undefined;
+    const member = [
+      ...fb.inputs,
+      ...fb.outputs,
+      ...fb.inouts,
+      ...fb.locals,
+      ...(fb.temps ?? []),
+    ].find((m) => m.name.toUpperCase() === upper);
+    return member?.declaration?.type?.name;
   }
 
   /**
@@ -3680,7 +3730,8 @@ export class SemanticAnalyzer {
     if (!chain || chain.length === 0) return;
 
     let currentTypeName: string | undefined = declared.name;
-    let currentShape = resolveArrayShape(declared, ast);
+    let currentShape =
+      resolveArrayShape(declared, ast) ?? this.libraryArrayShape(declared.name);
 
     for (const step of chain) {
       if (step.kind === "subscript") {
@@ -3699,14 +3750,19 @@ export class SemanticAnalyzer {
         }
         currentTypeName = currentShape.elementTypeName;
         currentShape = currentTypeName
-          ? resolveArrayShapeByName(currentTypeName, ast)
+          ? (resolveArrayShapeByName(currentTypeName, ast) ??
+            this.libraryArrayShape(currentTypeName))
           : undefined;
       } else if (step.kind === "field") {
         if (!currentTypeName) return;
-        const fieldType = resolveFieldType(currentTypeName, step.name, ast);
+        const fieldType: string | undefined =
+          resolveFieldType(currentTypeName, step.name, ast) ??
+          this.libraryFieldType(currentTypeName, step.name);
         if (!fieldType) return;
         currentTypeName = fieldType;
-        currentShape = resolveArrayShapeByName(fieldType, ast);
+        currentShape =
+          resolveArrayShapeByName(fieldType, ast) ??
+          this.libraryArrayShape(fieldType);
       } else {
         // Dereference — pointer semantics are out of scope for this check.
         return;
