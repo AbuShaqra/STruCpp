@@ -241,6 +241,12 @@ as `CV` is greater than 0". CODESYS reaches that range by typing `CV` and `PV` a
 `WORD`, a deviation from IEC that it documents; these blocks keep the IEC types
 and express the same range through the `PV` and 0 guards.
 
+TwinCAT's parameter names are accepted beside the IEC ones, in a call, on an instance (`c.RESET := x`) and in an
+initializer: `RESET` for `R` and `LOAD` for `LD` on the counters, `SET1` and `RESET` on `SR`, `SET` and `RESET1` on
+`RS`; and on the string functions `STR`, `SIZE`, `LEN` and `POS` for `IN`, `L`, `L` and `P`, and `STR1`, `STR2` for
+`IN1`, `IN2`. A parameter given under both names is an error. In a block
+derived from one of them, its own members and any enumeration value or type of the name come first.
+
 `CTUD` keeps the standard's `IF NOT (CU AND CD)` guard, so simultaneous rising
 edges on `CU` and `CD` leave `CV` unchanged. CODESYS does not document that case.
 

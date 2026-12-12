@@ -62,6 +62,7 @@ import {
   SYSTEM_TYPES_FILE,
   lowerTestFileSystemNames,
 } from "./any-inputs.js";
+import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
@@ -9687,6 +9688,10 @@ export class SemanticAnalyzer {
       testFile,
       sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
     );
+    const parameterNameErrors = lowerTestFileParameterNames(
+      testFile,
+      sourceAst,
+    );
     this.testInternalAccess = true;
     this.testFileDialect = testFile.dialect;
     this.testFileSource =
@@ -9988,6 +9993,7 @@ export class SemanticAnalyzer {
     return {
       errors: [
         ...systemNameErrors,
+        ...parameterNameErrors,
         ...this.errors.filter((e) => !refused.has(at(e))),
       ],
       warnings: [...this.warnings],
