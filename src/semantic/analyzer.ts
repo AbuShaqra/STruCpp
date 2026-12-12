@@ -51,6 +51,10 @@ import { displayInlineElementTypes } from "../frontend/lower-inline-array-elemen
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { MethodRenaming, astMethodOwners } from "./method-mangling.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
+import {
+  completePartialInitializers,
+  completeTestInitializer,
+} from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import {
   ANY_ARGUMENT_CALL,
@@ -128,6 +132,7 @@ import {
   describeType,
   resolveArrayShape,
   resolveArrayShapeByName,
+  type AccessType,
   evalIntConst,
   arrayDimSize,
   arrayTotalSize,
@@ -830,6 +835,16 @@ export class SemanticAnalyzer {
         ? sourceNameLocator(this.options.sources)
         : undefined;
     this.typeChecker.forAlterationSites.clear();
+    this.typeChecker.useUnit(ast);
+    // Each TYPE default once: every declaration, result and padding shares it
+    for (const t of ast.types) {
+      if (t.defaultValue !== undefined) {
+        this.settleEnumMembers(t.defaultValue, t.name, ast);
+      }
+    }
+    this.typeChecker.classifyInitializers(ast);
+    this.validateInitializerShapes(ast);
+    completePartialInitializers(ast);
     const typeResult = this.typeChecker.check(ast);
     for (const e of typeResult.errors) this.typeErrors.add(e);
     this.errors.push(...typeResult.errors);
@@ -3396,15 +3411,8 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Validate array declarations and array accesses against the declared shape:
-   *
-   *   - an initializer's nesting must match the array's rank
-   *   - an initializer must not supply more values than the array (or a row) holds
-   *   - a subscript must supply one index per dimension
-   *
-   * All three were previously invisible here: a nesting or rank mistake surfaced
-   * as a C++ error against generated code, and an over-long initializer was
-   * silently truncated by the runtime container's constructor.
+   * Validate array accesses: a subscript must supply one index per dimension
+   * (initializers are validateInitializerShapes').
    *
    * Every check is skipped rather than guessed at when the shape isn't statically
    * known (variable-length `ARRAY[*]`, non-constant bounds, a type that doesn't
@@ -3440,27 +3448,10 @@ export class SemanticAnalyzer {
       }
     }
 
-    // Declaration initializers, everywhere a declaration can appear.
-    for (const block of ast.globalVarBlocks) {
-      this.checkVarBlockInitializers(block, ast);
-    }
-    for (const config of ast.configurations) {
-      for (const block of config.varBlocks) {
-        this.checkVarBlockInitializers(block, ast);
-      }
-    }
-    for (const typeDecl of ast.types) {
-      if (typeDecl.definition.kind !== "StructDefinition") continue;
-      for (const field of ownFields(typeDecl.definition)) {
-        this.checkDeclarationInitializer(field, ast);
-      }
-    }
-
-    // Per-POU: initializers plus the subscript counts in its body.
+    // Per-POU: the subscript counts in its body.
     const checkPou = (blocks: VarBlock[], bodies: Statement[][]): void => {
       const scope = new Map(globals);
       addDecls(blocks, scope);
-      for (const block of blocks) this.checkVarBlockInitializers(block, ast);
       for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
     };
 
@@ -3480,13 +3471,26 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** Check every declaration in a VAR block. */
-  private checkVarBlockInitializers(
-    block: VarBlock,
-    ast: CompilationUnit,
-  ): void {
-    for (const decl of block.declarations) {
-      this.checkDeclarationInitializer(decl, ast);
+  /** Check every declaration's initializer against its array shape, everywhere a declaration can appear. */
+  private validateInitializerShapes(ast: CompilationUnit): void {
+    const visit = (root: ASTNode): void =>
+      walkAST(root, (node) => {
+        if (node.kind === "VarDeclaration") {
+          this.checkDeclarationInitializer(node as VarDeclaration, ast);
+        }
+      });
+    for (const root of [
+      ...ast.globalVarBlocks,
+      ...ast.configurations,
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+    ]) {
+      visit(root);
+    }
+    for (const typeDecl of ast.types) {
+      if (typeDecl.definition.kind !== "StructDefinition") continue;
+      for (const field of ownFields(typeDecl.definition)) visit(field);
     }
   }
 
@@ -3502,19 +3506,84 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
   ): void {
     if (!decl.initialValue) return;
-    if (decl.initialValue.kind !== "ArrayLiteralExpression") return;
-    // The element default every element takes (type-defaults), not a written list
-    if (decl.initialValue.fill === true) return;
-    const shape =
-      resolveArrayShape(decl.type, ast) ??
-      this.libraryArrayShape(decl.type.name);
-    if (!shape) return;
-    this.checkArrayLiteralShape(
+    this.checkValueShape(
+      decl.type,
       decl.initialValue,
-      shape,
       decl.names.join(", "),
       ast,
-      0,
+    );
+  }
+
+  /** The array lists of `value`, given for a `type`, also inside its structure initializers. */
+  private checkValueShape(
+    type: AccessType,
+    value: Expression,
+    name: string,
+    ast: CompilationUnit,
+  ): void {
+    if (type.referenceKind !== "none") return;
+    if (value.kind === "StructInitializerExpression") {
+      for (const el of value.elements) {
+        const member = this.typeChecker.initializedMemberType(
+          type.name,
+          el.name,
+        );
+        if (member === undefined) continue;
+        this.checkValueShape(member, el.value, `${name}.${el.name}`, ast);
+      }
+      return;
+    }
+    if (value.kind !== "ArrayLiteralExpression") return;
+    // The element default every element takes (type-defaults), not a written list
+    if (value.fill === true) return;
+    const shape =
+      resolveArrayShape(type, ast) ?? this.libraryArrayShape(type.name);
+    if (!shape) return;
+    if (this.checkArrayLiteralShape(value, shape, name, ast, 0)) return;
+    let leaf = shape;
+    for (let depth = 0; depth < 32; depth++) {
+      const inner = this.elementArrayShape(leaf, ast);
+      if (inner === undefined) break;
+      leaf = inner;
+    }
+    const visit = (list: ArrayLiteralExpression): void => {
+      for (const e of list.elements) {
+        if (e.kind === "ArrayLiteralExpression") visit(e);
+        else if (e.kind === "StructInitializerExpression") {
+          this.checkValueShape(
+            { name: leaf.elementTypeName, referenceKind: "none" },
+            e,
+            `${name}[...]`,
+            ast,
+          );
+        }
+      }
+    };
+    visit(value);
+  }
+
+  /** The shape of `shape`'s elements when they are arrays themselves (pointers to arrays are not). */
+  private elementArrayShape(
+    shape: ArrayShape,
+    ast: CompilationUnit,
+  ): ArrayShape | undefined {
+    if (shape.elementIsReference === true) return undefined;
+    return (
+      resolveArrayShapeByName(shape.elementTypeName, ast) ??
+      this.libraryArrayShape(shape.elementTypeName)
+    );
+  }
+
+  /** How many lists deep a full initializer of `shape` nests, its array elements included. */
+  private arrayListLevels(
+    shape: ArrayShape,
+    ast: CompilationUnit,
+    depth = 0,
+  ): number {
+    const inner = depth < 32 ? this.elementArrayShape(shape, ast) : undefined;
+    return (
+      shape.dims.length +
+      (inner === undefined ? 0 : this.arrayListLevels(inner, ast, depth + 1))
     );
   }
 
@@ -3531,7 +3600,13 @@ export class SemanticAnalyzer {
             ? null
             : { start, end };
         });
-        return { dims, elementTypeName: def.elementType.name };
+        return {
+          dims,
+          elementTypeName: def.elementType.name,
+          ...((def.elementType.referenceKind ?? "none") !== "none"
+            ? { elementIsReference: true as const }
+            : {}),
+        };
       }
       if (
         def?.kind !== "TypeReference" ||
@@ -3587,6 +3662,28 @@ export class SemanticAnalyzer {
   ): boolean {
     const span = literal.sourceSpan;
     const where = depth === 0 ? "" : ` at nesting level ${depth + 1}`;
+    const elementArray = this.elementArrayShape(shape, ast);
+    // `[[1, 2], [3, 4], ...]` for `ARRAY[0..1, 0..1] OF <array>`: its elements in storage order
+    if (
+      depth === 0 &&
+      elementArray !== undefined &&
+      shape.dims.length > 1 &&
+      shape.dims.length <= 3 &&
+      literal.listForm === "flat" &&
+      literal.elements.every((e) => e.kind === "ArrayLiteralExpression")
+    ) {
+      const total = arrayTotalSize(shape.dims);
+      return this.checkArrayLiteralShape(
+        literal,
+        {
+          dims: [total === undefined ? null : { start: 1, end: total }],
+          elementTypeName: shape.elementTypeName,
+        },
+        declName,
+        ast,
+        0,
+      );
+    }
     const nestedCount = literal.elements.filter(
       (e) => e.kind === "ArrayLiteralExpression",
     ).length;
@@ -3615,6 +3712,33 @@ export class SemanticAnalyzer {
           span.startLine,
           span.startCol,
           span.file,
+        );
+        return true;
+      }
+      const expected =
+        elementArray === undefined
+          ? 0
+          : this.arrayListLevels(elementArray, ast);
+      const other =
+        shape.elementIsReference === true
+          ? undefined
+          : literal.elements.find((e) => {
+              const own = this.typeChecker.initializerLevels.get(e);
+              return own !== undefined && own !== expected;
+            });
+      if (other !== undefined) {
+        const at = other.sourceSpan;
+        this.addError(
+          `Initializer for '${declName}' gives ` +
+            (this.typeChecker.initializerLevels.get(other) === 0
+              ? `a single value for an element that is itself an array. Write ` +
+                `each element's values as a list of their own: [[...], [...]].`
+              : expected === 0
+                ? "an array for an element that is not one."
+                : "an array of other dimensions for an element that is itself an array."),
+          at.startLine,
+          at.startCol,
+          at.file,
         );
         return true;
       }
@@ -3653,12 +3777,12 @@ export class SemanticAnalyzer {
       innerShape = {
         dims: shape.dims.slice(1),
         elementTypeName: shape.elementTypeName,
+        ...(shape.elementIsReference === true
+          ? { elementIsReference: true as const }
+          : {}),
       };
     } else {
-      const elementShape =
-        resolveArrayShapeByName(shape.elementTypeName, ast) ??
-        this.libraryArrayShape(shape.elementTypeName);
-      if (!elementShape) {
+      if (!elementArray) {
         this.addError(
           `Initializer for '${declName}' is nested ${depth + 2} levels deep, but ` +
             `the array has ${depth + 1} dimension${depth === 0 ? "" : "s"} and its ` +
@@ -3669,7 +3793,7 @@ export class SemanticAnalyzer {
         );
         return true;
       }
-      innerShape = elementShape;
+      innerShape = elementArray;
     }
 
     for (const element of literal.elements) {
@@ -8517,14 +8641,42 @@ export class SemanticAnalyzer {
       for (const el of expr.elements) {
         this.checkInitialValueNames(el, scope, ctx, ast, element);
       }
+      if (expr.fillRest !== undefined) {
+        this.checkInitialValueNames(expr.fillRest, scope, ctx, ast, element);
+      }
     } else {
       this.settleEnumMember(expr, typeName, scope);
       this.checkExpressionForUndeclaredVars(expr, scope, ctx);
     }
   }
 
+  /** settleEnumMember for a TYPE's default, inside its lists and structure initializers too. */
+  private settleEnumMembers(
+    expr: Expression,
+    typeName: string | undefined,
+    ast: CompilationUnit,
+  ): void {
+    if (typeName === undefined) return;
+    if (expr.kind === "StructInitializerExpression") {
+      for (const el of expr.elements) {
+        const member = this.typeChecker.initializedMemberType(
+          typeName,
+          el.name,
+        );
+        if (member === undefined) continue;
+        this.settleEnumMembers(el.value, this.declaredTypeName(member), ast);
+      }
+    } else if (expr.kind === "ArrayLiteralExpression") {
+      // A row of a list keeps the element type
+      const element = resolveArrayElementType(typeName, ast) ?? typeName;
+      for (const el of expr.elements) this.settleEnumMembers(el, element, ast);
+    } else {
+      this.settleEnumMember(expr, typeName, this.symbolTables.globalScope);
+    }
+  }
+
   /** A declared type's name when it holds its value directly (no POINTER or reference). */
-  private declaredTypeName(type: TypeReference): string | undefined {
+  private declaredTypeName(type: AccessType): string | undefined {
     if (type.referenceKind !== "none" || type.referenceChain !== undefined) {
       return undefined;
     }
@@ -10026,6 +10178,12 @@ export class SemanticAnalyzer {
     );
     this.errors.push(...found.errors);
     this.warnings.push(...found.warnings);
+    if (sourceAst === undefined) return;
+    for (const block of varBlocks) {
+      for (const decl of block.declarations) {
+        completeTestInitializer(decl, sourceAst);
+      }
+    }
   }
 
   /** The names a SETUP or TEST VAR's initial values read: declared in its scope. */

@@ -345,6 +345,7 @@ function declaredStringLength(decl: {
 interface ArrayShape {
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
+  elementReferenceChain?: ReferenceKind[];
   elementMaxLength?: number | string;
 }
 
@@ -353,6 +354,8 @@ interface ExternalTarget extends ArrayShape {
   typeName: string;
   configName: string;
   maxLength?: number | string;
+  referenceKind?: string;
+  referenceChain?: ReferenceKind[];
 }
 
 /** The outer bounds of an inline ARRAY type, as written in ST. */
@@ -383,9 +386,50 @@ function arrayShapesDiffer(a: ArrayShape, b: ArrayShape): boolean {
   );
 }
 
+/** `POINTER TO ` and the like, one per reference level, as written in ST. */
+function referenceText(
+  chain: readonly ReferenceKind[] | undefined,
+  kind?: string,
+): string {
+  const levels = chain ?? (kind === undefined ? [] : [kind]);
+  return levels
+    .map((level) =>
+      level === "pointer_to"
+        ? "POINTER TO "
+        : level === "ref_to"
+          ? "REF_TO "
+          : level === "reference_to"
+            ? "REFERENCE TO "
+            : "",
+    )
+    .join("");
+}
+
 /** An inline ARRAY type for a message. */
 function arrayTypeText(type: ArrayShape): string {
-  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${stringTypeText(elementOf(type))}`;
+  return `ARRAY[${boundsText(type.arrayDimensions)}] OF ${referenceText(type.elementReferenceChain)}${stringTypeText(elementOf(type))}`;
+}
+
+/** The type of a global or a VAR_EXTERNAL, its reference levels included, for a message. */
+function declaredTypeText(type: Omit<ExternalTarget, "configName">): string {
+  const target =
+    type.arrayDimensions !== undefined
+      ? arrayTypeText(type)
+      : stringTypeText(type);
+  return referenceText(type.referenceChain, type.referenceKind) + target;
+}
+
+/** Whether two declarations, or their ARRAY elements, have other reference levels (`POINTER TO INT`, `INT`). */
+function referenceLevelsDiffer(
+  a: Omit<ExternalTarget, "configName">,
+  b: Omit<ExternalTarget, "configName">,
+): boolean {
+  return (
+    referenceText(a.referenceChain, a.referenceKind) !==
+      referenceText(b.referenceChain, b.referenceKind) ||
+    referenceText(a.elementReferenceChain) !==
+      referenceText(b.elementReferenceChain)
+  );
 }
 
 /** Two STRING/WSTRING declarations of different lengths (constant-named lengths of the same name agree). */
@@ -1143,6 +1187,13 @@ export class ProjectModelBuilder {
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
       );
+    } else if (referenceLevelsDiffer(fileScope, ext)) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(fileScope)}' but found '${declaredTypeText(ext)}'`,
+        ext.sourceSpan?.startLine ?? 0,
+        ext.sourceSpan?.startCol ?? 0,
+        ext.sourceSpan?.file,
+      );
     } else if (stringLengthsDiffer(fileScope, ext)) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(fileScope)}' but found '${stringTypeText(ext)}'`,
@@ -1198,6 +1249,15 @@ export class ProjectModelBuilder {
               : {}),
             ...(globalVar.elementMaxLength !== undefined
               ? { elementMaxLength: globalVar.elementMaxLength }
+              : {}),
+            ...(globalVar.elementReferenceChain !== undefined
+              ? { elementReferenceChain: globalVar.elementReferenceChain }
+              : {}),
+            ...(globalVar.referenceKind !== undefined
+              ? { referenceKind: globalVar.referenceKind }
+              : {}),
+            ...(globalVar.referenceChain !== undefined
+              ? { referenceChain: globalVar.referenceChain }
               : {}),
           });
         }
@@ -1260,6 +1320,13 @@ export class ProjectModelBuilder {
       ) {
         this.addError(
           `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${globalVar.typeName}' but found '${ext.typeName}'`,
+          span?.startLine ?? 0,
+          span?.startCol ?? 0,
+          span?.file,
+        );
+      } else if (referenceLevelsDiffer(globalVar, ext)) {
+        this.addError(
+          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(globalVar)}' but found '${declaredTypeText(ext)}'`,
           span?.startLine ?? 0,
           span?.startCol ?? 0,
           span?.file,
