@@ -127,6 +127,16 @@ export function applyTypeDefaults(
     for (const d of block.declarations) zeroStarting.add(d);
   }
 
+  const partial: Array<() => void> = [];
+  partialInitializers.set(unit, partial);
+  unitShapes.set(unit, shapes);
+  // A named ARRAY type's own default, shared by everything that starts from it
+  for (const [name, value] of defaults) {
+    const shape = namedArrayShape(name, shapes);
+    if (shape !== undefined && value.kind === "ArrayLiteralExpression") {
+      partial.push(() => completePartial(value, shape, shapes));
+    }
+  }
   walkAST(unit, (node): boolean => {
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
     // the caller; neither owns storage to initialise.
@@ -169,12 +179,13 @@ export function applyTypeDefaults(
     const plain =
       !decl.type.referenceKind || decl.type.referenceKind === "none";
     const shape = plain ? declArrayShape(decl, shapes) : undefined;
-    // `[1]` for an ARRAY of a type with a default: the other elements take it
+    // `[1]` for an ARRAY of a type with a default: completed once its shape is checked
     if (
       shape !== undefined &&
       decl.initialValue?.kind === "ArrayLiteralExpression"
     ) {
-      decl.initialValue = completePartial(decl.initialValue, shape, shapes);
+      const value = decl.initialValue;
+      partial.push(() => completePartial(value, shape, shapes));
     }
     if (decl.initialValue === undefined && plain) {
       const defaultValue =
@@ -188,6 +199,69 @@ export function applyTypeDefaults(
     }
     return true;
   });
+}
+
+/** The written ARRAY initializers of each unit, still to be given their elements' defaults. */
+const partialInitializers = new WeakMap<CompilationUnit, Array<() => void>>();
+
+/**
+ * Give the elements each written ARRAY initializer of `unit` leaves out their
+ * type's default. Runs once the shapes are checked, which see the lists as
+ * written, and before the type checks, which see every value.
+ */
+export function completePartialInitializers(unit: CompilationUnit): void {
+  for (const complete of partialInitializers.get(unit) ?? []) complete();
+  partialInitializers.delete(unit);
+}
+
+/** The rows of each list completePartial flattened. */
+const writtenRows = new WeakMap<ArrayLiteralExpression, Expression[]>();
+
+/** `value` as written, without the element defaults completePartial gave its lists. */
+export function writtenInitializer(value: Expression): Expression {
+  if (value.kind !== "ArrayLiteralExpression" || value.fill === true) {
+    return value;
+  }
+  const written: ArrayLiteralExpression = {
+    ...value,
+    elements: (writtenRows.get(value) ?? value.elements).map(
+      writtenInitializer,
+    ),
+  };
+  delete written.fillRest;
+  return written;
+}
+
+/** The ARRAY types of `unit` and its libraries with a default of their own, by name. */
+export function arrayTypeDefaults(
+  unit: CompilationUnit,
+): Array<[string, Expression]> {
+  const shapes = unitShapes.get(unit);
+  if (shapes === undefined) return [];
+  return [...shapes.defaults].filter(
+    ([, value]) => value.kind === "ArrayLiteralExpression",
+  );
+}
+
+/** The types applyTypeDefaults found for each unit, for its test files. */
+const unitShapes = new WeakMap<CompilationUnit, TypeShapes>();
+
+/** completePartialInitializers for one declaration of a test file of `unit`. */
+export function completeTestInitializer(
+  decl: VarDeclaration,
+  unit: CompilationUnit,
+): void {
+  const shapes = unitShapes.get(unit);
+  const value = decl.initialValue;
+  if (
+    shapes === undefined ||
+    value?.kind !== "ArrayLiteralExpression" ||
+    (decl.type.referenceKind ?? "none") !== "none"
+  ) {
+    return;
+  }
+  const shape = declArrayShape(decl, shapes);
+  if (shape !== undefined) completePartial(value, shape, shapes);
 }
 
 /** What the pass knows about the unit's types. */
@@ -376,14 +450,14 @@ function arrayFill(
  * Give an explicit initializer of an array of `shape` the element default for
  * every element it does not name: a flat or row-nested list over elements of
  * a type with a default, and the lists of an ARRAY whose elements are arrays.
- * Returns the literal to keep (a row-nested list is flattened row by row).
+ * Changes the literal in place: a row-nested list is flattened row by row.
  */
 function completePartial(
   lit: ArrayLiteralExpression,
   shape: ArrayShape,
   shapes: TypeShapes,
   depth = 0,
-): ArrayLiteralExpression {
+): void {
   if (
     lit.fill === true ||
     lit.fillRest !== undefined ||
@@ -391,57 +465,65 @@ function completePartial(
     shape.dims.length > 3 ||
     depth > MAX_ALIAS_DEPTH
   ) {
-    return lit;
+    return;
   }
-  const nested = lit.elements.every((e) => e.kind === "ArrayLiteralExpression");
-  const flat = lit.elements.every((e) => e.kind !== "ArrayLiteralExpression");
   const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
-  const inner =
-    shape.dims.length === 1
-      ? namedArrayShape(shape.element, shapes)
-      : undefined;
-  if (inner !== undefined && nested) {
-    // ARRAY OF <array type>: each list initialises one element array
-    lit.elements = lit.elements.map((e) =>
-      completePartial(e as ArrayLiteralExpression, inner, shapes, depth + 1),
-    );
-    lit.elementsAreArrays = true;
-    if (element !== undefined) lit.fillRest = element;
-    return lit;
+  const inner = namedArrayShape(shape.element, shapes);
+  const rank = shape.dims.length;
+  const rows = rank > 1 && lit.listForm === "rows" ? rank - 1 : 0;
+  if (inner !== undefined) {
+    // ARRAY OF <array type>: each list of a row, or of the whole, is one element array
+    const complete = (list: ArrayLiteralExpression, above: number): void => {
+      for (const e of list.elements) {
+        if (e.kind !== "ArrayLiteralExpression") continue;
+        if (above > 0) complete(e, above - 1);
+        else completePartial(e, inner, shapes, depth + 1);
+      }
+    };
+    complete(lit, rows);
   }
-  if (element === undefined) return lit;
-  if (element.kind === "ArrayLiteralExpression") return lit;
-  if (flat) {
-    lit.fillRest = element;
-    return lit;
+  if (element === undefined) return;
+  if (rows > 0) {
+    // Row-nested `[[1], [2, 3]]`: each row padded to its length, then flat
+    const out = flattenRows(lit, shape.dims, element);
+    if (out === undefined) return;
+    writtenRows.set(lit, lit.elements);
+    lit.elements = out;
+    lit.listForm = "flat";
+    if (inner !== undefined) lit.elementsAreArrays = true;
   }
-  if (!nested || shape.dims.length < 2) return lit;
-  // Row-nested `[[1], [2, 3]]`: each row padded to its length, then flat
-  const rowLen = shape.dims
+  lit.fillRest = element;
+}
+
+/**
+ * The values of a row-nested list in storage order, every short row or plane
+ * padded with `pad`. Undefined when a row is too long, is no list or has a
+ * length that is not known.
+ */
+function flattenRows(
+  lit: ArrayLiteralExpression,
+  dims: ReadonlyArray<number | undefined>,
+  pad: Expression,
+): Expression[] | undefined {
+  if (lit.fill === true || lit.fillRest !== undefined) return undefined;
+  const length = dims[0];
+  if (length === undefined || lit.elements.length > length) return undefined;
+  if (dims.length === 1) return [...lit.elements];
+  const rowSize = dims
     .slice(1)
     .reduce<
       number | undefined
     >((n, d) => (n === undefined || d === undefined ? undefined : n * d), 1);
-  if (rowLen === undefined || shape.dims.length !== 2) return lit;
+  if (rowSize === undefined) return undefined;
   const out: Expression[] = [];
-  for (const row of lit.elements as ArrayLiteralExpression[]) {
-    if (
-      row.fill === true ||
-      row.fillRest !== undefined ||
-      row.elements.length > rowLen ||
-      row.elements.some((e) => e.kind === "ArrayLiteralExpression")
-    ) {
-      return lit;
-    }
-    out.push(...row.elements);
-    for (let i = row.elements.length; i < rowLen; i++) out.push(element);
+  for (const row of lit.elements) {
+    if (row.kind !== "ArrayLiteralExpression") return undefined;
+    const values = flattenRows(row, dims.slice(1), pad);
+    if (values === undefined) return undefined;
+    out.push(...values);
+    for (let i = values.length; i < rowSize; i++) out.push(pad);
   }
-  return {
-    kind: "ArrayLiteralExpression",
-    sourceSpan: lit.sourceSpan,
-    elements: out,
-    fillRest: element,
-  };
+  return out;
 }
 
 /**

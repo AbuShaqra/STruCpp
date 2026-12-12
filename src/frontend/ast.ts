@@ -1244,6 +1244,12 @@ export interface ArrayLiteralExpression extends TypedNode {
    * themselves arrays (not the rows of a multi-dimensional array).
    */
   elementsAreArrays?: true;
+  /**
+   * Set by the type checker on an ARRAY's initializer: `rows` nests one list
+   * per dimension, `flat` gives the elements in storage order. Absent when the
+   * lists fit neither.
+   */
+  listForm?: "rows" | "flat";
 }
 
 /**

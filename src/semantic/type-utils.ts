@@ -18,6 +18,7 @@ import type {
   ElementaryType,
   ArrayType,
   CompilationUnit,
+  Expression,
   ReferenceKind,
   ReferenceType,
   StructType,
@@ -900,6 +901,8 @@ export interface ArrayShape {
    *  non-constant bound — the rank is still known, the extent isn't. */
   dims: ArrayDimExtent[];
   elementTypeName: string;
+  /** Set when the elements are pointers or references to `elementTypeName`. */
+  elementIsReference?: true;
 }
 
 /** Guard against a cyclic alias chain while resolving a type name. */
@@ -917,6 +920,7 @@ export function resolveArrayShape(
     name: string;
     arrayDimensions?: Array<{ start: number; end: number }>;
     elementTypeName?: string;
+    elementReferenceChain?: readonly ReferenceKind[];
   },
   ast: CompilationUnit,
 ): ArrayShape | undefined {
@@ -924,6 +928,9 @@ export function resolveArrayShape(
     return {
       dims: type.arrayDimensions.map((d) => ({ start: d.start, end: d.end })),
       elementTypeName: type.elementTypeName ?? "",
+      ...((type.elementReferenceChain?.length ?? 0) > 0
+        ? { elementIsReference: true as const }
+        : {}),
     };
   }
   return resolveArrayShapeByName(type.name, ast);
@@ -959,6 +966,9 @@ export function resolveArrayShapeByName(
             : { start, end };
         }),
         elementTypeName: def.elementType.name,
+        ...((def.elementType.referenceKind ?? "none") !== "none"
+          ? { elementIsReference: true as const }
+          : {}),
       };
     }
     if (def.kind === "TypeReference") {
@@ -968,6 +978,12 @@ export function resolveArrayShapeByName(
     return undefined;
   }
   return undefined;
+}
+
+/** How many lists deep an initializer nests (`[[1, 2], [3]]`: 2); 0 for any other value. */
+export function arrayListDepth(value: Expression): number {
+  if (value.kind !== "ArrayLiteralExpression") return 0;
+  return 1 + Math.max(0, ...value.elements.map(arrayListDepth));
 }
 
 /** Number of elements a dimension holds, or undefined when its extent is unknown. */
