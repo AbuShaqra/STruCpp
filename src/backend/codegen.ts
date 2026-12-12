@@ -1702,6 +1702,58 @@ export class CodeGenerator {
     return blocks;
   }
 
+  /**
+   * For each block, the forward declarations its chunks need of a library
+   * STRUCT emitted after the chunk naming it (one holding an FB follows the
+   * FBs), and of an FB emitted in a later block.
+   */
+  private lateChunksNamedBefore(
+    blocks: ReadonlyArray<{ archive: StlibArchive; chunks: LibraryChunk[] }>,
+  ): string[][] {
+    const placed = new Map<
+      string,
+      { at: number; block: number; line: string }
+    >();
+    let count = 0;
+    blocks.forEach(({ archive, chunks }, block) => {
+      for (const chunk of chunks) {
+        const struct = /^struct (?:STRUCPP_MAY_ALIAS )?(\w+)/m.exec(
+          chunk.kind === "type" ? chunk.header : "",
+        );
+        const line =
+          chunk.kind === "functionBlock"
+            ? `class ${chunk.name};`
+            : struct !== null
+              ? `struct ${struct[1]!};`
+              : "";
+        placed.set(`${archive.manifest.name}/${chunk.name}`, {
+          at: count++,
+          block,
+          line,
+        });
+      }
+    });
+    const declared = new Set<string>();
+    return blocks.map(({ archive, chunks }, block) => {
+      const lines: string[] = [];
+      for (const chunk of chunks) {
+        const own = placed.get(`${archive.manifest.name}/${chunk.name}`)!;
+        for (const d of chunk.deps) {
+          const target = placed.get(`${d.library}/${d.name}`);
+          if (target === undefined || target.line === "") continue;
+          if (target.at <= own.at || declared.has(target.line)) continue;
+          // The block's own FBs are declared at its start
+          if (target.block === block && target.line.startsWith("class")) {
+            continue;
+          }
+          declared.add(target.line);
+          lines.push(target.line);
+        }
+      }
+      return lines;
+    });
+  }
+
   /** Map of UPPER(fbTypeName) → ordered VAR_INPUT parameter names (UPPER case).
    *  Used to resolve positional arguments in FB invocations. */
   private fbInputParams: Map<string, string[]> = new Map();
@@ -3535,7 +3587,9 @@ export class CodeGenerator {
     // chunk-array order; types come first, FBs next, functions last
     // because that's the order the library compiler emitted them
     // before slicing.
-    for (const block of this.lateLibraryChunkBlocks()) {
+    const lateBlocks = this.lateLibraryChunkBlocks();
+    const declaredLater = this.lateChunksNamedBefore(lateBlocks);
+    for (const [index, block] of lateBlocks.entries()) {
       this.emitHeader(`// Library: ${block.archive.manifest.name}`);
 
       for (const chunk of block.chunks) {
@@ -3543,6 +3597,7 @@ export class CodeGenerator {
           this.emitHeader(`class ${chunk.name};`);
         }
       }
+      for (const line of declaredLater[index]!) this.emitHeader(line);
 
       for (const chunk of block.chunks) {
         for (const line of this.emittedLibraryChunk(chunk).header.split("\n")) {
