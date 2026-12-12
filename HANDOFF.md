@@ -11,11 +11,16 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-12)
 
-- **`development`:** last code change `272838ee` (S20 item 106, #461); toolkit `dev` pins `95fa9e7` (S20 item 56 and
-  earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 106 merged (2026-12-12); items 107–121 open, 107 next** (list in the toolkit's
-  docs/fork-followups.md "S20").
-- **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
+- **`development`:** last code change S21 item 122 (#463), before it `272838ee` (S20 item 106, #461);
+  toolkit `dev` pins `95fa9e7` (S20 item 56 and earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
+- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–135, numbers kept, order
+  in the toolkit's docs/fork-followups.md "S21". Item 107 in work, 135 next.** Item 122 merged (#463): a library STRUCT pointing
+  to (or aliasing) a STRUCT that holds an FB failed g++ in the consumer ("'INNER' was not declared"), since item 99
+  (#446) for a bundled block, longer for the library's own. `lateChunksNamedBefore` (`codegen.ts`) forward-declares
+  what a later chunk defines. Tests `tests/integration/library-struct-pointer-e2e.test.ts` (7, g++). Full run 773
+  files, 10,997 passed, 1 skipped, none failed. Left: item 135 (a library FUNCTION pulled forward drags a block ahead
+  of one it holds, also since #446; its fix must keep METHOD input defaults and VAR_INST values that call a FUNCTION).
+- **S20, done (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,
   R18 JSON vs its plan, the test-codegen limits below, non-distinct texts, a severity audit, code health.
