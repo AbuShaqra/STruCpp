@@ -11,9 +11,9 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-12)
 
-- **`development`:** last code change `9a48df98` (S20 item 104, #456); toolkit `dev` pins `95fa9e7` (S20 item 56 and
+- **`development`:** last code change `97c3c14d` (S20 item 105, #458); toolkit `dev` pins `95fa9e7` (S20 item 56 and
   earlier; toolkit #104). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 underway: item 104 merged (2026-12-12); items 105–121 open, 105 next** (list in the toolkit's
+- **S20 underway: item 105 merged (2026-12-12); items 106–121 open, 106 next** (list in the toolkit's
   docs/fork-followups.md "S20").
 - **Next: S20, planned (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
@@ -514,6 +514,26 @@ This file is the summary; that file is the detail.
     of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
+  - **Item 105 merged (#458, `97c3c14d`):** a constant in an ARRAY bound was read in the wrong scope: silently wrong
+    array sizes. `ast-builder.ts` folded names from a per-POU table without METHOD constants that was never cleared (a
+    later CONFIGURATION or INTERFACE took another POU's `N`), and `resolveArrayBounds` had one flat scope. The builder
+    now folds literals only; `BoundResolver` (`src/semantic/array-bounds.ts`) looks a name up through nested levels
+    (METHOD or accessor, FB, EXTENDS bases, global) and reads a constant's initial value at its own level; also STRING
+    lengths, subranges, inline enumerations, CONFIGURATION constants, `VAR_EXTERNAL CONSTANT`. The manifest records an
+    FB `VAR CONSTANT`'s integer value (`LibraryVarType.value`, optional). Decisions: a VAR_EXTERNAL's bounds are read
+    in its POU's scope, and other bounds or STRING element length than its global's is an error
+    (`arrayShapesDiffer`, `project-model.ts`; this part of item 106 is done); a library base's constant without a
+    recorded value is refused, never replaced by a same-named global (rebuild the library); `STRING(N)` without a
+    compile-time value is an error; a REAL/BOOL constant is no bound. The exported `parse()` leaves named bounds in
+    `unresolvedArray`. Tests `tests/semantic/s20-array-bound-scope.test.ts` (26), g++
+    `tests/integration/s20-array-bound-scope-e2e.test.ts` (2). Full run 770 files, 10,931 passed, 1 skipped, the two
+    box-only g++ traps only. Left (all predate it): `ARRAY[0..N - M]` with constants past 2^53 is computed in doubles
+    (subranges are exact, item 89); `STRING(EB)` of an enumeration member and of an undeclared name fails g++; a
+    library base's `VAR_INPUT CONSTANT` counts as a variable; a named bound in a `--test` file's VAR block fails g++;
+    `TYPE P : POINTER TO ARRAY[..] OF NS.T` keeps only `NS`; a `-D` constant STRING length is not compared with a
+    literal one; `localInteger` takes exponential time on long constant chains. Wording: an enumeration value naming a
+    valueless library constant says only "is not a constant", and a POINTER TO ARRAY external's mismatch omits
+    "POINTER TO".
   - **Item 104 merged (#456, `9a48df98`):** a library's named ARRAY TYPE (`TYPE GA : ARRAY[0..1] OF INT`) was
     registered with its `ArrayDefinition`, but the semantic layer looked for array structure only in the AST, so a
     consumer's `gl[0]` was untyped, `gl := b`/`y := gl` unchecked, bounds and rank checks absent, a library-array
@@ -526,10 +546,8 @@ This file is the summary; that file is the detail.
     unjudged; a synthesized `__VLA_`/`__INLINE_ARRAY_` name keeps its dedicated ARRAY[*] diagnostic rather than the
     library-array argument one. Tests `tests/semantic/s20-library-array-type.test.ts` (17), g++ e2e
     `tests/integration/s20-library-array-type-e2e.test.ts` (2); s17-unsupported-forms (51), ref-compare-types (145),
-    ref-compare-rest (188), reference-assignment (47) and array-of-arrays (43) re-run green. A coverage run after the
-    main change showed the two box-only g++ traps and one s17 duplicate diagnostic (`compositeTypeKind` treating
-    `ARRAY[*]` as a library ARRAY), fixed and re-run green; the confirming full run was stopped for host memory, so no
-    clean full-suite count exists for this item. Left: a
+    ref-compare-rest (188), reference-assignment (47) and array-of-arrays (43) re-run green. Its clean full run is item
+    105's gate, which ran on top of it. Left: a
     library STRUCT/FB member declared as an inline `ARRAY[...]` gets no subscript-rank check (local inline fields are
     the same); `libraryFieldType` does not walk a library FB `EXTENDS` chain; the archive cannot describe an ARRAY of
     `REF_TO`, so `glrx[0]` reads as `REF_TO` and a legal store is refused (library-compiler metadata); `REF(SUPER.x)`
@@ -1462,6 +1480,10 @@ what to do instead. Delete an entry once the trap itself is gone.
   real, grep the log for `No space left` and check `df -h /`; re-run only the failed files.
 - **`pkill -f vitest` kills every worktree's run.** Stopping a stale suite that way on 2026-12-06 also killed item
   20's coverage gate in another worktree, costing a full rerun. Stop a run by its own task or PID.
+- **A long gate gets killed on this box** (SIGTERM at 24–56 min, or the harness when memory is low). Run it in its own
+  PID namespace: `unshare --pid --fork --kill-child --mount-proc sh -c 'npm run test:coverage -- --minWorkers=1
+  --maxWorkers=4'` in the background. Without `--kill-child`, stopping `unshare` leaves vitest running, and the next
+  run overlaps it (item 104).
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
