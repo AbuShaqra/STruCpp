@@ -1491,11 +1491,13 @@ what to do instead. Delete an entry once the trap itself is gone.
   `scripts/rebuild-libs.mjs` with "SyntaxError: Invalid or unexpected token" (CRLF checkout through
   vite-node, Node 26); the script itself runs fine under `node`. Run it once by hand, then vitest with a
   `--config` that omits `globalSetup` (the libraries in `libs/` are then current).
-- **Two g++ tests fail on this box on clean HEAD.** `tests/integration/runtime-signatures.test.ts` derives no
-  signatures from g++ 15's candidate text, and the `STRUCPP_NO_BOUNDS_CHECK` case of `array-index-fault-e2e`
-  aborts because this libstdc++ enforces `std::array` assertions (a trivial out-of-bounds program aborts too).
-  Check them in a clean worktree before blaming a change; cap vitest at `--minWorkers=1 --maxWorkers=2` on this
-  4-core box.
+- **g++ 15 differs from the g++ the tests were written with** (fixed 2026-12-12; the "two box-only g++ traps" of older
+  entries, which were not box-only). It numbers its notes (`candidate 1: '...'`); and in a UTF-8 locale g++ quotes with
+  typographic marks, so a test that parses its text sets `LC_ALL=C` (`runtime-signatures.test.ts`). libstdc++ 15 also
+  checks `std::array` indexes itself in builds without `-O`: there `-DSTRUCPP_NO_BOUNDS_CHECK` still aborts on a bad
+  index unless the build also gets `-D_GLIBCXX_NO_ASSERTIONS`, as `array-index-fault-e2e` now passes.
+- **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
+  (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
 ## Decisions in force (user)
 
