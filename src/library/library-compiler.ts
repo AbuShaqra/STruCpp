@@ -7,6 +7,7 @@
  * Libraries expose their functions, FBs, and types for use by other compilations.
  */
 
+import { writtenInitializer } from "../frontend/type-defaults.js";
 import type {
   LibraryCompileError,
   LibraryCompileResult,
@@ -1708,12 +1709,14 @@ export function compileLibrary(
         }
         // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
         if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
+          // The list as written: a consumer gives its other elements their default
+          const written = writtenInitializer(t.defaultValue);
           const constant = (name: string) => libraryConstantText(name, ast, 0);
-          const global = isGlobalReference(t.defaultValue, ast);
+          const global = isGlobalReference(written, ast);
           const folded = global
-            ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+            ? foldLiteralValue(written, ast, new Set(), true)
             : undefined;
-          const effective = folded ?? t.defaultValue;
+          const effective = folded ?? written;
           let text: string | undefined;
           if (!global || folded !== undefined) {
             // An LTIME element of a TIME ARRAY is converted, as the library's
@@ -1744,27 +1747,29 @@ export function compileLibrary(
         }
         // An alias TYPE's own default, so a consumer's variables start at it
         if (t.definition.kind === "TypeReference" && t.defaultValue) {
+          // The list as written: a consumer gives its other elements their default
+          const written = writtenInitializer(t.defaultValue);
           const constant = (name: string) => libraryConstantText(name, ast, 0);
           // A global or member path is folded to its literal value: the
           // library's unqualified name would let a consumer read its own
           // object of that name instead.
-          const enumText = isGlobalReference(t.defaultValue, ast)
+          const enumText = isGlobalReference(written, ast)
             ? undefined
-            : enumAliasDefault(t.definition.name, t.defaultValue, ast);
+            : enumAliasDefault(t.definition.name, written, ast);
           const inline =
             enumText === undefined &&
-            t.defaultValue.kind === "VariableExpression" &&
-            t.defaultValue.fieldAccess.length === 0 &&
-            t.defaultValue.subscripts.length === 0 &&
-            !t.defaultValue.isDereference
-              ? constant(t.defaultValue.name)
+            written.kind === "VariableExpression" &&
+            written.fieldAccess.length === 0 &&
+            written.subscripts.length === 0 &&
+            !written.isDereference
+              ? constant(written.name)
               : undefined;
           const global =
             enumText === undefined &&
             inline === undefined &&
-            isGlobalReference(t.defaultValue, ast);
+            isGlobalReference(written, ast);
           const folded = global
-            ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+            ? foldLiteralValue(written, ast, new Set(), true)
             : undefined;
           let text: string | undefined;
           if (global) {
@@ -1774,15 +1779,13 @@ export function compileLibrary(
                 : serializeInitialValue(folded, constant);
           } else {
             text =
-              enumText ??
-              inline ??
-              serializeInitialValue(t.defaultValue, constant);
+              enumText ?? inline ?? serializeInitialValue(written, constant);
           }
           // An LTIME default of a TIME alias is converted, as the library's own
           // variables are
           if (
             text !== undefined &&
-            isLtimeDefault(folded ?? t.defaultValue, ast) &&
+            isLtimeDefault(folded ?? written, ast) &&
             aliasElementary(t.definition.name, ast) === "TIME"
           ) {
             text = `LTIME_TO_TIME(${text})`;

@@ -94,11 +94,13 @@ export function generateInitializerValue(
     // type is unused because they lower as scalars. Descending twice produced
     // `typename typename …::element_type::element_type`, which is not even valid
     // C++.
-    const elementCppType =
-      isArrayLiteralOf(value) && value.elementsAreArrays !== true
-        ? cppTypeExpr
-        : arrayElementCppType(cppTypeExpr);
-    const elementStType = emitter.arrayElementTypeName(stTypeName);
+    const rows = isArrayLiteralOf(value) && value.elementsAreArrays !== true;
+    const elementCppType = rows
+      ? cppTypeExpr
+      : arrayElementCppType(cppTypeExpr);
+    const elementStType = rows
+      ? stTypeName
+      : emitter.arrayElementTypeName(stTypeName);
     const elements = value.elements.map((element) =>
       generateInitializerValue(
         element,
@@ -123,6 +125,12 @@ export function generateInitializerValue(
         depth,
       );
       return headInitializerCpp(elementCppType, rest, elements);
+    }
+    // Each element array named by its type: a 2D or 3D container would take the lists for its rows
+    if (value.elementsAreArrays === true) {
+      return `{${elements
+        .map((e) => (e.startsWith("{") ? asElementCpp(elementCppType, e) : e))
+        .join(", ")}}`;
     }
     return `{${elements.join(", ")}}`;
   }

@@ -25,10 +25,13 @@ import {
 } from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
+import { arrayTypeDefaults } from "../frontend/type-defaults.js";
+import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
 import type {
   AdvanceTimeStatement,
   AnyArgument,
+  ArrayLiteralExpression,
   AssertCall,
   ASTNode,
   ReferenceKind,
@@ -106,6 +109,7 @@ import {
   undeclaredFbAncestor,
   resolveArrayShape,
   resolveArrayShapeByName,
+  arrayListDepth,
   type AccessLookup,
   type AccessType,
   evalIntConst,
@@ -1481,6 +1485,7 @@ export class TypeChecker {
       for (const decl of block.declarations) {
         if (decl.initialValue === undefined) continue;
         if ((decl.type.referenceKind ?? "none") !== "none") continue;
+        this.classifyLists(decl.type, decl.initialValue, scope);
         this.refuseNarrowAddressNested(decl.type, decl.initialValue);
       }
     }
@@ -2880,7 +2885,9 @@ export class TypeChecker {
     const upper = this.aliasBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
     let what: string | undefined;
-    if (ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined) {
+    if (this.isArrayTypeName(upper)) {
+      what = "An ARRAY";
+    } else if (ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined) {
       // `w.C_BIT`: a bit selected by a named constant, not a member.
       const sym = scope.lookup(name);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
@@ -3034,18 +3041,28 @@ export class TypeChecker {
       return;
     }
     if (value.kind === "ArrayLiteralExpression") {
-      const element: AccessType | undefined =
-        type.arrayDimensions !== undefined
-          ? type.elementTypeName !== undefined &&
-            type.elementReferenceChain === undefined
-            ? { name: type.elementTypeName, referenceKind: "none" }
-            : undefined
-          : (resolveArrayElementAccessType(type.name, this.ast) ??
-            this.libraryArrayElementType(type.name));
-      value.elements.forEach((e, i) => {
-        this.checkInitializerElements(element, e, context, true);
-        value.elements[i] = this.ltimeElementIntoTime(element, e);
-      });
+      const element = this.initializerElementType(type);
+      const rows =
+        value.listForm === "rows" ? this.arrayRank(type, element) - 1 : 0;
+      const visit = (list: ArrayLiteralExpression, above: number): void => {
+        list.elements.forEach((e, i) => {
+          if (above > 0 && e.kind === "ArrayLiteralExpression") {
+            visit(e, above - 1);
+            return;
+          }
+          this.checkInitializerElements(element, e, context, true);
+          list.elements[i] = this.ltimeElementIntoTime(element, e);
+        });
+      };
+      visit(value, rows);
+      if (value.fillRest !== undefined) {
+        // One default pads many lists: its own diagnostics once
+        if (!this.checkedPadding.has(value.fillRest)) {
+          this.checkedPadding.add(value.fillRest);
+          this.checkInitializerElements(element, value.fillRest, context, true);
+        }
+        value.fillRest = this.ltimeElementIntoTime(element, value.fillRest);
+      }
       return;
     }
     if (
@@ -3080,8 +3097,10 @@ export class TypeChecker {
         el.value = this.ltimeElementIntoTime(field.type, el.value);
         continue;
       }
-      // A library block's member (`t : TON := (PT := 5)`): checked as a field
-      const libraryMember = this.libraryMemberDeclaredType(upper, el.name);
+      // A library block's or STRUCT's member (`t : TON := (PT := 5)`): checked as a field
+      const libraryMember =
+        this.libraryMemberDeclaredType(upper, el.name) ??
+        this.libraryStructFieldType(upper, el.name);
       if (libraryMember !== undefined) {
         this.checkInitializerElements(
           {
@@ -3118,6 +3137,381 @@ export class TypeChecker {
         span.file,
       );
     }
+  }
+
+  /** The element type of an ARRAY type; undefined for pointers and references, and for any other type. */
+  private initializerElementType(type: AccessType): AccessType | undefined {
+    if (type.arrayDimensions !== undefined) {
+      return type.elementTypeName !== undefined &&
+        type.elementReferenceChain === undefined
+        ? { name: type.elementTypeName, referenceKind: "none" }
+        : undefined;
+    }
+    return (
+      (this.ast && resolveArrayElementAccessType(type.name, this.ast)) ??
+      this.libraryArrayElementType(type.name)
+    );
+  }
+
+  /** How many dimensions the ARRAY `type` of `element` has, without its elements' own. */
+  private arrayRank(type: AccessType, element: AccessType | undefined): number {
+    return (
+      this.arrayLevels(type) -
+      (element === undefined ? 0 : this.arrayLevels(element))
+    );
+  }
+
+  /** The declared type of `fieldName` of a library STRUCT. */
+  private libraryStructFieldType(
+    typeName: string,
+    fieldName: string,
+  ): TypeReference | undefined {
+    const def = this.symbolTables.lookupType(typeName)?.declaration?.definition;
+    if (def?.kind !== "StructDefinition") return undefined;
+    const upper = fieldName.toUpperCase();
+    return def.fields.find((f) =>
+      f.names.some((n) => n.toUpperCase() === upper),
+    )?.type;
+  }
+
+  /** The declared type of member `name` of a STRUCT or block, of the sources or a library. */
+  initializedMemberType(owner: string, name: string): AccessType | undefined {
+    const upper = this.aliasBase(owner);
+    const type =
+      (this.ast && resolveFieldDeclaration(upper, name, this.ast)?.type) ??
+      this.libraryMemberDeclaredType(upper, name) ??
+      this.libraryStructFieldType(upper, name);
+    return type && { ...type, referenceKind: type.referenceKind ?? "none" };
+  }
+
+  /** Element defaults already checked as an ARRAY initializer's padding. */
+  private checkedPadding = new WeakSet<Expression>();
+
+  /** The array levels of each value an ARRAY initializer gives for an element; absent when not known. */
+  readonly initializerLevels = new WeakMap<Expression, number>();
+
+  /** The unit whose types initializedMemberType and classifyInitializers read, before check(). */
+  useUnit(ast: CompilationUnit): void {
+    this.ast = ast;
+  }
+
+  /** Settle what the lists of every declared initial value stand for, each in its own scope. */
+  classifyInitializers(ast: CompilationUnit): void {
+    const seen = new Set<VarDeclaration>();
+    const visit = (root: ASTNode, scope: Scope | undefined): void =>
+      walkAST(root, (node) => {
+        if (node.kind !== "VarDeclaration") return;
+        const decl = node as VarDeclaration;
+        if (seen.has(decl) || decl.initialValue === undefined) return;
+        seen.add(decl);
+        this.classifyLists(
+          decl.type,
+          decl.initialValue,
+          scope ?? this.symbolTables.globalScope,
+        );
+      });
+    for (const owner of [...ast.functionBlocks, ...ast.programs]) {
+      for (const m of owner.methods) {
+        visit(m, this.symbolTables.getMethodScope(owner.name, m.name));
+      }
+    }
+    for (const fb of ast.functionBlocks) {
+      visit(fb, this.symbolTables.getFBScope(fb.name));
+    }
+    for (const p of ast.programs) {
+      visit(p, this.symbolTables.getProgramScope(p.name));
+    }
+    for (const f of ast.functions) {
+      visit(f, this.symbolTables.getFunctionScope(f.name));
+    }
+    visit(ast, undefined);
+    // A TYPE's own default, a library's too, which a FUNCTION result or an element may take
+    for (const [name, value] of arrayTypeDefaults(ast)) {
+      this.classifyLists(
+        { name, referenceKind: "none" },
+        value,
+        this.symbolTables.globalScope,
+      );
+    }
+  }
+
+  /**
+   * Sets `listForm` and `elementsAreArrays` on the lists of `value`, given for
+   * a `type`. `[[k, k], [k, k]]` is two rows when k is an element array and
+   * `[[1, 2], [3, 4]]` two elements, so the values' own levels count too.
+   */
+  private classifyLists(
+    type: AccessType,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (type.referenceKind !== "none") return;
+    if (value.kind === "StructInitializerExpression") {
+      if (type.arrayDimensions !== undefined) return;
+      for (const el of value.elements) {
+        const member = this.initializedMemberType(type.name, el.name);
+        if (member) this.classifyLists(member, el.value, scope);
+      }
+      return;
+    }
+    if (value.kind !== "ArrayLiteralExpression") return;
+    const element = this.initializerElementType(type);
+    const elementLevels = element === undefined ? 0 : this.arrayLevels(element);
+    const rank = this.arrayRank(type, element);
+    const depth = arrayListDepth(value);
+    // The first value of the deepest lists whose levels are known
+    const known = (
+      list: ArrayLiteralExpression,
+      left: number,
+    ): number | undefined => {
+      for (const e of list.elements) {
+        const own =
+          e.kind === "ArrayLiteralExpression"
+            ? known(e, left - 1)
+            : left === 1
+              ? this.valueLevels(e, scope)
+              : undefined;
+        if (own !== undefined) return own;
+      }
+      return undefined;
+    };
+    const levels =
+      depth +
+      (elementLevels === 0
+        ? 0
+        : (known(value, depth) ??
+          // Not known: whole elements, where the lists alone make a form
+          (depth === 1 || depth === rank ? elementLevels : 0)));
+    const written = value.fill !== true && value.fillRest === undefined;
+    const form =
+      written && rank > 1 && levels === rank + elementLevels
+        ? "rows"
+        : levels === 1 + elementLevels
+          ? "flat"
+          : undefined;
+    if (form === undefined) delete value.listForm;
+    else value.listForm = form;
+    const visit = (list: ArrayLiteralExpression, above: number): void => {
+      for (const e of list.elements) {
+        if (e.kind === "ArrayLiteralExpression") {
+          if (above > 0) visit(e, above - 1);
+          else if (element) this.classifyLists(element, e, scope);
+          continue;
+        }
+        const own = this.valueLevels(e, scope);
+        if (own !== undefined) this.initializerLevels.set(e, own);
+        if (element) this.classifyLists(element, e, scope);
+      }
+      // A container of four dimensions or more is nested ones, built row by row
+      if (
+        above === 0 &&
+        form !== undefined &&
+        elementLevels > 0 &&
+        rank <= 3 &&
+        list.elements.every((e) => e.kind === "ArrayLiteralExpression")
+      ) {
+        list.elementsAreArrays = true;
+      }
+    };
+    visit(value, form === "rows" ? rank - 1 : 0);
+  }
+
+  /** The array levels of the value `expr` has: 0 for no ARRAY, undefined when its type is not known here. */
+  private valueLevels(expr: Expression, scope: Scope): number | undefined {
+    const value = unparenthesized(expr);
+    switch (value.kind) {
+      case "LiteralExpression":
+      case "UnaryExpression":
+      case "BinaryExpression":
+      case "StructInitializerExpression":
+        return 0;
+      case "FunctionCallExpression":
+      case "MethodCallExpression": {
+        const result = this.arrayCallResult(value, scope);
+        if (result !== undefined) return this.arrayLevels(result);
+        return this.scalarCallLevels(value, scope);
+      }
+      case "RefExpression":
+        return 0;
+      case "VariableExpression": {
+        const sym = scope.lookup(value.name);
+        // `LK`, `E#LK`, `E.LK`: an enumeration's value
+        if (
+          sym?.kind === "enumValue" ||
+          sym?.kind === "type" ||
+          value.typedLiteral === true
+        ) {
+          return 0;
+        }
+        const declared =
+          sym?.kind === "variable" || sym?.kind === "constant"
+            ? (sym.declaration as VarDeclaration | undefined)?.type
+            : undefined;
+        const type = declared && this.accessedArrayType(declared, value);
+        if (type === undefined) return undefined;
+        if (type.referenceKind === "none") return this.arrayLevels(type);
+        // A REFERENCE TO is read as its target
+        return type.referenceKind === "reference_to" &&
+          (type.referenceChain?.length ?? 1) === 1
+          ? this.arrayLevels({ name: type.name, referenceKind: "none" })
+          : undefined;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** The array levels of a call with no ARRAY result of its own (see arrayCallResult); undefined when not known. */
+  private scalarCallLevels(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): number | undefined {
+    const result =
+      call.kind === "MethodCallExpression"
+        ? this.methodCallReturnType(call, scope)
+        : call.functionName.includes(".")
+          ? this.dottedMethodAnywhere(call.functionName, scope)?.returnType
+          : undefined;
+    if (result !== undefined) return this.arrayLevels(result);
+    if (call.kind === "MethodCallExpression") return undefined;
+    const name = call.functionName.toUpperCase();
+    if (name.includes(".") || call.instance !== undefined) return undefined;
+    const fn = this.symbolTables.lookupFunction(name);
+    if (fn !== undefined && fn.libraryName !== STD_FUNCTIONS_LIBRARY) {
+      return fn.returnType.typeKind === "elementary" ? 0 : undefined;
+    }
+    // SEL, MUX and MOVE pass on a value, which may be an ARRAY
+    if (name === "SEL" || name === "MUX" || name === "MOVE") {
+      const last = stripEnEno([...call.arguments]).at(-1);
+      return last === undefined
+        ? undefined
+        : this.valueLevels(last.value, scope);
+    }
+    return name === "ADR" || this.stdRegistry?.isStandardFunction(name) === true
+      ? 0
+      : undefined;
+  }
+
+  /** The type an access from `declared` reaches, through library ARRAY types and STRUCTs too. */
+  private accessedArrayType(
+    declared: AccessType,
+    access: VariableExpression,
+  ): AccessType | undefined {
+    return resolveAccessType(declared, access, {
+      field: (typeName, fieldName) => {
+        const own = this.memberOrPropertyLookup.field(typeName, fieldName);
+        if (own !== undefined) return own;
+        const type = this.initializedMemberType(typeName, fieldName);
+        return type && { type };
+      },
+      arrayElement: (typeName) =>
+        this.memberOrPropertyLookup.arrayElement(typeName) ??
+        this.libraryArrayElementType(typeName),
+    });
+  }
+
+  /** The dimensions of an ARRAY type and of its ARRAY elements, all levels added; 0 for any other type. */
+  private arrayLevels(type: AccessType, depth = 0): number {
+    if (depth > 32 || type.referenceKind !== "none" || !this.ast) return 0;
+    if (type.arrayDimensions !== undefined) {
+      return (
+        type.arrayDimensions.length +
+        (type.elementTypeName === undefined ||
+        type.elementReferenceChain !== undefined
+          ? 0
+          : this.arrayLevels(
+              { name: type.elementTypeName, referenceKind: "none" },
+              depth + 1,
+            ))
+      );
+    }
+    const upper = type.name.toUpperCase();
+    const def =
+      this.ast.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      this.symbolTables.lookupType(upper)?.declaration?.definition;
+    if (def?.kind === "TypeReference") return this.arrayLevels(def, depth + 1);
+    if (def?.kind !== "ArrayDefinition") return 0;
+    return def.dimensions.length + this.arrayLevels(def.elementType, depth + 1);
+  }
+
+  /** Calls already refused by refuseUncallable. */
+  private refusedUncallable = new WeakSet<FunctionCallExpression>();
+
+  /**
+   * `n(1)`, `a(1)`, `a[0](1)`: refused when what is called is a variable whose
+   * type is known and no function block or PROGRAM. A FUNCTION or
+   * standard function of the variable's name is called instead.
+   */
+  private refuseUncallable(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): boolean {
+    if (this.refusedUncallable.has(expr)) return true;
+    const called = expr.instance;
+    if (called !== undefined && called.kind !== "VariableExpression") {
+      return false;
+    }
+    const name = called?.name ?? expr.functionName;
+    if (
+      called === undefined &&
+      (name.includes(".") ||
+        this.findUserFunction(name) !== undefined ||
+        this.symbolTables.lookupFunction(name) !== undefined ||
+        this.stdRegistry?.isStandardFunction(name) === true ||
+        // The list also holds template parameters of the headers (R, T), no functions
+        (name.length > 2 && RUNTIME_CALLABLE_NAMES.has(name.toUpperCase())) ||
+        TABLE35_FUNCTIONS.has(name.toUpperCase()) ||
+        // A system operator's name has its own message
+        vendorOperatorNamed(name.toUpperCase()) !== undefined)
+    ) {
+      return false;
+    }
+    const sym = scope.lookup(name);
+    const declared =
+      sym?.kind === "variable" || sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)?.type
+        : sym === undefined
+          ? this.inheritedMemberType(name)
+          : undefined;
+    if (declared === undefined) return false;
+    const type =
+      called === undefined
+        ? declared
+        : this.accessedArrayType(declared, called);
+    const what = type === undefined ? undefined : this.uncallableText(type);
+    if (what === undefined) return false;
+    this.refusedUncallable.add(expr);
+    this.addError(
+      `Cannot call '${called === undefined ? name : this.chainText(called)}': ${what} is not a function block instance`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** What a value of `type` is, when it cannot be called; undefined for a block, a PROGRAM or an unknown type. */
+  private uncallableText(type: AccessType): string | undefined {
+    if (type.arrayDimensions !== undefined || this.isArrayTypeName(type.name)) {
+      return "an ARRAY";
+    }
+    const upper = this.aliasTarget(type.name).toUpperCase();
+    const pointer =
+      type.referenceKind === "pointer_to" || type.referenceKind === "ref_to";
+    if (ELEMENTARY_TYPES[canonicalElementaryName(upper)] !== undefined) {
+      return pointer ? `a pointer to '${upper}'` : `a value of type '${upper}'`;
+    }
+    if (pointer && this.knownFunctionBlockName(upper)) {
+      return `a pointer to '${upper}'`;
+    }
+    if (this.interfaceNamed(upper) !== undefined) {
+      return `a variable of INTERFACE '${upper}'`;
+    }
+    const def =
+      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      this.symbolTables.lookupType(upper)?.declaration?.definition;
+    if (def === undefined || def.kind === "TypeReference") return undefined;
+    return pointer ? `a pointer to '${upper}'` : `a value of type '${upper}'`;
   }
 
   /**
@@ -8837,6 +9231,7 @@ export class TypeChecker {
       return retType;
     }
 
+    if (this.refuseUncallable(expr, scope)) return undefined;
     // An FB instance in scope is invoked (no return value)
     if (!expr.instance && this.calledInstance(expr.functionName, scope)) {
       this.refuseInstanceCallValue(expr, scope);
