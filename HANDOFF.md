@@ -11,13 +11,11 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 139 (#469, `8ff2fd72`), before it `153d59b0` (item 144, #468). Full local run of
-  2026-12-13 on it: 778 files and 11,120 tests passed, 1 skipped, coverage 94.99 %;
+- **`development`:** last code change S21 item 137 (#471), before it `11b3d44f` (memory cap, #470) and `8ff2fd72` (item 139, #469). Full
+  local run of 2026-12-13 on it: 780 files and 11,148 tests passed, 1 skipped, coverage 95.00 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; paused (user, 2026-12-13) with item 137 in progress on branch
-  `fix/library-type-enum`: its fix and 4 tests exist and pass, the broad suites and the full gate were stopped by the pause, so
-  it is not merged.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 123, the next one.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -55,7 +53,7 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
-  - **Item 137 (branch `fix/library-type-enum`, not merged): an enumeration value of one library hides another library's
+  - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
     `Scope.defineFromLibrary` keeps a library symbol whose kind group (type-like or value-like) differs from the name's owner
