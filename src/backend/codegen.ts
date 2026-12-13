@@ -2881,8 +2881,11 @@ export class CodeGenerator {
     this.methodArchives = [...this.methodArchives, ...archives];
     for (const archive of archives) {
       for (const g of archive.manifest.globals ?? []) {
-        this.libraryGlobalNames.add(g.name.toUpperCase());
-        this.libraryGlobalTypes.set(g.name.toUpperCase(), {
+        const upper = g.name.toUpperCase();
+        this.libraryGlobalNames.add(upper);
+        // The first library's, as the name resolves
+        if (this.libraryGlobalTypes.has(upper)) continue;
+        this.libraryGlobalTypes.set(upper, {
           name: g.type,
           referenceKind: g.referenceKind ?? "none",
           ...(g.referenceChain !== undefined

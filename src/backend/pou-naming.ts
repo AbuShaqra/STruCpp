@@ -162,14 +162,17 @@ export function libraryGlobalCppNames(
   archives: readonly Pick<StlibArchive, "manifest">[],
 ): Map<string, string> {
   const names = new Map<string, string>();
+  const declared = new Set<string>();
   for (const archive of archives) {
     for (const g of archive.manifest.globals ?? []) {
       const upper = g.name.toUpperCase();
+      // The first library's, as the name resolves
+      if (declared.has(upper)) continue;
+      declared.add(upper);
       const rule = RUNTIME_NAMESPACE_NAMES.has(upper) ? `${g.name}_` : g.name;
       if (
         g.cppName !== undefined &&
-        g.cppName.toUpperCase() !== rule.toUpperCase() &&
-        !names.has(upper)
+        g.cppName.toUpperCase() !== rule.toUpperCase()
       ) {
         names.set(upper, g.cppName);
       }

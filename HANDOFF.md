@@ -11,11 +11,24 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 items 135, 136 and 138 (#466), before it `0762b039` (item 141, #465). Full local run of
-  2026-12-13 on it: 775 files and 11,046 tests passed, 1 skipped, coverage 94.97 %;
+- **`development`:** last code change S21 item 143 (#467), before it `eb9f7148` (items 135, 136 and 138, #466). Full local run of
+  2026-12-13 on it: 776 files and 11,063 tests passed, 1 skipped, coverage 94.97 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; 143 and 144 next (silent wrong values, found by the reviews of #466), then 139.**
+  toolkit's docs/fork-followups.md "S21"; 144 next (a silent wrong value), then 139.**
+  - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
+    library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
+    the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`
+    (`library-chunks.ts`) now ranks its dependencies that way once, after `withYieldedFunctions` (the bundled date FUNCTIONs give
+    way to any library). A name read as a variable never gets a FUNCTION as owner (`SymbolOwnership.variables`, as `seed` does
+    for a program): its address became a number. The operand of ADR may be one (callbacks);
+    in a program `ADR(X)` of a library FUNCTION still fails g++ (`seed`, which cannot tell a local of that name; item 142).
+    `libraryGlobalTypes`, `libraryGlobalCppNames` and `standard-parameter-names.ts` take the first library's global too. A field inherited from another library's STRUCT takes that
+    library's recorded dependencies (`collectInheritedReferences`); without the ranking that made things worse. Affected
+    archives need a rebuild. Tests `tests/integration/library-name-owner-e2e.test.ts` (17).
+    Accepted: what only worked because the last library won now fails as the same source in a program does: one name for two
+    kinds (LA's FUNCTION_BLOCK X, LB's FUNCTION X called: g++), overloads of one FUNCTION in two libraries, and a name whose
+    other meaning comes through a library not loaded for the compile (refused).
   - **Items 135, 136 and 138 merged (#466): declarations in an order C++ accepts.**
     `lateLibraryChunkBlocks` (`codegen.ts`) pulls a later chunk of the same library forward only when a header needs it
     first: what it holds by value or EXTENDS (`libraryNamesHeld`, read from the chunk's C++ text), a FUNCTION an initial
@@ -29,8 +42,8 @@ This file is the summary; that file is the detail.
     point at each other: `getTypesInDeclarationOrder` (`type-registry.ts`) keeps the old order when it is valid C++, else
     orders by what must be complete and declares the rest. Also: a library STRUCT's REFERENCE TO field used further (`o.p.n`),
     and the manifest records an inline ARRAY global's bounds and element (`gb[1] := ADR(i)` was refused; an archive
-    built before needs a rebuild for that, and for a library STRUCT that inherits a pointer to a later one: `collectInheritedReferences`, `library-chunks.ts`, own bases only: a name two dependencies declare is recorded as the LAST one's by `buildSymbolOwnership`, while ST means the first's; an older bug with silent wrong values, so edges for a base in another library made it worse). Tests `tests/integration/library-declaration-order-e2e.test.ts` (22, g++).
-    Older bugs its reviews found: item 143 (the `buildSymbolOwnership` one above), item 144 (a library METHOD default that calls a
+    built before needs a rebuild for that, and for a library STRUCT that inherits a pointer to a later one: `collectInheritedReferences`, `library-chunks.ts`, see item 143). Tests `tests/integration/library-declaration-order-e2e.test.ts` (22, g++).
+    Older bugs its reviews found: item 143 (above), item 144 (a library METHOD default that calls a
     FUNCTION is 0 when the program makes the call: the manifest does not record it) and item 142's list.
   - Item 141 merged (#465): TwinCAT's parameter names (`RESET`, `STR`…). `src/semantic/standard-parameter-names.ts` rewrites
     them to the IEC names before the symbol tables exist, only where nothing else has the block's name (a TYPE, PROGRAM,

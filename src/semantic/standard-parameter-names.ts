@@ -332,7 +332,8 @@ class StandardParameterNames {
       if (library !== STANDARD_BLOCKS) this.otherMeanings.add(upper);
     }
     for (const g of manifest.globals ?? []) {
-      this.globals.set(g.name.toUpperCase(), libraryVarType(g));
+      const upper = g.name.toUpperCase();
+      if (!this.globals.has(upper)) this.globals.set(upper, libraryVarType(g));
     }
     if (library === STANDARD_FUNCTIONS) return;
     for (const f of manifest.functions) {
