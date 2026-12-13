@@ -39,9 +39,10 @@ This file is the summary; that file is the detail.
     an index at the store, after the value; a locked-reference or member target keeps the older hoist and order). A second
     review found two more, fixed: an assignment's EN-guarded call hoisted its index outside the guard (the assignment now
     passes its guarded call), and an FB instance's EN call did too (FB calls are guard-excluded again, `enDeferredCall` keeps
-    their copies out of the deferral). A third review found one regression, fixed: an FB in-out bound to an indexed reference
-    element (`fa(io := lr.arr[gb[0]])`) failed g++ (an FB instance's arguments now count as written, so the index is
-    hoisted). Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
+    their copies out of the deferral). A third review found one regression, fixed, and a fourth found the first fix too broad, corrected: an
+    FB in-out bound to an indexed reference element (`fa(io := lr.arr[gb[0]])`) failed g++; `callWrittenArgs` now resolves an
+    FB instance's VAR_IN_OUT names (`fbInOutNames`, from this unit or a library) through named or positional arguments
+    (`fbPositionalParams`), so only in-out arguments count as written and an FB input's index stays where it stands. Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
     (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree; EN FALSE still runs an index of an output into a
     local or member reference (`o => lr.arr[gb[0]]`) and of an FB VAR_IN_OUT binding (`fa(io := gq[gb[Tick()]]^)`), in
     every tree too.

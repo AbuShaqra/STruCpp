@@ -13024,18 +13024,62 @@ export class CodeGenerator {
       }
       const call = node as FunctionCallExpression | MethodCallExpression;
       const passing = this.argumentPassing(call);
-      // An FB instance's parameters are unknown here: any of them may be an
-      // in-out, whose binding needs its index hoisted
-      const fbCall =
-        call.kind === "FunctionCallExpression" &&
-        this.getFBInvocationType(call.functionName, call.instance) !==
-          undefined;
+      // An FB instance call names its parameters only through its type: an
+      // in-out binds its argument, a VAR_INPUT only reads it
+      const fbType =
+        call.kind === "FunctionCallExpression"
+          ? this.getFBInvocationType(call.functionName, call.instance)
+          : undefined;
+      const inouts =
+        fbType === undefined ? undefined : this.fbInOutNames(fbType);
+      const claimed = new Set(
+        call.arguments
+          .filter((a) => a.name !== undefined)
+          .map((a) => a.name!.toUpperCase()),
+      );
+      const free =
+        fbType === undefined
+          ? []
+          : (this.fbPositionalParams(fbType) ?? []).filter(
+              (p) => !claimed.has(p.toUpperCase()),
+            );
+      let positional = 0;
       for (const a of call.arguments) {
-        if (!(fbCall || a.isOutput || passing?.get(a) === false)) continue;
+        const param =
+          a.name !== undefined
+            ? a.name.toUpperCase()
+            : free[positional++]?.toUpperCase();
+        const bound = param !== undefined && inouts?.has(param) === true;
+        if (!(bound || a.isOutput || passing?.get(a) === false)) continue;
         if (call === enCall && this.isCopiedArgument(a)) continue;
         out.push(a.value);
       }
     });
+  }
+
+  /** The upper-case VAR_IN_OUT names of FB type `fbTypeName`, in this unit or a library. */
+  private fbInOutNames(fbTypeName: string): Set<string> {
+    const upper = fbTypeName.toUpperCase();
+    const library = this.fbInoutParams.get(upper);
+    if (library !== undefined) return library;
+    const names = new Set<string>();
+    const seen = new Set<string>();
+    let current: string | undefined = upper;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (fb === undefined) break;
+      for (const block of fb.varBlocks) {
+        if (block.blockType !== "VAR_IN_OUT") continue;
+        for (const d of block.declarations) {
+          for (const n of d.names) names.add(n.toUpperCase());
+        }
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    return names;
   }
 
   /**
