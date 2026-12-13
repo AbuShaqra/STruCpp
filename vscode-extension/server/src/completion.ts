@@ -23,7 +23,7 @@ import type {
   Scope,
   CompilationUnit,
 } from "strucpp";
-import { ELEMENTARY_TYPES, resolveArrayElementType, typeName } from "strucpp";
+import { ELEMENTARY_TYPES, isInputDefaultFunction, resolveArrayElementType, typeName } from "strucpp";
 import { getCursorContext } from "./cursor-context.js";
 import { getScopeForContext } from "./resolve-symbol.js";
 import { isTestFile, extractTestVarDeclarations } from "../../shared/test-utils.js";
@@ -585,6 +585,8 @@ function getBodyCompletions(
       ) {
         continue;
       }
+      // Nor is the function of a library input's default.
+      if (isInputDefaultFunction(sym.name)) continue;
       const upper = sym.name.toUpperCase();
       if (seen.has(upper)) continue;
       seen.add(upper);

@@ -75,6 +75,10 @@ import {
 } from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
+import {
+  isInputDefaultFunction,
+  lowerInputDefaults,
+} from "./semantic/lower-input-defaults.js";
 import { lowerAccessorLocals } from "./semantic/lower-accessor-locals.js";
 import { lowerSuperCallArguments } from "./semantic/lower-super-call.js";
 import { lowerProgramSelfMembers } from "./semantic/program-access.js";
@@ -930,12 +934,13 @@ function libraryOverrideErrors(
     reported.add(key);
     const archive = archives.find((a) => a.manifest.name === c.neederLibrary);
     const m = archive?.manifest;
+    const needer = defaultOwner(archives, c.needer);
     const declared =
-      archive === undefined ? undefined : declaredChunkName(archive, c.needer);
+      archive === undefined ? undefined : declaredChunkName(archive, needer);
     const owner = m?.isBuiltin === true ? "the bundled library" : "library";
     errors.push({
       message:
-        `'${declared ?? c.needer}' of ${owner} '${c.neederLibrary}', which this program uses, ` +
+        `'${declared ?? needer}' of ${owner} '${c.neederLibrary}', which this program uses, ` +
         `needs '${c.mismatch.name}' of the bundled library '${c.mismatch.bundled}', which library ` +
         `'${c.mismatch.library}' replaces with a declaration it cannot use: ${c.mismatch.reason}. ` +
         `Declare it in '${c.mismatch.library}' as the bundled library does, or rename it.`,
@@ -945,6 +950,21 @@ function libraryOverrideErrors(
     });
   }
   return errors;
+}
+
+/** The chunk `needer`, or for an input default's FUNCTION the one that declares the input. */
+function defaultOwner(
+  archives: readonly StlibArchive[],
+  needer: string,
+): string {
+  if (!isInputDefaultFunction(needer)) return needer;
+  for (const archive of archives) {
+    const owner = archive.chunks?.find((c) =>
+      c.deps.some((d) => d.name === needer),
+    );
+    if (owner !== undefined) return owner.name;
+  }
+  return needer;
 }
 
 /** {@link libraryShadowErrors} for a user declaration shadowing a needed chunk. */
@@ -961,10 +981,11 @@ function libraryShadowErrorsOnly(
     if (reported.has(key)) continue;
     reported.add(key);
     const decl = userDeclarationSpan(ast, key);
+    const needer = defaultOwner(archives, c.needer);
     errors.push({
       message:
         `'${c.name}' is declared here and also by library '${c.library}', ` +
-        `where '${c.needer}', which this program uses, depends on it. ` +
+        `where '${needer}', which this program uses, depends on it. ` +
         `Rename the declaration.`,
       line: decl?.startLine ?? 0,
       column: decl?.startCol ?? 0,
@@ -2649,6 +2670,30 @@ function generateCode(
   ];
   if (unionErrors.length > 0) return { loweringErrors: unionErrors };
 
+  // An input default that names something is evaluated where it is declared
+  const compilingLibrary = pipeline.mergedOptions.emitChunkMarkers === true;
+  const defaults = keepNames
+    ? undefined
+    : lowerInputDefaults(
+        ast,
+        pipeline.symbolTables,
+        compilingLibrary ? pipeline.mergedOptions.libraryName : undefined,
+      );
+  const defaultPous = defaults?.pous ?? new Map<string, string>();
+  if (compilingLibrary) {
+    for (const { input, pou, sourceSpan: span } of defaults?.left ?? []) {
+      pipeline.warnings.push({
+        message:
+          `The default of input '${input}' of ${pou} reads ${pou.startsWith("METHOD") ? "the block itself or " : ""}another input: ` +
+          `a program that uses the library must give '${input}' in each call`,
+        line: span.startLine,
+        column: span.startCol,
+        severity: "warning",
+        ...(span.file !== undefined ? { file: span.file } : {}),
+      });
+    }
+  }
+
   // Phase 6: Generate C++ code
   // POUs and types named like a runtime function are emitted as NAME_, the
   // library ones under the C++ name their archive records.
@@ -2720,9 +2765,12 @@ function generateCode(
       : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
     // A declaration emitted under another C++ name faults under its own
-    ...(opts.ownCppNames !== undefined || pouDisplayNames.size > 0
+    ...(opts.ownCppNames !== undefined ||
+    pouDisplayNames.size > 0 ||
+    defaultPous.size > 0
       ? {
           faultSiteNames: new Map([
+            ...defaultPous,
             ...pouDisplayNames,
             ...Object.entries(opts.ownCppNames ?? {}).map(
               ([st, cpp]): [string, string] => [cpp.toUpperCase(), st],
@@ -3066,6 +3114,7 @@ export type {
 } from "./semantic/std-function-registry.js";
 
 // Re-export type utilities
+export { isInputDefaultFunction } from "./semantic/lower-input-defaults.js";
 export {
   typeName,
   resolveFieldType,

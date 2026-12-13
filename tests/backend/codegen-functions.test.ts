@@ -790,7 +790,9 @@ describe("Codegen - omitted inputs take their default", () => {
       END_PROGRAM
     `);
     expect(result.cppCode).not.toMatch(/F_T\(1, \)/);
-    expect(result.cppCode).toMatch(/F_T\(1, [^;]*B = 6/);
+    // The default is a FUNCTION of its own (lower-input-defaults.ts)
+    expect(result.cppCode).toContain("F_T(1, __DEF_F_T__S())");
+    expect(result.cppCode).toMatch(/__DEF_F_T__S\(\) \{[^}]*B = 6/);
     expect(result.cppCode).toContain("FB.U(1, ST_P(), IEC_E_M())");
   });
 
