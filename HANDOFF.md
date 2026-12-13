@@ -9,38 +9,37 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-12)
+## State (2026-12-13)
 
-- **`development`:** last code change S21 item 141 (TwinCAT's parameter names), before it `1bf32529` (S21 item 107, #464);
-  toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–141, order in the
-  toolkit's docs/fork-followups.md "S21"; 135 next, then 136.** Item 141 done: TwinCAT's parameter names were refused on the standard counters, SR, RS and the nine
-  string functions. `src/semantic/standard-parameter-names.ts` rewrites them to the IEC names before any pass reads a
-  member (`RESET` → `R`, `STR` → `IN`…, in calls, `ctu.RESET := x`, initializers, derived blocks, test files), so
-  both spellings give the same C++; both at once is an error. Names confirmed on Beckhoff's Tc2_Standard pages. The pass
-  resolves types itself, before the symbol tables exist, so it rewrites only where nothing else has the block's name:
-  a TYPE, PROGRAM, INTERFACE or another library's block called SR or CTU, a METHOD called LEFT and a bare name that is
-  a type or enumeration value are left alone (a first version broke all of these). Messages name the IEC parameter.
-  `b := ctu.RESET` stays refused as `ctu.R` is
-  (an input is written, not read, from outside). Tests `tests/integration/s21-twincat-parameter-names-e2e.test.ts` (19). Full run
-  775 files: 11,021 passed, 1 skipped, 3 failed on a time limit only (`s20-case-label-lists`, 5.3-5.7 s of 5 s; 0.7 s alone).
-  Left: a bare `RESET` in a derived block is the enumeration value when any enumeration has one, and
-  `iec_standard_fb.CTU` refuses `RESET` when another library declares a CTU too.
-  Found, not fixed, older: `p^(R := x)` with `p` of an alias of a POINTER TO an FB (`TYPE PC : POINTER TO CTU`) fails
-  g++ (`P(true)`), so do `THIS^.k(R := x)` and `p[0].c(R := x)`, and `ctu(R := a, R := b)` is accepted (a FUNCTION refuses it);
-  `THIS.CU.foo := TRUE` gets no error. Item 107 merged (#464): a store into a CONFIGURATION
-  POINTER TO or REF_TO global failed g++ (`GlobalVar::write` called `set()`), and an index on one was dropped
-  (`a := gp[1]`, `gp[1] := 5`, `gw[1].3`). `indexesExternalScalar` (`codegen.ts`): the index is applied to the pointer
-  read under its lock, with no lock held, as for `gp^`; a STRING element is stored by `stringElementStore`, its index
-  read first. Do not route these through `with_lock` as ARRAYs are: a first version did, and two tasks could hang and an
-  index ran before the call to its left. A POINTER TO a STRUCT still is (item 139). Tests
-  `tests/integration/s20-config-pointer-global-e2e.test.ts` (7, g++, also threaded). Full run 774 files: 11,002 passed, 1 skipped, 3 failed on a time limit only (see Traps);
-  that file passes alone. Left: items 139 and 140. Item 122 merged (#463): a library STRUCT pointing
-  to (or aliasing) a STRUCT that holds an FB failed g++ in the consumer ("'INNER' was not declared"), since item 99
-  (#446) for a bundled block, longer for the library's own. `lateChunksNamedBefore` (`codegen.ts`) forward-declares
-  what a later chunk defines. Tests `tests/integration/library-struct-pointer-e2e.test.ts` (7, g++). Full run 773
-  files, 10,997 passed, 1 skipped, none failed. Left: item 135 (a library FUNCTION pulled forward drags a block ahead
-  of one it holds, also since #446; its fix must keep METHOD input defaults and VAR_INST values that call a FUNCTION).
+- **`development`:** last code change S21 items 135, 136 and 138 (#466), before it `0762b039` (item 141, #465). Full local run of
+  2026-12-13 on it: 775 files and 11,046 tests passed, 1 skipped, coverage 94.97 %;
+  toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
+- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
+  toolkit's docs/fork-followups.md "S21"; 143 and 144 next (silent wrong values, found by the reviews of #466), then 139.**
+  - **Items 135, 136 and 138 merged (#466): declarations in an order C++ accepts.**
+    `lateLibraryChunkBlocks` (`codegen.ts`) pulls a later chunk of the same library forward only when a header needs it
+    first: what it holds by value or EXTENDS (`libraryNamesHeld`, read from the chunk's C++ text), a FUNCTION an initial
+    value calls, an alias one of those names. Anything else is forward-declared (`lateChunksNamedBefore`), never pulled: that put
+    a block ahead of one it holds (item 99's regression). Archive order is not always valid C++: `topologicalSortFBs` counted
+    a POINTER TO, REFERENCE TO, VAR_IN_OUT or VAR_EXTERNAL member as held, so blocks pointing at each other came out in source order. It now drops those on
+    a cycle, but archives built before keep the bad order; a first version trusted it and broke programs that built
+    (found in review). Names in that text compare in exact case, comments stripped: upper-casing read `// Outputs` as a TYPE
+    `Outputs`. A library alias, ARRAY or UNION of a late STRUCT that a
+    program TYPE names is emitted or declared ahead of the program's types. Project interfaces come base first. Types that
+    point at each other: `getTypesInDeclarationOrder` (`type-registry.ts`) keeps the old order when it is valid C++, else
+    orders by what must be complete and declares the rest. Also: a library STRUCT's REFERENCE TO field used further (`o.p.n`),
+    and the manifest records an inline ARRAY global's bounds and element (`gb[1] := ADR(i)` was refused; an archive
+    built before needs a rebuild for that, and for a library STRUCT that inherits a pointer to a later one: `collectInheritedReferences`, `library-chunks.ts`, own bases only: a name two dependencies declare is recorded as the LAST one's by `buildSymbolOwnership`, while ST means the first's; an older bug with silent wrong values, so edges for a base in another library made it worse). Tests `tests/integration/library-declaration-order-e2e.test.ts` (22, g++).
+    Older bugs its reviews found: item 143 (the `buildSymbolOwnership` one above), item 144 (a library METHOD default that calls a
+    FUNCTION is 0 when the program makes the call: the manifest does not record it) and item 142's list.
+  - Item 141 merged (#465): TwinCAT's parameter names (`RESET`, `STR`…). `src/semantic/standard-parameter-names.ts` rewrites
+    them to the IEC names before the symbol tables exist, only where nothing else has the block's name (a TYPE, PROGRAM,
+    INTERFACE or other library's block called SR or CTU, a METHOD called LEFT); a first version broke all of these.
+    Left: a bare `RESET` in a derived block is the enumeration value when any enumeration has one, and
+    `iec_standard_fb.CTU` refuses `RESET` when another library declares a CTU too. Older bugs its reviews found: item 142.
+  - Item 107 merged (#464): stores into and indexes on CONFIGURATION pointer globals (`indexesExternalScalar`). Do not route
+    these through `with_lock` as ARRAYs are: a first version did, two tasks could hang and an index ran before the call to
+    its left. Left: items 139 and 140. Item 122 merged (#463).
 - **S20, done (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,

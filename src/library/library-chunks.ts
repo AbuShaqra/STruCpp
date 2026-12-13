@@ -22,6 +22,7 @@ import type {
   FunctionBlockDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
+  TypeDeclaration,
   VarBlock,
   VarDeclaration,
 } from "../frontend/ast.js";
@@ -434,6 +435,27 @@ function blockMemberScope(
 }
 
 /**
+ * Collect what the fields STRUCT `type` inherits from this library's own STRUCTs
+ * name: its C++ repeats them, and the AST walk skips them. A base in another
+ * library needs nothing here: that library's chunks come before this one's.
+ */
+function collectInheritedReferences(
+  type: TypeDeclaration,
+  ast: CompilationUnit,
+  out: Set<string>,
+): void {
+  const seen = new Set([type]);
+  let current: TypeDeclaration | undefined = type;
+  while (current?.extends !== undefined) {
+    const base = current.extends.name.toUpperCase();
+    current = ast.types.find((t) => t.name.toUpperCase() === base);
+    if (current === undefined || seen.has(current)) return;
+    seen.add(current);
+    collectReferencedNames(current as unknown as ASTNode, out);
+  }
+}
+
+/**
  * Compute the dep graph edges for a single chunk by walking the AST
  * node that produced it and resolving each referenced name through
  * the symbol-ownership map.
@@ -511,6 +533,7 @@ function computeChunkDeps(
       const t = ast.types.find((td) => td.name === name);
       if (t) {
         collectReferencedNames(t as unknown as ASTNode, referenced);
+        collectInheritedReferences(t, ast, referenced);
       } else {
         const iface = ast.interfaces.find((i) => i.name === name);
         if (iface)
