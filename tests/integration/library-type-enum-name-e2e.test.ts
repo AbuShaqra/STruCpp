@@ -97,9 +97,67 @@ describe("S21 item 137: a library's enum value and another's TYPE of its name", 
       headerFileName: "generated.hpp",
       libraries: [B_LIB()],
     });
-    // The program's other names need library A, which is not loaded
+    // FLOAT itself still resolves; the program's other names need A
     const errors = (r.errors ?? []).filter((e) => e.severity === "error");
     expect(errors.some((e) => e.message.includes("E_Mode"))).toBe(true);
+    expect(
+      errors.some((e) => e.message.includes("Undefined type 'FLOAT'")),
+    ).toBe(false);
+  });
+
+  it("refuses the type once user code declares the value's name", () => {
+    const program = `VAR_GLOBAL Float : INT := 3; END_VAR
+PROGRAM MAIN
+VAR x : FLOAT := 1.5; END_VAR
+x := x + 1.0;
+END_PROGRAM
+`;
+    for (const libs of [
+      [A_LIB(), B_LIB()],
+      [B_LIB(), A_LIB()],
+    ]) {
+      const r = compile(program, {
+        headerFileName: "generated.hpp",
+        libraries: libs,
+      });
+      expect(r.success).toBe(false);
+      expect(
+        r.errors?.some((e) => e.message.includes("Undefined type 'FLOAT'")),
+      ).toBe(true);
+    }
+  });
+
+  it("keeps a hidden FUNCTION_BLOCK's member visibility", () => {
+    const fb = `PROGRAM MAIN
+VAR x : X; z : INT; END_VAR
+x();
+z := x.Q;
+END_PROGRAM
+`;
+    const a2 = library("la2", "TYPE E : (X); END_TYPE");
+    const b2 = library(
+      "lb2",
+      `FUNCTION_BLOCK X
+VAR_INPUT I : INT := 1; END_VAR
+VAR_OUTPUT O : INT := 2; END_VAR
+VAR PRIVATE P : INT := 3; END_VAR
+VAR Q : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+`,
+    );
+    for (const libs of [
+      [a2, b2],
+      [b2, a2],
+    ]) {
+      const r = compile(fb, {
+        headerFileName: "generated.hpp",
+        libraries: libs,
+      });
+      expect(r.success).toBe(false);
+      expect(
+        r.errors?.some((e) => e.message.includes("internal variable")),
+      ).toBe(true);
+    }
   });
 
   describe.skipIf(!hasGpp)("built and run", () => {

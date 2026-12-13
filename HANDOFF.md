@@ -60,9 +60,12 @@ This file is the summary; that file is the detail.
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
     `Scope.defineFromLibrary` keeps a library symbol whose kind group (type-like or value-like) differs from the name's owner
     in an `alternate` map; `lookupTypeLike` finds it and `SymbolTables.lookupType`/`isKnownType` use that, so the type and
-    the value both resolve, in either library order, in a program and in a third library built against both. Tests
-    `tests/integration/library-type-enum-name-e2e.test.ts` (4, g++ runs). Left: the broad suites (library, semantic,
-    backend, integration) were stopped by the pause, and no full gate or review has run.
+    the value both resolve, in either library order, in a program and in a third library built against both. Its review
+    found two holes, fixed: a user declaration of the name (`VAR_GLOBAL Float : INT`) left the library type visible while the
+    tree shaker dropped it — `lookupTypeLike` falls back to the alternate only while the name is a library symbol, and
+    `defineOrReplace` clears it; and a hidden library FUNCTION_BLOCK bypassed the member-visibility checks because only the
+    known-type check saw it — `lookupFunctionBlock`/`lookupProgram` use `lookupTypeLike`. Tests
+    `tests/integration/library-type-enum-name-e2e.test.ts` (6, g++ runs). Left: no full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,

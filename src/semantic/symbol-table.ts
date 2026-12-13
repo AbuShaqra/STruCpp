@@ -743,7 +743,11 @@ export class Scope {
   lookupTypeLike(name: string): AnySymbol | undefined {
     const upper = name.toUpperCase();
     const symbol = this.lookup(upper);
-    if (symbol !== undefined && isTypeLikeSymbol(symbol)) return symbol;
+    if (symbol !== undefined) {
+      if (isTypeLikeSymbol(symbol)) return symbol;
+      // A user declaration of the name hides every library symbol of it
+      if (!this.librarySymbols.has(symbol)) return undefined;
+    }
     const alternate = this.alternate.get(upper);
     return alternate !== undefined && isTypeLikeSymbol(alternate)
       ? alternate
@@ -769,7 +773,10 @@ export class Scope {
    * Used by the analyzer when user code redefines a library-registered symbol.
    */
   defineOrReplace(symbol: AnySymbol): void {
-    this.symbols.set(symbol.name.toUpperCase(), symbol);
+    const upper = symbol.name.toUpperCase();
+    this.symbols.set(upper, symbol);
+    this.alternate.delete(upper);
+    this.librarySymbols.delete(symbol);
   }
 
   /**
@@ -1155,22 +1162,16 @@ export class SymbolTables {
    * Look up a function block by name.
    */
   lookupFunctionBlock(name: string): FunctionBlockSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "functionBlock") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "functionBlock" ? symbol : undefined;
   }
 
   /**
    * Look up a program by name.
    */
   lookupProgram(name: string): ProgramSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "program") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "program" ? symbol : undefined;
   }
 }
 
