@@ -1652,6 +1652,14 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## How work is done here
 
+- **No test run without a memory limit (user, 2026-12-13).** vitest puts itself under one before its workers start, here
+  and in `vscode-extension/` (`scripts/memory-cap.mjs`, the first globalSetup): half of the host's memory for one run,
+  65 % for all runs together; only a root user on a systemd host gets it, CI does not. Never remove or bypass it (`CI=1`,
+  another config). Other heavy work goes through it by hand: `node scripts/memory-cap.mjs COMMAND ...` (the build, a
+  g++ matrix, mutants). **With `unshare` the limit goes first:** `node scripts/memory-cap.mjs unshare --pid ... npm test`;
+  the other way round is refused. A run that loses a process met the limit: look at `df -h /tmp` (files there count) and
+  at other runs, then use fewer workers; never raise it. Run under `timeout`: a run no longer ends with its terminal
+  (`systemctl list-units 'testrun-*'` shows what is left). Scratch copies belong on disk, not in a `/tmp` held in memory.
 - Every completed task gets an independent reviewer agent (fresh context, read-only brief) before it is called
   done, and any follow-up work caused by its findings gets its own reviewer as well (user, 2026-12-03). Record the
   result in the PR or the final report.
