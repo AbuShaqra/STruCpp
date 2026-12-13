@@ -26,11 +26,10 @@ This file is the summary; that file is the detail.
     an element or bit of a shared global (`Out(o => ga[Tick()])`, `gbits[0].5`) read its index twice and, for a bit, stored
     into a locked rvalue (lost): `InOutCopyArg.sharedElement` (and `once`) snapshots the index in `inOutCopy`, and the
     copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
-    copies of the guarded call are deferred (`enGuardedCall`, `deferredCopyIns`) into its EN block. Tests
-    Tests
-    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). Its review found four
-    regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copy-outs are not the
-    deferred kind, so `enGuardedCall` leaves FB instances alone); an indexed REFERENCE TO element used as an output, in-out or
+    copies of the guarded call are deferred (`enDeferredCall`, `deferredCopyIns`) into its EN block. Tests
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). A first review found four
+    regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copies are not the
+    deferred kind, so `enDeferredCall` leaves an FB call out of the deferral); an indexed REFERENCE TO element used as an output, in-out or
     ADR in assignment form lost its lvalue (assignment values' written arguments are hoisted again, `callWrittenArgs`, except
     copies of an EN call); a type-converted VAR_IN_OUT `UseL(io := ga[Bump()])` reran the index on copy-out (the VAR_IN_OUT copy
     branch sets `sharedElement`; this also makes a scalar-reading index run once, where base ran it twice, and the value changes
