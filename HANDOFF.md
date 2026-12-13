@@ -45,7 +45,9 @@ This file is the summary; that file is the detail.
     (`fbPositionalParams`), so only in-out arguments count as written and an FB input's index stays where it stands. Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
     (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree; EN FALSE still runs an index of an output into a
     local or member reference (`o => lr.arr[gb[0]]`) and of an FB VAR_IN_OUT binding (`fa(io := gq[gb[Tick()]]^)`), in
-    every tree too.
+    every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
+    again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
+    extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
   - **Item 131 (not started): the user's remaining XAE measurements (TwinCAT 3.1.4026, 64-bit, 2026-12-13)**:
     USINT 10/1, UINT 11/2, UDINT 12/4, ULINT 13/8, LDATE 46/8, LDATE_AND_TIME 47/8, LTIME_OF_DAY 48/8
     (TypeClass/diSize); a VAR_IN_OUT (INT or STRUCT) given to ANY is TYPE_REFERENCE 23 with the target's diSize and
