@@ -2,7 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
-    globalSetup: ["./scripts/rebuild-libs.mjs"],
+    globalSetup: ["./scripts/memory-cap.mjs", "./scripts/rebuild-libs.mjs"],
     globals: true,
     environment: "node",
     include: ["tests/**/*.test.ts", "tests/**/*.spec.ts"],
