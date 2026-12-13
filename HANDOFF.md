@@ -27,7 +27,16 @@ This file is the summary; that file is the detail.
     into a locked rvalue (lost): `InOutCopyArg.sharedElement` (and `once`) snapshots the index in `inOutCopy`, and the
     copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
     copies of the guarded call are deferred (`enGuardedCall`, `deferredCopyIns`) into its EN block. Tests
-    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (10, g++ and STRUCPP_THREADED).
+    Tests
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (14, g++ and STRUCPP_THREADED). Its review found four
+    regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copy-outs are not the
+    deferred kind, so `enGuardedCall` leaves FB instances alone); an indexed REFERENCE TO element used as an output, in-out or
+    ADR in assignment form lost its lvalue (assignment values' written arguments are hoisted again, `callWrittenArgs`, except
+    copies of an EN call); a type-converted VAR_IN_OUT `UseL(io := ga[Bump()])` reran the index on copy-out (the VAR_IN_OUT copy
+    branch sets `sharedElement`; this also makes a scalar-reading index run once, where base ran it twice, and the value changes
+    from writing another element); and a write's index that only *seemed* to take a lock (`ga[Mark(ls.r)] := ReadN()`) was
+    hoisted ahead of the value (statement hoisting uses `indexTakesOtherLock(…, false)`; `compositeGlobalStore` snapshots such
+    an index at the store, after the value).
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,

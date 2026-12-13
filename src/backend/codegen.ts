@@ -8109,6 +8109,36 @@ export class CodeGenerator {
     target: VariableExpression,
     tmp: string,
   ): string {
+    // An index reaching another lock's getter or reference: read here, before
+    // this lock is taken, not at the statement start (item 139)
+    const early = this.accessSteps(target)
+      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+      .filter(
+        (ix) =>
+          !this.isConstantExpression(ix) &&
+          !this.argumentSnapshots.has(ix) &&
+          this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+      );
+    if (early.length > 0) {
+      const reads = early.map((ix) => {
+        const name = `__gri_${this.tempVarCounter++}`;
+        const code = this.generateExpression(ix);
+        this.argumentSnapshots.set(ix, name);
+        return `const auto ${name} = strucpp::iec_snapshot(${code}); `;
+      });
+      try {
+        return `[&](){ ${reads.join("")}${this.compositeGlobalStoreCore(target, tmp)} }();`;
+      } finally {
+        for (const ix of early) this.argumentSnapshots.delete(ix);
+      }
+    }
+    return this.compositeGlobalStoreCore(target, tmp);
+  }
+
+  private compositeGlobalStoreCore(
+    target: VariableExpression,
+    tmp: string,
+  ): string {
     // Through a member reference: under its target's lock, not its owner's
     const split = this.sharedMemberReference(target);
     if (split !== undefined) {
@@ -8275,6 +8305,13 @@ export class CodeGenerator {
       stmt.kind === "FunctionCallStatement" &&
       call.kind === "MethodCallExpression" &&
       this.memberInstanceCall(call) !== undefined
+    ) {
+      return undefined;
+    }
+    // An FB instance's invocation guards its own copy-outs
+    if (
+      call.kind === "FunctionCallExpression" &&
+      this.getFBInvocationType(call.functionName, call.instance) !== undefined
     ) {
       return undefined;
     }
@@ -10324,9 +10361,16 @@ export class CodeGenerator {
             !rendersBound(value) &&
             !this.hasStringLength(value, sized))
         ) {
+          // An element of a shared global or locked reference: its index read
+          // once, the store under the lock (item 139)
+          const sharedTarget =
+            this.compositeExternals.has(value.name.toUpperCase()) ||
+            this.indexesExternalString(value) ||
+            this.isLockedLocalReferenceStore(value);
           result.push({
             value,
             cppType: this.inOutParamType(param.type),
+            ...(sharedTarget ? { sharedElement: true as const } : {}),
             ...this.temporalInOutNarrowing(param.type, value),
           });
         } else if (
@@ -12773,7 +12817,9 @@ export class CodeGenerator {
     const early = split.rest
       .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
       .filter(
-        (ix) => !this.argumentSnapshots.has(ix) && this.readsSharedGlobal(ix),
+        (ix) =>
+          !this.argumentSnapshots.has(ix) &&
+          this.indexTakesOtherLock(ix, "", true),
       )
       .map((ix) => ({
         ix,
@@ -12902,7 +12948,7 @@ export class CodeGenerator {
             !indices.includes(ix) &&
             (viaReference
               ? this.readsSharedGlobal(ix)
-              : this.indexTakesOtherLock(ix, upper))
+              : this.indexTakesOtherLock(ix, upper, false))
           ) {
             indices.push(ix);
           }
@@ -12942,15 +12988,59 @@ export class CodeGenerator {
    * argument the callee binds (a VAR_IN_OUT or VAR_OUTPUT, an output `=>`).
    */
   private writtenExpressions(stmt: Statement): Expression[] {
-    if (stmt.kind === "AssignmentStatement") return [stmt.target];
+    const written: Expression[] = [];
+    if (stmt.kind === "AssignmentStatement") {
+      written.push(stmt.target);
+      this.callWrittenArgs(stmt.value, undefined, written);
+      return written;
+    }
     if (stmt.kind !== "FunctionCallStatement") return [];
-    // An EN-guarded call's copies run inside its guard: its indices are read
-    // there, not before it
-    if (this.enGuardedCall(stmt) === stmt.call) return [];
-    const passing = this.argumentPassing(stmt.call);
-    return stmt.call.arguments
-      .filter((a) => a.isOutput || passing?.get(a) === false)
-      .map((a) => a.value);
+    this.callWrittenArgs(stmt.call, this.enGuardedCall(stmt), written);
+    return written;
+  }
+
+  /**
+   * The values the calls in `root` write: an output, or an argument the
+   * callee binds. Those of `enCall` that are copied are left out: their
+   * copies run inside its guard (see enGuardedCall).
+   */
+  private callWrittenArgs(
+    root: Expression,
+    enCall: Expression | undefined,
+    out: Expression[],
+  ): void {
+    walkAST(root, (node) => {
+      if (
+        node.kind !== "FunctionCallExpression" &&
+        node.kind !== "MethodCallExpression"
+      ) {
+        return;
+      }
+      const call = node as FunctionCallExpression | MethodCallExpression;
+      const passing = this.argumentPassing(call);
+      for (const a of call.arguments) {
+        if (!(a.isOutput || passing?.get(a) === false)) continue;
+        if (call === enCall && this.isCopiedArgument(a)) continue;
+        out.push(a.value);
+      }
+    });
+  }
+
+  /**
+   * Whether `a` is copied in and out around its call (a composite global, a
+   * UNION member, another type) rather than bound to it.
+   */
+  private isCopiedArgument(a: Argument): boolean {
+    if (a.inOutCopy === true || a.inOutBindsTarget === true) return true;
+    const v = a.value;
+    if (v.kind !== "VariableExpression") return false;
+    if (v.unionMember === true) return true;
+    const upper = v.name.toUpperCase();
+    return (
+      this.compositeExternals.has(upper) ||
+      this.indexesExternalString(v) ||
+      this.detectPropertyWrite(v) !== undefined
+    );
   }
 
   /**
@@ -12959,7 +13049,12 @@ export class CodeGenerator {
    * take inside the target's. A scalar global's lock is never held while
    * another is taken, and the target's own lock is recursive.
    */
-  private indexTakesOtherLock(ix: Expression, target: string): boolean {
+  private indexTakesOtherLock(
+    ix: Expression,
+    target: string,
+    /** Count a getter or a reference too: a read takes the index there, a store reads it outside the lock. */
+    conservative = true,
+  ): boolean {
     let found = false;
     walkAST(ix, (node) => {
       const e = node as Expression;
@@ -12979,7 +13074,7 @@ export class CodeGenerator {
         found = true;
       }
       // `ls.r` through a REFERENCE TO member, `f.P` through a getter reading one
-      if (e.kind === "VariableExpression") {
+      if (conservative && e.kind === "VariableExpression") {
         if (
           this.sharedMemberReference(e) !== undefined ||
           (this.isLockedSharedReference(e.name.toUpperCase()) &&

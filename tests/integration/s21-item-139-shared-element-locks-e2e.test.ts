@@ -247,6 +247,30 @@ END_PROGRAM
     });
   });
 
+  describe("review corrections", () => {
+    it("reads an FB output's index outside the target's lock with EN", () => {
+      const r = compile(
+        `FUNCTION_BLOCK FBA VAR_OUTPUT o : DINT; END_VAR o := 99; END_FUNCTION_BLOCK
+CONFIGURATION Cfg
+VAR_GLOBAL ga : ARRAY[0..3] OF DINT := [1, 8, 9, 10]; gb : ARRAY[0..2] OF DINT := [2, 0, 0]; gv : DINT := 1; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL ga : ARRAY[0..3] OF DINT; gb : ARRAY[0..2] OF DINT; gv : DINT; END_VAR
+VAR fa : FBA; END_VAR
+fa(EN := gv <> 0, o => ga[gb[0]]);
+END_PROGRAM
+`,
+        { headerFileName: "generated.hpp" },
+      );
+      expect(r.errors).toEqual([]);
+      expect(callsUnderLock(r.cppCode, "GA", /GB->with_lock/)).toBe(false);
+    });
+  });
+
   describe.skipIf(!hasGpp)("built and run", () => {
     let dir: string;
     beforeAll(() => {
@@ -323,6 +347,144 @@ END_PROGRAM
       );
       // A null gp is never dereferenced and Tick never runs
       expect(out).toBe("0 0 0 7 8 9 10 2 0 0 0");
+    });
+
+    it("binds an indexed reference output, an in-out and an ADR", () => {
+      const out = build(
+        `FUNCTION TickN : DINT
+VAR_EXTERNAL n : DINT; END_VAR
+n := n + 1;
+TickN := 1;
+END_FUNCTION
+FUNCTION OutD : DINT
+VAR_OUTPUT o : DINT; END_VAR
+o := 99;
+OutD := 7;
+END_FUNCTION
+FUNCTION UseIo : DINT
+VAR_IN_OUT io : DINT; END_VAR
+io := io + 5;
+UseIo := io;
+END_FUNCTION
+TYPE ST2 : STRUCT arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL gst : ST2 := (arr := [4, 5, 6]); ga : ARRAY[0..2] OF DINT := [7, 8, 9]; n : DINT := 0; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL gst : ST2; ga : ARRAY[0..2] OF DINT; n : DINT; END_VAR
+VAR r : DINT; r2 : DINT; lr : REFERENCE TO ST2; p : POINTER TO DINT; END_VAR
+lr REF= gst;
+r := OutD(o => lr.arr[TickN()]);
+r2 := UseIo(io := lr.arr[TickN()]);
+p := ADR(lr.arr[TickN()]);
+END_PROGRAM
+`,
+        "refout",
+        false,
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g_config;
+int main() {
+    g_config.P.run();
+    std::printf("%d %d %d %d %d\\n", (int)g_config.P.R.get(), (int)g_config.P.R2.get(),
+        (int)strucpp::GST.value.ARR[0], (int)strucpp::GST.value.ARR[1],
+        (int)strucpp::GST.value.ARR[2]);
+    return 0;
+}
+`,
+      );
+      // OutD writes 99; UseIo adds 5 to the element TickN names
+      expect(out).toBe("7 104 4 104 6");
+    });
+
+    it("reads a converting VAR_IN_OUT's shared index once", () => {
+      const out = build(
+        `FUNCTION UseL : LINT
+VAR_IN_OUT io : LINT; END_VAR
+io := io + 100;
+UseL := io;
+END_FUNCTION
+FUNCTION BumpGB : DINT
+VAR_EXTERNAL gb : ARRAY[0..2] OF DINT; END_VAR
+gb[1] := gb[1] + 1;
+BumpGB := gb[1];
+END_FUNCTION
+CONFIGURATION Cfg
+VAR_GLOBAL ga : ARRAY[0..3] OF DINT := [7, 8, 9, 10]; gb : ARRAY[0..2] OF DINT := [2, 0, 0]; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL ga : ARRAY[0..3] OF DINT; gb : ARRAY[0..2] OF DINT; END_VAR
+VAR r : LINT; END_VAR
+r := UseL(io := ga[BumpGB()]);
+END_PROGRAM
+`,
+        "inoutconv",
+        false,
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g_config;
+int main() {
+    g_config.P.run();
+    std::printf("%d %d %d %d\\n", (int)strucpp::GB.value[1], (int)strucpp::GA.value[1],
+        (int)strucpp::GA.value[2], (int)strucpp::GA.value[3]);
+    return 0;
+}
+`,
+      );
+      // BumpGB runs once: index 1, ga[1] = 108
+      expect(out).toBe("1 108 9 10");
+    });
+
+    it("keeps a write's order when its index only seems to take a lock", () => {
+      const out = build(
+        `FUNCTION Mark : DINT
+VAR_INPUT r : DINT; END_VAR
+VAR_EXTERNAL n : DINT; END_VAR
+n := n + 1;
+Mark := r;
+END_FUNCTION
+FUNCTION ReadN : DINT
+VAR_EXTERNAL n : DINT; END_VAR
+ReadN := n;
+END_FUNCTION
+TYPE LS : STRUCT r : REFERENCE TO DINT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL ga : ARRAY[0..2] OF DINT := [7, 8, 9]; gb : ARRAY[0..2] OF DINT := [2, 0, 0]; n : DINT := 0; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL ga : ARRAY[0..2] OF DINT; gb : ARRAY[0..2] OF DINT; n : DINT; END_VAR
+VAR ls : LS; d : DINT; lr : REFERENCE TO DINT; END_VAR
+ls.r REF= d;
+lr REF= gb[0];
+ga[Mark(ls.r)] := ReadN();
+END_PROGRAM
+`,
+        "orderwrite",
+        false,
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g_config;
+int main() {
+    g_config.P.run();
+    std::printf("%d %d\\n", (int)strucpp::GA.value[0], (int)strucpp::N.read());
+    return 0;
+}
+`,
+      );
+      // The value runs before the index, as before: ga[0] = 0, then Mark
+      expect(out).toBe("0 1");
     });
 
     it("does not nest locks between two tasks taking them in opposite orders", () => {
