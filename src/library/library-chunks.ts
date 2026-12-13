@@ -18,6 +18,7 @@ import { walkAST } from "../ast-utils.js";
 import { libraryGlobalsFbInitName } from "../semantic/fb-init.js";
 import type {
   ASTNode,
+  VariableExpression,
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionCallExpression,
@@ -128,6 +129,8 @@ export function extractChunkSlices(
 interface SymbolOwnership {
   names: Map<string, string>;
   variables: Map<string, string>;
+  /** The library declaring a TYPE, FUNCTION_BLOCK or interface of the name. */
+  types: Map<string, string>;
 }
 
 /**
@@ -138,6 +141,8 @@ interface References {
   names: Set<string>;
   variables: Set<string>;
   addresses: Set<string>;
+  /** Names used as a type. */
+  types: Set<string>;
 }
 
 /**
@@ -157,8 +162,13 @@ function buildSymbolOwnership(
   const ownership: SymbolOwnership = {
     names: new Map(),
     variables: new Map(),
+    types: new Map(),
   };
   const own = (name: string): void => setOwner(ownership, name, ownLibraryName);
+  const ownType = (name: string): void => {
+    ownership.names.set(name.toUpperCase(), ownLibraryName);
+    ownership.types.set(name.toUpperCase(), ownLibraryName);
+  };
 
   // Dependencies: every exported symbol from each declared dep, before the
   // own declarations, so one of the library's own (OSCAT's DAY_OF_WEEK) wins.
@@ -175,8 +185,16 @@ function buildSymbolOwnership(
       for (const chunk of dep.chunks) {
         if (chunk.kind === "function") {
           ownership.names.set(chunk.name.toUpperCase(), depName);
+        } else if (chunk.kind === "type") {
+          // A type name read as a value is no storage of its own (an enum
+          // member of the name keeps its enum's library)
+          ownership.names.set(chunk.name.toUpperCase(), depName);
+          ownership.types.set(chunk.name.toUpperCase(), depName);
         } else {
           setOwner(ownership, chunk.name, depName);
+          if (chunk.kind === "functionBlock") {
+            ownership.types.set(chunk.name.toUpperCase(), depName);
+          }
         }
       }
     }
@@ -184,11 +202,12 @@ function buildSymbolOwnership(
 
   // Own AST: every top-level decl is owned by this library
   // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
-  for (const t of ast.types.filter((d) => d.systemType !== true)) own(t.name);
+  for (const t of ast.types.filter((d) => d.systemType !== true))
+    ownType(t.name);
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))
-    own(i.name);
-  for (const fb of ast.functionBlocks) own(fb.name);
+    ownType(i.name);
+  for (const fb of ast.functionBlocks) ownType(fb.name);
   for (const fn of ast.functions) {
     ownership.names.set(fn.name.toUpperCase(), ownLibraryName);
     ownership.variables.delete(fn.name.toUpperCase());
@@ -233,6 +252,12 @@ function populateManifestSymbols(
     ...(manifest.interfaces ?? []),
   ]) {
     setOwner(ownership, entry.name, libraryName);
+    ownership.types.set(entry.name.toUpperCase(), libraryName);
+  }
+  // A TYPE owns its names as types only: a value of the same name elsewhere
+  // (an enum member) keeps its own library
+  for (const entry of [...manifest.types, ...(manifest.interfaces ?? [])]) {
+    ownership.variables.delete(entry.name.toUpperCase());
   }
 }
 
@@ -258,6 +283,8 @@ function collectReferencedNames(
   locals: Scope = EMPTY_SCOPE,
   /** Whether an upper-cased type name is a FUNCTION_BLOCK. */
   isBlock: (upper: string) => boolean = () => false,
+  /** Upper-cased names of library or unit enum members. */
+  enumMembers: ReadonlySet<string> = new Set<string>(),
 ): void {
   walkAST(node, (n) => {
     // A METHOD, accessor or ACTION adds its own locals to its block's members
@@ -276,6 +303,7 @@ function collectReferencedNames(
             ]),
           },
           isBlock,
+          enumMembers,
         );
         return false;
       }
@@ -301,28 +329,44 @@ function collectReferencedNames(
         break;
       }
       case "VariableExpression": {
-        // A local or member hides a library's declaration of its name
-        const upper = (n as unknown as { name: string }).name.toUpperCase();
-        if (!locals.reads.has(upper)) out.variables.add(upper);
+        const ve = n as VariableExpression;
+        const upper = ve.name.toUpperCase();
+        // The operand of SIZEOF(T) names a type
+        if (ve.namesType === true) {
+          out.types.add(upper);
+          break;
+        }
+        // A local or member hides a library's declaration of its name; a bare
+        // enumeration member is that enum's value, no storage of its own
+        const bare =
+          !ve.isDereference &&
+          ve.fieldAccess.length === 0 &&
+          ve.subscripts.length === 0 &&
+          (ve.accessChain?.length ?? 0) === 0;
+        if (!locals.reads.has(upper)) {
+          if (!(bare && enumMembers.has(upper) && ve.libraryGlobal !== true)) {
+            out.variables.add(upper);
+          }
+        }
         break;
       }
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
-        out.names.add(tr.name.toUpperCase());
+        out.types.add(tr.name.toUpperCase());
         if (tr.elementTypeName) {
-          out.names.add(tr.elementTypeName.toUpperCase());
+          out.types.add(tr.elementTypeName.toUpperCase());
         }
         // An ARRAY[*] (`__VLA_1D_PINT`) uses its element type.
         const vla = /^__VLA_\d+D_(.+)$/i.exec(tr.name);
-        if (vla !== null) out.names.add(vla[1]!.toUpperCase());
+        if (vla !== null) out.types.add(vla[1]!.toUpperCase());
         break;
       }
       case "FunctionBlockDeclaration": {
         const fbd = n as unknown as { extends?: string; implements?: string[] };
-        if (fbd.extends) out.names.add(fbd.extends.toUpperCase());
+        if (fbd.extends) out.types.add(fbd.extends.toUpperCase());
         if (fbd.implements) {
           for (const iface of fbd.implements) {
-            out.names.add(iface.toUpperCase());
+            out.types.add(iface.toUpperCase());
           }
         }
         break;
@@ -331,7 +375,7 @@ function collectReferencedNames(
         const id = n as unknown as { extends?: string[] };
         if (id.extends) {
           for (const base of id.extends) {
-            out.names.add(base.toUpperCase());
+            out.types.add(base.toUpperCase());
           }
         }
         break;
@@ -489,6 +533,7 @@ function collectInheritedReferences(
   ownership: SymbolOwnership,
   dependencies: readonly StlibArchive[],
   referenced: References,
+  enumMembers: ReadonlySet<string>,
 ): readonly LibraryChunkDep[] {
   const seen = new Set([type]);
   let current = type;
@@ -496,14 +541,20 @@ function collectInheritedReferences(
     const name = current.extends.name.toUpperCase();
     const base = ast.types.find((t) => t.name.toUpperCase() === name);
     if (base === undefined) {
-      const library = ownership.names.get(name);
+      const library = ownership.types.get(name) ?? ownership.names.get(name);
       const archive = dependencies.find((d) => d.manifest.name === library);
       const chunk = archive?.chunks?.find((c) => c.name.toUpperCase() === name);
       return chunk?.deps ?? [];
     }
     if (seen.has(base)) break;
     seen.add(base);
-    collectReferencedNames(base as unknown as ASTNode, referenced);
+    collectReferencedNames(
+      base as unknown as ASTNode,
+      referenced,
+      EMPTY_SCOPE,
+      () => false,
+      enumMembers,
+    );
     current = base;
   }
   return [];
@@ -527,6 +578,7 @@ function computeChunkDeps(
     names: new Set(),
     variables: new Set(),
     addresses: new Set(),
+    types: new Set(),
   };
   let inherited: readonly LibraryChunkDep[] = [];
   const blocks = new Set([
@@ -536,6 +588,36 @@ function computeChunkDeps(
     ),
   ]);
   const isBlock = (upper: string): boolean => blocks.has(upper);
+  const enumMembers = new Set<string>();
+  for (const t of ast.types) {
+    if (t.definition.kind !== "EnumDefinition") continue;
+    for (const m of t.definition.members) enumMembers.add(m.name.toUpperCase());
+  }
+  // A name this library declares shadows a dependency's enum member
+  const ownDeclared = new Set<string>();
+  for (const d of [
+    ...ast.types,
+    ...ast.functionBlocks,
+    ...ast.functions,
+    ...ast.interfaces,
+    ...ast.programs,
+  ]) {
+    ownDeclared.add(d.name.toUpperCase());
+  }
+  for (const b of ast.globalVarBlocks) {
+    for (const d of b.declarations) {
+      for (const n of d.names) ownDeclared.add(n.toUpperCase());
+    }
+  }
+  for (const d of dependencies) {
+    for (const t of d.manifest.types) {
+      if (t.kind !== "enum") continue;
+      for (const m of t.members ?? []) {
+        const upper = m.name.toUpperCase();
+        if (!ownDeclared.has(upper)) enumMembers.add(upper);
+      }
+    }
+  }
 
   // The library's global FB_init function: its globals and what their FB_init reads
   if (fbInitGlobals !== undefined) {
@@ -559,6 +641,7 @@ function computeChunkDeps(
           referenced,
           scopeOf(fn.varBlocks, isBlock),
           isBlock,
+          enumMembers,
         );
       }
       break;
@@ -573,6 +656,7 @@ function computeChunkDeps(
             referenced,
             scopeOf(prog.varBlocks, isBlock),
             isBlock,
+            enumMembers,
           );
         }
       } else {
@@ -583,6 +667,7 @@ function computeChunkDeps(
             referenced,
             blockMemberScope(fb, ast, dependencies, isBlock),
             isBlock,
+            enumMembers,
           );
         }
       }
@@ -591,18 +676,31 @@ function computeChunkDeps(
     case "type": {
       const t = ast.types.find((td) => td.name === name);
       if (t) {
-        collectReferencedNames(t as unknown as ASTNode, referenced);
+        collectReferencedNames(
+          t as unknown as ASTNode,
+          referenced,
+          EMPTY_SCOPE,
+          isBlock,
+          enumMembers,
+        );
         inherited = collectInheritedReferences(
           t,
           ast,
           ownership,
           dependencies,
           referenced,
+          enumMembers,
         );
       } else {
         const iface = ast.interfaces.find((i) => i.name === name);
         if (iface)
-          collectReferencedNames(iface as unknown as ASTNode, referenced);
+          collectReferencedNames(
+            iface as unknown as ASTNode,
+            referenced,
+            EMPTY_SCOPE,
+            isBlock,
+            enumMembers,
+          );
       }
       break;
     }
@@ -612,11 +710,20 @@ function computeChunkDeps(
       for (const block of ast.globalVarBlocks) {
         for (const decl of block.declarations) {
           if (decl.names.includes(name)) {
-            collectReferencedNames(decl.type as unknown as ASTNode, referenced);
+            collectReferencedNames(
+              decl.type as unknown as ASTNode,
+              referenced,
+              EMPTY_SCOPE,
+              isBlock,
+              enumMembers,
+            );
             if (decl.initialValue) {
               collectReferencedNames(
                 decl.initialValue as unknown as ASTNode,
                 referenced,
+                EMPTY_SCOPE,
+                isBlock,
+                enumMembers,
               );
             }
           }
@@ -643,6 +750,9 @@ function computeChunkDeps(
       deps.push({ library, name: depName });
     }
   };
+  for (const n of referenced.types) {
+    add(ownership.types.get(n) ?? ownership.names.get(n), n);
+  }
   for (const n of referenced.names) add(ownership.names.get(n), n);
   for (const n of referenced.variables) add(ownership.variables.get(n), n);
   for (const n of referenced.addresses) {

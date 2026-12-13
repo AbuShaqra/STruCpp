@@ -7115,12 +7115,16 @@ export class SemanticAnalyzer {
     ) {
       return true;
     }
-    if (!sym) return false;
-    return (
-      sym.kind === "type" ||
-      sym.kind === "functionBlock" ||
-      sym.kind === "program"
-    );
+    if (
+      sym !== undefined &&
+      (sym.kind === "type" ||
+        sym.kind === "functionBlock" ||
+        sym.kind === "program")
+    ) {
+      return true;
+    }
+    // A type a same-named value (another library's enum member) hides
+    return this.symbolTables.globalScope.lookupTypeLike(upper) !== undefined;
   }
 
   /**
@@ -8595,7 +8599,7 @@ export class SemanticAnalyzer {
   /** An elementary type, a TYPE, a FUNCTION_BLOCK or an INTERFACE (of the unit or a library). */
   private namesAType(upper: string): boolean {
     if (isElementaryType(upper)) return true;
-    const kind = this.symbolTables.globalScope.lookup(upper)?.kind;
+    const kind = this.symbolTables.globalScope.lookupTypeLike(upper)?.kind;
     if (kind === "type" || kind === "functionBlock") return true;
     const unit = this.undeclaredUnit;
     const named = (list: readonly { name: string }[]): boolean =>

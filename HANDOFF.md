@@ -11,13 +11,12 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 144 (#468), before it `978edf85` (item 143, #467). Full local run of
-  2026-12-13 on it: 777 files and 11,103 tests passed, 1 skipped, coverage 94.98 %;
+- **`development`:** last code change S21 item 137 (#471), before it `11b3d44f` (memory cap, #470) and `8ff2fd72` (item 139, #469). Full
+  local run of 2026-12-13 on it: 780 files and 11,148 tests passed, 1 skipped, coverage 95.00 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 139 is the
-  next one.**
-  - **Item 139 (branch `fix/s21-shared-element-locks`): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 123, the next one.**
+  - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
     reads its index where it stands. (b) An index reaching a second lock through a PROPERTY getter (`ga[f.P]`) or a
@@ -54,6 +53,37 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
+  - **Item 137 merged (#471): an enumeration value of one library hides another library's
+    TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
+    it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
+    `Scope.defineFromLibrary` keeps a library symbol whose kind group (type-like or value-like) differs from the name's owner
+    in an `alternate` map; `lookupTypeLike` finds it and `SymbolTables.lookupType`/`isKnownType` use that, so the type and
+    the value both resolve, in either library order, in a program and in a third library built against both. Its review
+    found two holes, fixed: a user declaration of the name (`VAR_GLOBAL Float : INT`) left the library type visible while the
+    tree shaker dropped it — `lookupTypeLike` falls back to the alternate only while the name is a library symbol, and
+    `defineOrReplace` clears it; and a hidden library FUNCTION_BLOCK bypassed the member-visibility checks because only the
+    known-type check saw it — `lookupFunctionBlock`/`lookupProgram` use `lookupTypeLike`. A second review found that the wide alternate let a library FUNCTION or
+    global of the name resolve as a type without its chunk (invalid C++), and that a third library's type reference recorded the
+    value's library in the chunk dep. Fixed: the alternate exists only between an enum value and a type-like symbol
+    (`defineFromLibrary`), a FUNCTION or global still hides the type as before; `library-chunks.ts` keeps a type-kind ownership
+    map and a `types` reference set (the chunk dep is the type's library), and the consumer's tree shaker seeds type references
+    through a type-kind chunk index (`shakeLibraryChunks`). Tests
+    A third review found three more, fixed: `SIZEOF(T)` still took the name's enumeration member
+    (`namesAType` now uses `lookupTypeLike`); a loaded global of the name beside the enum made a consumer emit invalid C++ (the tree
+    shaker no longer seeds a bare enum-member read as a variable, `library-chunks.ts` gives enum members their enum's library, and a
+    TYPE chunk no longer claims the name as a variable); and a third library reading the enum member beside the type hit a
+    two-libraries-declare-one-name error (same mappings). Tests
+    A fourth review found the last step's own regressions, fixed: a library's `SIZEOF(T)` lost
+    the type's chunk dep (the walker records the operand as a type now), and a bare enum-member read no longer counted as a global
+    while a field, index, address or store still does (`shakeLibraryChunks` keeps the bare-only skip; `library-chunks.ts` ignores
+    a bare member's storage and takes `SIZEOF`'s operand as a type). Tests
+    A fifth review found that the bare-member skip dropped a library's own global whose name a
+    dependency's enum member shares; only a dependency member the library does not declare is skipped now. `SIZEOF(T)` seeds the type's chunk (`typeIndex`), not the first chunk of the name. A sixth review found that
+    seeding `ADR(global)` too broke a local variable of the same name (the library global and a type then clashed): that seed is
+    reverted. Tests `tests/integration/library-type-enum-name-e2e.test.ts` (14, g++ runs). Left: `ADR`/`REF` of a library
+    global whose name is an enum member does not pull the global's chunk (base 8ff2fd72 built it; this item's earlier commits lost it); a CONFIGURATION or RESOURCE
+    `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
+    library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
