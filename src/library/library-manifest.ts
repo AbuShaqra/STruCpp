@@ -460,6 +460,11 @@ export interface LibraryGlobalEntry {
   referenceChain?: ReferenceKind[];
   /** Length of a STRING(n) / WSTRING(n) global; absent in older archives. */
   maxLength?: number | string;
+  /** The bounds and element of an inline ARRAY global; absent in older archives. */
+  arrayDimensions?: Array<{ start: number; end: number }>;
+  elementTypeName?: string;
+  elementReferenceChain?: ReferenceKind[];
+  elementMaxLength?: number | string;
   /** True for `VAR_GLOBAL CONSTANT` entries. */
   constant?: boolean;
   /**
