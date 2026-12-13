@@ -80,9 +80,10 @@ This file is the summary; that file is the detail.
     while a field, index, address or store still does (`shakeLibraryChunks` keeps the bare-only skip; `library-chunks.ts` ignores
     a bare member's storage and takes `SIZEOF`'s operand as a type). Tests
     A fifth review found that the bare-member skip dropped a library's own global whose name a
-    dependency's enum member shares; only a dependency member the library does not declare is skipped now. A program's
-    `ADR(global)` seeds the global's chunk, and `SIZEOF(T)` seeds the type's chunk (`typeIndex`), not the first chunk of the name.
-    Tests `tests/integration/library-type-enum-name-e2e.test.ts` (15, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
+    dependency's enum member shares; only a dependency member the library does not declare is skipped now. `SIZEOF(T)` seeds the type's chunk (`typeIndex`), not the first chunk of the name. A sixth review found that
+    seeding `ADR(global)` too broke a local variable of the same name (the library global and a type then clashed): that seed is
+    reverted. Tests `tests/integration/library-type-enum-name-e2e.test.ts` (14, g++ runs). Left, older in every tree: `ADR`/`REF`
+    of a library global whose name is an enum member does not pull the global's chunk (a consumer fails g++); a CONFIGURATION or RESOURCE
     `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
     library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was

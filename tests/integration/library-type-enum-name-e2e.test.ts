@@ -240,21 +240,6 @@ END_FUNCTION`,
     ).toContainEqual({ library: "lc3", name: "G" });
   });
 
-  it("keeps a global an ADR reads when an enum member shares its name", () => {
-    const e = library("le3", "TYPE E : (Off, Float); END_TYPE");
-    const g = library("lgi3", "VAR_GLOBAL Float : INT := 7; END_VAR");
-    const r = compile(
-      `PROGRAM MAIN
-VAR p : POINTER TO INT; END_VAR
-p := ADR(Float);
-END_PROGRAM
-`,
-      { headerFileName: "generated.hpp", libraries: [e, g] },
-    );
-    expect(r.errors).toEqual([]);
-    expect(r.headerCode).toMatch(/FLOAT/);
-  });
-
   it("seeds SIZEOF through the type when a global shares its name", () => {
     const e = library("le4", "TYPE E : (Off, Float); END_TYPE");
     const g = library("lgi4", "VAR_GLOBAL Float : INT := 3; END_VAR");
