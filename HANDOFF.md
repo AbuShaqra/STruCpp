@@ -82,8 +82,8 @@ This file is the summary; that file is the detail.
     A fifth review found that the bare-member skip dropped a library's own global whose name a
     dependency's enum member shares; only a dependency member the library does not declare is skipped now. `SIZEOF(T)` seeds the type's chunk (`typeIndex`), not the first chunk of the name. A sixth review found that
     seeding `ADR(global)` too broke a local variable of the same name (the library global and a type then clashed): that seed is
-    reverted. Tests `tests/integration/library-type-enum-name-e2e.test.ts` (14, g++ runs). Left, older in every tree: `ADR`/`REF`
-    of a library global whose name is an enum member does not pull the global's chunk (a consumer fails g++); a CONFIGURATION or RESOURCE
+    reverted. Tests `tests/integration/library-type-enum-name-e2e.test.ts` (14, g++ runs). Left: `ADR`/`REF` of a library
+    global whose name is an enum member does not pull the global's chunk (base 8ff2fd72 built it; this item's earlier commits lost it); a CONFIGURATION or RESOURCE
     `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
     library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was

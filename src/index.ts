@@ -568,7 +568,7 @@ function shakeLibraryChunks(
         // VariableExpression with name="MATH".
         const ve = node as VariableExpression;
         // A bare read of an enum member is the enum's value, not a global of
-        // the name; a field, index, address or store needs that global
+        // the name; a field or index needs that global
         const bare =
           !ve.isDereference &&
           ve.fieldAccess.length === 0 &&
