@@ -616,6 +616,9 @@ export class Scope {
   /** Symbols registered by a library; a user declaration may replace them. */
   private librarySymbols: WeakSet<AnySymbol> = new WeakSet();
 
+  /** A type-like or value-like symbol whose name the other kind took first. */
+  private alternate: Map<string, AnySymbol> = new Map();
+
   constructor(
     public readonly name: string,
     public readonly parent?: Scope,
@@ -718,8 +721,33 @@ export class Scope {
    * @throws DuplicateSymbolError if symbol already exists in this scope
    */
   defineFromLibrary(symbol: AnySymbol): void {
+    const upper = symbol.name.toUpperCase();
+    const existing = this.symbols.get(upper);
+    // A library's TYPE and another library's value (an enum member) may share
+    // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
+    // the other is still found by kind (lookupTypeLike)
+    if (
+      existing !== undefined &&
+      isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
+      !this.alternate.has(upper)
+    ) {
+      this.alternate.set(upper, symbol);
+      this.librarySymbols.add(symbol);
+      return;
+    }
     this.define(symbol);
     this.librarySymbols.add(symbol);
+  }
+
+  /** A TYPE, FUNCTION_BLOCK or PROGRAM of `name`, also one a same-named value hides. */
+  lookupTypeLike(name: string): AnySymbol | undefined {
+    const upper = name.toUpperCase();
+    const symbol = this.lookup(upper);
+    if (symbol !== undefined && isTypeLikeSymbol(symbol)) return symbol;
+    const alternate = this.alternate.get(upper);
+    return alternate !== undefined && isTypeLikeSymbol(alternate)
+      ? alternate
+      : undefined;
   }
 
   /** Define a library symbol in place of the one of its name. */
@@ -788,7 +816,7 @@ export class Scope {
    * Get all symbols in this scope.
    */
   getAllSymbols(): AnySymbol[] {
-    return Array.from(this.symbols.values());
+    return [...this.symbols.values(), ...this.alternate.values()];
   }
 
   /**
@@ -1108,11 +1136,8 @@ export class SymbolTables {
    * Look up a type by name.
    */
   lookupType(name: string): TypeSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "type") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "type" ? symbol : undefined;
   }
 
   /**
@@ -1147,4 +1172,13 @@ export class SymbolTables {
     }
     return undefined;
   }
+}
+
+/** A symbol that names a type in a type position: a TYPE, FUNCTION_BLOCK or PROGRAM. */
+function isTypeLikeSymbol(symbol: AnySymbol): boolean {
+  return (
+    symbol.kind === "type" ||
+    symbol.kind === "functionBlock" ||
+    symbol.kind === "program"
+  );
 }

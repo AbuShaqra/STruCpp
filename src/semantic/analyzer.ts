@@ -7115,12 +7115,16 @@ export class SemanticAnalyzer {
     ) {
       return true;
     }
-    if (!sym) return false;
-    return (
-      sym.kind === "type" ||
-      sym.kind === "functionBlock" ||
-      sym.kind === "program"
-    );
+    if (
+      sym !== undefined &&
+      (sym.kind === "type" ||
+        sym.kind === "functionBlock" ||
+        sym.kind === "program")
+    ) {
+      return true;
+    }
+    // A type a same-named value (another library's enum member) hides
+    return this.symbolTables.globalScope.lookupTypeLike(upper) !== undefined;
   }
 
   /**

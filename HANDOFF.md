@@ -15,8 +15,9 @@ This file is the summary; that file is the detail.
   2026-12-13 on it: 778 files and 11,120 tests passed, 1 skipped, coverage 94.99 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 137 is the
-  next one.**
+  toolkit's docs/fork-followups.md "S21"; paused (user, 2026-12-13) with item 137 in progress on branch
+  `fix/library-type-enum`: its fix and 4 tests exist and pass, the broad suites and the full gate were stopped by the pause, so
+  it is not merged.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -54,6 +55,14 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
+  - **Item 137 (branch `fix/library-type-enum`, not merged): an enumeration value of one library hides another library's
+    TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
+    it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
+    `Scope.defineFromLibrary` keeps a library symbol whose kind group (type-like or value-like) differs from the name's owner
+    in an `alternate` map; `lookupTypeLike` finds it and `SymbolTables.lookupType`/`isKnownType` use that, so the type and
+    the value both resolve, in either library order, in a program and in a third library built against both. Tests
+    `tests/integration/library-type-enum-name-e2e.test.ts` (4, g++ runs). Left: the broad suites (library, semantic,
+    backend, integration) were stopped by the pause, and no full gate or review has run.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,

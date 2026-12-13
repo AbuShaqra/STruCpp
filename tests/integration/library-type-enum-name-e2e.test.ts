@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * E2E for S21 item 137: an enumeration value of one library hides another
+ * library's TYPE of the same name. Libraries A (`..., Float`) and B
+ * (`TYPE FLOAT : LREAL`), in either order, let a program and a third library
+ * use FLOAT as a type and Float as a value. Built with g++ and run.
+ */
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
+
+const library = (
+  name: string,
+  source: string,
+  dependencies: StlibArchive[] = [],
+): StlibArchive => {
+  const lib = compileStlib([{ source, fileName: `${name}.st` }], {
+    name,
+    version: "1.0.0",
+    namespace: name,
+    dependencies,
+  });
+  expect(lib.errors).toEqual([]);
+  return lib.archive!;
+};
+
+const A = "TYPE E_Mode : (Off, Float); END_TYPE\n";
+const B =
+  "TYPE FLOAT : LREAL; END_TYPE\nFUNCTION_BLOCK FB_T\nVAR_INPUT A : FLOAT; END_VAR END_FUNCTION_BLOCK\n";
+const C = `VAR_GLOBAL gFloat : FLOAT := 2.5; END_VAR
+FUNCTION FC : FLOAT
+VAR a : FLOAT; END_VAR
+a := gFloat;
+FC := a;
+END_FUNCTION
+`;
+
+const PROGRAM = `TYPE H : STRUCT f : FLOAT; END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR
+  a : FLOAT := 1.5;
+  m : E_Mode := Float;
+  h : H;
+  f : FB_T;
+END_VAR
+a := a + 1;
+IF m = Float THEN a := a + 10; END_IF
+h.f := a;
+f(A := h.f);
+END_PROGRAM
+`;
+
+describe("S21 item 137: a library's enum value and another's TYPE of its name", () => {
+  const A_LIB = () => library("la", A);
+  const B_LIB = () => library("lb", B);
+
+  it("compiles a program in either library order", () => {
+    for (const libs of [
+      [A_LIB(), B_LIB()],
+      [B_LIB(), A_LIB()],
+    ]) {
+      const r = compile(PROGRAM, {
+        headerFileName: "generated.hpp",
+        libraries: libs,
+      });
+      expect(r.errors).toEqual([]);
+      // The alias, not the enum value, is the type
+      expect(r.headerCode).toContain("FLOAT");
+    }
+  });
+
+  it("compiles a third library against either order", () => {
+    const a = A_LIB();
+    const b = B_LIB();
+    for (const deps of [
+      [a, b],
+      [b, a],
+    ]) {
+      const lib = compileStlib([{ source: C, fileName: "lc.st" }], {
+        name: "lc",
+        version: "1.0.0",
+        namespace: "lc",
+        dependencies: deps,
+      });
+      expect(lib.errors).toEqual([]);
+      expect(lib.success).toBe(true);
+    }
+  });
+
+  it("still resolves FLOAT with only the type's library", () => {
+    const r = compile(PROGRAM, {
+      headerFileName: "generated.hpp",
+      libraries: [B_LIB()],
+    });
+    // The program's other names need library A, which is not loaded
+    const errors = (r.errors ?? []).filter((e) => e.severity === "error");
+    expect(errors.some((e) => e.message.includes("E_Mode"))).toBe(true);
+  });
+
+  describe.skipIf(!hasGpp)("built and run", () => {
+    let dir: string;
+    let pchPath: string;
+    beforeAll(() => {
+      dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-s21-137-"));
+      pchPath = createPCH(dir);
+    });
+    afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+    it("runs the alias and the enum value in either order", () => {
+      const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << (double)p.A << " " << (double)p.F.A << std::endl;
+    return 0;
+}
+`;
+      for (const libs of [
+        [A_LIB(), B_LIB()],
+        [B_LIB(), A_LIB()],
+      ]) {
+        const r = compile(PROGRAM, {
+          headerFileName: "generated.hpp",
+          libraries: libs,
+        });
+        expect(r.errors).toEqual([]);
+        const out = compileAndRunStandalone({
+          tempDir: dir,
+          pchPath,
+          headerCode: r.headerCode!,
+          cppCode: r.cppCode!,
+          testName: "s21_137",
+          mainCode: main,
+        });
+        // 1.5 + 1 + 10 reaches the input of the block too
+        expect(out).toBe("12.5 12.5");
+      }
+    });
+  });
+});
