@@ -18,6 +18,14 @@ import type {
   VarDeclaration,
 } from "../frontend/ast.js";
 
+/** What a type's C++ needs of other types (upper-case names). */
+interface DeclarationNeeds {
+  /** Those emitted before it: held by value, or a `using` it names. */
+  before: Set<string>;
+  /** The STRUCTs and UNIONs it names, for which a declaration is enough. */
+  declared: Set<string>;
+}
+
 /**
  * Result of type registry validation
  */
@@ -44,6 +52,10 @@ export interface ValidationWarning {
 }
 
 import { isBaseTypeName } from "./iec-types-data.js";
+import {
+  typeNamesHeldByTypeDefinition,
+  typeNamesHeldByValue,
+} from "./type-utils.js";
 import { walkAST } from "../ast-utils.js";
 import type { ASTNode, VariableExpression } from "../frontend/ast.js";
 
@@ -164,6 +176,123 @@ export class TypeRegistry {
     }
 
     return result;
+  }
+
+  /**
+   * The types in an order C++ accepts, and the STRUCTs and UNIONs to declare
+   * ahead of them. Dependency order when that is one already; else, for types
+   * pointing at each other, only what a type needs complete (or a `using`
+   * needs declared) comes before it. `announced`: upper-case names the caller
+   * declares itself.
+   */
+  getTypesInDeclarationOrder(announced: ReadonlySet<string> = new Set()): {
+    ordered: TypeDeclaration[];
+    forward: string[];
+  } {
+    const byName = new Map(
+      [...this.types.values()].map((t) => [t.name.toUpperCase(), t]),
+    );
+    const isStruct = (name: string): boolean =>
+      byName.get(name)?.definition.kind === "StructDefinition";
+    const needs = new Map<string, DeclarationNeeds>();
+    for (const [name, type] of byName) {
+      needs.set(name, this.declarationNeeds(type, byName));
+    }
+
+    let ordered = this.getTypesInDependencyOrder();
+    const position = (): Map<string, number> =>
+      new Map(ordered.map((t, i) => [t.name.toUpperCase(), i]));
+    let at = position();
+    const inOrder = ordered.every((t) => {
+      const own = at.get(t.name.toUpperCase())!;
+      return [...needs.get(t.name.toUpperCase())!.before].every(
+        (n) => (at.get(n) ?? -1) < own,
+      );
+    });
+    if (!inOrder) {
+      const done = new Set<string>();
+      const result: TypeDeclaration[] = [];
+      const visit = (name: string): void => {
+        const type = byName.get(name);
+        if (type === undefined || done.has(name)) return;
+        done.add(name);
+        needs.get(name)!.before.forEach(visit);
+        result.push(type);
+      };
+      ordered.forEach((t) => visit(t.name.toUpperCase()));
+      ordered = result;
+      at = position();
+    }
+
+    const forward = new Set<string>();
+    for (const t of ordered) {
+      const own = at.get(t.name.toUpperCase())!;
+      for (const name of needs.get(t.name.toUpperCase())!.declared) {
+        // A STRUCT names itself inside its own definition
+        if (isStruct(name) && !announced.has(name) && at.get(name)! > own) {
+          forward.add(byName.get(name)!.name);
+        }
+      }
+    }
+    return { ordered, forward: [...forward] };
+  }
+
+  /** What `type`'s C++ needs of the other types of `byName` (upper-case names). */
+  private declarationNeeds(
+    type: TypeDeclaration,
+    byName: ReadonlyMap<string, TypeDeclaration>,
+  ): DeclarationNeeds {
+    const before = new Set<string>();
+    const declared = new Set<string>();
+    const name = (n: string): void => {
+      const upper = n.toUpperCase();
+      const kind = byName.get(upper)?.definition.kind;
+      if (kind === undefined) return;
+      if (kind === "StructDefinition") declared.add(upper);
+      else before.add(upper);
+    };
+    // Complete: the STRUCT itself, through aliases and arrays of it
+    const completed = new Set<string>();
+    const complete = (n: string): void => {
+      const upper = n.toUpperCase();
+      const def = byName.get(upper)?.definition;
+      if (def === undefined || completed.has(upper)) return;
+      completed.add(upper);
+      before.add(upper);
+      if (def.kind !== "StructDefinition") {
+        typeNamesHeldByTypeDefinition(def).forEach(complete);
+      }
+    };
+    const named = (t: TypeReference): string[] =>
+      t.elementTypeName !== undefined ? [t.elementTypeName] : [t.name];
+    const def = type.definition;
+    switch (def.kind) {
+      case "StructDefinition":
+        for (const field of def.fields) {
+          named(field.type).forEach(name);
+          typeNamesHeldByValue(field.type).forEach(complete);
+          if (field.initialValue !== undefined) {
+            sizeofTypeOperands(field.initialValue).forEach(complete);
+          }
+        }
+        break;
+      case "ArrayDefinition":
+        named(def.elementType).forEach(name);
+        break;
+      case "TypeReference":
+        named(def).forEach(name);
+        break;
+      case "EnumDefinition":
+        if (def.baseType !== undefined) name(def.baseType.name);
+        break;
+      case "SubrangeDefinition":
+        name(def.baseType.name);
+        break;
+    }
+    const own = type.name.toUpperCase();
+    before.delete(own);
+    declared.delete(own);
+    return { before, declared };
   }
 
   /**

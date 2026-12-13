@@ -1847,7 +1847,8 @@ export function compileLibrary(
       : {}),
     globals: ast.globalVarBlocks.flatMap((block) =>
       block.declarations.flatMap((decl) => {
-        const { maxLength } = writtenStringLengths(decl.type);
+        const { maxLength, elementMaxLength } = writtenStringLengths(decl.type);
+        const shape = serializeVarType("", decl.type);
         return decl.names.map((name) => {
           const value = block.isConstant
             ? constantValues.get(name.toUpperCase())
@@ -1865,6 +1866,19 @@ export function compileLibrary(
                 ? { referenceChain: [...decl.type.referenceChain] }
                 : {}),
               ...(maxLength !== undefined ? { maxLength } : {}),
+              ...(shape.arrayDimensions !== undefined &&
+              shape.elementTypeName !== undefined
+                ? {
+                    arrayDimensions: shape.arrayDimensions,
+                    elementTypeName: shape.elementTypeName,
+                    ...(shape.elementReferenceChain !== undefined
+                      ? { elementReferenceChain: shape.elementReferenceChain }
+                      : {}),
+                    ...(elementMaxLength !== undefined
+                      ? { elementMaxLength }
+                      : {}),
+                  }
+                : {}),
               ...(block.isConstant ? { constant: true } : {}),
               ...(value !== undefined ? { value } : {}),
               ...(result.fbInitGlobals?.has(name.toUpperCase()) === true

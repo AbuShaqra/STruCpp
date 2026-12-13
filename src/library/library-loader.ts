@@ -119,9 +119,9 @@ function applyStringDefaultLength(
   lowerDefaultStringLength(ref, stringDefaultLength);
 }
 
-/** The bounds and element of an inline ARRAY result a manifest function records; none when malformed. */
+/** The bounds and element of an inline ARRAY result or global a manifest records; none when malformed. */
 function returnArrayShape(
-  shape: LibraryFunctionEntry["returnArray"],
+  shape: Partial<NonNullable<LibraryFunctionEntry["returnArray"]>> | undefined,
 ): Partial<TypeReference> {
   if (
     shape === undefined ||
@@ -1049,6 +1049,7 @@ export function registerLibrarySymbols(
       ...(g.referenceChain !== undefined && g.referenceChain.length > 1
         ? { referenceChain: [...g.referenceChain] }
         : {}),
+      ...returnArrayShape(g),
     };
     applyStringLengths(globalType, g);
     applyStringDefaultLength(globalType, manifest.stringDefaultLength);

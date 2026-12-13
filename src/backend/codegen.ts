@@ -961,6 +961,94 @@ const UNSIGNED_INTEGER_NAMES = new Set([
   "LWORD",
 ]);
 
+/** The interfaces in source order, each after the ones it EXTENDS. */
+function interfacesBaseFirst(
+  interfaces: readonly InterfaceDeclaration[],
+): InterfaceDeclaration[] {
+  const byName = new Map(interfaces.map((i) => [i.name.toUpperCase(), i]));
+  const ordered = new Set<InterfaceDeclaration>();
+  const visiting = new Set<InterfaceDeclaration>();
+  const visit = (iface: InterfaceDeclaration): void => {
+    if (ordered.has(iface) || visiting.has(iface)) return;
+    visiting.add(iface);
+    for (const base of iface.extends ?? []) {
+      const declared = byName.get(base.toUpperCase());
+      if (declared !== undefined) visit(declared);
+    }
+    ordered.add(iface);
+  };
+  interfaces.forEach(visit);
+  return [...ordered];
+}
+
+/** `class X;` / `struct X;` for a library chunk that defines one (a FB, STRUCT, UNION or interface). */
+function libraryChunkForward(chunk: LibraryChunk): string | undefined {
+  if (chunk.kind === "functionBlock") return `class ${chunk.name};`;
+  if (chunk.kind !== "type") return undefined;
+  const key = new RegExp(
+    `^(struct|class) (?:STRUCPP_MAY_ALIAS )?${chunk.name}\\b`,
+    "m",
+  ).exec(chunk.header)?.[1];
+  return key === undefined ? undefined : `${key} ${chunk.name};`;
+}
+
+/** The C++ wrappers that hold an address: what they name need only be declared. */
+const ADDRESS_WRAPPERS = new Set([
+  "IEC_Ptr",
+  "IEC_REF_TO",
+  "IEC_REFERENCE_TO",
+  "IEC_ITF",
+  "IEC_INOUT",
+]);
+
+/** The words of a C++ type outside the wrappers that hold an address, as spelled. */
+function namesHeldByCppType(type: string): string[] {
+  const names: string[] = [];
+  const open: boolean[] = [];
+  let last = "";
+  for (const token of type.match(/\w+|[<>]/g) ?? []) {
+    if (token === "<") {
+      open.push(open[open.length - 1] === true || ADDRESS_WRAPPERS.has(last));
+    } else if (token === ">") {
+      open.pop();
+    } else if (open[open.length - 1] !== true) {
+      names.push(token);
+    }
+    last = token;
+  }
+  return names;
+}
+
+/**
+ * The C++ names that must be complete before a library chunk's header: its
+ * class's bases and the types of the members it holds by value, a global's type,
+ * or what an alias or ARRAY (`using X = T;`) stands for. Case counts: a TYPE is
+ * emitted upper-cased, so `Array1D` is no TYPE ARRAY1D.
+ */
+function libraryNamesHeld(chunk: LibraryChunk): Set<string> {
+  if (chunk.kind === "function") return new Set();
+  const { name } = chunk;
+  const header = chunk.header.replace(/\/\/.*/g, "");
+  const bases = new RegExp(
+    `^(?:class|struct) (?:STRUCPP_MAY_ALIAS )?${name}\\b[^:;{]*:([^{]*)\\{`,
+    "m",
+  ).exec(header)?.[1];
+  const alias = new RegExp(`^using ${name} = ([^;]*);`, "m").exec(header)?.[1];
+  const members = [
+    ...header.matchAll(/^(?:inline|[ \t]+)([^={(;\n]+?) \w+\s*[;={]/gm),
+  ].map((m) => m[1]!);
+  return new Set(
+    [bases ?? "", alias ?? "", ...members].flatMap(namesHeldByCppType),
+  );
+}
+
+/** The words (upper-cased) of a library chunk's header. */
+function headerWords(chunk: LibraryChunk): Set<string> {
+  return new Set(
+    (chunk.header.match(/\w+/g) ?? []).map((w) => w.toUpperCase()),
+  );
+}
+
 /**
  * The `_MIN` / `_MAX` constants a library header chunk declares for the
  * subrange TYPE emitted as `cppName`, each as its value when written as a
@@ -1618,7 +1706,8 @@ export class CodeGenerator {
   /**
    * `class X;` / `struct X;` for each library function block or STRUCT that
    * is emitted after this compile's types and that a TYPE emitted with them
-   * (not one of `late`) names: an alias or array of it needs it declared.
+   * (not one of `late`) names: an alias or array of it needs it declared. A
+   * library alias or ARRAY of such a STRUCT is emitted here itself.
    */
   private emitLateLibraryForwardDeclarations(
     ast: CompilationUnit,
@@ -1646,25 +1735,33 @@ export class CodeGenerator {
       if (!late.has(t.name)) collect(t.definition);
     }
     if (named.size === 0) return;
-    const lines: string[] = [];
-    for (const block of this.lateLibraryChunkBlocks()) {
-      for (const chunk of block.chunks) {
-        if (!named.has(chunk.name.toUpperCase())) continue;
-        if (chunk.kind === "functionBlock") {
-          lines.push(`class ${chunk.name};`);
-        } else if (
-          chunk.kind === "type" &&
-          block.archive.manifest.types.some(
-            (t) =>
-              t.name.toUpperCase() === chunk.name.toUpperCase() &&
-              t.kind === "struct",
-          )
-        ) {
-          lines.push(`struct ${chunk.name};`);
-        }
-      }
+    const chunks = new Map<string, LibraryChunk>();
+    for (const { archive, chunks: own } of this.lateLibraryChunkBlocks()) {
+      for (const c of own) chunks.set(`${archive.manifest.name}/${c.name}`, c);
     }
-    for (const line of lines) this.emitHeader(line);
+    const lines: string[] = [];
+    const aliases: string[] = [];
+    const done = new Set<string>();
+    // An alias or ARRAY of a late STRUCT is a `using`: its target declared is
+    // enough, so it moves here, after the ones it names.
+    const visit = (key: string): void => {
+      const chunk = chunks.get(key);
+      if (chunk === undefined || done.has(key)) return;
+      done.add(key);
+      const forward = libraryChunkForward(chunk);
+      if (forward !== undefined) {
+        lines.push(forward);
+        return;
+      }
+      if (chunk.kind !== "type") return;
+      for (const d of chunk.deps) visit(`${d.library}/${d.name}`);
+      this.earlyLibraryTypeChunks.add(key);
+      aliases.push(...chunk.header.split("\n"));
+    };
+    for (const [key, chunk] of chunks) {
+      if (named.has(chunk.name.toUpperCase())) visit(key);
+    }
+    for (const line of [...lines, ...aliases]) this.emitHeader(line);
     if (lines.length > 0) this.emitHeader("");
   }
 
@@ -1681,9 +1778,11 @@ export class CodeGenerator {
       string,
       { archive: StlibArchive; chunk: LibraryChunk; index: number }
     >();
+    const allChunks = new Map<string, LibraryChunk>();
     for (const { archive, reachable } of this.libraryEmissions) {
       (archive.chunks ?? []).forEach((chunk, index) => {
         const key = `${archive.manifest.name}/${chunk.name}`;
+        allChunks.set(key, chunk);
         if (
           chunk.header.length > 0 &&
           reachable.has(chunk.name) &&
@@ -1695,25 +1794,66 @@ export class CodeGenerator {
     }
     const blocks: Array<{ archive: StlibArchive; chunks: LibraryChunk[] }> = [];
     const done = new Set<string>();
-    const visit = (key: string): void => {
+    // Emit first what `chunk` holds by value, through the aliases it names
+    const completeHeld = (
+      chunk: LibraryChunk,
+      library: string,
+      at: number,
+      seen: Set<LibraryChunk>,
+    ): void => {
+      if (seen.has(chunk)) return;
+      seen.add(chunk);
+      const held = libraryNamesHeld(chunk);
+      for (const d of chunk.deps) {
+        if (!held.has(d.name)) continue;
+        const dep = `${d.library}/${d.name}`;
+        const target = allChunks.get(dep);
+        if (target === undefined) continue;
+        visit(dep, d.library === library ? at : Infinity);
+        if (
+          target.kind === "type" &&
+          libraryChunkForward(target) === undefined
+        ) {
+          completeHeld(target, library, at, seen);
+        }
+      }
+    };
+    // `from`: the chunk of the same library `key` is pulled ahead for
+    const visit = (key: string, from = Infinity): void => {
       const entry = byKey.get(key);
       if (entry === undefined || done.has(key)) return;
       done.add(key);
-      // A later FB, TYPE or global of the same library is a body's dependency
-      // (archive order is its header order) and is not pulled forward. A later
-      // FUNCTION is: a global's initial value may call it before its chunk.
+      // A chunk later in the archive is a body's dependency and stays there,
+      // except what the header needs first: what it holds by value, a FUNCTION
+      // an initial value calls and an alias it names. Others are only declared.
+      const at = Math.min(from, entry.index);
+      if (
+        entry.chunk.kind !== "type" ||
+        libraryChunkForward(entry.chunk) !== undefined
+      ) {
+        completeHeld(entry.chunk, entry.archive.manifest.name, at, new Set());
+      }
+      let words: Set<string> | undefined;
       for (const d of entry.chunk.deps) {
         const dep = `${d.library}/${d.name}`;
+        if (d.library !== entry.archive.manifest.name) {
+          visit(dep);
+          continue;
+        }
         const target = byKey.get(dep);
+        if (target === undefined) continue;
+        if (target.index < at) {
+          visit(dep);
+          continue;
+        }
         if (
-          target !== undefined &&
-          d.library === entry.archive.manifest.name &&
-          target.index > entry.index &&
-          target.chunk.kind !== "function"
+          target.chunk.kind === "inlineGlobal" ||
+          libraryChunkForward(target.chunk) !== undefined
         ) {
           continue;
         }
-        visit(dep);
+        words ??= headerWords(entry.chunk);
+        if (words.has(target.chunk.name.toUpperCase())) visit(dep, at);
       }
       const last = blocks[blocks.length - 1];
       if (last !== undefined && last.archive === entry.archive) {
@@ -1728,32 +1868,25 @@ export class CodeGenerator {
 
   /**
    * For each block, the forward declarations its chunks need of a library
-   * STRUCT emitted after the chunk naming it (one holding an FB follows the
-   * FBs), and of an FB emitted in a later block.
+   * STRUCT or interface emitted after the chunk naming it (a STRUCT holding an
+   * FB follows the FBs), and of an FB emitted in a later block.
    */
   private lateChunksNamedBefore(
     blocks: ReadonlyArray<{ archive: StlibArchive; chunks: LibraryChunk[] }>,
   ): string[][] {
     const placed = new Map<
       string,
-      { at: number; block: number; line: string }
+      { at: number; block: number; line: string; functionBlock: boolean }
     >();
     let count = 0;
     blocks.forEach(({ archive, chunks }, block) => {
       for (const chunk of chunks) {
-        const struct = /^struct (?:STRUCPP_MAY_ALIAS )?(\w+)/m.exec(
-          chunk.kind === "type" ? chunk.header : "",
-        );
-        const line =
-          chunk.kind === "functionBlock"
-            ? `class ${chunk.name};`
-            : struct !== null
-              ? `struct ${struct[1]!};`
-              : "";
+        const line = libraryChunkForward(chunk) ?? "";
         placed.set(`${archive.manifest.name}/${chunk.name}`, {
           at: count++,
           block,
           line,
+          functionBlock: chunk.kind === "functionBlock",
         });
       }
     });
@@ -1767,9 +1900,7 @@ export class CodeGenerator {
           if (target === undefined || target.line === "") continue;
           if (target.at <= own.at || declared.has(target.line)) continue;
           // The block's own FBs are declared at its start
-          if (target.block === block && target.line.startsWith("class")) {
-            continue;
-          }
+          if (target.block === block && target.functionBlock) continue;
           declared.add(target.line);
           lines.push(target.line);
         }
@@ -2757,6 +2888,15 @@ export class CodeGenerator {
           ...(g.referenceChain !== undefined
             ? { referenceChain: g.referenceChain }
             : {}),
+          ...(g.arrayDimensions !== undefined && g.elementTypeName !== undefined
+            ? {
+                arrayDimensions: g.arrayDimensions,
+                elementTypeName: g.elementTypeName,
+                ...(g.elementReferenceChain !== undefined
+                  ? { elementReferenceChain: g.elementReferenceChain }
+                  : {}),
+              }
+            : {}),
         });
       }
     }
@@ -3577,8 +3717,11 @@ export class CodeGenerator {
       const lateStructNames = new Set(lateStructs.map((n) => n.toUpperCase()));
       const typeRegistry = new TypeRegistry();
       typeRegistry.registerTypes(ast.types);
-      const ordered = typeRegistry.getTypesInDependencyOrder();
+      const { ordered, forward } =
+        typeRegistry.getTypesInDeclarationOrder(lateStructNames);
       typeCodeGen.useTypeScope(ordered);
+      for (const name of forward) this.emitHeader(`struct ${name};`);
+      if (forward.length > 0) this.emitHeader("");
       // The __SYSTEM types' C++ is the runtime's (iec_any.hpp)
       const typeCode = typeCodeGen.emitTypeDeclarations(
         ordered.filter(
@@ -3636,7 +3779,7 @@ export class CodeGenerator {
     this.emitPouForwardDeclarations(ast);
 
     // Generate interface declarations (before FBs since FBs may implement interfaces)
-    for (const iface of ast.interfaces) {
+    for (const iface of interfacesBaseFirst(ast.interfaces)) {
       // A library's interface is emitted with its chunk
       if (iface.library !== undefined) continue;
       this.emitHeaderChunkMarker("begin", "type", iface.name);
@@ -7601,7 +7744,7 @@ export class CodeGenerator {
     return hasAccess ? resolveAccessType(root, target, this.storeLookup) : root;
   }
 
-  /** `accessLookup`, which also reaches a library STRUCT's fields: for a store's declared type only. */
+  /** `accessLookup`, which also reaches a library STRUCT's fields: for a store's declared type and a REFERENCE TO member. */
   private readonly storeLookup: AccessLookup = {
     field: (type, field) =>
       this.accessLookup.field(type, field) ??
@@ -12152,7 +12295,7 @@ export class CodeGenerator {
       const step = steps[k]!;
       if (step.kind === "field" && /^\d+$/.test(step.name)) break;
       const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
-      const reached = resolveAccessType(root, prefix, this.accessLookup);
+      const reached = resolveAccessType(root, prefix, this.storeLookup);
       if (reached === undefined) return undefined;
       if ((reached.referenceKind ?? "none") === "none") continue;
       if (
@@ -13023,7 +13166,7 @@ export class CodeGenerator {
     const root =
       this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper);
     if (root === undefined) return false;
-    const type = resolveAccessType(root, expr, this.accessLookup);
+    const type = resolveAccessType(root, expr, this.storeLookup);
     return type?.referenceKind === "reference_to";
   }
 
@@ -13565,7 +13708,9 @@ export class CodeGenerator {
           }
           // The element's type, for a property of it (`arr[i].P`)
           if (currentType !== undefined && this.ast) {
-            const element = resolveArrayElementTypeUtil(currentType, this.ast);
+            const element =
+              resolveArrayElementTypeUtil(currentType, this.ast) ??
+              this.libraryArrayElement(currentType)?.name;
             if (element !== undefined) currentType = element;
           }
           break;
@@ -16889,7 +17034,7 @@ export class CodeGenerator {
     return this.legacyInOutFBs.has(owner);
   }
 
-  /** `field` of the project FB (or a base) or STRUCT `typeName` is a REFERENCE TO. */
+  /** `field` of the project FB (or a base) or STRUCT, a library's too, `typeName` is a REFERENCE TO. */
   private isReferenceMember(
     typeName: string | undefined,
     field: string,
@@ -16933,7 +17078,14 @@ export class CodeGenerator {
         current = def.name.toUpperCase();
         continue;
       }
-      return def?.kind === "StructDefinition"
+      if (def === undefined) {
+        const shape = this.libraryStructShapeField(owner, field)?.type;
+        return (
+          shape?.referenceKind === "reference_to" &&
+          (arrays || shape.arrayDimensions === undefined)
+        );
+      }
+      return def.kind === "StructDefinition"
         ? (declares(def.fields) ?? false)
         : false;
     }
@@ -17208,7 +17360,8 @@ export class CodeGenerator {
     const key = `${typeName.toUpperCase()}.${memberName.toUpperCase()}`;
     return (
       this.libraryBaseFieldType(typeName, memberName) ??
-      this.libraryStructFieldTypes.get(key)
+      this.libraryStructFieldTypes.get(key) ??
+      this.libraryStructShapeField(typeName, memberName)?.type.name
     );
   }
 
@@ -17652,9 +17805,11 @@ export class CodeGenerator {
     const typeByName = new Map<string, TypeDeclaration>();
     for (const t of allTypes) typeByName.set(t.name.toUpperCase(), t);
 
-    // Build adjacency: node → set of nodes it depends on (holds as members)
-    const deps = new Map<string, Set<string>>();
-    for (const n of nodes) {
+    // The nodes `n` names as members; with `heldOnly`, the ones it needs complete
+    const dependencies = (
+      n: HeaderClassNode,
+      heldOnly: boolean,
+    ): Set<string> => {
       const self = keyOf(n);
       const nodeDeps = new Set<string>();
       const seen = new Set<string>();
@@ -17680,7 +17835,19 @@ export class CodeGenerator {
           m.varBlocks.filter((b) => b.blockType === "VAR_INST"),
         );
         for (const block of [...n.fb.varBlocks, ...instBlocks]) {
+          // These members hold their variable's address.
+          if (
+            heldOnly &&
+            (block.blockType === "VAR_IN_OUT" ||
+              block.blockType === "VAR_EXTERNAL")
+          ) {
+            continue;
+          }
           for (const decl of block.declarations) {
+            if (heldOnly) {
+              typeNamesHeldByValue(decl.type).forEach(addDep);
+              continue;
+            }
             addDep(decl.type.name);
             // An inline ARRAY OF a late type or an FB holds its elements.
             addDep(decl.type.elementTypeName);
@@ -17693,8 +17860,10 @@ export class CodeGenerator {
           addDep(held);
         }
       }
-      deps.set(self, nodeDeps);
-    }
+      return nodeDeps;
+    };
+    const deps = new Map<string, Set<string>>();
+    for (const n of nodes) deps.set(keyOf(n), dependencies(n, false));
 
     // Kahn's algorithm
     const inDegree = new Map<string, number>();
@@ -17708,22 +17877,41 @@ export class CodeGenerator {
     }
 
     const sorted: HeaderClassNode[] = [];
-    while (queue.length > 0) {
-      const key = queue.shift()!;
-      sorted.push(nodeMap.get(key)!);
+    const drain = (): void => {
+      while (queue.length > 0) {
+        const key = queue.shift()!;
+        sorted.push(nodeMap.get(key)!);
 
-      // Reduce in-degree for nodes that depend on this one
-      for (const [nodeKey, nodeDeps] of deps) {
-        if (nodeDeps.has(key)) {
-          nodeDeps.delete(key);
-          const newDeg = inDegree.get(nodeKey)! - 1;
-          inDegree.set(nodeKey, newDeg);
-          if (newDeg === 0) queue.push(nodeKey);
+        // Reduce in-degree for nodes that depend on this one
+        for (const [nodeKey, nodeDeps] of deps) {
+          if (nodeDeps.has(key)) {
+            nodeDeps.delete(key);
+            const newDeg = inDegree.get(nodeKey)! - 1;
+            inDegree.set(nodeKey, newDeg);
+            if (newDeg === 0) queue.push(nodeKey);
+          }
         }
       }
+    };
+    drain();
+
+    // A cycle through a pointer, reference or VAR_IN_OUT: for what is left, only
+    // what is held by value has to come first
+    if (sorted.length < nodes.length) {
+      const placed = new Set(sorted.map(keyOf));
+      for (const n of nodes) {
+        const key = keyOf(n);
+        if (placed.has(key)) continue;
+        const held = dependencies(n, true);
+        for (const p of placed) held.delete(p);
+        deps.set(key, held);
+        inDegree.set(key, held.size);
+        if (held.size === 0) queue.push(key);
+      }
+      drain();
     }
 
-    // If cycle detected, append remaining in original order
+    // A cycle of values (refused elsewhere): the rest in original order
     if (sorted.length < nodes.length) {
       for (const n of nodes) {
         if (!sorted.includes(n)) {
