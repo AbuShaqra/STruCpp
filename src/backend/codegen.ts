@@ -53,6 +53,7 @@ import {
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
+import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
   SymbolTables,
@@ -1307,6 +1308,8 @@ export class CodeGenerator {
   private sequencedBinaries = new Set<Expression>();
   /** Calls whose by-value arguments are evaluated in ST order (registerEvaluationOrder, sequenceCallArguments). */
   private sequencedCalls = new Set<Expression>();
+  /** Calls of sequencedCalls whose omitted defaults follow every argument (argumentsMeetDefaults). */
+  private defaultsAfterArguments = new Set<Expression>();
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
@@ -2571,7 +2574,7 @@ export class CodeGenerator {
     );
   }
 
-  /** Upper-cased names an inherited member hides in the class being generated. */
+  /** Upper-cased names that hide a type of the name where C++ is being generated. */
   private hiddenTypeNames: Set<string> = new Set();
 
   private mapTypeRefToCppUnqualified(typeRef: TypeShape): string {
@@ -3787,6 +3790,7 @@ export class CodeGenerator {
       if (iface.library !== undefined) continue;
       this.emitHeaderChunkMarker("begin", "type", iface.name);
       this.generateInterfaceHeaderDeclaration(iface);
+      this.emitInputDefaultPrototypes(iface.methods);
       this.emitHeaderChunkMarker("end", "type", iface.name);
     }
 
@@ -3808,6 +3812,7 @@ export class CodeGenerator {
       const fb = node.fb;
       this.emitHeaderChunkMarker("begin", "functionBlock", fb.name);
       this.generateFBHeaderDeclaration(fb);
+      this.emitInputDefaultPrototypes(fb.methods);
       this.emitHeaderChunkMarker("end", "functionBlock", fb.name);
     }
     // The PROGRAM classes below rename by no FB's member functions
@@ -3829,6 +3834,9 @@ export class CodeGenerator {
           `Program_${prog.name}`,
         );
         this.generateProgramHeaderFromModel(prog);
+        this.emitInputDefaultPrototypes(
+          ast.programs.find((p) => p.name === prog.name)?.methods ?? [],
+        );
         this.emitSharedProgramInstance(prog.name, prog.varExternal);
         this.emitHeaderChunkMarker(
           "end",
@@ -3845,6 +3853,7 @@ export class CodeGenerator {
           `Program_${prog.name}`,
         );
         this.generateProgramHeaderDeclaration(prog);
+        this.emitInputDefaultPrototypes(prog.methods);
         this.emitSharedProgramInstance(prog.name, []);
         this.emitHeaderChunkMarker(
           "end",
@@ -4805,6 +4814,37 @@ export class CodeGenerator {
     );
     this.recordHeaderLineMapping(func.sourceSpan.startLine, declLine);
     this.emitHeaderLineReset();
+    this.emitInputDefaultPrototypes([func]);
+  }
+
+  /**
+   * Prototypes of the FUNCTIONs that `pous`' input defaults call
+   * (lower-input-defaults.ts), next to the POU: a global's initial value or
+   * FB_init that calls it evaluates them too.
+   */
+  private emitInputDefaultPrototypes(
+    pous: ReadonlyArray<{ varBlocks: VarBlock[] }>,
+  ): void {
+    for (const { varBlocks } of pous) {
+      for (const block of varBlocks) {
+        if (block.blockType !== "VAR_INPUT") continue;
+        for (const { initialValue: value } of block.declarations) {
+          if (
+            value?.kind !== "FunctionCallExpression" ||
+            !isInputDefaultFunction(value.functionName)
+          ) {
+            continue;
+          }
+          const made = this.ast?.functions.find(
+            (f) => f.name === value.functionName,
+          );
+          if (made === undefined) continue;
+          this.emitHeader(
+            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}();`,
+          );
+        }
+      }
+    }
   }
 
   /**
@@ -7518,6 +7558,7 @@ export class CodeGenerator {
     for (const node of ordered) {
       this.sequencedBinaries.delete(node);
       this.sequencedCalls.delete(node);
+      this.defaultsAfterArguments.delete(node);
     }
     if (!isCompound) {
       this.recordLineMapping(stmt.sourceSpan.startLine, cppStartLine);
@@ -8525,6 +8566,14 @@ export class CodeGenerator {
       effects.set(v, { bound: new Set(), ...getter });
     }
     if (calls.length === 0) return { wrapped, ordered };
+    for (const c of calls) {
+      if (c.kind === "VariableExpression") continue;
+      const call = c as FunctionCallExpression | MethodCallExpression;
+      if (!this.argumentsMeetDefaults(call)) continue;
+      this.sequencedCalls.add(call);
+      this.defaultsAfterArguments.add(call);
+      ordered.push(call);
+    }
     if (![...effects.values()].some((e) => e.writes || e.bound.size > 0)) {
       return { wrapped, ordered };
     }
@@ -8605,6 +8654,49 @@ export class CodeGenerator {
       wrapped.push(call);
     }
     return { wrapped, ordered };
+  }
+
+  /**
+   * Whether an input `call` leaves out has a default (lower-input-defaults.ts)
+   * that reads what an argument writes, or writes what one may read: the
+   * defaults are then evaluated after every argument.
+   */
+  private argumentsMeetDefaults(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): boolean {
+    if (call.arguments.every((a) => this.isConstantExpression(a.value))) {
+      return false;
+    }
+    const given = this.boundParameters(call);
+    if (given === undefined) return false;
+    const names = new Set([...given.values()].map((p) => p.name));
+    let reads = false;
+    let writes = false;
+    const varBlocks =
+      this.calleeVarBlocks(call) ??
+      (call.kind === "FunctionCallExpression"
+        ? this.libraryFunctionDeclaration(call.functionName)?.varBlocks
+        : undefined);
+    for (const block of varBlocks ?? []) {
+      if (block.blockType !== "VAR_INPUT") continue;
+      for (const { names: inputs, initialValue: value } of block.declarations) {
+        if (
+          value?.kind !== "FunctionCallExpression" ||
+          !isInputDefaultFunction(value.functionName) ||
+          inputs.every((n) => names.has(n.toUpperCase()))
+        ) {
+          continue;
+        }
+        const effects = this.calleeEffects(value);
+        reads ||= effects.reads;
+        writes ||= effects.writes;
+      }
+    }
+    if (writes || !reads) return writes;
+    return call.arguments.some((a) => {
+      const effects = this.valueEffects(a.value);
+      return effects.writes || effects.bound.size > 0;
+    });
   }
 
   /**
@@ -9613,8 +9705,12 @@ export class CodeGenerator {
     const intoInstance = (upper: string): boolean =>
       memberNames.has(upper) ||
       (members.length > 0 && (upper === "THIS" || upper === "SUPER"));
-    for (const stmt of func.body) {
-      walkAST(stmt, (n) => {
+    // A local's initial value and an omitted input's default run at the call
+    const initialValues = func.varBlocks
+      .filter((b) => /^VAR(_TEMP|_INPUT)?$/.test(b.blockType))
+      .flatMap((b) => b.declarations.flatMap((d) => d.initialValue ?? []));
+    for (const root of [...initialValues, ...func.body]) {
+      walkAST(root, (n) => {
         if (
           n.kind === "AssignmentStatement" ||
           n.kind === "RefAssignStatement"
@@ -9672,7 +9768,9 @@ export class CodeGenerator {
   /** The parameter each argument of `call` binds (named, or positional in declaration order); undefined when the callee's parameters are unknown. */
   private boundParameters(
     call: FunctionCallExpression | MethodCallExpression,
-  ): Map<Argument, { blockType: string; type: TypeReference }> | undefined {
+  ):
+    | Map<Argument, { name: string; blockType: string; type: TypeReference }>
+    | undefined {
     const varBlocks =
       this.calleeVarBlocks(call) ??
       (call.kind === "FunctionCallExpression"
@@ -9709,7 +9807,10 @@ export class CodeGenerator {
     );
     const free = params.filter((p) => !claimed.has(p.name));
     let positional = 0;
-    const out = new Map<Argument, { blockType: string; type: TypeReference }>();
+    const out = new Map<
+      Argument,
+      { name: string; blockType: string; type: TypeReference }
+    >();
     for (const arg of call.arguments) {
       const p =
         arg.name !== undefined
@@ -9825,6 +9926,7 @@ export class CodeGenerator {
         last = i;
       }
     });
+    if (this.defaultsAfterArguments.has(call)) last = call.arguments.length;
     // A copy-in of its own reads the variable: after every argument
     const wrapped = this.globalInOutCallWraps.has(call);
     const early = wrapped
@@ -9845,15 +9947,24 @@ export class CodeGenerator {
         );
     if (early.length === 0 && earlyBound.length === 0) return generate();
     const n = this.tempVarCounter++;
+    const types = this.boundParameters(call);
     const decls = call.arguments.flatMap((a, i) => {
       const name = `__sqa${n}_${i}`;
       if (early.includes(a)) {
         const code = this.generateExpression(a.value);
         this.argumentSnapshots.set(a.value, name);
         // An ARRAY result an ARRAY[*] input views: a writable copy it refers to
-        return this.isViewedResult(a)
-          ? [`auto ${name} = ${code};`]
-          : [`const auto ${name} = strucpp::iec_snapshot(${code});`];
+        if (this.isViewedResult(a)) return [`auto ${name} = ${code};`];
+        const type = types?.get(a)?.type;
+        // A block an INTERFACE input refers to: the block itself, not a copy
+        if (type !== undefined && this.isBlockAsInterface(a.value, type)) {
+          return [`auto&& ${name} = ${code};`];
+        }
+        // An ARRAY literal has no C++ type of its own
+        if (type !== undefined && a.value.kind === "ArrayLiteralExpression") {
+          return [`const ${this.typeInBody(type)} ${name} = ${code};`];
+        }
+        return [`const auto ${name} = strucpp::iec_snapshot(${code});`];
       }
       if (earlyBound.includes(a)) {
         const code = this.generateExpression(a.value);
@@ -9867,6 +9978,44 @@ export class CodeGenerator {
       this.argumentSnapshots.delete(a.value);
     }
     return `[&]{ ${decls.join(" ")} return ${body}; }()`;
+  }
+
+  /**
+   * Whether `value`, given to an input of INTERFACE `type`, is a block and not
+   * an interface value: a copy of a block is never what the input refers to.
+   */
+  private isBlockAsInterface(value: Expression, type: TypeReference): boolean {
+    if (
+      !this.isInterfaceType(type.name) ||
+      (type.referenceKind ?? "none") !== "none" ||
+      type.arrayDimensions !== undefined
+    ) {
+      return false;
+    }
+    let object = value;
+    while (object.kind === "ParenthesizedExpression") {
+      object = object.expression;
+    }
+    const given = this.methodCallOwnerType(object);
+    return given === undefined || !this.isInterfaceType(given);
+  }
+
+  /** The C++ type of `type` inside a body, whose variables may hide its names. */
+  private typeInBody(type: TypeReference): string {
+    const saved = this.hiddenTypeNames;
+    const names = new Set([...saved, ...this.currentScopeVarTypes.keys()]);
+    const own = this.currentFBName ?? this.currentProgramName;
+    for (const block of this.memberBlocks(own)) {
+      for (const d of block.declarations) {
+        for (const n of d.names) names.add(n.toUpperCase());
+      }
+    }
+    this.hiddenTypeNames = names;
+    try {
+      return this.mapTypeRefToCpp(type);
+    } finally {
+      this.hiddenTypeNames = saved;
+    }
   }
 
   /** Whether binding argument `a` by reference evaluates an index or dereference that reads state. */
@@ -18231,6 +18380,9 @@ export class CodeGenerator {
   ): T {
     const stripped: T = { ...call, arguments: filteredArgs };
     if (this.sequencedCalls.has(call)) this.sequencedCalls.add(stripped);
+    if (this.defaultsAfterArguments.has(call)) {
+      this.defaultsAfterArguments.add(stripped);
+    }
     return stripped;
   }
 

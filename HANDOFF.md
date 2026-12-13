@@ -11,11 +11,32 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 143 (#467), before it `eb9f7148` (items 135, 136 and 138, #466). Full local run of
-  2026-12-13 on it: 776 files and 11,063 tests passed, 1 skipped, coverage 94.97 %;
+- **`development`:** last code change S21 item 144 (#468), before it `978edf85` (item 143, #467). Full local run of
+  2026-12-13 on it: 777 files and 11,103 tests passed, 1 skipped, coverage 94.98 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
 - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; 144 next (a silent wrong value), then 139.**
+  toolkit's docs/fork-followups.md "S21"; paused after item 144 (user, 2026-12-13): do not start 139,
+  the next one, until the user says so.**
+  - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
+    evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
+    value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
+    `gs.n`, `CA[1]`, a STRUCT or ARRAY value, `E#E1`): 0 for a METHOD, "missing required input" for a FUNCTION.
+    `lowerInputDefaults` (`src/semantic/lower-input-defaults.ts`, called first in `generateCode`, `index.ts`) makes each default that
+    names something a FUNCTION `__DEF_<library>__<POU>__<input>`, and the input's default a call to it; the manifest records that
+    call. Constants and VAR_EXTERNALs of the POU and its block are copied into it,
+    each looked up where it is declared, renamed when one name has two meanings. Defaults run after the arguments given where the two
+    meet (`argumentsMeetDefaults`, `codegen.ts`); `walkBodyEffects` now counts a local's initial value. Its prototype is emitted next to the POU
+    (`emitInputDefaultPrototypes`, `codegen.ts`), for globals' initial values. Archives need a rebuild to pass their defaults on.
+    Left: a default that reads the instance or another input is still evaluated at the call (a library compile warns; a library
+    FUNCTION's is then required), and two omitted defaults that both change a global run in g++'s order. Tests
+    `tests/integration/input-default-scope-e2e.test.ts` (40). The completion change in `vscode-extension/` is not tested (no
+    `node_modules` there).
+  - **Toolkit records (user, 2026-12-13): the toolkit repo is with another session; this one does not change it.** Its
+    fork-followups and roadmap stop at item 143. To be copied there: item 144 done; and for item 142, all older: a METHOD default that
+    reads its block or another input, left out by a program (g++, or the caller's variable of that name); two omitted defaults that
+    both change a global (g++'s order); a library global whose initial value calls a METHOD of another global of that library
+    ("'GK' was not declared"); an input typed with an alias of an INTERFACE, a REFERENCE TO property or a block result given to an INTERFACE input, and
+    2-D ARRAY literals as arguments (g++).
   - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
     library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
     the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`
@@ -43,7 +64,7 @@ This file is the summary; that file is the detail.
     orders by what must be complete and declares the rest. Also: a library STRUCT's REFERENCE TO field used further (`o.p.n`),
     and the manifest records an inline ARRAY global's bounds and element (`gb[1] := ADR(i)` was refused; an archive
     built before needs a rebuild for that, and for a library STRUCT that inherits a pointer to a later one: `collectInheritedReferences`, `library-chunks.ts`, see item 143). Tests `tests/integration/library-declaration-order-e2e.test.ts` (22, g++).
-    Older bugs its reviews found: item 143 (above), item 144 (a library METHOD default that calls a
+    Older bugs its reviews found: items 143 and 144 (above; 144: a library METHOD default that calls a
     FUNCTION is 0 when the program makes the call: the manifest does not record it) and item 142's list.
   - Item 141 merged (#465): TwinCAT's parameter names (`RESET`, `STR`…). `src/semantic/standard-parameter-names.ts` rewrites
     them to the IEC names before the symbol tables exist, only where nothing else has the block's name (a TYPE, PROGRAM,
