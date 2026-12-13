@@ -14,9 +14,46 @@ This file is the summary; that file is the detail.
 - **`development`:** last code change S21 item 144 (#468), before it `978edf85` (item 143, #467). Full local run of
   2026-12-13 on it: 777 files and 11,103 tests passed, 1 skipped, coverage 94.98 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; paused after item 144 (user, 2026-12-13): do not start 139,
-  the next one, until the user says so.**
+  - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 139 is the
+  next one.**
+  - **Item 139 (branch `fix/s21-shared-element-locks`): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
+    index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
+    first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
+    reads its index where it stands. (b) An index reaching a second lock through a PROPERTY getter (`ga[f.P]`) or a
+    REFERENCE TO member or variable (`ga[ls.r]`, `lr.arr[f.Q]`) was not recognized: `indexTakesOtherLock` and
+    `readsSharedGlobal` count both. (c)-(d) A FUNCTION output into
+    an element or bit of a shared global (`Out(o => ga[Tick()])`, `gbits[0].5`) read its index twice and, for a bit, stored
+    into a locked rvalue (lost): `InOutCopyArg.sharedElement` (and `once`) snapshots the index in `inOutCopy`, and the
+    copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
+    copies of the guarded call are deferred (`enDeferredCall`, `deferredCopyIns`) into its EN block; EN is evaluated
+    before the guarded call's output index, so a side-effecting EN written last orders differently from base. Tests
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). A first review found four
+    regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copies are not the
+    deferred kind, so `enDeferredCall` leaves an FB call out of the deferral); an indexed REFERENCE TO element used as an output, in-out or
+    ADR in assignment form lost its lvalue (assignment values' written arguments are hoisted again, `callWrittenArgs`, except
+    copies of an EN call); a type-converted VAR_IN_OUT `UseL(io := ga[Bump()])` reran the index on copy-out (the VAR_IN_OUT copy
+    branch sets `sharedElement`; this also makes a scalar-reading index run once, where base ran it twice, and the value changes
+    from writing another element); and a write's index that only *seemed* to take a lock (`ga[Mark(ls.r)] := ReadN()`) was
+    hoisted ahead of the value (statement hoisting uses `indexTakesOtherLock(…, false)`; `compositeGlobalStore` snapshots such
+    an index at the store, after the value; a locked-reference or member target keeps the older hoist and order). A second
+    review found two more, fixed: an assignment's EN-guarded call hoisted its index outside the guard (the assignment now
+    passes its guarded call), and an FB instance's EN call did too (FB calls are guard-excluded again, `enDeferredCall` keeps
+    their copies out of the deferral). A third review found one regression, fixed, and a fourth found the first fix too broad, corrected: an
+    FB in-out bound to an indexed reference element (`fa(io := lr.arr[gb[0]])`) failed g++; `callWrittenArgs` now resolves an
+    FB instance's VAR_IN_OUT names (`fbInOutNames`, from this unit or a library) through named or positional arguments
+    (`fbPositionalParams`), so only in-out arguments count as written and an FB input's index stays where it stands. Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
+    (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree; EN FALSE still runs an index of an output into a
+    local or member reference (`o => lr.arr[gb[0]]`) and of an FB VAR_IN_OUT binding (`fa(io := gq[gb[Tick()]]^)`), in
+    every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
+    again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
+    extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
+  - **Item 131 (not started): the user's remaining XAE measurements (TwinCAT 3.1.4026, 64-bit, 2026-12-13)**:
+    USINT 10/1, UINT 11/2, UDINT 12/4, ULINT 13/8, LDATE 46/8, LDATE_AND_TIME 47/8, LTIME_OF_DAY 48/8
+    (TypeClass/diSize); a VAR_IN_OUT (INT or STRUCT) given to ANY is TYPE_REFERENCE 23 with the target's diSize and
+    pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
+    THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
+    So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
