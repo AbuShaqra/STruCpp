@@ -61,8 +61,11 @@ This file is the summary; that file is the detail.
     visited; test variables never got a type default. Fixed: an explicit list on a named ARRAY type with its own default is
     completed with the element default (`completePartial`), `completeStructInitializers` completes array fields of STRUCT and
     FUNCTION_BLOCK initializers, and `applyTestTypeDefaults` (called from `generateTestMain`) gives a test file's SETUP and
-    TEST variables their type default and completes their lists. Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
-    (3, g++ and a test-file run). Left: no broad run or review yet.
+TEST variables their type default and completes their lists. Its review found the test defaults ran after the POU
+    rename (a type emitted as `EQ_`/`LT_` was missed), arrays of STRUCT initializers were not descended, and a test array of an
+    element-default type was not filled; fixed (`applyTestTypeDefaults` before the rename, `completeValueInitializer`). Tests
+    `tests/integration/s21-item-123-defaults-e2e.test.ts` (4, g++ and a test-file run). Left: a library STRUCT or
+    FUNCTION_BLOCK initializer's array fields are not completed (both trees; the item's cases are the unit's own types).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".

@@ -240,17 +240,54 @@ function completeStructInitializers(
     if (node.kind !== "VarDeclaration") return;
     const decl = node as VarDeclaration;
     if (
-      decl.initialValue?.kind === "StructInitializerExpression" &&
+      decl.initialValue !== undefined &&
       (decl.type.referenceKind ?? "none") === "none"
     ) {
-      completeStructInitializer(
-        decl.initialValue,
-        decl.type.name,
-        unit,
-        shapes,
-      );
+      completeValueInitializer(decl.initialValue, decl.type, unit, shapes);
     }
   });
+}
+
+/** The type a value of `type` has, as the completion needs it. */
+interface ValueType {
+  name: string;
+  elementTypeName?: string;
+  arrayDimensions?: unknown;
+}
+
+/**
+ * Complete the lists in `value` of type `type`: array element defaults, and
+ * the array fields of STRUCT initializers, also inside arrays of STRUCTs.
+ */
+function completeValueInitializer(
+  value: Expression,
+  type: ValueType,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+): void {
+  if (value.kind === "StructInitializerExpression") {
+    completeStructInitializer(value, type.name, unit, shapes);
+    return;
+  }
+  if (value.kind !== "ArrayLiteralExpression") return;
+  const element: ValueType | undefined =
+    type.arrayDimensions !== undefined
+      ? type.elementTypeName === undefined
+        ? undefined
+        : { name: type.elementTypeName }
+      : (() => {
+          const shape = namedArrayShape(type.name, shapes);
+          return shape === undefined ? undefined : { name: shape.element };
+        })();
+  if (element === undefined) return;
+  for (const e of value.elements) {
+    if (
+      e.kind === "StructInitializerExpression" ||
+      e.kind === "ArrayLiteralExpression"
+    ) {
+      completeValueInitializer(e, element, unit, shapes);
+    }
+  }
 }
 
 /** The array fields of one STRUCT initializer, completed with their elements' defaults. */
@@ -344,7 +381,14 @@ export function applyTestTypeDefaults(
           shapes.defaults,
           shapes.aliasTargets,
         );
-        if (def !== undefined) decl.initialValue = def;
+        const fill =
+          def === undefined ? declArrayShape(decl, shapes) : undefined;
+        if (def !== undefined) {
+          decl.initialValue = def;
+        } else if (fill !== undefined) {
+          const value = arrayFill(fill, shapes, decl.sourceSpan);
+          if (value !== undefined) decl.initialValue = value;
+        }
       }
       const shape =
         declArrayShape(decl, shapes) ??
@@ -357,13 +401,8 @@ export function applyTestTypeDefaults(
       ) {
         completePartial(decl.initialValue, shape, shapes);
       }
-      if (decl.initialValue?.kind === "StructInitializerExpression") {
-        completeStructInitializer(
-          decl.initialValue,
-          decl.type.name,
-          unit,
-          shapes,
-        );
+      if (decl.initialValue !== undefined) {
+        completeValueInitializer(decl.initialValue, decl.type, unit, shapes);
       }
     }
   }

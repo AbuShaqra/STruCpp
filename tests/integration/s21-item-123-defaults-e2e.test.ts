@@ -53,6 +53,20 @@ r[0] := fb.m();
 END_PROGRAM
 `;
 
+const ARRAY_OF_STRUCTS = `TYPE D : INT := 7; END_TYPE
+TYPE P : STRUCT x : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+TYPE PA : ARRAY[0..1] OF P := [(x := [3]), (x := [5])]; END_TYPE
+PROGRAM Main
+VAR
+  b : ARRAY[0..1] OF P := [(x := [1]), (x := [2])];
+  a : PA;
+  r : ARRAY[0..7] OF D;
+END_VAR
+r[0] := b[0].x[0]; r[1] := b[0].x[1]; r[2] := b[1].x[0]; r[3] := b[1].x[1];
+r[4] := a[0].x[0]; r[5] := a[0].x[1]; r[6] := a[1].x[0]; r[7] := a[1].x[1];
+END_PROGRAM
+`;
+
 const TEST_ST = `TEST 'a typed variable starts at its type default'
   VAR d1 : D; END_VAR
   ASSERT_EQ(d1, 7);
@@ -63,10 +77,19 @@ TEST 'a struct initializer partial list in a test'
   ASSERT_EQ(s.f[1], 7);
   ASSERT_EQ(s.f[2], 7);
 END_TEST
+TEST 'an array variable takes its element defaults'
+  VAR a : ARRAY[0..2] OF D; b : AD2; c : T2 := [6]; END_VAR
+  ASSERT_EQ(a[0], 7);
+  ASSERT_EQ(b[1], 7);
+  ASSERT_EQ(c[0], 6);
+  ASSERT_EQ(c[1], 7);
+END_TEST
 `;
 
 const TEST_SOURCE = `TYPE D : INT := 7; END_TYPE
 TYPE H : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
+TYPE AD2 : ARRAY[0..2] OF D; END_TYPE
+TYPE T2 : ARRAY[0..2] OF D := [1, 2, 3]; END_TYPE
 PROGRAM P
 VAR x : INT; END_VAR
 END_PROGRAM
@@ -109,6 +132,29 @@ int main() {
       expect(run(TYPE_DEFAULTS, 9, "s21_123_arrays")).toBe("4 7 7 5 7 7 6 7 7");
     });
 
+    it("completes an array of STRUCT initializers and its type default", () => {
+      const r = compile(ARRAY_OF_STRUCTS, { headerFileName: "generated.hpp" });
+      expect(r.errors).toEqual([]);
+      const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    for (int i = 0; i < 8; ++i) std::cout << (i ? " " : "") << +(p.R[i]);
+    std::cout << std::endl;
+    return 0;
+}
+`;
+      const out = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode!,
+        cppCode: r.cppCode!,
+        testName: "s21_123_struct_arrays",
+        mainCode: main,
+      }).trim();
+      expect(out).toBe("1 7 2 7 3 7 5 7");
+    });
+
     it("completes a partial list in a FUNCTION_BLOCK initializer", () => {
       expect(run(FB_INITIALIZER, 1, "s21_123_fb")).toBe("477");
     });
@@ -120,7 +166,7 @@ int main() {
         testFileName: "s21-123.st",
         isTestBuild: true,
       });
-      expect(out.stdout).toContain("2 tests, 2 passed, 0 failed");
+      expect(out.stdout).toContain("3 tests, 3 passed, 0 failed");
     });
   },
 );

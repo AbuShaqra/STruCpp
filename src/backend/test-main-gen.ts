@@ -216,8 +216,9 @@ function emitTestMain(
   const lines: string[] = [];
   // Test code names POUs as the program declares them in ST.
   if (options.ast) {
-    renamePouReferencesInTests(options.ast, testFiles);
+    // Before the POU renames: the defaults are keyed by the program's own names
     applyTestTypeDefaults(options.ast, testFiles);
+    renamePouReferencesInTests(options.ast, testFiles);
   }
   const testCodegen = new TestCodeGenerator(
     options.pous,
