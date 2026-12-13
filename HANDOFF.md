@@ -66,8 +66,11 @@ TEST variables their type default and completes their lists. Its review found th
     element-default type was not filled; fixed (`applyTestTypeDefaults` before the rename, `completeValueInitializer`). A second review found renamed unit types
     (`SEL_`, `EQ_`) still missed in test struct/FB initializers and nested arrays of structs not descended: the shapes are
     aliased under the C++ names (`declaredPouNames`), a test's declared type name resolves to the unit's, and
-    `completeArrayValue` descends array elements and rows. Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
-    (5, g++ and a test-file run). Left: a library STRUCT or
+    `completeArrayValue` descends array elements and rows. A third review found inline arrays of POINTER/REF_TO elements took the pointee's default as padding (they
+    get none now), a named ARRAY of a renamed struct in a test was not resolved (the element name maps to the unit's), a
+    rank-3 row-nested list was not descended (rank-aware descent, `completeArrayShape`), and a test STRUCT field of a renamed
+    library ARRAY type missed (aliases for library names too). Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
+    (7, g++ and test-file runs). Left: a library STRUCT or
     FUNCTION_BLOCK initializer's array fields are not completed (both trees; the item's cases are the unit's own types).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took

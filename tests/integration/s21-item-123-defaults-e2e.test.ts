@@ -108,9 +108,13 @@ TEST 'renamed unit types keep their defaults'
   ASSERT_EQ(s.f[2], 7);
 END_TEST
 TEST 'arrays and nested arrays of struct initializers'
-  VAR a : ARRAY[0..1] OF EQ := [(f := [4]), (f := [5])]; END_VAR
+  VAR a : ARRAY[0..1] OF EQ := [(f := [4]), (f := [5])]; p : PA := [(f := [1]), (f := [2])];
+      b : ARRAY[0..1, 0..1] OF EQ := [[(f := [3]), (f := [4])], [(f := [5]), (f := [6])]]; END_VAR
   ASSERT_EQ(a[0].f[1], 7);
   ASSERT_EQ(a[1].f[2], 7);
+  ASSERT_EQ(p[0].f[1], 7);
+  ASSERT_EQ(b[0,0].f[1], 7);
+  ASSERT_EQ(b[1,1].f[2], 7);
 END_TEST
 `;
 
@@ -119,6 +123,7 @@ TYPE H : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
 TYPE AD2 : ARRAY[0..2] OF D; END_TYPE
 TYPE T2 : ARRAY[0..2] OF D := [1, 2, 3]; END_TYPE
 TYPE EQ : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
+TYPE PA : ARRAY[0..1] OF EQ; END_TYPE
 FUNCTION_BLOCK SEL
 VAR_INPUT x : ARRAY[0..2] OF D; END_VAR
 METHOD m : INT
@@ -211,6 +216,40 @@ int main() {
         mainCode: main,
       }).trim();
       expect(out).toBe("1 7 2 7 3 7 4 7 5 7 6 7 7 7 8 7");
+    });
+
+    it("leaves a pointer array's untouched elements null", () => {
+      const source = `TYPE D : INT := 7; END_TYPE
+VAR_GLOBAL g : D := 3; END_VAR
+PROGRAM Main
+VAR
+  p : ARRAY[0..1] OF POINTER TO D := [ADR(g)];
+  q : ARRAY[0..1] OF POINTER TO D;
+  r : ARRAY[0..1] OF INT;
+END_VAR
+q[0] := p[0];
+IF p[1] = 0 THEN r[0] := 1; ELSE r[0] := 2; END_IF
+IF q[0] = 0 THEN r[1] := 1; ELSE r[1] := 2; END_IF
+END_PROGRAM
+`;
+      expect(run(source, 2, "s21_123_pointer_array")).toBe("1 2");
+    });
+
+    it("completes rank-3 row-nested arrays of struct initializers", () => {
+      const source = `TYPE D : INT := 7; END_TYPE
+TYPE P : STRUCT x : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+PROGRAM Main
+VAR
+  m : ARRAY[0..1, 0..1, 0..1] OF P :=
+    [[[(x := [1]), (x := [2])], [(x := [3]), (x := [4])]],
+     [[(x := [5]), (x := [6])], [(x := [7]), (x := [8])]]];
+  r : ARRAY[0..7] OF D;
+END_VAR
+r[0] := m[0,0,0].x[1]; r[1] := m[0,0,1].x[1]; r[2] := m[0,1,0].x[1]; r[3] := m[0,1,1].x[1];
+r[4] := m[1,0,0].x[1]; r[5] := m[1,0,1].x[1]; r[6] := m[1,1,0].x[1]; r[7] := m[1,1,1].x[1];
+END_PROGRAM
+`;
+      expect(run(source, 8, "s21_123_rank3")).toBe("7 7 7 7 7 7 7 7");
     });
 
     it("completes a partial list in a FUNCTION_BLOCK initializer", () => {
