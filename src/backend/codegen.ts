@@ -13032,17 +13032,9 @@ export class CodeGenerator {
           : undefined;
       const inouts =
         fbType === undefined ? undefined : this.fbInOutNames(fbType);
-      const claimed = new Set(
-        call.arguments
-          .filter((a) => a.name !== undefined)
-          .map((a) => a.name!.toUpperCase()),
-      );
-      const free =
-        fbType === undefined
-          ? []
-          : (this.fbPositionalParams(fbType) ?? []).filter(
-              (p) => !claimed.has(p.toUpperCase()),
-            );
+      const params =
+        fbType === undefined ? [] : this.fbPositionalParams(fbType);
+      const free = params ?? [];
       let positional = 0;
       for (const a of call.arguments) {
         const param =
@@ -13059,18 +13051,19 @@ export class CodeGenerator {
 
   /** The upper-case VAR_IN_OUT names of FB type `fbTypeName`, in this unit or a library. */
   private fbInOutNames(fbTypeName: string): Set<string> {
-    const upper = fbTypeName.toUpperCase();
-    const library = this.fbInoutParams.get(upper);
-    if (library !== undefined) return library;
     const names = new Set<string>();
     const seen = new Set<string>();
-    let current: string | undefined = upper;
+    let current: string | undefined = fbTypeName.toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === current,
       );
-      if (fb === undefined) break;
+      if (fb === undefined) {
+        // A base from a library: its own and inherited in-outs
+        for (const n of this.fbInoutParams.get(current) ?? []) names.add(n);
+        break;
+      }
       for (const block of fb.varBlocks) {
         if (block.blockType !== "VAR_IN_OUT") continue;
         for (const d of block.declarations) {
