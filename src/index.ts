@@ -561,6 +561,14 @@ function shakeLibraryChunks(
       case "FunctionCallExpression": {
         const fc = node as FunctionCallExpression;
         referencedNames.add(fc.functionName.toUpperCase());
+        // ADR(x) reads x's storage, also a name that is an enum member
+        const operand = fc.arguments[0]?.value;
+        if (
+          fc.functionName.toUpperCase() === "ADR" &&
+          operand?.kind === "VariableExpression"
+        ) {
+          variableNames.add(operand.name.toUpperCase());
+        }
         break;
       }
       case "VariableExpression": {
@@ -582,7 +590,7 @@ function shakeLibraryChunks(
           variableNames.add(ve.name.toUpperCase());
         }
         // `SIZEOF(T)` of a library type needs its class
-        if (ve.namesType === true) referencedNames.add(ve.name.toUpperCase());
+        if (ve.namesType === true) typeNames.add(ve.name.toUpperCase());
         break;
       }
       case "TypeReference": {

@@ -593,10 +593,29 @@ function computeChunkDeps(
     if (t.definition.kind !== "EnumDefinition") continue;
     for (const m of t.definition.members) enumMembers.add(m.name.toUpperCase());
   }
+  // A name this library declares shadows a dependency's enum member
+  const ownDeclared = new Set<string>();
+  for (const d of [
+    ...ast.types,
+    ...ast.functionBlocks,
+    ...ast.functions,
+    ...ast.interfaces,
+    ...ast.programs,
+  ]) {
+    ownDeclared.add(d.name.toUpperCase());
+  }
+  for (const b of ast.globalVarBlocks) {
+    for (const d of b.declarations) {
+      for (const n of d.names) ownDeclared.add(n.toUpperCase());
+    }
+  }
   for (const d of dependencies) {
     for (const t of d.manifest.types) {
       if (t.kind !== "enum") continue;
-      for (const m of t.members ?? []) enumMembers.add(m.name.toUpperCase());
+      for (const m of t.members ?? []) {
+        const upper = m.name.toUpperCase();
+        if (!ownDeclared.has(upper)) enumMembers.add(upper);
+      }
     }
   }
 

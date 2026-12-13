@@ -213,6 +213,69 @@ END_FUNCTION`,
     ).toContainEqual({ library: "lgs", name: "G" });
   });
 
+  it("keeps a library's own global a dependency's enum member shadows", () => {
+    const e = library("le2", "TYPE E : (Off, G); END_TYPE");
+    const lib = compileStlib(
+      [
+        {
+          source: `VAR_GLOBAL G : INT := 5; END_VAR
+FUNCTION FC : INT
+VAR x : INT; END_VAR
+x := G;
+FC := x;
+END_FUNCTION`,
+          fileName: "lc3.st",
+        },
+      ],
+      {
+        name: "lc3",
+        version: "1.0.0",
+        namespace: "lc3",
+        dependencies: [e],
+      },
+    );
+    expect(lib.errors).toEqual([]);
+    expect(
+      lib.archive?.chunks?.find((c) => c.name === "FC")?.deps,
+    ).toContainEqual({ library: "lc3", name: "G" });
+  });
+
+  it("keeps a global an ADR reads when an enum member shares its name", () => {
+    const e = library("le3", "TYPE E : (Off, Float); END_TYPE");
+    const g = library("lgi3", "VAR_GLOBAL Float : INT := 7; END_VAR");
+    const r = compile(
+      `PROGRAM MAIN
+VAR p : POINTER TO INT; END_VAR
+p := ADR(Float);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [e, g] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toMatch(/FLOAT/);
+  });
+
+  it("seeds SIZEOF through the type when a global shares its name", () => {
+    const e = library("le4", "TYPE E : (Off, Float); END_TYPE");
+    const g = library("lgi4", "VAR_GLOBAL Float : INT := 3; END_VAR");
+    const t = library("lt4", "TYPE FLOAT : LREAL; END_TYPE");
+    const r = compile(
+      `PROGRAM MAIN
+VAR n : ULINT; END_VAR
+n := SIZEOF(FLOAT);
+END_PROGRAM
+`,
+      {
+        headerFileName: "generated.hpp",
+        libraries: [e, g, t],
+        features: ["library_namespaces"],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("using FLOAT");
+    expect(r.cppCode).toContain("iec_size_of_type");
+  });
+
   it("keeps a library FUNCTION of the name hiding the type", () => {
     const fn = library("lf", "FUNCTION FX : INT\nFX := 7;\nEND_FUNCTION");
     const type = library("lt", "TYPE FX : INT; END_TYPE");
