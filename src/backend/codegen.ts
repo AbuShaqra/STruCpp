@@ -13024,8 +13024,14 @@ export class CodeGenerator {
       }
       const call = node as FunctionCallExpression | MethodCallExpression;
       const passing = this.argumentPassing(call);
+      // An FB instance's parameters are unknown here: any of them may be an
+      // in-out, whose binding needs its index hoisted
+      const fbCall =
+        call.kind === "FunctionCallExpression" &&
+        this.getFBInvocationType(call.functionName, call.instance) !==
+          undefined;
       for (const a of call.arguments) {
-        if (!(a.isOutput || passing?.get(a) === false)) continue;
+        if (!(fbCall || a.isOutput || passing?.get(a) === false)) continue;
         if (call === enCall && this.isCopiedArgument(a)) continue;
         out.push(a.value);
       }

@@ -577,6 +577,44 @@ int main() {
       }
     });
 
+    it("binds an FB in-out to an indexed reference element", () => {
+      const out = build(
+        `FUNCTION_BLOCK FBIO
+VAR_IN_OUT io : DINT; END_VAR
+io := io + 5;
+END_FUNCTION_BLOCK
+TYPE ST2 : STRUCT arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL gst : ST2 := (arr := [4, 5, 6]); gb : ARRAY[0..2] OF DINT := [2, 0, 0]; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL gst : ST2; gb : ARRAY[0..2] OF DINT; END_VAR
+VAR fa : FBIO; lr : REFERENCE TO ST2; END_VAR
+lr REF= gst;
+fa(io := lr.arr[gb[0]]);
+END_PROGRAM
+`,
+        "fbinoutref",
+        false,
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g_config;
+int main() {
+    g_config.P.run();
+    std::printf("%d %d %d\\n", (int)strucpp::GST.value.ARR[0],
+        (int)strucpp::GST.value.ARR[1], (int)strucpp::GST.value.ARR[2]);
+    return 0;
+}
+`,
+      );
+      // gb[0] is 2: the in-out adds 5 to arr[2]
+      expect(out).toBe("4 5 11");
+    });
+
     it("does not nest locks between two tasks taking them in opposite orders", () => {
       const src = `${FG_LS}
 CONFIGURATION Cfg

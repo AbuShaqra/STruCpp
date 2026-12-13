@@ -28,7 +28,7 @@ This file is the summary; that file is the detail.
     copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
     copies of the guarded call are deferred (`enGuardedCall`, `deferredCopyIns`) into its EN block. Tests
     Tests
-    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (16, g++ and STRUCPP_THREADED). Its review found four
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). Its review found four
     regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copy-outs are not the
     deferred kind, so `enGuardedCall` leaves FB instances alone); an indexed REFERENCE TO element used as an output, in-out or
     ADR in assignment form lost its lvalue (assignment values' written arguments are hoisted again, `callWrittenArgs`, except
@@ -39,8 +39,12 @@ This file is the summary; that file is the detail.
     an index at the store, after the value; a locked-reference or member target keeps the older hoist and order). A second
     review found two more, fixed: an assignment's EN-guarded call hoisted its index outside the guard (the assignment now
     passes its guarded call), and an FB instance's EN call did too (FB calls are guard-excluded again, `enDeferredCall` keeps
-    their copies out of the deferral). Older and not fixed: an output into an indexed REFERENCE TO element in a compound
-    statement's condition (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree.
+    their copies out of the deferral). A third review found one regression, fixed: an FB in-out bound to an indexed reference
+    element (`fa(io := lr.arr[gb[0]])`) failed g++ (an FB instance's arguments now count as written, so the index is
+    hoisted). Older and not fixed: an output into an indexed REFERENCE TO element in a compound statement's condition
+    (`IF OutD(o => lr.arr[Tick()]) = 7 THEN`) fails g++, in every tree; EN FALSE still runs an index of an output into a
+    local or member reference (`o => lr.arr[gb[0]]`) and of an FB VAR_IN_OUT binding (`fa(io := gq[gb[Tick()]]^)`), in
+    every tree too.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
