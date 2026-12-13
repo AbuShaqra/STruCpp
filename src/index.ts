@@ -489,6 +489,12 @@ function shakeLibraryChunks(
   // Per-library chunk-name lookup so the dep BFS can resolve chunks
   // it already named when the consumer didn't reference them directly.
   const chunkByKey = new Map<string, { library: string; chunk: string }>();
+  // A name used as a TYPE may be a library's enum value elsewhere: the type's
+  // own chunk is the one a type reference needs
+  const typeIndex = new Map<
+    string,
+    { library: string; chunk: string; kind: LibraryChunk["kind"] }
+  >();
 
   for (const archive of archives) {
     const libName = archive.manifest.name;
@@ -500,6 +506,12 @@ function shakeLibraryChunks(
           ...entry,
           kind: chunk.kind,
         });
+      }
+      if (
+        (chunk.kind === "type" || chunk.kind === "functionBlock") &&
+        !typeIndex.has(chunk.name.toUpperCase())
+      ) {
+        typeIndex.set(chunk.name.toUpperCase(), { ...entry, kind: chunk.kind });
       }
       chunkByKey.set(`${libName}:${chunk.name}`, entry);
     }
@@ -519,6 +531,11 @@ function shakeLibraryChunks(
       if (target?.library === libName && !symbolIndex.has(upper)) {
         symbolIndex.set(upper, target);
       }
+      const typeKind =
+        target?.kind === "type" || target?.kind === "functionBlock";
+      if (typeKind && target?.library === libName && !typeIndex.has(upper)) {
+        typeIndex.set(upper, target);
+      }
     }
   }
 
@@ -527,6 +544,18 @@ function shakeLibraryChunks(
   // Names read as variables: they seed only a global or a type, never a
   // function or block that merely shares a local's or parameter's name.
   const variableNames = new Set<string>();
+  // Names used as a type: they seed the chunk declaring the type, even when
+  // another library declares a function, global or enum value of the name
+  const typeNames = new Set<string>();
+  // A library enumeration's members: a bare read of one is the enum's value,
+  // not another library's global of the name
+  const enumMembers = new Set<string>();
+  for (const archive of archives) {
+    for (const t of archive.manifest.types) {
+      if (t.kind !== "enum") continue;
+      for (const m of t.members ?? []) enumMembers.add(m.name.toUpperCase());
+    }
+  }
   walkAST(ast, (node: ASTNode): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
@@ -538,25 +567,38 @@ function shakeLibraryChunks(
         // Inline-global reads (e.g. `MATH.PI2`) show up as
         // VariableExpression with name="MATH".
         const ve = node as VariableExpression;
-        variableNames.add(ve.name.toUpperCase());
+        // A bare read of an enum member is the enum's value, not a global of
+        // the name; a field or index needs that global
+        const bare =
+          !ve.isDereference &&
+          ve.fieldAccess.length === 0 &&
+          ve.subscripts.length === 0 &&
+          (ve.accessChain?.length ?? 0) === 0;
+        if (
+          ve.libraryGlobal === true ||
+          !bare ||
+          !enumMembers.has(ve.name.toUpperCase())
+        ) {
+          variableNames.add(ve.name.toUpperCase());
+        }
         // `SIZEOF(T)` of a library type needs its class
-        if (ve.namesType === true) referencedNames.add(ve.name.toUpperCase());
+        if (ve.namesType === true) typeNames.add(ve.name.toUpperCase());
         break;
       }
       case "TypeReference": {
         const tr = node as TypeReference;
-        referencedNames.add(tr.name.toUpperCase());
+        typeNames.add(tr.name.toUpperCase());
         if (tr.elementTypeName) {
-          referencedNames.add(tr.elementTypeName.toUpperCase());
+          typeNames.add(tr.elementTypeName.toUpperCase());
         }
         break;
       }
       case "FunctionBlockDeclaration": {
         const fbd = node as FunctionBlockDeclaration;
-        if (fbd.extends) referencedNames.add(fbd.extends.toUpperCase());
+        if (fbd.extends) typeNames.add(fbd.extends.toUpperCase());
         if (fbd.implements) {
           for (const iface of fbd.implements) {
-            referencedNames.add(iface.toUpperCase());
+            typeNames.add(iface.toUpperCase());
           }
         }
         break;
@@ -565,7 +607,7 @@ function shakeLibraryChunks(
         const id = node as InterfaceDeclaration;
         if (id.extends) {
           for (const base of id.extends) {
-            referencedNames.add(base.toUpperCase());
+            typeNames.add(base.toUpperCase());
           }
         }
         break;
@@ -590,6 +632,15 @@ function shakeLibraryChunks(
       queue.push({ library: entry.library, chunk: entry.chunk });
     }
   };
+  for (const name of typeNames) {
+    const entry = shadowed.has(name) ? undefined : typeIndex.get(name);
+    if (entry === undefined) continue;
+    const key = `${entry.library}:${entry.chunk}`;
+    if (!reachable.has(key)) {
+      reachable.add(key);
+      queue.push({ library: entry.library, chunk: entry.chunk });
+    }
+  }
   for (const name of referencedNames) seed(name, false);
   for (const name of variableNames) seed(name, true);
   // A loaded library's global instances run their FB_init, used or not

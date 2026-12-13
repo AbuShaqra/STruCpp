@@ -616,6 +616,9 @@ export class Scope {
   /** Symbols registered by a library; a user declaration may replace them. */
   private librarySymbols: WeakSet<AnySymbol> = new WeakSet();
 
+  /** A type-like or value-like symbol whose name the other kind took first. */
+  private alternate: Map<string, AnySymbol> = new Map();
+
   constructor(
     public readonly name: string,
     public readonly parent?: Scope,
@@ -718,8 +721,40 @@ export class Scope {
    * @throws DuplicateSymbolError if symbol already exists in this scope
    */
   defineFromLibrary(symbol: AnySymbol): void {
+    const upper = symbol.name.toUpperCase();
+    const existing = this.symbols.get(upper);
+    // A library's TYPE and another library's value (an enum member) may share
+    // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
+    // the other is still found by kind (lookupTypeLike)
+    // Only an enumeration value and a type share a name (item 137): a
+    // FUNCTION or global of the name keeps hiding the type, as it did
+    if (
+      existing !== undefined &&
+      isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
+      (existing.kind === "enumValue" || symbol.kind === "enumValue") &&
+      !this.alternate.has(upper)
+    ) {
+      this.alternate.set(upper, symbol);
+      this.librarySymbols.add(symbol);
+      return;
+    }
     this.define(symbol);
     this.librarySymbols.add(symbol);
+  }
+
+  /** A TYPE, FUNCTION_BLOCK or PROGRAM of `name`, also one a same-named value hides. */
+  lookupTypeLike(name: string): AnySymbol | undefined {
+    const upper = name.toUpperCase();
+    const symbol = this.lookup(upper);
+    if (symbol !== undefined) {
+      if (isTypeLikeSymbol(symbol)) return symbol;
+      // A user declaration of the name hides every library symbol of it
+      if (!this.librarySymbols.has(symbol)) return undefined;
+    }
+    const alternate = this.alternate.get(upper);
+    return alternate !== undefined && isTypeLikeSymbol(alternate)
+      ? alternate
+      : undefined;
   }
 
   /** Define a library symbol in place of the one of its name. */
@@ -741,7 +776,10 @@ export class Scope {
    * Used by the analyzer when user code redefines a library-registered symbol.
    */
   defineOrReplace(symbol: AnySymbol): void {
-    this.symbols.set(symbol.name.toUpperCase(), symbol);
+    const upper = symbol.name.toUpperCase();
+    this.symbols.set(upper, symbol);
+    this.alternate.delete(upper);
+    this.librarySymbols.delete(symbol);
   }
 
   /**
@@ -788,7 +826,7 @@ export class Scope {
    * Get all symbols in this scope.
    */
   getAllSymbols(): AnySymbol[] {
-    return Array.from(this.symbols.values());
+    return [...this.symbols.values(), ...this.alternate.values()];
   }
 
   /**
@@ -1108,11 +1146,8 @@ export class SymbolTables {
    * Look up a type by name.
    */
   lookupType(name: string): TypeSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "type") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "type" ? symbol : undefined;
   }
 
   /**
@@ -1130,21 +1165,24 @@ export class SymbolTables {
    * Look up a function block by name.
    */
   lookupFunctionBlock(name: string): FunctionBlockSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "functionBlock") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "functionBlock" ? symbol : undefined;
   }
 
   /**
    * Look up a program by name.
    */
   lookupProgram(name: string): ProgramSymbol | undefined {
-    const symbol = this.globalScope.lookup(name);
-    if (symbol?.kind === "program") {
-      return symbol;
-    }
-    return undefined;
+    const symbol = this.globalScope.lookupTypeLike(name);
+    return symbol?.kind === "program" ? symbol : undefined;
   }
+}
+
+/** A symbol that names a type in a type position: a TYPE, FUNCTION_BLOCK or PROGRAM. */
+function isTypeLikeSymbol(symbol: AnySymbol): boolean {
+  return (
+    symbol.kind === "type" ||
+    symbol.kind === "functionBlock" ||
+    symbol.kind === "program"
+  );
 }
