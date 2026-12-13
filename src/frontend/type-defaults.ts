@@ -23,6 +23,9 @@
 
 import type {
   ArrayLiteralExpression,
+  StructDefinition,
+  StructInitializerExpression,
+  TestFile,
   CompilationUnit,
   Expression,
   FunctionDeclaration,
@@ -186,6 +189,18 @@ export function applyTypeDefaults(
     ) {
       const value = decl.initialValue;
       partial.push(() => completePartial(value, shape, shapes));
+    } else if (
+      plain &&
+      decl.initialValue?.kind === "ArrayLiteralExpression" &&
+      decl.type.arrayDimensions === undefined
+    ) {
+      // `v : T1 := [6]` where T1 is an ARRAY type with its own default: the
+      // list replaces that default, and the rest takes the element default
+      const named = namedArrayShape(decl.type.name, shapes);
+      const value = decl.initialValue;
+      if (named !== undefined) {
+        partial.push(() => completePartial(value, named, shapes));
+      }
     }
     if (decl.initialValue === undefined && plain) {
       const defaultValue =
@@ -212,6 +227,146 @@ const partialInitializers = new WeakMap<CompilationUnit, Array<() => void>>();
 export function completePartialInitializers(unit: CompilationUnit): void {
   for (const complete of partialInitializers.get(unit) ?? []) complete();
   partialInitializers.delete(unit);
+  const shapes = unitShapes.get(unit);
+  if (shapes !== undefined) completeStructInitializers(unit, shapes);
+}
+
+/** `[4]` as a STRUCT initializer's field (`(f := [4])`): the rest takes the element default. */
+function completeStructInitializers(
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+): void {
+  walkAST(unit, (node) => {
+    if (node.kind !== "VarDeclaration") return;
+    const decl = node as VarDeclaration;
+    if (
+      decl.initialValue?.kind === "StructInitializerExpression" &&
+      (decl.type.referenceKind ?? "none") === "none"
+    ) {
+      completeStructInitializer(
+        decl.initialValue,
+        decl.type.name,
+        unit,
+        shapes,
+      );
+    }
+  });
+}
+
+/** The array fields of one STRUCT initializer, completed with their elements' defaults. */
+function completeStructInitializer(
+  init: StructInitializerExpression,
+  typeName: string,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+): void {
+  const fields = memberFieldsOf(unit, typeName);
+  if (fields === undefined) return;
+  for (const el of init.elements) {
+    const field = fields.find((f) =>
+      f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
+    );
+    if (field === undefined) continue;
+    const value = el.value;
+    if (value.kind === "ArrayLiteralExpression") {
+      const shape =
+        typeArrayShape(field.type, shapes) ??
+        (field.type.arrayDimensions === undefined
+          ? namedArrayShape(field.type.name, shapes)
+          : undefined);
+      if (shape !== undefined) completePartial(value, shape, shapes);
+    } else if (value.kind === "StructInitializerExpression") {
+      completeStructInitializer(value, field.type.name, unit, shapes);
+    }
+  }
+}
+
+/** The members a STRUCT or FUNCTION_BLOCK type `name` declares, bases included. */
+function memberFieldsOf(
+  unit: CompilationUnit,
+  name: string,
+): VarDeclaration[] | undefined {
+  const struct = structDefinitionOf(unit, name);
+  if (struct !== undefined) return struct.fields;
+  const seen = new Set<string>();
+  const fields: VarDeclaration[] = [];
+  let current: string | undefined = name.toUpperCase();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const fb = unit.functionBlocks.find(
+      (f) => f.name.toUpperCase() === current,
+    );
+    if (fb === undefined) break;
+    for (const block of fb.varBlocks) fields.push(...block.declarations);
+    current = fb.extends?.toUpperCase();
+  }
+  return fields.length > 0 ? fields : undefined;
+}
+
+/** The STRUCT type `name` resolves to through aliases. */
+function structDefinitionOf(
+  unit: CompilationUnit,
+  name: string,
+): StructDefinition | undefined {
+  let current = name.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    const def = unit.types.find(
+      (t) => t.name.toUpperCase() === current,
+    )?.definition;
+    if (def?.kind === "StructDefinition") return def;
+    if (def?.kind !== "TypeReference") return undefined;
+    current = def.name.toUpperCase();
+  }
+  return undefined;
+}
+
+/**
+ * Defaults for a test file's SETUP and TEST variables, which are C++ locals:
+ * the type's default when none is written, and the element defaults of a
+ * partial ARRAY list. Runs once the program's unit has its shapes.
+ */
+export function applyTestTypeDefaults(
+  unit: CompilationUnit,
+  files: readonly TestFile[],
+): void {
+  const shapes = unitShapes.get(unit);
+  if (shapes === undefined) return;
+  const blocks = files.flatMap((file) => [
+    ...(file.setup?.varBlocks ?? []),
+    ...file.testCases.flatMap((test) => test.varBlocks),
+  ]);
+  for (const block of blocks) {
+    for (const decl of block.declarations) {
+      if ((decl.type.referenceKind ?? "none") !== "none") continue;
+      if (decl.initialValue === undefined) {
+        const def = resolveDefault(
+          decl.type.name,
+          shapes.defaults,
+          shapes.aliasTargets,
+        );
+        if (def !== undefined) decl.initialValue = def;
+      }
+      const shape =
+        declArrayShape(decl, shapes) ??
+        (decl.type.arrayDimensions === undefined
+          ? namedArrayShape(decl.type.name, shapes)
+          : undefined);
+      if (
+        shape !== undefined &&
+        decl.initialValue?.kind === "ArrayLiteralExpression"
+      ) {
+        completePartial(decl.initialValue, shape, shapes);
+      }
+      if (decl.initialValue?.kind === "StructInitializerExpression") {
+        completeStructInitializer(
+          decl.initialValue,
+          decl.type.name,
+          unit,
+          shapes,
+        );
+      }
+    }
+  }
 }
 
 /** The rows of each list completePartial flattened. */

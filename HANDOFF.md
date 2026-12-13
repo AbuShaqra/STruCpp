@@ -53,6 +53,16 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
+  - **Item 123 (branch `fix/defaults-in-arrays`, not merged): defaults lost in ARRAYs and test variables.** With
+    `D : INT := 7`: a partial list in a STRUCT or FUNCTION_BLOCK initializer (`h : H := (f := [4])`), a STRUCT field of an
+    ARRAY type with its own partial default, and `v : T1 := [6]` left the rest 0; a test file's variable without an
+    initializer was not initialised at all. The type defaults are copied onto declarations right after the AST is built and
+    completed later on the type's literal, while a STRUCT field held a folded copy and struct/FB initializers were never
+    visited; test variables never got a type default. Fixed: an explicit list on a named ARRAY type with its own default is
+    completed with the element default (`completePartial`), `completeStructInitializers` completes array fields of STRUCT and
+    FUNCTION_BLOCK initializers, and `applyTestTypeDefaults` (called from `generateTestMain`) gives a test file's SETUP and
+    TEST variables their type default and completes their lists. Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
+    (3, g++ and a test-file run). Left: no broad run or review yet.
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".

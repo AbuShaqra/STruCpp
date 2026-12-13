@@ -47,6 +47,7 @@ import type {
 import { translateIECString } from "./codegen-utils.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import { withYieldedFunctions } from "../library/yield-library.js";
+import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
 import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
 import type { StlibArchive } from "../library/library-manifest.js";
@@ -214,7 +215,10 @@ function emitTestMain(
 ): string {
   const lines: string[] = [];
   // Test code names POUs as the program declares them in ST.
-  if (options.ast) renamePouReferencesInTests(options.ast, testFiles);
+  if (options.ast) {
+    renamePouReferencesInTests(options.ast, testFiles);
+    applyTestTypeDefaults(options.ast, testFiles);
+  }
   const testCodegen = new TestCodeGenerator(
     options.pous,
     {
