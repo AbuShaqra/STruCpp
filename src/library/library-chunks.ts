@@ -20,6 +20,7 @@ import type {
   ASTNode,
   CompilationUnit,
   FunctionBlockDeclaration,
+  FunctionCallExpression,
   MethodDeclaration,
   PropertyDeclaration,
   TypeDeclaration,
@@ -32,6 +33,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { withYieldedFunctions } from "./yield-library.js";
 
 type ChunkKind = LibraryChunk["kind"];
 
@@ -120,6 +122,25 @@ export function extractChunkSlices(
 }
 
 /**
+ * Upper-cased symbol name → owning library. `variables` is for a name read as a
+ * variable: never a FUNCTION, which C++ would convert to a meaningless number.
+ */
+interface SymbolOwnership {
+  names: Map<string, string>;
+  variables: Map<string, string>;
+}
+
+/**
+ * Upper-cased names a chunk's code uses. `variables`: read as a variable.
+ * `addresses`: of those, the operands of ADR, which a FUNCTION can be.
+ */
+interface References {
+  names: Set<string>;
+  variables: Set<string>;
+  addresses: Set<string>;
+}
+
+/**
  * Build a symbol-name → owning-library map from the archive's own AST
  * plus the manifest of each declared dependency. The map drives dep
  * edge construction: a reference resolves to either the same library
@@ -130,13 +151,19 @@ export function extractChunkSlices(
 function buildSymbolOwnership(
   ast: CompilationUnit,
   ownLibraryName: string,
-  dependencies: StlibArchive[],
-): Map<string, string> {
-  const ownership = new Map<string, string>();
+  /** In the order a name resolves. */
+  dependencies: readonly StlibArchive[],
+): SymbolOwnership {
+  const ownership: SymbolOwnership = {
+    names: new Map(),
+    variables: new Map(),
+  };
+  const own = (name: string): void => setOwner(ownership, name, ownLibraryName);
 
   // Dependencies: every exported symbol from each declared dep, before the
-  // own declarations, so one of the library's own (OSCAT's DAY_OF_WEEK) wins
-  for (const dep of dependencies) {
+  // own declarations, so one of the library's own (OSCAT's DAY_OF_WEEK) wins.
+  // Reversed, as the last one set wins
+  for (const dep of [...dependencies].reverse()) {
     const depName = dep.manifest.name;
     populateManifestSymbols(dep.manifest, depName, ownership);
     // Inline globals declared by a dependency live in its chunks.
@@ -146,54 +173,66 @@ function buildSymbolOwnership(
     // consumer's symbol→chunk index covers the gap from chunk names).
     if (dep.chunks) {
       for (const chunk of dep.chunks) {
-        ownership.set(chunk.name.toUpperCase(), depName);
+        if (chunk.kind === "function") {
+          ownership.names.set(chunk.name.toUpperCase(), depName);
+        } else {
+          setOwner(ownership, chunk.name, depName);
+        }
       }
     }
   }
 
   // Own AST: every top-level decl is owned by this library
   // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
-  for (const t of ast.types.filter((d) => d.systemType !== true))
-    ownership.set(t.name.toUpperCase(), ownLibraryName);
+  for (const t of ast.types.filter((d) => d.systemType !== true)) own(t.name);
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))
-    ownership.set(i.name.toUpperCase(), ownLibraryName);
-  for (const fb of ast.functionBlocks)
-    ownership.set(fb.name.toUpperCase(), ownLibraryName);
-  for (const fn of ast.functions)
-    ownership.set(fn.name.toUpperCase(), ownLibraryName);
+    own(i.name);
+  for (const fb of ast.functionBlocks) own(fb.name);
+  for (const fn of ast.functions) {
+    ownership.names.set(fn.name.toUpperCase(), ownLibraryName);
+    ownership.variables.delete(fn.name.toUpperCase());
+  }
   for (const block of ast.globalVarBlocks) {
     for (const decl of block.declarations) {
       for (const name of decl.names) {
-        ownership.set(name.toUpperCase(), ownLibraryName);
+        own(name);
       }
     }
   }
 
   // Programs (rare in libraries but defensive — they're emitted as `Program_<NAME>`)
   for (const p of ast.programs) {
-    ownership.set(`PROGRAM_${p.name.toUpperCase()}`, ownLibraryName);
+    own(`PROGRAM_${p.name}`);
   }
 
   return ownership;
 }
 
+/** Record `library` as the owner of `name`, which is no FUNCTION's. */
+function setOwner(
+  ownership: SymbolOwnership,
+  name: string,
+  library: string,
+): void {
+  ownership.names.set(name.toUpperCase(), library);
+  ownership.variables.set(name.toUpperCase(), library);
+}
+
 function populateManifestSymbols(
   manifest: LibraryManifest,
   libraryName: string,
-  ownership: Map<string, string>,
+  ownership: SymbolOwnership,
 ): void {
   for (const fn of manifest.functions) {
-    ownership.set(fn.name.toUpperCase(), libraryName);
+    ownership.names.set(fn.name.toUpperCase(), libraryName);
   }
-  for (const fb of manifest.functionBlocks) {
-    ownership.set(fb.name.toUpperCase(), libraryName);
-  }
-  for (const t of manifest.types) {
-    ownership.set(t.name.toUpperCase(), libraryName);
-  }
-  for (const i of manifest.interfaces ?? []) {
-    ownership.set(i.name.toUpperCase(), libraryName);
+  for (const entry of [
+    ...manifest.functionBlocks,
+    ...manifest.types,
+    ...(manifest.interfaces ?? []),
+  ]) {
+    setOwner(ownership, entry.name, libraryName);
   }
 }
 
@@ -214,7 +253,7 @@ function populateManifestSymbols(
  */
 function collectReferencedNames(
   node: ASTNode,
-  out: Set<string>,
+  out: References,
   /** Upper-cased names the code at `node` declares itself. */
   locals: Scope = EMPTY_SCOPE,
   /** Whether an upper-cased type name is a FUNCTION_BLOCK. */
@@ -245,10 +284,14 @@ function collectReferencedNames(
       case "FunctionCallExpression": {
         // An FB instance the code declares (`inst(i := 1)`) is no library's;
         // a call of any other local's name is the library FUNCTION's
-        const upper = (
-          n as unknown as { functionName: string }
-        ).functionName.toUpperCase();
-        if (!locals.instances.has(upper)) out.add(upper);
+        const call = n as FunctionCallExpression;
+        const upper = call.functionName.toUpperCase();
+        const operand = call.arguments[0]?.value;
+        if (upper === "ADR" && operand?.kind === "VariableExpression") {
+          const named = operand.name.toUpperCase();
+          if (!locals.reads.has(named)) out.addresses.add(named);
+        }
+        if (!locals.instances.has(upper)) out.names.add(upper);
         break;
       }
       case "MethodCallExpression": {
@@ -260,26 +303,26 @@ function collectReferencedNames(
       case "VariableExpression": {
         // A local or member hides a library's declaration of its name
         const upper = (n as unknown as { name: string }).name.toUpperCase();
-        if (!locals.reads.has(upper)) out.add(upper);
+        if (!locals.reads.has(upper)) out.variables.add(upper);
         break;
       }
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
-        out.add(tr.name.toUpperCase());
+        out.names.add(tr.name.toUpperCase());
         if (tr.elementTypeName) {
-          out.add(tr.elementTypeName.toUpperCase());
+          out.names.add(tr.elementTypeName.toUpperCase());
         }
         // An ARRAY[*] (`__VLA_1D_PINT`) uses its element type.
         const vla = /^__VLA_\d+D_(.+)$/i.exec(tr.name);
-        if (vla !== null) out.add(vla[1]!.toUpperCase());
+        if (vla !== null) out.names.add(vla[1]!.toUpperCase());
         break;
       }
       case "FunctionBlockDeclaration": {
         const fbd = n as unknown as { extends?: string; implements?: string[] };
-        if (fbd.extends) out.add(fbd.extends.toUpperCase());
+        if (fbd.extends) out.names.add(fbd.extends.toUpperCase());
         if (fbd.implements) {
           for (const iface of fbd.implements) {
-            out.add(iface.toUpperCase());
+            out.names.add(iface.toUpperCase());
           }
         }
         break;
@@ -288,7 +331,7 @@ function collectReferencedNames(
         const id = n as unknown as { extends?: string[] };
         if (id.extends) {
           for (const base of id.extends) {
-            out.add(base.toUpperCase());
+            out.names.add(base.toUpperCase());
           }
         }
         break;
@@ -435,24 +478,35 @@ function blockMemberScope(
 }
 
 /**
- * Collect what the fields STRUCT `type` inherits from this library's own STRUCTs
- * name: its C++ repeats them, and the AST walk skips them. A base in another
- * library needs nothing here: that library's chunks come before this one's.
+ * What the fields STRUCT `type` inherits name: its C++ repeats them, and the AST
+ * walk skips them. The names of this library's bases go into `referenced`. A
+ * base in another library gives its chunk's own deps (returned): its names mean
+ * what they mean in that library, whatever another dependency declares.
  */
 function collectInheritedReferences(
   type: TypeDeclaration,
   ast: CompilationUnit,
-  out: Set<string>,
-): void {
+  ownership: SymbolOwnership,
+  dependencies: readonly StlibArchive[],
+  referenced: References,
+): readonly LibraryChunkDep[] {
   const seen = new Set([type]);
-  let current: TypeDeclaration | undefined = type;
-  while (current?.extends !== undefined) {
-    const base = current.extends.name.toUpperCase();
-    current = ast.types.find((t) => t.name.toUpperCase() === base);
-    if (current === undefined || seen.has(current)) return;
-    seen.add(current);
-    collectReferencedNames(current as unknown as ASTNode, out);
+  let current = type;
+  while (current.extends !== undefined) {
+    const name = current.extends.name.toUpperCase();
+    const base = ast.types.find((t) => t.name.toUpperCase() === name);
+    if (base === undefined) {
+      const library = ownership.names.get(name);
+      const archive = dependencies.find((d) => d.manifest.name === library);
+      const chunk = archive?.chunks?.find((c) => c.name.toUpperCase() === name);
+      return chunk?.deps ?? [];
+    }
+    if (seen.has(base)) break;
+    seen.add(base);
+    collectReferencedNames(base as unknown as ASTNode, referenced);
+    current = base;
   }
+  return [];
 }
 
 /**
@@ -464,12 +518,17 @@ function computeChunkDeps(
   kind: ChunkKind,
   name: string,
   ast: CompilationUnit,
-  ownership: Map<string, string>,
+  ownership: SymbolOwnership,
   /** For the library's global FB_init function (libraryGlobalsFbInitName): the globals it runs. */
   fbInitGlobals?: ReadonlySet<string>,
   dependencies: readonly StlibArchive[] = [],
 ): LibraryChunkDep[] {
-  const referenced = new Set<string>();
+  const referenced: References = {
+    names: new Set(),
+    variables: new Set(),
+    addresses: new Set(),
+  };
+  let inherited: readonly LibraryChunkDep[] = [];
   const blocks = new Set([
     ...ast.functionBlocks.map((f) => f.name.toUpperCase()),
     ...dependencies.flatMap((d) =>
@@ -485,7 +544,7 @@ function computeChunkDeps(
         if (!decl.names.some((n) => fbInitGlobals.has(n.toUpperCase()))) {
           continue;
         }
-        for (const n of decl.names) referenced.add(n.toUpperCase());
+        for (const n of decl.names) referenced.names.add(n.toUpperCase());
         collectReferencedNames(decl as unknown as ASTNode, referenced);
       }
     }
@@ -533,7 +592,13 @@ function computeChunkDeps(
       const t = ast.types.find((td) => td.name === name);
       if (t) {
         collectReferencedNames(t as unknown as ASTNode, referenced);
-        collectInheritedReferences(t, ast, referenced);
+        inherited = collectInheritedReferences(
+          t,
+          ast,
+          ownership,
+          dependencies,
+          referenced,
+        );
       } else {
         const iface = ast.interfaces.find((i) => i.name === name);
         if (iface)
@@ -562,7 +627,9 @@ function computeChunkDeps(
   }
 
   // A chunk never depends on itself
-  referenced.delete(name.toUpperCase());
+  referenced.names.delete(name.toUpperCase());
+  referenced.variables.delete(name.toUpperCase());
+  referenced.addresses.delete(name.toUpperCase());
 
   // Map referenced names → (library, name) deps.  Names with no known
   // owner are intentionally dropped: they're either compiler built-ins,
@@ -570,11 +637,18 @@ function computeChunkDeps(
   // user-defined names that don't exist in any library (an error the
   // semantic phase already caught).
   const deps: LibraryChunkDep[] = [];
-  for (const refName of referenced) {
-    const owner = ownership.get(refName);
-    if (!owner) continue;
-    deps.push({ library: owner, name: refName });
+  const add = (library: string | undefined, depName: string): void => {
+    if (library === undefined) return;
+    if (!deps.some((d) => d.library === library && d.name === depName)) {
+      deps.push({ library, name: depName });
+    }
+  };
+  for (const n of referenced.names) add(ownership.names.get(n), n);
+  for (const n of referenced.variables) add(ownership.variables.get(n), n);
+  for (const n of referenced.addresses) {
+    add(ownership.variables.get(n) ?? ownership.names.get(n), n);
   }
+  for (const dep of inherited) add(dep.library, dep.name);
   // Stable ordering so two builds of the same library produce
   // byte-identical archives.
   deps.sort((a, b) => {
@@ -606,7 +680,14 @@ export function buildChunks(
   const headerExtraction = extractChunkSlices(headerCode, lineEnding);
   const cppExtraction = extractChunkSlices(cppCode, lineEnding);
 
-  const ownership = buildSymbolOwnership(ast, ownLibraryName, dependencies);
+  // In the order a name resolves: the first user library declaring it, then a
+  // bundled one, without the bundled FUNCTIONs that give way to another library's
+  const loaded = withYieldedFunctions(dependencies);
+  const ranked = [
+    ...loaded.filter((d) => !d.manifest.isBuiltin),
+    ...loaded.filter((d) => d.manifest.isBuiltin),
+  ];
+  const ownership = buildSymbolOwnership(ast, ownLibraryName, ranked);
 
   // Canonical chunk order: header order first, then any cpp-only
   // chunks (the legacy emit has none, but the rule is defined).
@@ -651,7 +732,7 @@ export function buildChunks(
         slice.name === libraryGlobalsFbInitName(ownLibraryName)
           ? fbInitGlobals
           : undefined,
-        dependencies,
+        ranked,
       ),
     });
   }
