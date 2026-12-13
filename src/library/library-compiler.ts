@@ -31,6 +31,7 @@ import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
 import { headerSubrangeLow } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
+import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
 import { RUNTIME_NAMESPACE_NAMES } from "../backend/global-naming.js";
 import {
@@ -137,11 +138,13 @@ function serializeInitialValue(
     }
     case "FunctionCallExpression": {
       // A standard function or conversion with positional arguments
-      // (`LTIME_TO_TIME(LTIME#4s)`): a consumer resolves it the same way
+      // (`LTIME_TO_TIME(LTIME#4s)`): a consumer resolves it the same way; or
+      // the library's FUNCTION of a default (lower-input-defaults.ts)
       if (
         expr.instance !== undefined ||
         expr.arguments.some((a) => a.name !== undefined || a.isOutput) ||
-        (STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
+        (!isInputDefaultFunction(expr.functionName) &&
+          STD_FUNCTIONS.lookup(expr.functionName) === undefined &&
           STD_FUNCTIONS.resolveConversion(expr.functionName) === undefined)
       ) {
         return undefined;
@@ -558,10 +561,12 @@ function parameterStringLengths(
 export function functionParameterEntry(
   name: string,
   direction: "input" | "output" | "inout",
-  decl: Pick<VarDeclaration, "type" | "initialValue">,
+  decl: Pick<VarDeclaration, "type" | "initialValue" | "defaultAtCall">,
 ): LibraryFunctionEntry["parameters"][number] {
   const initialValue =
-    decl.initialValue !== undefined && !containsArrayLiteral(decl.initialValue)
+    decl.initialValue !== undefined &&
+    decl.defaultAtCall !== true &&
+    !containsArrayLiteral(decl.initialValue)
       ? serializeInitialValue(decl.initialValue)
       : undefined;
   const byReference =
