@@ -567,8 +567,16 @@ function shakeLibraryChunks(
         // Inline-global reads (e.g. `MATH.PI2`) show up as
         // VariableExpression with name="MATH".
         const ve = node as VariableExpression;
+        // A bare read of an enum member is the enum's value, not a global of
+        // the name; a field, index, address or store needs that global
+        const bare =
+          !ve.isDereference &&
+          ve.fieldAccess.length === 0 &&
+          ve.subscripts.length === 0 &&
+          (ve.accessChain?.length ?? 0) === 0;
         if (
           ve.libraryGlobal === true ||
+          !bare ||
           !enumMembers.has(ve.name.toUpperCase())
         ) {
           variableNames.add(ve.name.toUpperCase());

@@ -75,7 +75,11 @@ This file is the summary; that file is the detail.
     shaker no longer seeds a bare enum-member read as a variable, `library-chunks.ts` gives enum members their enum's library, and a
     TYPE chunk no longer claims the name as a variable); and a third library reading the enum member beside the type hit a
     two-libraries-declare-one-name error (same mappings). Tests
-    `tests/integration/library-type-enum-name-e2e.test.ts` (10, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
+    A fourth review found the last step's own regressions, fixed: a library's `SIZEOF(T)` lost
+    the type's chunk dep (the walker records the operand as a type now), and a bare enum-member read no longer counted as a global
+    while a field, index, address or store still does (`shakeLibraryChunks` keeps the bare-only skip; `library-chunks.ts` ignores
+    a bare member's storage and takes `SIZEOF`'s operand as a type). Tests
+    `tests/integration/library-type-enum-name-e2e.test.ts` (12, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
     `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
     library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was

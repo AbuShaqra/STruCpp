@@ -147,6 +147,72 @@ END_PROGRAM
     expect(r.headerCode).not.toMatch(/IEC_INT FLOAT\s*[={]/);
   });
 
+  it("keeps a library's SIZEOF dependency on a type", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE AL : LREAL; END_TYPE
+FUNCTION FS : ULINT
+VAR n : ULINT; END_VAR
+n := SIZEOF(AL);
+FS := n;
+END_FUNCTION`,
+          fileName: "ll.st",
+        },
+      ],
+      { name: "ll", version: "1.0.0", namespace: "ll" },
+    );
+    expect(lib.errors).toEqual([]);
+    const chunk = lib.archive?.chunks?.find((c) => c.name === "FS");
+    expect(chunk?.deps).toContainEqual({ library: "ll", name: "AL" });
+  });
+
+  it("keeps a global a field reads when an enum member shares its name", () => {
+    const e = library("le", "TYPE E : (Off, G); END_TYPE");
+    const g = library(
+      "lgs",
+      "TYPE ST : STRUCT f : INT; END_STRUCT END_TYPE\nVAR_GLOBAL G : ST; END_VAR",
+    );
+    const program = `PROGRAM MAIN
+VAR x : INT; END_VAR
+x := G.f;
+END_PROGRAM
+`;
+    for (const libs of [
+      [e, g],
+      [g, e],
+    ]) {
+      const r = compile(program, {
+        headerFileName: "generated.hpp",
+        libraries: libs,
+      });
+      expect(r.errors).toEqual([]);
+      expect(r.headerCode).toContain("ST");
+    }
+    const third = compileStlib(
+      [
+        {
+          source: `FUNCTION FC : INT
+VAR x : INT; END_VAR
+x := G.f;
+FC := x;
+END_FUNCTION`,
+          fileName: "lc2.st",
+        },
+      ],
+      {
+        name: "lc2",
+        version: "1.0.0",
+        namespace: "lc2",
+        dependencies: [e, g],
+      },
+    );
+    expect(third.errors).toEqual([]);
+    expect(
+      third.archive?.chunks?.find((c) => c.name === "FC")?.deps,
+    ).toContainEqual({ library: "lgs", name: "G" });
+  });
+
   it("keeps a library FUNCTION of the name hiding the type", () => {
     const fn = library("lf", "FUNCTION FX : INT\nFX := 7;\nEND_FUNCTION");
     const type = library("lt", "TYPE FX : INT; END_TYPE");
