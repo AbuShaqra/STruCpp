@@ -165,7 +165,7 @@ function buildSymbolOwnership(
   };
   const own = (name: string): void => setOwner(ownership, name, ownLibraryName);
   const ownType = (name: string): void => {
-    own(name);
+    ownership.names.set(name.toUpperCase(), ownLibraryName);
     ownership.types.set(name.toUpperCase(), ownLibraryName);
   };
 
@@ -181,12 +181,25 @@ function buildSymbolOwnership(
     // unresolved (they show up as no dep edge — harmless: the
     // consumer's symbol→chunk index covers the gap from chunk names).
     if (dep.chunks) {
+      // An enumeration member read as a value is that enum's, not another
+      // library's global of the name
+      for (const t of dep.manifest.types) {
+        if (t.kind !== "enum") continue;
+        for (const m of t.members ?? []) {
+          ownership.variables.set(m.name.toUpperCase(), depName);
+        }
+      }
       for (const chunk of dep.chunks) {
         if (chunk.kind === "function") {
           ownership.names.set(chunk.name.toUpperCase(), depName);
+        } else if (chunk.kind === "type") {
+          // A type name read as a value is no storage of its own (an enum
+          // member of the name keeps its enum's library)
+          ownership.names.set(chunk.name.toUpperCase(), depName);
+          ownership.types.set(chunk.name.toUpperCase(), depName);
         } else {
           setOwner(ownership, chunk.name, depName);
-          if (chunk.kind === "type" || chunk.kind === "functionBlock") {
+          if (chunk.kind === "functionBlock") {
             ownership.types.set(chunk.name.toUpperCase(), depName);
           }
         }
@@ -196,8 +209,15 @@ function buildSymbolOwnership(
 
   // Own AST: every top-level decl is owned by this library
   // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
-  for (const t of ast.types.filter((d) => d.systemType !== true))
+  for (const t of ast.types.filter((d) => d.systemType !== true)) {
     ownType(t.name);
+    const def = t.definition;
+    if (def.kind === "EnumDefinition") {
+      for (const m of def.members) {
+        ownership.variables.set(m.name.toUpperCase(), ownLibraryName);
+      }
+    }
+  }
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))
     ownType(i.name);
@@ -247,6 +267,11 @@ function populateManifestSymbols(
   ]) {
     setOwner(ownership, entry.name, libraryName);
     ownership.types.set(entry.name.toUpperCase(), libraryName);
+  }
+  // A TYPE owns its names as types only: a value of the same name elsewhere
+  // (an enum member) keeps its own library
+  for (const entry of [...manifest.types, ...(manifest.interfaces ?? [])]) {
+    ownership.variables.delete(entry.name.toUpperCase());
   }
 }
 

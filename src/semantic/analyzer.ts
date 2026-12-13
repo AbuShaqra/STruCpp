@@ -8599,7 +8599,7 @@ export class SemanticAnalyzer {
   /** An elementary type, a TYPE, a FUNCTION_BLOCK or an INTERFACE (of the unit or a library). */
   private namesAType(upper: string): boolean {
     if (isElementaryType(upper)) return true;
-    const kind = this.symbolTables.globalScope.lookup(upper)?.kind;
+    const kind = this.symbolTables.globalScope.lookupTypeLike(upper)?.kind;
     if (kind === "type" || kind === "functionBlock") return true;
     const unit = this.undeclaredUnit;
     const named = (list: readonly { name: string }[]): boolean =>

@@ -70,7 +70,12 @@ This file is the summary; that file is the detail.
     (`defineFromLibrary`), a FUNCTION or global still hides the type as before; `library-chunks.ts` keeps a type-kind ownership
     map and a `types` reference set (the chunk dep is the type's library), and the consumer's tree shaker seeds type references
     through a type-kind chunk index (`shakeLibraryChunks`). Tests
-    `tests/integration/library-type-enum-name-e2e.test.ts` (8, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
+    A third review found three more, fixed: `SIZEOF(T)` still took the name's enumeration member
+    (`namesAType` now uses `lookupTypeLike`); a loaded global of the name beside the enum made a consumer emit invalid C++ (the tree
+    shaker no longer seeds a bare enum-member read as a variable, `library-chunks.ts` gives enum members their enum's library, and a
+    TYPE chunk no longer claims the name as a variable); and a third library reading the enum member beside the type hit a
+    two-libraries-declare-one-name error (same mappings). Tests
+    `tests/integration/library-type-enum-name-e2e.test.ts` (10, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
     `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
     library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was

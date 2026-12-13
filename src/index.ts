@@ -547,6 +547,15 @@ function shakeLibraryChunks(
   // Names used as a type: they seed the chunk declaring the type, even when
   // another library declares a function, global or enum value of the name
   const typeNames = new Set<string>();
+  // A library enumeration's members: a bare read of one is the enum's value,
+  // not another library's global of the name
+  const enumMembers = new Set<string>();
+  for (const archive of archives) {
+    for (const t of archive.manifest.types) {
+      if (t.kind !== "enum") continue;
+      for (const m of t.members ?? []) enumMembers.add(m.name.toUpperCase());
+    }
+  }
   walkAST(ast, (node: ASTNode): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
@@ -558,7 +567,12 @@ function shakeLibraryChunks(
         // Inline-global reads (e.g. `MATH.PI2`) show up as
         // VariableExpression with name="MATH".
         const ve = node as VariableExpression;
-        variableNames.add(ve.name.toUpperCase());
+        if (
+          ve.libraryGlobal === true ||
+          !enumMembers.has(ve.name.toUpperCase())
+        ) {
+          variableNames.add(ve.name.toUpperCase());
+        }
         // `SIZEOF(T)` of a library type needs its class
         if (ve.namesType === true) referencedNames.add(ve.name.toUpperCase());
         break;

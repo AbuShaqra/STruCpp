@@ -77,14 +77,20 @@ describe("S21 item 137: a library's enum value and another's TYPE of its name", 
   it("records the type's library in a third library's chunk", () => {
     const a = A_LIB();
     const b = B_LIB();
+    const g = library("lg", "VAR_GLOBAL Float : INT := 3; END_VAR");
     for (const deps of [
-      [a, b],
-      [b, a],
+      [a, g, b],
+      [b, g, a],
     ]) {
       const lib = compileStlib(
         [
           {
-            source: "TYPE TC : STRUCT f : FLOAT; END_STRUCT END_TYPE",
+            source: `TYPE TC : STRUCT f : FLOAT; END_STRUCT END_TYPE
+FUNCTION FC : INT
+VAR e : E_Mode; END_VAR
+e := Float;
+FC := 1;
+END_FUNCTION`,
             fileName: "lc.st",
           },
         ],
@@ -93,6 +99,7 @@ describe("S21 item 137: a library's enum value and another's TYPE of its name", 
           version: "1.0.0",
           namespace: "lc",
           dependencies: deps,
+          features: ["library_namespaces"],
         },
       );
       expect(lib.errors).toEqual([]);
@@ -101,6 +108,43 @@ describe("S21 item 137: a library's enum value and another's TYPE of its name", 
       );
       expect(chunk?.deps).toContainEqual({ library: "lb", name: "FLOAT" });
     }
+  });
+
+  it("lowers SIZEOF of the type in either order", () => {
+    const program = `PROGRAM MAIN
+VAR x : FLOAT := 1.5; m : E_Mode := Float; n : ULINT; END_VAR
+n := SIZEOF(FLOAT);
+END_PROGRAM
+`;
+    for (const libs of [
+      [A_LIB(), B_LIB()],
+      [B_LIB(), A_LIB()],
+    ]) {
+      const r = compile(program, {
+        headerFileName: "generated.hpp",
+        libraries: libs,
+      });
+      expect(r.errors).toEqual([]);
+      expect(r.cppCode).toContain("iec_size_of_type");
+      expect(r.cppCode).not.toMatch(/IEC_SIZEOF\(/);
+    }
+  });
+
+  it("keeps the type when a global of the name is also loaded", () => {
+    const program = `PROGRAM MAIN
+VAR x : FLOAT := 1.5; m : E_Mode := Float; END_VAR
+x := x + 1.0;
+END_PROGRAM
+`;
+    const g = library("lg", "VAR_GLOBAL Float : INT := 3; END_VAR");
+    const r = compile(program, {
+      headerFileName: "generated.hpp",
+      libraries: [A_LIB(), g, B_LIB()],
+      features: ["library_namespaces"],
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("using FLOAT");
+    expect(r.headerCode).not.toMatch(/IEC_INT FLOAT\s*[={]/);
   });
 
   it("keeps a library FUNCTION of the name hiding the type", () => {
@@ -134,6 +178,7 @@ END_PROGRAM
         version: "1.0.0",
         namespace: "lc",
         dependencies: deps,
+        features: ["library_namespaces"],
       });
       expect(lib.errors).toEqual([]);
       expect(lib.success).toBe(true);
