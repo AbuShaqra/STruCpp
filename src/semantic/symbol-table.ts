@@ -726,9 +726,12 @@ export class Scope {
     // A library's TYPE and another library's value (an enum member) may share
     // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
     // the other is still found by kind (lookupTypeLike)
+    // Only an enumeration value and a type share a name (item 137): a
+    // FUNCTION or global of the name keeps hiding the type, as it did
     if (
       existing !== undefined &&
       isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
+      (existing.kind === "enumValue" || symbol.kind === "enumValue") &&
       !this.alternate.has(upper)
     ) {
       this.alternate.set(upper, symbol);

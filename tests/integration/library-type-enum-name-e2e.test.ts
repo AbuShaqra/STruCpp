@@ -74,6 +74,54 @@ describe("S21 item 137: a library's enum value and another's TYPE of its name", 
     }
   });
 
+  it("records the type's library in a third library's chunk", () => {
+    const a = A_LIB();
+    const b = B_LIB();
+    for (const deps of [
+      [a, b],
+      [b, a],
+    ]) {
+      const lib = compileStlib(
+        [
+          {
+            source: "TYPE TC : STRUCT f : FLOAT; END_STRUCT END_TYPE",
+            fileName: "lc.st",
+          },
+        ],
+        {
+          name: "lc",
+          version: "1.0.0",
+          namespace: "lc",
+          dependencies: deps,
+        },
+      );
+      expect(lib.errors).toEqual([]);
+      const chunk = lib.archive?.chunks?.find(
+        (c) => c.name.toUpperCase() === "TC",
+      );
+      expect(chunk?.deps).toContainEqual({ library: "lb", name: "FLOAT" });
+    }
+  });
+
+  it("keeps a library FUNCTION of the name hiding the type", () => {
+    const fn = library("lf", "FUNCTION FX : INT\nFX := 7;\nEND_FUNCTION");
+    const type = library("lt", "TYPE FX : INT; END_TYPE");
+    const program = `PROGRAM MAIN
+VAR x : FX; y : INT; END_VAR
+y := FX();
+END_PROGRAM
+`;
+    const r = compile(program, {
+      headerFileName: "generated.hpp",
+      libraries: [fn, type],
+      features: ["library_namespaces"],
+    });
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) => e.message.includes("Undefined type 'FX'")),
+    ).toBe(true);
+  });
+
   it("compiles a third library against either order", () => {
     const a = A_LIB();
     const b = B_LIB();

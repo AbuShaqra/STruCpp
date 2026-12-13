@@ -128,6 +128,8 @@ export function extractChunkSlices(
 interface SymbolOwnership {
   names: Map<string, string>;
   variables: Map<string, string>;
+  /** The library declaring a TYPE, FUNCTION_BLOCK or interface of the name. */
+  types: Map<string, string>;
 }
 
 /**
@@ -138,6 +140,8 @@ interface References {
   names: Set<string>;
   variables: Set<string>;
   addresses: Set<string>;
+  /** Names used as a type. */
+  types: Set<string>;
 }
 
 /**
@@ -157,8 +161,13 @@ function buildSymbolOwnership(
   const ownership: SymbolOwnership = {
     names: new Map(),
     variables: new Map(),
+    types: new Map(),
   };
   const own = (name: string): void => setOwner(ownership, name, ownLibraryName);
+  const ownType = (name: string): void => {
+    own(name);
+    ownership.types.set(name.toUpperCase(), ownLibraryName);
+  };
 
   // Dependencies: every exported symbol from each declared dep, before the
   // own declarations, so one of the library's own (OSCAT's DAY_OF_WEEK) wins.
@@ -177,6 +186,9 @@ function buildSymbolOwnership(
           ownership.names.set(chunk.name.toUpperCase(), depName);
         } else {
           setOwner(ownership, chunk.name, depName);
+          if (chunk.kind === "type" || chunk.kind === "functionBlock") {
+            ownership.types.set(chunk.name.toUpperCase(), depName);
+          }
         }
       }
     }
@@ -184,11 +196,12 @@ function buildSymbolOwnership(
 
   // Own AST: every top-level decl is owned by this library
   // The __SYSTEM types (any-inputs.ts) are the runtime's: no chunk, no edge
-  for (const t of ast.types.filter((d) => d.systemType !== true)) own(t.name);
+  for (const t of ast.types.filter((d) => d.systemType !== true))
+    ownType(t.name);
   // An interface a dependency's archive gave this compile is the dependency's
   for (const i of ast.interfaces.filter((d) => d.library === undefined))
-    own(i.name);
-  for (const fb of ast.functionBlocks) own(fb.name);
+    ownType(i.name);
+  for (const fb of ast.functionBlocks) ownType(fb.name);
   for (const fn of ast.functions) {
     ownership.names.set(fn.name.toUpperCase(), ownLibraryName);
     ownership.variables.delete(fn.name.toUpperCase());
@@ -233,6 +246,7 @@ function populateManifestSymbols(
     ...(manifest.interfaces ?? []),
   ]) {
     setOwner(ownership, entry.name, libraryName);
+    ownership.types.set(entry.name.toUpperCase(), libraryName);
   }
 }
 
@@ -308,21 +322,21 @@ function collectReferencedNames(
       }
       case "TypeReference": {
         const tr = n as unknown as { name: string; elementTypeName?: string };
-        out.names.add(tr.name.toUpperCase());
+        out.types.add(tr.name.toUpperCase());
         if (tr.elementTypeName) {
-          out.names.add(tr.elementTypeName.toUpperCase());
+          out.types.add(tr.elementTypeName.toUpperCase());
         }
         // An ARRAY[*] (`__VLA_1D_PINT`) uses its element type.
         const vla = /^__VLA_\d+D_(.+)$/i.exec(tr.name);
-        if (vla !== null) out.names.add(vla[1]!.toUpperCase());
+        if (vla !== null) out.types.add(vla[1]!.toUpperCase());
         break;
       }
       case "FunctionBlockDeclaration": {
         const fbd = n as unknown as { extends?: string; implements?: string[] };
-        if (fbd.extends) out.names.add(fbd.extends.toUpperCase());
+        if (fbd.extends) out.types.add(fbd.extends.toUpperCase());
         if (fbd.implements) {
           for (const iface of fbd.implements) {
-            out.names.add(iface.toUpperCase());
+            out.types.add(iface.toUpperCase());
           }
         }
         break;
@@ -331,7 +345,7 @@ function collectReferencedNames(
         const id = n as unknown as { extends?: string[] };
         if (id.extends) {
           for (const base of id.extends) {
-            out.names.add(base.toUpperCase());
+            out.types.add(base.toUpperCase());
           }
         }
         break;
@@ -496,7 +510,7 @@ function collectInheritedReferences(
     const name = current.extends.name.toUpperCase();
     const base = ast.types.find((t) => t.name.toUpperCase() === name);
     if (base === undefined) {
-      const library = ownership.names.get(name);
+      const library = ownership.types.get(name) ?? ownership.names.get(name);
       const archive = dependencies.find((d) => d.manifest.name === library);
       const chunk = archive?.chunks?.find((c) => c.name.toUpperCase() === name);
       return chunk?.deps ?? [];
@@ -527,6 +541,7 @@ function computeChunkDeps(
     names: new Set(),
     variables: new Set(),
     addresses: new Set(),
+    types: new Set(),
   };
   let inherited: readonly LibraryChunkDep[] = [];
   const blocks = new Set([
@@ -643,6 +658,9 @@ function computeChunkDeps(
       deps.push({ library, name: depName });
     }
   };
+  for (const n of referenced.types) {
+    add(ownership.types.get(n) ?? ownership.names.get(n), n);
+  }
   for (const n of referenced.names) add(ownership.names.get(n), n);
   for (const n of referenced.variables) add(ownership.variables.get(n), n);
   for (const n of referenced.addresses) {

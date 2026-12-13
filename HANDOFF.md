@@ -64,8 +64,15 @@ This file is the summary; that file is the detail.
     found two holes, fixed: a user declaration of the name (`VAR_GLOBAL Float : INT`) left the library type visible while the
     tree shaker dropped it — `lookupTypeLike` falls back to the alternate only while the name is a library symbol, and
     `defineOrReplace` clears it; and a hidden library FUNCTION_BLOCK bypassed the member-visibility checks because only the
-    known-type check saw it — `lookupFunctionBlock`/`lookupProgram` use `lookupTypeLike`. Tests
-    `tests/integration/library-type-enum-name-e2e.test.ts` (6, g++ runs). Left: no full gate yet.
+    known-type check saw it — `lookupFunctionBlock`/`lookupProgram` use `lookupTypeLike`. A second review found that the wide alternate let a library FUNCTION or
+    global of the name resolve as a type without its chunk (invalid C++), and that a third library's type reference recorded the
+    value's library in the chunk dep. Fixed: the alternate exists only between an enum value and a type-like symbol
+    (`defineFromLibrary`), a FUNCTION or global still hides the type as before; `library-chunks.ts` keeps a type-kind ownership
+    map and a `types` reference set (the chunk dep is the type's library), and the consumer's tree shaker seeds type references
+    through a type-kind chunk index (`shakeLibraryChunks`). Tests
+    `tests/integration/library-type-enum-name-e2e.test.ts` (8, g++ runs). Left, older in every tree: a CONFIGURATION or RESOURCE
+    `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
+    library order (as in the base tree). No full gate yet.
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
