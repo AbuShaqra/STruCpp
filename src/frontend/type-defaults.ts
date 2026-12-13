@@ -252,7 +252,7 @@ function completeStructInitializers(
 interface ValueType {
   name: string;
   elementTypeName?: string;
-  arrayDimensions?: unknown;
+  arrayDimensions?: ReadonlyArray<{ start: number; end: number }>;
 }
 
 /**
@@ -269,23 +269,51 @@ function completeValueInitializer(
     completeStructInitializer(value, type.name, unit, shapes);
     return;
   }
-  if (value.kind !== "ArrayLiteralExpression") return;
-  const element: ValueType | undefined =
-    type.arrayDimensions !== undefined
-      ? type.elementTypeName === undefined
-        ? undefined
-        : { name: type.elementTypeName }
-      : (() => {
-          const shape = namedArrayShape(type.name, shapes);
-          return shape === undefined ? undefined : { name: shape.element };
-        })();
-  if (element === undefined) return;
+  if (value.kind === "ArrayLiteralExpression") {
+    completeArrayValue(value, type, unit, shapes);
+  }
+}
+
+/** The shape of `type` as an array, from an inline ARRAY or a named ARRAY type. */
+function valueArrayShape(
+  type: ValueType,
+  shapes: TypeShapes,
+): ArrayShape | undefined {
+  if (type.arrayDimensions !== undefined) {
+    if (type.elementTypeName === undefined) return undefined;
+    return {
+      dims: type.arrayDimensions.map((d) =>
+        d.end >= d.start ? d.end - d.start + 1 : undefined,
+      ),
+      element: type.elementTypeName,
+    };
+  }
+  return namedArrayShape(type.name, shapes);
+}
+
+/**
+ * `value` (a list) of array type `type`: element defaults, the struct
+ * initializers among its elements, and each row of a row-nested list.
+ */
+function completeArrayValue(
+  value: ArrayLiteralExpression,
+  type: ValueType,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+): void {
+  const shape = valueArrayShape(type, shapes);
+  if (shape === undefined) return;
+  completePartial(value, shape, shapes);
+  const rows = shape.dims.length > 1 && value.listForm === "rows";
   for (const e of value.elements) {
-    if (
-      e.kind === "StructInitializerExpression" ||
-      e.kind === "ArrayLiteralExpression"
-    ) {
-      completeValueInitializer(e, element, unit, shapes);
+    if (rows) {
+      if (e.kind === "ArrayLiteralExpression") {
+        completeArrayValue(e, type, unit, shapes);
+      }
+    } else if (e.kind === "StructInitializerExpression") {
+      completeStructInitializer(e, shape.element, unit, shapes);
+    } else if (e.kind === "ArrayLiteralExpression") {
+      completeValueInitializer(e, { name: shape.element }, unit, shapes);
     }
   }
 }
@@ -305,15 +333,11 @@ function completeStructInitializer(
     );
     if (field === undefined) continue;
     const value = el.value;
-    if (value.kind === "ArrayLiteralExpression") {
-      const shape =
-        typeArrayShape(field.type, shapes) ??
-        (field.type.arrayDimensions === undefined
-          ? namedArrayShape(field.type.name, shapes)
-          : undefined);
-      if (shape !== undefined) completePartial(value, shape, shapes);
-    } else if (value.kind === "StructInitializerExpression") {
-      completeStructInitializer(value, field.type.name, unit, shapes);
+    if (
+      value.kind === "ArrayLiteralExpression" ||
+      value.kind === "StructInitializerExpression"
+    ) {
+      completeValueInitializer(value, field.type, unit, shapes);
     }
   }
 }
@@ -365,9 +389,47 @@ function structDefinitionOf(
 export function applyTestTypeDefaults(
   unit: CompilationUnit,
   files: readonly TestFile[],
+  /** Upper-cased C++ name → declared name, for a unit whose declarations were renamed. */
+  declaredNames: ReadonlyMap<string, string> = new Map<string, string>(),
 ): void {
   const shapes = unitShapes.get(unit);
   if (shapes === undefined) return;
+  // A renamed type keeps its defaults under its C++ name too
+  for (const td of unit.types) {
+    const cpp = td.name.toUpperCase();
+    const declared = declaredNames.get(cpp);
+    if (declared === undefined || declared === cpp) continue;
+    const alias = <T>(map: Map<string, T>): void => {
+      const v = map.get(declared);
+      if (v !== undefined && !map.has(cpp)) map.set(cpp, v);
+    };
+    alias(shapes.defaults);
+    alias(shapes.aliasTargets);
+    alias(shapes.arrays);
+    alias(shapes.subrangeLows);
+  }
+  const cppByName = new Map<string, string>();
+  for (const [cpp, declared] of declaredNames) {
+    if (!cppByName.has(declared)) cppByName.set(declared, cpp);
+  }
+  /** The unit's name of a type a test writes by its declared name. */
+  const astName = (name: string | undefined): string | undefined =>
+    name === undefined
+      ? undefined
+      : (cppByName.get(name.toUpperCase()) ?? name);
+  const astTypeOf = (type: TypeReference): ValueType => {
+    const element =
+      type.elementTypeName === undefined
+        ? undefined
+        : (astName(type.elementTypeName) ?? type.elementTypeName);
+    return {
+      name: astName(type.name) ?? type.name,
+      ...(element !== undefined ? { elementTypeName: element } : {}),
+      ...(type.arrayDimensions !== undefined
+        ? { arrayDimensions: type.arrayDimensions.map((d) => ({ ...d })) }
+        : {}),
+    };
+  };
   const blocks = files.flatMap((file) => [
     ...(file.setup?.varBlocks ?? []),
     ...file.testCases.flatMap((test) => test.varBlocks),
@@ -402,7 +464,12 @@ export function applyTestTypeDefaults(
         completePartial(decl.initialValue, shape, shapes);
       }
       if (decl.initialValue !== undefined) {
-        completeValueInitializer(decl.initialValue, decl.type, unit, shapes);
+        completeValueInitializer(
+          decl.initialValue,
+          astTypeOf(decl.type),
+          unit,
+          shapes,
+        );
       }
     }
   }

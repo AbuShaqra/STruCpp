@@ -63,8 +63,11 @@ This file is the summary; that file is the detail.
     FUNCTION_BLOCK initializers, and `applyTestTypeDefaults` (called from `generateTestMain`) gives a test file's SETUP and
 TEST variables their type default and completes their lists. Its review found the test defaults ran after the POU
     rename (a type emitted as `EQ_`/`LT_` was missed), arrays of STRUCT initializers were not descended, and a test array of an
-    element-default type was not filled; fixed (`applyTestTypeDefaults` before the rename, `completeValueInitializer`). Tests
-    `tests/integration/s21-item-123-defaults-e2e.test.ts` (4, g++ and a test-file run). Left: a library STRUCT or
+    element-default type was not filled; fixed (`applyTestTypeDefaults` before the rename, `completeValueInitializer`). A second review found renamed unit types
+    (`SEL_`, `EQ_`) still missed in test struct/FB initializers and nested arrays of structs not descended: the shapes are
+    aliased under the C++ names (`declaredPouNames`), a test's declared type name resolves to the unit's, and
+    `completeArrayValue` descends array elements and rows. Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
+    (5, g++ and a test-file run). Left: a library STRUCT or
     FUNCTION_BLOCK initializer's array fields are not completed (both trees; the item's cases are the unit's own types).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took

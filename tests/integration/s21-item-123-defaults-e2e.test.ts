@@ -67,6 +67,23 @@ r[4] := a[0].x[0]; r[5] := a[0].x[1]; r[6] := a[1].x[0]; r[7] := a[1].x[1];
 END_PROGRAM
 `;
 
+const STRUCT_GRID = `TYPE D : INT := 7; END_TYPE
+TYPE P : STRUCT x : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+TYPE M2 : ARRAY[0..1, 0..1] OF P; END_TYPE
+TYPE MA : ARRAY[0..1, 0..1] OF P := [[(x := [5]), (x := [6])], [(x := [7]), (x := [8])]]; END_TYPE
+PROGRAM Main
+VAR
+  m : M2 := [[(x := [1]), (x := [2])], [(x := [3]), (x := [4])]];
+  a : MA;
+  r : ARRAY[0..15] OF D;
+END_VAR
+r[0] := m[0,0].x[0]; r[1] := m[0,0].x[1]; r[2] := m[0,1].x[0]; r[3] := m[0,1].x[1];
+r[4] := m[1,0].x[0]; r[5] := m[1,0].x[1]; r[6] := m[1,1].x[0]; r[7] := m[1,1].x[1];
+r[8] := a[0,0].x[0]; r[9] := a[0,0].x[1]; r[10] := a[0,1].x[0]; r[11] := a[0,1].x[1];
+r[12] := a[1,0].x[0]; r[13] := a[1,0].x[1]; r[14] := a[1,1].x[0]; r[15] := a[1,1].x[1];
+END_PROGRAM
+`;
+
 const TEST_ST = `TEST 'a typed variable starts at its type default'
   VAR d1 : D; END_VAR
   ASSERT_EQ(d1, 7);
@@ -84,12 +101,30 @@ TEST 'an array variable takes its element defaults'
   ASSERT_EQ(c[0], 6);
   ASSERT_EQ(c[1], 7);
 END_TEST
+TEST 'renamed unit types keep their defaults'
+  VAR fb : SEL := (x := [4]); s : EQ := (f := [4]); END_VAR
+  ASSERT_EQ(fb.m(), 477);
+  ASSERT_EQ(s.f[1], 7);
+  ASSERT_EQ(s.f[2], 7);
+END_TEST
+TEST 'arrays and nested arrays of struct initializers'
+  VAR a : ARRAY[0..1] OF EQ := [(f := [4]), (f := [5])]; END_VAR
+  ASSERT_EQ(a[0].f[1], 7);
+  ASSERT_EQ(a[1].f[2], 7);
+END_TEST
 `;
 
 const TEST_SOURCE = `TYPE D : INT := 7; END_TYPE
 TYPE H : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
 TYPE AD2 : ARRAY[0..2] OF D; END_TYPE
 TYPE T2 : ARRAY[0..2] OF D := [1, 2, 3]; END_TYPE
+TYPE EQ : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
+FUNCTION_BLOCK SEL
+VAR_INPUT x : ARRAY[0..2] OF D; END_VAR
+METHOD m : INT
+m := x[0] * 100 + x[1] * 10 + x[2];
+END_METHOD
+END_FUNCTION_BLOCK
 PROGRAM P
 VAR x : INT; END_VAR
 END_PROGRAM
@@ -155,6 +190,29 @@ int main() {
       expect(out).toBe("1 7 2 7 3 7 5 7");
     });
 
+    it("completes row-nested 2-D arrays of struct initializers", () => {
+      const r = compile(STRUCT_GRID, { headerFileName: "generated.hpp" });
+      expect(r.errors).toEqual([]);
+      const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    for (int i = 0; i < 16; ++i) std::cout << (i ? " " : "") << +(p.R[i]);
+    std::cout << std::endl;
+    return 0;
+}
+`;
+      const out = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode!,
+        cppCode: r.cppCode!,
+        testName: "s21_123_struct_grid",
+        mainCode: main,
+      }).trim();
+      expect(out).toBe("1 7 2 7 3 7 4 7 5 7 6 7 7 7 8 7");
+    });
+
     it("completes a partial list in a FUNCTION_BLOCK initializer", () => {
       expect(run(FB_INITIALIZER, 1, "s21_123_fb")).toBe("477");
     });
@@ -166,7 +224,7 @@ int main() {
         testFileName: "s21-123.st",
         isTestBuild: true,
       });
-      expect(out.stdout).toContain("3 tests, 3 passed, 0 failed");
+      expect(out.stdout).toContain("5 tests, 5 passed, 0 failed");
     });
   },
 );
