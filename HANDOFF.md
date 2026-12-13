@@ -14,9 +14,20 @@ This file is the summary; that file is the detail.
 - **`development`:** last code change S21 item 144 (#468), before it `978edf85` (item 143, #467). Full local run of
   2026-12-13 on it: 777 files and 11,103 tests passed, 1 skipped, coverage 94.98 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
-- **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; paused after item 144 (user, 2026-12-13): do not start 139,
-  the next one, until the user says so.**
+  - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 139 is the
+  next one.**
+  - **Item 139 (branch `fix/s21-shared-element-locks`): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
+    index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
+    first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
+    reads its index where it stands. (b) An index reaching a second lock through a PROPERTY getter (`ga[f.P]`) or a
+    REFERENCE TO member or variable (`ga[ls.r]`, `lr.arr[f.Q]`) was not recognized: `indexTakesOtherLock` and
+    `readsSharedGlobal` count both. (c)-(d) A FUNCTION output into
+    an element or bit of a shared global (`Out(o => ga[Tick()])`, `gbits[0].5`) read its index twice and, for a bit, stored
+    into a locked rvalue (lost): `InOutCopyArg.sharedElement` (and `once`) snapshots the index in `inOutCopy`, and the
+    copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
+    copies of the guarded call are deferred (`enGuardedCall`, `deferredCopyIns`) into its EN block. Tests
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (10, g++ and STRUCPP_THREADED).
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
