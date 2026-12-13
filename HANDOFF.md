@@ -1604,16 +1604,16 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **`pkill -f vitest` kills every worktree's run.** Stopping a stale suite that way on 2026-12-06 also killed item
   20's coverage gate in another worktree, costing a full rerun. Stop a run by its own task or PID.
 - **A long gate gets killed on this box** (SIGTERM at 24–56 min, or the harness when memory is low). Run it in its own
-  PID namespace: `unshare --pid --fork --kill-child --mount-proc sh -c 'npm run test:coverage -- --minWorkers=1
-  --maxWorkers=4'` in the background. Without `--kill-child`, stopping `unshare` leaves vitest running, and the next
+  PID namespace, the memory limit first: `node scripts/memory-cap.mjs unshare --pid --fork --kill-child --mount-proc
+  sh -c 'npm run test:coverage -- --minWorkers=1 --maxWorkers=4'` in the background. Without `--kill-child`, stopping `unshare` leaves vitest running, and the next
   run overlaps it (item 104).
 - **A merge without a review gets blocked.** Merging #239 straight after opening it was refused by the session's
   safety check; the review then found two blockers. Open the PR, review it (dev-vs-head g++ matrix), fix, recheck,
   then merge.
 - **vitest's globalSetup fails to load on the user's Windows machine** (Node 26, CRLF checkout). `npx vitest run` dies in
-  `scripts/rebuild-libs.mjs` with "SyntaxError: Invalid or unexpected token" (CRLF checkout through
-  vite-node, Node 26); the script itself runs fine under `node`. Run it once by hand, then vitest with a
-  `--config` that omits `globalSetup` (the libraries in `libs/` are then current).
+  `scripts/rebuild-libs.mjs` with "SyntaxError: Invalid or unexpected token": vite-node cannot read a `#!` line that ends
+  in CRLF, so a globalSetup must not have one (`memory-cap.mjs` has none). The script itself runs fine under `node`. Run
+  it once by hand, then vitest with a `--config` that omits it (the libraries in `libs/` are then current).
 - **g++ 15 differs from the g++ the tests were written with** (fixed 2026-12-12; the "two box-only g++ traps" of older
   entries, which were not box-only). It numbers its notes (`candidate 1: '...'`); and in a UTF-8 locale g++ quotes with
   typographic marks, so a test that parses its text sets `LC_ALL=C` (`runtime-signatures.test.ts`). libstdc++ 15 also
@@ -1658,7 +1658,8 @@ what to do instead. Delete an entry once the trap itself is gone.
   another config). Other heavy work goes through it by hand: `node scripts/memory-cap.mjs COMMAND ...` (the build, a
   g++ matrix, mutants). **With `unshare` the limit goes first:** `node scripts/memory-cap.mjs unshare --pid ... npm test`;
   the other way round is refused. A run that loses a process met the limit: look at `df -h /tmp` (files there count) and
-  at other runs, then use fewer workers; never raise it. Run under `timeout`: a run no longer ends with its terminal
+  at other runs, then use fewer workers; never raise it. A child lost
+  to it that no test checks leaves the run green. Run under `timeout`: a run no longer ends with its terminal
   (`systemctl list-units 'testrun-*'` shows what is left). Scratch copies belong on disk, not in a `/tmp` held in memory.
 - Every completed task gets an independent reviewer agent (fresh context, read-only brief) before it is called
   done, and any follow-up work caused by its findings gets its own reviewer as well (user, 2026-12-03). Record the

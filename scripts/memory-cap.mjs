@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Puts a test run under a memory limit, so that a heavy run loses a process
  * of its own instead of ending the terminal session or the host.
@@ -15,9 +14,17 @@
  */
 
 import { execFileSync, spawnSync } from "child_process";
-import { existsSync, readFileSync, readlinkSync, realpathSync } from "fs";
-import { totalmem } from "os";
-import { dirname, join } from "path";
+import {
+  accessSync,
+  constants,
+  existsSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "fs";
+import { constants as osConstants, totalmem } from "os";
+import { dirname, join, resolve } from "path";
 import { fileURLToPath } from "url";
 
 const SLICE = "testruns.slice";
@@ -107,8 +114,48 @@ export default function setup() {
   cap();
 }
 
-const invoked = process.argv[1] && realpathSync(process.argv[1]);
-if (invoked === fileURLToPath(import.meta.url)) {
+/** The command's full path, looked up in PATH as a shell does. */
+function find(command) {
+  const places = command.includes("/")
+    ? [resolve(command)]
+    : (process.env.PATH ?? "").split(":").map((dir) => resolve(dir, command));
+  return places.find((path) => {
+    try {
+      accessSync(path, constants.X_OK);
+      return statSync(path).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Runs the command in place of this process where node can, else as a child. */
+function run(command, args) {
+  if (process.execve && process.platform !== "win32") {
+    const path = find(command);
+    if (!path) {
+      console.error(`${command}: command not found`);
+      process.exit(127);
+    }
+    process.execve(path, [command, ...args], process.env);
+  }
+  const done = spawnSync(command, args, { stdio: "inherit" });
+  if (done.error) {
+    console.error(`${command}: ${done.error.message}`);
+    process.exit(127);
+  }
+  process.exit(done.status ?? 128 + osConstants.signals[done.signal]);
+}
+
+function invoked() {
+  try {
+    return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (invoked()) {
   const [command, ...args] = process.argv.slice(2);
   if (!command) {
     console.error("usage: node scripts/memory-cap.mjs COMMAND [ARG...]");
@@ -120,11 +167,5 @@ if (invoked === fileURLToPath(import.meta.url)) {
     console.error(error.message);
     process.exit(1);
   }
-  const done = spawnSync(command, args, { stdio: "inherit" });
-  if (done.error) {
-    console.error(`${command}: ${done.error.message}`);
-    process.exit(127);
-  }
-  if (done.signal) console.error(`${command}: ended by ${done.signal}`);
-  process.exit(done.status ?? 137);
+  run(command, args);
 }
