@@ -272,6 +272,8 @@ interface InOutCopyArg {
   ltimeIntoTime?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
   valueRef?: true;
+  /** An element or bit of a composite shared global: its indices read once, outside the lock. */
+  sharedElement?: true;
 }
 
 /** The parts of a type reference that decide its C++ type. */
@@ -1312,6 +1314,9 @@ export class CodeGenerator {
   private defaultsAfterArguments = new Set<Expression>();
   /** Argument values already evaluated into a snapshot, to its C++ name (sequenceCallArguments). */
   private argumentSnapshots = new Map<Expression, string>();
+
+  /** Copy-ins of a call's shared-element arguments, emitted inside its EN guard. */
+  private deferredCopyIns: string[] = [];
   /** The non-local reads and writes of a FUNCTION or METHOD body, by upper-case name (bodyEffects). */
   private functionEffectsCache = new Map<string, BodyEffects>();
   /** The POUs an instance of a type may be, by upper-case type name (implementingPous). */
@@ -7338,7 +7343,11 @@ export class CodeGenerator {
       wrapped = order.wrapped;
       ordered = order.ordered;
       const rest = calls.filter(({ call }) => !wrapped.includes(call));
-      hoisted = this.hoistGlobalInOutCopies(indent, rest);
+      hoisted = this.hoistGlobalInOutCopies(
+        indent,
+        rest,
+        this.enDeferredCall(stmt),
+      );
     }
     // Hoisted copy-ins open a block (see hoistGlobalInOutCopies): the
     // statement and its copy-outs go one level in, and the block closes after.
@@ -7442,6 +7451,7 @@ export class CodeGenerator {
             this.strippedCall(stmt.call, filteredArgs),
           );
           this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
+            this.flushDeferredCopyIns(bi);
             this.emit(`${bi}${callExpr};`);
             this.flushGlobalCopyOuts(bi);
           });
@@ -7472,6 +7482,7 @@ export class CodeGenerator {
               this.strippedCall(stmt.call, filteredArgs),
             );
             this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
+              this.flushDeferredCopyIns(bi);
               this.emit(`${bi}${callExpr};`);
               this.flushGlobalCopyOuts(bi);
             });
@@ -7588,8 +7599,9 @@ export class CodeGenerator {
         ...stmt,
         value: this.strippedCall(stmt.value, filteredArgs),
       };
-      // Copy-outs of arguments passed by copy run only with the call
+      // Copy-ins and copy-outs of arguments passed by copy run only with the call
       this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
+        this.flushDeferredCopyIns(bi);
         this.generateAssignmentStatement(stripped, bi);
         this.flushGlobalCopyOuts(bi);
       });
@@ -8097,6 +8109,36 @@ export class CodeGenerator {
     target: VariableExpression,
     tmp: string,
   ): string {
+    // An index reaching another lock's getter or reference: read here, before
+    // this lock is taken, not at the statement start (item 139)
+    const early = this.accessSteps(target)
+      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+      .filter(
+        (ix) =>
+          !this.isConstantExpression(ix) &&
+          !this.argumentSnapshots.has(ix) &&
+          this.indexTakesOtherLock(ix, target.name.toUpperCase()),
+      );
+    if (early.length > 0) {
+      const reads = early.map((ix) => {
+        const name = `__gri_${this.tempVarCounter++}`;
+        const code = this.generateExpression(ix);
+        this.argumentSnapshots.set(ix, name);
+        return `const auto ${name} = strucpp::iec_snapshot(${code}); `;
+      });
+      try {
+        return `[&](){ ${reads.join("")}${this.compositeGlobalStoreCore(target, tmp)} }();`;
+      } finally {
+        for (const ix of early) this.argumentSnapshots.delete(ix);
+      }
+    }
+    return this.compositeGlobalStoreCore(target, tmp);
+  }
+
+  private compositeGlobalStoreCore(
+    target: VariableExpression,
+    tmp: string,
+  ): string {
     // Through a member reference: under its target's lock, not its owner's
     const split = this.sharedMemberReference(target);
     if (split !== undefined) {
@@ -8216,16 +8258,20 @@ export class CodeGenerator {
     indent: string,
     /** The statement's calls (findGlobalInOutCalls) not wrapped in place. */
     calls: Array<{ call: Expression; args: InOutCopyArg[] }>,
+    /** The call of the statement an EN guard wraps: its copies run inside it. */
+    enCall?: Expression,
   ): VariableExpression[] {
     if (!calls.some(({ args }) => args.length > 0)) return [];
     this.emit(`${indent}{`);
     const inner = indent + this.options.indent;
     const hoisted: VariableExpression[] = [];
-    for (const { args } of calls) {
+    for (const { call, args } of calls) {
       for (const arg of args) {
         const tmp = `__gio_${this.tempVarCounter++}`;
         const copy = this.inOutCopy(arg, tmp);
-        this.emit(`${inner}${copy.declaration}`);
+        // With EN FALSE the copy-in must not run: a null pointer would fault
+        if (call === enCall) this.deferredCopyIns.push(copy.declaration);
+        else this.emit(`${inner}${copy.declaration}`);
         this.globalInOutTemps.set(arg.value, tmp);
         if (copy.copyOut !== "") this.pendingGlobalCopyOuts.push(copy.copyOut);
         hoisted.push(arg.value);
@@ -8235,11 +8281,90 @@ export class CodeGenerator {
   }
 
   /**
+   * The call whose copies the EN wrapper of `stmt` defers: an FB instance's
+   * invocation guards its own outputs (generateFBInvocation).
+   */
+  private enDeferredCall(stmt: Statement): Expression | undefined {
+    const call = this.enGuardedCall(stmt);
+    return call !== undefined &&
+      call.kind === "FunctionCallExpression" &&
+      this.getFBInvocationType(call.functionName, call.instance) !== undefined
+      ? undefined
+      : call;
+  }
+
+  /** Write the copy-ins deferred to the EN guard of the current statement. */
+  private flushDeferredCopyIns(indent: string): void {
+    for (const line of this.deferredCopyIns) this.emit(`${indent}${line}`);
+    this.deferredCopyIns = [];
+  }
+
+  /** The call of `stmt` that its EN/ENO guard wraps (see hasEnEno). */
+  private enGuardedCall(stmt: Statement): Expression | undefined {
+    const call =
+      stmt.kind === "AssignmentStatement"
+        ? stmt.value
+        : stmt.kind === "FunctionCallStatement"
+          ? stmt.call
+          : undefined;
+    if (
+      call === undefined ||
+      (call.kind !== "FunctionCallExpression" &&
+        call.kind !== "MethodCallExpression")
+    ) {
+      return undefined;
+    }
+    if (
+      stmt.kind === "FunctionCallStatement" &&
+      call.kind === "MethodCallExpression" &&
+      this.memberInstanceCall(call) !== undefined
+    ) {
+      return undefined;
+    }
+    return this.hasEnEno(call.arguments) ? call : undefined;
+  }
+
+  /**
    * Copy-in and copy-out of `arg` around a call that binds `tmp`: a composite
    * global under its lock, a UNION member through its proxy (its value as the
    * member's field type, so it binds the callee's `T&`).
    */
   private inOutCopy(
+    copyArg: InOutCopyArg,
+    tmp: string,
+  ): { declaration: string; copyOut: string } {
+    if (copyArg.sharedElement !== true && copyArg.once !== true) {
+      return this.inOutCopyCore(copyArg, tmp);
+    }
+    // `F(o => ga[Tick()])`: the index is read once, before the lock, and the
+    // copy-out stores into the same element (item 139)
+    const indices = this.accessSteps(copyArg.value)
+      .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+      .filter(
+        (ix) =>
+          !this.isConstantExpression(ix) && !this.argumentSnapshots.has(ix),
+      );
+    const reads = indices.map((ix) => {
+      const name = `__gri_${this.tempVarCounter++}`;
+      const code = this.generateExpression(ix);
+      this.argumentSnapshots.set(ix, name);
+      return `const auto ${name} = strucpp::iec_snapshot(${code});`;
+    });
+    try {
+      const core = this.inOutCopyCore(copyArg, tmp);
+      return {
+        declaration:
+          reads.length === 0
+            ? core.declaration
+            : `${reads.join(" ")} ${core.declaration}`,
+        copyOut: core.copyOut,
+      };
+    } finally {
+      for (const ix of indices) this.argumentSnapshots.delete(ix);
+    }
+  }
+
+  private inOutCopyCore(
     copyArg: InOutCopyArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
@@ -8294,18 +8419,19 @@ export class CodeGenerator {
     // A pointer output into an integer: no copy in, its address copied out.
     if (addressInto !== undefined && cppType !== undefined) {
       const out = this.addressAsInteger(addressInto, tmp);
-      const store =
-        this.bitStore(arg, out) ??
-        (this.compositeExternals.has(upper) ||
-        this.indexesExternalString(arg) ||
-        this.isLockedLocalReferenceStore(arg)
-          ? this.compositeGlobalStore(arg, out)
-          : this.programExternals.has(upper) &&
-              arg.fieldAccess.length === 0 &&
-              !this.indexesExternalScalar(arg) &&
-              !arg.isDereference
-            ? this.externalScalarStore(arg, out)
-            : `${read} = ${out};`);
+      const store = copyArg.sharedElement
+        ? this.compositeGlobalStore(arg, out)
+        : (this.bitStore(arg, out) ??
+          (this.compositeExternals.has(upper) ||
+          this.indexesExternalString(arg) ||
+          this.isLockedLocalReferenceStore(arg)
+            ? this.compositeGlobalStore(arg, out)
+            : this.programExternals.has(upper) &&
+                arg.fieldAccess.length === 0 &&
+                !this.indexesExternalScalar(arg) &&
+                !arg.isDereference
+              ? this.externalScalarStore(arg, out)
+              : `${read} = ${out};`));
       return { declaration: `${cppType} ${tmp};`, copyOut: store };
     }
     // A long temporal temporary copied back into its 32-bit form: narrowed
@@ -8324,18 +8450,20 @@ export class CodeGenerator {
       arg.accessChain?.some((s) => s.kind === "dereference") !== true &&
       this.scopeRefKind(upper) !== "reference_to";
     const copyOut =
-      bitStore !== undefined
-        ? bitStore
-        : this.compositeExternals.has(upper) ||
-            this.indexesExternalString(arg) ||
-            this.isLockedLocalReferenceStore(arg)
-          ? this.compositeGlobalStore(arg, out)
-          : this.programExternals.has(upper) &&
-              arg.fieldAccess.length === 0 &&
-              !this.indexesExternalScalar(arg) &&
-              !arg.isDereference
-            ? this.externalScalarStore(arg, out)
-            : `${read} = ${out};`;
+      copyArg.sharedElement === true
+        ? this.compositeGlobalStore(arg, out)
+        : bitStore !== undefined
+          ? bitStore
+          : this.compositeExternals.has(upper) ||
+              this.indexesExternalString(arg) ||
+              this.isLockedLocalReferenceStore(arg)
+            ? this.compositeGlobalStore(arg, out)
+            : this.programExternals.has(upper) &&
+                arg.fieldAccess.length === 0 &&
+                !this.indexesExternalScalar(arg) &&
+                !arg.isDereference
+              ? this.externalScalarStore(arg, out)
+              : `${read} = ${out};`;
     const narrowed = (v: string): string =>
       copyArg.narrowIn !== undefined
         ? `${copyArg.narrowIn}(static_cast<int64_t>(${v}))`
@@ -10239,9 +10367,16 @@ export class CodeGenerator {
             !rendersBound(value) &&
             !this.hasStringLength(value, sized))
         ) {
+          // An element of a shared global or locked reference: its index read
+          // once, the store under the lock (item 139)
+          const sharedTarget =
+            this.compositeExternals.has(value.name.toUpperCase()) ||
+            this.indexesExternalString(value) ||
+            this.isLockedLocalReferenceStore(value);
           result.push({
             value,
             cppType: this.inOutParamType(param.type),
+            ...(sharedTarget ? { sharedElement: true as const } : {}),
             ...this.temporalInOutNarrowing(param.type, value),
           });
         } else if (
@@ -10303,10 +10438,18 @@ export class CodeGenerator {
           arg.addressInto !== undefined && calleeBlocks === undefined
             ? this.libraryOutputReferenceType(call, param.name)
             : undefined;
+        // An element or bit of a composite shared global: indices read once,
+        // the store under its lock (item 139)
+        const shared =
+          arg.value.kind === "VariableExpression" &&
+          (this.compositeExternals.has(arg.value.name.toUpperCase()) ||
+            this.indexesExternalString(arg.value));
         result.push({
           value,
           cppType: this.inOutParamType(outType ?? param.type),
-          once: true as const,
+          ...(shared
+            ? { sharedElement: true as const }
+            : { once: true as const }),
           ...(arg.addressInto !== undefined
             ? { addressInto: arg.addressInto }
             : {}),
@@ -10318,7 +10461,10 @@ export class CodeGenerator {
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
         (isCompositeGlobal(value) || isUnionMember(value))
       ) {
-        result.push({ value });
+        result.push({
+          value,
+          ...(isCompositeGlobal(value) ? { sharedElement: true as const } : {}),
+        });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
         rendersBound(value) &&
@@ -10326,10 +10472,17 @@ export class CodeGenerator {
       ) {
         // A scalar VAR_EXTERNAL (or a bit of one) is read and written through its
         // pointer; an element `gp[F()]` is bound once, so its index runs once
+        const shared =
+          this.compositeExternals.has(value.name.toUpperCase()) ||
+          this.indexesExternalString(value);
         result.push({
           value,
           cppType: this.inOutParamType(param.type),
-          ...(this.indexesExternalScalar(value) ? { once: true as const } : {}),
+          ...(shared
+            ? { sharedElement: true as const }
+            : this.indexesExternalScalar(value)
+              ? { once: true as const }
+              : {}),
         });
       } else if (
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
@@ -12670,7 +12823,9 @@ export class CodeGenerator {
     const early = split.rest
       .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
       .filter(
-        (ix) => !this.argumentSnapshots.has(ix) && this.readsSharedGlobal(ix),
+        (ix) =>
+          !this.argumentSnapshots.has(ix) &&
+          this.indexTakesOtherLock(ix, "", true),
       )
       .map((ix) => ({
         ix,
@@ -12799,7 +12954,7 @@ export class CodeGenerator {
             !indices.includes(ix) &&
             (viaReference
               ? this.readsSharedGlobal(ix)
-              : this.indexTakesOtherLock(ix, upper))
+              : this.indexTakesOtherLock(ix, upper, false))
           ) {
             indices.push(ix);
           }
@@ -12814,10 +12969,127 @@ export class CodeGenerator {
       });
       return n;
     };
+    // An index of a value read is read where it stands (the read takes it
+    // there); hoisting it would run it before an operand or argument to its
+    // left (item 139)
+    const written = this.writtenExpressions(stmt);
+    const inWritten = (ix: Expression): boolean =>
+      written.some((w) => {
+        let found = false;
+        walkAST(w, (n) => {
+          if (n === ix) found = true;
+          return found ? false : undefined;
+        });
+        return found;
+      });
     return indices
+      .filter(inWritten)
       .map((ix) => ({ ix, n: nested(ix) }))
       .sort((a, b) => a.n - b.n)
       .map((e) => e.ix);
+  }
+
+  /**
+   * The lvalues `stmt` writes under a lock: an assignment's target, and an
+   * argument the callee binds (a VAR_IN_OUT or VAR_OUTPUT, an output `=>`).
+   */
+  private writtenExpressions(stmt: Statement): Expression[] {
+    const written: Expression[] = [];
+    if (stmt.kind === "AssignmentStatement") {
+      written.push(stmt.target);
+      this.callWrittenArgs(stmt.value, this.enGuardedCall(stmt), written);
+      return written;
+    }
+    if (stmt.kind !== "FunctionCallStatement") return [];
+    this.callWrittenArgs(stmt.call, this.enGuardedCall(stmt), written);
+    return written;
+  }
+
+  /**
+   * The values the calls in `root` write: an output, or an argument the
+   * callee binds. Those of `enCall` that are copied are left out: their
+   * copies run inside its guard (see enGuardedCall).
+   */
+  private callWrittenArgs(
+    root: Expression,
+    enCall: Expression | undefined,
+    out: Expression[],
+  ): void {
+    walkAST(root, (node) => {
+      if (
+        node.kind !== "FunctionCallExpression" &&
+        node.kind !== "MethodCallExpression"
+      ) {
+        return;
+      }
+      const call = node as FunctionCallExpression | MethodCallExpression;
+      const passing = this.argumentPassing(call);
+      // An FB instance call names its parameters only through its type: an
+      // in-out binds its argument, a VAR_INPUT only reads it
+      const fbType =
+        call.kind === "FunctionCallExpression"
+          ? this.getFBInvocationType(call.functionName, call.instance)
+          : undefined;
+      const inouts =
+        fbType === undefined ? undefined : this.fbInOutNames(fbType);
+      const params =
+        fbType === undefined ? [] : this.fbPositionalParams(fbType);
+      const free = params ?? [];
+      let positional = 0;
+      for (const a of call.arguments) {
+        const param =
+          a.name !== undefined
+            ? a.name.toUpperCase()
+            : free[positional++]?.toUpperCase();
+        const bound = param !== undefined && inouts?.has(param) === true;
+        if (!(bound || a.isOutput || passing?.get(a) === false)) continue;
+        if (call === enCall && this.isCopiedArgument(a)) continue;
+        out.push(a.value);
+      }
+    });
+  }
+
+  /** The upper-case VAR_IN_OUT names of FB type `fbTypeName`, in this unit or a library. */
+  private fbInOutNames(fbTypeName: string): Set<string> {
+    const names = new Set<string>();
+    const seen = new Set<string>();
+    let current: string | undefined = fbTypeName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (fb === undefined) {
+        // A base from a library: its own and inherited in-outs
+        for (const n of this.fbInoutParams.get(current) ?? []) names.add(n);
+        break;
+      }
+      for (const block of fb.varBlocks) {
+        if (block.blockType !== "VAR_IN_OUT") continue;
+        for (const d of block.declarations) {
+          for (const n of d.names) names.add(n.toUpperCase());
+        }
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    return names;
+  }
+
+  /**
+   * Whether `a` is copied in and out around its call (a composite global, a
+   * UNION member, another type) rather than bound to it.
+   */
+  private isCopiedArgument(a: Argument): boolean {
+    if (a.inOutCopy === true || a.inOutBindsTarget === true) return true;
+    const v = a.value;
+    if (v.kind !== "VariableExpression") return false;
+    if (v.unionMember === true) return true;
+    const upper = v.name.toUpperCase();
+    return (
+      this.compositeExternals.has(upper) ||
+      this.indexesExternalString(v) ||
+      this.detectPropertyWrite(v) !== undefined
+    );
   }
 
   /**
@@ -12826,7 +13098,12 @@ export class CodeGenerator {
    * take inside the target's. A scalar global's lock is never held while
    * another is taken, and the target's own lock is recursive.
    */
-  private indexTakesOtherLock(ix: Expression, target: string): boolean {
+  private indexTakesOtherLock(
+    ix: Expression,
+    target: string,
+    /** Count a getter or a reference too: a read takes the index there, a store reads it outside the lock. */
+    conservative = true,
+  ): boolean {
     let found = false;
     walkAST(ix, (node) => {
       const e = node as Expression;
@@ -12844,6 +13121,17 @@ export class CodeGenerator {
           this.isLockedSharedReference(upper))
       ) {
         found = true;
+      }
+      // `ls.r` through a REFERENCE TO member, `f.P` through a getter reading one
+      if (conservative && e.kind === "VariableExpression") {
+        if (
+          this.sharedMemberReference(e) !== undefined ||
+          (this.isLockedSharedReference(e.name.toUpperCase()) &&
+            (this.reachesThroughReference(e) || this.isPlainReference(e))) ||
+          this.propertyReadEffects(e)?.reads === true
+        ) {
+          found = true;
+        }
       }
       // A call whose body takes such a lock (`s.arr[F()]`, F reading s2)
       const reached = this.callGlobals(e);
@@ -12870,6 +13158,16 @@ export class CodeGenerator {
             ? e.functionName.split(".")[0]!
             : undefined;
       if (name !== undefined && this.programExternals.has(name.toUpperCase())) {
+        found = true;
+      }
+      // A getter or a REFERENCE TO reads one under the target's lock would nest
+      if (
+        e.kind === "VariableExpression" &&
+        (this.sharedMemberReference(e) !== undefined ||
+          (this.isLockedSharedReference(e.name.toUpperCase()) &&
+            (this.reachesThroughReference(e) || this.isPlainReference(e))) ||
+          this.propertyReadEffects(e)?.reads === true)
+      ) {
         found = true;
       }
       if ((this.callGlobals(e)?.size ?? 0) > 0) found = true;
