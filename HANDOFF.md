@@ -26,7 +26,8 @@ This file is the summary; that file is the detail.
     an element or bit of a shared global (`Out(o => ga[Tick()])`, `gbits[0].5`) read its index twice and, for a bit, stored
     into a locked rvalue (lost): `InOutCopyArg.sharedElement` (and `once`) snapshots the index in `inOutCopy`, and the
     copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
-    copies of the guarded call are deferred (`enDeferredCall`, `deferredCopyIns`) into its EN block. Tests
+    copies of the guarded call are deferred (`enDeferredCall`, `deferredCopyIns`) into its EN block; EN is evaluated
+    before the guarded call's output index, so a side-effecting EN written last orders differently from base. Tests
     `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). A first review found four
     regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copies are not the
     deferred kind, so `enDeferredCall` leaves an FB call out of the deferral); an indexed REFERENCE TO element used as an output, in-out or
