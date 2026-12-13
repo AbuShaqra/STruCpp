@@ -11,13 +11,13 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 144 (#468), before it `978edf85` (item 143, #467). Full local run of
-  2026-12-13 on it: 777 files and 11,103 tests passed, 1 skipped, coverage 94.98 %;
+- **`development`:** last code change S21 item 139 (#469, `8ff2fd72`), before it `153d59b0` (item 144, #468). Full local run of
+  2026-12-13 on it: 778 files and 11,120 tests passed, 1 skipped, coverage 94.99 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 139 is the
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause at item 144; item 137 is the
   next one.**
-  - **Item 139 (branch `fix/s21-shared-element-locks`): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
+  - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
     reads its index where it stands. (b) An index reaching a second lock through a PROPERTY getter (`ga[f.P]`) or a
