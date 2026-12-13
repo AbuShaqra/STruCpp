@@ -7346,7 +7346,7 @@ export class CodeGenerator {
       hoisted = this.hoistGlobalInOutCopies(
         indent,
         rest,
-        this.enGuardedCall(stmt),
+        this.enDeferredCall(stmt),
       );
     }
     // Hoisted copy-ins open a block (see hoistGlobalInOutCopies): the
@@ -8280,6 +8280,19 @@ export class CodeGenerator {
     return hoisted;
   }
 
+  /**
+   * The call whose copies the EN wrapper of `stmt` defers: an FB instance's
+   * invocation guards its own outputs (generateFBInvocation).
+   */
+  private enDeferredCall(stmt: Statement): Expression | undefined {
+    const call = this.enGuardedCall(stmt);
+    return call !== undefined &&
+      call.kind === "FunctionCallExpression" &&
+      this.getFBInvocationType(call.functionName, call.instance) !== undefined
+      ? undefined
+      : call;
+  }
+
   /** Write the copy-ins deferred to the EN guard of the current statement. */
   private flushDeferredCopyIns(indent: string): void {
     for (const line of this.deferredCopyIns) this.emit(`${indent}${line}`);
@@ -8305,13 +8318,6 @@ export class CodeGenerator {
       stmt.kind === "FunctionCallStatement" &&
       call.kind === "MethodCallExpression" &&
       this.memberInstanceCall(call) !== undefined
-    ) {
-      return undefined;
-    }
-    // An FB instance's invocation guards its own copy-outs
-    if (
-      call.kind === "FunctionCallExpression" &&
-      this.getFBInvocationType(call.functionName, call.instance) !== undefined
     ) {
       return undefined;
     }
@@ -12991,7 +12997,7 @@ export class CodeGenerator {
     const written: Expression[] = [];
     if (stmt.kind === "AssignmentStatement") {
       written.push(stmt.target);
-      this.callWrittenArgs(stmt.value, undefined, written);
+      this.callWrittenArgs(stmt.value, this.enGuardedCall(stmt), written);
       return written;
     }
     if (stmt.kind !== "FunctionCallStatement") return [];

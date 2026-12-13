@@ -229,6 +229,41 @@ END_PROGRAM
       expect(r.cppCode!.slice(second, second + 900)).toContain("GB->with_lock");
     });
 
+    it("keeps an assignment's EN-guarded index in the guard", () => {
+      const r = compile(
+        `FUNCTION Tick : DINT
+VAR_EXTERNAL gn : DINT; END_VAR
+gn := gn + 1;
+Tick := 0;
+END_FUNCTION
+FUNCTION OutD : DINT
+VAR_OUTPUT o : DINT; END_VAR
+o := 99;
+OutD := 7;
+END_FUNCTION
+CONFIGURATION Cfg
+VAR_GLOBAL ga : ARRAY[0..3] OF DINT := [7, 8, 9, 10]; gb : ARRAY[0..2] OF DINT := [2, 0, 0]; gn : DINT := 0; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL ga : ARRAY[0..3] OF DINT; gb : ARRAY[0..2] OF DINT; gn : DINT; END_VAR
+VAR r : DINT; END_VAR
+r := OutD(EN := gn <> 0, o => ga[gb[Tick()]]);
+END_PROGRAM
+`,
+        { headerFileName: "generated.hpp" },
+      );
+      expect(r.errors).toEqual([]);
+      const guard = r.cppCode!.indexOf("GN->read() != 0");
+      expect(guard).toBeGreaterThanOrEqual(0);
+      expect(r.cppCode!.slice(0, guard)).not.toContain("GB->with_lock");
+      expect(r.cppCode!.slice(0, guard)).not.toContain("TICK()");
+      expect(r.cppCode!.slice(guard, guard + 900)).toContain("GB->with_lock");
+    });
+
     it("copies an output back inside a condition under one index read", () => {
       const r = compile(
         source("IF OutD(o => ga[gb[0]]) <> -1 THEN r := 1; END_IF;"),
@@ -485,6 +520,61 @@ int main() {
       );
       // The value runs before the index, as before: ga[0] = 0, then Mark
       expect(out).toBe("0 1");
+    });
+
+    it("runs no index of an EN-FALSE call, in assignment, FB and fault forms", () => {
+      const common = `FUNCTION Tick : DINT
+VAR_EXTERNAL gn : DINT; END_VAR
+gn := gn + 1;
+Tick := 0;
+END_FUNCTION
+FUNCTION OutD : DINT
+VAR_OUTPUT o : DINT; END_VAR
+o := 99;
+OutD := 7;
+END_FUNCTION
+FUNCTION_BLOCK FBA
+VAR_OUTPUT o : DINT; END_VAR
+o := 99;
+END_FUNCTION_BLOCK
+CONFIGURATION Cfg
+VAR_GLOBAL ga : ARRAY[0..3] OF DINT := [7, 8, 9, 10]; gb : ARRAY[0..2] OF DINT := [2, 0, 0];
+            gq : ARRAY[0..2] OF POINTER TO DINT; gn : DINT := 0; END_VAR
+  RESOURCE R ON PLC
+    TASK T1(INTERVAL := T#10ms, PRIORITY := 1);
+    PROGRAM P WITH T1 : PA;
+  END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL ga : ARRAY[0..3] OF DINT; gb : ARRAY[0..2] OF DINT;
+              gq : ARRAY[0..2] OF POINTER TO DINT; gn : DINT; END_VAR
+VAR r : DINT; fa : FBA; END_VAR
+`;
+      const main = `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CFG g_config;
+int main() {
+    g_config.P.run();
+    std::printf("%d %d %d %d %d\\n", (int)g_config.P.R.get(),
+        (int)strucpp::GA.value[0], (int)strucpp::GA.value[1],
+        (int)strucpp::GA.value[3], (int)strucpp::GN.read());
+    return 0;
+}
+`;
+      const bodies = [
+        "r := OutD(EN := gn <> 0, o => ga[gb[Tick()]]);",
+        "fa(EN := gn <> 0, o => ga[gb[Tick()]]);",
+        "r := OutD(EN := gn <> 0, o => gq[Tick()]^);",
+      ];
+      for (const [i, body] of bodies.entries()) {
+        const out = build(
+          common + body + "\nEND_PROGRAM\n",
+          `enfalse${i}`,
+          false,
+          main,
+        );
+        expect(out).toBe("0 7 8 10 0");
+      }
     });
 
     it("does not nest locks between two tasks taking them in opposite orders", () => {
