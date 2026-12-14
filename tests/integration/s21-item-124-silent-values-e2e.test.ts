@@ -231,6 +231,44 @@ END_PROGRAM
     expect(r.headerCode).toContain("Array1D<IEC_INT, 0, 0> A;");
   });
 
+  it("resolves an enum value naming an enum declared later", () => {
+    const r = compile(
+      `TYPE E : (A := F.X); END_TYPE
+TYPE F : (X := 7); END_TYPE
+TYPE AR : ARRAY[0..E.A] OF INT; END_TYPE
+PROGRAM Main
+VAR arr : AR; ev : E; END_VAR
+ev := E#A;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E : INT_t { A = 7 };");
+    expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 7>;");
+  });
+
+  it("refuses an enum value naming a member of a local variable", () => {
+    const r = compile(
+      `TYPE ST : STRUCT K : INT; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 42; END_VAR
+PROGRAM Main
+VAR s : ST; e : (A := s.K, B); END_VAR
+e := A;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "The value of 'A' in an inline enumeration must be a constant expression: 's' is not a constant",
+        ),
+      ),
+    ).toBe(true);
+  });
+
   it("refuses an ARRAY bound naming an enum value that is -1 past 2^53", () => {
     const r = compile(
       `VAR_GLOBAL CONSTANT BIG : LINT := 9007199254740993; BM : LINT := 9007199254740992; END_VAR
@@ -520,5 +558,44 @@ END_PROGRAM
         "s21_124_hugefor",
       ),
     ).toBe("1");
+  });
+
+  it("wraps a negated typed CASE label to an unsigned selector's type", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR x : UDINT; r : ARRAY[0..1] OF LINT; END_VAR
+x := 1;
+CASE x OF
+  -UINT#5: r[0] := 1;
+  ELSE r[0] := 2;
+END_CASE;
+x := 4294967291;
+CASE x OF
+  -UINT#5: r[1] := 3;
+  ELSE r[1] := 4;
+END_CASE;
+END_PROGRAM
+`,
+        2,
+        "s21_124_unsignedcase",
+      ),
+    ).toBe("2 3");
+  });
+
+  it("ascends a FOR loop whose unsigned control has a negative step", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR i : UINT; n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
+n := 0;
+FOR i := 5 TO 0 BY -9007199254740993 DO n := n + 1; END_FOR;
+r[0] := n;
+END_PROGRAM
+`,
+        1,
+        "s21_124_unsignedfor",
+      ),
+    ).toBe("0");
   });
 });

@@ -276,26 +276,43 @@ class BoundResolver {
       this.globalDecls,
     );
 
+    // Every enum name is known before a value is computed: a forward or
+    // other-file reference resolves on a later pass
     for (const type of ast.types) {
-      if (type.definition.kind !== "EnumDefinition") continue;
-      const typeUpper = type.name.toUpperCase();
-      this.enumNames.add(typeUpper);
-      let next = 0;
-      for (const member of type.definition.members) {
-        // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
-        const exact = member.value ? this.exact(member.value) : undefined;
-        const explicit = member.value ? this.evaluate(member.value) : undefined;
-        const value =
-          exact !== undefined && Number.isSafeInteger(Number(exact))
-            ? Number(exact)
-            : explicit !== undefined && "value" in explicit
-              ? explicit.value
-              : next;
-        next = value + 1;
-        const upper = member.name.toUpperCase();
-        this.enumValues.set(`${typeUpper}.${upper}`, value);
-        this.bareMembers.set(upper, this.bareMembers.has(upper) ? null : value);
+      if (type.definition.kind === "EnumDefinition") {
+        this.enumNames.add(type.name.toUpperCase());
       }
+    }
+    for (let pass = 0; pass < 8; pass++) {
+      const bare = new Map<string, number | null>();
+      let changed = false;
+      for (const type of ast.types) {
+        if (type.definition.kind !== "EnumDefinition") continue;
+        const typeUpper = type.name.toUpperCase();
+        let next = 0;
+        for (const member of type.definition.members) {
+          // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
+          const exact = member.value ? this.exact(member.value) : undefined;
+          const explicit = member.value
+            ? this.evaluate(member.value)
+            : undefined;
+          const value =
+            exact !== undefined && Number.isSafeInteger(Number(exact))
+              ? Number(exact)
+              : explicit !== undefined && "value" in explicit
+                ? explicit.value
+                : next;
+          next = value + 1;
+          const upper = member.name.toUpperCase();
+          const key = `${typeUpper}.${upper}`;
+          if (this.enumValues.get(key) !== value) changed = true;
+          this.enumValues.set(key, value);
+          bare.set(upper, bare.has(upper) ? null : value);
+        }
+      }
+      this.bareMembers.clear();
+      for (const [name, value] of bare) this.bareMembers.set(name, value);
+      if (!changed) break;
     }
   }
 
@@ -399,6 +416,15 @@ class BoundResolver {
   namesLocal(name: string): boolean {
     const upper = name.toUpperCase();
     return this.locals.some((level) => level.constants.has(upper));
+  }
+
+  /** Whether a variable of `name` is in scope (a local or a file-level global), hiding constants. */
+  namesVariable(name: string): boolean {
+    const upper = name.toUpperCase();
+    return (
+      this.locals.some((level) => level.constants.get(upper) === VARIABLE) ||
+      this.globals.get(upper) === VARIABLE
+    );
   }
 
   /** Whether the sources declare a file-level global `name`, constant or not, the caller supplies no value for. */
@@ -584,7 +610,8 @@ class BoundResolver {
         }
         if (
           expr.fieldAccess.length === 1 &&
-          !this.enumNames.has(expr.name.toUpperCase())
+          !this.enumNames.has(expr.name.toUpperCase()) &&
+          !this.namesVariable(expr.name)
         ) {
           // `LIST.K`: a constant of a global variable list, global scope
           return this.exactConstant(
@@ -1305,7 +1332,15 @@ export function resolveArrayBounds(
         if (localVariable !== undefined) return false;
         if (node.kind !== "VariableExpression") return true;
         const v = node as VariableExpression;
-        if (v.fieldAccess.length > 0 || v.subscripts.length > 0) return true;
+        // `s.K`: a member of a variable is no constant (`GVL.K` names no variable)
+        if (v.fieldAccess.length > 0) {
+          if (resolver.namesVariable(v.name)) {
+            localVariable = v.name;
+            return false;
+          }
+          return true;
+        }
+        if (v.subscripts.length > 0) return true;
         const local = localConstant(v.name, scope);
         const constant =
           local === null

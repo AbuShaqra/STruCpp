@@ -50,6 +50,7 @@ import {
   stringBodyBeforeNul,
   exactIntegerLiteralValue,
   exactIntegerValue,
+  integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
@@ -2143,6 +2144,27 @@ export class CodeGenerator {
         : this.inferExprType(expr);
     if (name === undefined) return undefined;
     let upper = name.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const current = upper;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def?.kind === "TypeReference" && def.arrayDimensions === undefined) {
+        upper = def.name.toUpperCase();
+      } else if (def?.kind === "SubrangeDefinition") {
+        upper = def.baseType.name.toUpperCase();
+      } else {
+        break;
+      }
+    }
+    return upper;
+  }
+
+  /** The elementary type a variable name is declared with in scope, upper-cased. */
+  private controlTypeName(name: string): string | undefined {
+    const declared = this.currentScopeVarTypes.get(name.toUpperCase());
+    if (declared === undefined) return undefined;
+    let upper = declared.toUpperCase();
     for (let i = 0; i < 32; i++) {
       const current = upper;
       const def = this.ast?.types.find(
@@ -11172,6 +11194,9 @@ export class CodeGenerator {
       return;
     }
     const switchLine = this.currentLine;
+    // A label converts to the selector's type, as ST does; an unsigned
+    // selector wraps a negative label instead of failing to narrow
+    const selectorType = this.baseTypeName(stmt.selector);
     this.emit(`${indent}switch (${this.sharedReadsOnce(stmt.selector)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
@@ -11192,11 +11217,15 @@ export class CodeGenerator {
             }
           } else if (startVal !== undefined && endVal !== undefined) {
             for (let i = startVal; i <= endVal; i++) {
-              this.emit(`${innerIndent}case ${i}:`);
+              this.emit(
+                `${innerIndent}case ${this.wrapIntegerToType(BigInt(i), selectorType)}:`,
+              );
             }
           }
         } else {
-          this.emit(`${innerIndent}case ${this.caseLabelCpp(label.start)}:`);
+          this.emit(
+            `${innerIndent}case ${this.caseLabelCpp(label.start, selectorType)}:`,
+          );
         }
       }
       this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
@@ -11328,12 +11357,19 @@ export class CodeGenerator {
     const end = this.sharedReadsOnce(stmt.end);
 
     const forLine = this.currentLine;
+    // A step converts to an unsigned control variable's type, so it never
+    // counts down (a negative step becomes a large positive one)
+    const control = this.controlTypeName(varName);
+    const unsignedControl =
+      control !== undefined &&
+      /^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(control);
     if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
-      const stepSign =
-        stepVal !== undefined
+      const stepSign = unsignedControl
+        ? 1
+        : stepVal !== undefined
           ? Math.sign(stepVal)
           : this.literalIntSign(stmt.step);
       if (stepSign !== undefined && stepSign < 0) {
@@ -11439,7 +11475,7 @@ export class CodeGenerator {
    * C++ for a single CASE label. A typed integer literal (`INT#-7`) lowers to
    * its raw type: `IEC_INT` is not a literal type, so it cannot be a case label.
    */
-  private caseLabelCpp(expr: Expression): string {
+  private caseLabelCpp(expr: Expression, selectorType?: string): string {
     const literal =
       expr.kind === "LiteralExpression"
         ? expr
@@ -11454,11 +11490,12 @@ export class CodeGenerator {
         : "";
     if (literal !== undefined && prefix !== "") {
       // A negated typed literal is no C++ constant expression as an IECVar;
-      // its value is the negated number (`-UINT#5` is -5, not 65531)
+      // its value is the negated number (`-UINT#5` is -5), wrapped to the
+      // selector's type as the ST conversion does
       if (literal !== expr) {
         const exact = exactIntegerValue(expr);
         if (exact !== undefined) {
-          return String(exact);
+          return String(this.wrapIntegerToType(exact, selectorType));
         }
       } else {
         const payload = literal.rawValue.substring(
@@ -11469,6 +11506,23 @@ export class CodeGenerator {
       }
     }
     return this.generateExpression(expr);
+  }
+
+  /** `value` as a C++ integer constant of `typeName`'s width, as an ST conversion wraps it. */
+  private wrapIntegerToType(value: bigint, typeName?: string): bigint {
+    if (typeName === undefined) return value;
+    const upper = typeName.toUpperCase();
+    const range = integerTypeRange(upper);
+    const bits = INTEGER_BITS[upper];
+    const span =
+      range !== undefined
+        ? range.max - range.min + 1n
+        : bits !== undefined
+          ? 1n << BigInt(bits)
+          : undefined;
+    if (span === undefined) return value;
+    const min = range?.min ?? 0n;
+    return ((((value - min) % span) + span) % span) + min;
   }
 
   /**
