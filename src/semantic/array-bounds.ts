@@ -184,6 +184,8 @@ type Scope = readonly ScopeLevel[];
 interface LocalLevel {
   constants: Constants;
   decls: Declared;
+  /** Names this level declares VAR_EXTERNAL CONSTANT: their declaration is a global's. */
+  externals?: ReadonlySet<string>;
   /** The level of a library FUNCTION_BLOCK. */
   library?: true;
 }
@@ -211,23 +213,6 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
 function safe(result: Evaluated): bigint | undefined {
   if (!("value" in result) || !Number.isInteger(result.value)) return undefined;
   return BigInt(result.value);
-}
-
-/** Whether `expr` holds a typed integer literal, whose digits may be a signed bit pattern. */
-function hasTypedIntegerLiteral(expr: Expression): boolean {
-  let found = false;
-  walkAST(expr, (node) => {
-    if (found) return false;
-    if (
-      node.kind === "LiteralExpression" &&
-      (node as LiteralExpression).literalType === "INT" &&
-      (node as LiteralExpression).typePrefix !== undefined
-    ) {
-      found = true;
-    }
-    return !found;
-  });
-  return found;
 }
 
 /** The integer or bit-string type `typeName` comes to through `unit`'s aliases, upper-cased. */
@@ -297,9 +282,15 @@ class BoundResolver {
       this.enumNames.add(typeUpper);
       let next = 0;
       for (const member of type.definition.members) {
+        // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
+        const exact = member.value ? this.exact(member.value) : undefined;
         const explicit = member.value ? this.evaluate(member.value) : undefined;
         const value =
-          explicit !== undefined && "value" in explicit ? explicit.value : next;
+          exact !== undefined && Number.isSafeInteger(Number(exact))
+            ? Number(exact)
+            : explicit !== undefined && "value" in explicit
+              ? explicit.value
+              : next;
         next = value + 1;
         const upper = member.name.toUpperCase();
         this.enumValues.set(`${typeUpper}.${upper}`, value);
@@ -319,6 +310,7 @@ class BoundResolver {
     into: Constants,
     keep: ReadonlySet<string> = new Set(),
     decls: Declared = new Map(),
+    externals?: Set<string>,
   ): void {
     for (const block of blocks) {
       const external = block.blockType === "VAR_EXTERNAL";
@@ -330,7 +322,7 @@ class BoundResolver {
             into.set(upper, this.externalConstant(upper) ?? null);
             const global = this.globalDecls.get(upper);
             if (global !== undefined && global !== VARIABLE) {
-              decls.set(upper, global);
+              externals?.add(upper);
             }
           } else if (block.isConstant) {
             into.set(upper, decl.initialValue ?? null);
@@ -386,8 +378,19 @@ class BoundResolver {
           library: true,
         };
       }
-      const local: LocalLevel = { constants: new Map(), decls: new Map() };
-      this.addConstants(level.blocks, local.constants, new Set(), local.decls);
+      const externals = new Set<string>();
+      const local: LocalLevel = {
+        constants: new Map(),
+        decls: new Map(),
+        externals,
+      };
+      this.addConstants(
+        level.blocks,
+        local.constants,
+        new Set(),
+        local.decls,
+        externals,
+      );
       return local;
     });
   }
@@ -574,13 +577,23 @@ class BoundResolver {
       }
       case "VariableExpression": {
         if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
-        if (
-          expr.fieldAccess.length > 0 ||
-          expr.libraryQualified !== undefined
-        ) {
+        if (expr.libraryQualified !== undefined)
           return safe(this.evaluate(expr));
+        if (expr.fieldAccess.length === 0) {
+          return this.exactConstant(expr.name.toUpperCase(), depth);
         }
-        return this.exactConstant(expr.name.toUpperCase(), depth);
+        if (
+          expr.fieldAccess.length === 1 &&
+          !this.enumNames.has(expr.name.toUpperCase())
+        ) {
+          // `LIST.K`: a constant of a global variable list, global scope
+          return this.exactConstant(
+            expr.fieldAccess[0]!.toUpperCase(),
+            depth,
+            "global",
+          );
+        }
+        return safe(this.evaluate(expr));
       }
       default:
         return undefined;
@@ -588,56 +601,86 @@ class BoundResolver {
   }
 
   /** The exact value of the constant `upper` names, as `constant` finds it. */
-  private exactConstant(upper: string, depth: number): bigint | undefined {
+  private exactConstant(
+    upper: string,
+    depth: number,
+    scope: "any" | "global" = "any",
+  ): bigint | undefined {
     const tables: Array<{
       decls: Declared;
       constants: Constants;
       levels: readonly LocalLevel[];
-    }> = this.locals
-      .map((level, i) => ({ ...level, levels: this.locals.slice(0, i + 1) }))
-      .reverse();
+      externals?: ReadonlySet<string>;
+    }> =
+      scope === "global"
+        ? []
+        : this.locals
+            .map((level, i) => ({
+              ...level,
+              levels: this.locals.slice(0, i + 1),
+            }))
+            .reverse();
     tables.push({
       decls: this.globalDecls,
       constants: this.globals,
       levels: [],
     });
-    for (const { decls, constants, levels } of tables) {
+    for (const { decls, constants, levels, externals } of tables) {
       const decl = decls.get(upper);
       if (decl === VARIABLE) continue;
       if (decl === undefined) {
         // A library base's constant or an external one: its recorded value
         const entry = constants.get(upper);
         if (entry === undefined || entry === VARIABLE) continue;
+        // A VAR_EXTERNAL CONSTANT names a file-level declaration, read globally
+        if (externals?.has(upper) === true) {
+          const global = this.globalDecls.get(upper);
+          if (global !== undefined && global !== VARIABLE) {
+            const value = this.exactDeclaration(global, [], depth);
+            if (value !== undefined) return value;
+          }
+        }
         break;
       }
-      const initial = decl.initialValue;
-      if (initial === undefined || this.evaluating.has(initial)) {
-        return undefined;
-      }
-      this.evaluating.add(initial);
-      const outer = this.locals;
-      this.locals = levels;
-      const value = this.exact(initial, depth + 1);
-      this.locals = outer;
-      this.evaluating.delete(initial);
-      // A value its own type does not hold wraps: no exact value
-      const range = valueRange(decl.type.name.toUpperCase());
-      if (
-        value === undefined ||
-        (range !== undefined && (value < range.min || value > range.max))
-      ) {
-        return undefined;
-      }
-      return value;
+      return this.exactDeclaration(decl, levels, depth);
     }
     // A supplied, library or enumeration value: the double recorded for it
-    return safe(this.constant(upper));
+    return safe(this.constant(upper, scope));
+  }
+
+  /** The exact value of `decl`'s initializer, read in `levels`. */
+  private exactDeclaration(
+    decl: VarDeclaration,
+    levels: readonly LocalLevel[],
+    depth: number,
+  ): bigint | undefined {
+    const initial = decl.initialValue;
+    if (initial === undefined || this.evaluating.has(initial)) {
+      return undefined;
+    }
+    this.evaluating.add(initial);
+    const outer = this.locals;
+    this.locals = levels;
+    const value = this.exact(initial, depth + 1);
+    this.locals = outer;
+    this.evaluating.delete(initial);
+    // A value its own type does not hold wraps: no exact value
+    const range = valueRange(decl.type.name.toUpperCase());
+    if (
+      value === undefined ||
+      (range !== undefined && (value < range.min || value > range.max))
+    ) {
+      return undefined;
+    }
+    return value;
   }
 
   evaluate(expr: Expression): Evaluated {
     switch (expr.kind) {
       case "LiteralExpression": {
-        const value = Number(expr.value);
+        // A typed literal is a bit pattern (`SINT#16#FF` is -1)
+        const exact = exactIntegerValue(expr);
+        const value = exact !== undefined ? Number(exact) : Number(expr.value);
         return expr.literalType === "INT" && Number.isInteger(value)
           ? { value }
           : { unknown: String(expr.rawValue ?? expr.value) };
@@ -1065,9 +1108,12 @@ export function resolveArrayBounds(
       }
       const result = evaluate(expr, "a subrange");
       if ("value" in result) {
-        const folded = Number.isSafeInteger(result.value)
-          ? literal(expr, result.value)
-          : exact(expr);
+        // A constant's exact value may differ from its double (`SINT#16#FF`)
+        const folded =
+          exact(expr) ??
+          (Number.isSafeInteger(result.value)
+            ? literal(expr, result.value)
+            : undefined);
         if (folded !== undefined) def[key] = folded;
         else {
           // Past 2^53 with no exact value its base type holds: the C++
@@ -1186,8 +1232,15 @@ export function resolveArrayBounds(
             ? v
             : undefined;
       }
-      case "LiteralExpression":
-        return expr.literalType === "INT" ? Number(expr.value) : undefined;
+      case "LiteralExpression": {
+        if (expr.literalType !== "INT") return undefined;
+        // A typed literal is a bit pattern (`SINT#16#FF` is -1)
+        const exact = exactIntegerValue(expr);
+        if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+          return Number(exact);
+        }
+        return Number.isInteger(expr.value) ? Number(expr.value) : undefined;
+      }
       case "VariableExpression": {
         if (expr.fieldAccess.length > 0 || expr.subscripts.length > 0) {
           return undefined;
@@ -1236,15 +1289,6 @@ export function resolveArrayBounds(
     checkedEnums.add(def);
     for (const member of def.members) {
       if (member.value === undefined) continue;
-      // A typed literal is a bit pattern (`SINT#16#FF` is -1), not its raw
-      // digits: fold it so the enumerator holds the value, not 255
-      if (hasTypedIntegerLiteral(member.value)) {
-        const exact = resolver.exact(member.value);
-        if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-          member.value = literal(member.value, Number(exact));
-          continue;
-        }
-      }
       resolver.usedLibrary = false;
       const result = resolver.evaluate(member.value);
       if (
@@ -1488,6 +1532,8 @@ export function resolveArrayBounds(
   for (const config of unit.configurations) {
     visit(config, [{ blocks: config.varBlocks }]);
   }
+  // Interfaces and anything else: global constants only.
+  visit(unit, []);
   // Every inline ARRAY's resolved bounds name at least one element
   walkAST(unit, (node) => {
     if (node.kind !== "TypeReference") return;
@@ -1505,7 +1551,5 @@ export function resolveArrayBounds(
       });
     }
   });
-  // Interfaces and anything else: global constants only.
-  visit(unit, []);
   return errors;
 }

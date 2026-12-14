@@ -84,19 +84,24 @@ TEST variables their type default and completes their lists. Its review found th
   - **Item 124 (branch `fix/s21-silent-values`, not merged): other silent wrong values.** A METHOD's `VAR_INST` of a
     subrange was a raw type with no initial value: `collectVarInstMembers` gives it `scalarTypeInit` (lower bound). `ADR`/`REF`
     of a REFERENCE TO member of a shared STRUCT global gave the reference object's address: `addressedOperandBody` reads it
-    through `memberReferenceRead`, the object it refers to. `ARRAY[0..BIG - BM]` of constants was folded as a double, one
-    element short past 2^53: the AST builder's literal bounds and `BoundResolver` bounds are exact (`exactIntegerValue` /
-    `exact`), and `TypeCodeGenerator`'s array bounds fold in BigInt. The reference-member form is for any address context but
-    `REF=` and initial values (`REF_LINK`, `ANY` included), warns only for a shared global, and a dimension whose upper bound
-    is below its lower is refused (inline and named). A typed based literal of a signed type is a bit pattern in constant
-    paths too (`SINT#16#FF` is -1, not 255): enum member values, subrange bounds and library-manifest global/FB constant
-    values fold it exactly; a `VAR_EXTERNAL CONSTANT` naming a file-level constant takes its exact value, and a library
-    constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer double). Remaining: CONFIGURATION
-    constant bounds still use the recorded double; an initial `ADR` of a reference member in a file-level `VAR_GLOBAL` or
-    FUNCTION_BLOCK still aborts at construction; `compileStlib` drops a constant past 2^53 from the manifest (a consumer then
-    errors "carries no value", not wrong); untyped `16#FFFFFFFF` in an ARRAY bound is still read as 4294967295. Tests
-    `tests/integration/s21-item-124-silent-values-e2e.test.ts` (15, g++ runs; the 2^53 library case sets the manifest value,
-    which `compileStlib`'s safe-integer fold leaves out).
+    through `memberReferenceRead`, the object it refers to; the form is for any address context but `REF=` and initial values
+    (`REF_LINK`, `ANY` included). `ARRAY[0..BIG - BM]` of constants was folded as a double, one element short past 2^53: the
+    AST builder's literal arithmetic and `BoundResolver` bounds are exact (`exactIntegerValue` / `exact`), and
+    `TypeCodeGenerator`'s named-array bounds fold in BigInt; a dimension whose upper bound is below its lower is refused
+    (inline, named, interface methods included). A typed based literal of a signed type is a bit pattern everywhere constants
+    are folded (`SINT#16#FF` is -1, not 255): `BoundResolver.evaluate` and the exact paths read it so, and the enum table, a
+    subrange bound naming it (or a constant or enum member of the value), a global-list `GVL.K`, a library-manifest
+    global/FB constant, a CASE range/label and a FOR step agree with the emitted enumerator/constant. A `VAR_EXTERNAL
+    CONSTANT` names its file-level declaration, read in global scope (a POU constant of a name its initializer uses does not
+    change it), and a library constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer double). Tests
+    `tests/integration/s21-item-124-silent-values-e2e.test.ts` (22, g++ runs; the 2^53 library case sets the manifest value,
+    which `compileStlib`'s safe-integer fold leaves out). Left: a single literal ARRAY bound past ±2^53 is still rounded to a
+    double (bound arithmetic is exact, but the dimension is a number everywhere) and a valid index then faults; the threaded
+    warning does not follow a local `REFERENCE TO` bound to a shared global (`lr REF= gs; ADR(lr.r)`), only a bare
+    shared-global operand warns; a CONFIGURATION constant bound uses the recorded double; an initial `ADR` of a reference
+    member in a file-level `VAR_GLOBAL` or FUNCTION_BLOCK aborts at construction; `compileStlib` drops a constant past 2^53
+    from the manifest (a consumer errors "carries no value"); an untyped `16#FFFFFFFF` in an ARRAY bound is 4294967295 (no
+    type to wrap to).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".

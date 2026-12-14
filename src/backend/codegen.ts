@@ -11436,14 +11436,32 @@ export class CodeGenerator {
    * its raw type: `IEC_INT` is not a literal type, so it cannot be a case label.
    */
   private caseLabelCpp(expr: Expression): string {
+    const literal =
+      expr.kind === "LiteralExpression"
+        ? expr
+        : expr.kind === "UnaryExpression" &&
+            expr.operator === "-" &&
+            expr.operand.kind === "LiteralExpression"
+          ? expr.operand
+          : undefined;
     const prefix =
-      expr.kind === "LiteralExpression" && expr.literalType === "INT"
-        ? (expr.typePrefix ?? "")
+      literal !== undefined && literal.literalType === "INT"
+        ? (literal.typePrefix ?? "")
         : "";
-    if (expr.kind === "LiteralExpression" && prefix !== "") {
-      const payload = expr.rawValue.substring(expr.rawValue.indexOf("#") + 1);
-      const value = formatIntegerLiteral(payload, expr.value as number);
-      return `static_cast<${prefix.toUpperCase()}_t>(${value})`;
+    if (literal !== undefined && prefix !== "") {
+      // A negated typed literal is no C++ constant expression as an IECVar
+      if (literal !== expr) {
+        const exact = exactIntegerValue(expr);
+        if (exact !== undefined) {
+          return `static_cast<${prefix.toUpperCase()}_t>(${String(exact)})`;
+        }
+      } else {
+        const payload = literal.rawValue.substring(
+          literal.rawValue.indexOf("#") + 1,
+        );
+        const value = formatIntegerLiteral(payload, literal.value as number);
+        return `static_cast<${prefix.toUpperCase()}_t>(${value})`;
+      }
     }
     return this.generateExpression(expr);
   }
@@ -11453,18 +11471,15 @@ export class CodeGenerator {
    * Returns undefined if the expression is not a compile-time integer constant.
    */
   private evaluateLiteralInt(expr: Expression): number | undefined {
+    // A typed literal is a bit pattern (`SINT#16#FF` is -1)
+    const exact = exactIntegerValue(expr);
+    if (exact !== undefined) {
+      return Number.isSafeInteger(Number(exact)) ? Number(exact) : undefined;
+    }
     if (expr.kind === "LiteralExpression" && expr.literalType === "INT") {
       return typeof expr.value === "number"
         ? expr.value
         : parseInt(String(expr.value), 10);
-    }
-    if (
-      expr.kind === "UnaryExpression" &&
-      expr.operator === "-" &&
-      expr.operand.kind === "LiteralExpression"
-    ) {
-      const val = this.evaluateLiteralInt(expr.operand);
-      return val !== undefined ? -val : undefined;
     }
     return undefined;
   }

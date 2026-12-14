@@ -112,6 +112,49 @@ r[0] := p^;
 END_PROGRAM
 `;
 
+const EXTERNAL_SHADOW = `VAR_GLOBAL CONSTANT L : LINT := 5; K : LINT := L; END_VAR
+PROGRAM Main
+VAR_EXTERNAL CONSTANT K : LINT; END_VAR
+VAR CONSTANT L : LINT := 2; END_VAR
+VAR a : ARRAY[0..K] OF INT; r : ARRAY[0..2] OF LINT; END_VAR
+r[0] := UPPER_BOUND(a, 1);
+r[1] := SIZEOF(a) / SIZEOF(a[0]);
+r[2] := K;
+END_PROGRAM
+`;
+
+const TYPED_CASE_RANGES = `PROGRAM Main
+VAR x : INT; r : ARRAY[0..4] OF LINT; i : INT; n : INT; END_VAR
+x := -1;
+CASE x OF
+  SINT#16#FF..0: r[0] := 111;
+  ELSE r[0] := 999;
+END_CASE;
+n := 0;
+FOR i := 3 TO 0 BY SINT#16#FF DO
+  n := n + 1;
+END_FOR;
+r[1] := n;
+r[2] := i;
+x := -1;
+CASE x OF
+  SINT#16#FF: r[3] := 7;
+  ELSE r[3] := 8;
+END_CASE;
+r[4] := 0;
+END_PROGRAM
+`;
+
+const NEGATED_TYPED_LABEL = `PROGRAM Main
+VAR x : INT; r : ARRAY[0..0] OF LINT; END_VAR
+x := 5;
+CASE x OF
+  -INT#5: r[0] := 1;
+  ELSE r[0] := 2;
+END_CASE;
+END_PROGRAM
+`;
+
 describe("S21 item 124: bound diagnostics", () => {
   it.each([
     ["ARRAY[0..-1]", "-1"],
@@ -150,19 +193,112 @@ END_PROGRAM
 
   it("reads a signed based literal as its bit pattern in an enum value and a subrange bound", () => {
     const r = compile(
-      `TYPE E : (A := SINT#16#FF, B := -SINT#16#FF); END_TYPE
+      `VAR_GLOBAL CONSTANT C : INT := SINT#16#FF; END_VAR
+TYPE E : (A := SINT#16#FF, B := -SINT#16#FF); END_TYPE
+TYPE N : (G := C, H); END_TYPE
 TYPE S : INT (-1..SINT#16#7F); END_TYPE
+TYPE T : INT (C..10); END_TYPE
 PROGRAM Main
-VAR e : E; v : S; END_VAR
-e := A; v := 1;
+VAR e : E; n : N; v : S; t : T; END_VAR
+e := A; n := G; v := 1; t := 1;
 END_PROGRAM
 `,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors).toEqual([]);
     expect(r.headerCode).toContain("enum class E : INT_t { A = -1, B = 1 };");
+    expect(r.headerCode).toContain("enum class N : INT_t { G = -1, H };");
     expect(r.headerCode).toContain("constexpr INT_t S_MIN = -1;");
     expect(r.headerCode).toContain("constexpr INT_t S_MAX = 127;");
+    expect(r.headerCode).toContain("constexpr INT_t T_MIN = -1;");
+  });
+
+  it("keeps an enum member and an ARRAY bound naming it on the same value", () => {
+    const r = compile(
+      `TYPE E : (AA := SINT#16#FF, BB); END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..BB] OF INT; e : E; END_VAR
+e := E#BB;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E : INT_t { AA = -1, BB };");
+    expect(r.headerCode).toContain("Array1D<IEC_INT, 0, 0> A;");
+  });
+
+  it("refuses an ARRAY bound naming an enum member whose value is the bit pattern", () => {
+    const r = compile(
+      `TYPE E : (AA := SINT#16#FF, BB); END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..E.AA] OF INT; END_VAR
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "upper bound -1 of an ARRAY dimension is below its lower bound 0",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses an inline ARRAY bound in an INTERFACE method", () => {
+    const r = compile(
+      `VAR_GLOBAL CONSTANT K : INT := -1; END_VAR
+INTERFACE I
+METHOD m
+VAR_IN_OUT a : ARRAY[0..K] OF INT; END_VAR
+END_METHOD
+END_INTERFACE
+PROGRAM Main
+VAR v : INT; END_VAR
+v := 1;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "upper bound -1 of an ARRAY dimension is below its lower bound 0",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a global-list constant's typed literal as an ARRAY bound", () => {
+    const r = compile(
+      `PROGRAM MAIN
+VAR a : ARRAY[0..GVL.K] OF INT; END_VAR
+END_PROGRAM
+`,
+      {
+        headerFileName: "generated.hpp",
+        fileName: "main.st",
+        additionalSources: [
+          {
+            source: "VAR_GLOBAL CONSTANT K : SINT := SINT#16#FF; END_VAR",
+            fileName: "GVL.st",
+            globalListName: "GVL",
+          },
+        ],
+        features: ["named_global_lists"],
+      },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "upper bound -1 of an ARRAY dimension is below its lower bound 0",
+        ),
+      ),
+    ).toBe(true);
   });
 
   it("records a signed based literal library constant as its value", () => {
@@ -314,5 +450,17 @@ int main() {
 
   it("takes REF_LINK and an ANY input of a reference member as the referred object", () => {
     expect(run(REF_LINK_ANY, 2, "s21_124_reflink", true)).toBe("42 2");
+  });
+
+  it("evaluates a VAR_EXTERNAL CONSTANT's declaration in the file's scope", () => {
+    expect(run(EXTERNAL_SHADOW, 3, "s21_124_extshadow")).toBe("5 6 5");
+  });
+
+  it("reads typed based literals in CASE ranges, CASE labels and a FOR step", () => {
+    expect(run(TYPED_CASE_RANGES, 5, "s21_124_caserange")).toBe("111 4 -1 7 0");
+  });
+
+  it("compiles a negated typed CASE label", () => {
+    expect(run(NEGATED_TYPED_LABEL, 1, "s21_124_neglabel")).toBe("2");
   });
 });
