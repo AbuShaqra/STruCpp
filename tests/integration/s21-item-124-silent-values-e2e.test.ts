@@ -215,7 +215,8 @@ END_PROGRAM
 
   it("keeps an enum member and an ARRAY bound naming it on the same value", () => {
     const r = compile(
-      `TYPE E : (AA := SINT#16#FF, BB); END_TYPE
+      `VAR_GLOBAL CONSTANT BIG : LINT := 9007199254740993; BM : LINT := 9007199254740992; END_VAR
+TYPE E : (AA := SINT#16#FF, BB, CC := BIG - BM); END_TYPE
 PROGRAM Main
 VAR a : ARRAY[0..BB] OF INT; e : E; END_VAR
 e := E#BB;
@@ -224,8 +225,31 @@ END_PROGRAM
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors).toEqual([]);
-    expect(r.headerCode).toContain("enum class E : INT_t { AA = -1, BB };");
+    expect(r.headerCode).toContain(
+      "enum class E : INT_t { AA = -1, BB, CC = 1 };",
+    );
     expect(r.headerCode).toContain("Array1D<IEC_INT, 0, 0> A;");
+  });
+
+  it("refuses an ARRAY bound naming an enum value that is -1 past 2^53", () => {
+    const r = compile(
+      `VAR_GLOBAL CONSTANT BIG : LINT := 9007199254740993; BM : LINT := 9007199254740992; END_VAR
+TYPE E : (A := BM - BIG); END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..A] OF INT; e : E; END_VAR
+e := E#A;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "upper bound -1 of an ARRAY dimension is below its lower bound 0",
+        ),
+      ),
+    ).toBe(true);
   });
 
   it("refuses an ARRAY bound naming an enum member whose value is the bit pattern", () => {
@@ -462,5 +486,39 @@ int main() {
 
   it("compiles a negated typed CASE label", () => {
     expect(run(NEGATED_TYPED_LABEL, 1, "s21_124_neglabel")).toBe("2");
+  });
+
+  it("takes a negated typed literal of an unsigned type as its negative value", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR x : INT; r : ARRAY[0..0] OF LINT; END_VAR
+x := -5;
+CASE x OF
+  -UINT#5: r[0] := 1;
+  ELSE r[0] := 2;
+END_CASE;
+END_PROGRAM
+`,
+        1,
+        "s21_124_negunsigned",
+      ),
+    ).toBe("1");
+  });
+
+  it("descends a FOR loop whose negative step is past 2^53", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR i : LINT; n : INT; r : ARRAY[0..0] OF LINT; END_VAR
+n := 0;
+FOR i := 5 TO 0 BY -9007199254740993 DO n := n + 1; END_FOR;
+r[0] := n;
+END_PROGRAM
+`,
+        1,
+        "s21_124_hugefor",
+      ),
+    ).toBe("1");
   });
 });

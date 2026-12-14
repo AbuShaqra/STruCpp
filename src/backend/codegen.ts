@@ -11332,7 +11332,11 @@ export class CodeGenerator {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
-      if (stepVal !== undefined && stepVal < 0) {
+      const stepSign =
+        stepVal !== undefined
+          ? Math.sign(stepVal)
+          : this.literalIntSign(stmt.step);
+      if (stepSign !== undefined && stepSign < 0) {
         this.emit(
           `${indent}for (${varName} = ${start}; ${varName} >= ${end}; ${varName} += ${stepExpr}) {`,
         );
@@ -11449,11 +11453,12 @@ export class CodeGenerator {
         ? (literal.typePrefix ?? "")
         : "";
     if (literal !== undefined && prefix !== "") {
-      // A negated typed literal is no C++ constant expression as an IECVar
+      // A negated typed literal is no C++ constant expression as an IECVar;
+      // its value is the negated number (`-UINT#5` is -5, not 65531)
       if (literal !== expr) {
         const exact = exactIntegerValue(expr);
         if (exact !== undefined) {
-          return `static_cast<${prefix.toUpperCase()}_t>(${String(exact)})`;
+          return String(exact);
         }
       } else {
         const payload = literal.rawValue.substring(
@@ -11464,6 +11469,16 @@ export class CodeGenerator {
       }
     }
     return this.generateExpression(expr);
+  }
+
+  /**
+   * The sign of a literal integer step too large for a double: only the
+   * direction a FOR loop needs.
+   */
+  private literalIntSign(expr: Expression): number | undefined {
+    const exact = exactIntegerValue(expr);
+    if (exact === undefined) return undefined;
+    return exact < 0n ? -1 : exact > 0n ? 1 : 0;
   }
 
   /**

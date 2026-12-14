@@ -1299,13 +1299,6 @@ export function resolveArrayBounds(
         member.value = literal(member.value, result.value);
         continue;
       }
-      // A POU-local name is not in scope where the C++ enumerator is emitted:
-      // an integer expression of the POU's constants is folded to its value
-      const folded = localInteger(member.value, scope);
-      if (folded !== undefined && Number.isSafeInteger(folded)) {
-        member.value = literal(member.value, folded);
-        continue;
-      }
       // A POU-local variable where the C++ enumerator needs a constant
       let localVariable: string | undefined;
       walkAST(member.value, (node) => {
@@ -1313,7 +1306,14 @@ export function resolveArrayBounds(
         if (node.kind !== "VariableExpression") return true;
         const v = node as VariableExpression;
         if (v.fieldAccess.length > 0 || v.subscripts.length > 0) return true;
-        if (constantInitializer(v.name, scope) === undefined) {
+        const local = localConstant(v.name, scope);
+        const constant =
+          local === null
+            ? false
+            : local !== undefined
+              ? true
+              : constantInitializer(v.name, scope) !== undefined;
+        if (!constant) {
           localVariable = v.name;
           return false;
         }
@@ -1327,6 +1327,20 @@ export function resolveArrayBounds(
           reportedEnumValue.add(key);
           errors.push(diagnostic(member.value, message));
         }
+        continue;
+      }
+      // The exact value, as the enum's own bound table reads it (`SINT#16#FF`
+      // is -1, and a sum past 2^53 keeps its digits)
+      const exact = resolver.exact(member.value);
+      if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+        member.value = literal(member.value, Number(exact));
+        continue;
+      }
+      // A POU-local name is not in scope where the C++ enumerator is emitted:
+      // an integer expression of the POU's constants is folded to its value
+      const folded = localInteger(member.value, scope);
+      if (folded !== undefined && Number.isSafeInteger(folded)) {
+        member.value = literal(member.value, folded);
         continue;
       }
       // A shift/rotate call (directly or through a constant) is no C++ constant
