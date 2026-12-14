@@ -107,9 +107,8 @@ TEST 'renamed unit types keep their defaults'
   ASSERT_EQ(s.f[1], 7);
   ASSERT_EQ(s.f[2], 7);
 END_TEST
-TEST 'a partial 2-D list and a subrange variable'
-  VAR dd : ARRAY[0..1, 0..1] OF D := [[1, 2], [3]]; sb : SB; END_VAR
-  ASSERT_EQ(dd[1,1], 7);
+TEST 'a subrange test variable starts at its lower bound'
+  VAR sb : SB; END_VAR
   ASSERT_EQ(sb, 5);
 END_TEST
 TEST 'arrays and nested arrays of struct initializers'

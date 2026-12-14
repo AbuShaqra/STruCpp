@@ -326,9 +326,26 @@ function listDepth(value: Expression): number {
   return 1 + deepest;
 }
 
+/** The nesting depth of the named ARRAY type `typeName` (0 for any other type). */
+function namedArrayDepth(typeName: string, shapes: TypeShapes): number {
+  let current = typeName.toUpperCase();
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const shape = shapes.arrays.get(current);
+    if (shape !== undefined) {
+      return shape.dims.length + namedArrayDepth(shape.element, shapes);
+    }
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return 0;
+    current = target;
+  }
+  return 0;
+}
+
 /**
- * `value` of array `shape`: element defaults, then its struct initializers;
- * a list of lists is a row at each rank above one.
+ * `value` of array `shape`: element defaults where the written list leaves
+ * them out, then the array fields of the STRUCT initializers it holds.
  */
 function completeArrayShape(
   value: ArrayLiteralExpression,
@@ -338,13 +355,23 @@ function completeArrayShape(
   unitName: UnitName = (n) => n,
 ): void {
   completePartial(value, shape, shapes);
-  // An element that is itself an ARRAY type takes each list as one element
+  completeArrayStructs(value, shape, unit, shapes, unitName);
+}
+
+/**
+ * The STRUCT initializers in `value` of array `shape`, completed with their
+ * elements' defaults; a list nested as deep as the whole array is by row.
+ */
+function completeArrayStructs(
+  value: ArrayLiteralExpression,
+  shape: ArrayShape,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName,
+): void {
   const elementShape = namedArrayShape(shape.element, shapes);
-  const elementIsArray = elementShape !== undefined;
-  // Rows are the lists above the element: a list nested as deep as the whole
-  // array is written by row, otherwise by element
-  const expectedDepth = shape.dims.length + (elementShape?.dims.length ?? 0);
-  const rows = shape.dims.length > 1 && listDepth(value) >= expectedDepth;
+  const expected = shape.dims.length + namedArrayDepth(shape.element, shapes);
+  const rows = shape.dims.length > 1 && listDepth(value) >= expected;
   if (rows) {
     const child: ArrayShape = {
       dims: shape.dims.slice(1),
@@ -352,7 +379,7 @@ function completeArrayShape(
     };
     for (const e of value.elements) {
       if (e.kind === "ArrayLiteralExpression") {
-        completeArrayShape(e, child, unit, shapes, unitName);
+        completeArrayStructs(e, child, unit, shapes, unitName);
       }
     }
     return;
@@ -360,14 +387,11 @@ function completeArrayShape(
   for (const e of value.elements) {
     if (e.kind === "StructInitializerExpression") {
       completeStructInitializer(e, shape.element, unit, shapes, unitName);
-    } else if (e.kind === "ArrayLiteralExpression" && elementIsArray) {
-      completeValueInitializer(
-        e,
-        { name: shape.element },
-        unit,
-        shapes,
-        unitName,
-      );
+    } else if (
+      e.kind === "ArrayLiteralExpression" &&
+      elementShape !== undefined
+    ) {
+      completeArrayStructs(e, elementShape, unit, shapes, unitName);
     }
   }
 }
@@ -516,7 +540,17 @@ export function applyTestTypeDefaults(
           if (value !== undefined) decl.initialValue = value;
         } else if (decl.type.arrayDimensions === undefined) {
           const low = subrangeLow(decl.type.name, shapes);
-          if (low !== undefined) decl.initialValue = low;
+          if (low !== undefined) {
+            decl.initialValue = low;
+          } else if (subrangeStartsAtZero(decl.type.name, shapes)) {
+            decl.initialValue = {
+              kind: "LiteralExpression",
+              sourceSpan: decl.sourceSpan,
+              literalType: "INT",
+              value: 0,
+              rawValue: "0",
+            };
+          }
         }
       }
       const shape =
@@ -732,6 +766,21 @@ function elementDefault(
   return subrangeLow(typeName, shapes);
 }
 
+/** `typeName` is a subrange (through aliases) whose lower bound is 0. */
+function subrangeStartsAtZero(typeName: string, shapes: TypeShapes): boolean {
+  let current = typeName.toUpperCase();
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const low = shapes.subrangeLows.get(current);
+    if (low !== undefined) return integerLiteralValue(low) === 0;
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return false;
+    current = target;
+  }
+  return false;
+}
+
 /** The lower bound of the subrange `typeName` is (through aliases); undefined for 0 or another type. */
 function subrangeLow(
   typeName: string,
@@ -799,12 +848,7 @@ function completePartial(
   const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
   const inner = namedArrayShape(shape.element, shapes);
   const rank = shape.dims.length;
-  // Without a classified list (a test initializer analyzed without the
-  // source AST), a literal nested as deep as the whole array is by row
-  const byRow =
-    lit.listForm === "rows" ||
-    listDepth(lit) >= rank + (inner?.dims.length ?? 0);
-  const rows = rank > 1 && byRow ? rank - 1 : 0;
+  const rows = rank > 1 && lit.listForm === "rows" ? rank - 1 : 0;
   if (inner !== undefined) {
     // ARRAY OF <array type>: each list of a row, or of the whole, is one element array
     const complete = (list: ArrayLiteralExpression, above: number): void => {
