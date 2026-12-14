@@ -26,6 +26,7 @@ import {
   charLiteralUnits,
   stringBodyBeforeNul,
   untypedIntegerConstant,
+  exactIntegerValue,
 } from "../literal-utils.js";
 import { TypeRegistry, isElementaryType } from "../semantic/type-registry.js";
 import {
@@ -1377,37 +1378,41 @@ export class TypeCodeGenerator {
    * Used for array dimension calculations.
    */
   private evaluateConstantExpression(expr: Expression): number {
-    switch (expr.kind) {
-      case "LiteralExpression":
-        if (typeof expr.value === "number") {
-          return expr.value;
-        }
-        return parseInt(String(expr.value), 10) || 0;
-      case "UnaryExpression":
-        if (expr.operator === "-") {
-          return -this.evaluateConstantExpression(expr.operand);
-        }
-        return this.evaluateConstantExpression(expr.operand);
-      case "BinaryExpression": {
-        const left = this.evaluateConstantExpression(expr.left);
-        const right = this.evaluateConstantExpression(expr.right);
-        switch (expr.operator) {
-          case "+":
-            return left + right;
-          case "-":
-            return left - right;
-          case "*":
-            return left * right;
-          case "/":
-            return Math.floor(left / right);
-          case "MOD":
-            return right === 0 ? 0 : left % right;
-          default:
-            return 0;
-        }
-      }
+    const exact = this.evaluateConstantBig(expr);
+    return exact === undefined ? 0 : Number(exact);
+  }
+
+  /** Constant arithmetic on integer literals, exact past the precision of a double. */
+  private evaluateConstantBig(expr: Expression): bigint | undefined {
+    if (expr.kind === "LiteralExpression") {
+      const literal = exactIntegerValue(expr);
+      if (literal !== undefined) return literal;
+      return typeof expr.value === "number"
+        ? BigInt(Math.trunc(expr.value))
+        : undefined;
+    }
+    if (expr.kind === "UnaryExpression") {
+      const inner = this.evaluateConstantBig(expr.operand);
+      if (inner === undefined) return undefined;
+      return expr.operator === "-" ? -inner : inner;
+    }
+    if (expr.kind !== "BinaryExpression") return undefined;
+    const left = this.evaluateConstantBig(expr.left);
+    const right = this.evaluateConstantBig(expr.right);
+    if (left === undefined || right === undefined) return undefined;
+    switch (expr.operator) {
+      case "+":
+        return left + right;
+      case "-":
+        return left - right;
+      case "*":
+        return left * right;
+      case "/":
+        return right === 0n ? undefined : left / right;
+      case "MOD":
+        return right === 0n ? 0n : left % right;
       default:
-        return 0;
+        return undefined;
     }
   }
 

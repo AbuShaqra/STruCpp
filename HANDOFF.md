@@ -9,13 +9,14 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-13)
+## State (2026-12-14)
 
-- **`development`:** last code change S21 item 123 (#472), before it `6fbd2509` (item 137, #471). Full local run of 2026-12-14
-  on it: 781 files and 11,156 tests passed, 1 skipped, coverage 95.00 %;
+- **`development`:** last code change S21 item 124 (#473), before it `4dca07ed` (item 123, #472). Broad regression set of
+  2026-12-14 on it: 364 files and 8,532 tests passed, and the 48-test item suite; the full coverage gate was still running
+  when the PR opened, its result follows in the PR;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 124 is the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 125 is the next one.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -81,6 +82,44 @@ TEST variables their type default and completes their lists. Its review found th
     padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
     library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
     type (pre-existing, both trees).
+  - **Item 124 merged (#473): other silent wrong values.** A METHOD's `VAR_INST` of a
+    subrange was a raw type with no initial value: `collectVarInstMembers` gives it `scalarTypeInit` (lower bound). `ADR`/`REF`
+    of a REFERENCE TO member of a shared STRUCT global gave the reference object's address: `addressedOperandBody` reads it
+    through `memberReferenceRead`, the object it refers to; the form is for any address context but `REF=` and initial values
+    (`REF_LINK`, `ANY` included). `ARRAY[0..BIG - BM]` of constants was folded as a double, one element short past 2^53: the
+    AST builder's literal arithmetic and `BoundResolver` bounds are exact (`exactIntegerValue` / `exact`), and
+    `TypeCodeGenerator`'s named-array bounds fold in BigInt; a dimension whose upper bound is below its lower is refused
+    (inline, named, interface methods included). A typed based literal of a signed type is a bit pattern everywhere constants
+    are folded (`SINT#16#FF` is -1, not 255): `BoundResolver.evaluate` and the exact paths read it so, and the enum table, a
+    subrange bound naming it (or a constant or enum member of the value), a global-list `GVL.K`, a library-manifest
+    global/FB constant, a CASE range/label and a FOR step agree with the emitted enumerator/constant; the enum table is
+    computed to a fixed point over every TYPE at once (the pass cap bounds the member count, so a long reverse chain settles),
+    so a value naming an enum declared later or in another file resolves before any bound reads it (a reference cycle is
+    refused rather than settling arbitrarily); an enum value's own arithmetic past 2^53 folds exactly in the enumerator and
+    the table alike, a value naming a POU-local variable's member is refused (a member of a variable is no bound constant
+    either), a FOR step past ±2^53 keeps its direction (an unsigned control — a POU-named result first, else a local, an
+    inherited member or a global — ascends, its step being converted), and a CASE label converts to the
+    selector's type in the
+    switch and comparisons lowerings alike (`-UINT#5` is -5 for an INT selector, 4294967291 for a UDINT one; a range wraps
+    each value once across the whole CASE, and a label or range a range or label already emitted is dropped with a warning;
+    a range wrapping only onto itself warns not at all). A
+    `VAR_EXTERNAL CONSTANT` names its file-level declaration, read in global scope (a POU constant of a name its initializer
+    uses does not change it), and a library constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer
+    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (48, g++ runs; the 2^53 library case sets the
+    manifest value, which `compileStlib`'s safe-integer fold leaves out). Left: a single literal ARRAY bound past ±2^53 is
+    still rounded to a double (bound arithmetic is exact, but the dimension is a number everywhere) and a valid index then
+    faults; an enum value whose result itself is past 2^53 stays an expression naming a constant emitted later in the header
+    (g++ error, not a silent value) and its table entry is the rounded double; a struct-typed constant's member in an enum
+    value is accepted and emits invalid C++ (g++ error), and a positive typed CASE label is not converted to the selector's
+    type (`SINT` selector, `INT#300` label); the threaded warning does not follow a local
+    `REFERENCE TO` bound to a shared global (`lr REF= gs; ADR(lr.r)`), only a bare shared-global operand warns; a
+    CONFIGURATION constant bound uses the recorded double; an initial `ADR` of a reference member in a file-level
+    `VAR_GLOBAL` or FUNCTION_BLOCK aborts at construction; `compileStlib` drops a constant past 2^53 from the manifest (a
+    consumer errors "carries no value"); an untyped `16#FFFFFFFF` in an ARRAY bound is 4294967295 (no type to wrap to); a
+    non-literal negative FOR step still ascends (`st : LINT := -1; BY st`), and a CASE range spanning a huge in-range count
+    (0..9007199254740991) expands element by element until memory runs out; `currentResultTypeName` still searches a free
+    FUNCTION before the owner's METHOD, so a temporal operand of a method whose name a function shares takes the function's
+    type (pre-existing, found by the last review).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
@@ -111,7 +150,7 @@ TEST variables their type default and completes their lists. Its review found th
     reverted. Tests `tests/integration/library-type-enum-name-e2e.test.ts` (14, g++ runs). Left: `ADR`/`REF` of a library
     global whose name is an enum member does not pull the global's chunk (base 8ff2fd72 built it; this item's earlier commits lost it); a CONFIGURATION or RESOURCE
     `VAR_GLOBAL` of a library TYPE's name compiles but emits invalid C++; a user enum member of the name makes the result depend on
-    library order (as in the base tree). No full gate yet.
+    library order (as in the base tree).
   - **Item 144 merged (#468): an input default is evaluated where the input is declared.** It was
     evaluated at the call that leaves the input out: a caller's local `C` replaced the global `C` of `a : INT := C` (silent wrong
     value, in one project too), and a library dropped every default its manifest could not write as ST text (a FUNCTION call,
@@ -1651,7 +1690,8 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 - **A busy machine fails time-limited tests (2026-12-12).** With other programs loading the box, a full run took 98
   minutes and 3 cases of `tests/frontend/s20-case-label-lists.test.ts` took 5.1–5.3 s against their 5 s limit; alone they
-  take 0.3–0.8 s, with coverage up to 3 s. Check `uptime` before a full run, and re-run such a file alone, with and
+  take 0.3–0.8 s, with coverage up to 3 s. `tests/library/codesys-import.test.ts` failed the same way once under a broad
+  run (item 124) and passed alone (40/40). Check `uptime` before a full run, and re-run such a file alone, with and
   without the change, before calling it a regression or a flake.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
