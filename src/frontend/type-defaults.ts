@@ -856,7 +856,7 @@ function completePartial(
     lit.listForm === "rows" ||
     (whole &&
       namedArrayDepth(shape.element, shapes) === 0 &&
-      listDepth(lit) >= rank);
+      listDepth(lit) === rank);
   const rows = rank > 1 && byRow ? rank - 1 : 0;
   if (inner !== undefined) {
     // ARRAY OF <array type>: each list of a row, or of the whole, is one element array

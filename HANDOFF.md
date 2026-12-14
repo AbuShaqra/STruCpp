@@ -75,7 +75,8 @@ TEST variables their type default and completes their lists. Its review found th
     generated invalid C++, and a zero-lower-bound subrange test variable was garbage: the struct descent is separate from
     `completePartial` now (rows by the literal's total nesting depth, `completeArrayStructs`/`namedArrayDepth`; array padding
     unchanged), and a subrange test variable takes its lower bound, 0 included. A row list analyzed without the source AST
-    (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only. Tests
+    (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only and exactly as deep
+    as the array (an over-deep list still fails g++; test files otherwise accept an over-long row as the AST path does). Tests
     `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
     padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
     library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
