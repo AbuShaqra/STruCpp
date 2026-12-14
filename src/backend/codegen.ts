@@ -50,6 +50,7 @@ import {
   stringBodyBeforeNul,
   exactIntegerLiteralValue,
   exactIntegerValue,
+  integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
 import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
@@ -2157,6 +2158,35 @@ export class CodeGenerator {
       }
     }
     return upper;
+  }
+
+  /** The elementary type a variable name is declared with in scope, upper-cased. */
+  private controlTypeName(name: string): string | undefined {
+    const upper = name.toUpperCase();
+    const declared =
+      // The POU's own name is its result variable throughout its body
+      (this.currentFunctionName !== undefined &&
+      upper === this.currentFunctionName.toUpperCase()
+        ? this.currentFunctionResultType
+        : undefined) ??
+      this.currentScopeVarTypes.get(upper) ??
+      this.inheritedMemberTypeName(upper) ??
+      this.globalDeclType(upper)?.name;
+    if (declared === undefined) return undefined;
+    let current = declared.toUpperCase();
+    for (let i = 0; i < 32; i++) {
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === current,
+      )?.definition;
+      if (def?.kind === "TypeReference" && def.arrayDimensions === undefined) {
+        current = def.name.toUpperCase();
+      } else if (def?.kind === "SubrangeDefinition") {
+        current = def.baseType.name.toUpperCase();
+      } else {
+        break;
+      }
+    }
+    return current;
   }
 
   /** The type `expr`'s +, -, * or unary minus is computed in so that it wraps, if any. */
@@ -5191,7 +5221,7 @@ export class CodeGenerator {
             // The initial value, as a default member initializer.
             const init = decl.initialValue
               ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
-              : "";
+              : this.scalarTypeInit(decl.type);
             for (const name of decl.names) {
               result.push({
                 mangledName: `__${method.name}__${name}`,
@@ -11172,10 +11202,15 @@ export class CodeGenerator {
       return;
     }
     const switchLine = this.currentLine;
+    // A label converts to the selector's type, as ST does; an unsigned
+    // selector wraps a negative label instead of failing to narrow
+    const selectorType = this.baseTypeName(stmt.selector);
     this.emit(`${indent}switch (${this.sharedReadsOnce(stmt.selector)}) {`);
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
+    // A wrapped range value may equal another label of the same CASE
+    const emitted = new Set<bigint>();
 
     for (const caseElement of stmt.cases) {
       this.emitLineDirective(caseElement.sourceSpan.startLine);
@@ -11191,12 +11226,48 @@ export class CodeGenerator {
               this.emit(`${innerIndent}case static_cast<${chars.type}>(${i}):`);
             }
           } else if (startVal !== undefined && endVal !== undefined) {
+            // Each label converts to the selector's type, as ST does; a span
+            // wider than the type wraps onto the same values, emitted once
+            const repeated = new Set<bigint>();
+            const addedHere = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
-              this.emit(`${innerIndent}case ${i}:`);
+              const value = this.wrapIntegerToType(BigInt(i), selectorType);
+              if (emitted.has(value)) {
+                // A value this same range wrapped onto is no other label's
+                if (!addedHere.has(value)) repeated.add(value);
+                continue;
+              }
+              emitted.add(value);
+              addedHere.add(value);
+              this.emit(
+                `${innerIndent}case ${this.integerLiteralText(value)}:`,
+              );
+            }
+            if (repeated.size > 0) {
+              const first = repeated.values().next().value as bigint;
+              this.codegenWarnings.push({
+                message: `The CASE range repeats a value of another label, ${this.integerLiteralText(first)} among them: its statements for it never run`,
+                line: label.start.sourceSpan.startLine,
+                column: label.start.sourceSpan.startCol,
+                file: label.start.sourceSpan.file,
+              });
             }
           }
         } else {
-          this.emit(`${innerIndent}case ${this.caseLabelCpp(label.start)}:`);
+          const value = this.emittedLabelValue(label.start, selectorType);
+          if (value !== undefined && emitted.has(value)) {
+            this.codegenWarnings.push({
+              message: `The CASE label ${value} repeats a value of another label: its statements never run`,
+              line: label.start.sourceSpan.startLine,
+              column: label.start.sourceSpan.startCol,
+              file: label.start.sourceSpan.file,
+            });
+            continue;
+          }
+          if (value !== undefined) emitted.add(value);
+          this.emit(
+            `${innerIndent}case ${this.caseLabelCpp(label.start, selectorType)}:`,
+          );
         }
       }
       this.recordLineMapping(caseElement.sourceSpan.startLine, caseLabelLine);
@@ -11247,6 +11318,8 @@ export class CodeGenerator {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
+    // A negated typed label converts to the selector's type here too
+    const selectorType = this.baseTypeName(stmt.selector);
     const switchLine = this.currentLine;
     this.emit(
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
@@ -11258,8 +11331,8 @@ export class CodeGenerator {
       const caseLabelLine = this.currentLine;
       const tests = caseElement.labels.map((label) =>
         label.end
-          ? `(${sel} >= ${this.caseLabelCpp(label.start)} && ${sel} <= ${this.caseLabelCpp(label.end)})`
-          : `(${sel} == ${this.caseLabelCpp(label.start)})`,
+          ? `(${sel} >= ${this.caseLabelCpp(label.start, selectorType)} && ${sel} <= ${this.caseLabelCpp(label.end, selectorType)})`
+          : `(${sel} == ${this.caseLabelCpp(label.start, selectorType)})`,
       );
       this.emit(
         `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
@@ -11328,11 +11401,23 @@ export class CodeGenerator {
     const end = this.sharedReadsOnce(stmt.end);
 
     const forLine = this.currentLine;
+    // A step converts to an unsigned control variable's type, so it never
+    // counts down (a negative step becomes a large positive one)
+    // The source name: a renamed `<name>_result` is no member's name
+    const control = this.controlTypeName(stmt.controlVariable);
+    const unsignedControl =
+      control !== undefined &&
+      /^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(control);
     if (stmt.step) {
       const stepExpr = this.sharedReadsOnce(stmt.step);
       // Determine direction from step when it's a literal
       const stepVal = this.evaluateLiteralInt(stmt.step);
-      if (stepVal !== undefined && stepVal < 0) {
+      const stepSign = unsignedControl
+        ? 1
+        : stepVal !== undefined
+          ? Math.sign(stepVal)
+          : this.literalIntSign(stmt.step);
+      if (stepSign !== undefined && stepSign < 0) {
         this.emit(
           `${indent}for (${varName} = ${start}; ${varName} >= ${end}; ${varName} += ${stepExpr}) {`,
         );
@@ -11435,17 +11520,100 @@ export class CodeGenerator {
    * C++ for a single CASE label. A typed integer literal (`INT#-7`) lowers to
    * its raw type: `IEC_INT` is not a literal type, so it cannot be a case label.
    */
-  private caseLabelCpp(expr: Expression): string {
+  private caseLabelCpp(expr: Expression, selectorType?: string): string {
+    const literal =
+      expr.kind === "LiteralExpression"
+        ? expr
+        : expr.kind === "UnaryExpression" &&
+            expr.operator === "-" &&
+            expr.operand.kind === "LiteralExpression"
+          ? expr.operand
+          : undefined;
     const prefix =
-      expr.kind === "LiteralExpression" && expr.literalType === "INT"
-        ? (expr.typePrefix ?? "")
+      literal !== undefined && literal.literalType === "INT"
+        ? (literal.typePrefix ?? "")
         : "";
-    if (expr.kind === "LiteralExpression" && prefix !== "") {
-      const payload = expr.rawValue.substring(expr.rawValue.indexOf("#") + 1);
-      const value = formatIntegerLiteral(payload, expr.value as number);
-      return `static_cast<${prefix.toUpperCase()}_t>(${value})`;
+    if (literal !== undefined && prefix !== "") {
+      // A negated typed literal is no C++ constant expression as an IECVar;
+      // its value is the negated number (`-UINT#5` is -5), wrapped to the
+      // selector's type as the ST conversion does
+      if (literal !== expr) {
+        const exact = exactIntegerValue(expr);
+        if (exact !== undefined) {
+          return this.integerLiteralText(
+            this.wrapIntegerToType(exact, selectorType),
+          );
+        }
+      } else {
+        const payload = literal.rawValue.substring(
+          literal.rawValue.indexOf("#") + 1,
+        );
+        const value = formatIntegerLiteral(payload, literal.value as number);
+        return `static_cast<${prefix.toUpperCase()}_t>(${value})`;
+      }
     }
     return this.generateExpression(expr);
+  }
+
+  /** `value` as a C++ integer constant of `typeName`'s width, as an ST conversion wraps it. */
+  private wrapIntegerToType(value: bigint, typeName?: string): bigint {
+    if (typeName === undefined) return value;
+    const upper = typeName.toUpperCase();
+    const range = integerTypeRange(upper);
+    const bits = INTEGER_BITS[upper];
+    const span =
+      range !== undefined
+        ? range.max - range.min + 1n
+        : bits !== undefined
+          ? 1n << BigInt(bits)
+          : undefined;
+    if (span === undefined) return value;
+    const min = range?.min ?? 0n;
+    return ((((value - min) % span) + span) % span) + min;
+  }
+
+  /** A decimal C++ integer literal, suffixed when it does not fit a signed 64-bit one. */
+  private integerLiteralText(value: bigint): string {
+    return value > 9223372036854775807n ? `${value}ULL` : String(value);
+  }
+
+  /**
+   * The value a single CASE label takes in the switch, when its emission is
+   * one this code writes itself (a `-TYPE#n` label is converted, others keep
+   * their own text); used to drop a label a wrapped range already emitted.
+   */
+  private emittedLabelValue(
+    expr: Expression,
+    selectorType?: string,
+  ): bigint | undefined {
+    const literal =
+      expr.kind === "LiteralExpression"
+        ? expr
+        : expr.kind === "UnaryExpression" &&
+            expr.operator === "-" &&
+            expr.operand.kind === "LiteralExpression"
+          ? expr.operand
+          : undefined;
+    if (literal === undefined || literal.literalType !== "INT") {
+      return undefined;
+    }
+    const exact = exactIntegerValue(expr);
+    if (exact === undefined) return undefined;
+    const converted =
+      literal !== expr &&
+      (literal.typePrefix ?? "") !== "" &&
+      selectorType !== undefined;
+    return converted ? this.wrapIntegerToType(exact, selectorType) : exact;
+  }
+
+  /**
+   * The sign of a literal integer step too large for a double: only the
+   * direction a FOR loop needs.
+   */
+  private literalIntSign(expr: Expression): number | undefined {
+    const exact = exactIntegerValue(expr);
+    if (exact === undefined) return undefined;
+    return exact < 0n ? -1 : exact > 0n ? 1 : 0;
   }
 
   /**
@@ -11453,18 +11621,15 @@ export class CodeGenerator {
    * Returns undefined if the expression is not a compile-time integer constant.
    */
   private evaluateLiteralInt(expr: Expression): number | undefined {
+    // A typed literal is a bit pattern (`SINT#16#FF` is -1)
+    const exact = exactIntegerValue(expr);
+    if (exact !== undefined) {
+      return Number.isSafeInteger(Number(exact)) ? Number(exact) : undefined;
+    }
     if (expr.kind === "LiteralExpression" && expr.literalType === "INT") {
       return typeof expr.value === "number"
         ? expr.value
         : parseInt(String(expr.value), 10);
-    }
-    if (
-      expr.kind === "UnaryExpression" &&
-      expr.operator === "-" &&
-      expr.operand.kind === "LiteralExpression"
-    ) {
-      const val = this.evaluateLiteralInt(expr.operand);
-      return val !== undefined ? -val : undefined;
     }
     return undefined;
   }
@@ -12221,6 +12386,35 @@ export class CodeGenerator {
     at: { sourceSpan: SourceSpan },
     serialized: boolean,
   ): string {
+    // `ADR(gs.r)`, `r` a REFERENCE TO member of a shared STRUCT: the object
+    // the member refers to, not the reference object. An initial value keeps
+    // the reference's own storage: its target is not bound yet.
+    // Any address context (ADR, REF, REF_LINK, an ANY input) but a REF= source
+    if (
+      what !== "REF=" &&
+      this.initializerDepth === 0 &&
+      operand.kind === "VariableExpression"
+    ) {
+      const split = this.sharedMemberReference(operand);
+      if (split !== undefined && split.rest.length === 0) {
+        if (
+          this.programExternals.has(operand.name.toUpperCase()) &&
+          this.tasksMayRace() &&
+          !serialized
+        ) {
+          this.codegenWarnings.push({
+            message:
+              `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
+              `accesses through the result are not serialized by the global's lock, ` +
+              `so another task using '${operand.name}' at the same time races with them`,
+            line: at.sourceSpan.startLine,
+            column: at.sourceSpan.startCol,
+            file: at.sourceSpan.file,
+          });
+        }
+        return this.unlockedAccess(this.memberReferenceRead(operand, split));
+      }
+    }
     if (
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
