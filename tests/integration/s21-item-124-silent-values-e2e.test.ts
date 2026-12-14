@@ -366,6 +366,26 @@ END_PROGRAM
     expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 111>;");
   });
 
+  it("resolves a long chain of members declared in reverse order", () => {
+    const members = Array.from(
+      { length: 15 },
+      (_, i) => `A${i} := E.A${i + 1} + 1`,
+    );
+    const r = compile(
+      `TYPE E : (${members.join(", ")}, A15 := 0); END_TYPE
+TYPE AR : ARRAY[0..E.A0] OF INT; END_TYPE
+PROGRAM Main
+VAR t : AR; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := UPPER_BOUND(t, 1);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E : INT_t { A0 = 15,");
+    expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 15>;");
+  });
+
   it("refuses an inline ARRAY bound in an INTERFACE method", () => {
     const r = compile(
       `VAR_GLOBAL CONSTANT K : INT := -1; END_VAR
@@ -729,5 +749,57 @@ END_PROGRAM
         "s21_124_casecmp",
       ),
     ).toBe("1");
+  });
+
+  it("converts CASE range labels to the selector's type", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR u : UDINT; s : SINT; r : ARRAY[0..2] OF LINT; END_VAR
+u := 4294967291;
+CASE u OF
+  -5..-1: r[0] := 1;
+  ELSE r[0] := 2;
+END_CASE;
+u := 0;
+CASE u OF
+  4294967295..4294967296: r[1] := 3;
+  ELSE r[1] := 4;
+END_CASE;
+s := 56;
+CASE s OF
+  -200..-150: r[2] := 5;
+  ELSE r[2] := 6;
+END_CASE;
+END_PROGRAM
+`,
+        3,
+        "s21_124_caserangeconv",
+      ),
+    ).toBe("1 3 5");
+  });
+
+  it("descends a FOR loop on an inherited signed control shadowing a global", () => {
+    expect(
+      run(
+        `VAR_GLOBAL i : UINT; END_VAR
+FUNCTION_BLOCK Base
+VAR i : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base
+VAR n : LINT; END_VAR
+VAR_OUTPUT r : ARRAY[0..0] OF LINT; END_VAR
+n := 0;
+FOR i := 5 TO 0 BY -1 DO n := n + 1; END_FOR;
+r[0] := n;
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : Derived; r : ARRAY[0..0] OF LINT; END_VAR
+d(); r[0] := d.r[0];
+END_PROGRAM
+`,
+        1,
+        "s21_124_inheritedfor",
+      ),
+    ).toBe("6");
   });
 });

@@ -2165,12 +2165,13 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     const declared =
       this.currentScopeVarTypes.get(upper) ??
-      this.globalDeclType(upper)?.name ??
+      this.inheritedMemberTypeName(upper) ??
       (this.currentFunctionName !== undefined &&
       (upper === this.currentFunctionName.toUpperCase() ||
         upper === `${this.currentFunctionName.toUpperCase()}_RESULT`)
         ? this.currentResultTypeName()
-        : undefined);
+        : undefined) ??
+      this.globalDeclType(upper)?.name;
     if (declared === undefined) return undefined;
     let current = declared.toUpperCase();
     for (let i = 0; i < 32; i++) {
@@ -11223,8 +11224,14 @@ export class CodeGenerator {
               this.emit(`${innerIndent}case static_cast<${chars.type}>(${i}):`);
             }
           } else if (startVal !== undefined && endVal !== undefined) {
+            // Each label converts to the selector's type, as ST does; a span
+            // wider than the type wraps onto the same values, emitted once
+            const labels = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
-              this.emit(`${innerIndent}case ${i}:`);
+              labels.add(this.wrapIntegerToType(BigInt(i), selectorType));
+            }
+            for (const value of labels) {
+              this.emit(`${innerIndent}case ${value}:`);
             }
           }
         } else {

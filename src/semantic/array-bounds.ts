@@ -287,8 +287,17 @@ class BoundResolver {
     }
     // Values may name an enum declared later, another file's or another
     // member: compute until two passes agree. A reference cycle changes a
-    // value every pass and is reported once the passes run out.
-    const limit = Math.min(256, Math.max(16, ast.types.length * 2 + 4));
+    // value every pass and is reported once the passes run out; each pass
+    // settles one dependency level, so the members bound the depth.
+    const members = ast.types.reduce(
+      (n, t) =>
+        n +
+        (t.definition.kind === "EnumDefinition"
+          ? t.definition.members.length
+          : 0),
+      0,
+    );
+    const limit = Math.min(256, Math.max(16, members + 8));
     let changed = true;
     let unsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
     for (let pass = 0; pass < limit && changed; pass++) {
