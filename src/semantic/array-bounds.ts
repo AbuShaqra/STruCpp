@@ -248,6 +248,8 @@ class BoundResolver {
   /** Bare member → value, or null when several enumerations declare it. */
   private readonly bareMembers = new Map<string, number | null>();
   private readonly enumNames = new Set<string>();
+  /** Where an enumeration's values did not settle after every pass (a reference cycle). */
+  enumUnsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
   /** Library constants, under the sources' declarations (enumeration values included). */
   private readonly library: ReadonlyMap<string, LibraryConstant>;
   /** The declaration levels in scope, the outermost first. */
@@ -283,9 +285,15 @@ class BoundResolver {
         this.enumNames.add(type.name.toUpperCase());
       }
     }
-    for (let pass = 0; pass < 8; pass++) {
+    // Values may name an enum declared later, another file's or another
+    // member: compute until two passes agree. A reference cycle changes a
+    // value every pass and is reported once the passes run out.
+    const limit = Math.min(256, Math.max(16, ast.types.length * 2 + 4));
+    let changed = true;
+    let unsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
+    for (let pass = 0; pass < limit && changed; pass++) {
       const bare = new Map<string, number | null>();
-      let changed = false;
+      changed = false;
       for (const type of ast.types) {
         if (type.definition.kind !== "EnumDefinition") continue;
         const typeUpper = type.name.toUpperCase();
@@ -305,15 +313,20 @@ class BoundResolver {
           next = value + 1;
           const upper = member.name.toUpperCase();
           const key = `${typeUpper}.${upper}`;
-          if (this.enumValues.get(key) !== value) changed = true;
+          if (this.enumValues.get(key) !== value) {
+            changed = true;
+            if (member.value !== undefined) {
+              unsettled = { name: type.name, span: member.value.sourceSpan };
+            }
+          }
           this.enumValues.set(key, value);
           bare.set(upper, bare.has(upper) ? null : value);
         }
       }
       this.bareMembers.clear();
       for (const [name, value] of bare) this.bareMembers.set(name, value);
-      if (!changed) break;
     }
+    this.enumUnsettled = changed ? unsettled : undefined;
   }
 
   /**
@@ -761,6 +774,8 @@ class BoundResolver {
           const value = this.enumValues.get(dotted);
           return value === undefined ? { unknown: dotted } : { value };
         }
+        // `s.K`: a member of a variable is no constant
+        if (this.namesVariable(head)) return { unknown: dotted };
         // `LIST.K`: a constant of a global variable list
         const listed = this.constant(member, "global");
         return "value" in listed ? listed : { unknown: dotted };
@@ -926,6 +941,15 @@ export function resolveArrayBounds(
       ? { file: expr.sourceSpan.file }
       : {}),
   });
+  // An enumeration whose members never settle names no value: a cycle
+  if (resolver.enumUnsettled !== undefined) {
+    errors.push(
+      diagnostic(
+        { sourceSpan: resolver.enumUnsettled.span },
+        `The value of an enumeration member of '${resolver.enumUnsettled.name}' depends on itself: it has no constant value`,
+      ),
+    );
+  }
   // A constant of the sources hidden by a variable gives the bound as before:
   // a warning, an error under iec-3 and --strict
   const evaluate = (expr: Expression, what: string): Evaluated => {

@@ -93,17 +93,22 @@ TEST variables their type default and completes their lists. Its review found th
     subrange bound naming it (or a constant or enum member of the value), a global-list `GVL.K`, a library-manifest
     global/FB constant, a CASE range/label and a FOR step agree with the emitted enumerator/constant; the enum table is
     computed to a fixed point over every TYPE at once, so a value naming an enum declared later or in another file resolves
-    before any bound reads it; an enum value's own arithmetic past 2^53 folds exactly in the enumerator and the table alike, a
-    value naming a POU-local variable's member is refused, a FOR step past ±2^53 keeps its direction (an unsigned control
-    ascends, its step being converted), and a negated typed CASE label is its negative value wrapped to the selector's type
-    (`-UINT#5` is -5 for an INT selector, 4294967291 for a UDINT one, as a range does). A
+    before any bound reads it (a reference cycle is refused rather than settling arbitrarily); an enum value's own arithmetic
+    past 2^53 folds exactly in the enumerator and the table alike, a value naming a POU-local variable's member is refused (a
+    member of a variable is no bound constant either), a FOR step past ±2^53 keeps its direction (an unsigned control —
+    local, global or a function/method result — ascends, its step being converted), and a negated typed CASE label is its
+    negative value wrapped to the selector's type (`-UINT#5` is -5 for an INT selector, 4294967291 for a UDINT one), in the
+    switch and comparisons lowerings alike; range expansion keeps its plain labels, so a span wider than the selector does
+    not repeat a case value. A
     `VAR_EXTERNAL CONSTANT` names its file-level declaration, read in global scope (a POU constant of a name its initializer
     uses does not change it), and a library constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer
-    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (29, g++ runs; the 2^53 library case sets the
+    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (36, g++ runs; the 2^53 library case sets the
     manifest value, which `compileStlib`'s safe-integer fold leaves out). Left: a single literal ARRAY bound past ±2^53 is
     still rounded to a double (bound arithmetic is exact, but the dimension is a number everywhere) and a valid index then
     faults; an enum value whose result itself is past 2^53 stays an expression naming a constant emitted later in the header
-    (g++ error, not a silent value) and its table entry is the rounded double; the threaded warning does not follow a local
+    (g++ error, not a silent value) and its table entry is the rounded double; a struct-typed constant's member in an enum
+    value is accepted and emits invalid C++ (g++ error), and a positive typed CASE label is not converted to the selector's
+    type (`SINT` selector, `INT#300` label); the threaded warning does not follow a local
     `REFERENCE TO` bound to a shared global (`lr REF= gs; ADR(lr.r)`), only a bare shared-global operand warns; a
     CONFIGURATION constant bound uses the recorded double; an initial `ADR` of a reference member in a file-level
     `VAR_GLOBAL` or FUNCTION_BLOCK aborts at construction; `compileStlib` drops a constant past 2^53 from the manifest (a

@@ -309,6 +309,63 @@ END_PROGRAM
     ).toBe(true);
   });
 
+  it("refuses a member of a variable as an ARRAY bound", () => {
+    const r = compile(
+      `TYPE ST : STRUCT K : INT; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 42; END_VAR
+PROGRAM Main
+VAR s : ST; a : ARRAY[0..s.K] OF INT; END_VAR
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) => e.message.includes("'s.K' is not a constant")),
+    ).toBe(true);
+  });
+
+  it("refuses an enumeration whose member depends on itself", () => {
+    const r = compile(
+      `TYPE E : (A := E.A + 1); END_TYPE
+PROGRAM Main
+VAR e : E; END_VAR
+e := A;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes(
+          "The value of an enumeration member of 'E' depends on itself",
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  it("resolves a chain of enums declared before their values", () => {
+    const declarations = Array.from({ length: 12 }, (_, i) =>
+      i < 11
+        ? `TYPE E${i} : (A := E${i + 1}.A + 1); END_TYPE`
+        : `TYPE E${i} : (A := 100); END_TYPE`,
+    ).join("\n");
+    const r = compile(
+      `${declarations}
+TYPE AR : ARRAY[0..E0.A] OF INT; END_TYPE
+PROGRAM Main
+VAR arr : AR; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := UPPER_BOUND(arr, 1);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E0 : INT_t { A = 111 };");
+    expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 111>;");
+  });
+
   it("refuses an inline ARRAY bound in an INTERFACE method", () => {
     const r = compile(
       `VAR_GLOBAL CONSTANT K : INT := -1; END_VAR
@@ -597,5 +654,80 @@ END_PROGRAM
         "s21_124_unsignedfor",
       ),
     ).toBe("0");
+  });
+
+  it("ascends a FOR loop on a shared global unsigned control with a negative step", () => {
+    expect(
+      run(
+        `VAR_GLOBAL i : UINT; END_VAR
+PROGRAM Main
+VAR n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
+n := 0;
+FOR i := 5 TO 0 BY -1 DO n := n + 1; END_FOR;
+r[0] := n;
+END_PROGRAM
+`,
+        1,
+        "s21_124_globalfor",
+      ),
+    ).toBe("0");
+  });
+
+  it("ascends a FOR loop on a function's UINT result with a negative step", () => {
+    expect(
+      run(
+        `FUNCTION F : UINT
+VAR n : LINT; END_VAR
+n := 0;
+FOR F := 5 TO 0 BY -1 DO n := n + 1; END_FOR;
+F := UINT#0;
+END_FUNCTION
+PROGRAM Main
+VAR n : LINT; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := F();
+END_PROGRAM
+`,
+        1,
+        "s21_124_fnfor",
+      ),
+    ).toBe("0");
+  });
+
+  it("builds a CASE range that spans more values than the selector's width", () => {
+    expect(
+      run(
+        `PROGRAM Main
+VAR b : BYTE; r : ARRAY[0..0] OF LINT; END_VAR
+b := 1;
+CASE b OF
+  0..300: r[0] := 1;
+  ELSE r[0] := 2;
+END_CASE;
+END_PROGRAM
+`,
+        1,
+        "s21_124_duprange",
+      ),
+    ).toBe("1");
+  });
+
+  it("converts a typed CASE label in the comparisons lowering to the selector's type", () => {
+    expect(
+      run(
+        `VAR_GLOBAL CONSTANT K1 : INT := 10; K2 : INT := 20; END_VAR
+PROGRAM Main
+VAR u : UINT; r : ARRAY[0..0] OF LINT; END_VAR
+u := 65531;
+CASE u OF
+  -INT#5: r[0] := 1;
+  K1..K2: r[0] := 2;
+  ELSE r[0] := 9;
+END_CASE;
+END_PROGRAM
+`,
+        1,
+        "s21_124_casecmp",
+      ),
+    ).toBe("1");
   });
 });

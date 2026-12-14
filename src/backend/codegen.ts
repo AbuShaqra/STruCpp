@@ -2162,23 +2162,30 @@ export class CodeGenerator {
 
   /** The elementary type a variable name is declared with in scope, upper-cased. */
   private controlTypeName(name: string): string | undefined {
-    const declared = this.currentScopeVarTypes.get(name.toUpperCase());
+    const upper = name.toUpperCase();
+    const declared =
+      this.currentScopeVarTypes.get(upper) ??
+      this.globalDeclType(upper)?.name ??
+      (this.currentFunctionName !== undefined &&
+      (upper === this.currentFunctionName.toUpperCase() ||
+        upper === `${this.currentFunctionName.toUpperCase()}_RESULT`)
+        ? this.currentResultTypeName()
+        : undefined);
     if (declared === undefined) return undefined;
-    let upper = declared.toUpperCase();
+    let current = declared.toUpperCase();
     for (let i = 0; i < 32; i++) {
-      const current = upper;
       const def = this.ast?.types.find(
         (t) => t.name.toUpperCase() === current,
       )?.definition;
       if (def?.kind === "TypeReference" && def.arrayDimensions === undefined) {
-        upper = def.name.toUpperCase();
+        current = def.name.toUpperCase();
       } else if (def?.kind === "SubrangeDefinition") {
-        upper = def.baseType.name.toUpperCase();
+        current = def.baseType.name.toUpperCase();
       } else {
         break;
       }
     }
-    return upper;
+    return current;
   }
 
   /** The type `expr`'s +, -, * or unary minus is computed in so that it wraps, if any. */
@@ -11217,9 +11224,7 @@ export class CodeGenerator {
             }
           } else if (startVal !== undefined && endVal !== undefined) {
             for (let i = startVal; i <= endVal; i++) {
-              this.emit(
-                `${innerIndent}case ${this.wrapIntegerToType(BigInt(i), selectorType)}:`,
-              );
+              this.emit(`${innerIndent}case ${i}:`);
             }
           }
         } else {
@@ -11276,6 +11281,8 @@ export class CodeGenerator {
     const sel = `__case_sel_${this.caseSelectorCounter++}`;
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
+    // A negated typed label converts to the selector's type here too
+    const selectorType = this.baseTypeName(stmt.selector);
     const switchLine = this.currentLine;
     this.emit(
       `${indent}{ auto&& ${sel} = ${this.sharedReadsOnce(stmt.selector)};`,
@@ -11287,8 +11294,8 @@ export class CodeGenerator {
       const caseLabelLine = this.currentLine;
       const tests = caseElement.labels.map((label) =>
         label.end
-          ? `(${sel} >= ${this.caseLabelCpp(label.start)} && ${sel} <= ${this.caseLabelCpp(label.end)})`
-          : `(${sel} == ${this.caseLabelCpp(label.start)})`,
+          ? `(${sel} >= ${this.caseLabelCpp(label.start, selectorType)} && ${sel} <= ${this.caseLabelCpp(label.end, selectorType)})`
+          : `(${sel} == ${this.caseLabelCpp(label.start, selectorType)})`,
       );
       this.emit(
         `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
