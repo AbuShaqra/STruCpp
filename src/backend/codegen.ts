@@ -2164,11 +2164,12 @@ export class CodeGenerator {
   private controlTypeName(name: string): string | undefined {
     const upper = name.toUpperCase();
     const declared =
-      this.currentScopeVarTypes.get(upper) ??
+      // The POU's own name is its result variable throughout its body
       (this.currentFunctionName !== undefined &&
       upper === this.currentFunctionName.toUpperCase()
         ? this.currentResultTypeName()
         : undefined) ??
+      this.currentScopeVarTypes.get(upper) ??
       this.inheritedMemberTypeName(upper) ??
       this.globalDeclType(upper)?.name;
     if (declared === undefined) return undefined;
@@ -11228,13 +11229,16 @@ export class CodeGenerator {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
             const repeated = new Set<bigint>();
+            const addedHere = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
               const value = this.wrapIntegerToType(BigInt(i), selectorType);
               if (emitted.has(value)) {
-                repeated.add(value);
+                // A value this same range wrapped onto is no other label's
+                if (!addedHere.has(value)) repeated.add(value);
                 continue;
               }
               emitted.add(value);
+              addedHere.add(value);
               this.emit(
                 `${innerIndent}case ${this.integerLiteralText(value)}:`,
               );

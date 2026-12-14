@@ -910,4 +910,66 @@ END_PROGRAM
       ),
     ).toBe("0");
   });
+
+  it("takes a POU-named control as the POU's result even when a parameter has that name", () => {
+    expect(
+      run(
+        `FUNCTION FU : UINT
+VAR_INPUT FU : INT; END_VAR
+VAR k : INT; END_VAR
+k := 0;
+FOR FU := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
+FU := 0;
+END_FUNCTION
+PROGRAM Main
+VAR R : ARRAY[0..0] OF LINT; END_VAR
+R[0] := FU(1);
+END_PROGRAM
+`,
+        1,
+        "s21_124_fnparamfor",
+      ),
+    ).toBe("0");
+  });
+
+  it("takes a method-named control as the method's result when a member has that name", () => {
+    expect(
+      run(
+        `FUNCTION_BLOCK FB
+VAR RUN : UINT; END_VAR
+METHOD RUN : INT
+VAR k : INT; END_VAR
+k := 0;
+FOR RUN := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
+RUN := k;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; R : ARRAY[0..0] OF LINT; END_VAR
+R[0] := f.RUN();
+END_PROGRAM
+`,
+        1,
+        "s21_124_methodmemberfor",
+      ),
+    ).toBe("6");
+  });
+
+  it("does not warn for a range that wraps only within itself", () => {
+    const compiled = compile(
+      `PROGRAM Main
+VAR b : BYTE; r : ARRAY[0..0] OF LINT; END_VAR
+b := 0;
+CASE b OF
+  0..300: r[0] := 1;
+END_CASE;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(compiled.errors).toEqual([]);
+    expect(
+      compiled.warnings.filter((w) => /repeats a value/.test(w.message)),
+    ).toEqual([]);
+  });
 });
