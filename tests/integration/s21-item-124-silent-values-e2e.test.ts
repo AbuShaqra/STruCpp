@@ -386,6 +386,26 @@ END_PROGRAM
     expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 15>;");
   });
 
+  it("resolves a 256-member chain at the pass cap", () => {
+    const members = Array.from(
+      { length: 255 },
+      (_, i) => `A${i} := E.A${i + 1} + 1`,
+    );
+    const r = compile(
+      `TYPE E : (${members.join(", ")}, A255 := 0); END_TYPE
+TYPE AR : ARRAY[0..E.A0] OF INT; END_TYPE
+PROGRAM Main
+VAR t : AR; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := UPPER_BOUND(t, 1);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E : INT_t { A0 = 255,");
+    expect(r.headerCode).toContain("using AR = Array1D<IEC_INT, 0, 255>;");
+  });
+
   it("refuses an inline ARRAY bound in an INTERFACE method", () => {
     const r = compile(
       `VAR_GLOBAL CONSTANT K : INT := -1; END_VAR
@@ -801,5 +821,49 @@ END_PROGRAM
         "s21_124_inheritedfor",
       ),
     ).toBe("6");
+  });
+
+  it("keeps a method's result type when a base member is named like it", () => {
+    expect(
+      run(
+        `FUNCTION_BLOCK Base
+VAR RUN_RESULT : UINT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS Base
+METHOD RUN : INT
+VAR k : INT; END_VAR
+k := 0;
+FOR RUN := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
+RUN := k;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := f.RUN();
+END_PROGRAM
+`,
+        1,
+        "s21_124_methodresultfor",
+      ),
+    ).toBe("6");
+  });
+
+  it("does not repeat a case value across the labels of one CASE", () => {
+    const source = `PROGRAM Main
+VAR b : BYTE; r : ARRAY[0..1] OF LINT; END_VAR
+b := 4;
+CASE b OF
+  250..260: r[0] := 1;
+  4: r[1] := 2;
+END_CASE;
+END_PROGRAM
+`;
+    const compiled = compile(source, { headerFileName: "generated.hpp" });
+    expect(
+      compiled.warnings.some((w) =>
+        /repeats a value of another label/.test(w.message),
+      ),
+    ).toBe(true);
+    expect(run(source, 2, "s21_124_duplabel")).toBe("1 0");
   });
 });

@@ -2165,12 +2165,12 @@ export class CodeGenerator {
     const upper = name.toUpperCase();
     const declared =
       this.currentScopeVarTypes.get(upper) ??
-      this.inheritedMemberTypeName(upper) ??
       (this.currentFunctionName !== undefined &&
       (upper === this.currentFunctionName.toUpperCase() ||
         upper === `${this.currentFunctionName.toUpperCase()}_RESULT`)
         ? this.currentResultTypeName()
         : undefined) ??
+      this.inheritedMemberTypeName(upper) ??
       this.globalDeclType(upper)?.name;
     if (declared === undefined) return undefined;
     let current = declared.toUpperCase();
@@ -11209,6 +11209,8 @@ export class CodeGenerator {
     this.recordLineMapping(stmt.sourceSpan.startLine, switchLine);
     const innerIndent = indent + this.options.indent;
     const bodyIndent = innerIndent + this.options.indent;
+    // A wrapped range value may equal another label of the same CASE
+    const emitted = new Set<bigint>();
 
     for (const caseElement of stmt.cases) {
       this.emitLineDirective(caseElement.sourceSpan.startLine);
@@ -11226,15 +11228,27 @@ export class CodeGenerator {
           } else if (startVal !== undefined && endVal !== undefined) {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
-            const labels = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
-              labels.add(this.wrapIntegerToType(BigInt(i), selectorType));
-            }
-            for (const value of labels) {
-              this.emit(`${innerIndent}case ${value}:`);
+              const value = this.wrapIntegerToType(BigInt(i), selectorType);
+              if (emitted.has(value)) continue;
+              emitted.add(value);
+              this.emit(
+                `${innerIndent}case ${this.integerLiteralText(value)}:`,
+              );
             }
           }
         } else {
+          const value = this.emittedLabelValue(label.start, selectorType);
+          if (value !== undefined && emitted.has(value)) {
+            this.codegenWarnings.push({
+              message: `The CASE label ${value} repeats a value of another label: its statements never run`,
+              line: label.start.sourceSpan.startLine,
+              column: label.start.sourceSpan.startCol,
+              file: label.start.sourceSpan.file,
+            });
+            continue;
+          }
+          if (value !== undefined) emitted.add(value);
           this.emit(
             `${innerIndent}case ${this.caseLabelCpp(label.start, selectorType)}:`,
           );
@@ -11509,7 +11523,9 @@ export class CodeGenerator {
       if (literal !== expr) {
         const exact = exactIntegerValue(expr);
         if (exact !== undefined) {
-          return String(this.wrapIntegerToType(exact, selectorType));
+          return this.integerLiteralText(
+            this.wrapIntegerToType(exact, selectorType),
+          );
         }
       } else {
         const payload = literal.rawValue.substring(
@@ -11537,6 +11553,40 @@ export class CodeGenerator {
     if (span === undefined) return value;
     const min = range?.min ?? 0n;
     return ((((value - min) % span) + span) % span) + min;
+  }
+
+  /** A decimal C++ integer literal, suffixed when it does not fit a signed 64-bit one. */
+  private integerLiteralText(value: bigint): string {
+    return value > 9223372036854775807n ? `${value}ULL` : String(value);
+  }
+
+  /**
+   * The value a single CASE label takes in the switch, when its emission is
+   * one this code writes itself (a `-TYPE#n` label is converted, others keep
+   * their own text); used to drop a label a wrapped range already emitted.
+   */
+  private emittedLabelValue(
+    expr: Expression,
+    selectorType?: string,
+  ): bigint | undefined {
+    const literal =
+      expr.kind === "LiteralExpression"
+        ? expr
+        : expr.kind === "UnaryExpression" &&
+            expr.operator === "-" &&
+            expr.operand.kind === "LiteralExpression"
+          ? expr.operand
+          : undefined;
+    if (literal === undefined || literal.literalType !== "INT") {
+      return undefined;
+    }
+    const exact = exactIntegerValue(expr);
+    if (exact === undefined) return undefined;
+    const converted =
+      literal !== expr &&
+      (literal.typePrefix ?? "") !== "" &&
+      selectorType !== undefined;
+    return converted ? this.wrapIntegerToType(exact, selectorType) : exact;
   }
 
   /**

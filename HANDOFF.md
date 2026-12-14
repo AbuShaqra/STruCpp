@@ -96,13 +96,13 @@ TEST variables their type default and completes their lists. Its review found th
     so a value naming an enum declared later or in another file resolves before any bound reads it (a reference cycle is
     refused rather than settling arbitrarily); an enum value's own arithmetic past 2^53 folds exactly in the enumerator and
     the table alike, a value naming a POU-local variable's member is refused (a member of a variable is no bound constant
-    either), a FOR step past ±2^53 keeps its direction (an unsigned control — local, inherited member, global or a
-    function/method result — ascends, its step being converted), and a CASE label converts to the selector's type in the
+    either), a FOR step past ±2^53 keeps its direction (an unsigned control — local, a function/method result, an inherited
+    member or a global — ascends, its step being converted), and a CASE label converts to the selector's type in the
     switch and comparisons lowerings alike (`-UINT#5` is -5 for an INT selector, 4294967291 for a UDINT one; a range wraps
-    each value once, so a span wider than the selector emits no duplicate case). A
+    each value once across the whole CASE, and a label a range already emitted is dropped with a warning). A
     `VAR_EXTERNAL CONSTANT` names its file-level declaration, read in global scope (a POU constant of a name its initializer
     uses does not change it), and a library constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer
-    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (39, g++ runs; the 2^53 library case sets the
+    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (42, g++ runs; the 2^53 library case sets the
     manifest value, which `compileStlib`'s safe-integer fold leaves out). Left: a single literal ARRAY bound past ±2^53 is
     still rounded to a double (bound arithmetic is exact, but the dimension is a number everywhere) and a valid index then
     faults; an enum value whose result itself is past 2^53 stays an expression naming a constant emitted later in the header

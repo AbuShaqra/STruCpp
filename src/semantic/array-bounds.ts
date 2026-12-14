@@ -297,7 +297,7 @@ class BoundResolver {
           : 0),
       0,
     );
-    const limit = Math.min(256, Math.max(16, members + 8));
+    const limit = Math.min(1024, Math.max(16, members + 8));
     let changed = true;
     let unsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
     for (let pass = 0; pass < limit && changed; pass++) {
