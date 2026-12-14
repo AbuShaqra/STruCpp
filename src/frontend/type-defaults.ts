@@ -188,7 +188,7 @@ export function applyTypeDefaults(
       decl.initialValue?.kind === "ArrayLiteralExpression"
     ) {
       const value = decl.initialValue;
-      partial.push(() => completePartial(value, shape, shapes));
+      partial.push(() => completePartial(value, shape, shapes, 0, true));
     } else if (
       plain &&
       decl.initialValue?.kind === "ArrayLiteralExpression" &&
@@ -354,7 +354,7 @@ function completeArrayShape(
   shapes: TypeShapes,
   unitName: UnitName = (n) => n,
 ): void {
-  completePartial(value, shape, shapes);
+  completePartial(value, shape, shapes, 0, true);
   completeArrayStructs(value, shape, unit, shapes, unitName);
 }
 
@@ -562,7 +562,7 @@ export function applyTestTypeDefaults(
         shape !== undefined &&
         decl.initialValue?.kind === "ArrayLiteralExpression"
       ) {
-        completePartial(decl.initialValue, shape, shapes);
+        completePartial(decl.initialValue, shape, shapes, 0, true);
       }
       if (decl.initialValue !== undefined) {
         completeValueInitializer(
@@ -624,7 +624,7 @@ export function completeTestInitializer(
     return;
   }
   const shape = declArrayShape(decl, shapes);
-  if (shape !== undefined) completePartial(value, shape, shapes);
+  if (shape !== undefined) completePartial(value, shape, shapes, 0, true);
 }
 
 /** What the pass knows about the unit's types. */
@@ -835,6 +835,8 @@ function completePartial(
   shape: ArrayShape,
   shapes: TypeShapes,
   depth = 0,
+  /** The declaration's own list: only it may be classified by its depth. */
+  whole = false,
 ): void {
   if (
     lit.fill === true ||
@@ -848,7 +850,14 @@ function completePartial(
   const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
   const inner = namedArrayShape(shape.element, shapes);
   const rank = shape.dims.length;
-  const rows = rank > 1 && lit.listForm === "rows" ? rank - 1 : 0;
+  // A test initializer analyzed without the source AST has no classified
+  // list: one nested as deep as the whole array is written by row
+  const byRow =
+    lit.listForm === "rows" ||
+    (whole &&
+      namedArrayDepth(shape.element, shapes) === 0 &&
+      listDepth(lit) >= rank);
+  const rows = rank > 1 && byRow ? rank - 1 : 0;
   if (inner !== undefined) {
     // ARRAY OF <array type>: each list of a row, or of the whole, is one element array
     const complete = (list: ArrayLiteralExpression, above: number): void => {

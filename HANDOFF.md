@@ -74,10 +74,12 @@ TEST variables their type default and completes their lists. Its review found th
     ARRAY-of-STRUCT element lost completion, a rank-4 list was flattened, a partial 2-D test list without the source AST
     generated invalid C++, and a zero-lower-bound subrange test variable was garbage: the struct descent is separate from
     `completePartial` now (rows by the literal's total nesting depth, `completeArrayStructs`/`namedArrayDepth`; array padding
-    unchanged), and a subrange test variable takes its lower bound, 0 included. Tests
-    `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: partial 2-D test lists analyzed
-    without the source AST (pre-existing, invalid C++), a library STRUCT or FUNCTION_BLOCK initializer's array fields (both
-    trees), and a library array of another library array type (pre-existing, both trees).
+    unchanged), and a subrange test variable takes its lower bound, 0 included. A row list analyzed without the source AST
+    (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only. Tests
+    `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
+    padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
+    library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
+    type (pre-existing, both trees).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
