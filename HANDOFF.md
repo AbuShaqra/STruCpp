@@ -9,13 +9,14 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-13)
+## State (2026-12-14)
 
-- **`development`:** last code change S21 item 123 (#472), before it `6fbd2509` (item 137, #471). Full local run of 2026-12-14
-  on it: 781 files and 11,156 tests passed, 1 skipped, coverage 95.00 %;
+- **`development`:** last code change S21 item 124 (#473), before it `4dca07ed` (item 123, #472). Broad regression set of
+  2026-12-14 on it: 364 files and 8,532 tests passed, and the 48-test item suite; the full coverage gate was still running
+  when the PR opened, its result follows in the PR;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 124 is the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 125 is the next one.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -81,7 +82,7 @@ TEST variables their type default and completes their lists. Its review found th
     padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
     library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
     type (pre-existing, both trees).
-  - **Item 124 (branch `fix/s21-silent-values`, not merged): other silent wrong values.** A METHOD's `VAR_INST` of a
+  - **Item 124 merged (#473): other silent wrong values.** A METHOD's `VAR_INST` of a
     subrange was a raw type with no initial value: `collectVarInstMembers` gives it `scalarTypeInit` (lower bound). `ADR`/`REF`
     of a REFERENCE TO member of a shared STRUCT global gave the reference object's address: `addressedOperandBody` reads it
     through `memberReferenceRead`, the object it refers to; the form is for any address context but `REF=` and initial values
