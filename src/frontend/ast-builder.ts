@@ -4558,6 +4558,13 @@ export class ASTBuilder {
         expr.operator === "-" &&
         expr.operand.kind === "LiteralExpression"
       ) {
+        // A typed literal is exact (`-SINT#16#FF` is 1, not -255)
+        const exact = exactIntegerValue(expr);
+        if (exact !== undefined) {
+          return Number.isSafeInteger(Number(exact))
+            ? Number(exact)
+            : undefined;
+        }
         const val = -Number(expr.operand.value);
         if (!isNaN(val) && Number.isInteger(val)) return val;
       }

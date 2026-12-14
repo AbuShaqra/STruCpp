@@ -12224,14 +12224,19 @@ export class CodeGenerator {
     // `ADR(gs.r)`, `r` a REFERENCE TO member of a shared STRUCT: the object
     // the member refers to, not the reference object. An initial value keeps
     // the reference's own storage: its target is not bound yet.
+    // Any address context (ADR, REF, REF_LINK, an ANY input) but a REF= source
     if (
-      (what === "ADR" || what === "REF") &&
+      what !== "REF=" &&
       this.initializerDepth === 0 &&
       operand.kind === "VariableExpression"
     ) {
       const split = this.sharedMemberReference(operand);
       if (split !== undefined && split.rest.length === 0) {
-        if (this.tasksMayRace() && !serialized) {
+        if (
+          this.programExternals.has(operand.name.toUpperCase()) &&
+          this.tasksMayRace() &&
+          !serialized
+        ) {
           this.codegenWarnings.push({
             message:
               `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +

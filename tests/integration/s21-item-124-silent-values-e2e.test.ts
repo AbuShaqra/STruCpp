@@ -10,7 +10,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const VAR_INST = `FUNCTION_BLOCK FB
@@ -81,10 +81,45 @@ r[1] := SIZEOF(a) / SIZEOF(a[0]);
 END_PROGRAM
 `;
 
+const REF_LINK_ANY = `TYPE ST : STRUCT r : REFERENCE TO INT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL gi : INT := 42; gs : ST; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P WITH T : PA;
+END_RESOURCE
+END_CONFIGURATION
+FUNCTION FD : DINT
+VAR_INPUT a : ANY; END_VAR
+FD := a.diSize;
+END_FUNCTION
+PROGRAM PA
+VAR_EXTERNAL gs : ST; gi : INT; END_VAR
+VAR pr : REF_TO INT; r : ARRAY[0..1] OF LINT; END_VAR
+gs.r REF= gi;
+pr := REF_LINK(gs.r);
+r[0] := pr^;
+r[1] := FD(gs.r);
+END_PROGRAM
+`;
+
+const LOCAL_REFERENCE_MEMBER = `TYPE ST : STRUCT r : REFERENCE TO INT; END_STRUCT END_TYPE
+PROGRAM P
+VAR lv : INT := 9; ls : ST; p : POINTER TO INT; r : ARRAY[0..0] OF LINT; END_VAR
+ls.r REF= lv;
+p := ADR(ls.r);
+r[0] := p^;
+END_PROGRAM
+`;
+
 describe("S21 item 124: bound diagnostics", () => {
-  it("refuses a dimension whose upper bound is below its lower bound", () => {
+  it.each([
+    ["ARRAY[0..-1]", "-1"],
+    ["ARRAY[0..SINT#16#FF]", "-1"],
+    ["ARRAY[0..-SINT#16#7F]", "-127"],
+  ])("refuses %s", (bound, reported) => {
     const r = compile(
-      `TYPE A : ARRAY[0..SINT#16#FF] OF INT; END_TYPE
+      `TYPE A : ${bound} OF INT; END_TYPE
 PROGRAM Main
 VAR t : A; END_VAR
 END_PROGRAM
@@ -94,9 +129,131 @@ END_PROGRAM
     expect(r.success).toBe(false);
     expect(
       r.errors?.some((e) =>
-        e.message.includes("upper bound -1 of an ARRAY dimension"),
+        e.message.includes(
+          `upper bound ${reported} of an ARRAY dimension is below its lower bound 0`,
+        ),
       ),
     ).toBe(true);
+  });
+
+  it("reads a signed based literal as its bit pattern in an ARRAY bound", () => {
+    const r = compile(
+      `PROGRAM Main
+VAR a : ARRAY[0..-SINT#16#FF] OF INT; END_VAR
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("Array1D<IEC_INT, 0, 1>");
+  });
+
+  it("reads a signed based literal as its bit pattern in an enum value and a subrange bound", () => {
+    const r = compile(
+      `TYPE E : (A := SINT#16#FF, B := -SINT#16#FF); END_TYPE
+TYPE S : INT (-1..SINT#16#7F); END_TYPE
+PROGRAM Main
+VAR e : E; v : S; END_VAR
+e := A; v := 1;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain("enum class E : INT_t { A = -1, B = 1 };");
+    expect(r.headerCode).toContain("constexpr INT_t S_MIN = -1;");
+    expect(r.headerCode).toContain("constexpr INT_t S_MAX = 127;");
+  });
+
+  it("records a signed based literal library constant as its value", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `VAR_GLOBAL CONSTANT K : INT := SINT#16#FF; END_VAR
+FUNCTION_BLOCK FB
+VAR CONSTANT C : INT := -SINT#16#FF; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "lconst.st",
+        },
+      ],
+      { name: "lconst", version: "1.0.0", namespace: "lconst" },
+    );
+    expect(lib.errors).toEqual([]);
+    const global = (lib.archive.manifest.globals ?? []).find(
+      (g) => g.name === "K",
+    );
+    expect(global?.value).toBe(-1);
+    const local = (lib.archive.manifest.functionBlocks?.[0]?.locals ?? []).find(
+      (l) => l.name === "C",
+    );
+    expect(local?.value).toBe(1);
+  });
+
+  it("folds a library constant of 2^53 into a subrange bound", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: "VAR_GLOBAL CONSTANT K : LINT := 1; END_VAR",
+          fileName: "k.st",
+        },
+      ],
+      {
+        name: "L",
+        version: "1.0.0",
+        namespace: "L",
+        features: ["library_namespaces"],
+      },
+    );
+    expect(lib.errors).toEqual([]);
+    const global = (lib.archive.manifest.globals ?? []).find(
+      (g) => g.name === "K",
+    );
+    expect(global).toBeDefined();
+    // A loaded stlib carries every digit; compileStlib drops a value past 2^53
+    global!.value = 9007199254740992;
+    const r = compile(
+      `TYPE Big : LINT (0..L.K); END_TYPE
+PROGRAM Main
+VAR b : Big; END_VAR
+b := 1;
+END_PROGRAM
+`,
+      {
+        headerFileName: "generated.hpp",
+        libraries: [lib.archive],
+        features: ["library_namespaces"],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode).toContain(
+      "constexpr LINT_t BIG_MAX = 9007199254740992;",
+    );
+  });
+});
+
+describe("S21 item 124: a reference into a shared global", () => {
+  it("warns that REF_LINK and an ANY input of a shared reference member are not serialized", () => {
+    const r = compile(REF_LINK_ANY, {
+      headerFileName: "generated.hpp",
+      threaded: true,
+    });
+    expect(r.errors).toEqual([]);
+    const warnings = r.warnings.filter((w) => /not serialized/.test(w.message));
+    expect(warnings.length).toBeGreaterThanOrEqual(2);
+    for (const warning of warnings) {
+      expect(warning.message).toContain("the shared global 'gs'");
+    }
+  });
+
+  it("does not warn for a reference into a local variable", () => {
+    const r = compile(LOCAL_REFERENCE_MEMBER, {
+      headerFileName: "generated.hpp",
+      threaded: true,
+    });
+    expect(r.errors).toEqual([]);
+    expect(r.warnings.filter((w) => /not serialized/.test(w.message))).toEqual(
+      [],
+    );
   });
 });
 
@@ -153,5 +310,9 @@ int main() {
 
   it("binds a reference to another reference member", () => {
     expect(run(REF_FROM_MEMBER, 3, "s21_124_refmember", true)).toBe("99 99 99");
+  });
+
+  it("takes REF_LINK and an ANY input of a reference member as the referred object", () => {
+    expect(run(REF_LINK_ANY, 2, "s21_124_reflink", true)).toBe("42 2");
   });
 });

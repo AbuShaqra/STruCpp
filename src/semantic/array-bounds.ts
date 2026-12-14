@@ -207,11 +207,27 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
   );
 }
 
-/** A result's value when it is exact as a double (a safe integer). */
+/** A result's value as an exact integer, when its double holds one (2^53 included). */
 function safe(result: Evaluated): bigint | undefined {
-  return "value" in result && Number.isSafeInteger(result.value)
-    ? BigInt(result.value)
-    : undefined;
+  if (!("value" in result) || !Number.isInteger(result.value)) return undefined;
+  return BigInt(result.value);
+}
+
+/** Whether `expr` holds a typed integer literal, whose digits may be a signed bit pattern. */
+function hasTypedIntegerLiteral(expr: Expression): boolean {
+  let found = false;
+  walkAST(expr, (node) => {
+    if (found) return false;
+    if (
+      node.kind === "LiteralExpression" &&
+      (node as LiteralExpression).literalType === "INT" &&
+      (node as LiteralExpression).typePrefix !== undefined
+    ) {
+      found = true;
+    }
+    return !found;
+  });
+  return found;
 }
 
 /** The integer or bit-string type `typeName` comes to through `unit`'s aliases, upper-cased. */
@@ -726,9 +742,17 @@ export function globalConstantValues(
     for (const decl of block.declarations) {
       if (decl.initialValue === undefined) continue;
       const result = resolver.evaluate(decl.initialValue);
-      if (!("value" in result) || !Number.isSafeInteger(result.value)) continue;
-      if (!holdsValue(unit, decl.type.name, result.value)) continue;
-      for (const name of decl.names) out.set(name.toUpperCase(), result.value);
+      // A typed literal is exact (`SINT#16#FF` is -1); the double path reads its digits
+      const exact = resolver.exact(decl.initialValue);
+      const value =
+        exact !== undefined && Number.isSafeInteger(Number(exact))
+          ? Number(exact)
+          : "value" in result
+            ? result.value
+            : undefined;
+      if (value === undefined || !Number.isSafeInteger(value)) continue;
+      if (!holdsValue(unit, decl.type.name, value)) continue;
+      for (const name of decl.names) out.set(name.toUpperCase(), value);
     }
   }
   return out;
@@ -918,7 +942,6 @@ export function resolveArrayBounds(
         return;
       }
       dims.push({ start, end });
-      checkRange(dim.end, start, end);
     }
     type.arrayDimensions = dims;
   };
@@ -1017,7 +1040,11 @@ export function resolveArrayBounds(
     };
     for (const key of ["lowerBound", "upperBound"] as const) {
       const expr = def[key];
-      if (expr.kind === "LiteralExpression" || reported.has(expr)) continue;
+      // A plain literal is its own value; a typed one may be a bit pattern
+      if (reported.has(expr)) continue;
+      if (expr.kind === "LiteralExpression" && expr.typePrefix === undefined) {
+        continue;
+      }
       // A bound naming a constant or with a typed literal (`INT#1 + 2`) is
       // folded; one of untyped literals keeps its exact text
       let named = false;
@@ -1209,6 +1236,15 @@ export function resolveArrayBounds(
     checkedEnums.add(def);
     for (const member of def.members) {
       if (member.value === undefined) continue;
+      // A typed literal is a bit pattern (`SINT#16#FF` is -1), not its raw
+      // digits: fold it so the enumerator holds the value, not 255
+      if (hasTypedIntegerLiteral(member.value)) {
+        const exact = resolver.exact(member.value);
+        if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+          member.value = literal(member.value, Number(exact));
+          continue;
+        }
+      }
       resolver.usedLibrary = false;
       const result = resolver.evaluate(member.value);
       if (
@@ -1306,12 +1342,20 @@ export function resolveArrayBounds(
         LOCAL_VALUES.delete(decl);
         if (decl.initialValue === undefined) continue;
         const result = resolver.evaluate(decl.initialValue);
+        // A typed literal is exact (`SINT#16#FF` is -1); the double path reads its digits
+        const exact = resolver.exact(decl.initialValue);
+        const value =
+          exact !== undefined && Number.isSafeInteger(Number(exact))
+            ? Number(exact)
+            : "value" in result
+              ? result.value
+              : undefined;
         if (
-          "value" in result &&
-          Number.isSafeInteger(result.value) &&
-          holdsValue(unit, decl.type.name, result.value)
+          value !== undefined &&
+          Number.isSafeInteger(value) &&
+          holdsValue(unit, decl.type.name, value)
         ) {
-          LOCAL_VALUES.set(decl, result.value);
+          LOCAL_VALUES.set(decl, value);
         }
       }
     }
@@ -1444,6 +1488,23 @@ export function resolveArrayBounds(
   for (const config of unit.configurations) {
     visit(config, [{ blocks: config.varBlocks }]);
   }
+  // Every inline ARRAY's resolved bounds name at least one element
+  walkAST(unit, (node) => {
+    if (node.kind !== "TypeReference") return;
+    const type = node as TypeReference;
+    for (const dim of type.arrayDimensions ?? []) {
+      if (dim.end >= dim.start) continue;
+      errors.push({
+        message: `The upper bound ${dim.end} of an ARRAY dimension is below its lower bound ${dim.start}`,
+        line: type.sourceSpan.startLine,
+        column: type.sourceSpan.startCol,
+        severity: "error",
+        ...(type.sourceSpan.file !== undefined
+          ? { file: type.sourceSpan.file }
+          : {}),
+      });
+    }
+  });
   // Interfaces and anything else: global constants only.
   visit(unit, []);
   return errors;
