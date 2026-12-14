@@ -70,8 +70,11 @@ TEST variables their type default and completes their lists. Its review found th
     get none now), a named ARRAY of a renamed struct in a test was not resolved (the element name maps to the unit's), a
     rank-3 row-nested list was not descended (rank-aware descent, `completeArrayShape`; an ARRAY of an ARRAY type still
     takes each list as one element), and a test STRUCT field of a renamed
-    library ARRAY type missed (aliases for library names too). Tests `tests/integration/s21-item-123-defaults-e2e.test.ts`
-    (7, g++ and test-file runs). Left: a library STRUCT or
+    library ARRAY type missed (aliases for library names too). A fourth review found row-nested arrays of an
+    ARRAY-of-STRUCT element lost the completion (rows are decided by the literal's nesting depth now, `listDepth`, also in
+    `completePartial` for a test list analyzed without the source AST), and a scalar subrange test variable started at 0 (the
+    lower bound is applied). Tests `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a
+    library STRUCT or
     FUNCTION_BLOCK initializer's array fields are not completed (both trees; the item's cases are the unit's own types).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took

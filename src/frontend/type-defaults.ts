@@ -318,6 +318,14 @@ function completeArrayValue(
   completeArrayShape(value, shape, unit, shapes, unitName);
 }
 
+/** How deeply `value` nests array literals (1 for a list of values). */
+function listDepth(value: Expression): number {
+  if (value.kind !== "ArrayLiteralExpression") return 0;
+  let deepest = 0;
+  for (const e of value.elements) deepest = Math.max(deepest, listDepth(e));
+  return 1 + deepest;
+}
+
 /**
  * `value` of array `shape`: element defaults, then its struct initializers;
  * a list of lists is a row at each rank above one.
@@ -331,11 +339,12 @@ function completeArrayShape(
 ): void {
   completePartial(value, shape, shapes);
   // An element that is itself an ARRAY type takes each list as one element
-  const elementIsArray = namedArrayShape(shape.element, shapes) !== undefined;
-  const rows =
-    !elementIsArray &&
-    shape.dims.length > 1 &&
-    value.elements.some((e) => e.kind === "ArrayLiteralExpression");
+  const elementShape = namedArrayShape(shape.element, shapes);
+  const elementIsArray = elementShape !== undefined;
+  // Rows are the lists above the element: a list nested as deep as the whole
+  // array is written by row, otherwise by element
+  const expectedDepth = shape.dims.length + (elementShape?.dims.length ?? 0);
+  const rows = shape.dims.length > 1 && listDepth(value) >= expectedDepth;
   if (rows) {
     const child: ArrayShape = {
       dims: shape.dims.slice(1),
@@ -505,6 +514,9 @@ export function applyTestTypeDefaults(
         } else if (fill !== undefined) {
           const value = arrayFill(fill, shapes, decl.sourceSpan);
           if (value !== undefined) decl.initialValue = value;
+        } else if (decl.type.arrayDimensions === undefined) {
+          const low = subrangeLow(decl.type.name, shapes);
+          if (low !== undefined) decl.initialValue = low;
         }
       }
       const shape =
@@ -787,7 +799,12 @@ function completePartial(
   const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
   const inner = namedArrayShape(shape.element, shapes);
   const rank = shape.dims.length;
-  const rows = rank > 1 && lit.listForm === "rows" ? rank - 1 : 0;
+  // Without a classified list (a test initializer analyzed without the
+  // source AST), a literal nested as deep as the whole array is by row
+  const byRow =
+    lit.listForm === "rows" ||
+    listDepth(lit) >= rank + (inner?.dims.length ?? 0);
+  const rows = rank > 1 && byRow ? rank - 1 : 0;
   if (inner !== undefined) {
     // ARRAY OF <array type>: each list of a row, or of the whole, is one element array
     const complete = (list: ArrayLiteralExpression, above: number): void => {

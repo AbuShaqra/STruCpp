@@ -107,6 +107,11 @@ TEST 'renamed unit types keep their defaults'
   ASSERT_EQ(s.f[1], 7);
   ASSERT_EQ(s.f[2], 7);
 END_TEST
+TEST 'a partial 2-D list and a subrange variable'
+  VAR dd : ARRAY[0..1, 0..1] OF D := [[1, 2], [3]]; sb : SB; END_VAR
+  ASSERT_EQ(dd[1,1], 7);
+  ASSERT_EQ(sb, 5);
+END_TEST
 TEST 'arrays and nested arrays of struct initializers'
   VAR a : ARRAY[0..1] OF EQ := [(f := [4]), (f := [5])]; p : PA := [(f := [1]), (f := [2])];
       b : ARRAY[0..1, 0..1] OF EQ := [[(f := [3]), (f := [4])], [(f := [5]), (f := [6])]]; END_VAR
@@ -124,6 +129,7 @@ TYPE AD2 : ARRAY[0..2] OF D; END_TYPE
 TYPE T2 : ARRAY[0..2] OF D := [1, 2, 3]; END_TYPE
 TYPE EQ : STRUCT f : ARRAY[0..2] OF D; END_STRUCT END_TYPE
 TYPE PA : ARRAY[0..1] OF EQ; END_TYPE
+TYPE SB : INT(5..10); END_TYPE
 FUNCTION_BLOCK SEL
 VAR_INPUT x : ARRAY[0..2] OF D; END_VAR
 METHOD m : INT
@@ -235,6 +241,25 @@ END_PROGRAM
       expect(run(source, 2, "s21_123_pointer_array")).toBe("1 2");
     });
 
+    it("completes row-nested arrays of array-of-STRUCT elements", () => {
+      const source = `TYPE D : INT := 7; END_TYPE
+TYPE P : STRUCT x : ARRAY[0..1] OF D; END_STRUCT END_TYPE
+TYPE AR : ARRAY[0..1] OF P; END_TYPE
+PROGRAM Main
+VAR
+  b : ARRAY[0..1,0..1] OF AR := [[[(x := [1])],[(x := [2])]],[[(x := [3])],[(x := [4])]]];
+  c : ARRAY[0..1] OF AR := [[(x := [5])],[(x := [6])]];
+  r : ARRAY[0..5] OF D;
+END_VAR
+r[0] := b[0,0][0].x[1]; r[1] := b[0,1][0].x[1]; r[2] := b[1,0][0].x[1]; r[3] := b[1,1][0].x[1];
+r[4] := c[0][0].x[1]; r[5] := c[1][0].x[1];
+END_PROGRAM
+`;
+      expect(run(source, 6, "s21_123_array_of_array_struct")).toBe(
+        "7 7 7 7 7 7",
+      );
+    });
+
     it("completes rank-3 row-nested arrays of struct initializers", () => {
       const source = `TYPE D : INT := 7; END_TYPE
 TYPE P : STRUCT x : ARRAY[0..1] OF D; END_STRUCT END_TYPE
@@ -263,7 +288,7 @@ END_PROGRAM
         testFileName: "s21-123.st",
         isTestBuild: true,
       });
-      expect(out.stdout).toContain("5 tests, 5 passed, 0 failed");
+      expect(out.stdout).toContain("6 tests, 6 passed, 0 failed");
     });
   },
 );
