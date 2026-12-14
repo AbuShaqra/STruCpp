@@ -104,7 +104,7 @@ TEST variables their type default and completes their lists. Its review found th
     a range wrapping only onto itself warns not at all). A
     `VAR_EXTERNAL CONSTANT` names its file-level declaration, read in global scope (a POU constant of a name its initializer
     uses does not change it), and a library constant of exactly 2^53 folds into a subrange bound (`safe` accepts any integer
-    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (47, g++ runs; the 2^53 library case sets the
+    double). Tests `tests/integration/s21-item-124-silent-values-e2e.test.ts` (48, g++ runs; the 2^53 library case sets the
     manifest value, which `compileStlib`'s safe-integer fold leaves out). Left: a single literal ARRAY bound past ±2^53 is
     still rounded to a double (bound arithmetic is exact, but the dimension is a number everywhere) and a valid index then
     faults; an enum value whose result itself is past 2^53 stays an expression naming a constant emitted later in the header
@@ -116,7 +116,9 @@ TEST variables their type default and completes their lists. Its review found th
     `VAR_GLOBAL` or FUNCTION_BLOCK aborts at construction; `compileStlib` drops a constant past 2^53 from the manifest (a
     consumer errors "carries no value"); an untyped `16#FFFFFFFF` in an ARRAY bound is 4294967295 (no type to wrap to); a
     non-literal negative FOR step still ascends (`st : LINT := -1; BY st`), and a CASE range spanning a huge in-range count
-    (0..9007199254740991) expands element by element until memory runs out.
+    (0..9007199254740991) expands element by element until memory runs out; `currentResultTypeName` still searches a free
+    FUNCTION before the owner's METHOD, so a temporal operand of a method whose name a function shares takes the function's
+    type (pre-existing, found by the last review).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".

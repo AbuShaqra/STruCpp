@@ -955,6 +955,32 @@ END_PROGRAM
     ).toBe("6");
   });
 
+  it("takes a method-named control as the method's result over a same-named function", () => {
+    expect(
+      run(
+        `FUNCTION RUN : INT
+RUN := 7;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR RUN : UINT; END_VAR
+METHOD RUN : UINT
+VAR kk : INT; END_VAR
+kk := 0;
+FOR RUN := 5 TO 0 BY -1 DO kk := kk + 1; END_FOR;
+RUN := kk;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; R : ARRAY[0..0] OF LINT; END_VAR
+R[0] := f.RUN();
+END_PROGRAM
+`,
+        1,
+        "s21_124_fnmethodfor",
+      ),
+    ).toBe("0");
+  });
+
   it("does not warn for a range that wraps only within itself", () => {
     const compiled = compile(
       `PROGRAM Main

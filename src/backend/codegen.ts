@@ -2167,7 +2167,7 @@ export class CodeGenerator {
       // The POU's own name is its result variable throughout its body
       (this.currentFunctionName !== undefined &&
       upper === this.currentFunctionName.toUpperCase()
-        ? this.currentResultTypeName()
+        ? this.currentFunctionResultType
         : undefined) ??
       this.currentScopeVarTypes.get(upper) ??
       this.inheritedMemberTypeName(upper) ??
