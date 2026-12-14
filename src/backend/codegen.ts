@@ -2166,8 +2166,7 @@ export class CodeGenerator {
     const declared =
       this.currentScopeVarTypes.get(upper) ??
       (this.currentFunctionName !== undefined &&
-      (upper === this.currentFunctionName.toUpperCase() ||
-        upper === `${this.currentFunctionName.toUpperCase()}_RESULT`)
+      upper === this.currentFunctionName.toUpperCase()
         ? this.currentResultTypeName()
         : undefined) ??
       this.inheritedMemberTypeName(upper) ??
@@ -11228,13 +11227,26 @@ export class CodeGenerator {
           } else if (startVal !== undefined && endVal !== undefined) {
             // Each label converts to the selector's type, as ST does; a span
             // wider than the type wraps onto the same values, emitted once
+            const repeated = new Set<bigint>();
             for (let i = startVal; i <= endVal; i++) {
               const value = this.wrapIntegerToType(BigInt(i), selectorType);
-              if (emitted.has(value)) continue;
+              if (emitted.has(value)) {
+                repeated.add(value);
+                continue;
+              }
               emitted.add(value);
               this.emit(
                 `${innerIndent}case ${this.integerLiteralText(value)}:`,
               );
+            }
+            if (repeated.size > 0) {
+              const first = repeated.values().next().value as bigint;
+              this.codegenWarnings.push({
+                message: `The CASE range repeats a value of another label, ${this.integerLiteralText(first)} among them: its statements for it never run`,
+                line: label.start.sourceSpan.startLine,
+                column: label.start.sourceSpan.startCol,
+                file: label.start.sourceSpan.file,
+              });
             }
           }
         } else {
@@ -11387,7 +11399,8 @@ export class CodeGenerator {
     const forLine = this.currentLine;
     // A step converts to an unsigned control variable's type, so it never
     // counts down (a negative step becomes a large positive one)
-    const control = this.controlTypeName(varName);
+    // The source name: a renamed `<name>_result` is no member's name
+    const control = this.controlTypeName(stmt.controlVariable);
     const unsignedControl =
       control !== undefined &&
       /^(U(SINT|INT|DINT|LINT)|BYTE|WORD|DWORD|LWORD)$/.test(control);

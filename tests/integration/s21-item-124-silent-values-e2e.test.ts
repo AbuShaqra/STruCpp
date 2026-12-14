@@ -866,4 +866,48 @@ END_PROGRAM
     ).toBe(true);
     expect(run(source, 2, "s21_124_duplabel")).toBe("1 0");
   });
+
+  it("warns when a CASE range repeats a label emitted before it", () => {
+    const source = `PROGRAM Main
+VAR b : BYTE; r : ARRAY[0..1] OF LINT; END_VAR
+b := 4;
+CASE b OF
+  4: r[0] := 1;
+  250..260: r[1] := 2;
+END_CASE;
+END_PROGRAM
+`;
+    const compiled = compile(source, { headerFileName: "generated.hpp" });
+    expect(
+      compiled.warnings.some((w) =>
+        /The CASE range repeats a value of another label/.test(w.message),
+      ),
+    ).toBe(true);
+    expect(run(source, 2, "s21_124_duprange2")).toBe("1 0");
+  });
+
+  it("keeps an inherited member's own type when its name ends like a method result", () => {
+    expect(
+      run(
+        `FUNCTION_BLOCK Base
+VAR RUN_RESULT : UINT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS Base
+METHOD RUN : INT
+VAR k : INT; END_VAR
+k := 0;
+FOR RUN_RESULT := 5 TO 0 BY -1 DO k := k + 1; END_FOR;
+RUN := k;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; r : ARRAY[0..0] OF LINT; END_VAR
+r[0] := f.RUN();
+END_PROGRAM
+`,
+        1,
+        "s21_124_memberresultfor",
+      ),
+    ).toBe("0");
+  });
 });
