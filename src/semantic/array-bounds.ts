@@ -274,20 +274,7 @@ class BoundResolver {
       this.suppliedNames,
       this.globalDecls,
     );
-    // A CONFIGURATION constant a VAR_EXTERNAL CONSTANT names, for its exact value
-    for (const config of ast.configurations) {
-      for (const block of config.varBlocks) {
-        if (!block.isConstant) continue;
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            const upper = name.toUpperCase();
-            if (!this.globalDecls.has(upper)) {
-              this.globalDecls.set(upper, decl);
-            }
-          }
-        }
-      }
-    }
+
     for (const type of ast.types) {
       if (type.definition.kind !== "EnumDefinition") continue;
       const typeUpper = type.name.toUpperCase();
@@ -325,6 +312,10 @@ class BoundResolver {
           const upper = name.toUpperCase();
           if (external && decl.initialValue === undefined) {
             into.set(upper, this.externalConstant(upper) ?? null);
+            const global = this.globalDecls.get(upper);
+            if (global !== undefined && global !== VARIABLE) {
+              decls.set(upper, global);
+            }
           } else if (block.isConstant) {
             into.set(upper, decl.initialValue ?? null);
             decls.set(upper, decl);
@@ -601,8 +592,7 @@ class BoundResolver {
         // A library base's constant or an external one: its recorded value
         const entry = constants.get(upper);
         if (entry === undefined || entry === VARIABLE) continue;
-        // An external constant: the declaration its global gives is exact
-        continue;
+        break;
       }
       const initial = decl.initialValue;
       if (initial === undefined || this.evaluating.has(initial)) {

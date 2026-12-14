@@ -90,8 +90,8 @@ TEST variables their type default and completes their lists. Its review found th
     initial values (a reference bound to another reference member failed g++, and a program's initial `ADR` faulted at
     construction) and dropped the threaded race warning: the form is for `ADR`/`REF` in a body only, with the warning. Inline
     array bounds also fold typed signed literals exactly now (`SINT#16#FF` is -1) and a dimension whose upper bound is below its
-    lower is refused; REAL/BOOL bound arithmetic is accepted as before. `VAR_EXTERNAL CONSTANT` and CONFIGURATION constant bounds
-    are exact too (`exactConstant` keeps looking for the declaration; configuration constants are registered). Tests
+    lower is refused; REAL/BOOL bound arithmetic is accepted as before. A `VAR_EXTERNAL CONSTANT` naming a file-level constant takes its exact value
+    (its declaration is recorded with the external's); a CONFIGURATION's constant stays at the recorded double. Tests
     `tests/integration/s21-item-124-silent-values-e2e.test.ts` (6, g++ runs).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
