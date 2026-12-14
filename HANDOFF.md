@@ -11,11 +11,11 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 137 (#471), before it `11b3d44f` (memory cap, #470) and `8ff2fd72` (item 139, #469). Full
-  local run of 2026-12-13 on it: 780 files and 11,148 tests passed, 1 skipped, coverage 95.00 %;
+- **`development`:** last code change S21 item 123 (#472), before it `6fbd2509` (item 137, #471). Full local run of 2026-12-14
+  on it: 781 files and 11,156 tests passed, 1 skipped, coverage 95.00 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 123, the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 124 is the next one.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -53,7 +53,7 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
-  - **Item 123 (branch `fix/defaults-in-arrays`, not merged): defaults lost in ARRAYs and test variables.** With
+  - **Item 123 merged (#472): defaults lost in ARRAYs and test variables.** With
     `D : INT := 7`: a partial list in a STRUCT or FUNCTION_BLOCK initializer (`h : H := (f := [4])`), a STRUCT field of an
     ARRAY type with its own partial default, and `v : T1 := [6]` left the rest 0; a test file's variable without an
     initializer was not initialised at all. The type defaults are copied onto declarations right after the AST is built and
