@@ -851,7 +851,14 @@ export function resolveArrayBounds(
   };
   const bound = (expr: Expression): number | undefined => {
     const result = evaluate(expr, "an ARRAY");
-    if ("value" in result) return result.value;
+    if ("value" in result) {
+      // A bound of constants is used exactly (a sum past 2^53 is not a double)
+      const exact = resolver.exact(expr);
+      if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+        return Number(exact);
+      }
+      return result.value;
+    }
     errors.push({
       message: `The bounds of an ARRAY must be integer constants: ${
         result.shared === true

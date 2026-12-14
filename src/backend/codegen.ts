@@ -5191,7 +5191,7 @@ export class CodeGenerator {
             // The initial value, as a default member initializer.
             const init = decl.initialValue
               ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
-              : "";
+              : this.scalarTypeInit(decl.type);
             for (const name of decl.names) {
               result.push({
                 mangledName: `__${method.name}__${name}`,
@@ -12221,6 +12221,14 @@ export class CodeGenerator {
     at: { sourceSpan: SourceSpan },
     serialized: boolean,
   ): string {
+    // `ADR(gs.r)`, `r` a REFERENCE TO member of a shared STRUCT: the object
+    // the member refers to, not the reference object
+    if (operand.kind === "VariableExpression") {
+      const split = this.sharedMemberReference(operand);
+      if (split !== undefined && split.rest.length === 0) {
+        return this.unlockedAccess(this.memberReferenceRead(operand, split));
+      }
+    }
     if (
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&

@@ -11,6 +11,7 @@ import type { CstNode, IToken } from "chevrotain";
 import {
   decodeStringLiteral,
   exactIntegerLiteralValue,
+  exactIntegerValue,
 } from "../literal-utils.js";
 import type {
   CompilationUnit,
@@ -4573,18 +4574,20 @@ export class ASTBuilder {
    * Supports basic integer arithmetic (+, -, *).
    */
   private evaluateLiteralExpr(expr: Expression): number | undefined {
-    if (expr.kind === "LiteralExpression") {
-      const val = Number(expr.value);
-      if (!isNaN(val) && Number.isInteger(val)) return val;
-      return undefined;
-    }
-    if (expr.kind === "UnaryExpression" && expr.operator === "-") {
-      const val = this.evaluateLiteralExpr(expr.operand);
-      return val !== undefined ? -val : undefined;
+    const value = this.evaluateLiteralBig(expr);
+    if (value === undefined) return undefined;
+    const max = BigInt(Number.MAX_SAFE_INTEGER);
+    return value >= -max && value <= max ? Number(value) : undefined;
+  }
+
+  /** Integer literal arithmetic exactly, past the precision of a double. */
+  private evaluateLiteralBig(expr: Expression): bigint | undefined {
+    if (expr.kind !== "BinaryExpression") {
+      return exactIntegerValue(expr);
     }
     if (expr.kind === "BinaryExpression") {
-      const left = this.evaluateLiteralExpr(expr.left);
-      const right = this.evaluateLiteralExpr(expr.right);
+      const left = this.evaluateLiteralBig(expr.left);
+      const right = this.evaluateLiteralBig(expr.right);
       if (left === undefined || right === undefined) return undefined;
       switch (expr.operator) {
         case "+":
