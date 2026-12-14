@@ -330,7 +330,10 @@ function completeArrayShape(
   unitName: UnitName = (n) => n,
 ): void {
   completePartial(value, shape, shapes);
+  // An element that is itself an ARRAY type takes each list as one element
+  const elementIsArray = namedArrayShape(shape.element, shapes) !== undefined;
   const rows =
+    !elementIsArray &&
     shape.dims.length > 1 &&
     value.elements.some((e) => e.kind === "ArrayLiteralExpression");
   if (rows) {
@@ -348,7 +351,7 @@ function completeArrayShape(
   for (const e of value.elements) {
     if (e.kind === "StructInitializerExpression") {
       completeStructInitializer(e, shape.element, unit, shapes, unitName);
-    } else if (e.kind === "ArrayLiteralExpression") {
+    } else if (e.kind === "ArrayLiteralExpression" && elementIsArray) {
       completeValueInitializer(
         e,
         { name: shape.element },
