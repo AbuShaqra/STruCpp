@@ -11,11 +11,11 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-13)
 
-- **`development`:** last code change S21 item 137 (#471), before it `11b3d44f` (memory cap, #470) and `8ff2fd72` (item 139, #469). Full
-  local run of 2026-12-13 on it: 780 files and 11,148 tests passed, 1 skipped, coverage 95.00 %;
+- **`development`:** last code change S21 item 123 (#472), before it `6fbd2509` (item 137, #471). Full local run of 2026-12-14
+  on it: 781 files and 11,156 tests passed, 1 skipped, coverage 95.00 %;
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 123, the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 124 is the next one.**
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -53,6 +53,34 @@ This file is the summary; that file is the detail.
     pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
     THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
     So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
+  - **Item 123 merged (#472): defaults lost in ARRAYs and test variables.** With
+    `D : INT := 7`: a partial list in a STRUCT or FUNCTION_BLOCK initializer (`h : H := (f := [4])`), a STRUCT field of an
+    ARRAY type with its own partial default, and `v : T1 := [6]` left the rest 0; a test file's variable without an
+    initializer was not initialised at all. The type defaults are copied onto declarations right after the AST is built and
+    completed later on the type's literal, while a STRUCT field held a folded copy and struct/FB initializers were never
+    visited; test variables never got a type default. Fixed: an explicit list on a named ARRAY type with its own default is
+    completed with the element default (`completePartial`), `completeStructInitializers` completes array fields of STRUCT and
+    FUNCTION_BLOCK initializers, and `applyTestTypeDefaults` (called from `generateTestMain`) gives a test file's SETUP and
+TEST variables their type default and completes their lists. Its review found the test defaults ran after the POU
+    rename (a type emitted as `EQ_`/`LT_` was missed), arrays of STRUCT initializers were not descended, and a test array of an
+    element-default type was not filled; fixed (`applyTestTypeDefaults` before the rename, `completeValueInitializer`). A second review found renamed unit types
+    (`SEL_`, `EQ_`) still missed in test struct/FB initializers and nested arrays of structs not descended: the shapes are
+    aliased under the C++ names (`declaredPouNames`), a test's declared type name resolves to the unit's, and
+    `completeArrayValue` descends array elements and rows. A third review found inline arrays of POINTER/REF_TO elements took the pointee's default as padding (they
+    get none now), a named ARRAY of a renamed struct in a test was not resolved (the element name maps to the unit's), a
+    rank-3 row-nested list was not descended (rank-aware descent, `completeArrayShape`; an ARRAY of an ARRAY type still
+    takes each list as one element), and a test STRUCT field of a renamed
+    library ARRAY type missed (aliases for library names too). A fourth review found row-nested arrays of an
+    ARRAY-of-STRUCT element lost completion, a rank-4 list was flattened, a partial 2-D test list without the source AST
+    generated invalid C++, and a zero-lower-bound subrange test variable was garbage: the struct descent is separate from
+    `completePartial` now (rows by the literal's total nesting depth, `completeArrayStructs`/`namedArrayDepth`; array padding
+    unchanged), and a subrange test variable takes its lower bound, 0 included. A row list analyzed without the source AST
+    (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only and exactly as deep
+    as the array (an over-deep list still fails g++; test files otherwise accept an over-long row as the AST path does). Tests
+    `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
+    padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
+    library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
+    type (pre-existing, both trees).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".

@@ -23,6 +23,9 @@
 
 import type {
   ArrayLiteralExpression,
+  StructDefinition,
+  StructInitializerExpression,
+  TestFile,
   CompilationUnit,
   Expression,
   FunctionDeclaration,
@@ -134,7 +137,7 @@ export function applyTypeDefaults(
   for (const [name, value] of defaults) {
     const shape = namedArrayShape(name, shapes);
     if (shape !== undefined && value.kind === "ArrayLiteralExpression") {
-      partial.push(() => completePartial(value, shape, shapes));
+      partial.push(() => completeArrayShape(value, shape, unit, shapes));
     }
   }
   walkAST(unit, (node): boolean => {
@@ -185,7 +188,19 @@ export function applyTypeDefaults(
       decl.initialValue?.kind === "ArrayLiteralExpression"
     ) {
       const value = decl.initialValue;
-      partial.push(() => completePartial(value, shape, shapes));
+      partial.push(() => completePartial(value, shape, shapes, 0, true));
+    } else if (
+      plain &&
+      decl.initialValue?.kind === "ArrayLiteralExpression" &&
+      decl.type.arrayDimensions === undefined
+    ) {
+      // `v : T1 := [6]` where T1 is an ARRAY type with its own default: the
+      // list replaces that default, and the rest takes the element default
+      const named = namedArrayShape(decl.type.name, shapes);
+      const value = decl.initialValue;
+      if (named !== undefined) {
+        partial.push(() => completePartial(value, named, shapes));
+      }
     }
     if (decl.initialValue === undefined && plain) {
       const defaultValue =
@@ -212,6 +227,354 @@ const partialInitializers = new WeakMap<CompilationUnit, Array<() => void>>();
 export function completePartialInitializers(unit: CompilationUnit): void {
   for (const complete of partialInitializers.get(unit) ?? []) complete();
   partialInitializers.delete(unit);
+  const shapes = unitShapes.get(unit);
+  if (shapes !== undefined) completeStructInitializers(unit, shapes);
+}
+
+/** `[4]` as a STRUCT initializer's field (`(f := [4])`): the rest takes the element default. */
+function completeStructInitializers(
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+): void {
+  walkAST(unit, (node) => {
+    if (node.kind !== "VarDeclaration") return;
+    const decl = node as VarDeclaration;
+    if (
+      decl.initialValue !== undefined &&
+      (decl.type.referenceKind ?? "none") === "none"
+    ) {
+      completeValueInitializer(decl.initialValue, decl.type, unit, shapes);
+    }
+  });
+}
+
+/** The type a value of `type` has, as the completion needs it. */
+interface ValueType {
+  name: string;
+  elementTypeName?: string;
+  elementReferenceChain?: readonly unknown[];
+  arrayDimensions?: ReadonlyArray<{ start: number; end: number }>;
+}
+
+/**
+ * Complete the lists in `value` of type `type`: array element defaults, and
+ * the array fields of STRUCT initializers, also inside arrays of STRUCTs.
+ */
+function completeValueInitializer(
+  value: Expression,
+  type: ValueType,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName = (n) => n,
+): void {
+  if (value.kind === "StructInitializerExpression") {
+    completeStructInitializer(value, type.name, unit, shapes, unitName);
+    return;
+  }
+  if (value.kind === "ArrayLiteralExpression") {
+    completeArrayValue(value, type, unit, shapes, unitName);
+  }
+}
+
+/** A declared type name as the unit's AST spells it after the POU renames. */
+type UnitName = (name: string) => string;
+
+/** The shape of `type` as an array, from an inline ARRAY or a named ARRAY type. */
+function valueArrayShape(
+  type: ValueType,
+  shapes: TypeShapes,
+): ArrayShape | undefined {
+  if (type.arrayDimensions !== undefined) {
+    // A POINTER TO / REF_TO element has no default value of its own
+    if (
+      type.elementTypeName === undefined ||
+      type.elementReferenceChain !== undefined
+    ) {
+      return undefined;
+    }
+    return {
+      dims: type.arrayDimensions.map((d) =>
+        d.end >= d.start ? d.end - d.start + 1 : undefined,
+      ),
+      element: type.elementTypeName,
+    };
+  }
+  return namedArrayShape(type.name, shapes);
+}
+
+/**
+ * `value` (a list) of array type `type`: element defaults, the struct
+ * initializers among its elements, and each row of a row-nested list.
+ */
+function completeArrayValue(
+  value: ArrayLiteralExpression,
+  type: ValueType,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName = (n) => n,
+): void {
+  const shape = valueArrayShape(type, shapes);
+  if (shape === undefined) return;
+  completeArrayShape(value, shape, unit, shapes, unitName);
+}
+
+/** How deeply `value` nests array literals (1 for a list of values). */
+function listDepth(value: Expression): number {
+  if (value.kind !== "ArrayLiteralExpression") return 0;
+  let deepest = 0;
+  for (const e of value.elements) deepest = Math.max(deepest, listDepth(e));
+  return 1 + deepest;
+}
+
+/** The nesting depth of the named ARRAY type `typeName` (0 for any other type). */
+function namedArrayDepth(typeName: string, shapes: TypeShapes): number {
+  let current = typeName.toUpperCase();
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const shape = shapes.arrays.get(current);
+    if (shape !== undefined) {
+      return shape.dims.length + namedArrayDepth(shape.element, shapes);
+    }
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return 0;
+    current = target;
+  }
+  return 0;
+}
+
+/**
+ * `value` of array `shape`: element defaults where the written list leaves
+ * them out, then the array fields of the STRUCT initializers it holds.
+ */
+function completeArrayShape(
+  value: ArrayLiteralExpression,
+  shape: ArrayShape,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName = (n) => n,
+): void {
+  completePartial(value, shape, shapes, 0, true);
+  completeArrayStructs(value, shape, unit, shapes, unitName);
+}
+
+/**
+ * The STRUCT initializers in `value` of array `shape`, completed with their
+ * elements' defaults; a list nested as deep as the whole array is by row.
+ */
+function completeArrayStructs(
+  value: ArrayLiteralExpression,
+  shape: ArrayShape,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName,
+): void {
+  const elementShape = namedArrayShape(shape.element, shapes);
+  const expected = shape.dims.length + namedArrayDepth(shape.element, shapes);
+  const rows = shape.dims.length > 1 && listDepth(value) >= expected;
+  if (rows) {
+    const child: ArrayShape = {
+      dims: shape.dims.slice(1),
+      element: shape.element,
+    };
+    for (const e of value.elements) {
+      if (e.kind === "ArrayLiteralExpression") {
+        completeArrayStructs(e, child, unit, shapes, unitName);
+      }
+    }
+    return;
+  }
+  for (const e of value.elements) {
+    if (e.kind === "StructInitializerExpression") {
+      completeStructInitializer(e, shape.element, unit, shapes, unitName);
+    } else if (
+      e.kind === "ArrayLiteralExpression" &&
+      elementShape !== undefined
+    ) {
+      completeArrayStructs(e, elementShape, unit, shapes, unitName);
+    }
+  }
+}
+
+/** The array fields of one STRUCT initializer, completed with their elements' defaults. */
+function completeStructInitializer(
+  init: StructInitializerExpression,
+  typeName: string,
+  unit: CompilationUnit,
+  shapes: TypeShapes,
+  unitName: UnitName = (n) => n,
+): void {
+  const fields = memberFieldsOf(unit, unitName(typeName));
+  if (fields === undefined) return;
+  for (const el of init.elements) {
+    const field = fields.find((f) =>
+      f.names.some((n) => n.toUpperCase() === el.name.toUpperCase()),
+    );
+    if (field === undefined) continue;
+    const value = el.value;
+    if (
+      value.kind === "ArrayLiteralExpression" ||
+      value.kind === "StructInitializerExpression"
+    ) {
+      completeValueInitializer(value, field.type, unit, shapes, unitName);
+    }
+  }
+}
+
+/** The members a STRUCT or FUNCTION_BLOCK type `name` declares, bases included. */
+function memberFieldsOf(
+  unit: CompilationUnit,
+  name: string,
+): VarDeclaration[] | undefined {
+  const struct = structDefinitionOf(unit, name);
+  if (struct !== undefined) return struct.fields;
+  const seen = new Set<string>();
+  const fields: VarDeclaration[] = [];
+  let current: string | undefined = name.toUpperCase();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const fb = unit.functionBlocks.find(
+      (f) => f.name.toUpperCase() === current,
+    );
+    if (fb === undefined) break;
+    for (const block of fb.varBlocks) fields.push(...block.declarations);
+    current = fb.extends?.toUpperCase();
+  }
+  return fields.length > 0 ? fields : undefined;
+}
+
+/** The STRUCT type `name` resolves to through aliases. */
+function structDefinitionOf(
+  unit: CompilationUnit,
+  name: string,
+): StructDefinition | undefined {
+  let current = name.toUpperCase();
+  for (let depth = 0; depth < MAX_ALIAS_DEPTH; depth++) {
+    const def = unit.types.find(
+      (t) => t.name.toUpperCase() === current,
+    )?.definition;
+    if (def?.kind === "StructDefinition") return def;
+    if (def?.kind !== "TypeReference") return undefined;
+    current = def.name.toUpperCase();
+  }
+  return undefined;
+}
+
+/**
+ * Defaults for a test file's SETUP and TEST variables, which are C++ locals:
+ * the type's default when none is written, and the element defaults of a
+ * partial ARRAY list. Runs once the program's unit has its shapes.
+ */
+export function applyTestTypeDefaults(
+  unit: CompilationUnit,
+  files: readonly TestFile[],
+  /** Upper-cased C++ name → declared name, for a unit whose declarations were renamed. */
+  declaredNames: ReadonlyMap<string, string> = new Map<string, string>(),
+): void {
+  const shapes = unitShapes.get(unit);
+  if (shapes === undefined) return;
+  const cppByName = new Map<string, string>();
+  for (const [cpp, declared] of declaredNames) {
+    if (!cppByName.has(declared)) cppByName.set(declared, cpp);
+  }
+  const cppOf = (declaredUpper: string): string =>
+    cppByName.get(declaredUpper) ?? declaredUpper;
+  // A renamed type (of this unit or a library) keeps its defaults under its C++ name too
+  for (const [cpp, declared] of declaredNames) {
+    if (declared === cpp) continue;
+    const alias = <T>(map: Map<string, T>): void => {
+      const v = map.get(declared);
+      if (v !== undefined && !map.has(cpp)) map.set(cpp, v);
+    };
+    alias(shapes.defaults);
+    alias(shapes.aliasTargets);
+    alias(shapes.subrangeLows);
+    const array = shapes.arrays.get(declared);
+    if (array !== undefined && !shapes.arrays.has(cpp)) {
+      shapes.arrays.set(cpp, {
+        dims: array.dims,
+        element: cppOf(array.element),
+      });
+    }
+  }
+  /** The unit's name of a type a test writes by its declared name. */
+  const astName = (name: string | undefined): string | undefined =>
+    name === undefined
+      ? undefined
+      : (cppByName.get(name.toUpperCase()) ?? name);
+  const astTypeOf = (type: TypeReference): ValueType => {
+    const element =
+      type.elementTypeName === undefined
+        ? undefined
+        : (astName(type.elementTypeName) ?? type.elementTypeName);
+    return {
+      name: astName(type.name) ?? type.name,
+      ...(element !== undefined ? { elementTypeName: element } : {}),
+      ...(type.elementReferenceChain !== undefined
+        ? { elementReferenceChain: type.elementReferenceChain }
+        : {}),
+      ...(type.arrayDimensions !== undefined
+        ? { arrayDimensions: type.arrayDimensions.map((d) => ({ ...d })) }
+        : {}),
+    };
+  };
+  const blocks = files.flatMap((file) => [
+    ...(file.setup?.varBlocks ?? []),
+    ...file.testCases.flatMap((test) => test.varBlocks),
+  ]);
+  for (const block of blocks) {
+    for (const decl of block.declarations) {
+      if ((decl.type.referenceKind ?? "none") !== "none") continue;
+      if (decl.initialValue === undefined) {
+        const def = resolveDefault(
+          decl.type.name,
+          shapes.defaults,
+          shapes.aliasTargets,
+        );
+        const fill =
+          def === undefined ? declArrayShape(decl, shapes) : undefined;
+        if (def !== undefined) {
+          decl.initialValue = def;
+        } else if (fill !== undefined) {
+          const value = arrayFill(fill, shapes, decl.sourceSpan);
+          if (value !== undefined) decl.initialValue = value;
+        } else if (decl.type.arrayDimensions === undefined) {
+          const low = subrangeLow(decl.type.name, shapes);
+          if (low !== undefined) {
+            decl.initialValue = low;
+          } else if (subrangeStartsAtZero(decl.type.name, shapes)) {
+            decl.initialValue = {
+              kind: "LiteralExpression",
+              sourceSpan: decl.sourceSpan,
+              literalType: "INT",
+              value: 0,
+              rawValue: "0",
+            };
+          }
+        }
+      }
+      const shape =
+        declArrayShape(decl, shapes) ??
+        (decl.type.arrayDimensions === undefined
+          ? namedArrayShape(decl.type.name, shapes)
+          : undefined);
+      if (
+        shape !== undefined &&
+        decl.initialValue?.kind === "ArrayLiteralExpression"
+      ) {
+        completePartial(decl.initialValue, shape, shapes, 0, true);
+      }
+      if (decl.initialValue !== undefined) {
+        completeValueInitializer(
+          decl.initialValue,
+          astTypeOf(decl.type),
+          unit,
+          shapes,
+          (name) => cppOf(name.toUpperCase()),
+        );
+      }
+    }
+  }
 }
 
 /** The rows of each list completePartial flattened. */
@@ -261,7 +624,7 @@ export function completeTestInitializer(
     return;
   }
   const shape = declArrayShape(decl, shapes);
-  if (shape !== undefined) completePartial(value, shape, shapes);
+  if (shape !== undefined) completePartial(value, shape, shapes, 0, true);
 }
 
 /** What the pass knows about the unit's types. */
@@ -403,6 +766,21 @@ function elementDefault(
   return subrangeLow(typeName, shapes);
 }
 
+/** `typeName` is a subrange (through aliases) whose lower bound is 0. */
+function subrangeStartsAtZero(typeName: string, shapes: TypeShapes): boolean {
+  let current = typeName.toUpperCase();
+  const seen = new Set<string>();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const low = shapes.subrangeLows.get(current);
+    if (low !== undefined) return integerLiteralValue(low) === 0;
+    const target = shapes.aliasTargets.get(current);
+    if (target === undefined || target === current) return false;
+    current = target;
+  }
+  return false;
+}
+
 /** The lower bound of the subrange `typeName` is (through aliases); undefined for 0 or another type. */
 function subrangeLow(
   typeName: string,
@@ -457,6 +835,8 @@ function completePartial(
   shape: ArrayShape,
   shapes: TypeShapes,
   depth = 0,
+  /** The declaration's own list: only it may be classified by its depth. */
+  whole = false,
 ): void {
   if (
     lit.fill === true ||
@@ -470,7 +850,14 @@ function completePartial(
   const element = elementDefault(shape.element, shapes, lit.sourceSpan, depth);
   const inner = namedArrayShape(shape.element, shapes);
   const rank = shape.dims.length;
-  const rows = rank > 1 && lit.listForm === "rows" ? rank - 1 : 0;
+  // A test initializer analyzed without the source AST has no classified
+  // list: one nested as deep as the whole array is written by row
+  const byRow =
+    lit.listForm === "rows" ||
+    (whole &&
+      namedArrayDepth(shape.element, shapes) === 0 &&
+      listDepth(lit) === rank);
+  const rows = rank > 1 && byRow ? rank - 1 : 0;
   if (inner !== undefined) {
     // ARRAY OF <array type>: each list of a row, or of the whole, is one element array
     const complete = (list: ArrayLiteralExpression, above: number): void => {

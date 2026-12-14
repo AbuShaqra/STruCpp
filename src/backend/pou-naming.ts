@@ -379,6 +379,18 @@ class PouRenamer {
 
 /** The renaming applied to each compilation unit, for code generated beside it. */
 const renamersByUnit = new WeakMap<CompilationUnit, PouRenamer>();
+/** Upper-cased C++ name → upper-cased declared name, per renamed unit. */
+const declaredNamesByUnit = new WeakMap<
+  CompilationUnit,
+  ReadonlyMap<string, string>
+>();
+
+/** The declared name (upper case) behind each C++ name the unit's declarations were renamed to. */
+export function declaredPouNames(
+  ast: CompilationUnit,
+): ReadonlyMap<string, string> {
+  return declaredNamesByUnit.get(ast) ?? new Map<string, string>();
+}
 
 /**
  * The C++ names of `ast`'s own FUNCTIONs, FUNCTION_BLOCKs, INTERFACEs and
@@ -627,6 +639,9 @@ export function renameRuntimeCollidingPous(
     const key = fn.cppName.toUpperCase();
     if (!display.has(key)) display.set(key, upper);
   }
+  const declared = new Map<string, string>();
+  for (const [cpp, name] of display) declared.set(cpp, name.toUpperCase());
+  declaredNamesByUnit.set(ast, declared);
   return display;
 }
 
