@@ -4547,6 +4547,9 @@ export class ASTBuilder {
       const expr = this.buildExpression(exprNode);
       if (!expr) return undefined;
       if (expr.kind === "LiteralExpression") {
+        // A typed integer literal is exact (`SINT#16#FF` is -1)
+        const exact = exactIntegerValue(expr);
+        if (exact !== undefined) return Number(exact);
         const val = Number(expr.value);
         if (!isNaN(val) && Number.isInteger(val)) return val;
       }
@@ -4575,9 +4578,40 @@ export class ASTBuilder {
    */
   private evaluateLiteralExpr(expr: Expression): number | undefined {
     const value = this.evaluateLiteralBig(expr);
-    if (value === undefined) return undefined;
-    const max = BigInt(Number.MAX_SAFE_INTEGER);
-    return value >= -max && value <= max ? Number(value) : undefined;
+    if (value !== undefined) {
+      const max = BigInt(Number.MAX_SAFE_INTEGER);
+      return value >= -max && value <= max ? Number(value) : undefined;
+    }
+    // A REAL or BOOL literal in the arithmetic: as before, in a double
+    return this.evaluateLiteralDouble(expr);
+  }
+
+  /** The bound arithmetic of non-integer literals, as it always was. */
+  private evaluateLiteralDouble(expr: Expression): number | undefined {
+    if (expr.kind === "LiteralExpression") {
+      const val = Number(expr.value);
+      return !isNaN(val) && Number.isInteger(val) ? val : undefined;
+    }
+    if (expr.kind === "UnaryExpression" && expr.operator === "-") {
+      const val = this.evaluateLiteralDouble(expr.operand);
+      return val !== undefined ? -val : undefined;
+    }
+    if (expr.kind === "BinaryExpression") {
+      const left = this.evaluateLiteralDouble(expr.left);
+      const right = this.evaluateLiteralDouble(expr.right);
+      if (left === undefined || right === undefined) return undefined;
+      switch (expr.operator) {
+        case "+":
+          return left + right;
+        case "-":
+          return left - right;
+        case "*":
+          return left * right;
+        default:
+          return undefined;
+      }
+    }
+    return undefined;
   }
 
   /** Integer literal arithmetic exactly, past the precision of a double. */

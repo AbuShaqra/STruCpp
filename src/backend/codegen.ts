@@ -12222,10 +12222,26 @@ export class CodeGenerator {
     serialized: boolean,
   ): string {
     // `ADR(gs.r)`, `r` a REFERENCE TO member of a shared STRUCT: the object
-    // the member refers to, not the reference object
-    if (operand.kind === "VariableExpression") {
+    // the member refers to, not the reference object. An initial value keeps
+    // the reference's own storage: its target is not bound yet.
+    if (
+      (what === "ADR" || what === "REF") &&
+      this.initializerDepth === 0 &&
+      operand.kind === "VariableExpression"
+    ) {
       const split = this.sharedMemberReference(operand);
       if (split !== undefined && split.rest.length === 0) {
+        if (this.tasksMayRace() && !serialized) {
+          this.codegenWarnings.push({
+            message:
+              `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
+              `accesses through the result are not serialized by the global's lock, ` +
+              `so another task using '${operand.name}' at the same time races with them`,
+            line: at.sourceSpan.startLine,
+            column: at.sourceSpan.startCol,
+            file: at.sourceSpan.file,
+          });
+        }
         return this.unlockedAccess(this.memberReferenceRead(operand, split));
       }
     }

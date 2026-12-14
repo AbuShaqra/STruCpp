@@ -274,6 +274,20 @@ class BoundResolver {
       this.suppliedNames,
       this.globalDecls,
     );
+    // A CONFIGURATION constant a VAR_EXTERNAL CONSTANT names, for its exact value
+    for (const config of ast.configurations) {
+      for (const block of config.varBlocks) {
+        if (!block.isConstant) continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            const upper = name.toUpperCase();
+            if (!this.globalDecls.has(upper)) {
+              this.globalDecls.set(upper, decl);
+            }
+          }
+        }
+      }
+    }
     for (const type of ast.types) {
       if (type.definition.kind !== "EnumDefinition") continue;
       const typeUpper = type.name.toUpperCase();
@@ -587,7 +601,8 @@ class BoundResolver {
         // A library base's constant or an external one: its recorded value
         const entry = constants.get(upper);
         if (entry === undefined || entry === VARIABLE) continue;
-        break;
+        // An external constant: the declaration its global gives is exact
+        continue;
       }
       const initial = decl.initialValue;
       if (initial === undefined || this.evaluating.has(initial)) {
@@ -883,6 +898,23 @@ export function resolveArrayBounds(
     value,
     rawValue: String(value),
   });
+  /** A dimension whose upper bound is below its lower one names no element. */
+  const checkRange = (
+    endExpr: Expression,
+    start: number,
+    end: number,
+  ): void => {
+    if (end >= start) return;
+    errors.push({
+      message: `The upper bound ${end} of an ARRAY dimension is below its lower bound ${start}`,
+      line: endExpr.sourceSpan.startLine,
+      column: endExpr.sourceSpan.startCol,
+      severity: "error",
+      ...(endExpr.sourceSpan.file !== undefined
+        ? { file: endExpr.sourceSpan.file }
+        : {}),
+    });
+  };
   const inline = (type: TypeReference): void => {
     const pending = type.unresolvedArray;
     if (pending === undefined) return;
@@ -896,6 +928,7 @@ export function resolveArrayBounds(
         return;
       }
       dims.push({ start, end });
+      checkRange(dim.end, start, end);
     }
     type.arrayDimensions = dims;
   };
@@ -1385,6 +1418,9 @@ export function resolveArrayBounds(
         const end = bound(dim.end);
         if (start !== undefined) dim.start = literal(dim.start, start);
         if (end !== undefined) dim.end = literal(dim.end, end);
+        if (start !== undefined && end !== undefined) {
+          checkRange(dim.end, start, end);
+        }
       }
     }
     globalScope = scoped === undefined;

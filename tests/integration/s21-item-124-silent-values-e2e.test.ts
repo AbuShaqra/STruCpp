@@ -54,6 +54,52 @@ r[3] := SIZEOF(t) / SIZEOF(t[0]);
 END_PROGRAM
 `;
 
+const REF_FROM_MEMBER = `TYPE ST : STRUCT r : REFERENCE TO INT; END_STRUCT END_TYPE
+CONFIGURATION Cfg
+VAR_GLOBAL gi : INT := 42; gs : ST; gs2 : ST; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM P WITH T : PA;
+END_RESOURCE
+END_CONFIGURATION
+PROGRAM PA
+VAR_EXTERNAL gs : ST; gs2 : ST; gi : INT; END_VAR
+VAR r : ARRAY[0..2] OF LINT; END_VAR
+gs.r REF= gi;
+gs2.r REF= gs.r;
+gs2.r := 99;
+r[0] := gi; r[1] := gs.r; r[2] := gs2.r;
+END_PROGRAM
+`;
+
+const EXTERNAL_BOUNDS = `VAR_GLOBAL CONSTANT BIG : LINT := 9007199254740993; BM : LINT := 9007199254740992; END_VAR
+PROGRAM Main
+VAR_EXTERNAL CONSTANT BIG : LINT; BM : LINT; END_VAR
+VAR a : ARRAY[0..BIG - BM] OF INT; r : ARRAY[0..1] OF LINT; END_VAR
+r[0] := UPPER_BOUND(a, 1);
+r[1] := SIZEOF(a) / SIZEOF(a[0]);
+END_PROGRAM
+`;
+
+describe("S21 item 124: bound diagnostics", () => {
+  it("refuses a dimension whose upper bound is below its lower bound", () => {
+    const r = compile(
+      `TYPE A : ARRAY[0..SINT#16#FF] OF INT; END_TYPE
+PROGRAM Main
+VAR t : A; END_VAR
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.success).toBe(false);
+    expect(
+      r.errors?.some((e) =>
+        e.message.includes("upper bound -1 of an ARRAY dimension"),
+      ),
+    ).toBe(true);
+  });
+});
+
 describe.skipIf(!hasGpp)("S21 item 124: other silent wrong values", () => {
   let tempDir: string;
   let pchPath: string;
@@ -99,5 +145,13 @@ int main() {
 
   it("keeps an ARRAY bound of constants past 2^53 exact", () => {
     expect(run(BIG_BOUNDS, 4, "s21_124_bounds")).toBe("1 1 2 2");
+  });
+
+  it("keeps an external constant's ARRAY bound exact", () => {
+    expect(run(EXTERNAL_BOUNDS, 2, "s21_124_extbounds")).toBe("1 2");
+  });
+
+  it("binds a reference to another reference member", () => {
+    expect(run(REF_FROM_MEMBER, 3, "s21_124_refmember", true)).toBe("99 99 99");
   });
 });

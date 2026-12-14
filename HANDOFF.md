@@ -81,6 +81,18 @@ TEST variables their type default and completes their lists. Its review found th
     padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
     library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
     type (pre-existing, both trees).
+  - **Item 124 (branch `fix/s21-silent-values`, not merged): other silent wrong values.** A METHOD's `VAR_INST` of a
+    subrange was a raw type with no initial value: `collectVarInstMembers` gives it `scalarTypeInit` (lower bound). `ADR`/`REF`
+    of a REFERENCE TO member of a shared STRUCT global gave the reference object's address: `addressedOperandBody` reads it
+    through `memberReferenceRead`, the object it refers to. `ARRAY[0..BIG - BM]` of constants was folded as a double, one
+    element short past 2^53: the AST builder's literal bounds and `BoundResolver` bounds are exact (`exactIntegerValue` /
+    `exact`), and `TypeCodeGenerator`'s array bounds fold in BigInt. Its review found the reference-member ADR target form also took `REF=` sources and
+    initial values (a reference bound to another reference member failed g++, and a program's initial `ADR` faulted at
+    construction) and dropped the threaded race warning: the form is for `ADR`/`REF` in a body only, with the warning. Inline
+    array bounds also fold typed signed literals exactly now (`SINT#16#FF` is -1) and a dimension whose upper bound is below its
+    lower is refused; REAL/BOOL bound arithmetic is accepted as before. `VAR_EXTERNAL CONSTANT` and CONFIGURATION constant bounds
+    are exact too (`exactConstant` keeps looking for the declaration; configuration constants are registered). Tests
+    `tests/integration/s21-item-124-silent-values-e2e.test.ts` (6, g++ runs).
   - **Item 137 merged (#471): an enumeration value of one library hides another library's
     TYPE of the same name.** The global scope holds one symbol per name and the first library's `Float` (an enum value) took
     it, so library B's `TYPE FLOAT` was dropped as a duplicate and `a : FLOAT` failed with "Undefined type 'FLOAT'".
