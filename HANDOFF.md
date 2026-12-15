@@ -21,16 +21,14 @@ This file is the summary; that file is the detail.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
     onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
-    `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
-    after any member/index/dereference before it, through a local the GET assigned before
-    that assignment (a copy keeps its value, a later assignment replaces it, a property the GET names is resolved lexically and dispatched to the
-    instance's override while the path is still on THIS/SUPER's own instance (past a by-value member or an index the reached
-    object's type decides; past a pointer or REFERENCE TO that can hold the own instance, the own block's dispatch applies),
-    every reference resolved again (a memo keeps a chain linear), an accessor local of the
-    name being that local,
-    a RETURN before or after the property's assignment keeps the value that path leaves with, and an IF that always returns
-    ends the GET), and continues
-    after the dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. A
+    `ADR(THIS^)` was not followed: `walkConstantPath` follows a PROPERTY's value to what it reaches — on THIS/SUPER's own
+    instance its override, on a by-value object its declared type, on a pointer or REFERENCE TO every block deriving from
+    the declared type — and refuses a write through any of them that reaches a constant member; a GET returning a pointer
+    to an object without a constant member (a STRUCT field) keeps the write accepted. It reads the GET's statements in
+    order: a copy keeps its value, a later assignment replaces it, every reference resolves again (a memo keeps a chain
+    linear), the accessor's own names hide a property of the name, a RETURN before or after the property's assignment keeps
+    the value that path leaves with, and an IF that always returns ends the GET. The message names the getter's own target
+    (`THIS^.KF`, `Z^.KF`), not the whole written path. A
     property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
     included, as the code generator resolves it). (c) A multi-level
     pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped

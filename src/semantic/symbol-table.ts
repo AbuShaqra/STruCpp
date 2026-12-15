@@ -20,6 +20,7 @@ import type {
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
+  VariableExpression,
   IECType,
 } from "../frontend/ast.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
@@ -347,6 +348,19 @@ interface WalkedPath {
   constant?: (ConstantMember & { root: boolean }) | undefined;
   /** The path's last step (or its root, with no step) is declared REFERENCE TO. */
   reference?: boolean;
+}
+
+/** `expr`'s own access steps, legacy fields converted when it has no chain. */
+function expressionSteps(expr: VariableExpression): AccessStep[] {
+  return (
+    expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ]
+  );
 }
 
 /** Whether `name` is `fb` or one of its bases. */
@@ -724,6 +738,7 @@ function walkConstantPath(
       at = at.element === undefined ? {} : containerOf(at.element);
       path += "[..]";
       ownInstance = false;
+      viaPointer = false;
       continue;
     }
     if (at.fields !== undefined) {
@@ -739,12 +754,9 @@ function walkConstantPath(
         if (!(rebind && last)) constant = undefined;
       }
       // A pointer or reference member reaches another object
-      if (
+      viaPointer =
         field.type.referenceKind === "pointer_to" ||
-        field.type.referenceKind === "reference_to"
-      ) {
-        viaPointer = true;
-      }
+        field.type.referenceKind === "reference_to";
       at = containerOf(field.type);
       ownInstance = false;
       continue;
@@ -760,57 +772,72 @@ function walkConstantPath(
     ) {
       const staticOwner = tables.fbSymbolOfScope(container);
       const found = tables.propertyInChain(staticOwner, step.name);
-      const property = found?.property;
-      // A getter is virtual: on THIS/SUPER's own instance it dispatches on
-      // the enclosing block, and so may an object reached through a pointer
-      // or reference that can hold the own instance; a by-value member is
-      // its declared type
-      const ownSym =
-        ownFb === undefined ? undefined : tables.lookupFunctionBlock(ownFb);
-      const related =
-        viaPointer && staticOwner !== undefined && ownSym !== undefined
-          ? chainHas(tables, ownSym, staticOwner.name)
-          : false;
-      const ownDispatch =
-        (upper === "THIS" || upper === "SUPER") && (ownInstance || related);
-      const dynamicOwner =
-        (ownDispatch && ownSym !== undefined ? ownSym : staticOwner) ??
-        found?.owner;
-      const value =
+      if (
         found !== undefined &&
-        dynamicOwner !== undefined &&
         (found.property.visibility === "PUBLIC" || reachable(container))
-          ? propertyGetterValue(
-              found.property,
-              found.owner,
-              tables,
-              dynamicOwner,
-            )
-          : undefined;
-      if (isSelfPointer(value)) {
+      ) {
+        // A getter is virtual: on THIS/SUPER's own instance the enclosing
+        // block is exact; a by-value object is its declared type; a pointer
+        // or reference may hold any block deriving from its declared type
+        const ownSym =
+          ownFb === undefined ? undefined : tables.lookupFunctionBlock(ownFb);
+        const candidates =
+          (upper === "THIS" || upper === "SUPER") &&
+          ownInstance &&
+          ownSym !== undefined
+            ? [ownSym]
+            : staticOwner === undefined
+              ? [found.owner]
+              : viaPointer
+                ? tables.functionBlocksDerivingFrom(staticOwner.name)
+                : [staticOwner];
         const rest = steps.slice(index + 2);
-        const sub = walkConstantPath(
-          {
-            ...e,
-            subscripts: [],
-            fieldAccess: [],
-            accessChain: [...steps.slice(0, index), ...rest],
-          },
-          scope,
-          tables,
-          ownFb,
-          internals,
-          rebind,
-        );
-        if (sub?.constant !== undefined) {
-          const suffix = sub.path.startsWith(path)
-            ? sub.path.slice(path.length)
-            : "";
-          return {
-            path: `${path}.${property!.name.toUpperCase()}^${suffix}`,
-            end: sub.end,
-            constant: sub.constant,
-          };
+        for (const candidate of candidates) {
+          // The call is virtual too: the candidate's own override of the
+          // property answers
+          const chosen =
+            tables.propertyInChain(candidate, step.name, false) ?? found;
+          const value = propertyGetterValue(
+            chosen.property,
+            chosen.owner,
+            tables,
+            candidate,
+          );
+          if (value === undefined) continue;
+          const operand = pointerOperandOf(value);
+          const synthetic: VariableExpression | undefined =
+            operand?.kind === "VariableExpression"
+              ? {
+                  ...operand,
+                  subscripts: [],
+                  fieldAccess: [],
+                  accessChain: [...expressionSteps(operand), ...rest],
+                }
+              : value.kind === "VariableExpression"
+                ? {
+                    ...value,
+                    subscripts: [],
+                    fieldAccess: [],
+                    isDereference: false,
+                    accessChain: [
+                      ...expressionSteps(value),
+                      { kind: "dereference" },
+                      ...rest,
+                    ],
+                  }
+                : undefined;
+          if (synthetic === undefined) continue;
+          const sub = walkConstantPath(
+            synthetic,
+            scope,
+            tables,
+            ownFb,
+            internals,
+            rebind,
+          );
+          if (sub?.constant !== undefined) {
+            return { path: sub.path, end: sub.end, constant: sub.constant };
+          }
         }
       }
     }
@@ -843,6 +870,9 @@ function walkConstantPath(
     } else if (constant === undefined && isConstantSymbol(member) && !input) {
       constant = { path, member, root: false };
     }
+    viaPointer =
+      declared?.referenceKind === "pointer_to" ||
+      declared?.referenceKind === "reference_to";
     at = containerOf(declared);
     ownInstance = false;
   }
@@ -1473,6 +1503,27 @@ export class SymbolTables {
       current = this.lookupFunctionBlockBase(current);
     }
     return undefined;
+  }
+
+  /** Every FUNCTION_BLOCK, source or library, that is `baseName` or derives from it. */
+  functionBlocksDerivingFrom(baseName: string): FunctionBlockSymbol[] {
+    const upper = baseName.toUpperCase();
+    const seen = new Set<string>();
+    const out: FunctionBlockSymbol[] = [];
+    const add = (sym: FunctionBlockSymbol | undefined): void => {
+      if (sym === undefined) return;
+      const key = `${sym.libraryName?.toUpperCase() ?? ""}|${sym.name.toUpperCase()}`;
+      if (seen.has(key) || !chainHas(this, sym, upper)) return;
+      seen.add(key);
+      out.push(sym);
+    };
+    for (const name of this.fbScopes.keys()) {
+      add(this.lookupFunctionBlock(name));
+    }
+    for (const blocks of this.libraryFunctionBlocks.values()) {
+      for (const sym of blocks.values()) add(sym);
+    }
+    return out;
   }
 
   /**

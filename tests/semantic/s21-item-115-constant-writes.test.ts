@@ -99,14 +99,15 @@ ${MAIN}`;
     ).toEqual([]);
   });
 
-  it("is not followed when the GET returns another pointer", () => {
+  it("follows the GET's pointer to what it reaches", () => {
+    // A pointer to the class: whatever it holds, `.kf` is a VAR CONSTANT
     expect(
       errors(
         PROPERTY_SOURCE("GET PK := p; END_GET", "THIS^.PK^.kf := 3;"),
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
     expect(
       errors(
         `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
@@ -155,7 +156,7 @@ PROGRAM Main VAR f : FB; END_VAR f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.P^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -172,7 +173,7 @@ END_GET`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
   });
 
-  it("is not followed when the GET may return another pointer", () => {
+  it("follows the GET's locals by their values", () => {
     // A member of the name hides a base property
     expect(
       errors(
@@ -195,7 +196,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([]);
-    // A copied local keeps the value it had at the copy
+    // A copied local keeps the value it had at the copy: the pointer `p`
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -211,8 +212,9 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual([]);
-    // An assignment of another pointer replaces the earlier one
+    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
+    // An assignment of another pointer replaces the earlier one; a write
+    // through `p` still reaches the class's constant
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -227,7 +229,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
     // A local assigned a property that returns the instance keeps it
     expect(
       errors(
@@ -392,7 +394,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'"]);
     // An override returning THIS makes it one again
     expect(
       errors(
@@ -476,10 +478,10 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.ARR[..].KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.P^.KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.R.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.KF'",
     ]);
     // A member of the derived block does not hide the base property the
     // getter lexically names
