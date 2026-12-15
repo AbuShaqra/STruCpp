@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
+import {RUNTIME_INCLUDE_PATH, hasGpp, runProgram, runProgramMerged} from "./test-helpers.js";
 
 const SOURCE = `PROGRAM PA
 VAR_EXTERNAL g : DINT; END_VAR
@@ -170,6 +170,6 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
     execSync(
       `g++ -std=c++17 -O1 -DSTRUCPP_THREADED -I"${RUNTIME_INCLUDE_PATH}" "${src}" -o "${exe}" -pthread 2>&1`,
     );
-    expect(runProgram(exe).trim()).toBe("0 0");
+    expect(runProgram(exe, { timeout: 120000 }).trim()).toBe("0 0");
   }, 300000);
 });

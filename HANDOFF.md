@@ -23,8 +23,9 @@ This file is the summary; that file is the detail.
     tests ended, 15–18 h at ~1.5 cores, and were stopped by hand. `tests/integration/test-helpers.ts` now has
     `runProgram`/`runProgramRaw`/`runProgramMerged` (`spawnSync`, SIGKILL at the deadline, wrapped in coreutils
     `timeout -k 1` so the program dies even if the runner is killed; the `timeout` binary is required for that last
-    guarantee). Every test that ran a compiled binary uses one of them (32 files, `2>&1` sites through
-    `runProgramMerged`, fault sites through `runProgramRaw`). `tests/integration/program-timeout.test.ts` compiles an endless
+    guarantee). Every test that runs a compiled binary uses one of them (37 files, `2>&1` sites through
+    `runProgramMerged`, fault sites and REPL runs through `runProgramRaw`); `runE2ETestPipeline` keeps a
+    signal-killed program's old exit code 1. `tests/integration/program-timeout.test.ts` compiles an endless
     loop, checks it is killed at 500 ms and leaves no process. Left: the default deadlines (5 s for
     `compileAndRunStandalone`, 10 s for `runE2ETestPipeline`) are unchanged, so a very slow target still trips them.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only

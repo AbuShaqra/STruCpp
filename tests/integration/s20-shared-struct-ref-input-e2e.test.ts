@@ -17,7 +17,7 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
-import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
+import {RUNTIME_INCLUDE_PATH, hasGpp, runProgram, runProgramMerged} from "./test-helpers.js";
 
 const LIBRARY = `TYPE LIN : STRUCT a : DINT; END_STRUCT END_TYPE
 FUNCTION_BLOCK LibBump

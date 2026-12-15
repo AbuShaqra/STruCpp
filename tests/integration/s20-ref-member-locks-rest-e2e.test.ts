@@ -17,7 +17,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
+import {RUNTIME_INCLUDE_PATH, hasGpp, runProgram, runProgramMerged} from "./test-helpers.js";
 
 const TYPES = `TYPE TIN2 : STRUCT a : DINT; arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
 TYPE TIN : STRUCT a : DINT; r2 : REFERENCE TO DINT; rs : REFERENCE TO TIN2; END_STRUCT END_TYPE
