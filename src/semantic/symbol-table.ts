@@ -437,11 +437,11 @@ function isSelfPointer(value: Expression | undefined): boolean {
 }
 
 /**
- * The value a PROPERTY's GET returns (`PK := ADR(THIS^)`), its statements
- * read in order as the getter runs: a local keeps the value assigned before
- * its use, a property the GET names is followed on the instance (`dynamic`
- * is the type the getter runs on, an override included), and a RETURN leaves
- * with the value the path holds.
+ * The values a PROPERTY's GET can return (`PK := ADR(THIS^)`), its statements
+ * read as the getter runs: a local keeps the value assigned before its use, a
+ * property the GET names is followed on the instance (`dynamic` is the type
+ * the getter runs on, an override included), a branch adds the values its
+ * paths can leave, and a RETURN leaves with the values its path holds.
  */
 function propertyGetterValue(
   property: PropertyDeclaration | undefined,
@@ -449,17 +449,17 @@ function propertyGetterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol = owner,
   visited = new Set<string>(),
-  memo = new Map<string, Expression>(),
-): Expression | undefined {
-  if (property === undefined) return undefined;
+  memo = new Map<string, Expression[]>(),
+): Expression[] {
+  if (property === undefined) return [];
   const key = `${dynamic.name.toUpperCase()}|${owner.name.toUpperCase()}|${property.name.toUpperCase()}`;
   const cached = memo.get(key);
   if (cached !== undefined) return cached;
-  if (visited.has(key)) return undefined;
+  if (visited.has(key)) return [];
   visited.add(key);
   try {
     const result = getterValue(property, owner, tables, dynamic, visited, memo);
-    if (result !== undefined) memo.set(key, result);
+    if (result.length > 0) memo.set(key, result);
     return result;
   } finally {
     visited.delete(key);
@@ -473,8 +473,8 @@ function getterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol,
   visited: Set<string>,
-  memo: Map<string, Expression>,
-): Expression | undefined {
+  memo: Map<string, Expression[]>,
+): Expression[] {
   const body =
     property.getter !== undefined && property.getter.length > 0
       ? property.getter
@@ -484,7 +484,7 @@ function getterValue(
             (m) =>
               m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
           )?.body;
-  if (body === undefined) return undefined;
+  if (body === undefined) return [];
   const upper = property.name.toUpperCase();
   // The accessor's own names hide a property of the same name
   const accessor =
@@ -551,7 +551,7 @@ function getterValue(
       const lexical = tables.propertyInChain(owner, name);
       if (lexical !== undefined) {
         const chosen = tables.propertyInChain(dynamic, name, false) ?? lexical;
-        return propertyGetterValue(
+        const values = propertyGetterValue(
           chosen.property,
           chosen.owner,
           tables,
@@ -559,106 +559,149 @@ function getterValue(
           visited,
           memo,
         );
+        return values.length === 1 ? values[0] : undefined;
       }
       return current;
     }
     return undefined;
   };
-  /** A RETURN inside a conditional branch may end the GET before a later assignment. */
-  const hasReturn = (statements: readonly Statement[] | undefined): boolean =>
-    (statements ?? []).some((stmt) => {
-      if (stmt.kind === "ReturnStatement") return true;
-      const nested = stmt as {
-        thenStatements?: Statement[];
-        elsifClauses?: { statements: Statement[] }[];
-        elseStatements?: Statement[];
-        body?: Statement[];
-        statements?: Statement[];
-        cases?: { statements: Statement[] }[];
-      };
-      return (
-        hasReturn(nested.thenStatements) ||
-        (nested.elsifClauses ?? []).some((c) => hasReturn(c.statements)) ||
-        hasReturn(nested.elseStatements) ||
-        hasReturn(nested.body) ||
-        hasReturn(nested.statements) ||
-        (nested.cases ?? []).some((c) => hasReturn(c.statements))
-      );
-    });
-  const blockAlwaysReturns = (
-    statements: readonly Statement[] | undefined,
-  ): boolean => (statements ?? []).some((stmt) => alwaysReturns(stmt));
-  /** Whether a statement always leaves the GET (a constant-true IF, or every branch). */
-  const alwaysReturns = (stmt: Statement): boolean => {
-    if (stmt.kind === "ReturnStatement") return true;
-    if (stmt.kind !== "IfStatement") return false;
-    const condition = stmt.condition;
-    const constantTrue =
-      condition.kind === "LiteralExpression" &&
-      condition.literalType === "BOOL" &&
-      condition.value === true;
-    const thenReturns = blockAlwaysReturns(stmt.thenStatements);
-    const elsifReturns = (stmt.elsifClauses ?? []).every((c) =>
-      blockAlwaysReturns(c.statements),
-    );
-    const elseReturns =
-      stmt.elseStatements !== undefined &&
-      stmt.elseStatements.length > 0 &&
-      blockAlwaysReturns(stmt.elseStatements);
-    return (
-      (constantTrue && thenReturns) ||
-      (thenReturns && elsifReturns && elseReturns)
-    );
-  };
+  // The accessor's local values, straight-line; a branch's local assignment
+  // is not merged (the property's own values are)
   const assigned = new Map<string, Expression>();
-  /** The straight-line value of the property, and one a RETURN path leaves with. */
-  let value: Expression | undefined;
-  let returnedThis: Expression | undefined;
-  for (const stmt of body) {
-    if (stmt.kind === "ReturnStatement") break;
-    if (
-      stmt.kind === "IfStatement" ||
-      stmt.kind === "CaseStatement" ||
-      stmt.kind === "ForStatement" ||
-      stmt.kind === "WhileStatement" ||
-      stmt.kind === "RepeatStatement"
-    ) {
-      // A RETURN in a branch leaves with the value the property has then
-      if (
-        hasReturn([stmt]) &&
-        isSelfPointer(value) &&
-        returnedThis === undefined
-      ) {
-        returnedThis = value;
-      }
-      if (alwaysReturns(stmt)) break;
-      continue;
+  /** The value paths of a conditional: its branch bodies and an else. */
+  const branchBodies = (
+    stmt: Statement,
+  ): { bodies: Statement[][]; hasElse: boolean } => {
+    if (stmt.kind === "CaseStatement") {
+      const cases = stmt.cases ?? [];
+      const elseStatements = stmt.elseStatements ?? [];
+      return {
+        bodies: [
+          ...cases.map((c) => c.statements),
+          ...(elseStatements.length > 0 ? [elseStatements] : []),
+        ],
+        hasElse: elseStatements.length > 0,
+      };
     }
-    // A REF= binds the accessor's reference as an assignment sets a local
-    if (
-      stmt.kind !== "AssignmentStatement" &&
-      stmt.kind !== "RefAssignStatement"
-    ) {
-      continue;
+    if (stmt.kind !== "IfStatement") return { bodies: [], hasElse: true };
+    const condition = stmt.condition;
+    const literal =
+      condition.kind === "LiteralExpression" && condition.literalType === "BOOL"
+        ? condition.value === true
+        : undefined;
+    const elseStatements = stmt.elseStatements ?? [];
+    if (literal === true)
+      return { bodies: [stmt.thenStatements ?? []], hasElse: true };
+    if (literal === false) {
+      return {
+        bodies: [
+          ...(stmt.elsifClauses ?? []).map((c) => c.statements),
+          ...(elseStatements.length > 0 ? [elseStatements] : []),
+        ],
+        hasElse: elseStatements.length > 0,
+      };
     }
-    const target = stmt.target;
-    if (target.kind !== "VariableExpression") continue;
-    if (
-      target.fieldAccess.length > 0 ||
-      target.subscripts.length > 0 ||
-      target.isDereference
-    ) {
-      continue;
-    }
-    const source =
-      stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
-    const assignedValue = deref(source, new Set());
-    const name = target.name.toUpperCase();
-    if (name === upper) value = assignedValue;
-    if (assignedValue !== undefined) assigned.set(name, assignedValue);
-    else assigned.delete(name);
+    return {
+      bodies: [
+        stmt.thenStatements ?? [],
+        ...(stmt.elsifClauses ?? []).map((c) => c.statements),
+        ...(elseStatements.length > 0 ? [elseStatements] : []),
+      ],
+      hasElse: elseStatements.length > 0,
+    };
+  };
+  interface Flow {
+    values: Expression[];
+    returned: Expression[];
+    always: boolean;
   }
-  return returnedThis ?? value;
+  const unique = (list: readonly Expression[]): Expression[] =>
+    list.filter((e, i) => list.indexOf(e) === i);
+  /** The values the property can hold along each path of `stmts`. */
+  const evalBlock = (
+    stmts: readonly Statement[],
+    state: readonly Expression[],
+    depth: number,
+  ): Flow => {
+    let values = [...state];
+    const returned: Expression[] = [];
+    for (const stmt of stmts) {
+      if (stmt.kind === "ReturnStatement") {
+        return {
+          values: [],
+          returned: unique([...returned, ...values]),
+          always: true,
+        };
+      }
+      if (
+        stmt.kind === "AssignmentStatement" ||
+        stmt.kind === "RefAssignStatement"
+      ) {
+        const target = stmt.target;
+        if (target.kind !== "VariableExpression") continue;
+        if (
+          target.fieldAccess.length > 0 ||
+          target.subscripts.length > 0 ||
+          target.isDereference
+        ) {
+          continue;
+        }
+        const source =
+          stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
+        const assignedValue = deref(source, new Set());
+        const name = target.name.toUpperCase();
+        if (name === upper) {
+          values = assignedValue === undefined ? [] : [assignedValue];
+        }
+        if (assignedValue !== undefined) assigned.set(name, assignedValue);
+        else assigned.delete(name);
+        continue;
+      }
+      if (
+        depth < 8 &&
+        (stmt.kind === "IfStatement" || stmt.kind === "CaseStatement")
+      ) {
+        const { bodies, hasElse } = branchBodies(stmt);
+        const merged: Expression[] = [];
+        let allReturn = bodies.length > 0;
+        for (const branch of bodies) {
+          const flow = evalBlock(branch, values, depth + 1);
+          if (flow.always) returned.push(...flow.returned);
+          else {
+            allReturn = false;
+            merged.push(...flow.values);
+          }
+        }
+        if (!hasElse) {
+          allReturn = false;
+          merged.push(...values);
+        }
+        values = unique(merged);
+        if (allReturn) {
+          return { values: [], returned: unique(returned), always: true };
+        }
+        continue;
+      }
+      if (
+        depth < 8 &&
+        (stmt.kind === "ForStatement" ||
+          stmt.kind === "WhileStatement" ||
+          stmt.kind === "RepeatStatement")
+      ) {
+        const loopBody =
+          (stmt as { body?: Statement[] }).body ??
+          (stmt as { statements?: Statement[] }).statements ??
+          [];
+        const flow = evalBlock(loopBody, values, depth + 1);
+        returned.push(...flow.returned);
+        values = unique([...values, ...flow.values]);
+        continue;
+      }
+    }
+    return { values, returned: unique(returned), always: false };
+  };
+  const flow = evalBlock(body, [], 0);
+  return unique([...flow.returned, ...flow.values]);
 }
 
 /**
@@ -966,13 +1009,13 @@ function walkConstantPath(
         const returnsSelf = candidates.some((candidate) => {
           const chosen =
             tables.propertyInChain(candidate, step.name, false) ?? found;
-          const value = propertyGetterValue(
+          const values = propertyGetterValue(
             chosen.property,
             chosen.owner,
             tables,
             candidate,
           );
-          return value === undefined || isSelfPointer(value);
+          return values.length === 0 || values.some(isSelfPointer);
         });
         const declaredWalk =
           declaredOwner === undefined
@@ -1009,63 +1052,69 @@ function walkConstantPath(
               // property answers
               const chosen =
                 tables.propertyInChain(candidate, step.name, false) ?? found;
-              const value = propertyGetterValue(
+              const values = propertyGetterValue(
                 chosen.property,
                 chosen.owner,
                 tables,
                 candidate,
               );
-              const operand = pointerOperandOf(value);
-              const root =
-                operand?.kind === "VariableExpression"
-                  ? operand
-                  : value?.kind === "VariableExpression"
-                    ? value
-                    : undefined;
-              if (root === undefined) continue;
-              // A pointer's value is the target after a dereference; an
-              // ADR/REF operand, or a REFERENCE TO's value, is the target.
-              // An operand's storage is the target too (`ADR(THIS^.pptr)`).
-              const fromRoot = [...expressionSteps(root)];
-              const forms: AccessStep[][] = [];
-              const isReference = isReferenceKind(
-                referenceKindOf(chosen.property.type, tables),
-              );
-              if (operand === undefined && !isReference) {
-                forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
-              } else {
-                forms.push([...fromRoot, ...rest]);
-                if (operand !== undefined) {
-                  forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
-                }
-              }
-              for (const accessChain of forms) {
-                const hit = walkOn(
-                  {
-                    ...root,
-                    subscripts: [],
-                    fieldAccess: [],
-                    isDereference: false,
-                    accessChain,
-                  },
-                  candidate,
-                  // The getter's body is read in its own block's scope
-                  { owner: chosen.owner.name },
+              // The getter's own value answers the question, so every value
+              // a branch can leave with is walked
+              for (const value of values) {
+                const operand = pointerOperandOf(value);
+                const root =
+                  operand?.kind === "VariableExpression"
+                    ? operand
+                    : value.kind === "VariableExpression"
+                      ? value
+                      : undefined;
+                if (root === undefined) continue;
+                // A pointer's value is the target after a dereference; an
+                // ADR/REF operand, or a REFERENCE TO's value, is the target.
+                // An operand's storage is the target too (`ADR(THIS^.pptr)`).
+                const fromRoot = [...expressionSteps(root)];
+                const forms: AccessStep[][] = [];
+                const isReference = isReferenceKind(
+                  referenceKindOf(chosen.property.type, tables),
                 );
-                if (hit === undefined) continue;
-                if (
-                  name !== undefined &&
-                  hit.constant?.member.name.toUpperCase() !== name.toUpperCase()
-                ) {
-                  continue;
+                if (operand === undefined && !isReference) {
+                  forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+                } else {
+                  forms.push([...fromRoot, ...rest]);
+                  if (operand !== undefined) {
+                    forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+                  }
                 }
-                // A path that keeps growing names no further member
-                if (hit.path.toUpperCase().split(/[.[\]^]+/).length > 16) {
-                  continue;
-                }
-                if (hit.constant !== undefined) return hit;
-                if (any && hit.end.scope !== undefined) {
-                  fallback ??= hit;
+                for (const accessChain of forms) {
+                  const hit = walkOn(
+                    {
+                      ...root,
+                      subscripts: [],
+                      fieldAccess: [],
+                      isDereference: false,
+                      accessChain,
+                    },
+                    candidate,
+                    // The getter's body is read in its own block's scope,
+                    // and the members after it as the declared type's
+                    { owner: chosen.owner.name, byType: true },
+                  );
+                  if (hit === undefined) continue;
+                  if (
+                    name !== undefined &&
+                    hit.constant?.member.name.toUpperCase() !==
+                      name.toUpperCase()
+                  ) {
+                    continue;
+                  }
+                  // A path that keeps growing names no further member
+                  if (hit.path.toUpperCase().split(/[.[\]^]+/).length > 16) {
+                    continue;
+                  }
+                  if (hit.constant !== undefined) return hit;
+                  if (any && hit.end.scope !== undefined) {
+                    fallback ??= hit;
+                  }
                 }
               }
             } finally {
@@ -1074,24 +1123,35 @@ function walkConstantPath(
           }
           return fallback;
         };
-        /** Whether the getter's value stays inside the instance the path reached. */
+        /** A value the getter can return, and whether it lies in the instance. */
+        const valueIsInside = (value: Expression): boolean => {
+          const operand = pointerOperandOf(value);
+          const root = operand ?? value;
+          if (root.kind !== "VariableExpression") return false;
+          if (
+            root.name.toUpperCase() !== "THIS" &&
+            root.name.toUpperCase() !== "SUPER"
+          ) {
+            return false;
+          }
+          // ADR/REF of a member is the member's storage; a bare path of the
+          // instance itself is the instance, a bare member pointer is not
+          return operand !== undefined
+            ? true
+            : expressionSteps(root).every((s) => s.kind === "dereference");
+        };
+        /** Whether every value a getter can leave with stays in the instance. */
         const valueInside = (): boolean =>
           candidates.some((candidate) => {
             const chosen =
               tables.propertyInChain(candidate, step.name, false) ?? found;
-            const value = propertyGetterValue(
+            const values = propertyGetterValue(
               chosen.property,
               chosen.owner,
               tables,
               candidate,
             );
-            if (value === undefined) return true;
-            const root = pointerOperandOf(value) ?? value;
-            return (
-              root.kind === "VariableExpression" &&
-              (root.name.toUpperCase() === "THIS" ||
-                root.name.toUpperCase() === "SUPER")
-            );
+            return values.length === 0 || values.some(valueIsInside);
           });
         if (declaredWalk !== undefined) {
           // A getter that returns a pointer outside the instance the path

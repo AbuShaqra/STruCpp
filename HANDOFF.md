@@ -27,12 +27,14 @@ This file is the summary; that file is the detail.
     the GET returns; a derived block's shadowing `VAR CONSTANT` is therefore not reached through a base-typed property
     (a POINTER TO D property does reach it). A GET returning a pointer to an object without a constant member (a STRUCT
     field) keeps the write accepted. It follows a REFERENCE TO property
-    with or without a `^` (a `GET P REF= THIS^` is read as an assignment), reads the GET's statements in order: a copy
-    keeps its value, a later assignment replaces it, every reference resolves again (a memo keeps a chain linear), the
-    accessor's own names hide a property of the name, a RETURN before or after the property's assignment keeps the value
-    that path leaves with, and an IF that always returns ends the GET. The GET's value is then traced only to name the
-    write: the traced target when it reaches the same member (`P^.KF`), else the property path (`THIS^.PK^.KF`); a getter
-    value that reads the same property again ends within 32 nested expansions and falls back to the property path. A
+    with or without a `^` (a `GET P REF= THIS^` is read as an assignment), reads the GET's statements along every path
+    (a copy keeps its value, a later assignment replaces it, an IF/CASE/loop merges the values its branches can leave,
+    a constant-true IF takes its branch only, a RETURN leaves with the values its path holds), every reference resolves
+    again (a memo keeps a chain linear), the accessor's own names hide a property of the name. The GET's value is then
+    traced only to name the write: the traced target when it reaches the same member (`P^.KF`), else the property path
+    (`THIS^.PK^.KF`); a getter value that reads the same property again ends within 32 nested expansions and falls back
+    to the property path. A getter value outside the reached instance (a global pointer, a pointer/reference member)
+    leaves the outer constant behind, so a call or `REF=` through it is not a constant write. A
     getter's THIS is the candidate instance, not the enclosing block. A
     property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
     included, as the code generator resolves it). (c) A multi-level
@@ -40,7 +42,7 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (23) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (24) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. Left: the

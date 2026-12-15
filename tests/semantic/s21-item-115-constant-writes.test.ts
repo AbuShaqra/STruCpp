@@ -651,7 +651,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`;
   });
 
   it("answers with the declared type when the getter's value is untraced", () => {
-    // The GET assigns only inside a branch
+    // The GET assigns only inside a branch: both values are traced
     const BRANCH = `FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
 VAR v : INT; other : B; b : BOOL; END_VAR
@@ -667,7 +667,7 @@ END_FUNCTION_BLOCK
 PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`;
     expect(
       errors(BRANCH, [], { features: ["fb_property", "self_caret"] }),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
     expect(
       errors(BRANCH.replace("THIS^.PK^.kf := 3;", "THIS^.PK^.v := 3;"), [], {
         features: ["fb_property", "self_caret"],
@@ -894,7 +894,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'"]);
     // A getter local declared with its value is not unassigned
     expect(
       errors(
@@ -1049,6 +1049,102 @@ THIS^.PK^.ki := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+  });
+
+  it("follows each branch's value and only the paths that return", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // A branch that returns THIS^ makes the call a constant call
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR x : INT; END_VAR
+METHOD m
+x := x + 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR gp : POINTER TO B; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := gp; IF TRUE THEN PK := ADR(THIS^); END_IF END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT ic : C; END_VAR
+PROGRAM Main
+ic.PK^.m();
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "Cannot call the CONSTANT function block instance 'ic': a call changes its inputs, outputs and state",
+    ]);
+    // Every path returns the outside pointer: the call is not a constant call
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR x : INT; END_VAR
+METHOD m
+x := x + 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR gp : POINTER TO B; gpB : BOOL; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); IF gpB THEN PK := gp; RETURN; END_IF PK := gp; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT ic : C; END_VAR
+PROGRAM Main
+ic.PK^.m();
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+    // An unrelated block's constant behind an ARRAY pointee
+    expect(
+      errors(
+        `TYPE AB : ARRAY[0..1] OF B; END_TYPE
+FUNCTION_BLOCK B VAR CONSTANT kf : INT := 5; END_VAR METHOD g : INT g := kf; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR a : AB; END_VAR
+PROPERTY PK : POINTER TO AB
+GET PK := ADR(THIS^.a); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^[0].kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
+    // A reference member holds another object, not the instance
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR PUBLIC x : INT; r : REFERENCE TO B; END_VAR
+METHOD m
+x := x + 1;
+END_METHOD
+PROPERTY PK : REFERENCE TO B
+GET PK := THIS^.r; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gb : B; END_VAR
+FUNCTION_BLOCK D EXTENDS B
+VAR CONSTANT kh : B := (r := REF(gb)); END_VAR
+METHOD n
+THIS^.kh.PK.m();
+THIS^.kh.PK.x := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR d(); d.n(); END_PROGRAM`,
         [],
         features,
       ),
