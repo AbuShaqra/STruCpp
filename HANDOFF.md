@@ -9,14 +9,32 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-14)
+## State (2026-12-15)
 
-- **`development`:** last code change S21 item 124 (#473), before it `4dca07ed` (item 123, #472). Broad regression set of
-  2026-12-14 on it: 364 files and 8,532 tests passed, and the 48-test item suite; the full coverage gate was still running
-  when the PR opened, its result follows in the PR;
+- **`development`:** last code change S21 item 125 (#474), before it `f85eeac5` (item 124, #473). Full coverage run of item 124
+  on 2026-12-15: 783 files, 11,196 tests passed, 1 skipped, coverage 95.00 %, 8 cases on time limits under load (each of the
+  four files passes alone, 68/68);
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 125 is the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
+    as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
+    `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape
+    after the dereference (`resolveAccessType` over the access chain): the referent of an intermediate `REF_TO` the next `^`
+    uses, and a last-step ARRAY as the inline-array type its variable has; a pointer TYPE alias of an inline ARRAY is
+    expanded and typed as that inline ARRAY (a whole ARRAY by-value input, an ANY input refused). `checkArrayValue`
+    resolves a whole ARRAY reached through a dereference (parentheses included) and checks it
+    like an array variable; a dereferenced ARRAY must be the target's own type, while a plain ARRAY store keeps element-wise
+    assignability (deliberate: `pl := ai` widens, `pl := pa^` is refused). A dereference into a scalar store is classified
+    too (`x := pa^` is "an array to a single value"). A CHAR/WCHAR write target keeps `adaptDereferencedCharStore`, its
+    other uses are typed and checked; a dereferenced elementary alias pointee is its base (as `p^` always was), another
+    alias pointee (FB, struct, union) keeps the alias; a
+    last-step POINTER chain stays untyped as before, the untyped re-check used by the S17 softening stays untyped, and a
+    nested reference counts like the single-level one so its severities match. Tests
+    `tests/semantic/s21-item-125-deref-types.test.ts` (15) and `tests/integration/s21-item-125-deref-types-e2e.test.ts` (2,
+    g++ runs). Left: `rr^.x` after a nested reference is still untyped and emits C++ that does not compile (`IEC_REF_TO<S>`
+    has no member X); a `TYPE PA : POINTER TO ARRAY[...]` STRUCT member (`t.pa^`) is not expanded; the exactness rule
+    covers member, subscript and by-value input forms of a dereferenced ARRAY.
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
