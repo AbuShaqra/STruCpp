@@ -444,6 +444,86 @@ END_GET`,
       ),
     ).toEqual([]);
   });
+
+  it("dispatching stays on the instance the path reached", () => {
+    // `other` is a B: its PK getter runs B::get_Q, not the derived override
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := Q; END_GET
+END_PROPERTY
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR other : B; arr : ARRAY[0..1] OF B; END_VAR
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^.other); END_GET
+END_PROPERTY
+METHOD m
+THIS^.other.PK^.kf := 3;
+THIS^.arr[1].PK^.kf := 4;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([
+      "Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.ARR[..].KF'",
+    ]);
+    // A member of the derived block does not hide the base property the
+    // getter lexically names
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := Q; END_GET
+END_PROPERTY
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR Q : INT; END_VAR
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+  });
+
+  it("resolves a chain of properties in linear time", () => {
+    const members = Array.from({ length: 22 }, (_, i) => {
+      const next = i === 21 ? "ADR(THIS^)" : `P${i + 1}`;
+      return `PROPERTY P${i} : POINTER TO FB
+GET P${i} := ${next}; P${i} := ${next}; END_GET
+END_PROPERTY`;
+    }).join("\n");
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+${members}
+METHOD m
+THIS^.P0^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+  });
 });
 
 describe("S21 item 115: a multi-level pointer to a constant member", () => {

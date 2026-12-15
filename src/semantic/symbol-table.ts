@@ -387,13 +387,18 @@ function propertyGetterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol = owner,
   visited = new Set<string>(),
+  memo = new Map<string, Expression>(),
 ): Expression | undefined {
   if (property === undefined) return undefined;
-  const key = `${owner.name.toUpperCase()}.${property.name.toUpperCase()}`;
+  const key = `${dynamic.name.toUpperCase()}|${owner.name.toUpperCase()}|${property.name.toUpperCase()}`;
+  const cached = memo.get(key);
+  if (cached !== undefined) return cached;
   if (visited.has(key)) return undefined;
   visited.add(key);
   try {
-    return getterValue(property, owner, tables, dynamic, visited);
+    const result = getterValue(property, owner, tables, dynamic, visited, memo);
+    if (result !== undefined) memo.set(key, result);
+    return result;
   } finally {
     visited.delete(key);
   }
@@ -406,6 +411,7 @@ function getterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol,
   visited: Set<string>,
+  memo: Map<string, Expression>,
 ): Expression | undefined {
   const body =
     property.getter !== undefined && property.getter.length > 0
@@ -457,15 +463,18 @@ function getterValue(
         continue;
       }
       if (locals.has(name)) return current;
-      // A property the GET names is the value its own GET returns
-      const named = tables.propertyInChain(dynamic, name);
-      if (named !== undefined) {
+      // The getter's own C++ scope names the property it sees; the access is
+      // virtual, so the most derived override on the instance answers
+      const lexical = tables.propertyInChain(owner, name);
+      if (lexical !== undefined) {
+        const chosen = tables.propertyInChain(dynamic, name, false) ?? lexical;
         return propertyGetterValue(
-          named.property,
-          named.owner,
+          chosen.property,
+          chosen.owner,
           tables,
           dynamic,
           visited,
+          memo,
         );
       }
       return current;
@@ -727,9 +736,13 @@ function walkConstantPath(
         step.name,
       );
       const property = found?.property;
-      // A getter is virtual: on THIS/SUPER the instance is the enclosing block
+      // A getter is virtual: while the path is still on THIS/SUPER's own
+      // instance, names dispatch on the enclosing block; past a member,
+      // index or dereference it is the type actually reached
+      const ownDispatch =
+        (upper === "THIS" || upper === "SUPER") && ownInstance;
       const dynamicOwner =
-        ((upper === "THIS" || upper === "SUPER") && ownFb !== undefined
+        (ownDispatch && ownFb !== undefined
           ? tables.lookupFunctionBlock(ownFb)
           : tables.fbSymbolOfScope(container)) ?? found?.owner;
       const value =
@@ -1396,10 +1409,14 @@ export class SymbolTables {
     return undefined;
   }
 
-  /** Property `name` on `fb` or a base, and the block declaring it; a member of the name hides it. */
+  /**
+   * Property `name` on `fb` or a base, and the block declaring it; with
+   * `membersHide`, a member of the name in a nearer block hides it.
+   */
   propertyInChain(
     fb: FunctionBlockSymbol | undefined,
     name: string,
+    membersHide = true,
   ): { property: PropertyDeclaration; owner: FunctionBlockSymbol } | undefined {
     const upper = name.toUpperCase();
     const seen = new Set<string>();
@@ -1413,6 +1430,7 @@ export class SymbolTables {
       );
       if (property !== undefined) return { property, owner: current };
       if (
+        membersHide &&
         current.declaration.varBlocks.some((b) =>
           b.declarations.some((d) =>
             d.names.some((n) => n.toUpperCase() === upper),
