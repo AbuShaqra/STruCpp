@@ -475,7 +475,8 @@ export function runE2ETestPipeline(
         'Program test_runner did not finish within 10000 ms and was killed',
       );
     }
-    // A signal-killed program is exit code 1, as execSync reported it
+    // A program killed by a signal (not the deadline, which throws) is
+    // exit code 1, as execSync reported it
     const crashed = run.status === null || run.status >= 128;
     return { stdout: run.stdout, exitCode: crashed ? 1 : run.status };
   } finally {
