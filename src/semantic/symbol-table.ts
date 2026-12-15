@@ -348,7 +348,10 @@ interface WalkedPath {
   reference?: boolean;
 }
 
-/** The pointer a PROPERTY's GET returns (`PG := ADR(THIS^)`): its operand. */
+/**
+ * The pointer a PROPERTY's GET returns (`PK := ADR(THIS^)`): its operand,
+ * also through a local the GET assigns first (`t := ADR(THIS^); PK := t`).
+ */
 function propertyGetterPointer(
   property: PropertyDeclaration | undefined,
   fb: FunctionBlockDeclaration | undefined,
@@ -362,26 +365,46 @@ function propertyGetterPointer(
             (m) =>
               m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
           )?.body;
-  if (body === undefined) return undefined;
-  let operand: Expression | undefined;
+  if (body === undefined || property === undefined) return undefined;
+  const assigned = new Map<string, Expression>();
   for (const stmt of body) {
     if (stmt.kind !== "AssignmentStatement") continue;
     const target = stmt.target;
+    if (target.kind !== "VariableExpression") continue;
     if (
-      target.kind !== "VariableExpression" ||
-      target.name.toUpperCase() !== property!.name.toUpperCase()
+      target.fieldAccess.length > 0 ||
+      target.subscripts.length > 0 ||
+      target.isDereference
     ) {
       continue;
     }
-    let value = stmt.value;
-    while (value.kind === "ParenthesizedExpression") value = value.expression;
-    if (value.kind !== "FunctionCallExpression" || value.arguments.length !== 1)
-      continue;
-    if (!["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase()))
-      continue;
-    operand = value.arguments[0]!.value;
+    assigned.set(target.name.toUpperCase(), stmt.value);
   }
-  return operand;
+  const upper = property.name.toUpperCase();
+  const seen = new Set<string>();
+  let value = assigned.get(upper);
+  while (value !== undefined) {
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    if (
+      value.kind === "FunctionCallExpression" &&
+      value.arguments.length === 1 &&
+      ["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase())
+    ) {
+      return value.arguments[0]!.value;
+    }
+    if (
+      value.kind !== "VariableExpression" ||
+      value.fieldAccess.length > 0 ||
+      value.subscripts.length > 0 ||
+      value.isDereference ||
+      seen.has(value.name.toUpperCase())
+    ) {
+      return undefined;
+    }
+    seen.add(value.name.toUpperCase());
+    value = assigned.get(value.name.toUpperCase());
+  }
+  return undefined;
 }
 
 /**
@@ -537,26 +560,29 @@ function walkConstantPath(
       continue;
     }
     const container = at.scope;
-    // `THIS^.PG^.kf`: a PROPERTY whose GET returns ADR(THIS^) is the own
-    // instance, so the dereference after it continues at that instance
+    // `THIS^.PG^.kf`: a PROPERTY whose GET returns ADR(THIS^) is the
+    // instance the path has reached, so the dereference after it continues
+    // there (also after a member, an index or a dereference before it)
     if (
       container !== undefined &&
-      index === 0 &&
       steps[index + 1]?.kind === "dereference" &&
       reachable(container)
     ) {
-      const fb = tables.fbDeclarationOfScope(container);
-      const property = fb?.properties.find(
-        (p) => p.name.toUpperCase() === step.name.toUpperCase(),
+      const found = tables.propertyInChain(
+        tables.fbSymbolOfScope(container),
+        step.name,
       );
+      const property = found?.property;
       const inner =
-        property?.visibility === "PUBLIC" || reachable(container)
-          ? propertyGetterPointer(property, fb)
+        found !== undefined &&
+        (found.property.visibility === "PUBLIC" || reachable(container))
+          ? propertyGetterPointer(found.property, found.owner.declaration)
           : undefined;
       const self =
         inner?.kind === "VariableExpression" &&
-        (inner.name.toUpperCase() === "THIS" ||
-          inner.name.toUpperCase() === "SUPER") &&
+        inner.name.toUpperCase() === "THIS" &&
+        inner.fieldAccess.length === 0 &&
+        inner.subscripts.length === 0 &&
         (inner.accessChain === undefined ||
           inner.accessChain.every((st) => st.kind === "dereference"));
       if (self) {
@@ -1204,10 +1230,29 @@ export class SymbolTables {
     return [...this.fbScopes.values()].includes(scope);
   }
 
-  /** The FUNCTION_BLOCK declaration whose own scope is `scope`, when it is one. */
-  fbDeclarationOfScope(scope: Scope): FunctionBlockDeclaration | undefined {
+  /** The FUNCTION_BLOCK whose own scope is `scope`, when it is one. */
+  fbSymbolOfScope(scope: Scope): FunctionBlockSymbol | undefined {
     for (const [name, s] of this.fbScopes) {
-      if (s === scope) return this.lookupFunctionBlock(name)?.declaration;
+      if (s === scope) return this.lookupFunctionBlock(name);
+    }
+    return undefined;
+  }
+
+  /** Property `name` on `fb` or a base, and the block declaring it. */
+  propertyInChain(
+    fb: FunctionBlockSymbol | undefined,
+    name: string,
+  ): { property: PropertyDeclaration; owner: FunctionBlockSymbol } | undefined {
+    const upper = name.toUpperCase();
+    const seen = new Set<string>();
+    let current = fb;
+    while (current !== undefined && !seen.has(current.name.toUpperCase())) {
+      seen.add(current.name.toUpperCase());
+      const property = current.declaration.properties.find(
+        (p) => p.name.toUpperCase() === upper,
+      );
+      if (property !== undefined) return { property, owner: current };
+      current = this.lookupFunctionBlockBase(current);
     }
     return undefined;
   }

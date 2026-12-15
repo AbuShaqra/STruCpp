@@ -104,6 +104,69 @@ ${MAIN}`;
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([]);
+    expect(
+      errors(
+        `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR s : ST; END_VAR
+PROPERTY PK : POINTER TO ST
+GET PK := ADR(THIS^.s); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+${MAIN}`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("is followed through a base, a dereference before it and a local temp", () => {
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          "GET PK := ADR(THIS^); END_GET",
+          "THIS^.p^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.P^.KF'"]);
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR t : POINTER TO FB; END_VAR
+t := ADR(THIS^);
+PK := t;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
   });
 });
 

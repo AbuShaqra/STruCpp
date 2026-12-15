@@ -21,9 +21,10 @@ This file is the summary; that file is the detail.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
     onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
-    `ADR(THIS^)` (`ADR(SUPER^)` too; the GET is the lowered getter method) was not followed: `walkConstantPath` inlines
-    that pointer operand for a property directly on the instance and continues after the dereference; a GET returning any
-    other pointer keeps the write accepted. (c) A multi-level pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
+    `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
+    after any member/index/dereference before it, also through a local the GET assigns first, and continues after the
+    dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. (c) A multi-level
+    pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
