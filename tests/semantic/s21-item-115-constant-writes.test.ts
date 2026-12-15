@@ -692,6 +692,93 @@ PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
   });
 
+  it("follows an alias, a further pointer level and a container", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    const MAIN_C = "PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM";
+    // A TYPE alias of POINTER TO
+    expect(
+      errors(
+        `TYPE PB : POINTER TO B; END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : PB
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A second pointer level, its value the address of a pointer
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR pptr : POINTER TO POINTER TO B; END_VAR
+PROPERTY PP : POINTER TO POINTER TO B
+GET PP := ADR(THIS^.pptr); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PP^^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+${MAIN_C}`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PPTR^^.KF'"]);
+    // An ARRAY pointee
+    expect(
+      errors(
+        `TYPE AB : ARRAY[0..1] OF B; END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR a : AB; END_VAR
+PROPERTY PK : POINTER TO AB
+GET PK := ADR(THIS^.a); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^[0].kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+${MAIN_C}`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
+    // A STRUCT pointee, by pointer and by reference
+    const STRUCT = (
+      kind: "POINTER" | "REFERENCE",
+    ): string => `TYPE S : STRUCT b : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR s : S; END_VAR
+PROPERTY PK : ${kind} TO S
+GET ${kind === "POINTER" ? "PK := ADR(THIS^.s);" : "PK REF= THIS^.s;"} END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK${kind === "POINTER" ? "^" : ""}.b.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+${MAIN_C}`;
+    expect(errors(STRUCT("POINTER"), [], features)).toEqual([
+      "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
+    ]);
+    expect(errors(STRUCT("REFERENCE"), [], features)).toEqual([
+      "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
+    ]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR

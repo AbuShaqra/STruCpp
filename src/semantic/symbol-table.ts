@@ -398,6 +398,21 @@ function isReferenceKind(kind: ReferenceKind): boolean {
   return kind === "ref_to" || kind === "reference_to";
 }
 
+/** The reference kind a type declares, a TYPE alias chain followed. */
+function referenceKindOf(
+  type: TypeReference,
+  tables: SymbolTables,
+  depth = 0,
+): ReferenceKind {
+  if (type.referenceKind !== "none" || depth > 16) return type.referenceKind;
+  const symbol = tables.globalScope.lookup(type.name);
+  if (symbol?.kind !== "type") return "none";
+  const definition = symbol.declaration?.definition;
+  return definition?.kind === "TypeReference"
+    ? referenceKindOf(definition, tables, depth + 1)
+    : "none";
+}
+
 /** Whether a value is the instance itself (`ADR(THIS^)`). */
 function isSelfPointer(value: Expression | undefined): boolean {
   const operand = pointerOperandOf(value);
@@ -798,11 +813,12 @@ function walkConstantPath(
     if (container !== undefined && reachable(container)) {
       const staticOwner = tables.fbSymbolOfScope(container);
       const found = tables.propertyInChain(staticOwner, step.name);
+      const kind =
+        found === undefined
+          ? "none"
+          : referenceKindOf(found.property.type, tables);
       const explicit = next?.kind === "dereference";
-      const implicit =
-        !explicit &&
-        found !== undefined &&
-        isReferenceKind(found.property.type.referenceKind);
+      const implicit = !explicit && isReferenceKind(kind);
       if (
         found !== undefined &&
         (explicit || implicit) &&
@@ -861,13 +877,12 @@ function walkConstantPath(
         // resolve statically, whichever instance the GET returns
         const declared = containerOf(found.property.type);
         const pointee =
-          isReferenceKind(found.property.type.referenceKind) ||
-          found.property.type.referenceKind === "pointer_to"
-            ? declared.scope !== undefined
-              ? declared
-              : declared.pointee === undefined
-                ? undefined
-                : containerOf(declared.pointee)
+          kind === "pointer_to" || isReferenceKind(kind)
+            ? declared.pointee !== undefined
+              ? containerOf(declared.pointee)
+              : declared.scope !== undefined
+                ? declared
+                : undefined
             : undefined;
         const declaredOwner =
           pointee?.scope === undefined
@@ -887,68 +902,98 @@ function walkConstantPath(
                 },
                 declaredOwner,
               );
-        if (declaredHit === undefined) return { path, end: {}, constant };
-        for (const candidate of candidates) {
-          // The call is virtual too: the candidate's own override of the
-          // property answers
-          const chosen =
-            tables.propertyInChain(candidate, step.name, false) ?? found;
-          const declared = chosen.property.type;
-          const value = propertyGetterValue(
-            chosen.property,
-            chosen.owner,
-            tables,
-            candidate,
-          );
-          const operand = pointerOperandOf(value);
-          const root =
-            operand?.kind === "VariableExpression"
-              ? operand
-              : value?.kind === "VariableExpression"
-                ? value
-                : undefined;
-          if (root !== undefined) {
-            // A pointer's value is the target after a dereference; an
-            // ADR/REF operand, or a REFERENCE TO's value, is the target
-            const fromRoot = [...expressionSteps(root)];
-            if (
-              operand === undefined &&
-              !isReferenceKind(declared.referenceKind)
-            ) {
-              fromRoot.push({ kind: "dereference" });
-            }
-            const hit = walkOn(
-              {
-                ...root,
-                subscripts: [],
-                fieldAccess: [],
-                isDereference: false,
-                accessChain: [...fromRoot, ...rest],
-              },
+        /** The getter's own target, when it reaches the constant `name`. */
+        const tracedHit = (
+          name?: string,
+        ): WalkedPath["constant"] | undefined => {
+          for (const candidate of candidates) {
+            // The call is virtual too: the candidate's own override of the
+            // property answers
+            const chosen =
+              tables.propertyInChain(candidate, step.name, false) ?? found;
+            const value = propertyGetterValue(
+              chosen.property,
+              chosen.owner,
+              tables,
               candidate,
             );
-            if (
-              hit !== undefined &&
-              hit.member.name.toUpperCase() ===
-                declaredHit.member.name.toUpperCase() &&
+            const operand = pointerOperandOf(value);
+            const root =
+              operand?.kind === "VariableExpression"
+                ? operand
+                : value?.kind === "VariableExpression"
+                  ? value
+                  : undefined;
+            if (root === undefined) continue;
+            // A pointer's value is the target after a dereference; an
+            // ADR/REF operand, or a REFERENCE TO's value, is the target.
+            // An operand's storage is the target too (`ADR(THIS^.pptr)`).
+            const fromRoot = [...expressionSteps(root)];
+            const forms: AccessStep[][] = [];
+            const isReference = isReferenceKind(
+              referenceKindOf(chosen.property.type, tables),
+            );
+            if (operand === undefined && !isReference) {
+              forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+            } else {
+              forms.push([...fromRoot, ...rest]);
+              if (operand !== undefined) {
+                forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+              }
+            }
+            for (const accessChain of forms) {
+              const hit = walkOn(
+                {
+                  ...root,
+                  subscripts: [],
+                  fieldAccess: [],
+                  isDereference: false,
+                  accessChain,
+                },
+                candidate,
+              );
+              if (hit === undefined) continue;
+              if (
+                name !== undefined &&
+                hit.member.name.toUpperCase() !== name.toUpperCase()
+              ) {
+                continue;
+              }
               // A value that reads the same property again grows its path
               // once per expansion; the property it read names the write
-              !hit.path.toUpperCase().includes(`.${step.name.toUpperCase()}`)
-            ) {
-              return { path: hit.path, end: {}, constant: hit };
+              const components = hit.path.toUpperCase().split(/[.[\]^]+/);
+              if (components.includes(step.name.toUpperCase())) continue;
+              return hit;
             }
           }
-        }
-        // The name the write reaches is the property it read
-        const written = `${path}.${step.name}${explicit ? "^" : ""}`;
-        return {
-          path: declaredHit.path.replace(/^THIS\^/, written),
-          end: {},
-          constant: {
-            ...declaredHit,
-            path: declaredHit.path.replace(/^THIS\^/, written),
-          },
+          return undefined;
         };
+        if (declaredOwner !== undefined && declaredHit === undefined) {
+          // The declared type has no such constant: the static view decides
+          return { path, end: {}, constant };
+        }
+        if (declaredHit !== undefined) {
+          const hit = tracedHit(declaredHit.member.name);
+          if (hit !== undefined)
+            return { path: hit.path, end: {}, constant: hit };
+          // The name the write reaches is the property it read
+          const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+          return {
+            path: declaredHit.path.replace(/^THIS\^/, written),
+            end: {},
+            constant: {
+              ...declaredHit,
+              path: declaredHit.path.replace(/^THIS\^/, written),
+            },
+          };
+        }
+        // The declared pointee is not a block this walk can resolve (an
+        // alias, a further pointer level, an array or a STRUCT): the
+        // getter's own value answers
+        const hit = tracedHit();
+        if (hit !== undefined)
+          return { path: hit.path, end: {}, constant: hit };
+        return { path, end: {}, constant };
       }
     }
     const member = container?.lookupMember(step.name);

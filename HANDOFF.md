@@ -40,11 +40,13 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (19) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (20) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). Left: the outside form `f.PK^.kf`
-    is not followed (only the own or base instance's scope is followed); a property returning a POINTER TO a library FB
-    is not followed either, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the same
-    gap, pre-existing); a multi-level reference returned by a property has no fallback walk.
+    is not followed (only the own or base instance's scope is followed); a property whose declared pointee is an alias,
+    a further pointer level, an ARRAY or a STRUCT is followed through the GET's own value only (no declared-type answer
+    when that value cannot be traced); a property returning a POINTER TO a library FB is not followed, nor is a direct
+    `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the same gap, pre-existing); an interface's
+    property prototype accessed through an interface variable is not followed (no FB scope), pre-existing.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape
@@ -1740,8 +1742,12 @@ what to do instead. Delete an entry once the trap itself is gone.
   run (item 124) and passed alone (40/40). Check `uptime` before a full run, and re-run such a file alone, with and
   without the change, before calling it a regression or a flake.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
-  overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
-  at a time per worktree; use a second worktree for a parallel run.
+  overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Editing `src/`
+  during a run does the same: the rebuild happened at the start, later files see the edit, and the gate result is
+  mixed. Run one suite at a time per worktree; use a second worktree for a parallel run; stop a gate before editing.
+- **`expressionSteps` returns the expression's own `accessChain` array** (item 115, 2026-12-15). `fromRoot.push(...)`
+  added a `^` to the parsed getter body, so the generated getter dereferenced one level too many and g++ failed while
+  the semantic tests stayed green. Copy it (`[...expressionSteps(expr)]`) before modifying.
 - **A shared disk fills up under parallel gates.** On 2026-12-08 the item 97 targeted run lost 15 g++ files to
   "No space left on device" (73 MB free while another gate ran; 8.6 GB minutes later). Before calling a g++ failure
   real, grep the log for `No space left` and check `df -h /`; re-run only the failed files.
