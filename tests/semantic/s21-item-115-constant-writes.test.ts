@@ -459,13 +459,16 @@ GET Q := ADR(THIS^); END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK D EXTENDS B
-VAR other : B; arr : ARRAY[0..1] OF B; END_VAR
+VAR other : B; arr : ARRAY[0..1] OF B; p : POINTER TO B; r : REFERENCE TO B; END_VAR
 PROPERTY Q : POINTER TO B
-GET Q := ADR(THIS^.other); END_GET
+GET Q := ADR(THIS^); END_GET
 END_PROPERTY
 METHOD m
 THIS^.other.PK^.kf := 3;
 THIS^.arr[1].PK^.kf := 4;
+p := ADR(THIS^);
+THIS^.p^.PK^.kf := 5;
+THIS^.r.PK^.kf := 6;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
@@ -475,6 +478,8 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
     ).toEqual([
       "Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'",
       "Cannot assign to CONSTANT variable 'THIS^.ARR[..].KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.P^.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.R.KF'",
     ]);
     // A member of the derived block does not hide the base property the
     // getter lexically names

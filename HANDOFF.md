@@ -24,8 +24,9 @@ This file is the summary; that file is the detail.
     `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
     after any member/index/dereference before it, through a local the GET assigned before
     that assignment (a copy keeps its value, a later assignment replaces it, a property the GET names is resolved lexically and dispatched to the
-    instance's override while the path is still on THIS/SUPER's own instance (past a member, an index or a dereference the
-    reached object's type decides), every reference resolved again (a memo keeps a chain linear), an accessor local of the
+    instance's override while the path is still on THIS/SUPER's own instance (past a by-value member or an index the reached
+    object's type decides; past a pointer or REFERENCE TO that can hold the own instance, the own block's dispatch applies),
+    every reference resolved again (a memo keeps a chain linear), an accessor local of the
     name being that local,
     a RETURN before or after the property's assignment keeps the value that path leaves with, and an IF that always returns
     ends the GET), and continues

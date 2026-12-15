@@ -349,6 +349,23 @@ interface WalkedPath {
   reference?: boolean;
 }
 
+/** Whether `name` is `fb` or one of its bases. */
+function chainHas(
+  tables: SymbolTables,
+  fb: FunctionBlockSymbol,
+  name: string,
+): boolean {
+  const upper = name.toUpperCase();
+  const seen = new Set<string>();
+  let current: FunctionBlockSymbol | undefined = fb;
+  while (current !== undefined && !seen.has(current.name.toUpperCase())) {
+    if (current.name.toUpperCase() === upper) return true;
+    seen.add(current.name.toUpperCase());
+    current = tables.lookupFunctionBlockBase(current);
+  }
+  return false;
+}
+
 /** The ADR/REF/REF_LINK operand a value is, when it is one. */
 function pointerOperandOf(
   value: Expression | undefined,
@@ -653,6 +670,8 @@ function walkConstantPath(
   let reference = false;
   // The own instance, where a VAR_INPUT CONSTANT is constant too
   let ownInstance = false;
+  /** Whether the path left the own instance through a pointer or reference. */
+  let viaPointer = false;
   const upper = e.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
     if (own === undefined) return undefined;
@@ -698,6 +717,7 @@ function walkConstantPath(
       at = containerOf(at.pointee);
       path += "^";
       ownInstance = false;
+      viaPointer = true;
       continue;
     }
     if (step.kind === "subscript") {
@@ -718,6 +738,13 @@ function walkConstantPath(
         reference = last;
         if (!(rebind && last)) constant = undefined;
       }
+      // A pointer or reference member reaches another object
+      if (
+        field.type.referenceKind === "pointer_to" ||
+        field.type.referenceKind === "reference_to"
+      ) {
+        viaPointer = true;
+      }
       at = containerOf(field.type);
       ownInstance = false;
       continue;
@@ -731,20 +758,24 @@ function walkConstantPath(
       steps[index + 1]?.kind === "dereference" &&
       reachable(container)
     ) {
-      const found = tables.propertyInChain(
-        tables.fbSymbolOfScope(container),
-        step.name,
-      );
+      const staticOwner = tables.fbSymbolOfScope(container);
+      const found = tables.propertyInChain(staticOwner, step.name);
       const property = found?.property;
-      // A getter is virtual: while the path is still on THIS/SUPER's own
-      // instance, names dispatch on the enclosing block; past a member,
-      // index or dereference it is the type actually reached
+      // A getter is virtual: on THIS/SUPER's own instance it dispatches on
+      // the enclosing block, and so may an object reached through a pointer
+      // or reference that can hold the own instance; a by-value member is
+      // its declared type
+      const ownSym =
+        ownFb === undefined ? undefined : tables.lookupFunctionBlock(ownFb);
+      const related =
+        viaPointer && staticOwner !== undefined && ownSym !== undefined
+          ? chainHas(tables, ownSym, staticOwner.name)
+          : false;
       const ownDispatch =
-        (upper === "THIS" || upper === "SUPER") && ownInstance;
+        (upper === "THIS" || upper === "SUPER") && (ownInstance || related);
       const dynamicOwner =
-        (ownDispatch && ownFb !== undefined
-          ? tables.lookupFunctionBlock(ownFb)
-          : tables.fbSymbolOfScope(container)) ?? found?.owner;
+        (ownDispatch && ownSym !== undefined ? ownSym : staticOwner) ??
+        found?.owner;
       const value =
         found !== undefined &&
         dynamicOwner !== undefined &&
