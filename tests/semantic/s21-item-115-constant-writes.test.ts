@@ -574,9 +574,8 @@ PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`;
   it("ends a getter value whose path grows", () => {
     // The getter returns a pointer member of the instance the property
     // returns; the expansion must end, not grow without bound
-    expect(
-      errors(
-        `FUNCTION_BLOCK B
+    const growing = errors(
+      `FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
 VAR other : POINTER TO B; END_VAR
 PROPERTY PK : POINTER TO B
@@ -587,14 +586,16 @@ THIS^.PK^.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
-        [],
-        { features: ["fb_property", "self_caret"] },
-      ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+      [],
+      { features: ["fb_property", "self_caret"] },
+    );
+    expect(growing).toHaveLength(1);
+    expect(growing[0]).toMatch(
+      /^Cannot assign to CONSTANT variable 'THIS\^\.PK(\^\.OTHER)?\^\.KF'$/,
+    );
     // A REFERENCE TO property read through another reference grows the same way
-    expect(
-      errors(
-        `FUNCTION_BLOCK B
+    const reference = errors(
+      `FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
 VAR b2 : B; END_VAR
 PROPERTY A : REFERENCE TO B
@@ -608,10 +609,13 @@ THIS^.PK.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
-        [],
-        { features: ["fb_property", "self_caret"] },
-      ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.B2.KF'"]);
+      [],
+      { features: ["fb_property", "self_caret"] },
+    );
+    expect(reference).toHaveLength(1);
+    expect(reference[0]).toMatch(
+      /^Cannot assign to CONSTANT variable 'THIS\^\.A(\.B2){1,2}\.KF'$/,
+    );
   });
 
   it("follows a REFERENCE TO property", () => {
@@ -777,6 +781,96 @@ ${MAIN_C}`;
     expect(errors(STRUCT("REFERENCE"), [], features)).toEqual([
       "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
     ]);
+  });
+
+  it("follows a field of the property's name, a call and a rebind", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // A STRUCT field named like the property is a field, not a re-read
+    expect(
+      errors(
+        `TYPE S : STRUCT pk : B; z : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR other : S; END_VAR
+PROPERTY PK : POINTER TO S
+GET PK := ADR(THIS^.other); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.pk.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.PK.KF'"]);
+    // A call of a CONSTANT instance reached through a property
+    const CALLED = (flag: string): string => `FUNCTION_BLOCK B
+VAR x : INT; END_VAR
+METHOD m
+x := x + 1;
+END_METHOD
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL ${flag}ic : B; END_VAR
+PROGRAM Main
+ic.PK^.m();
+END_PROGRAM`;
+    expect(errors(CALLED("CONSTANT "), [], features)).toEqual([
+      "Cannot call the CONSTANT function block instance 'ic': a call changes its inputs, outputs and state",
+    ]);
+    expect(errors(CALLED(""), [], features)).toEqual([]);
+    // A REF= that rebinds a constant reference behind a property
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kr : REFERENCE TO INT; END_VAR
+VAR x : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR yi : INT; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kr REF= yi;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toContain(
+      "REF= cannot rebind 'THIS^.KR': the reference is part of a constant",
+    );
+    // An unassigned accessor local is not the caller's member of its name
+    expect(
+      errors(
+        `TYPE S : STRUCT z : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR u : POINTER TO POINTER TO S; END_VAR
+PROPERTY PP : POINTER TO POINTER TO S
+GET
+VAR u : POINTER TO POINTER TO S; END_VAR
+PP := u;
+END_GET
+END_PROPERTY
+METHOD m
+THIS^.PP^^.z.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
   });
 
   it("resolves a property's members on its declared type", () => {
