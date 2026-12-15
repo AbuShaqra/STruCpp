@@ -873,6 +873,96 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     ).toEqual([]);
   });
 
+  it("reaches a constant of an unrelated block and inside an outer one", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // The pointee block is unrelated to the enclosing one: type, not scope
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR other : B; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^.other); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    // A getter local declared with its value is not unassigned
+    expect(
+      errors(
+        `TYPE S : STRUCT b : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR CONSTANT kf : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR s : S; END_VAR
+PROPERTY PK : POINTER TO S
+GET
+VAR t : POINTER TO S := ADR(THIS^.s); END_VAR
+PK := t;
+END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.b.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.S.B.KF'"]);
+    // A call of a constant instance through a STRUCT pointee
+    expect(
+      errors(
+        `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR x : INT; END_VAR METHOD m x := x + 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D
+VAR_OUTPUT s : S; END_VAR
+PROPERTY PK : POINTER TO S
+GET PK := ADR(THIS^.s); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT ic : D; END_VAR
+PROGRAM Main
+ic.PK^.sub.m();
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "Cannot call the CONSTANT function block instance 'ic.S.sub': a call changes its inputs, outputs and state",
+    ]);
+    // A REF= into a reference that lies inside an outer CONSTANT
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR rc : REFERENCE TO INT; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR CONSTANT kh : B := (rc := REF(y)); END_VAR
+VAR y : INT; END_VAR
+METHOD m
+THIS^.kh.PK^.rc REF= y;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toContain(
+      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
+    );
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR

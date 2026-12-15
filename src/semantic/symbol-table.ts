@@ -498,6 +498,19 @@ function getterValue(
       .flatMap((b) => b.declarations)
       .flatMap((d) => d.names.map((n) => n.toUpperCase())),
   );
+  /** The value an accessor local is declared with, before any assignment. */
+  const initializers = new Map<string, Expression>();
+  for (const block of [
+    ...(property.getterVarBlocks ?? []),
+    ...(accessor?.varBlocks ?? []),
+  ]) {
+    for (const decl of block.declarations) {
+      if (decl.initialValue === undefined) continue;
+      for (const n of decl.names) {
+        initializers.set(n.toUpperCase(), decl.initialValue);
+      }
+    }
+  }
   /** The expression a value stands for now, a local's copy included. */
   const deref = (
     value: Expression,
@@ -524,8 +537,15 @@ function getterValue(
         current = held;
         continue;
       }
-      // An unassigned accessor local holds its default: no path to follow
-      if (locals.has(name)) return undefined;
+      // An accessor local starts at its initializer; unassigned it holds
+      // its default, which is no path to follow
+      if (locals.has(name)) {
+        const initial = initializers.get(name);
+        if (initial === undefined || guard.has(name)) return undefined;
+        guard.add(name);
+        current = initial;
+        continue;
+      }
       // The getter's own C++ scope names the property it sees; the access is
       // virtual, so the most derived override on the instance answers
       const lexical = tables.propertyInChain(owner, name);
@@ -666,6 +686,8 @@ function walkConstantPath(
     followPublic?: boolean;
     /** The getter expansions in progress; a property read again ends there. */
     expanding?: Set<string>;
+    /** The walk names the property's declared type: its members are read by type. */
+    byType?: boolean;
   } = {},
 ): WalkedPath | undefined {
   if ((context.depth ?? 0) > 32) return undefined;
@@ -828,7 +850,9 @@ function walkConstantPath(
     const next = steps[index + 1];
     if (
       container !== undefined &&
-      (reachable(container) || context.followPublic === true)
+      (reachable(container) ||
+        context.followPublic === true ||
+        context.byType === true)
     ) {
       const staticOwner = tables.fbSymbolOfScope(container);
       const found = tables.propertyInChain(staticOwner, step.name);
@@ -863,6 +887,7 @@ function walkConstantPath(
         const walkOn = (
           synthetic: VariableExpression,
           target: FunctionBlockSymbol,
+          byType = false,
         ): WalkedPath | undefined => {
           const key = `${target.name.toUpperCase()}|${synthetic.name.toUpperCase()}${expressionSteps(
             synthetic,
@@ -893,6 +918,7 @@ function walkConstantPath(
                 ...(context.followPublic === true
                   ? { followPublic: true }
                   : {}),
+                ...(byType ? { byType: true } : {}),
               },
             );
           } finally {
@@ -928,9 +954,17 @@ function walkConstantPath(
                   accessChain: [{ kind: "dereference" }, ...rest],
                 },
                 declaredOwner,
+                // The pointee's members are read as the declared type's
+                true,
               );
         /** The getter's own target walk, when it reaches the constant `name`. */
-        const tracedHit = (name?: string): WalkedPath | undefined => {
+        const tracedHit = (
+          name?: string,
+          any = false,
+        ): WalkedPath | undefined => {
+          // A walk that names no constant still ends somewhere: an instance
+          // call asks for that when the declared pointee is not a block
+          let fallback: WalkedPath | undefined;
           for (const candidate of candidates) {
             // A getter that reads its own property again would expand for
             // ever: the property it read names the write instead
@@ -983,10 +1017,10 @@ function walkConstantPath(
                   },
                   candidate,
                 );
-                if (hit === undefined || hit.constant === undefined) continue;
+                if (hit === undefined) continue;
                 if (
                   name !== undefined &&
-                  hit.constant.member.name.toUpperCase() !== name.toUpperCase()
+                  hit.constant?.member.name.toUpperCase() !== name.toUpperCase()
                 ) {
                   continue;
                 }
@@ -994,19 +1028,30 @@ function walkConstantPath(
                 if (hit.path.toUpperCase().split(/[.[\]^]+/).length > 16) {
                   continue;
                 }
-                return hit;
+                if (hit.constant !== undefined) return hit;
+                if (any && hit.end.scope !== undefined) {
+                  fallback ??= hit;
+                }
               }
             } finally {
               expanding.delete(read);
             }
           }
-          return undefined;
+          return fallback;
         };
         if (declaredWalk !== undefined) {
           if (declaredWalk.constant === undefined) {
             // The declared type has no such constant: the static view
             // decides, and the walk ends where the property value does
-            return { path, end: declaredWalk.end, constant };
+            return {
+              path:
+                declaredWalk.reference === true
+                  ? declaredWalk.path.replace(/^THIS\^/, path)
+                  : path,
+              end: declaredWalk.end,
+              constant,
+              ...(declaredWalk.reference === true ? { reference: true } : {}),
+            };
           }
           const hit = tracedHit(declaredWalk.constant.member.name);
           if (hit?.constant !== undefined) {
@@ -1033,12 +1078,13 @@ function walkConstantPath(
         // The declared pointee is not a block this walk can resolve (an
         // alias, a further pointer level, an array or a STRUCT): the
         // getter's own value answers
-        const hit = tracedHit();
-        if (hit?.constant !== undefined) {
+        const hit = tracedHit(undefined, true);
+        if (hit !== undefined) {
           return {
-            path: hit.path,
+            // Name the write by the path it was written as
+            path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant: hit.constant,
+            constant: hit.constant ?? constant,
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
@@ -1050,7 +1096,10 @@ function walkConstantPath(
     const visible =
       member?.kind === "variable" &&
       (member.isInput || member.isOutput || member.isInOut);
-    if (member === undefined || !(visible || reachable(container!))) {
+    if (
+      member === undefined ||
+      !(visible || reachable(container!) || context.byType === true)
+    ) {
       return { path, end: {}, constant };
     }
     const spelled = spelledName(member, step.name);
