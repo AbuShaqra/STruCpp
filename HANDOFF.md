@@ -27,7 +27,7 @@ This file is the summary; that file is the detail.
     like an array variable; a dereferenced ARRAY must be the target's own type, while a plain ARRAY store keeps element-wise
     assignability (deliberate: `pl := ai` widens, `pl := pa^` is refused). A dereference into a scalar store is classified
     too (`x := pa^` is "an array to a single value"). A CHAR/WCHAR write target keeps `adaptDereferencedCharStore`, its
-    other uses are typed and checked; a
+    other uses are typed and checked; a dereferenced alias pointee is typed as its base (as `p^` always was); a
     last-step POINTER chain stays untyped as before, the untyped re-check used by the S17 softening stays untyped, and a
     nested reference counts like the single-level one so its severities match. Tests
     `tests/semantic/s21-item-125-deref-types.test.ts` (14) and `tests/integration/s21-item-125-deref-types-e2e.test.ts` (2,

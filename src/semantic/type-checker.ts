@@ -4964,10 +4964,12 @@ export class TypeChecker {
               const element = (
                 reached.elementTypeName ?? reached.name
               ).toUpperCase();
+              // An alias pointee is its base, as `p^` never kept the alias
+              const pointee = this.aliasBase(reached.name);
               currentTypeName =
                 reached.arrayDimensions !== undefined
                   ? `__INLINE_ARRAY_${element}`
-                  : reached.name;
+                  : pointee;
               currentType =
                 reached.arrayDimensions !== undefined
                   ? ({
@@ -4975,7 +4977,7 @@ export class TypeChecker {
                       name: `__INLINE_ARRAY_${element}`,
                       sizeBits: 0,
                     } as ElementaryType)
-                  : this.resolveNamedType(reached.name);
+                  : this.resolveNamedType(pointee);
               // A last-step elementary pointee is what typedPointee counted
               if (
                 last &&
