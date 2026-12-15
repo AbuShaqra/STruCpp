@@ -4964,8 +4964,14 @@ export class TypeChecker {
               const element = (
                 reached.elementTypeName ?? reached.name
               ).toUpperCase();
-              // An alias pointee is its base, as `p^` never kept the alias
-              const pointee = this.aliasBase(reached.name);
+              // An elementary alias pointee is its base, as `p^` never kept
+              // the alias; another (FB, struct, union) keeps the alias
+              const base = this.aliasBase(reached.name);
+              const pointee =
+                ELEMENTARY_TYPES[base] !== undefined ||
+                ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined
+                  ? base
+                  : reached.name;
               currentTypeName =
                 reached.arrayDimensions !== undefined
                   ? `__INLINE_ARRAY_${element}`

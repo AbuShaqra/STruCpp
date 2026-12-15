@@ -211,3 +211,29 @@ END_PROGRAM`;
     );
   });
 });
+
+describe("S21 item 125: a pointer to an alias of an FB", () => {
+  const FB_ALIAS = (body: string): string => `FUNCTION_BLOCK FB1
+VAR n : INT; END_VAR
+n := 1;
+END_FUNCTION_BLOCK
+TYPE AF : FB1; END_TYPE
+PROGRAM Main
+VAR vb : AF; va : AF; vc : FB1; pb : POINTER TO AF; END_VAR
+pb := ADR(vb);
+${body}
+END_PROGRAM`;
+
+  const fbAlias = (body: string): string[] => {
+    const result = compile(FB_ALIAS(body), {});
+    return [
+      ...result.errors.map((e) => `E ${e.message}`),
+      ...result.warnings.map((w) => `W ${w.message}`),
+    ];
+  };
+
+  it("keeps the alias for a non-elementary pointee", () => {
+    expect(fbAlias("va := pb^;")).toEqual([]);
+    expect(fbAlias("vc := pb^;").join()).toContain("Cannot assign AF to FB1");
+  });
+});
