@@ -18,6 +18,7 @@ VAR v : INT; ri : REF_TO INT; rr : REF_TO REF_TO INT;
   p : POINTER TO INT; pa : POINTER TO ARRAY[0..1] OF INT;
   ps : POINTER TO ARRAY[0..1] OF A;
   ai : ARRAY[0..1] OF INT; aj : ARRAY[0..2] OF INT; ar : ARRAY[0..1] OF REAL;
+  pl : ARRAY[0..1] OF LINT;
   aa : ARRAY[0..1] OF A; ab : ARRAY[0..1] OF B; s : STRING; n : INT; x : REAL;
 END_VAR
 ${body}
@@ -98,6 +99,88 @@ describe("S21 item 125: a whole ARRAY through a pointer", () => {
     expect(diagnostics("n := p^;", MODES[0]!)).toEqual([]);
     expect(diagnostics("s := p^;", MODES[0]!).join()).toContain(
       "Cannot assign INT to STRING",
+    );
+  });
+
+  it("requires a dereferenced ARRAY to be the target's own type", () => {
+    // A plain ARRAY store still takes element-wise assignability
+    expect(diagnostics("pl := ai;", MODES[0]!)).toEqual([]);
+    expect(diagnostics("pl := pa^;", MODES[0]!).join()).toContain(
+      "Cannot store ARRAY[0..1] OF INT in a variable of type ARRAY[0..1] OF LINT",
+    );
+    expect(diagnostics("ar := (pa^);", MODES[0]!).join()).toContain(
+      "Cannot store ARRAY[0..1] OF INT in a variable of type ARRAY[0..1] OF REAL",
+    );
+  });
+});
+
+const NESTED = (body: string): string => `PROGRAM Main
+VAR ri : REF_TO INT; rr : REF_TO REF_TO INT; rlt : REF_TO LTIME;
+  rrlt : REF_TO REF_TO LTIME; rc : REF_TO CHAR; rrc : REF_TO REF_TO CHAR;
+  k : INT; END_VAR
+${body}
+END_PROGRAM`;
+
+const nested = (body: string, options: { strict?: boolean } = {}): string[] => {
+  const result = compile(NESTED(body), options);
+  return [
+    ...result.errors.map((e) => `E ${e.message}`),
+    ...result.warnings.map((w) => `W ${w.message}`),
+  ];
+};
+
+describe("S21 item 125: a nested reference follows the single-level rules", () => {
+  const PAIRS: [string, string][] = [
+    ["IF rr^^ THEN k := 1; END_IF;", "IF ri^ THEN k := 1; END_IF;"],
+    ["k := ABS(rrlt^^);", "k := ABS(rlt^);"],
+    [
+      "CASE rrlt^^ OF 1: k := 1; END_CASE;",
+      "CASE rlt^ OF 1: k := 1; END_CASE;",
+    ],
+    ["rrlt^^ := 1;", "rlt^ := 1;"],
+  ];
+  for (const mode of [MODES[0]!, MODES[1]!]) {
+    it(`softens like the single-level form under ${mode.name}`, () => {
+      for (const [through, plain] of PAIRS) {
+        expect(nested(through, mode.options), through).toEqual(
+          nested(plain, mode.options),
+        );
+      }
+    });
+  }
+
+  it("keeps a CHAR pointee's own store rule", () => {
+    expect(nested("rrc^^ := 65;")).toEqual(nested("rc^ := 65;"));
+    expect(nested("rrc^^ := 65;", { strict: true })).toEqual(
+      nested("rc^ := 65;", { strict: true }),
+    );
+  });
+});
+
+describe("S21 item 125: a pointer alias of an inline ARRAY", () => {
+  const ALIAS = (
+    body: string,
+  ): string => `TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR pa : PA; ar : ARRAY[0..1] OF REAL; ai : ARRAY[0..1] OF INT; x : INT; END_VAR
+${body}
+END_PROGRAM`;
+
+  const alias = (body: string): string[] => {
+    const result = compile(ALIAS(body), {});
+    return [
+      ...result.errors.map((e) => `E ${e.message}`),
+      ...result.warnings.map((w) => `W ${w.message}`),
+    ];
+  };
+
+  it("takes its target's ARRAY type", () => {
+    expect(alias("ai := pa^;")).toEqual([]);
+    expect(alias("ar := pa^;").join()).toContain(
+      "Cannot store ARRAY[0..1] OF INT in a variable of type ARRAY[0..1] OF REAL",
+    );
+    expect(alias("x := pa^;").join()).toContain(
+      "Cannot assign an array to a single value",
     );
   });
 });

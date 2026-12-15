@@ -2491,13 +2491,20 @@ export class TypeChecker {
       }
       if (expr.kind !== "VariableExpression" || !this.ast) return undefined;
       const sym = scope.lookup(expr.name);
-      const declared =
-        (this.hasMemberAccess(expr)
+      // A dereference reaches the pointer's target, an ARRAY included
+      const deref =
+        expr.isDereference ||
+        expr.accessChain?.some((st) => st.kind === "dereference") === true;
+      const declaredBase =
+        (this.hasMemberAccess(expr) && !deref
           ? undefined
           : this.resultVariableType(expr.name)) ??
         (sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
           : undefined);
+      const declared = deref
+        ? this.expandReferenceAliases(declaredBase)
+        : declaredBase;
       if (!declared) return undefined;
       const type = this.hasMemberAccess(expr)
         ? resolveAccessType(declared, expr, this.accessLookup)
@@ -4868,7 +4875,29 @@ export class TypeChecker {
           if (currentType?.typeKind === "reference") {
             currentType = (currentType as ReferenceType).referencedType;
             if (currentType.typeKind === "elementary") {
-              currentTypeName = (currentType as ElementaryType).name;
+              const name = (currentType as ElementaryType).name;
+              const lastStep =
+                step === expr.accessChain[expr.accessChain.length - 1];
+              // CHAR/WCHAR keep their own store rule (adaptDereferencedCharStore)
+              if (
+                lastStep &&
+                ["CHAR", "WCHAR"].includes(
+                  canonicalElementaryName(this.aliasBase(name)),
+                )
+              ) {
+                currentType = undefined;
+              } else {
+                currentTypeName = name;
+                // A last-step elementary pointee is what typedPointee counted
+                if (
+                  lastStep &&
+                  ELEMENTARY_TYPES[this.aliasBase(name)] !== undefined
+                ) {
+                  const frame =
+                    this.dereferenceFrames[this.dereferenceFrames.length - 1];
+                  if (frame !== undefined) frame.typed++;
+                }
+              }
             }
           } else if (
             index === 0 &&
@@ -4888,15 +4917,23 @@ export class TypeChecker {
             const last = step === expr.accessChain[expr.accessChain.length - 1];
             const declared = (symbol.declaration as VarDeclaration | undefined)
               ?.type;
+            // An alias of a POINTER TO an inline ARRAY is read as that pointer
+            const expanded = this.expandReferenceAliases(declared);
+            const reachedType =
+              expanded !== undefined &&
+              expanded !== declared &&
+              expanded.arrayDimensions !== undefined
+                ? expanded
+                : declared;
             // The declaration's full shape after this step: the whole ARRAY,
             // a nested REFERENCE TO (`rr^^`) or a further pointer level
             const nextStep = expr.accessChain[index + 1];
             const reached =
               !this.untypedDereferences &&
               (last || nextStep?.kind === "dereference") &&
-              declared !== undefined
+              reachedType !== undefined
                 ? resolveAccessType(
-                    declared,
+                    reachedType,
                     {
                       ...expr,
                       accessChain: expr.accessChain.slice(0, index + 1),
@@ -20825,27 +20862,29 @@ export class TypeChecker {
     let arg: AccessType | undefined;
     // A whole ARRAY a pointer or reference reaches must be the target's type
     let throughDereference = false;
-    if (value.kind === "FunctionCallExpression") {
-      arg = this.arrayCallResult(value, scope);
+    const bare = unparenthesized(value);
+    if (bare.kind === "FunctionCallExpression") {
+      arg = this.arrayCallResult(bare, scope);
     } else if (
-      value.kind === "VariableExpression" &&
-      (value.isDereference ||
-        value.accessChain?.some((st) => st.kind === "dereference") === true)
+      bare.kind === "VariableExpression" &&
+      (bare.isDereference ||
+        bare.accessChain?.some((st) => st.kind === "dereference") === true)
     ) {
       // The whole ARRAY a pointer or reference reaches (`r := pa^`)
       throughDereference = true;
-      const sym = scope.lookup(value.name);
-      const declared =
+      const sym = scope.lookup(bare.name);
+      const declared = this.expandReferenceAliases(
         sym?.kind === "variable" || sym?.kind === "constant"
           ? (sym.declaration as VarDeclaration | undefined)?.type
-          : undefined;
+          : undefined,
+      );
       arg =
-        declared !== undefined && value.accessChain !== undefined
-          ? resolveAccessType(declared, value, this.accessLookup)
+        declared !== undefined && bare.accessChain !== undefined
+          ? resolveAccessType(declared, bare, this.accessLookup)
           : undefined;
     } else {
-      if (value.kind !== "VariableExpression") return false;
-      arg = this.accessedType(value, scope);
+      if (bare.kind !== "VariableExpression") return false;
+      arg = this.accessedType(bare, scope);
     }
     if (arg === undefined) return false;
     const levels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
@@ -23297,6 +23336,32 @@ export class TypeChecker {
       return undefined;
     }
     return def.name;
+  }
+
+  /**
+   * `type` with TYPE aliases expanded while they name another TypeReference
+   * (`TYPE PA : POINTER TO ARRAY[0..1] OF INT`); any other definition stops.
+   */
+  private expandReferenceAliases(
+    type: TypeReference | undefined,
+  ): TypeReference | undefined {
+    let current = type;
+    const seen = new Set<string>();
+    while (
+      current !== undefined &&
+      (current.referenceKind ?? "none") === "none" &&
+      !seen.has(current.name.toUpperCase())
+    ) {
+      seen.add(current.name.toUpperCase());
+      const name = current.name;
+      const upper = name.toUpperCase();
+      const def =
+        this.ast?.types.find((td) => td.name.toUpperCase() === upper)
+          ?.definition ?? this.libraryReferenceDefinition(name);
+      if (def?.kind !== "TypeReference") break;
+      current = def;
+    }
+    return current;
   }
 
   /** declaredPointee, counted for the statement being checked (softenTypedDereferences). */
