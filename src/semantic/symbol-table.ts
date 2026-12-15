@@ -426,8 +426,9 @@ function propertyGetterPointer(
       );
     });
   const assigned = new Map<string, Expression>();
+  /** The straight-line value of the property, and one a RETURN path leaves with. */
   let pointer: Expression | undefined;
-  let conditionalReturn = false;
+  let returnedThis: Expression | undefined;
   for (const stmt of body) {
     if (stmt.kind === "ReturnStatement") break;
     if (
@@ -437,7 +438,14 @@ function propertyGetterPointer(
       stmt.kind === "WhileStatement" ||
       stmt.kind === "RepeatStatement"
     ) {
-      if (hasReturn([stmt])) conditionalReturn = true;
+      // A RETURN in a branch leaves with the value the property has then
+      if (
+        hasReturn([stmt]) &&
+        pointer !== undefined &&
+        returnedThis === undefined
+      ) {
+        returnedThis = pointer;
+      }
       continue;
     }
     if (stmt.kind !== "AssignmentStatement") continue;
@@ -452,10 +460,11 @@ function propertyGetterPointer(
     }
     const value = deref(stmt.value, new Set());
     const name = target.name.toUpperCase();
-    if (name === upper && !conditionalReturn) pointer = pointerOperand(value);
+    if (name === upper) pointer = pointerOperand(value);
     if (value !== undefined) assigned.set(name, value);
+    else assigned.delete(name);
   }
-  return pointer;
+  return returnedThis ?? pointer;
 }
 
 /**
@@ -1299,19 +1308,24 @@ export class SymbolTables {
     let current = fb;
     while (current !== undefined && !seen.has(current.name.toUpperCase())) {
       seen.add(current.name.toUpperCase());
-      if (
-        current.declaration.varBlocks.some((b) =>
-          b.declarations.some((d) =>
-            d.names.some((n) => n.toUpperCase() === upper),
-          ),
-        )
-      ) {
-        return undefined;
-      }
+      // A property of the same block wins over its member of the name;
+      // a nearer block's member hides a base's property
       const property = current.declaration.properties.find(
         (p) => p.name.toUpperCase() === upper,
       );
       if (property !== undefined) return { property, owner: current };
+      if (
+        current.declaration.varBlocks.some(
+          (b) =>
+            b.blockType !== "VAR_TEMP" &&
+            b.blockType !== "VAR_EXTERNAL" &&
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+        )
+      ) {
+        return undefined;
+      }
       current = this.lookupFunctionBlockBase(current);
     }
     return undefined;

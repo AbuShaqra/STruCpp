@@ -209,6 +209,63 @@ END_GET`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([]);
+    // An assignment of another pointer replaces the earlier one
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR u : POINTER TO FB; END_VAR
+u := ADR(THIS^);
+u := p;
+PK := u;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("follows a same-block property over a member of the name", () => {
+    expect(
+      errors(
+        `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PK : POINTER TO ST; s : ST; END_VAR
+PROPERTY PK : POINTER TO FB
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A VAR_TEMP is no instance member: the base property is followed
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+VAR_TEMP PK : INT; END_VAR
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
   });
 
   it("stays followed when a RETURN can leave the GET holding THIS", () => {
@@ -233,6 +290,20 @@ END_GET`,
 PK := ADR(THIS^);
 IF b THEN RETURN; END_IF
 PK := p;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A RETURN before the assignment leaves it reachable on the other path
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+IF b THEN RETURN; END_IF
+PK := ADR(THIS^);
 END_GET`,
           "THIS^.PK^.kf := 3;",
         ),

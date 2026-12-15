@@ -21,15 +21,18 @@ This file is the summary; that file is the detail.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
     onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
-    `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base
-    (a member of the name hides it), after any member/index/dereference before it, through a local the GET assigned before
-    that assignment (a copy keeps its value, and a RETURN inside a branch keeps a pointer found before it), and continues
-    after the dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. (c) A multi-level
+    `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
+    after any member/index/dereference before it, through a local the GET assigned before
+    that assignment (a copy keeps its value, a later assignment replaces it, and a RETURN, before or after the property's
+    assignment, keeps the value that path leaves with), and continues
+    after the dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. A
+    property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP or
+    VAR_EXTERNAL is no instance member). (c) A multi-level
     pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (8) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (9) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). Left: the property write's message
     names the member (`THIS^.KF`) without `PG^`; the outside form `f.PK^.kf` is not followed (only the own or base
     instance's scope is followed); an assignment inside a conditional branch is not modeled, so a local overwritten on every
