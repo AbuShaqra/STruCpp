@@ -231,16 +231,9 @@ describe.skipIf(!hasGpp || !oscatStlibAvailable)(
             `OSCAT instantiation: ${passMatch?.[1] ?? "?"} passed, ${failMatch?.[1] ?? "0"} failed`,
           );
         } catch (error) {
-          const execError = error as {
-            stdout?: string;
-            stderr?: string;
-            status?: number;
-          };
-          const stdout = execError.stdout || "";
-          console.error("Binary execution output:", stdout);
-          expect.fail(
-            `OSCAT test binary exited with code ${execError.status ?? "unknown"}`,
-          );
+          const message = error instanceof Error ? error.message : String(error);
+          console.error("Binary execution output:", message);
+          expect.fail(`OSCAT test binary failed: ${message}`);
         }
       },
       300000,

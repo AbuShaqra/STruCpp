@@ -12,13 +12,7 @@ import { compile } from '../../src/index.js';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import {
-  hasGpp,
-  createPCH,
-  compileWithGpp as compileWithGppHelper,
-  compileAndRunStandalone as compileAndRunHelper,
-  CXX_STD,
-} from './test-helpers.js';
+import {hasGpp, createPCH, compileWithGpp as compileWithGppHelper, compileAndRunStandalone as compileAndRunHelper, CXX_STD, runProgram} from './test-helpers.js';
 import { withoutSites } from "../support/fault-sites.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
@@ -204,7 +198,7 @@ describeIfGpp('C++ Compilation Tests', () => {
       let diag = '';
       try {
         execSync(`g++ -std=${CXX_STD} ${flag} -I"${runtimeInclude}" "${cpp}" -o "${out}"`, { stdio: 'pipe' });
-        execSync(`"${out}"`, { stdio: 'pipe' }); // exit 0 ⇒ shared COUNTER == 2
+        runProgram(out); // exit 0 ⇒ shared COUNTER == 2
       } catch (e) {
         ok = false;
         diag = (e as { stderr?: Buffer }).stderr?.toString() ?? String(e);

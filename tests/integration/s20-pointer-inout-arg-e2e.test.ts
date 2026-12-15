@@ -16,7 +16,7 @@ import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 /** Callees that write through, and move, their pointer in-out. */
 const CALLEES = `FUNCTION Bump : DINT
@@ -77,7 +77,7 @@ function build(
       `"${path.join(dir, "generated.cpp")}" "${path.join(dir, "main.cpp")}" -o "${exe}" 2>&1`,
     { encoding: "utf-8" },
   );
-  return execSync(`"${exe}"`, { encoding: "utf-8", timeout: 10000 }).trim();
+  return runProgram(exe, { timeout: 10000 }).trim();
 }
 
 const PROGRAM = `PROGRAM MAIN

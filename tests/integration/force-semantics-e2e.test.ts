@@ -13,7 +13,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 const CFG = `
 CONFIGURATION Config0
@@ -81,7 +81,7 @@ describe.skipIf(!hasGpp)("forcing semantics at cycle boundaries", () => {
           .join(" "),
       { encoding: "utf-8" },
     );
-    return execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
+    return runProgram(bin).trim();
   }
 
   it("a program reads its own write to a forced variable until the cycle ends", () => {

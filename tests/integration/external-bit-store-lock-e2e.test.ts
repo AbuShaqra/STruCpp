@@ -12,12 +12,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import {
-  hasGpp,
-  CXX_STD,
-  RUNTIME_INCLUDE_PATH,
-  cxxEnv,
-} from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, cxxEnv, runProgram} from "./test-helpers.js";
 
 const SOURCE = `
 CONFIGURATION C
@@ -87,7 +82,7 @@ describe.skipIf(!hasGpp)(
       );
       // Bit 1 toggled an even number of times, bit 2 an odd number, bit 3 set
       expect(
-        execSync(`"${bin}"`, { encoding: "utf-8", timeout: 60000 }).trim(),
+        runProgram(bin, { timeout: 60000 }).trim(),
       ).toBe("12");
     });
   },

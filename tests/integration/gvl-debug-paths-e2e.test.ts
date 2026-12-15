@@ -13,7 +13,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD } from "./test-helpers.js";
+import {hasGpp, CXX_STD, runProgram} from "./test-helpers.js";
 
 const RUNTIME_INCLUDE = path.resolve(__dirname, "../../src/runtime/include");
 
@@ -142,7 +142,7 @@ describe.skipIf(!hasGpp)("GVL globals in the debug table — g++ e2e", () => {
           `"${path.join(dir, "generated_debug.cpp")}" ${sources.join(" ")} 2>&1`,
         { encoding: "utf-8" },
       );
-      expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+      expect(runProgram(bin).trim()).toBe("ALL_OK");
     });
   }
 });

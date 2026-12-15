@@ -17,6 +17,16 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  - **Test infrastructure (branch `fix/test-program-timeouts`, not merged): every compiled test program runs under a hard
+    timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: on 2026-12-14
+    three item-124 test programs (`s21_124_globalfor`, `s21_124_fnfor`, `s21_124_memberresultfor`) kept looping after their
+    tests ended, 15–18 h at ~1.5 cores, and were stopped by hand. `tests/integration/test-helpers.ts` now has
+    `runProgram`/`runProgramRaw`/`runProgramMerged` (`spawnSync`, SIGKILL at the deadline, wrapped in coreutils
+    `timeout -k 1` so the program dies even if the runner is killed; the `timeout` binary is required for that last
+    guarantee). Every test that ran a compiled binary uses one of them (32 files, `2>&1` sites through
+    `runProgramMerged`, fault sites through `runProgramRaw`). `tests/integration/program-timeout.test.ts` compiles an endless
+    loop, checks it is killed at 500 ms and leaves no process. Left: the default deadlines (5 s for
+    `compileAndRunStandalone`, 10 s for `runE2ETestPipeline`) are unchanged, so a very slow target still trips them.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape

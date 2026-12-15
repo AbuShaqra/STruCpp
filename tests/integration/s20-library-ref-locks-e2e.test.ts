@@ -16,7 +16,7 @@ import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 const LIBRARY = `TYPE LST : STRUCT a : DINT; b : DINT; END_STRUCT END_TYPE
 FUNCTION_BLOCK LibBump
@@ -81,7 +81,7 @@ function hasTsan(dir: string): boolean {
     execSync(
       `g++ -fsanitize=thread "${probe}" -o "${path.join(dir, "tsan_probe")}" 2>&1`,
     );
-    execSync(`"${path.join(dir, "tsan_probe")}"`);
+    runProgram(path.join(dir, "tsan_probe"), { timeout: 120000 });
     return true;
   } catch {
     return false;
@@ -130,8 +130,7 @@ describe("S20 item 60: a library's references are always lock-capable", () => {
           `"${path.join(sub, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
         { encoding: "utf-8" },
       );
-      return execSync(`"${exe}" 2>&1`, {
-        encoding: "utf-8",
+      return runProgramMerged(exe, {
         timeout: 240000,
         env: {
           ...process.env,
