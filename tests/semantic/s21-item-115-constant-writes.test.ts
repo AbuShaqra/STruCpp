@@ -963,6 +963,98 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     );
   });
 
+  it("leaves the constant when the getter points outside it", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // The getter's own plain member is reached in the getter's scope
+    expect(
+      errors(
+        `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR x : INT; END_VAR METHOD m x := x + 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK D
+VAR s : S; END_VAR
+PROPERTY PK : POINTER TO S
+GET PK := ADR(THIS^.s); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT ic : D; END_VAR
+PROGRAM Main
+ic.PK^.sub.m();
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "Cannot call the CONSTANT function block instance 'ic.S.sub': a call changes its inputs, outputs and state",
+    ]);
+    // A getter that returns a pointer outside the instance leaves the
+    // constant: the call reaches a plain global
+    expect(
+      errors(
+        `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR x : INT; END_VAR METHOD m x := x + 1; END_METHOD END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR_OUTPUT s : S; END_VAR
+PROPERTY PK : POINTER TO S
+GET PK := gp; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gs : S; END_VAR
+VAR_GLOBAL gp : POINTER TO S := ADR(gs); END_VAR
+VAR_GLOBAL CONSTANT kc : C; END_VAR
+PROGRAM Main
+kc.PK^.sub.m();
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+    // A REF= into an external object is not a constant rebind
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR rc : REFERENCE TO INT; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := gp; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS B
+VAR CONSTANT kh : B := (rc := REF(y)); END_VAR
+VAR y : INT; END_VAR
+METHOD m
+THIS^.kh.PK^.rc REF= y;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gb : B; END_VAR
+VAR_GLOBAL gp : POINTER TO B := ADR(gb); END_VAR
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+    // Another instance's VAR_INPUT CONSTANT is how its input is set
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR_INPUT CONSTANT ki : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := ki;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR other : B; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^.other); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.ki := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR

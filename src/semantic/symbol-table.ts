@@ -688,6 +688,10 @@ function walkConstantPath(
     expanding?: Set<string>;
     /** The walk names the property's declared type: its members are read by type. */
     byType?: boolean;
+    /** Whether THIS is the enclosing block's own instance (a property may return another). */
+    ownInstance?: boolean;
+    /** The block whose getter is being read: its own scope is reachable too. */
+    getterOwner?: string;
   } = {},
 ): WalkedPath | undefined {
   if ((context.depth ?? 0) > 32) return undefined;
@@ -697,11 +701,17 @@ function walkConstantPath(
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   if (e.kind !== "VariableExpression") return undefined;
   const own = ownFb === undefined ? undefined : tables.getFBScope(ownFb);
+  const getterOwn =
+    context.getterOwner === undefined
+      ? undefined
+      : tables.getFBScope(context.getterOwner);
   const reachable = (container: Scope): boolean => {
     if (internals || !tables.isFBScope(container)) return true;
-    for (let s = own, d = 0; s !== undefined && d < 32; d++) {
-      if (s === container) return true;
-      s = s.baseScope;
+    for (const start of [own, getterOwn]) {
+      for (let s = start, d = 0; s !== undefined && d < 32; d++) {
+        if (s === container) return true;
+        s = s.baseScope;
+      }
     }
     return false;
   };
@@ -772,7 +782,7 @@ function walkConstantPath(
     if (root === undefined) return undefined;
     at = { scope: upper === "THIS" ? root : root.baseScope };
     path = `${upper}^`;
-    ownInstance = true;
+    ownInstance = context.ownInstance ?? true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
   } else {
     const sym = scope.lookupStorage(e.name);
@@ -887,7 +897,12 @@ function walkConstantPath(
         const walkOn = (
           synthetic: VariableExpression,
           target: FunctionBlockSymbol,
-          byType = false,
+          options: {
+            byType?: boolean;
+            /** The block whose scope the getter's body is read in. */
+            owner?: string;
+            ownInstance?: boolean;
+          } = {},
         ): WalkedPath | undefined => {
           const key = `${target.name.toUpperCase()}|${synthetic.name.toUpperCase()}${expressionSteps(
             synthetic,
@@ -918,7 +933,13 @@ function walkConstantPath(
                 ...(context.followPublic === true
                   ? { followPublic: true }
                   : {}),
-                ...(byType ? { byType: true } : {}),
+                ...(options.byType === true ? { byType: true } : {}),
+                ...(options.ownInstance !== undefined
+                  ? { ownInstance: options.ownInstance }
+                  : {}),
+                ...(options.owner !== undefined
+                  ? { getterOwner: options.owner }
+                  : {}),
               },
             );
           } finally {
@@ -941,6 +962,18 @@ function walkConstantPath(
           pointee?.scope === undefined
             ? undefined
             : tables.fbSymbolOfScope(pointee.scope);
+        /** Whether a candidate's getter may return the instance it runs on. */
+        const returnsSelf = candidates.some((candidate) => {
+          const chosen =
+            tables.propertyInChain(candidate, step.name, false) ?? found;
+          const value = propertyGetterValue(
+            chosen.property,
+            chosen.owner,
+            tables,
+            candidate,
+          );
+          return value === undefined || isSelfPointer(value);
+        });
         const declaredWalk =
           declaredOwner === undefined
             ? undefined
@@ -955,7 +988,7 @@ function walkConstantPath(
                 },
                 declaredOwner,
                 // The pointee's members are read as the declared type's
-                true,
+                { byType: true, ownInstance: returnsSelf },
               );
         /** The getter's own target walk, when it reaches the constant `name`. */
         const tracedHit = (
@@ -1016,6 +1049,8 @@ function walkConstantPath(
                     accessChain,
                   },
                   candidate,
+                  // The getter's body is read in its own block's scope
+                  { owner: chosen.owner.name },
                 );
                 if (hit === undefined) continue;
                 if (
@@ -1039,18 +1074,42 @@ function walkConstantPath(
           }
           return fallback;
         };
+        /** Whether the getter's value stays inside the instance the path reached. */
+        const valueInside = (): boolean =>
+          candidates.some((candidate) => {
+            const chosen =
+              tables.propertyInChain(candidate, step.name, false) ?? found;
+            const value = propertyGetterValue(
+              chosen.property,
+              chosen.owner,
+              tables,
+              candidate,
+            );
+            if (value === undefined) return true;
+            const root = pointerOperandOf(value) ?? value;
+            return (
+              root.kind === "VariableExpression" &&
+              (root.name.toUpperCase() === "THIS" ||
+                root.name.toUpperCase() === "SUPER")
+            );
+          });
         if (declaredWalk !== undefined) {
+          // A getter that returns a pointer outside the instance the path
+          // reached leaves the outer constant behind
+          const inside = valueInside();
           if (declaredWalk.constant === undefined) {
             // The declared type has no such constant: the static view
             // decides, and the walk ends where the property value does
             return {
               path:
-                declaredWalk.reference === true
+                inside && declaredWalk.reference === true
                   ? declaredWalk.path.replace(/^THIS\^/, path)
                   : path,
               end: declaredWalk.end,
-              constant,
-              ...(declaredWalk.reference === true ? { reference: true } : {}),
+              constant: inside ? constant : undefined,
+              ...(inside && declaredWalk.reference === true
+                ? { reference: true }
+                : {}),
             };
           }
           const hit = tracedHit(declaredWalk.constant.member.name);
@@ -1084,7 +1143,7 @@ function walkConstantPath(
             // Name the write by the path it was written as
             path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant: hit.constant ?? constant,
+            constant: hit.constant ?? (valueInside() ? constant : undefined),
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }

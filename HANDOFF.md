@@ -40,13 +40,14 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (22) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (23) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. Left: the
     outside form `f.PK^.kf` for a *write* is not followed (the write itself is refused as an internal access); a
     property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
-    GET's own value only (no declared-type answer when that value cannot be traced); a property returning a POINTER TO
+    GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
+    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a property returning a POINTER TO
     a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
     same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
     (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not
