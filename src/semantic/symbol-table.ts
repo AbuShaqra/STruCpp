@@ -377,19 +377,36 @@ function isSelfPointer(value: Expression | undefined): boolean {
 /**
  * The value a PROPERTY's GET returns (`PK := ADR(THIS^)`), its statements
  * read in order as the getter runs: a local keeps the value assigned before
- * its use, a property the GET names is followed in turn, and a RETURN leaves
+ * its use, a property the GET names is followed on the instance (`dynamic`
+ * is the type the getter runs on, an override included), and a RETURN leaves
  * with the value the path holds.
  */
 function propertyGetterValue(
   property: PropertyDeclaration | undefined,
   owner: FunctionBlockSymbol,
   tables: SymbolTables,
+  dynamic: FunctionBlockSymbol = owner,
   visited = new Set<string>(),
 ): Expression | undefined {
   if (property === undefined) return undefined;
   const key = `${owner.name.toUpperCase()}.${property.name.toUpperCase()}`;
   if (visited.has(key)) return undefined;
   visited.add(key);
+  try {
+    return getterValue(property, owner, tables, dynamic, visited);
+  } finally {
+    visited.delete(key);
+  }
+}
+
+/** propertyGetterValue's body, once its property is on the visited path. */
+function getterValue(
+  property: PropertyDeclaration,
+  owner: FunctionBlockSymbol,
+  tables: SymbolTables,
+  dynamic: FunctionBlockSymbol,
+  visited: Set<string>,
+): Expression | undefined {
   const body =
     property.getter !== undefined && property.getter.length > 0
       ? property.getter
@@ -401,6 +418,18 @@ function propertyGetterValue(
           )?.body;
   if (body === undefined) return undefined;
   const upper = property.name.toUpperCase();
+  // The accessor's own names hide a property of the same name
+  const accessor =
+    property.getterMethod === undefined
+      ? undefined
+      : owner.declaration.methods.find(
+          (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+        );
+  const locals = new Set(
+    [...(property.getterVarBlocks ?? []), ...(accessor?.varBlocks ?? [])]
+      .flatMap((b) => b.declarations)
+      .flatMap((d) => d.names.map((n) => n.toUpperCase())),
+  );
   /** The expression a value stands for now, a local's copy included. */
   const deref = (
     value: Expression,
@@ -427,13 +456,15 @@ function propertyGetterValue(
         current = held;
         continue;
       }
+      if (locals.has(name)) return current;
       // A property the GET names is the value its own GET returns
-      const named = tables.propertyInChain(owner, name);
+      const named = tables.propertyInChain(dynamic, name);
       if (named !== undefined) {
         return propertyGetterValue(
           named.property,
           named.owner,
           tables,
+          dynamic,
           visited,
         );
       }
@@ -696,10 +727,21 @@ function walkConstantPath(
         step.name,
       );
       const property = found?.property;
+      // A getter is virtual: on THIS/SUPER the instance is the enclosing block
+      const dynamicOwner =
+        ((upper === "THIS" || upper === "SUPER") && ownFb !== undefined
+          ? tables.lookupFunctionBlock(ownFb)
+          : tables.fbSymbolOfScope(container)) ?? found?.owner;
       const value =
         found !== undefined &&
+        dynamicOwner !== undefined &&
         (found.property.visibility === "PUBLIC" || reachable(container))
-          ? propertyGetterValue(found.property, found.owner, tables)
+          ? propertyGetterValue(
+              found.property,
+              found.owner,
+              tables,
+              dynamicOwner,
+            )
           : undefined;
       if (isSelfPointer(value)) {
         const rest = steps.slice(index + 2);

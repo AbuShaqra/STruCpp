@@ -364,6 +364,86 @@ END_GET`,
       ),
     ).toEqual([]);
   });
+
+  it("resolves a named property on the instance, an override included", () => {
+    // An override returning another pointer means the base GET no longer
+    // returns THIS
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := Q; END_GET
+END_PROPERTY
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+VAR other : B; END_VAR
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^.other); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+    // An override returning THIS makes it one again
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR p : POINTER TO B; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := Q; END_GET
+END_PROPERTY
+PROPERTY Q : POINTER TO B
+GET Q := p; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+PROPERTY Q : POINTER TO B
+GET Q := ADR(THIS^); END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+  });
+
+  it("resolves a repeated property reference every time", () => {
+    expect(
+      errors(
+        PROPERTY_SOURCE("GET PK := Q; PK := Q; END_GET", "THIS^.PK^.kf := 3;"),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A getter local of the name is the local, not the property
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR Q : POINTER TO FB; END_VAR
+PK := Q;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
 });
 
 describe("S21 item 115: a multi-level pointer to a constant member", () => {

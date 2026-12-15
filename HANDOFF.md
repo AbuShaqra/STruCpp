@@ -23,7 +23,8 @@ This file is the summary; that file is the detail.
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
     `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
     after any member/index/dereference before it, through a local the GET assigned before
-    that assignment (a copy keeps its value, a later assignment replaces it, a property the GET names is followed in turn,
+    that assignment (a copy keeps its value, a later assignment replaces it, a property the GET names is followed on the
+    instance — an override of it included — every reference resolved again, an accessor local of the name being that local,
     a RETURN before or after the property's assignment keeps the value that path leaves with, and an IF that always returns
     ends the GET), and continues
     after the dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. A
@@ -33,7 +34,7 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (9) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (11) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). Left: the property write's message
     names the member (`THIS^.KF`) without `PG^`; the outside form `f.PK^.kf` is not followed (only the own or base
     instance's scope is followed); an assignment inside a conditional branch is not modeled, so a local overwritten on every
