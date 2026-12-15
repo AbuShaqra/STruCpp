@@ -15,6 +15,7 @@ import type {
   FunctionBlockDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
+  PropertyDeclaration,
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
@@ -347,6 +348,42 @@ interface WalkedPath {
   reference?: boolean;
 }
 
+/** The pointer a PROPERTY's GET returns (`PG := ADR(THIS^)`): its operand. */
+function propertyGetterPointer(
+  property: PropertyDeclaration | undefined,
+  fb: FunctionBlockDeclaration | undefined,
+): Expression | undefined {
+  const body =
+    property?.getter !== undefined && property.getter.length > 0
+      ? property.getter
+      : property?.getterMethod === undefined
+        ? undefined
+        : fb?.methods.find(
+            (m) =>
+              m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+          )?.body;
+  if (body === undefined) return undefined;
+  let operand: Expression | undefined;
+  for (const stmt of body) {
+    if (stmt.kind !== "AssignmentStatement") continue;
+    const target = stmt.target;
+    if (
+      target.kind !== "VariableExpression" ||
+      target.name.toUpperCase() !== property!.name.toUpperCase()
+    ) {
+      continue;
+    }
+    let value = stmt.value;
+    while (value.kind === "ParenthesizedExpression") value = value.expression;
+    if (value.kind !== "FunctionCallExpression" || value.arguments.length !== 1)
+      continue;
+    if (!["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase()))
+      continue;
+    operand = value.arguments[0]!.value;
+  }
+  return operand;
+}
+
 /**
  * Walk the access path of `expr` (see constantMemberAt), recording the
  * first constant it passes (its root, or a member) unless a dereference
@@ -394,10 +431,17 @@ function walkConstantPath(
       type.referenceKind === "pointer_to" ||
       type.referenceKind === "ref_to"
     ) {
-      // A multi-level pointer is not followed
-      return type.referenceChain === undefined
-        ? { pointee: { ...type, referenceKind: "none", isReference: false } }
-        : {};
+      // A multi-level pointer keeps the remaining levels on its pointee
+      const levels = type.referenceChain ?? [type.referenceKind];
+      const rest = levels.slice(1);
+      const pointee: TypeReference = {
+        ...type,
+        isReference: rest[0] === "ref_to",
+        referenceKind: rest[0] ?? "none",
+      };
+      if (rest.length > 1) pointee.referenceChain = [...rest];
+      else delete pointee.referenceChain;
+      return { pointee };
     }
     if (type.arrayDimensions !== undefined) {
       if (type.elementTypeName === undefined) return {};
@@ -493,6 +537,55 @@ function walkConstantPath(
       continue;
     }
     const container = at.scope;
+    // `THIS^.PG^.kf`: a PROPERTY whose GET returns ADR(THIS^) is the own
+    // instance, so the dereference after it continues at that instance
+    if (
+      container !== undefined &&
+      index === 0 &&
+      steps[index + 1]?.kind === "dereference" &&
+      reachable(container)
+    ) {
+      const fb = tables.fbDeclarationOfScope(container);
+      const property = fb?.properties.find(
+        (p) => p.name.toUpperCase() === step.name.toUpperCase(),
+      );
+      const inner =
+        property?.visibility === "PUBLIC" || reachable(container)
+          ? propertyGetterPointer(property, fb)
+          : undefined;
+      const self =
+        inner?.kind === "VariableExpression" &&
+        (inner.name.toUpperCase() === "THIS" ||
+          inner.name.toUpperCase() === "SUPER") &&
+        (inner.accessChain === undefined ||
+          inner.accessChain.every((st) => st.kind === "dereference"));
+      if (self) {
+        const rest = steps.slice(index + 2);
+        const sub = walkConstantPath(
+          {
+            ...e,
+            subscripts: [],
+            fieldAccess: [],
+            accessChain: [...steps.slice(0, index), ...rest],
+          },
+          scope,
+          tables,
+          ownFb,
+          internals,
+          rebind,
+        );
+        if (sub?.constant !== undefined) {
+          const suffix = sub.path.startsWith(path)
+            ? sub.path.slice(path.length)
+            : "";
+          return {
+            path: `${path}.${property!.name.toUpperCase()}^${suffix}`,
+            end: sub.end,
+            constant: sub.constant,
+          };
+        }
+      }
+    }
     const member = container?.lookupMember(step.name);
     // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable
     const visible =
@@ -1109,6 +1202,14 @@ export class SymbolTables {
   /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
   isFBScope(scope: Scope): boolean {
     return [...this.fbScopes.values()].includes(scope);
+  }
+
+  /** The FUNCTION_BLOCK declaration whose own scope is `scope`, when it is one. */
+  fbDeclarationOfScope(scope: Scope): FunctionBlockDeclaration | undefined {
+    for (const [name, s] of this.fbScopes) {
+      if (s === scope) return this.lookupFunctionBlock(name)?.declaration;
+    }
+    return undefined;
   }
 
   /**

@@ -17,6 +17,20 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  - **Item 115 (branch `fix/s21-constant-writes`, not merged): constant writes item 96 does not see.** Four silent gaps.
+    (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
+    onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
+    `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
+    `ADR(THIS^)` (`ADR(SUPER^)` too; the GET is the lowered getter method) was not followed: `walkConstantPath` inlines
+    that pointer operand for a property directly on the instance and continues after the dereference; a GET returning any
+    other pointer keeps the write accepted. (c) A multi-level pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
+    at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
+    call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
+    the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (5) and
+    `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). Left: the property write's message
+    names the member (`THIS^.KF`) without `PG^`, and the outside form `f.PK^.kf` is not followed (only the own or base
+    instance's scope is followed).
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape

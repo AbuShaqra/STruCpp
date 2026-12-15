@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * S21 item 115: constant writes item 96 does not see. A library FB's
+ * `VAR CONSTANT` in a derived FB, a PROPERTY returning the own instance,
+ * a multi-level pointer to a constant member, and a method call on a
+ * constant array element (`THIS^.gs[1].kc(i := 3)`).
+ */
+import { describe, it, expect } from "vitest";
+import { compile, compileStlib } from "../../src/index.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
+
+const LIBRARY = (): StlibArchive =>
+  compileStlib(
+    [
+      {
+        source: `FUNCTION_BLOCK LB
+VAR CONSTANT lk : INT := 5; END_VAR
+END_FUNCTION_BLOCK`,
+        fileName: "lb.st",
+      },
+    ],
+    { name: "L", version: "1.0.0", namespace: "L" },
+  ).archive;
+
+const errors = (
+  source: string,
+  libraries: StlibArchive[] = [],
+  options: { strict?: boolean; dialect?: string; features?: string[] } = {},
+): string[] =>
+  compile(source, {
+    headerFileName: "generated.hpp",
+    libraries,
+    ...options,
+  }).errors.map((e) => e.message);
+
+const MAIN = `PROGRAM Main VAR f : FB; END_VAR
+f();
+END_PROGRAM`;
+
+describe("S21 item 115: a library FB's VAR CONSTANT in a derived FB", () => {
+  it("refuses a write, a SUPER^ write and an address; reads work", () => {
+    const messages = errors(
+      `FUNCTION_BLOCK FB EXTENDS LB
+VAR x : INT; p : ULINT; END_VAR
+x := lk;
+x := SUPER^.lk;
+lk := 1;
+SUPER^.lk := 2;
+p := ADR(SUPER^.lk);
+END_FUNCTION_BLOCK
+${MAIN}`,
+      [LIBRARY()],
+    );
+    expect(messages).toContain("Cannot assign to CONSTANT variable 'LK'");
+    expect(messages).toContain(
+      "Cannot assign to CONSTANT variable 'SUPER^.LK'",
+    );
+    expect(messages).toContain(
+      "ADR() cannot take the constant 'SUPER^.LK': a write through the address would change it",
+    );
+    expect(messages).toHaveLength(3);
+  });
+});
+
+describe("S21 item 115: a PROPERTY returning a pointer", () => {
+  const PROPERTY_SOURCE = (
+    getter: string,
+    body: string,
+  ): string => `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR v : INT; p : POINTER TO FB; END_VAR
+PROPERTY PK : POINTER TO FB
+${getter}
+END_PROPERTY
+METHOD m
+${body}
+END_METHOD
+END_FUNCTION_BLOCK
+${MAIN}`;
+
+  it("is followed to the own instance's constant", () => {
+    expect(
+      errors(
+        PROPERTY_SOURCE("GET PK := ADR(THIS^); END_GET", "THIS^.PK^.kf := 3;"),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    expect(
+      errors(
+        PROPERTY_SOURCE("GET PK := ADR(THIS^); END_GET", "THIS^.PK^.v := 3;"),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("is not followed when the GET returns another pointer", () => {
+    expect(
+      errors(
+        PROPERTY_SOURCE("GET PK := p; END_GET", "THIS^.PK^.kf := 3;"),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("S21 item 115: a multi-level pointer to a constant member", () => {
+  const MULTI = `FUNCTION_BLOCK G
+VAR CONSTANT kf : INT := 1; END_VAR
+VAR v : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS G
+VAR pg : POINTER TO G; pp : POINTER TO POINTER TO G; END_VAR
+METHOD m
+pg^.kf := 3;
+pp^^.kf := 4;
+pp^^.v := 5;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR
+d.m();
+END_PROGRAM`;
+
+  it("is followed to the constant member", () => {
+    expect(errors(MULTI)).toEqual([
+      "Cannot assign to CONSTANT variable 'PG^.KF'",
+      "Cannot assign to CONSTANT variable 'PP^^.KF'",
+    ]);
+  });
+});
+
+describe("S21 item 115: a call on an array element of a constant instance", () => {
+  const CALL = (flag: string): string => `FUNCTION_BLOCK CH
+METHOD kc
+VAR_INPUT i : INT; END_VAR
+i := i;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR${flag} gs : ARRAY[0..3] OF CH; END_VAR
+METHOD m
+THIS^.gs[1].kc(i := 3);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR
+f.m();
+END_PROGRAM`;
+
+  it("is checked through the index and the method name", () => {
+    expect(errors(CALL(" CONSTANT"), [], { features: ["self_caret"] })).toEqual(
+      [
+        "CONSTANT variable 'gs' must have an initializer",
+        "Cannot call the CONSTANT function block instance 'THIS^.GS[..]': a call changes its inputs, outputs and state",
+      ],
+    );
+    expect(errors(CALL(""), [], { features: ["self_caret"] })).toEqual([]);
+  });
+});
