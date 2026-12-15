@@ -350,7 +350,8 @@ interface WalkedPath {
 
 /**
  * The pointer a PROPERTY's GET returns (`PK := ADR(THIS^)`): its operand,
- * also through a local the GET assigns first (`t := ADR(THIS^); PK := t`).
+ * also through a local the GET assigned before it (`t := ADR(THIS^); PK := t`).
+ * The statements are read in order, as the getter runs.
  */
 function propertyGetterPointer(
   property: PropertyDeclaration | undefined,
@@ -366,7 +367,39 @@ function propertyGetterPointer(
               m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
           )?.body;
   if (body === undefined || property === undefined) return undefined;
+  const upper = property.name.toUpperCase();
+  /** The values assigned so far, by name; a local's value may name another. */
   const assigned = new Map<string, Expression>();
+  const pointerOperand = (
+    value: Expression,
+    seen: Set<string>,
+  ): Expression | undefined => {
+    let current = value;
+    while (current.kind === "ParenthesizedExpression") {
+      current = current.expression;
+    }
+    while (
+      current.kind === "VariableExpression" &&
+      current.fieldAccess.length === 0 &&
+      current.subscripts.length === 0 &&
+      !current.isDereference
+    ) {
+      const name = current.name.toUpperCase();
+      const assignedValue = assigned.get(name);
+      if (assignedValue === undefined || seen.has(name)) return undefined;
+      seen.add(name);
+      current = assignedValue;
+      while (current.kind === "ParenthesizedExpression") {
+        current = current.expression;
+      }
+    }
+    return current.kind === "FunctionCallExpression" &&
+      current.arguments.length === 1 &&
+      ["ADR", "REF", "REF_LINK"].includes(current.functionName.toUpperCase())
+      ? current.arguments[0]!.value
+      : undefined;
+  };
+  let pointer: Expression | undefined;
   for (const stmt of body) {
     if (stmt.kind !== "AssignmentStatement") continue;
     const target = stmt.target;
@@ -378,33 +411,11 @@ function propertyGetterPointer(
     ) {
       continue;
     }
-    assigned.set(target.name.toUpperCase(), stmt.value);
+    const name = target.name.toUpperCase();
+    if (name === upper) pointer = pointerOperand(stmt.value, new Set());
+    assigned.set(name, stmt.value);
   }
-  const upper = property.name.toUpperCase();
-  const seen = new Set<string>();
-  let value = assigned.get(upper);
-  while (value !== undefined) {
-    while (value.kind === "ParenthesizedExpression") value = value.expression;
-    if (
-      value.kind === "FunctionCallExpression" &&
-      value.arguments.length === 1 &&
-      ["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase())
-    ) {
-      return value.arguments[0]!.value;
-    }
-    if (
-      value.kind !== "VariableExpression" ||
-      value.fieldAccess.length > 0 ||
-      value.subscripts.length > 0 ||
-      value.isDereference ||
-      seen.has(value.name.toUpperCase())
-    ) {
-      return undefined;
-    }
-    seen.add(value.name.toUpperCase());
-    value = assigned.get(value.name.toUpperCase());
-  }
-  return undefined;
+  return pointer;
 }
 
 /**
