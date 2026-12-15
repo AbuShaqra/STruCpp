@@ -398,20 +398,6 @@ function isReferenceKind(kind: ReferenceKind): boolean {
   return kind === "ref_to" || kind === "reference_to";
 }
 
-/** The pointee type of a one-level POINTER TO or REFERENCE TO, else undefined. */
-function singlePointee(type: TypeReference): TypeReference | undefined {
-  const kind = type.referenceKind;
-  if (kind !== "pointer_to" && !isReferenceKind(kind)) return undefined;
-  if ((type.referenceChain ?? [kind]).length !== 1) return undefined;
-  const pointee: TypeReference = {
-    ...type,
-    isReference: false,
-    referenceKind: "none",
-  };
-  delete pointee.referenceChain;
-  return pointee;
-}
-
 /** Whether a value is the instance itself (`ADR(THIS^)`). */
 function isSelfPointer(value: Expression | undefined): boolean {
   const operand = pointerOperandOf(value);
@@ -648,8 +634,11 @@ function walkConstantPath(
     thisOwner?: FunctionBlockSymbol;
     /** The synthetic paths already expanded, so a getter returning itself ends. */
     expanded?: Set<string>;
+    /** How many getter values this walk is nested in; a bound ends a growing path. */
+    depth?: number;
   } = {},
 ): WalkedPath | undefined {
+  if ((context.depth ?? 0) > 32) return undefined;
   const expanded = context.expanded ?? new Set<string>();
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
@@ -861,12 +850,44 @@ function walkConstantPath(
               ownFb,
               internals,
               rebind,
-              { thisOwner: target, expanded },
+              { thisOwner: target, expanded, depth: (context.depth ?? 0) + 1 },
             )?.constant;
           } finally {
             expanded.delete(key);
           }
         };
+        // The call site sees the property's declared type: the returned
+        // pointer or reference is dereferenced, and its pointee's members
+        // resolve statically, whichever instance the GET returns
+        const declared = containerOf(found.property.type);
+        const pointee =
+          isReferenceKind(found.property.type.referenceKind) ||
+          found.property.type.referenceKind === "pointer_to"
+            ? declared.scope !== undefined
+              ? declared
+              : declared.pointee === undefined
+                ? undefined
+                : containerOf(declared.pointee)
+            : undefined;
+        const declaredOwner =
+          pointee?.scope === undefined
+            ? undefined
+            : tables.fbSymbolOfScope(pointee.scope);
+        const declaredHit =
+          declaredOwner === undefined
+            ? undefined
+            : walkOn(
+                {
+                  ...e,
+                  name: "THIS",
+                  subscripts: [],
+                  fieldAccess: [],
+                  isDereference: false,
+                  accessChain: [{ kind: "dereference" }, ...rest],
+                },
+                declaredOwner,
+              );
+        if (declaredHit === undefined) return { path, end: {}, constant };
         for (const candidate of candidates) {
           // The call is virtual too: the candidate's own override of the
           // property answers
@@ -889,7 +910,7 @@ function walkConstantPath(
           if (root !== undefined) {
             // A pointer's value is the target after a dereference; an
             // ADR/REF operand, or a REFERENCE TO's value, is the target
-            const fromRoot = expressionSteps(root);
+            const fromRoot = [...expressionSteps(root)];
             if (
               operand === undefined &&
               !isReferenceKind(declared.referenceKind)
@@ -906,45 +927,28 @@ function walkConstantPath(
               },
               candidate,
             );
-            if (hit !== undefined)
+            if (
+              hit !== undefined &&
+              hit.member.name.toUpperCase() ===
+                declaredHit.member.name.toUpperCase() &&
+              // A value that reads the same property again grows its path
+              // once per expansion; the property it read names the write
+              !hit.path.toUpperCase().includes(`.${step.name.toUpperCase()}`)
+            ) {
               return { path: hit.path, end: {}, constant: hit };
-          }
-          // The value cannot be traced (a call, assignments in branches): the
-          // declared type still proves the member is the class's constant
-          const pointee = singlePointee(declared);
-          const pointeeScope =
-            pointee === undefined ? undefined : containerOf(pointee).scope;
-          const base =
-            pointeeScope === undefined
-              ? undefined
-              : tables.fbSymbolOfScope(pointeeScope);
-          if (base === undefined) continue;
-          for (const target of tables.functionBlocksDerivingFrom(base.name)) {
-            const hit = walkOn(
-              {
-                ...e,
-                name: "THIS",
-                subscripts: [],
-                fieldAccess: [],
-                isDereference: false,
-                accessChain: [{ kind: "dereference" }, ...rest],
-              },
-              target,
-            );
-            if (hit !== undefined) {
-              // The getter's value is unknown: name the property that was read
-              const written = `${path}.${step.name}${explicit ? "^" : ""}`;
-              return {
-                path: hit.path.replace(/^THIS\^/, written),
-                end: {},
-                constant: {
-                  ...hit,
-                  path: hit.path.replace(/^THIS\^/, written),
-                },
-              };
             }
           }
         }
+        // The name the write reaches is the property it read
+        const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+        return {
+          path: declaredHit.path.replace(/^THIS\^/, written),
+          end: {},
+          constant: {
+            ...declaredHit,
+            path: declaredHit.path.replace(/^THIS\^/, written),
+          },
+        };
       }
     }
     const member = container?.lookupMember(step.name);

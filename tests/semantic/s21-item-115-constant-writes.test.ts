@@ -548,6 +548,72 @@ PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
   });
 
+  it("does not rewrite the parsed getter's access path", () => {
+    // A getter value with more than one step keeps its own steps: an extra
+    // dereference in the AST would make the generated getter fail g++
+    const source = `TYPE SC : STRUCT q : POINTER TO B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
+VAR v : INT; other : SC; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := THIS^.other.q; END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.v := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`;
+    const result = compile(source, {
+      headerFileName: "generated.hpp",
+      features: ["fb_property", "self_caret"],
+    });
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.cppCode).toContain("PK_result = this->OTHER.Q;");
+    expect(result.cppCode).not.toContain("iec_deref(this->OTHER.Q)");
+  });
+
+  it("ends a getter value whose path grows", () => {
+    // The getter returns a pointer member of the instance the property
+    // returns; the expansion must end, not grow without bound
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR other : POINTER TO B; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := THIS^.PK^.other; END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    // A REFERENCE TO property read through another reference grows the same way
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR b2 : B; END_VAR
+PROPERTY A : REFERENCE TO B
+GET A REF= THIS^.A.B2; END_GET
+END_PROPERTY
+PROPERTY PK : REFERENCE TO B
+GET PK REF= THIS^.A.B2; END_GET
+END_PROPERTY
+METHOD m
+THIS^.PK.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.B2.KF'"]);
+  });
+
   it("follows a REFERENCE TO property", () => {
     const REF = (body: string): string => `FUNCTION_BLOCK FB
 VAR CONSTANT kf : INT := 5; END_VAR
@@ -626,35 +692,37 @@ PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
   });
 
-  it("follows a pointer to a derived block's shadowing constant", () => {
-    // B's kf is plain; only the derived block's shadow is a constant
-    expect(
-      errors(
-        `FUNCTION_BLOCK B
+  it("resolves a property's members on its declared type", () => {
+    const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR
-PROPERTY PK : POINTER TO B
-GET PK := mk(); END_GET
-END_PROPERTY
-END_FUNCTION_BLOCK
-VAR_GLOBAL g : B; END_VAR
-FUNCTION mk : POINTER TO B
-mk := ADR(g);
-END_FUNCTION
-FUNCTION_BLOCK D EXTENDS B
-VAR CONSTANT kf : INT := 9; END_VAR
-VAR p : POINTER TO B; END_VAR
 PROPERTY PK : POINTER TO B
 GET PK := ADR(THIS^); END_GET
 END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR CONSTANT kf : INT := 9; END_VAR
+VAR p : POINTER TO D; END_VAR
+PROPERTY PD : POINTER TO D
+GET PD := ADR(THIS^); END_GET
+END_PROPERTY
 METHOD m
-THIS^.p^.PK^.kf := 3;
+${use}
 END_METHOD
 END_FUNCTION_BLOCK
-PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
-        [],
-        { features: ["fb_property", "self_caret"] },
-      ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.P^.PK^.KF'"]);
+PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`;
+    // Through a POINTER TO B the write is B::kf (plain), as the generated
+    // C++ shows: D's shadowing constant is not reached
+    expect(
+      errors(SOURCE("THIS^.p^.PK^.kf := 3;"), [], {
+        features: ["fb_property", "self_caret"],
+      }),
+    ).toEqual([]);
+    // A property declared on D returns a D, whose kf is the constant
+    expect(
+      errors(SOURCE("THIS^.p^.PD^.kf := 3;"), [], {
+        features: ["fb_property", "self_caret"],
+      }),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
   });
 
   it("resolves a chain of properties in linear time", () => {

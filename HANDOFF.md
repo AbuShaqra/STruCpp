@@ -22,30 +22,29 @@ This file is the summary; that file is the detail.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
     onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
-    `ADR(THIS^)` was not followed: `walkConstantPath` follows a PROPERTY's value to what it reaches — on THIS/SUPER's own
-    instance its override, on a by-value object its declared type, on a pointer or REFERENCE TO every block deriving from
-    the declared type — and refuses a write through any of them that reaches a constant member; a GET returning a pointer
-    to an object without a constant member (a STRUCT field) keeps the write accepted. It follows a REFERENCE TO property
+    `ADR(THIS^)` was not followed: `walkConstantPath` dereferences the property's declared type and resolves the
+    members after it statically, as the generated C++ does (`get_PK()->KF` on the declared pointee), whatever instance
+    the GET returns; a derived block's shadowing `VAR CONSTANT` is therefore not reached through a base-typed property
+    (a POINTER TO D property does reach it). A GET returning a pointer to an object without a constant member (a STRUCT
+    field) keeps the write accepted. It follows a REFERENCE TO property
     with or without a `^` (a `GET P REF= THIS^` is read as an assignment), reads the GET's statements in order: a copy
     keeps its value, a later assignment replaces it, every reference resolves again (a memo keeps a chain linear), the
     accessor's own names hide a property of the name, a RETURN before or after the property's assignment keeps the value
-    that path leaves with, and an IF that always returns ends the GET. A getter that returns itself, or a pair that
-    returns each other, ends on a set of expanded paths instead of overflowing the stack. A getter's THIS is the
-    candidate instance, not the enclosing block. When the value cannot be traced (a call, an assignment inside a branch,
-    an unassigned local), the declared type decides: every block deriving from a POINTER TO / REFERENCE TO's pointee,
-    the property's own override on each candidate. A
+    that path leaves with, and an IF that always returns ends the GET. The GET's value is then traced only to name the
+    write: the traced target when it reaches the same member (`P^.KF`), else the property path (`THIS^.PK^.KF`); a getter
+    value that reads the same property again ends within 32 nested expansions and falls back to the property path. A
+    getter's THIS is the candidate instance, not the enclosing block. A
     property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
     included, as the code generator resolves it). (c) A multi-level
     pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (17) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (19) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). Left: the outside form `f.PK^.kf`
-    is not followed (only the own or base instance's scope is followed); a message from the declared type names the
-    property path (`THIS^.PK^.KF`) where a traced value names its target (`THIS^.KF`); a multi-level reference whose
-    value is untraced has no fallback. Decision (review, 2026-12-15): a POINTER TO a base may hold a derived block, so
-    a derived block's shadowing `VAR CONSTANT` is a possible write and is refused.
+    is not followed (only the own or base instance's scope is followed); a property returning a POINTER TO a library FB
+    is not followed either, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the same
+    gap, pre-existing); a multi-level reference returned by a property has no fallback walk.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape
