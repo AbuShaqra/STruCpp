@@ -69,7 +69,7 @@ describe("S21 item 115: a PROPERTY returning a pointer", () => {
     body: string,
   ): string => `FUNCTION_BLOCK FB
 VAR CONSTANT kf : INT := 5; END_VAR
-VAR v : INT; p : POINTER TO FB; END_VAR
+VAR v : INT; p : POINTER TO FB; b : BOOL; END_VAR
 PROPERTY PK : POINTER TO FB
 ${getter}
 END_PROPERTY
@@ -160,6 +160,79 @@ PROGRAM Main VAR f : FB; END_VAR f.m(); END_PROGRAM`,
 VAR t : POINTER TO FB; END_VAR
 t := ADR(THIS^);
 PK := t;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+  });
+
+  it("is not followed when the GET may return another pointer", () => {
+    // A member of the name hides a base property
+    expect(
+      errors(
+        `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO B
+GET PK := ADR(THIS^); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+VAR PK : POINTER TO ST; s : ST; END_VAR
+METHOD m
+PK := ADR(s);
+THIS^.PK^.kf := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+    // A copied local keeps the value it had at the copy
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR a : POINTER TO FB; b : POINTER TO FB; END_VAR
+a := p;
+b := a;
+a := ADR(THIS^);
+PK := b;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("stays followed when a RETURN can leave the GET holding THIS", () => {
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+PK := ADR(THIS^);
+RETURN;
+PK := p;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+PK := ADR(THIS^);
+IF b THEN RETURN; END_IF
+PK := p;
 END_GET`,
           "THIS^.PK^.kf := 3;",
         ),

@@ -16,6 +16,7 @@ import type {
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  Statement,
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
@@ -368,39 +369,77 @@ function propertyGetterPointer(
           )?.body;
   if (body === undefined || property === undefined) return undefined;
   const upper = property.name.toUpperCase();
-  /** The values assigned so far, by name; a local's value may name another. */
-  const assigned = new Map<string, Expression>();
-  const pointerOperand = (
+  /** The expression a value stands for now, a local's copy included. */
+  const deref = (
     value: Expression,
     seen: Set<string>,
   ): Expression | undefined => {
     let current = value;
-    while (current.kind === "ParenthesizedExpression") {
-      current = current.expression;
-    }
-    while (
-      current.kind === "VariableExpression" &&
-      current.fieldAccess.length === 0 &&
-      current.subscripts.length === 0 &&
-      !current.isDereference
-    ) {
-      const name = current.name.toUpperCase();
-      const assignedValue = assigned.get(name);
-      if (assignedValue === undefined || seen.has(name)) return undefined;
-      seen.add(name);
-      current = assignedValue;
+    for (let depth = 0; depth < 32; depth++) {
       while (current.kind === "ParenthesizedExpression") {
         current = current.expression;
       }
+      if (
+        current.kind !== "VariableExpression" ||
+        current.fieldAccess.length > 0 ||
+        current.subscripts.length > 0 ||
+        current.isDereference
+      ) {
+        return current;
+      }
+      const name = current.name.toUpperCase();
+      const held = assigned.get(name);
+      if (held === undefined || seen.has(name)) return undefined;
+      seen.add(name);
+      current = held;
     }
-    return current.kind === "FunctionCallExpression" &&
-      current.arguments.length === 1 &&
-      ["ADR", "REF", "REF_LINK"].includes(current.functionName.toUpperCase())
-      ? current.arguments[0]!.value
-      : undefined;
+    return undefined;
   };
+  const pointerOperand = (
+    resolved: Expression | undefined,
+  ): Expression | undefined =>
+    resolved !== undefined &&
+    resolved.kind === "FunctionCallExpression" &&
+    resolved.arguments.length === 1 &&
+    ["ADR", "REF", "REF_LINK"].includes(resolved.functionName.toUpperCase())
+      ? resolved.arguments[0]!.value
+      : undefined;
+  /** A RETURN inside a conditional branch may end the GET before a later assignment. */
+  const hasReturn = (statements: readonly Statement[] | undefined): boolean =>
+    (statements ?? []).some((stmt) => {
+      if (stmt.kind === "ReturnStatement") return true;
+      const nested = stmt as {
+        thenStatements?: Statement[];
+        elsifClauses?: { statements: Statement[] }[];
+        elseStatements?: Statement[];
+        body?: Statement[];
+        statements?: Statement[];
+        cases?: { statements: Statement[] }[];
+      };
+      return (
+        hasReturn(nested.thenStatements) ||
+        (nested.elsifClauses ?? []).some((c) => hasReturn(c.statements)) ||
+        hasReturn(nested.elseStatements) ||
+        hasReturn(nested.body) ||
+        hasReturn(nested.statements) ||
+        (nested.cases ?? []).some((c) => hasReturn(c.statements))
+      );
+    });
+  const assigned = new Map<string, Expression>();
   let pointer: Expression | undefined;
+  let conditionalReturn = false;
   for (const stmt of body) {
+    if (stmt.kind === "ReturnStatement") break;
+    if (
+      stmt.kind === "IfStatement" ||
+      stmt.kind === "CaseStatement" ||
+      stmt.kind === "ForStatement" ||
+      stmt.kind === "WhileStatement" ||
+      stmt.kind === "RepeatStatement"
+    ) {
+      if (hasReturn([stmt])) conditionalReturn = true;
+      continue;
+    }
     if (stmt.kind !== "AssignmentStatement") continue;
     const target = stmt.target;
     if (target.kind !== "VariableExpression") continue;
@@ -411,9 +450,10 @@ function propertyGetterPointer(
     ) {
       continue;
     }
+    const value = deref(stmt.value, new Set());
     const name = target.name.toUpperCase();
-    if (name === upper) pointer = pointerOperand(stmt.value, new Set());
-    assigned.set(name, stmt.value);
+    if (name === upper && !conditionalReturn) pointer = pointerOperand(value);
+    if (value !== undefined) assigned.set(name, value);
   }
   return pointer;
 }
@@ -1249,7 +1289,7 @@ export class SymbolTables {
     return undefined;
   }
 
-  /** Property `name` on `fb` or a base, and the block declaring it. */
+  /** Property `name` on `fb` or a base, and the block declaring it; a member of the name hides it. */
   propertyInChain(
     fb: FunctionBlockSymbol | undefined,
     name: string,
@@ -1259,6 +1299,15 @@ export class SymbolTables {
     let current = fb;
     while (current !== undefined && !seen.has(current.name.toUpperCase())) {
       seen.add(current.name.toUpperCase());
+      if (
+        current.declaration.varBlocks.some((b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+        )
+      ) {
+        return undefined;
+      }
       const property = current.declaration.properties.find(
         (p) => p.name.toUpperCase() === upper,
       );
