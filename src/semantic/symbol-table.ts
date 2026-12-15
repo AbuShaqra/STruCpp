@@ -16,6 +16,7 @@ import type {
   MethodDeclaration,
   ProgramDeclaration,
   PropertyDeclaration,
+  ReferenceKind,
   Statement,
   TypeDeclaration,
   TypeReference,
@@ -392,6 +393,25 @@ function pointerOperandOf(
     : undefined;
 }
 
+/** Whether a type's reference kind is a REFERENCE TO (aliasing the object). */
+function isReferenceKind(kind: ReferenceKind): boolean {
+  return kind === "ref_to" || kind === "reference_to";
+}
+
+/** The pointee type of a one-level POINTER TO or REFERENCE TO, else undefined. */
+function singlePointee(type: TypeReference): TypeReference | undefined {
+  const kind = type.referenceKind;
+  if (kind !== "pointer_to" && !isReferenceKind(kind)) return undefined;
+  if ((type.referenceChain ?? [kind]).length !== 1) return undefined;
+  const pointee: TypeReference = {
+    ...type,
+    isReference: false,
+    referenceKind: "none",
+  };
+  delete pointee.referenceChain;
+  return pointee;
+}
+
 /** Whether a value is the instance itself (`ADR(THIS^)`). */
 function isSelfPointer(value: Expression | undefined): boolean {
   const operand = pointerOperandOf(value);
@@ -582,7 +602,13 @@ function getterValue(
       if (alwaysReturns(stmt)) break;
       continue;
     }
-    if (stmt.kind !== "AssignmentStatement") continue;
+    // A REF= binds the accessor's reference as an assignment sets a local
+    if (
+      stmt.kind !== "AssignmentStatement" &&
+      stmt.kind !== "RefAssignStatement"
+    ) {
+      continue;
+    }
     const target = stmt.target;
     if (target.kind !== "VariableExpression") continue;
     if (
@@ -592,7 +618,9 @@ function getterValue(
     ) {
       continue;
     }
-    const assignedValue = deref(stmt.value, new Set());
+    const source =
+      stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
+    const assignedValue = deref(source, new Set());
     const name = target.name.toUpperCase();
     if (name === upper) value = assignedValue;
     if (assignedValue !== undefined) assigned.set(name, assignedValue);
@@ -615,7 +643,14 @@ function walkConstantPath(
   ownFb: string | undefined,
   internals: boolean,
   rebind = false,
+  context: {
+    /** The block THIS names, when a getter's value is walked on its instance. */
+    thisOwner?: FunctionBlockSymbol;
+    /** The synthetic paths already expanded, so a getter returning itself ends. */
+    expanded?: Set<string>;
+  } = {},
 ): WalkedPath | undefined {
+  const expanded = context.expanded ?? new Set<string>();
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   if (e.kind !== "VariableExpression") return undefined;
@@ -688,8 +723,12 @@ function walkConstantPath(
   let viaPointer = false;
   const upper = e.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
-    if (own === undefined) return undefined;
-    at = { scope: upper === "THIS" ? own : own.baseScope };
+    const root =
+      context.thisOwner === undefined
+        ? own
+        : tables.getFBScope(context.thisOwner.name);
+    if (root === undefined) return undefined;
+    at = { scope: upper === "THIS" ? root : root.baseScope };
     path = `${upper}^`;
     ownInstance = true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
@@ -764,16 +803,20 @@ function walkConstantPath(
     const container = at.scope;
     // `THIS^.PG^.kf`: a PROPERTY whose GET returns ADR(THIS^) is the
     // instance the path has reached, so the dereference after it continues
-    // there (also after a member, an index or a dereference before it)
-    if (
-      container !== undefined &&
-      steps[index + 1]?.kind === "dereference" &&
-      reachable(container)
-    ) {
+    // there (also after a member, an index or a dereference before it); a
+    // REFERENCE TO property names it without a dereference
+    const next = steps[index + 1];
+    if (container !== undefined && reachable(container)) {
       const staticOwner = tables.fbSymbolOfScope(container);
       const found = tables.propertyInChain(staticOwner, step.name);
+      const explicit = next?.kind === "dereference";
+      const implicit =
+        !explicit &&
+        found !== undefined &&
+        isReferenceKind(found.property.type.referenceKind);
       if (
         found !== undefined &&
+        (explicit || implicit) &&
         (found.property.visibility === "PUBLIC" || reachable(container))
       ) {
         // A getter is virtual: on THIS/SUPER's own instance the enclosing
@@ -791,52 +834,115 @@ function walkConstantPath(
               : viaPointer
                 ? tables.functionBlocksDerivingFrom(staticOwner.name)
                 : [staticOwner];
-        const rest = steps.slice(index + 2);
+        const rest = steps.slice(index + (explicit ? 2 : 1));
+        /** A getter value's path walked once, with THIS on `target`. */
+        const walkOn = (
+          synthetic: VariableExpression,
+          target: FunctionBlockSymbol,
+        ): WalkedPath["constant"] | undefined => {
+          const key = `${target.name.toUpperCase()}|${synthetic.name.toUpperCase()}${expressionSteps(
+            synthetic,
+          )
+            .map((s) =>
+              s.kind === "field"
+                ? `.${s.name.toUpperCase()}`
+                : s.kind === "dereference"
+                  ? "^"
+                  : "[..]",
+            )
+            .join("")}`;
+          if (expanded.has(key)) return undefined;
+          expanded.add(key);
+          try {
+            return walkConstantPath(
+              synthetic,
+              scope,
+              tables,
+              ownFb,
+              internals,
+              rebind,
+              { thisOwner: target, expanded },
+            )?.constant;
+          } finally {
+            expanded.delete(key);
+          }
+        };
         for (const candidate of candidates) {
           // The call is virtual too: the candidate's own override of the
           // property answers
           const chosen =
             tables.propertyInChain(candidate, step.name, false) ?? found;
+          const declared = chosen.property.type;
           const value = propertyGetterValue(
             chosen.property,
             chosen.owner,
             tables,
             candidate,
           );
-          if (value === undefined) continue;
           const operand = pointerOperandOf(value);
-          const synthetic: VariableExpression | undefined =
+          const root =
             operand?.kind === "VariableExpression"
-              ? {
-                  ...operand,
-                  subscripts: [],
-                  fieldAccess: [],
-                  accessChain: [...expressionSteps(operand), ...rest],
-                }
-              : value.kind === "VariableExpression"
-                ? {
-                    ...value,
-                    subscripts: [],
-                    fieldAccess: [],
-                    isDereference: false,
-                    accessChain: [
-                      ...expressionSteps(value),
-                      { kind: "dereference" },
-                      ...rest,
-                    ],
-                  }
+              ? operand
+              : value?.kind === "VariableExpression"
+                ? value
                 : undefined;
-          if (synthetic === undefined) continue;
-          const sub = walkConstantPath(
-            synthetic,
-            scope,
-            tables,
-            ownFb,
-            internals,
-            rebind,
-          );
-          if (sub?.constant !== undefined) {
-            return { path: sub.path, end: sub.end, constant: sub.constant };
+          if (root !== undefined) {
+            // A pointer's value is the target after a dereference; an
+            // ADR/REF operand, or a REFERENCE TO's value, is the target
+            const fromRoot = expressionSteps(root);
+            if (
+              operand === undefined &&
+              !isReferenceKind(declared.referenceKind)
+            ) {
+              fromRoot.push({ kind: "dereference" });
+            }
+            const hit = walkOn(
+              {
+                ...root,
+                subscripts: [],
+                fieldAccess: [],
+                isDereference: false,
+                accessChain: [...fromRoot, ...rest],
+              },
+              candidate,
+            );
+            if (hit !== undefined)
+              return { path: hit.path, end: {}, constant: hit };
+          }
+          // The value cannot be traced (a call, assignments in branches): the
+          // declared type still proves the member is the class's constant
+          const pointee = singlePointee(declared);
+          const pointeeScope =
+            pointee === undefined ? undefined : containerOf(pointee).scope;
+          const base =
+            pointeeScope === undefined
+              ? undefined
+              : tables.fbSymbolOfScope(pointeeScope);
+          if (base === undefined) continue;
+          for (const target of tables.functionBlocksDerivingFrom(base.name)) {
+            const hit = walkOn(
+              {
+                ...e,
+                name: "THIS",
+                subscripts: [],
+                fieldAccess: [],
+                isDereference: false,
+                accessChain: [{ kind: "dereference" }, ...rest],
+              },
+              target,
+            );
+            if (hit !== undefined) {
+              // The getter's value is unknown: name the property that was read
+              const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+              return {
+                path: hit.path.replace(/^THIS\^/, written),
+                end: {},
+                constant: {
+                  ...hit,
+                  path: hit.path.replace(/^THIS\^/, written),
+                },
+              };
+            }
           }
         }
       }
