@@ -4878,19 +4878,18 @@ export class TypeChecker {
               const name = (currentType as ElementaryType).name;
               const lastStep =
                 step === expr.accessChain[expr.accessChain.length - 1];
-              // CHAR/WCHAR keep their own store rule (adaptDereferencedCharStore)
-              if (
-                lastStep &&
-                ["CHAR", "WCHAR"].includes(
-                  canonicalElementaryName(this.aliasBase(name)),
-                )
-              ) {
+              const charLike = ["CHAR", "WCHAR"].includes(
+                canonicalElementaryName(this.aliasBase(name)),
+              );
+              // A CHAR/WCHAR store keeps its own rule (adaptDereferencedCharStore)
+              if (lastStep && charLike && this.writeTargets.has(expr)) {
                 currentType = undefined;
               } else {
                 currentTypeName = name;
                 // A last-step elementary pointee is what typedPointee counted
                 if (
                   lastStep &&
+                  !charLike &&
                   ELEMENTARY_TYPES[this.aliasBase(name)] !== undefined
                 ) {
                   const frame =
@@ -4962,12 +4961,18 @@ export class TypeChecker {
                 )
               )
             ) {
-              currentTypeName = reached.name;
+              const element = (
+                reached.elementTypeName ?? reached.name
+              ).toUpperCase();
+              currentTypeName =
+                reached.arrayDimensions !== undefined
+                  ? `__INLINE_ARRAY_${element}`
+                  : reached.name;
               currentType =
                 reached.arrayDimensions !== undefined
                   ? ({
                       typeKind: "elementary",
-                      name: reached.name,
+                      name: `__INLINE_ARRAY_${element}`,
                       sizeBits: 0,
                     } as ElementaryType)
                   : this.resolveNamedType(reached.name);

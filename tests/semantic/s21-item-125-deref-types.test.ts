@@ -117,7 +117,7 @@ describe("S21 item 125: a whole ARRAY through a pointer", () => {
 const NESTED = (body: string): string => `PROGRAM Main
 VAR ri : REF_TO INT; rr : REF_TO REF_TO INT; rlt : REF_TO LTIME;
   rrlt : REF_TO REF_TO LTIME; rc : REF_TO CHAR; rrc : REF_TO REF_TO CHAR;
-  k : INT; END_VAR
+  k : INT; s : STRING; b : BOOL; END_VAR
 ${body}
 END_PROGRAM`;
 
@@ -155,12 +155,32 @@ describe("S21 item 125: a nested reference follows the single-level rules", () =
       nested("rc^ := 65;", { strict: true }),
     );
   });
+
+  it("still checks nested CHAR uses outside a store", () => {
+    const diagnostics = nested(
+      "k := LEN(rrc^^);\nk := rrc^^ + 1;\ns := rrc^^;",
+    ).join("\n");
+    expect(diagnostics).toContain(
+      "Argument 'IN' of 'LEN' expects ANY_STRING, got CHAR",
+    );
+    expect(diagnostics).toContain("Operator '+' does not apply to CHAR");
+    expect(diagnostics).toContain("Cannot assign CHAR to STRING");
+  });
 });
 
 describe("S21 item 125: a pointer alias of an inline ARRAY", () => {
   const ALIAS = (
     body: string,
   ): string => `TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+TYPE AA : ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : INT
+VAR_INPUT a : AA; END_VAR
+F := a[0];
+END_FUNCTION
+FUNCTION G : INT
+VAR_INPUT a : ANY; END_VAR
+G := 0;
+END_FUNCTION
 PROGRAM Main
 VAR pa : PA; ar : ARRAY[0..1] OF REAL; ai : ARRAY[0..1] OF INT; x : INT; END_VAR
 ${body}
@@ -181,6 +201,13 @@ END_PROGRAM`;
     );
     expect(alias("x := pa^;").join()).toContain(
       "Cannot assign an array to a single value",
+    );
+  });
+
+  it("passes the whole ARRAY on, and refuses it as ANY", () => {
+    expect(alias("x := F(pa^);")).toEqual([]);
+    expect(alias("x := G(pa^);").join()).toContain(
+      "is of type ARRAY OF INT: an ANY input takes an elementary value here",
     );
   });
 });
