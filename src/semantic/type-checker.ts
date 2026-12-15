@@ -4888,34 +4888,92 @@ export class TypeChecker {
             const last = step === expr.accessChain[expr.accessChain.length - 1];
             const declared = (symbol.declaration as VarDeclaration | undefined)
               ?.type;
-            const directPointee =
-              !last &&
-              index === 0 &&
-              declared !== undefined &&
-              (declared.referenceKind === "pointer_to" ||
-                declared.referenceKind === "ref_to") &&
-              (declared.referenceChain?.length ?? 1) === 1 &&
-              declared.arrayDimensions === undefined &&
-              ELEMENTARY_TYPES[this.aliasBase(declared.name)] === undefined
-                ? this.aliasBase(declared.name)
+            // The declaration's full shape after this step: the whole ARRAY,
+            // a nested REFERENCE TO (`rr^^`) or a further pointer level
+            const nextStep = expr.accessChain[index + 1];
+            const reached =
+              !this.untypedDereferences &&
+              (last || nextStep?.kind === "dereference") &&
+              declared !== undefined
+                ? resolveAccessType(
+                    declared,
+                    {
+                      ...expr,
+                      accessChain: expr.accessChain.slice(0, index + 1),
+                    },
+                    this.accessLookup,
+                  )
                 : undefined;
-            // `h.ps^`: the previous field's own POINTER TO target
-            const memberPointee =
-              index > 0 && expr.accessChain[index - 1]!.kind === "field"
-                ? fieldPointee
-                : undefined;
-            currentTypeName =
-              (last
-                ? (this.pointerAliasTarget(currentTypeName) ??
-                  (index === 0
-                    ? this.typedPointee(symbol.declaration)
-                    : undefined))
-                : (directPointee ?? memberPointee)) ??
-              this.reachedPointee(symbol, expr, index, last);
-            currentType =
-              currentTypeName !== undefined
-                ? this.resolveNamedType(currentTypeName)
-                : undefined;
+            if (
+              reached !== undefined &&
+              reached.referenceKind === "ref_to" &&
+              !last
+            ) {
+              currentTypeName = reached.name;
+              currentType = this.referenceShapeType({
+                base: reached.name,
+                chain: reached.referenceChain ?? [reached.referenceKind],
+              });
+            } else if (
+              reached !== undefined &&
+              (reached.referenceKind ?? "none") === "none" &&
+              !(
+                last &&
+                reached.arrayDimensions === undefined &&
+                ["CHAR", "WCHAR"].includes(
+                  canonicalElementaryName(this.aliasBase(reached.name)),
+                )
+              )
+            ) {
+              currentTypeName = reached.name;
+              currentType =
+                reached.arrayDimensions !== undefined
+                  ? ({
+                      typeKind: "elementary",
+                      name: reached.name,
+                      sizeBits: 0,
+                    } as ElementaryType)
+                  : this.resolveNamedType(reached.name);
+              // A last-step elementary pointee is what typedPointee counted
+              if (
+                last &&
+                reached.arrayDimensions === undefined &&
+                ELEMENTARY_TYPES[this.aliasBase(reached.name)] !== undefined
+              ) {
+                const frame =
+                  this.dereferenceFrames[this.dereferenceFrames.length - 1];
+                if (frame !== undefined) frame.typed++;
+              }
+            } else {
+              const directPointee =
+                !last &&
+                index === 0 &&
+                declared !== undefined &&
+                (declared.referenceKind === "pointer_to" ||
+                  declared.referenceKind === "ref_to") &&
+                (declared.referenceChain?.length ?? 1) === 1 &&
+                declared.arrayDimensions === undefined &&
+                ELEMENTARY_TYPES[this.aliasBase(declared.name)] === undefined
+                  ? this.aliasBase(declared.name)
+                  : undefined;
+              // `h.ps^`: the previous field's own POINTER TO target
+              const memberPointee =
+                index > 0 && expr.accessChain[index - 1]!.kind === "field"
+                  ? fieldPointee
+                  : undefined;
+              currentTypeName =
+                (last
+                  ? (this.pointerAliasTarget(currentTypeName) ??
+                    (index === 0
+                      ? this.typedPointee(symbol.declaration)
+                      : undefined))
+                  : (directPointee ?? memberPointee)) ??
+                this.reachedPointee(symbol, expr, index, last);
+              currentType =
+                currentTypeName !== undefined
+                  ? this.resolveNamedType(currentTypeName)
+                  : undefined;
+            }
           }
         }
       }
@@ -20765,14 +20823,28 @@ export class TypeChecker {
     const expected = this.bindingShapeOf(target);
     if (expected?.kind !== "array" || expected.dims === undefined) return false;
     let arg: AccessType | undefined;
+    // A whole ARRAY a pointer or reference reaches must be the target's type
+    let throughDereference = false;
     if (value.kind === "FunctionCallExpression") {
       arg = this.arrayCallResult(value, scope);
+    } else if (
+      value.kind === "VariableExpression" &&
+      (value.isDereference ||
+        value.accessChain?.some((st) => st.kind === "dereference") === true)
+    ) {
+      // The whole ARRAY a pointer or reference reaches (`r := pa^`)
+      throughDereference = true;
+      const sym = scope.lookup(value.name);
+      const declared =
+        sym?.kind === "variable" || sym?.kind === "constant"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      arg =
+        declared !== undefined && value.accessChain !== undefined
+          ? resolveAccessType(declared, value, this.accessLookup)
+          : undefined;
     } else {
-      if (value.kind !== "VariableExpression" || value.isDereference)
-        return false;
-      if (value.accessChain?.some((st) => st.kind === "dereference") === true) {
-        return false;
-      }
+      if (value.kind !== "VariableExpression") return false;
       arg = this.accessedType(value, scope);
     }
     if (arg === undefined) return false;
@@ -20799,6 +20871,7 @@ export class TypeChecker {
     // into LREAL) passes, as for a scalar
     if (
       dims &&
+      !throughDereference &&
       this.strict &&
       actual.chain.length === 0 &&
       expected.chain.length === 0 &&
@@ -20806,7 +20879,7 @@ export class TypeChecker {
     ) {
       return false;
     }
-    let error = !dims || this.strict;
+    let error = !dims || this.strict || (throughDereference && !same);
     if (!error) {
       const t = ELEMENTARY_TYPES[tBase];
       const v = ELEMENTARY_TYPES[vBase];
@@ -20835,19 +20908,35 @@ export class TypeChecker {
           );
           return true;
         }
-        // Elements of other STRUCT, FB, pointer or alias types: left as before.
+        // Elements of other STRUCT, FB, pointer or alias types: left as before,
+        // but a whole ARRAY through a pointer must be the target's own type
+        if (throughDereference) {
+          const span = value.sourceSpan;
+          this.addError(
+            `Cannot store ${describe(actual)} in ${
+              input === undefined
+                ? `a variable of type ${describe(expected)}`
+                : `input '${input}' of type ${describe(expected)}`
+            }`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return true;
+        }
         return false;
       }
       // As an element stored on its own: a widening (INT into DINT) and one
       // C++ storage (WORD, UINT) pass, a narrowing warns
-      if (_isAssignable(t, v)) return false;
+      if (!error && _isAssignable(t, v)) return false;
       if (
+        !error &&
         INTEGER_STORAGE[tBase] !== undefined &&
         INTEGER_STORAGE[tBase] === INTEGER_STORAGE[vBase]
       ) {
         return false;
       }
-      error = !isNarrowingConversion(tBase, vBase);
+      error = error || !isNarrowingConversion(tBase, vBase);
     }
     const into =
       input === undefined
