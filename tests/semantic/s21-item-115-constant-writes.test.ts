@@ -73,6 +73,9 @@ VAR v : INT; p : POINTER TO FB; b : BOOL; END_VAR
 PROPERTY PK : POINTER TO FB
 ${getter}
 END_PROPERTY
+PROPERTY Q : POINTER TO FB
+GET Q := ADR(THIS^); END_GET
+END_PROPERTY
 METHOD m
 ${body}
 END_METHOD
@@ -225,6 +228,38 @@ END_GET`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([]);
+    // A local assigned a property that returns the instance keeps it
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR u : POINTER TO FB; END_VAR
+u := ADR(THIS^);
+u := Q;
+PK := u;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // An unassigned local replaces the earlier value with nothing
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+VAR u : POINTER TO FB; t : POINTER TO FB; END_VAR
+u := ADR(THIS^);
+u := t;
+PK := u;
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
   });
 
   it("follows a same-block property over a member of the name", () => {
@@ -246,18 +281,21 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
-    // A VAR_TEMP is no instance member: the base property is followed
+    // A VAR_TEMP of the name is a member here: its pointer is written, not the constant
     expect(
       errors(
-        `FUNCTION_BLOCK B
+        `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK B
 VAR CONSTANT kf : INT := 5; END_VAR
 PROPERTY PK : POINTER TO B
 GET PK := ADR(THIS^); END_GET
 END_PROPERTY
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB EXTENDS B
-VAR_TEMP PK : INT; END_VAR
+VAR_TEMP PK : POINTER TO ST; END_VAR
+VAR s : ST; END_VAR
 METHOD m
+PK := ADR(s);
 THIS^.PK^.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
@@ -265,7 +303,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual([]);
   });
 
   it("stays followed when a RETURN can leave the GET holding THIS", () => {
@@ -311,6 +349,20 @@ END_GET`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // An assignment after a GET that always returns is not reached
+    expect(
+      errors(
+        PROPERTY_SOURCE(
+          `GET
+IF TRUE THEN RETURN; END_IF
+PK := ADR(THIS^);
+END_GET`,
+          "THIS^.PK^.kf := 3;",
+        ),
+        [],
+        { features: ["fb_property", "self_caret"] },
+      ),
+    ).toEqual([]);
   });
 });
 

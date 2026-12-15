@@ -23,11 +23,12 @@ This file is the summary; that file is the detail.
     `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
     `ADR(THIS^)` was not followed: `walkConstantPath` inlines that pointer operand for a property on the instance or a base,
     after any member/index/dereference before it, through a local the GET assigned before
-    that assignment (a copy keeps its value, a later assignment replaces it, and a RETURN, before or after the property's
-    assignment, keeps the value that path leaves with), and continues
+    that assignment (a copy keeps its value, a later assignment replaces it, a property the GET names is followed in turn,
+    a RETURN before or after the property's assignment keeps the value that path leaves with, and an IF that always returns
+    ends the GET), and continues
     after the dereference; a GET returning another pointer (such as `ADR(THIS^.member)`) keeps the write accepted. A
-    property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP or
-    VAR_EXTERNAL is no instance member). (c) A multi-level
+    property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
+    included, as the code generator resolves it). (c) A multi-level
     pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before

@@ -349,30 +349,62 @@ interface WalkedPath {
   reference?: boolean;
 }
 
-/**
- * The pointer a PROPERTY's GET returns (`PK := ADR(THIS^)`): its operand,
- * also through a local the GET assigned before it (`t := ADR(THIS^); PK := t`).
- * The statements are read in order, as the getter runs.
- */
-function propertyGetterPointer(
-  property: PropertyDeclaration | undefined,
-  fb: FunctionBlockDeclaration | undefined,
+/** The ADR/REF/REF_LINK operand a value is, when it is one. */
+function pointerOperandOf(
+  value: Expression | undefined,
 ): Expression | undefined {
+  return value !== undefined &&
+    value.kind === "FunctionCallExpression" &&
+    value.arguments.length === 1 &&
+    ["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase())
+    ? value.arguments[0]!.value
+    : undefined;
+}
+
+/** Whether a value is the instance itself (`ADR(THIS^)`). */
+function isSelfPointer(value: Expression | undefined): boolean {
+  const operand = pointerOperandOf(value);
+  return (
+    operand?.kind === "VariableExpression" &&
+    operand.name.toUpperCase() === "THIS" &&
+    operand.fieldAccess.length === 0 &&
+    operand.subscripts.length === 0 &&
+    (operand.accessChain === undefined ||
+      operand.accessChain.every((st) => st.kind === "dereference"))
+  );
+}
+
+/**
+ * The value a PROPERTY's GET returns (`PK := ADR(THIS^)`), its statements
+ * read in order as the getter runs: a local keeps the value assigned before
+ * its use, a property the GET names is followed in turn, and a RETURN leaves
+ * with the value the path holds.
+ */
+function propertyGetterValue(
+  property: PropertyDeclaration | undefined,
+  owner: FunctionBlockSymbol,
+  tables: SymbolTables,
+  visited = new Set<string>(),
+): Expression | undefined {
+  if (property === undefined) return undefined;
+  const key = `${owner.name.toUpperCase()}.${property.name.toUpperCase()}`;
+  if (visited.has(key)) return undefined;
+  visited.add(key);
   const body =
-    property?.getter !== undefined && property.getter.length > 0
+    property.getter !== undefined && property.getter.length > 0
       ? property.getter
-      : property?.getterMethod === undefined
+      : property.getterMethod === undefined
         ? undefined
-        : fb?.methods.find(
+        : owner.declaration.methods.find(
             (m) =>
               m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
           )?.body;
-  if (body === undefined || property === undefined) return undefined;
+  if (body === undefined) return undefined;
   const upper = property.name.toUpperCase();
   /** The expression a value stands for now, a local's copy included. */
   const deref = (
     value: Expression,
-    seen: Set<string>,
+    guard: Set<string>,
   ): Expression | undefined => {
     let current = value;
     for (let depth = 0; depth < 32; depth++) {
@@ -389,21 +421,26 @@ function propertyGetterPointer(
       }
       const name = current.name.toUpperCase();
       const held = assigned.get(name);
-      if (held === undefined || seen.has(name)) return undefined;
-      seen.add(name);
-      current = held;
+      if (held !== undefined) {
+        if (guard.has(name)) return undefined;
+        guard.add(name);
+        current = held;
+        continue;
+      }
+      // A property the GET names is the value its own GET returns
+      const named = tables.propertyInChain(owner, name);
+      if (named !== undefined) {
+        return propertyGetterValue(
+          named.property,
+          named.owner,
+          tables,
+          visited,
+        );
+      }
+      return current;
     }
     return undefined;
   };
-  const pointerOperand = (
-    resolved: Expression | undefined,
-  ): Expression | undefined =>
-    resolved !== undefined &&
-    resolved.kind === "FunctionCallExpression" &&
-    resolved.arguments.length === 1 &&
-    ["ADR", "REF", "REF_LINK"].includes(resolved.functionName.toUpperCase())
-      ? resolved.arguments[0]!.value
-      : undefined;
   /** A RETURN inside a conditional branch may end the GET before a later assignment. */
   const hasReturn = (statements: readonly Statement[] | undefined): boolean =>
     (statements ?? []).some((stmt) => {
@@ -425,9 +462,34 @@ function propertyGetterPointer(
         (nested.cases ?? []).some((c) => hasReturn(c.statements))
       );
     });
+  const blockAlwaysReturns = (
+    statements: readonly Statement[] | undefined,
+  ): boolean => (statements ?? []).some((stmt) => alwaysReturns(stmt));
+  /** Whether a statement always leaves the GET (a constant-true IF, or every branch). */
+  const alwaysReturns = (stmt: Statement): boolean => {
+    if (stmt.kind === "ReturnStatement") return true;
+    if (stmt.kind !== "IfStatement") return false;
+    const condition = stmt.condition;
+    const constantTrue =
+      condition.kind === "LiteralExpression" &&
+      condition.literalType === "BOOL" &&
+      condition.value === true;
+    const thenReturns = blockAlwaysReturns(stmt.thenStatements);
+    const elsifReturns = (stmt.elsifClauses ?? []).every((c) =>
+      blockAlwaysReturns(c.statements),
+    );
+    const elseReturns =
+      stmt.elseStatements !== undefined &&
+      stmt.elseStatements.length > 0 &&
+      blockAlwaysReturns(stmt.elseStatements);
+    return (
+      (constantTrue && thenReturns) ||
+      (thenReturns && elsifReturns && elseReturns)
+    );
+  };
   const assigned = new Map<string, Expression>();
   /** The straight-line value of the property, and one a RETURN path leaves with. */
-  let pointer: Expression | undefined;
+  let value: Expression | undefined;
   let returnedThis: Expression | undefined;
   for (const stmt of body) {
     if (stmt.kind === "ReturnStatement") break;
@@ -441,11 +503,12 @@ function propertyGetterPointer(
       // A RETURN in a branch leaves with the value the property has then
       if (
         hasReturn([stmt]) &&
-        pointer !== undefined &&
+        isSelfPointer(value) &&
         returnedThis === undefined
       ) {
-        returnedThis = pointer;
+        returnedThis = value;
       }
+      if (alwaysReturns(stmt)) break;
       continue;
     }
     if (stmt.kind !== "AssignmentStatement") continue;
@@ -458,13 +521,13 @@ function propertyGetterPointer(
     ) {
       continue;
     }
-    const value = deref(stmt.value, new Set());
+    const assignedValue = deref(stmt.value, new Set());
     const name = target.name.toUpperCase();
-    if (name === upper) pointer = pointerOperand(value);
-    if (value !== undefined) assigned.set(name, value);
+    if (name === upper) value = assignedValue;
+    if (assignedValue !== undefined) assigned.set(name, assignedValue);
     else assigned.delete(name);
   }
-  return returnedThis ?? pointer;
+  return returnedThis ?? value;
 }
 
 /**
@@ -633,19 +696,12 @@ function walkConstantPath(
         step.name,
       );
       const property = found?.property;
-      const inner =
+      const value =
         found !== undefined &&
         (found.property.visibility === "PUBLIC" || reachable(container))
-          ? propertyGetterPointer(found.property, found.owner.declaration)
+          ? propertyGetterValue(found.property, found.owner, tables)
           : undefined;
-      const self =
-        inner?.kind === "VariableExpression" &&
-        inner.name.toUpperCase() === "THIS" &&
-        inner.fieldAccess.length === 0 &&
-        inner.subscripts.length === 0 &&
-        (inner.accessChain === undefined ||
-          inner.accessChain.every((st) => st.kind === "dereference"));
-      if (self) {
+      if (isSelfPointer(value)) {
         const rest = steps.slice(index + 2);
         const sub = walkConstantPath(
           {
@@ -1315,13 +1371,10 @@ export class SymbolTables {
       );
       if (property !== undefined) return { property, owner: current };
       if (
-        current.declaration.varBlocks.some(
-          (b) =>
-            b.blockType !== "VAR_TEMP" &&
-            b.blockType !== "VAR_EXTERNAL" &&
-            b.declarations.some((d) =>
-              d.names.some((n) => n.toUpperCase() === upper),
-            ),
+        current.declaration.varBlocks.some((b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
         )
       ) {
         return undefined;
