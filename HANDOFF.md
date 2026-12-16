@@ -55,7 +55,9 @@ This file is the summary; that file is the detail.
     GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
     an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a `REF=` that
     rebinds a constant instance's `REF_TO` member (`gb.m REF= gi`) is not reported (constantReboundAt accepts only a
-    source REFERENCE TO), pre-existing; a property returning a POINTER TO
+    source REFERENCE TO), pre-existing; a call through a reference member behind a property (`gb.PK^.r.m()`) is
+    refused conservatively (the generated C++ also lacks the reference deref there, `.M()` on
+    `IEC_REFERENCE_TO`, so accepting it needs a codegen change first); a property returning a POINTER TO
     a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
     same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
     (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not
