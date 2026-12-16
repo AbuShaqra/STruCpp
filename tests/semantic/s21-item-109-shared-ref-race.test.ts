@@ -122,6 +122,86 @@ END_CONFIGURATION
     expect(aliased[1]).toContain("REF_LINK of the reference 'rg'");
   });
 
+  it("handles a reference member of an alias type and a field through it", () => {
+    const aliasedMember = raceWarnings(
+      `TYPE R : REFERENCE TO DINT; END_TYPE
+TYPE SR : STRUCT r : R; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR s : SR; q : ULINT; END_VAR
+s.r REF= g;
+q := ADR(s.r);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+    );
+    // The address warns; the REF= that binds the reference does not
+    expect(aliasedMember).toHaveLength(1);
+    expect(aliasedMember[0]).toMatch(
+      /^ADR of the reference 's\.[rR]', which may be bound to a shared global/,
+    );
+    const nested = raceWarnings(`TYPE RD : STRUCT x : DINT; END_STRUCT END_TYPE
+TYPE SR : STRUCT r : REFERENCE TO RD; END_STRUCT END_TYPE
+FUNCTION FW : DINT
+VAR_INPUT v : ANY; END_VAR
+FW := 0;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL gd : RD; END_VAR
+VAR s : SR; q : ULINT; n : DINT; END_VAR
+s.r REF= gd;
+q := ADR(s.r.x);
+q := REF_LINK(s.r.x);
+n := FW(s.r.x);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : RD; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(nested).toHaveLength(3);
+    expect(nested[0]).toMatch(
+      /^ADR of the reference 's\.r', which may be bound to a shared global/,
+    );
+    expect(nested[1]).toMatch(/^REF_LINK of the reference 's\.r'/);
+    expect(nested[2]).toMatch(
+      /^The address passed to ANY input 'v' of the reference 's\.r'/,
+    );
+    // A REFERENCE TO an FB or interface behind an alias does not warn
+    expect(
+      raceWarnings(`FUNCTION_BLOCK FB2 VAR x : DINT; END_VAR END_FUNCTION_BLOCK
+TYPE RFB : REFERENCE TO FB2; END_TYPE
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR rg : REFERENCE TO DINT; rf : RFB; f : FB2; q : ULINT; END_VAR
+rg REF= g;
+rf REF= f;
+q := ADR(rf);
+q := REF_LINK(rf);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`),
+    ).toEqual([]);
+  });
+
   it("reports through analyze() what a build reports", () => {
     const result = analyze(SOURCE(2, "q := ADR(rg); n := FW(rg);")) as {
       warnings?: Array<{ message: string }>;

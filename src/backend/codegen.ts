@@ -12397,6 +12397,40 @@ export class CodeGenerator {
       operand.kind === "VariableExpression"
     ) {
       const split = this.sharedMemberReference(operand);
+      if (split !== undefined) {
+        if (split.rest.length > 0) {
+          // A field through a member reference (`s.r.x`): the same unlocked
+          // storage; a shared-global root keeps its own warning below
+          const root = operand.name.toUpperCase();
+          if (
+            !this.programExternals.has(root) &&
+            (what === "ADR" ||
+              what === "REF" ||
+              what === "REF_LINK" ||
+              what.startsWith("The address passed to ANY input")) &&
+            this.tasksMayRace() &&
+            !serialized
+          ) {
+            const prefix = split.prefix;
+            const fields =
+              prefix.fieldAccess.length > 0
+                ? prefix.fieldAccess
+                : (prefix.accessChain ?? []).flatMap((st) =>
+                    st.kind === "field" ? [st.name] : [],
+                  );
+            const written = [prefix.name, ...fields].join(".");
+            this.codegenWarnings.push({
+              message:
+                `${what} of the reference '${written}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using that global at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          }
+        }
+      }
       if (split !== undefined && split.rest.length === 0) {
         if (this.tasksMayRace() && !serialized) {
           const root = operand.name.toUpperCase();
@@ -12644,10 +12678,9 @@ export class CodeGenerator {
       return false;
     }
     const type = this.currentScopeVarTypes.get(upper);
-    return (
-      type === undefined ||
-      (!this.isFBType(type) && !this.isInterfaceType(type))
-    );
+    if (type === undefined) return true;
+    const target = this.referenceToAliasBase(type) ?? type;
+    return !this.isFBType(target) && !this.isInterfaceType(target);
   }
 
   /**
@@ -12839,12 +12872,16 @@ export class CodeGenerator {
       const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
       const reached = resolveAccessType(root, prefix, this.storeLookup);
       if (reached === undefined) return undefined;
-      if ((reached.referenceKind ?? "none") === "none") continue;
+      const reachedKind = reached.referenceKind ?? "none";
+      const aliasedReference = this.isReferenceToAliasName(reached.name);
+      if (reachedKind === "none" && !aliasedReference) continue;
+      const reachedTarget =
+        this.referenceToAliasBase(reached.name) ?? reached.name;
       if (
-        reached.referenceKind !== "reference_to" ||
+        (reachedKind !== "reference_to" && !aliasedReference) ||
         (reached.referenceChain?.length ?? 1) !== 1 ||
-        this.isFBType(reached.name) ||
-        this.isInterfaceType(reached.name)
+        this.isFBType(reachedTarget) ||
+        this.isInterfaceType(reachedTarget)
       ) {
         // Inside a target: reached under that target's lock, as it was
         if (split !== undefined) break;

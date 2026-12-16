@@ -21,14 +21,16 @@ This file is the summary; that file is the detail.
   - **Item 109 (branch `fix/s21-shared-ref-race`, in progress): a REFERENCE TO a shared global gets no race warning.**
     With `rg REF= g` (`g` a CONFIGURATION global read by two tasks), `ADR(rg)` and an ANY argument `FW(rg)` take the
     unlocked storage with no warning, while `ADR(g)` and `FW(g)` warn. The shared-global warnings in `codegen.ts`
-    (`addressedOperandBody`) keyed on `programExternals` by the operand's own name; `isLockedSharedReference` now also
-    knows a REFERENCE TO through a TYPE alias and a member reference (`s.r`, `THIS.r`) that may be bound into a shared
-    global (`programExternals` / `unitBindsSharedGlobals`). Fixed: `addressedOperandBody` warns for `ADR`, `REF`,
-    `REF_LINK` and an ANY argument of such a reference (`ADR of the reference 'rg', which may be bound to a shared
-    global: ...`), the ANY caller passes the ANY wording, and `isSharedGlobalRaceWarning` lets the warning through
-    `analyze()` as a build reports it. Tests: 5 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left:
-    `unitBindsSharedGlobals` is unit-wide, so a local reference bound only to a local variable is warned when another
-    reference of the unit binds a shared global (the "may be bound" wording is conservative).
+    (`addressedOperandBody`) keyed on `programExternals` by the operand's own name. Fixed: `addressedOperandBody` warns
+    for `ADR`, `REF`, `REF_LINK` and an ANY argument of a `REFERENCE TO` that may be bound into a shared global — a
+    local (`rg`), one through a TYPE alias, a member reference (`s.r`, `THIS.r`, also a member typed as a reference
+    alias, and a field through it `s.r.x`, found by `sharedMemberReference`) — (`ADR of the reference 'rg', which may be
+    bound to a shared global: ...`); a reference to an FB or interface, an alias of one included, is excluded; the ANY
+    caller passes the ANY wording; and `isSharedGlobalRaceWarning` lets the warning through `analyze()` as a build
+    reports it. Tests: 6 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
+    unit-wide, so a local reference bound only to a local variable is warned when another reference of the unit binds a
+    shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a TYPE alias of REFERENCE TO is
+    refused by the checker ("an ANY input takes an elementary value here"), pre-existing (`type-checker.ts:9209`).
   - **Item 108 merged (#478, `cf64bf6c`): a bare library enum value fails g++.** A library
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
