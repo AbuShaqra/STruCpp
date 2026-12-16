@@ -1785,6 +1785,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   typographic marks, so a test that parses its text sets `LC_ALL=C` (`runtime-signatures.test.ts`). libstdc++ 15 also
   checks `std::array` indexes itself in builds without `-O`: there `-DSTRUCPP_NO_BOUNDS_CHECK` still aborts on a bad
   index unless the build also gets `-D_GLIBCXX_NO_ASSERTIONS`, as `array-index-fault-e2e` now passes.
+- **A gate piped to `tail` hides its verdict** (2026-12-16). `... | tail -60` reports the tail process's exit
+  status, and the captured output held only the coverage table: a killed or failing run read as `exit 0` with no
+  test counts. Redirect the whole run to a log (`> /tmp/gate.log 2>&1`) and read the summary and status there.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
