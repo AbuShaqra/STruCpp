@@ -24044,7 +24044,7 @@ export class TypeChecker {
             type: declared,
             inOut: p.isInOut === true,
             lengthUnrecorded: true,
-            fromLibrary: fn.parameterShapes !== true,
+            fromLibrary: fn.stringLengthsRecorded !== true,
           };
         }
         return param;
@@ -24125,7 +24125,9 @@ export class TypeChecker {
               type,
               inOut,
               position: position - 1,
-              fromLibrary: true,
+              fromLibrary:
+                base.stringLengthsRecorded !== true &&
+                base.inOutLengthsRecovered !== true,
             },
           });
         }
@@ -28105,6 +28107,8 @@ export class TypeChecker {
           ? binding.get(arg)?.input
           : boundInput(inputs, arg, i);
       if (!input) return;
+      // An ANY input's argument is checked by inferAnyArgument
+      if (input.type.name.toUpperCase() === ANY_TYPE_NAME) return;
       const refKind = input.type.referenceKind;
       if (refKind !== undefined && refKind !== "none") return;
       if (
