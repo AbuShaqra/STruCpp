@@ -179,4 +179,63 @@ FUNCTION_BLOCK Derived EXTENDS Base VAR_INPUT y : INT; END_VAR END_FUNCTION_BLOC
 PROGRAM Main VAR d : Derived; s : STRING; END_VAR s := 'x'; d(s, 1); END_PROGRAM`),
     ).toEqual([]);
   });
+
+  it("binds a library FB and the enum, REFERENCE TO and VAR_IN_OUT checks", () => {
+    const lb = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LB
+VAR_INPUT a : STRING; c : BOOL; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "lb.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const withLb = (call: string): string[] =>
+      compile(
+        `PROGRAM Main VAR lb : LB; s : STRING; END_VAR
+s := 'x';
+${call}
+END_PROGRAM`,
+        { headerFileName: "generated.hpp", libraries: [lb] },
+      ).errors.map((e) => e.message);
+    expect(withLb("lb(c := TRUE, s);")).toEqual([]);
+    expect(withLb("lb(c := TRUE, 5);")).toEqual([
+      "Cannot assign INT to STRING",
+    ]);
+    const enums = (call: string): string[] =>
+      errors(`TYPE E : (A0, B0); END_TYPE
+FUNCTION F : INT
+VAR_INPUT e : E; c : BOOL; END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main VAR x : INT; y : INT; END_VAR
+${call}
+END_PROGRAM`);
+    expect(enums("y := F(c := TRUE, B0);")).toEqual([]);
+    expect(enums("y := F(c := TRUE, x);")).toEqual([
+      "Cannot assign INT to parameter 'E' of type E",
+    ]);
+    expect(
+      errors(`FUNCTION F : INT
+VAR_INPUT r : REFERENCE TO INT; c : BOOL; END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main VAR y : INT; END_VAR
+y := F(c := TRUE, 5);
+END_PROGRAM`),
+    ).toEqual([
+      "REFERENCE TO input 'r' needs a variable to refer to, not an expression",
+    ]);
+    expect(
+      errors(`FUNCTION_BLOCK B
+VAR_IN_OUT io : INT; END_VAR
+VAR_INPUT c : BOOL; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main VAR fb : B; x : INT; END_VAR
+fb(c := TRUE, x);
+END_PROGRAM`),
+    ).toEqual([]);
+  });
 });

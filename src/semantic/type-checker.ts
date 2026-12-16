@@ -632,6 +632,18 @@ function bindCallArguments(
   return bound;
 }
 
+/** The input an argument binds, from the codegen-matching binding when given. */
+function boundArgumentInput(
+  inputs: readonly CallInput[],
+  arg: Argument,
+  index: number,
+  binding?: Map<Argument, CallParameter>,
+): CallInput | undefined {
+  return binding !== undefined
+    ? binding.get(arg)?.input
+    : boundInput(inputs, arg, index);
+}
+
 /** The input a call argument binds: by its name, or by its position. */
 function boundInput(
   inputs: readonly CallInput[],
@@ -9354,39 +9366,38 @@ export class TypeChecker {
     const inputs =
       this.callInputs(expr, scope) ??
       this.dottedMethodInputs(expr.functionName, scope);
+    const binding = this.argumentBinding(expr, scope);
     this.adaptCharArguments(
       inputs ?? this.anyCallInputs(expr, scope),
       expr.arguments,
+      binding,
     );
-    this.validateInterfaceArguments(inputs, expr.arguments);
+    this.validateInterfaceArguments(inputs, expr.arguments, binding);
     const pointerInputs =
       inputs ?? this.pointerInputsOfLibraryCall(expr, scope);
-    this.markPointerZeroArguments(pointerInputs, expr.arguments);
+    this.markPointerZeroArguments(pointerInputs, expr.arguments, binding);
     this.refuseIntegerPointerArguments(
       pointerInputs,
       expr.arguments,
       scope,
-      this.argumentBinding(expr, scope),
+      binding,
     );
-    this.refuseInstanceArguments(
-      pointerInputs,
-      expr.arguments,
-      scope,
-      this.argumentBinding(expr, scope),
-    );
+    this.refuseInstanceArguments(pointerInputs, expr.arguments, scope, binding);
     // A library FUNCTION's STRUCT inputs too
     this.validateStructArguments(
       inputs ?? this.argumentInputs(expr, scope),
       expr.arguments,
+      binding,
     );
-    this.validateEnumArguments(inputs, expr.arguments);
-    this.validateReferenceToArguments(inputs, expr.arguments, scope);
+    this.validateEnumArguments(inputs, expr.arguments, binding);
+    this.validateReferenceToArguments(inputs, expr.arguments, scope, binding);
     this.validateInOutArguments(
       inputs ?? this.stringInOutInputs(expr, scope),
       expr.arguments,
       scope,
       this.isFBInstanceCall(expr, scope),
       expr,
+      binding,
     );
     if (inputs === undefined) this.refuseLibraryArrayInOuts(expr, scope);
     {
@@ -18882,15 +18893,12 @@ export class TypeChecker {
   private validateEnumArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
       const refKind = input.type.referenceKind;
       if (refKind !== undefined && refKind !== "none") return;
@@ -18925,15 +18933,12 @@ export class TypeChecker {
   private validateStructArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       const valueType = arg.value.resolvedType;
       if (!input || !valueType) return;
       const refKind = input.type.referenceKind;
@@ -18987,15 +18992,12 @@ export class TypeChecker {
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
     scope: Scope,
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
       // A value, not a variable, for a REFERENCE TO ARRAY: nothing to refer to
       if (
@@ -19278,6 +19280,7 @@ export class TypeChecker {
     scope: Scope,
     fbCall: boolean,
     call: { sourceSpan: SourceSpan },
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (inputs?.some((p) => p.inOut || p.pointerInOutOnly === true) !== true) {
       return;
@@ -19285,11 +19288,7 @@ export class TypeChecker {
     const userArgs = stripEnEno([...args]);
     const bound = new Set<string>();
     userArgs.forEach((arg, i) => {
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
       bound.add(input.name.toUpperCase());
       if (input.pointerInOutOnly === true && !arg.isOutput) {
@@ -20250,6 +20249,7 @@ export class TypeChecker {
   ): void {
     const name = expr.functionName.toUpperCase();
     const args = stripEnEno(expr.arguments);
+    const binding = this.argumentBinding(expr, scope);
     if (
       (name === "ADR" || name === "REF_LINK") &&
       !this.findUserFunction(name) &&
@@ -20275,11 +20275,7 @@ export class TypeChecker {
     if (!inputs) return;
     args.forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (input?.type.referenceKind !== "reference_to") return;
       this.refuseBitMember(
         arg.value,
@@ -20362,16 +20358,13 @@ export class TypeChecker {
   private adaptCharArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     // `F(NOT 16#00F0)` into a WORD input: NOT takes the input's type
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut || input.type.arrayDimensions !== undefined) {
         return;
       }
@@ -20379,11 +20372,7 @@ export class TypeChecker {
     });
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut || input.type.arrayDimensions !== undefined) {
         return;
       }
@@ -22080,15 +22069,12 @@ export class TypeChecker {
   private validateInterfaceArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut || !this.isInterfaceDeclType(input.type)) {
         return;
       }
@@ -23095,15 +23081,12 @@ export class TypeChecker {
   private markPointerZeroArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
       if (
         referenceShapeOf(input.type)?.chain[0] !== "pointer_to" &&
@@ -24078,19 +24061,22 @@ export class TypeChecker {
     fbTypeName: string | undefined,
   ): CallParameter[] | undefined {
     if (fbTypeName === undefined) return undefined;
-    const chain: FunctionBlockSymbol[] = [];
+    // The source FBs of the extends chain, base first (as codegen walks the AST)
+    const chain: FunctionBlockDeclaration[] = [];
     let current: string | undefined = fbTypeName.toUpperCase();
     while (current !== undefined && chain.length < 32) {
       const owner: string = current;
-      const fb = this.symbolTables.lookupFunctionBlock(owner);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === owner,
+      );
       if (fb === undefined) break;
       chain.unshift(fb);
-      current = this.symbolTables.lookupFunctionBlockBase(fb)?.name.toUpperCase();
+      current = fb.extends?.toUpperCase();
     }
     let position = 0;
     const params: CallParameter[] = [];
     for (const fb of chain) {
-      for (const block of fb.declaration.varBlocks) {
+      for (const block of fb.varBlocks) {
         if (
           block.blockType !== "VAR_INPUT" &&
           block.blockType !== "VAR_IN_OUT"
@@ -24113,6 +24099,26 @@ export class TypeChecker {
           }
         }
       }
+    }
+    if (chain.length > 0) return params.length > 0 ? params : undefined;
+    // A library FB: its archive lists inputs, then in-outs (codegen's order)
+    const library = this.symbolTables.lookupFunctionBlock(fbTypeName);
+    if (library === undefined) return undefined;
+    for (const member of [...library.inputs, ...library.inouts]) {
+      const type = (member.declaration as VarDeclaration | undefined)?.type;
+      if (type === undefined) continue;
+      params.push({
+        name: member.name,
+        position: position++,
+        output: false,
+        input: {
+          name: member.name,
+          type,
+          inOut: member.isInOut === true,
+          position: position - 1,
+          fromLibrary: true,
+        },
+      });
     }
     return params.length > 0 ? params : undefined;
   }
@@ -24775,13 +24781,10 @@ export class TypeChecker {
       this.callInputs(expr, scope) ??
       this.libraryShapedFunctionInputs(expr, scope);
     if (!inputs) return;
+    const binding = this.argumentBinding(expr, scope);
     stripEnEno(expr.arguments).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const argName = arg.name?.toUpperCase();
-      const input =
-        argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
       const shape = referenceShapeOf(input.type);
       if (!shape) return;

@@ -26,8 +26,9 @@ This file is the summary; that file is the detail.
     `refuseIntegerPointerArguments` and `refuseInstanceArguments`; a binding with an output parameter for the argument
     is trusted (its absence of an input is not a fall-through), which also fixed the library FUNCTION with a VAR_OUTPUT
     before an ANY input (`LO(y, x)`). An FB call has its own binding (`fbPositionalParameters`: VAR_INPUT and VAR_IN_OUT,
-    base first, a named argument taking no positional slot, as `fbPositionalParams`), and a library FUNCTION shadowed
-    by an FB instance keeps the instance's path. Tests: 4 semantic in
+    base first, a named argument taking no positional slot, as `fbPositionalParams`; a library FB's archive lists
+    inputs then in-outs), and a library FUNCTION shadowed by an FB instance keeps the instance's path. The enum, STRUCT,
+    REFERENCE TO and VAR_IN_OUT argument checks use the binding too (`boundArgumentInput`). Tests: 5 semantic in
     `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
     `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
     Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the
@@ -80,13 +81,13 @@ This file is the summary; that file is the detail.
     copy-out goes through `compositeGlobalStore`. (e) `EN := ...` did not guard the copy-in (a null `gp` faulted): the
     copies of the guarded call are deferred (`enDeferredCall`, `deferredCopyIns`) into its EN block; EN is evaluated
     before the guarded call's output index, so a side-effecting EN written last orders differently from base. Tests
-    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP_THREADED). A first review found four
+    `tests/integration/s21-item-139-shared-element-locks-e2e.test.ts` (17, g++ and STRUCPP*THREADED). A first review found four
     regressions, fixed: an FB instance's EN call (`fa(EN := ..., o => ga[gb[0]])`) nested locks (its copies are not the
     deferred kind, so `enDeferredCall` leaves an FB call out of the deferral); an indexed REFERENCE TO element used as an output, in-out or
     ADR in assignment form lost its lvalue (assignment values' written arguments are hoisted again, `callWrittenArgs`, except
     copies of an EN call); a type-converted VAR_IN_OUT `UseL(io := ga[Bump()])` reran the index on copy-out (the VAR_IN_OUT copy
     branch sets `sharedElement`; this also makes a scalar-reading index run once, where base ran it twice, and the value changes
-    from writing another element); and a write's index that only _seemed_ to take a lock (`ga[Mark(ls.r)] := ReadN()`) was
+    from writing another element); and a write's index that only \_seemed* to take a lock (`ga[Mark(ls.r)] := ReadN()`) was
     hoisted ahead of the value (statement hoisting uses `indexTakesOtherLock(…, false)`; `compositeGlobalStore` snapshots such
     an index at the store, after the value; a locked-reference or member target keeps the older hoist and order). A second
     review found two more, fixed: an assignment's EN-guarded call hoisted its index outside the guard (the assignment now
@@ -116,21 +117,21 @@ This file is the summary; that file is the detail.
     FUNCTION_BLOCK initializers, and `applyTestTypeDefaults` (called from `generateTestMain`) gives a test file's SETUP and
     TEST variables their type default and completes their lists. Its review found the test defaults ran after the POU
     rename (a type emitted as `EQ*`/`LT*` was missed), arrays of STRUCT initializers were not descended, and a test array of an
-    element-default type was not filled; fixed (`applyTestTypeDefaults`before the rename,`completeValueInitializer`). A second review found renamed unit types
-    (`SEL*`, `EQ\_`) still missed in test struct/FB initializers and nested arrays of structs not descended: the shapes are
-    aliased under the C++ names (`declaredPouNames`), a test's declared type name resolves to the unit's, and
-    `completeArrayValue`descends array elements and rows. A third review found inline arrays of POINTER/REF_TO elements took the pointee's default as padding (they
-    get none now), a named ARRAY of a renamed struct in a test was not resolved (the element name maps to the unit's), a
-    rank-3 row-nested list was not descended (rank-aware descent,`completeArrayShape`; an ARRAY of an ARRAY type still
-    takes each list as one element), and a test STRUCT field of a renamed
-    library ARRAY type missed (aliases for library names too). A fourth review found row-nested arrays of an
-    ARRAY-of-STRUCT element lost completion, a rank-4 list was flattened, a partial 2-D test list without the source AST
-    generated invalid C++, and a zero-lower-bound subrange test variable was garbage: the struct descent is separate from
-    `completePartial`now (rows by the literal's total nesting depth,`completeArrayStructs`/`namedArrayDepth`; array padding
-    unchanged), and a subrange test variable takes its lower bound, 0 included. A row list analyzed without the source AST
-    (the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only and exactly as deep
-    as the array (an over-deep list still fails g++; test files otherwise accept an over-long row as the AST path does). Tests
-    `tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
+element-default type was not filled; fixed (`applyTestTypeDefaults`before the rename,`completeValueInitializer`). A second review found renamed unit types
+(`SEL*`, `EQ\_`) still missed in test struct/FB initializers and nested arrays of structs not descended: the shapes are
+aliased under the C++ names (`declaredPouNames`), a test's declared type name resolves to the unit's, and
+`completeArrayValue`descends array elements and rows. A third review found inline arrays of POINTER/REF_TO elements took the pointee's default as padding (they
+get none now), a named ARRAY of a renamed struct in a test was not resolved (the element name maps to the unit's), a
+rank-3 row-nested list was not descended (rank-aware descent,`completeArrayShape`; an ARRAY of an ARRAY type still
+takes each list as one element), and a test STRUCT field of a renamed
+library ARRAY type missed (aliases for library names too). A fourth review found row-nested arrays of an
+ARRAY-of-STRUCT element lost completion, a rank-4 list was flattened, a partial 2-D test list without the source AST
+generated invalid C++, and a zero-lower-bound subrange test variable was garbage: the struct descent is separate from
+`completePartial`now (rows by the literal's total nesting depth,`completeArrayStructs`/`namedArrayDepth`; array padding
+unchanged), and a subrange test variable takes its lower bound, 0 included. A row list analyzed without the source AST
+(the test pipeline without `passSourceAst`) is padded by the same depth rule, scalar elements only and exactly as deep
+as the array (an over-deep list still fails g++; test files otherwise accept an over-long row as the AST path does). Tests
+`tests/integration/s21-item-123-defaults-e2e.test.ts` (8, g++ and test-file runs). Left: a rank-4 nested list is not
     padded (dimensions above three), an array-of-array-of-STRUCT row list without the source AST fails g++ (both trees), a
     library STRUCT or FUNCTION_BLOCK initializer's array fields (both trees), and a library array of another library array
     type (pre-existing, both trees).
@@ -449,12 +450,12 @@ ADR(s))` with FS returning POINTER TO STRING is refused twice ("mixes POINTER TO
     g++; checks (a) accepted builds, (b) one error per statement, (c) both orders agree; ratchet
     `cli-s20-selection-matrix.baseline.json`, `UPDATE_S20_MATRIX_BASELINE=1`) went from 132 default / 132 strict
     violations to 0 / 0. A SEL/MUX whose inputs are ADRs (`ADR(x) + n` and `0` too) passed to a POINTER TO
-    input, or a REF_TO input of their type, converts through `strucpp::selected_address` (`iec_pointer.hpp`;
+    input, or a REF*TO input of their type, converts through `strucpp::selected_address` (`iec_pointer.hpp`;
     `passAddressSelection`, AST `selectedAddress`); an ADR of another type into a REF_TO input or target is
     refused in either order (`addressSelectionInputs` checks every ADR: `rd := SEL(g, ADR(x), ADR(i))` type-punned,
     `rd^` read 3342335), and an integer beside an ADR into a POINTER TO or REF_TO input is refused ("'SEL' selects
     an address or an integer: …"). Decided (user, 2026-12-07): option A — an ADR of another type into a POINTER
-    TO _input_ (`FPD(SEL(g, ADR(x), ADR(i)))`) is accepted and builds, as `FPD(ADR(i))` is; REF_TO stays typed.
+    TO \_input* (`FPD(SEL(g, ADR(x), ADR(i)))`) is accepted and builds, as `FPD(ADR(i))` is; REF_TO stays typed.
     Tests: `tests/integration/s20-selection-pointers-e2e.test.ts`. Left: assignments keep their
     rules (`pd := SEL(g, ADR(x), ADR(i))`, `pd := ADR(i)` and `FPD(ADR(i))` accepted: POINTER TO takes any
     address; `rd := SEL(g, ADR(x), n)` accepted silently while `rd := n` warns); `FPD(MAX(ADR(x), ADR(y)))`
@@ -1440,14 +1441,14 @@ INT` or `POINTER TO POINTER TO INT`; named `... TO INT` beside `... TO DINT`; `P
     literal store into an expression-bounded subrange is still a runtime check (no compile-time elision), as before.
   - **Item 97 merged (#436, `bd678e4`):** an
     instance of a library FUNCTION*BLOCK skipped its FB_init work (no-input FB_init setting 7 gave 0;
-    `inst : FB_Q(s := 3)` storing `s * 100` gave 0): `FbInitPlan` indexed only the unit's own blocks. A library
-    built with `fb_init` now records per block `fbInit: true` / `fbInitMembers: true` and per own global
-    `fbInit: true` (optional fields, no format bump, absent elsewhere). `FbInitPlan` takes a
-    `LibraryFbInitLookup` (`{ block, type }`: `symbolTableFbInitLookup`, codegen's `libraryFbInitBlocks` /
-    `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
-    archive leaves out, so `chainFbs` follows unit and library chains and `storedInstance` follows library
+    `inst : FB_Q(s := 3)` storing `s * 100`gave 0):`FbInitPlan`indexed only the unit's own blocks. A library
+    built with`fb_init`now records per block`fbInit: true`/`fbInitMembers: true`and per own global
+   `fbInit: true`(optional fields, no format bump, absent elsewhere).`FbInitPlan`takes a
+   `LibraryFbInitLookup` (`{ block, type }`: `symbolTableFbInitLookup`, codegen's `libraryFbInitBlocks`/
+   `libraryTypeDefinitions`); its stubs (`libraryFbInitBlock`) carry base, FB_init, members flag and what an
+    archive leaves out, so `chainFbs`follows unit and library chains and`storedInstance`follows library
     ARRAY TYPEs. Runs: own FB_init, members with init args, bases across libraries, nested library blocks,
-    arrays, program and library globals, program-FB members/bases, `--test`. A library's own global
+    arrays, program and library globals, program-FB members/bases,`--test`. A library's own global
     instances run from a function `\_\_FB_INIT_GLOBALS*<LIB>()` in a chunk of its own (`libraryGlobalsFbInitName`,
 deps on its globals and what their FB_init reads); with `fb*init`on, the program's tree-shake always keeps
 it and`\_\_fb_init_segment2`calls each, libraries in dependency order, before the program's own, so an init
@@ -1472,7 +1473,7 @@ fields (types, from the manifest) and its recorded reads, which only counts each
 manifest drops field initial values. Library chunks are
 emitted in dependency order (`inDependencyOrder`, index.ts; stable, load order otherwise): this fixes
 **item 99's third case** (libraries loaded in reverse dependency order, "'FB_D' does not name a type").
-`libraryGlobalsFbInitName`escapes a non-alphanumeric character as`\_x<hex>*`(injective). libs/ byte-identical; corpus 165 files ×
+`libraryGlobalsFbInitName`escapes a non-alphanumeric character as`\_x<hex>\*`(injective). libs/ byte-identical; corpus 165 files ×
 default/strict/iec3/+fb_init: 0 diffs vs`93fca9cc`; 73 targeted test files pass (third review; one run lost
 15 files to a full disk, re-run green). Tests
 `tests/semantic/s20-library-fb-init.test.ts`, `tests/backend/s20-library-fb-init-codegen.test.ts`,
@@ -1519,17 +1520,17 @@ an error ("…; the element arrays differ"), and in-out/output binding accepts t
 byte-identical. Tests `tests/frontend/s20-array-of-arrays-parser.test.ts`,
 `tests/semantic/s20-array-of-arrays.test.ts`, `tests/backend/s20-array-of-arrays-codegen.test.ts`,
 `tests/integration/array-of-arrays-e2e.test.ts`(g++: every declaration site, inner-index fault, three
-libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
-and assigned to and from a library global, inherited constants with a VAR_EXTERNAL and bindings across scopes).
-**Left:** pre-existing in the plain path, which the elements now share or differ from: the AST builder resolves a
-METHOD's plain`ARRAY[0..N]`with its FB's`N` where the METHOD declares its own (`ast-builder.ts`
-`scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds`does), and`resolveArrayBounds`reads a constant's initializer in the flat POU+METHOD scope (FB`K := M`in a METHOD declaring`M`takes the
-METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
-the global's value), plain and element alike; a plain`VAR_EXTERNAL p : ARRAY[0..N]`takes a local`N`that
-shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
-differs by a local`N`is accepted;`STRING(GM)`with a global`GM := SIZEOF(INT)`passes and fails g++, plain
-and element alike; a VAR_EXTERNAL's outer bounds are never compared with its global's, and its messages drop them (plain too); a plain`ARRAY OF POINTER TO INT`global against an external`ARRAY OF INT`is accepted. Known limit (coordinator decision,
-seventh review): a user or library TYPE named with the compiler's`**INLINE*ARRAY*` prefix is shown as an array
+    libraries, POU and library constants kept apart, a program's arrays passed to a library FB's input and in-out
+    and assigned to and from a library global, inherited constants with a VAR_EXTERNAL and bindings across scopes).
+    **Left:** pre-existing in the plain path, which the elements now share or differ from: the AST builder resolves a
+    METHOD's plain`ARRAY[0..N]`with its FB's`N` where the METHOD declares its own (`ast-builder.ts`
+    `scanVarBlocksForConstants`; the element reads the METHOD's, as `resolveArrayBounds`does), and`resolveArrayBounds`reads a constant's initializer in the flat POU+METHOD scope (FB`K := M`in a METHOD declaring`M`takes the
+    METHOD's); a library base FB's VAR CONSTANT is not in a derived FB's scope (no global of its name: refused; one:
+    the global's value), plain and element alike; a plain`VAR_EXTERNAL p : ARRAY[0..N]`takes a local`N`that
+    shadows the global's (wrong UPPER_BOUND; the element is right); a plain INTERFACE/METHOD parameter whose shape
+    differs by a local`N`is accepted;`STRING(GM)`with a global`GM := SIZEOF(INT)`passes and fails g++, plain
+    and element alike; a VAR_EXTERNAL's outer bounds are never compared with its global's, and its messages drop them (plain too); a plain`ARRAY OF POINTER TO INT`global against an external`ARRAY OF INT`is accepted. Known limit (coordinator decision,
+    seventh review): a user or library TYPE named with the compiler's`**INLINE*ARRAY*` prefix is shown as an array
 (`ARRAY OF X`) in a message that also names an array of arrays; a user name cannot be told from a generated one
 after the fact. The analyzer does not know a *library's* ARRAY TYPE (named
 or hoisted) is an array, so with a library global `gl : ARRAY[0..1] OF T3`, `y := gl[0]`and`gl := b`(other
