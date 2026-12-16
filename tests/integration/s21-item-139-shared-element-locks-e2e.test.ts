@@ -14,7 +14,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 /** Whether `code` runs `call` inside a `with_lock` of `outer`. */
 function callsUnderLock(code: string, outer: string, call: RegExp): boolean {
@@ -333,10 +333,7 @@ END_PROGRAM
           `"${path.join(out, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
         { encoding: "utf-8" },
       );
-      return execSync(`"${exe}"`, {
-        encoding: "utf-8",
-        timeout: 240000,
-      }).trim();
+      return runProgram(exe, { timeout: 240000 }).trim();
     };
 
     it("reads the index at its place in the statement", () => {

@@ -26,6 +26,7 @@ import {
   RUNTIME_INCLUDE_PATH,
   cxxEnv,
   CXX_STD,
+  runProgram,
 } from "./test-helpers.js";
 import { execSync } from "child_process";
 
@@ -216,10 +217,7 @@ describe.skipIf(!hasGpp || !oscatStlibAvailable)(
 
         // Run the binary
         try {
-          const stdout = execSync(`"${binaryPath}"`, {
-            encoding: "utf-8",
-            timeout: 30000,
-          });
+          const stdout = runProgram(binaryPath, { timeout: 30000 });
 
           // Verify no test failures
           expect(stdout).not.toContain("[FAIL]");
@@ -231,16 +229,9 @@ describe.skipIf(!hasGpp || !oscatStlibAvailable)(
             `OSCAT instantiation: ${passMatch?.[1] ?? "?"} passed, ${failMatch?.[1] ?? "0"} failed`,
           );
         } catch (error) {
-          const execError = error as {
-            stdout?: string;
-            stderr?: string;
-            status?: number;
-          };
-          const stdout = execError.stdout || "";
-          console.error("Binary execution output:", stdout);
-          expect.fail(
-            `OSCAT test binary exited with code ${execError.status ?? "unknown"}`,
-          );
+          const message = error instanceof Error ? error.message : String(error);
+          console.error("Binary execution output:", message);
+          expect.fail(`OSCAT test binary failed: ${message}`);
         }
       },
       300000,

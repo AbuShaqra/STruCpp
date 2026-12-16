@@ -18,7 +18,7 @@ import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 /** Callees that write through, and rebind, their REFERENCE TO in-out. */
 const CALLEES = `FUNCTION Rebind : BOOL
@@ -76,7 +76,7 @@ function build(
       `"${path.join(dir, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
     { encoding: "utf-8" },
   );
-  return execSync(`"${exe}"`, { encoding: "utf-8", timeout: 10000 }).trim();
+  return runProgram(exe, { timeout: 10000 }).trim();
 }
 
 describe.skipIf(!hasGpp)(

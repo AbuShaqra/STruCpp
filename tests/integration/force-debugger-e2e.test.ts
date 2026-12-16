@@ -14,7 +14,12 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {
+  hasGpp,
+  CXX_STD,
+  RUNTIME_INCLUDE_PATH,
+  runProgramMerged,
+} from "./test-helpers.js";
 
 const hasGdb = (() => {
   try {
@@ -84,8 +89,8 @@ int main() {
         "",
       ].join("\n"),
     );
-    const out = execSync(`gdb -batch -x "${script}" "${bin}" 2>&1`, {
-      encoding: "utf-8",
+    const out = runProgramMerged("gdb", {
+      args: ["-batch", "-x", script, bin],
       timeout: 60000,
     });
     const lines = out

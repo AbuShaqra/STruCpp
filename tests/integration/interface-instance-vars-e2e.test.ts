@@ -10,7 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 const SOURCE = `INTERFACE I_S
 METHOD Reset : INT
@@ -132,7 +132,7 @@ describe.skipIf(!hasGpp)(
             .join(" "),
         { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
       );
-      return execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
+      return runProgram(bin).trim();
     }
 
     it("dispatches through interface arrays held across cycles", () => {

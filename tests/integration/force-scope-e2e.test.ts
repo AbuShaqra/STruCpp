@@ -14,7 +14,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 const MAIN = `
 PROGRAM Main
@@ -72,7 +72,7 @@ describe.skipIf(!hasGpp)("force::Scope in generated PROGRAM cycles", () => {
         sources.map((s) => `"${s}"`).join(" "),
       { encoding: "utf-8" },
     );
-    return execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
+    return runProgram(bin).trim();
   }
 
   it("applies a forced value at cycle start and again after an early RETURN", () => {

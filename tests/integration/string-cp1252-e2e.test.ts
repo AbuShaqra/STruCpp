@@ -14,15 +14,7 @@ import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
-import {
-  hasGpp,
-  createPCH,
-  compileAndRunStandalone,
-  runE2ETestPipeline,
-  RUNTIME_INCLUDE_PATH,
-  cxxEnv,
-  CXX_STD,
-} from "./test-helpers.js";
+import {hasGpp, createPCH, compileAndRunStandalone, runE2ETestPipeline, RUNTIME_INCLUDE_PATH, cxxEnv, CXX_STD, runProgram} from "./test-helpers.js";
 
 const LIBS_DIR = path.resolve(__dirname, "../../libs");
 const libsAvailable = fs.existsSync(path.join(LIBS_DIR, "oscat-basic.stlib"));
@@ -229,7 +221,7 @@ int main() {
         `"${path.join(dir, "generated_debug.cpp")}"`,
       { encoding: "utf-8", env: cxxEnv },
     );
-    expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin).trim()).toBe("ALL_OK");
   });
 
   it("shows an assertion message and STRING values as UTF-8", () => {

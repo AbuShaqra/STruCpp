@@ -19,7 +19,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {RUNTIME_INCLUDE_PATH, hasGpp, runProgram, runProgramMerged} from "./test-helpers.js";
 
 const TYPES = `TYPE TIN : STRUCT a : DINT; arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
 TYPE THS : STRUCT r : REFERENCE TO DINT; END_STRUCT END_TYPE
@@ -172,7 +172,7 @@ function hasTsan(dir: string): boolean {
     execSync(
       `g++ -fsanitize=thread "${probe}" -o "${path.join(dir, "tsan_probe")}" 2>&1`,
     );
-    execSync(`"${path.join(dir, "tsan_probe")}"`);
+    runProgram(path.join(dir, "tsan_probe"), { timeout: 120000 });
     return true;
   } catch {
     return false;
@@ -269,8 +269,7 @@ END_PROGRAM
           `"${path.join(dir, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
         { encoding: "utf-8" },
       );
-      return execSync(`"${exe}" 2>&1`, {
-        encoding: "utf-8",
+      return runProgramMerged(exe, {
         timeout: 240000,
         env: {
           ...process.env,

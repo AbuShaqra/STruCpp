@@ -13,7 +13,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {RUNTIME_INCLUDE_PATH, hasGpp, runProgram, runProgramMerged} from "./test-helpers.js";
 
 const SOURCE = `PROGRAM PA
 VAR_EXTERNAL g : DINT; END_VAR
@@ -120,7 +120,7 @@ function hasTsan(dir: string): boolean {
     execSync(
       `g++ -fsanitize=thread "${probe}" -o "${path.join(dir, "tsan_probe")}" 2>&1`,
     );
-    execSync(`"${path.join(dir, "tsan_probe")}"`);
+    runProgram(path.join(dir, "tsan_probe"), { timeout: 120000 });
     return true;
   } catch {
     return false;
@@ -152,13 +152,13 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
         `-o "${exe}" -pthread 2>&1`,
       { encoding: "utf-8" },
     );
-    const out = execSync(`"${exe}" 2>&1`, {
-      encoding: "utf-8",
-      env: {
-        ...process.env,
-        TSAN_OPTIONS: "halt_on_error=0 detect_deadlocks=1",
-      },
-    });
+    const out = runProgramMerged(exe, {
+        timeout: 120000,
+        env: {
+          ...process.env,
+          TSAN_OPTIONS: "halt_on_error=0 detect_deadlocks=1",
+        },
+      });
     expect(out).not.toContain("ThreadSanitizer");
     expect(out.trim()).toBe("done");
   }, 300000);
@@ -170,6 +170,6 @@ describe.skipIf(!hasGpp)("threaded forced global — g++ e2e", () => {
     execSync(
       `g++ -std=c++17 -O1 -DSTRUCPP_THREADED -I"${RUNTIME_INCLUDE_PATH}" "${src}" -o "${exe}" -pthread 2>&1`,
     );
-    expect(execSync(`"${exe}"`, { encoding: "utf-8" }).trim()).toBe("0 0");
+    expect(runProgram(exe, { timeout: 120000 }).trim()).toBe("0 0");
   }, 300000);
 });

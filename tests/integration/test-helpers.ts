@@ -5,7 +5,7 @@
  * to avoid redundant header parsing across ~120 g++ invocations.
  */
 
-import { execSync } from 'child_process';
+import { execSync, spawnSync } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -31,7 +31,124 @@ export const RUNTIME_INCLUDE_PATH = path.resolve(__dirname, '../../src/runtime/i
 export const CXX_STD = GENERATED_CXX_STD;
 
 /** Resolved path to the REPL support files (isocline, etc.) */
+/** Resolved path to the REPL support files (isocline, etc.) */
 export const REPL_PATH = path.resolve(__dirname, '../../src/runtime/repl');
+
+/** How long a compiled test program may run before it is killed. */
+export const PROGRAM_TIMEOUT_MS = 10_000;
+
+export interface RunProgramOptions {
+  args?: readonly string[];
+  /** Milliseconds before the program is killed; PROGRAM_TIMEOUT_MS by default. */
+  timeout?: number;
+  env?: NodeJS.ProcessEnv;
+  input?: string;
+  cwd?: string;
+}
+
+/** The coreutils `timeout` command, when the platform has one. */
+const TIMEOUT_BINARY: string | undefined = (() => {
+  try {
+    return spawnSync('timeout', ['--version'], { stdio: 'ignore' }).status === 0
+      ? 'timeout'
+      : undefined;
+  } catch {
+    return undefined;
+  }
+})();
+
+/**
+ * Like runProgram, for a program whose non-zero exit is expected: its output,
+ * exit status and whether it had to be killed at the timeout.
+ */
+export function runProgramRaw(
+  executable: string,
+  options: RunProgramOptions = {},
+): {
+  stdout: string;
+  stderr: string;
+  status: number | null;
+  signal: NodeJS.Signals | null;
+  timedOut: boolean;
+} {
+  const timeout = options.timeout ?? PROGRAM_TIMEOUT_MS;
+  const args = [...(options.args ?? [])];
+  const spawnOptions = {
+    encoding: 'utf-8' as const,
+    killSignal: 'SIGKILL' as const,
+    env: options.env ?? process.env,
+    cwd: options.cwd,
+    input: options.input,
+    maxBuffer: 64 * 1024 * 1024,
+  };
+  // Coreutils `timeout` outlives the test runner: if the runner itself is
+  // killed while a program loops, `timeout` still ends it
+  const result =
+    TIMEOUT_BINARY === undefined
+      ? spawnSync(executable, args, { ...spawnOptions, timeout })
+      : spawnSync(
+          TIMEOUT_BINARY,
+          ['-k', '1', (timeout / 1000).toFixed(3), executable, ...args],
+          { ...spawnOptions, timeout: timeout + 5000 },
+        );
+  const error = result.error as NodeJS.ErrnoException | undefined;
+  return {
+    stdout: result.stdout ?? '',
+    stderr: result.stderr ?? '',
+    status: result.status,
+    signal: result.signal,
+    timedOut:
+      error?.code === 'ETIMEDOUT' ||
+      result.status === 124 ||
+      result.status === 137,
+  };
+}
+
+/**
+ * Run a compiled program with a hard timeout, killing it (SIGKILL) when the
+ * timeout passes: a program that loops cannot outlive its test. Throws on a
+ * timeout or a non-zero exit, with the program's output in the message.
+ */
+export function runProgram(
+  executable: string,
+  options: RunProgramOptions = {},
+): string {
+  const run = runProgramRaw(executable, options);
+  const name = path.basename(executable);
+  if (run.timedOut) {
+    throw new Error(
+      `Program ${name} did not finish within ${options.timeout ?? PROGRAM_TIMEOUT_MS} ms and was killed`,
+    );
+  }
+  if (run.status !== 0 || run.signal !== null) {
+    const output = `${run.stdout}${run.stderr}`.trim();
+    throw new Error(
+      `Program ${name} exited with ${run.status ?? run.signal ?? 'no status'}${output === '' ? '' : `:\n${output}`}`,
+    );
+  }
+  return run.stdout;
+}
+
+/** Run a program and return its stdout and stderr together, as `2>&1` does. */
+export function runProgramMerged(
+  executable: string,
+  options: RunProgramOptions = {},
+): string {
+  const run = runProgramRaw(executable, options);
+  const name = path.basename(executable);
+  if (run.timedOut) {
+    throw new Error(
+      `Program ${name} did not finish within ${options.timeout ?? PROGRAM_TIMEOUT_MS} ms and was killed`,
+    );
+  }
+  const output = `${run.stdout}${run.stderr}`;
+  if (run.status !== 0 || run.signal !== null) {
+    throw new Error(
+      `Program ${name} exited with ${run.status ?? run.signal ?? 'no status'}${output.trim() === '' ? '' : `:\n${output.trim()}`}`,
+    );
+  }
+  return output;
+}
 
 /** Header content for the precompiled header */
 export const PCH_INCLUDES = `#pragma once
@@ -222,10 +339,7 @@ export function compileAndRunStandalone(opts: CompileAndRunOptions): string {
     throw new Error(`g++ compilation failed: ${result.error}`);
   }
 
-  return execSync(`"${result.outputPath}"`, {
-    encoding: 'utf-8',
-    timeout: opts.timeout ?? 5000,
-  }).trim();
+  return runProgram(result.outputPath, { timeout: opts.timeout ?? 5000 }).trim();
 }
 
 /**
@@ -355,19 +469,16 @@ export function runE2ETestPipeline(
     }
 
     // 6. Run binary
-    try {
-      const stdout = execSync(`"${binaryPath}"`, {
-        encoding: 'utf-8',
-        timeout: 10000,
-      });
-      return { stdout, exitCode: 0 };
-    } catch (err: unknown) {
-      const execErr = err as { status?: number; stdout?: string };
-      return {
-        stdout: execErr.stdout ?? '',
-        exitCode: execErr.status ?? 1,
-      };
+    const run = runProgramRaw(binaryPath, { timeout: 10000 });
+    if (run.timedOut) {
+      throw new Error(
+        'Program test_runner did not finish within 10000 ms and was killed',
+      );
     }
+    // A program killed by a signal (not the deadline, which throws) is
+    // exit code 1, as execSync reported it
+    const crashed = run.status === null || run.status >= 128;
+    return { stdout: run.stdout, exitCode: crashed ? 1 : run.status };
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }

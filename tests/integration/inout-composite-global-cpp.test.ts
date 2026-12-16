@@ -16,14 +16,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { compile } from "../../src/index.js";
-import {
-  hasGpp,
-  createPCH,
-  compileAndRunStandalone,
-  CXX_STD,
-  RUNTIME_INCLUDE_PATH,
-  cxxEnv,
-} from "./test-helpers.js";
+import {hasGpp, createPCH, compileAndRunStandalone, CXX_STD, RUNTIME_INCLUDE_PATH, cxxEnv, runProgram} from "./test-helpers.js";
 import { withoutSites } from "../support/fault-sites.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
@@ -372,10 +365,7 @@ END_PROGRAM`),
           { encoding: "utf-8", env: cxxEnv },
         );
         // A deadlock would hang here; the timeout turns it into a failure.
-        return execSync(`"${bin}"`, {
-          encoding: "utf-8",
-          timeout: 10000,
-        }).trim();
+        return runProgram(bin, { timeout: 10000 }).trim();
       }
 
       it("runs the program-body, function, array, field and two-global calls", () => {
