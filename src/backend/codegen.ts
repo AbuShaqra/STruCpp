@@ -11089,15 +11089,16 @@ export class CodeGenerator {
   /** Member and element lookups over the AST and the library FBs. */
   private readonly accessLookup: AccessLookup = {
     field: (type, field) => {
+      const resolved = this.resolvedTypeName(type) ?? type;
       const local = this.ast
-        ? resolveFieldDeclarationUtil(type, field, this.ast)
+        ? resolveFieldDeclarationUtil(resolved, field, this.ast)
         : undefined;
       if (local) return local;
       // A library function block (or the one a block declared here extends)
       // and its bases: member types come from the manifest.
       let owner: string | undefined = (
-        (this.ast && undeclaredFbAncestor(type, this.ast)) ??
-        type
+        (this.ast && undeclaredFbAncestor(resolved, this.ast)) ??
+        resolved
       ).toUpperCase();
       for (let depth = 0; owner !== undefined && depth < 32; depth++) {
         const key = `${owner}.${field.toUpperCase()}`;
@@ -12482,7 +12483,9 @@ export class CodeGenerator {
           file: at.sourceSpan.file,
         });
       }
-      return this.renderInOutBound(operand);
+      const rendered = this.renderInOutBound(operand);
+      // A reference binds a raw-held elementary alias through its variable wrapper
+      return what === "REF=" ? this.aliasVarBound(operand, rendered) : rendered;
     }
     // A REFERENCE TO that may be bound into a shared global: its address is
     // the global's storage without the global's lock, as the global's own is
@@ -12847,14 +12850,24 @@ export class CodeGenerator {
           referenceKind: "reference_to" as const,
         })
       : (this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper));
-    const root =
+    const declaredRoot =
       self !== undefined
         ? { name: self, referenceKind: "none" as const }
         : declared;
+    if (declaredRoot === undefined) return undefined;
+    const declaredKind = declaredRoot.referenceKind ?? "none";
+    const root =
+      viaReference &&
+      declaredKind === "none" &&
+      this.isReferenceToAliasName(declaredRoot.name)
+        ? {
+            name: this.resolvedTypeName(declaredRoot.name) ?? declaredRoot.name,
+            referenceKind: "reference_to" as const,
+          }
+        : declaredRoot;
     if (
-      root === undefined ||
       (root.referenceKind ?? "none") !==
-        (viaReference ? "reference_to" : "none")
+      (viaReference ? "reference_to" : "none")
     ) {
       return undefined;
     }
@@ -12862,8 +12875,9 @@ export class CodeGenerator {
     // `gs.rp^.x`: through a pointer, as it was
     if (steps.some((st) => st.kind === "dereference")) return undefined;
     // The plain reference itself is the first split (isLockedSharedReference)
+    const rootType = this.resolvedTypeName(root.name) ?? root.name;
     let split: MemberReferenceSplit | undefined = viaReference
-      ? { prefix: this.accessPrefix(expr, []), rest: [], target: root.name }
+      ? { prefix: this.accessPrefix(expr, []), rest: [], target: rootType }
       : undefined;
     let last = -1;
     // After a reference whose type is a TYPE alias, the steps that follow
@@ -12888,11 +12902,14 @@ export class CodeGenerator {
       if (reached === undefined) return undefined;
       const reachedKind = reached.referenceKind ?? "none";
       const aliasedReference = this.isReferenceToAliasName(reached.name);
-      if (reachedKind === "none" && !aliasedReference) continue;
-      const reachedTarget =
-        this.aliasTargetType(
-          this.referenceToAliasBase(reached.name) ?? reached.name,
-        ) ?? reached.name;
+      const reachedTarget = this.resolvedTypeName(reached.name) ?? reached.name;
+      if (reachedKind === "none" && !aliasedReference) {
+        if (reachedTarget !== reached.name) {
+          aliasRoot = { name: reachedTarget, referenceKind: "none" };
+          aliasFrom = k + 1;
+        }
+        continue;
+      }
       if (
         (reachedKind !== "reference_to" && !aliasedReference) ||
         (reached.referenceChain?.length ?? 1) !== 1 ||
@@ -12914,7 +12931,7 @@ export class CodeGenerator {
         ...(outer !== undefined ? { outer } : {}),
       };
       last = k;
-      if (aliasedReference && reachedKind !== "reference_to") {
+      if (aliasedReference || reachedTarget !== reached.name) {
         aliasRoot = { name: reachedTarget, referenceKind: "none" };
         aliasFrom = k + 1;
       }
@@ -14040,7 +14057,13 @@ export class CodeGenerator {
   private scopeRefKind(upper: string): string | undefined {
     const key = upper.toUpperCase();
     const own = this.currentScopeVarRefKinds.get(key);
-    if (own !== undefined || this.currentScopeVarTypes.has(key)) return own;
+    if (own !== undefined) return own;
+    if (this.currentScopeVarTypes.has(key)) {
+      const typeName =
+        this.currentScopeVarTypeRefs.get(key)?.name ??
+        this.globalDeclType(key)?.name;
+      return this.isReferenceToAliasName(typeName) ? "reference_to" : undefined;
+    }
     return this.inheritedReferenceKind(key);
   }
 
@@ -14099,7 +14122,8 @@ export class CodeGenerator {
       !this.atNamespaceScope &&
       this.initializerDepth === 0 &&
       !this.baseMayHide(upper) &&
-      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+      (this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(this.namespaceGlobalTypeRef(upper)?.name))
     );
   }
 
@@ -14227,7 +14251,8 @@ export class CodeGenerator {
 
     // Field access (struct members) — detect property reads and bit access on last field
     if (expr.fieldAccess.length > 0) {
-      let currentType = baseType ?? this.rootVariableType(nameUpper);
+      const initialType = baseType ?? this.rootVariableType(nameUpper);
+      let currentType = this.resolvedTypeName(initialType) ?? initialType;
       let bitOwner = currentType ?? this.bitRootType(nameUpper);
       for (let i = 0; i < expr.fieldAccess.length; i++) {
         const field = expr.fieldAccess[i]!;
@@ -14348,7 +14373,8 @@ export class CodeGenerator {
     site?: { sourceSpan: SourceSpan },
   ): string {
     let result = base;
-    let currentType = baseType ?? this.rootVariableType(baseNameUpper);
+    const initialType = baseType ?? this.rootVariableType(baseNameUpper);
+    let currentType = this.resolvedTypeName(initialType) ?? initialType;
     let bitOwner = currentType ?? this.bitRootType(baseNameUpper);
     // The written path, for a fault naming a REFERENCE TO member
     let path = baseNameUpper;
@@ -17797,7 +17823,8 @@ export class CodeGenerator {
       );
       return d === undefined
         ? undefined
-        : d.type.referenceKind === "reference_to" &&
+        : (d.type.referenceKind === "reference_to" ||
+            this.isReferenceToAliasName(d.type.name)) &&
             (arrays || d.type.arrayDimensions === undefined);
     };
     let current: string | undefined = typeName.toUpperCase();
@@ -18098,16 +18125,17 @@ export class CodeGenerator {
     memberName: string,
   ): string | undefined {
     if (!typeName) return undefined;
+    const resolved = this.resolvedTypeName(typeName) ?? typeName;
     if (this.ast) {
-      const result = resolveFieldTypeUtil(typeName, memberName, this.ast);
+      const result = resolveFieldTypeUtil(resolved, memberName, this.ast);
       if (result) return result;
     }
     // Fallback: a field of a library FB or of a library base, then a library STRUCT field
-    const key = `${typeName.toUpperCase()}.${memberName.toUpperCase()}`;
+    const key = `${resolved.toUpperCase()}.${memberName.toUpperCase()}`;
     return (
-      this.libraryBaseFieldType(typeName, memberName) ??
+      this.libraryBaseFieldType(resolved, memberName) ??
       this.libraryStructFieldTypes.get(key) ??
-      this.libraryStructShapeField(typeName, memberName)?.type.name
+      this.libraryStructShapeField(resolved, memberName)?.type.name
     );
   }
 
@@ -20781,6 +20809,13 @@ export class CodeGenerator {
       upper = next;
     }
     return upper;
+  }
+
+  /** The type `name` names through a reference alias and TYPE aliases (`RR`→`RD2`→`RD`). */
+  private resolvedTypeName(name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    const target = this.referenceToAliasBase(name) ?? name;
+    return this.aliasTargetType(target) ?? target;
   }
 
   /** The type a TYPE alias (through aliases) of a REFERENCE TO refers to. */

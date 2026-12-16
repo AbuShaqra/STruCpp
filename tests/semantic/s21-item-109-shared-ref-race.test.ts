@@ -314,4 +314,120 @@ END_CONFIGURATION
     expect(result.cppCode).not.toContain("S.R.XX");
     expect(result.cppCode).not.toContain(".XX.V");
   });
+
+  it("locks a direct reference to a struct alias and an array alias of it", () => {
+    const result = compile(
+      `TYPE XX : STRUCT v : DINT; END_STRUCT END_TYPE
+TYPE RD : STRUCT XX : XX; END_STRUCT END_TYPE
+TYPE RD2 : RD; END_TYPE
+TYPE AR : ARRAY[0..1] OF RD2; END_TYPE
+TYPE RA : REFERENCE TO AR; END_TYPE
+TYPE SR : STRUCT r : REFERENCE TO RD2; a : RA; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL gd : RD; ga : AR; END_VAR
+VAR s : SR; q : ULINT; n : DINT; END_VAR
+s.r REF= gd;
+s.a REF= ga;
+q := ADR(s.r.XX.v);
+s.r.XX.v := 5;
+n := s.r.XX.v;
+s.a[1].XX.v := 6;
+n := s.a[1].XX.v;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : RD; ga : AR; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const race = result.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+    expect(race).toHaveLength(1);
+    expect(race[0]).toContain(
+      "ADR of the reference 's.r', which may be bound to a shared global",
+    );
+    expect(result.cppCode).toContain("iec_ref_lock(S.R");
+    expect(result.cppCode).toContain("iec_ref_lock(S.A");
+    expect(result.cppCode).toContain("(*__glk).XX_.V = ");
+    expect(result.cppCode).toContain(".XX_.V = ");
+    expect(result.cppCode).not.toContain(".XX.V");
+  });
+
+  it("locks an alias reference variable and an alias ref member's ADR", () => {
+    const result = compile(
+      `TYPE XX : STRUCT v : DINT; END_STRUCT END_TYPE
+TYPE RD : STRUCT XX : XX; END_STRUCT END_TYPE
+TYPE RR : REFERENCE TO RD; END_TYPE
+TYPE SR : STRUCT r : RR; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL gd : RD; gs : SR; END_VAR
+VAR r : RR; q : ULINT; n : DINT; END_VAR
+r REF= gd;
+gs.r REF= gd;
+q := ADR(r.XX.v);
+r.XX.v := 5;
+n := r.XX.v;
+q := ADR(gs.r.XX.v);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : RD; gs : SR; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const race = result.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+    expect(race).toHaveLength(2);
+    expect(race[0]).toContain(
+      "ADR of the reference 'r', which may be bound to a shared global",
+    );
+    expect(race[1]).toContain("ADR of the shared global 'gs'");
+    expect(result.cppCode).toContain("iec_ref_lock(R,");
+    expect(result.cppCode).toContain('iec_ref(GS->value.R, "gs.r"');
+    expect(result.cppCode).toContain(".XX_.V");
+    expect(result.cppCode).not.toContain(".XX.V");
+  });
+
+  it("binds a reference to an elementary alias through its variable wrapper", () => {
+    const result = compile(
+      `TYPE MYDINT : DINT; END_TYPE
+TYPE RR : REFERENCE TO MYDINT; END_TYPE
+TYPE SR : STRUCT r : RR; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL gd : MYDINT; END_VAR
+VAR s : SR; n : DINT; END_VAR
+s.r REF= gd;
+s.r := 5;
+n := s.r;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : MYDINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain(
+      "iec_bind_shared(S.R, strucpp::iec_var_at(GD->value), *GD)",
+    );
+  });
 });

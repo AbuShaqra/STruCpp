@@ -27,7 +27,11 @@ This file is the summary; that file is the detail.
     alias, and a field through it `s.r.x`, found by `sharedMemberReference`) — (`ADR of the reference 'rg', which may be
     bound to a shared global: ...`); a reference to an FB or interface, an alias of one included, is excluded; the ANY
     caller passes the ANY wording; and `isSharedGlobalRaceWarning` lets the warning through `analyze()` as a build
-    reports it; a field through a reference member of an alias type (`s.r.x`) resolves on the target and locks. Tests: 7
+    reports it; a field through a reference member of an alias type (`s.r.x`) resolves on the target, through TYPE aliases
+    of the target struct and of arrays too, and locks/mangles (`XX_`); `accessLookup.field`/`resolveMemberType`/root type
+    resolution follow TYPE aliases and reference aliases (`RR : REFERENCE TO RD2`), a root variable of an alias reference
+    type (`r : RR`, `VAR_EXTERNAL gr : RR2`) locks and warns, `isReferenceMember` follows alias reference members in
+    addresses (`ADR(gs.r.XX.v)`), and `REF=` of a raw-held elementary alias global wraps it in `iec_var_at`. Tests: 11
     in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
     unit-wide, so a local reference bound only to a local variable is warned when another reference of the unit binds a
     shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a TYPE alias of REFERENCE TO is
