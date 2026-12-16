@@ -17,6 +17,52 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  - **Item 115 (branch `fix/s21-constant-writes`, PR #475, not merged): constant writes item 96 does not see.** Four
+    silent gaps.
+    (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
+    onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
+    `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
+    `ADR(THIS^)` was not followed: `walkConstantPath` dereferences the property's declared type and resolves the
+    members after it statically, as the generated C++ does (`get_PK()->KF` on the declared pointee), whatever instance
+    the GET returns; a derived block's shadowing `VAR CONSTANT` is therefore not reached through a base-typed property
+    (a POINTER TO D property does reach it). A GET returning a pointer to an object without a constant member (a STRUCT
+    field) keeps the write accepted. It follows a REFERENCE TO property
+    with or without a `^` (a `GET P REF= THIS^` is read as an assignment), reads the GET's statements along every path
+    (a copy keeps its value, a later assignment replaces it, an IF/CASE/loop merges the values its branches can leave,
+    a constant-true IF takes its branch only, a RETURN leaves with the values its path holds), every reference resolves
+    again (a memo keeps a chain linear), the accessor's own names hide a property of the name. The GET's value is then
+    traced only to name the write: the traced target when it reaches the same member (`P^.KF`), else the property path
+    (`THIS^.PK^.KF`); a getter value that reads the same property again ends within 32 nested expansions and falls back
+    to the property path. A
+    getter's THIS is the candidate instance, not the enclosing block. A
+    property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
+    included, as the code generator resolves it). (c) A multi-level
+    pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
+    at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
+    call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
+    the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (28) and
+    `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
+    for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
+    that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. The write
+    and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`). A
+    getter value is treated as possibly inside the constant: without a points-to analysis a pointer it returns may point
+    at the constant, so a write, `ADR`, call or `REF=` through a property that actually returns an external pointer is
+    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). The
+    same holds for a write, `ADR`, call or `REF=` through a property on a CONSTANT instance root (`gcb.RG^.v`,
+    `gcb.RG^.mm()`, `ADR(gb.PK^)`). Left: a
+    property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
+    GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
+    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a `REF=` that
+    rebinds a constant instance's `REF_TO` member (`gb.m REF= gi`) is not reported (constantReboundAt accepts only a
+    source REFERENCE TO), pre-existing; a call through a reference member behind a property (`gb.PK^.r.m()`) is
+    refused conservatively (the generated C++ also lacks the reference deref there, `.M()` on
+    `IEC_REFERENCE_TO`, so accepting it needs a codegen change first); a property returning a POINTER TO
+    a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
+    same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
+    (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not
+    checked here); an assignment nested deeper than 8 conditionals is not merged into a getter's values, and a chain of
+    N two-valued getters costs 2^N expansions (2 s at N=16) — a may-set cap is not yet applied.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape
@@ -1712,8 +1758,12 @@ what to do instead. Delete an entry once the trap itself is gone.
   run (item 124) and passed alone (40/40). Check `uptime` before a full run, and re-run such a file alone, with and
   without the change, before calling it a regression or a flake.
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
-  overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Run one suite
-  at a time per worktree; use a second worktree for a parallel run.
+  overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Editing `src/`
+  during a run does the same: the rebuild happened at the start, later files see the edit, and the gate result is
+  mixed. Run one suite at a time per worktree; use a second worktree for a parallel run; stop a gate before editing.
+- **`expressionSteps` returns the expression's own `accessChain` array** (item 115, 2026-12-15). `fromRoot.push(...)`
+  added a `^` to the parsed getter body, so the generated getter dereferenced one level too many and g++ failed while
+  the semantic tests stayed green. Copy it (`[...expressionSteps(expr)]`) before modifying.
 - **A shared disk fills up under parallel gates.** On 2026-12-08 the item 97 targeted run lost 15 g++ files to
   "No space left on device" (73 MB free while another gate ran; 8.6 GB minutes later). Before calling a g++ failure
   real, grep the log for `No space left` and check `df -h /`; re-run only the failed files.
@@ -1735,11 +1785,18 @@ what to do instead. Delete an entry once the trap itself is gone.
   typographic marks, so a test that parses its text sets `LC_ALL=C` (`runtime-signatures.test.ts`). libstdc++ 15 also
   checks `std::array` indexes itself in builds without `-O`: there `-DSTRUCPP_NO_BOUNDS_CHECK` still aborts on a bad
   index unless the build also gets `-D_GLIBCXX_NO_ASSERTIONS`, as `array-index-fault-e2e` now passes.
+- **A gate piped to `tail` hides its verdict** (2026-12-16). `... | tail -60` reports the tail process's exit
+  status, and the captured output held only the coverage table: a killed or failing run read as `exit 0` with no
+  test counts. Redirect the whole run to a log (`> /tmp/gate.log 2>&1`) and read the summary and status there.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
 ## Decisions in force (user)
 
+- **Getter-value points-to (2026-12-16):** a getter's returned pointer may point at a constant and there is no
+  points-to analysis; item 115 therefore treats it as possibly inside and refuses conservatively (a write, `ADR`, call
+  or `REF=` through a property that actually returns an external pointer is refused). Building the points-to analysis is
+  a follow-up item, not part of item 115.
 - **Errors vs warnings:** an error in default mode only where the code is invalid **and** failed g++ or ran wrong on
   `development`. Otherwise a warning by default and an error under iec-3 / `--strict`. Also user rules: nothing that
   ran right changes value or becomes an error, and every diagnostic has distinct text.
