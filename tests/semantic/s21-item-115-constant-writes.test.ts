@@ -1006,7 +1006,7 @@ END_PROGRAM`,
     ]);
     // A pointer member's storage is inside the constant, its target is not
     const POINTER = (operand: string): string => `FUNCTION_BLOCK B
-VAR PUBLIC v : INT := 7; pb : POINTER TO B; m : REF_TO INT; END_VAR
+VAR PUBLIC v : INT := 7; pb : POINTER TO B; m : REF_TO INT; r : REFERENCE TO INT; END_VAR
 PROPERTY PK : POINTER TO B GET PK := ADR(THIS^); END_GET END_PROPERTY
 PROPERTY Q2 : POINTER TO B GET Q2 := ADR(THIS^); END_GET END_PROPERTY
 END_FUNCTION_BLOCK
@@ -1023,6 +1023,9 @@ END_PROGRAM`;
     // A REF_TO slot's storage is inside; a getter's pointer may be inside
     expect(errors(POINTER("gb.PK^.m"), [], features)).toEqual([ADR_MESSAGE]);
     expect(errors(POINTER("gb.PK^.Q2^"), [], features)).toEqual([ADR_MESSAGE]);
+    // After a getter's pointer, the steps resolve on its pointee again
+    expect(errors(POINTER("gb.PK^.Q2^.pb^"), [], features)).toEqual([]);
+    expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([]);
     // Without a points-to analysis a pointer a getter returns may point into
     // the constant, so the call and the REF= are refused conservatively
     expect(

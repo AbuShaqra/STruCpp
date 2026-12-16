@@ -1166,6 +1166,7 @@ function walkConstantPath(
             if (step.kind === "dereference") {
               if (mayBeInside) {
                 mayBeInside = false;
+                at = at.pointee === undefined ? {} : containerOf(at.pointee);
                 continue;
               }
               return true;
