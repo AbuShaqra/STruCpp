@@ -1030,6 +1030,22 @@ END_PROGRAM`;
     expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([
       ADR_MESSAGE,
     ]);
+    // Steps after a reference member continue through the referent
+    expect(
+      errors(
+        `TYPE SG : STRUCT r : REFERENCE TO B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR PUBLIC v : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK D VAR PUBLIC s : SG; END_VAR
+PROPERTY PK : POINTER TO SG GET PK := ADR(THIS^.s); END_GET END_PROPERTY END_FUNCTION_BLOCK
+VAR_GLOBAL oc : B; END_VAR
+VAR_GLOBAL CONSTANT kd : D := (s := (r := REF(oc))); END_VAR
+PROGRAM Main VAR q : ULINT; END_VAR
+q := ADR(kd.PK^.r.v);
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
     // Without a points-to analysis a pointer a getter returns may point into
     // the constant, so the call and the REF= are refused conservatively
     expect(

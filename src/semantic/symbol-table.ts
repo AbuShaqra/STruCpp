@@ -1161,7 +1161,8 @@ function walkConstantPath(
           // A value a getter returns may point into the constant (the
           // conservative rule); a member's value does not
           let mayBeInside = true;
-          for (const step of rest) {
+          for (const [index, step] of rest.entries()) {
+            const last = index === rest.length - 1;
             if (step.kind === "dereference") {
               if (mayBeInside) {
                 mayBeInside = false;
@@ -1182,8 +1183,14 @@ function walkConstantPath(
                 ),
               );
               if (field === undefined) return false;
-              // A reference member's ADR behind a property is the wrapper's
-              // address inside the constant (codegen applies no iec_ref there)
+              // A reference member's last step is the wrapper inside the
+              // constant; steps after it continue through the referent
+              if (
+                !last &&
+                referenceKindOf(field.type, tables) === "reference_to"
+              ) {
+                return true;
+              }
               at = containerOf(field.type);
               continue;
             }
@@ -1193,6 +1200,9 @@ function walkConstantPath(
               const type = (member.declaration as VarDeclaration | undefined)
                 ?.type;
               if (type === undefined) return false;
+              if (!last && referenceKindOf(type, tables) === "reference_to") {
+                return true;
+              }
               at = containerOf(type);
               continue;
             }
