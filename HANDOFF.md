@@ -17,7 +17,8 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 110 is the current one.**
-  - **Item 110 (branch `fix/s21-arg-binding`, PR open): positional arguments bound to the wrong input.** The checker
+  - **Item 110 (branch `fix/s21-arg-binding`, PR #477 open; full gate pending at the pause — merge it when the gate is
+    clean): positional arguments bound to the wrong input.** The checker
     bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
     `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
     mapping now does the same (`CallParameter`, `callParametersOfBlocks`, `bindCallArguments`, `callParameters`,
