@@ -1812,6 +1812,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **A gate piped to `tail` hides its verdict** (2026-12-16). `... | tail -60` reports the tail process's exit
   status, and the captured output held only the coverage table: a killed or failing run read as `exit 0` with no
   test counts. Redirect the whole run to a log (`> /tmp/gate.log 2>&1`) and read the summary and status there.
+- **Never run Prettier on `HANDOFF.md`** (2026-12-16). It reads `_` and `*` in prose as emphasis and rewrote
+  `FUNCTION_BLOCK` as `FUNCTION*BLOCK`, escaped underscores and reflowed whole blocks: 74 unrelated lines changed in one
+  commit and the next review caught it. `format:check` covers `src/` only; edit HANDOFF by hand, and restore it from the
+  last good commit after such a run.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
