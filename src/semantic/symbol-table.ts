@@ -1152,149 +1152,20 @@ function walkConstantPath(
           }
           return fallback;
         };
-        /** Whether a THIS-rooted path stays in the instance's storage. */
-        const valuePathInside = (
-          root: VariableExpression,
-          storage: boolean,
-          depth: number,
-        ): boolean => {
-          if (depth > 8) return true;
-          const first = candidates[0];
-          const rootName = root.name.toUpperCase();
-          const ownScope =
-            first === undefined ? undefined : tables.getFBScope(first.name);
-          const instanceScope =
-            rootName === "SUPER" ? ownScope?.baseScope : ownScope;
-          let at: PathContainer = { scope: instanceScope };
-          if (instanceScope === undefined) return true;
-          // The expression currently denotes the instance itself
-          let atInstance = true;
-          for (const step of expressionSteps(root)) {
-            if (step.kind === "dereference") {
-              // Dereferencing the instance keeps it; another pointer leaves
-              if (!atInstance) return false;
-              continue;
-            }
-            if (step.kind === "subscript") {
-              atInstance = false;
-              if (at.element === undefined) return true;
-              const kind = referenceKindOf(at.element, tables);
-              if (
-                !storage &&
-                (kind === "pointer_to" || isReferenceKind(kind))
-              ) {
-                return false;
-              }
-              at = containerOf(at.element);
-              continue;
-            }
-            if (at.fields !== undefined) {
-              atInstance = false;
-              const field = at.fields.find((f) =>
-                f.names.some(
-                  (n) => n.toUpperCase() === step.name.toUpperCase(),
-                ),
-              );
-              if (field === undefined) return false;
-              const kind = referenceKindOf(field.type, tables);
-              if (
-                !storage &&
-                (kind === "pointer_to" || isReferenceKind(kind))
-              ) {
-                return false;
-              }
-              at = containerOf(field.type);
-              continue;
-            }
-            const holder = at.scope;
-            const ownerFb =
-              holder === undefined ? undefined : tables.fbSymbolOfScope(holder);
-            const member = holder?.lookupMember(step.name);
-            if (member !== undefined) {
-              atInstance = false;
-              const type = (member.declaration as VarDeclaration | undefined)
-                ?.type;
-              if (type === undefined) return false;
-              const kind = referenceKindOf(type, tables);
-              if (
-                !storage &&
-                (kind === "pointer_to" || isReferenceKind(kind))
-              ) {
-                return false;
-              }
-              at = containerOf(type);
-              continue;
-            }
-            // A property read: the object's own type picks the getter, and
-            // its values decide; a value that may be the instance keeps it
-            const property = tables.propertyInChain(ownerFb, step.name);
-            if (property === undefined) return false;
-            const values = propertyGetterValue(
-              property.property,
-              property.owner,
-              tables,
-              ownerFb ?? property.owner,
-            );
-            if (values.length === 0) return true;
-            if (!values.some((value) => valueIsInside(value, depth + 1))) {
-              return false;
-            }
-            if (values.some(isInstanceValue)) {
-              atInstance = true;
-              at = { scope: holder };
-            } else {
-              atInstance = false;
-              at = containerOf(property.property.type);
-            }
-          }
-          return true;
-        };
-        /** A value the getter can return, and whether it may lie in the instance. */
-        const valueIsInside = (value: Expression, depth = 0): boolean => {
-          const operand = pointerOperandOf(value);
-          const root = withoutParens(operand ?? value);
-          if (root?.kind !== "VariableExpression") return false;
-          if (
-            root.name.toUpperCase() !== "THIS" &&
-            root.name.toUpperCase() !== "SUPER"
-          ) {
-            return false;
-          }
-          return valuePathInside(root, operand !== undefined, depth);
-        };
-        /** Whether some value a getter can leave with may stay in the instance. */
-        const valueInside = (): boolean =>
-          candidates.some((candidate) => {
-            const chosen =
-              tables.propertyInChain(candidate, step.name, false) ?? found;
-            const values = propertyGetterValue(
-              chosen.property,
-              chosen.owner,
-              tables,
-              candidate,
-            );
-            return (
-              values.length === 0 ||
-              values.some((value) => valueIsInside(value))
-            );
-          });
+        // A getter value may point into the instance through any pointer it
+        // holds; without a points-to analysis it is treated as possibly inside
         if (declaredWalk !== undefined) {
-          // A getter that returns a pointer outside the instance the path
-          // reached leaves the outer constant behind
-          const inside = valueInside();
           if (declaredWalk.constant === undefined) {
             // The declared type has no such constant: the static view
             // decides, and the walk ends where the property value does
             return {
               path:
-                inside && declaredWalk.reference === true
+                declaredWalk.reference === true
                   ? declaredWalk.path.replace(/^THIS\^/, path)
                   : path,
               end: declaredWalk.end,
-              constant: inside ? constant : undefined,
-              ...(inside && declaredWalk.reference === true
-                ? { reference: true }
-                : {}),
+              constant,
+              ...(declaredWalk.reference === true ? { reference: true } : {}),
             };
           }
           const hit = tracedHit(declaredWalk.constant.member.name);
@@ -1328,14 +1199,14 @@ function walkConstantPath(
             // Name the write by the path it was written as
             path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant: hit.constant ?? (valueInside() ? constant : undefined),
+            constant: hit.constant ?? constant,
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
         return {
           path,
           end: {},
-          constant: valueInside() ? constant : undefined,
+          constant,
         };
       }
     }

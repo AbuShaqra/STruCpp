@@ -46,9 +46,10 @@ This file is the summary; that file is the detail.
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. The write
-    and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`), and
-    a getter value leaves the instance through any pointer/reference step of its path (a dereference, a pointer or
-    reference member, an ARRAY OF POINTER element, an alias), while a member's storage and its address stay inside. Left: a write to a CONSTANT instance root
+    and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`). A
+    getter value is treated as possibly inside the constant: without a points-to analysis a pointer it returns may point
+    at the constant, so a write, `ADR`, call or `REF=` through a property that actually returns an external pointer is
+    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). Left: a write to a CONSTANT instance root
     is refused before the walk (analyzer/type-checker short-circuit), so `gcb.RG^.v` where RG returns an outside pointer
     is refused while the call form `gcb.RG^.mm()` is accepted; a
     property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
@@ -1786,6 +1787,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **Getter-value points-to (2026-12-16):** a getter's returned pointer may point at a constant and there is no
+  points-to analysis; item 115 therefore treats it as possibly inside and refuses conservatively (a write, `ADR`, call
+  or `REF=` through a property that actually returns an external pointer is refused). Building the points-to analysis is
+  a follow-up item, not part of item 115.
 - **Errors vs warnings:** an error in default mode only where the code is invalid **and** failed g++ or ran wrong on
   `development`. Otherwise a warning by default and an error under iec-3 / `--strict`. Also user rules: nothing that
   ran right changes value or becomes an error, and every diagnostic has distinct text.

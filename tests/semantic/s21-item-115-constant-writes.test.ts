@@ -963,7 +963,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     );
   });
 
-  it("leaves the constant when the getter points outside it", () => {
+  it("treats a getter value as possibly inside the constant", () => {
     const features = { features: ["fb_property", "self_caret"] };
     // The getter's own plain member is reached in the getter's scope
     expect(
@@ -986,8 +986,8 @@ END_PROGRAM`,
     ).toEqual([
       "Cannot call the CONSTANT function block instance 'ic.S.sub': a call changes its inputs, outputs and state",
     ]);
-    // A getter that returns a pointer outside the instance leaves the
-    // constant: the call reaches a plain global
+    // Without a points-to analysis a pointer a getter returns may point into
+    // the constant, so the call and the REF= are refused conservatively
     expect(
       errors(
         `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
@@ -1007,8 +1007,9 @@ END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
-    // A REF= into an external object is not a constant rebind
+    ).toEqual([
+      "Cannot call the CONSTANT function block instance 'GP^.SUB': a call changes its inputs, outputs and state",
+    ]);
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -1030,7 +1031,9 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual([
+      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
+    ]);
     // Another instance's VAR_INPUT CONSTANT is how its input is set
     expect(
       errors(
@@ -1104,7 +1107,9 @@ END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual([
+      "Cannot call the CONSTANT function block instance 'ic': a call changes its inputs, outputs and state",
+    ]);
     // An unrelated block's constant behind an ARRAY pointee
     expect(
       errors(
@@ -1124,7 +1129,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
-    // A reference member holds another object, not the instance
+    // A reference member may point into the constant: refused conservatively
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -1148,7 +1153,10 @@ PROGRAM Main VAR d : D; END_VAR d(); d.n(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual([
+      "Cannot assign to CONSTANT variable 'THIS^.KH'",
+      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
+    ]);
   });
 
   it("follows a nested RETURN, a multi-valued property and a PUBLIC constant", () => {
@@ -1234,7 +1242,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
     // A REFERENCE TO property bound to THIS^ returns the own instance
     expect(
       errors(
@@ -1350,10 +1358,10 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
   });
 
-  it("leaves the instance through any pointer path", () => {
+  it("treats any pointer a getter returns as possibly inside", () => {
     const features = { features: ["fb_property", "self_caret"] };
     const OUTSIDE = (getter: string): string => `FUNCTION_BLOCK C
 VAR PUBLIC v : INT; END_VAR
@@ -1381,7 +1389,9 @@ PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`;
       "PB := THIS^.alias;",
       "PB := THIS^.other.PK;",
     ]) {
-      expect(errors(OUTSIDE(getter), [], features)).toEqual([]);
+      expect(errors(OUTSIDE(getter), [], features)).toEqual([
+        "Cannot assign to CONSTANT variable 'THIS^.K'",
+      ]);
     }
     // A parenthesized ADR operand is still the member's address
     expect(
