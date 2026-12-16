@@ -714,7 +714,8 @@ export function tasksMayRace(
 /** A warning of an access to a shared global that {@link tasksMayRace} makes racy. */
 export function isSharedGlobalRaceWarning(message: string): boolean {
   return (
-    message.includes("the shared global '") &&
+    (message.includes("the shared global '") ||
+      message.includes("which may be bound to a shared global")) &&
     message.includes("in a build with STRUCPP_THREADED")
   );
 }
@@ -12397,20 +12398,36 @@ export class CodeGenerator {
     ) {
       const split = this.sharedMemberReference(operand);
       if (split !== undefined && split.rest.length === 0) {
-        if (
-          this.programExternals.has(operand.name.toUpperCase()) &&
-          this.tasksMayRace() &&
-          !serialized
-        ) {
-          this.codegenWarnings.push({
-            message:
-              `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
-              `accesses through the result are not serialized by the global's lock, ` +
-              `so another task using '${operand.name}' at the same time races with them`,
-            line: at.sourceSpan.startLine,
-            column: at.sourceSpan.startCol,
-            file: at.sourceSpan.file,
-          });
+        if (this.tasksMayRace() && !serialized) {
+          const root = operand.name.toUpperCase();
+          if (this.programExternals.has(root)) {
+            this.codegenWarnings.push({
+              message:
+                `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using '${operand.name}' at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          } else {
+            const fields =
+              operand.fieldAccess.length > 0
+                ? operand.fieldAccess
+                : (operand.accessChain ?? []).flatMap((st) =>
+                    st.kind === "field" ? [st.name] : [],
+                  );
+            const written = [operand.name, ...fields].join(".");
+            this.codegenWarnings.push({
+              message:
+                `${what} of the reference '${written}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using that global at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          }
         }
         return this.unlockedAccess(this.memberReferenceRead(operand, split));
       }
@@ -12437,6 +12454,7 @@ export class CodeGenerator {
     // the global's storage without the global's lock, as the global's own is
     if (
       (what === "ADR" ||
+        what === "REF" ||
         what === "REF_LINK" ||
         what.startsWith("The address passed to ANY input")) &&
       operand.kind === "VariableExpression" &&
@@ -12616,8 +12634,11 @@ export class CodeGenerator {
    * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
    */
   private isLockedSharedReference(upper: string): boolean {
+    const aliased = this.isReferenceToAliasName(
+      this.currentScopeVarTypeRefs.get(upper)?.name,
+    );
     if (
-      this.scopeRefKind(upper) !== "reference_to" ||
+      (this.scopeRefKind(upper) !== "reference_to" && !aliased) ||
       (!this.programExternals.has(upper) && !this.unitBindsSharedGlobals)
     ) {
       return false;
@@ -16341,7 +16362,8 @@ export class CodeGenerator {
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
       (this.programExternals.has(operand.name.toUpperCase()) ||
-        this.isLockedSharedReference(operand.name.toUpperCase()));
+        this.isLockedSharedReference(operand.name.toUpperCase()) ||
+        this.sharedMemberReference(operand) !== undefined);
     const value =
       operand.kind !== "VariableExpression"
         ? this.generateExpression(operand)

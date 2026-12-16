@@ -7,7 +7,7 @@
  * lock.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, analyze } from "../../src/index.js";
 
 type Options = Parameters<typeof compile>[1];
 
@@ -17,7 +17,7 @@ FW := 0;
 END_FUNCTION
 PROGRAM Main
 VAR_EXTERNAL g : DINT; END_VAR
-VAR rg : REFERENCE TO DINT; q : ULINT; n : DINT; END_VAR
+VAR rg : REFERENCE TO DINT; q : ULINT; p : REF_TO DINT; n : DINT; END_VAR
 rg REF= g;
 ${body}
 END_PROGRAM
@@ -63,6 +63,73 @@ describe("S21 item 109: a REFERENCE TO a shared global by address", () => {
     const body = "q := ADR(rg); n := FW(rg);";
     expect(raceWarnings(SOURCE(1, body))).toEqual([]);
     expect(raceWarnings(SOURCE(1, body), { threaded: true })).toHaveLength(2);
+  });
+
+  it("warns for REF, a reference member and an alias of REFERENCE TO", () => {
+    const ref = raceWarnings(SOURCE(2, "p := REF(rg);"));
+    expect(ref).toHaveLength(1);
+    expect(ref[0]).toContain(
+      "REF of the reference 'rg', which may be bound to a shared global",
+    );
+    const member =
+      raceWarnings(`TYPE SR : STRUCT r : REFERENCE TO DINT; END_STRUCT END_TYPE
+FUNCTION FW : DINT
+VAR_INPUT v : ANY; END_VAR
+FW := 0;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR s : SR; q : ULINT; n : DINT; END_VAR
+s.r REF= g;
+q := ADR(s.r);
+n := FW(s.r);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(member).toHaveLength(2);
+    expect(member[0]).toContain(
+      "ADR of the reference 's.r', which may be bound to a shared global",
+    );
+    expect(member[1]).toContain(
+      "The address passed to ANY input 'v' of the reference 's.r', which may be bound to a shared global",
+    );
+    const aliased = raceWarnings(`TYPE R : REFERENCE TO DINT; END_TYPE
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR rg : R; q : ULINT; END_VAR
+rg REF= g;
+q := ADR(rg);
+q := REF_LINK(rg);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(aliased).toHaveLength(2);
+    expect(aliased[0]).toContain("ADR of the reference 'rg'");
+    expect(aliased[1]).toContain("REF_LINK of the reference 'rg'");
+  });
+
+  it("reports through analyze() what a build reports", () => {
+    const result = analyze(SOURCE(2, "q := ADR(rg); n := FW(rg);")) as {
+      warnings?: Array<{ message: string }>;
+    };
+    const found = (result.warnings ?? [])
+      .map((w) => w.message)
+      .filter((m) => m.includes("may be bound to a shared global"));
+    expect(found).toHaveLength(2);
   });
 
   it("gives none when no reference can bind a shared global", () => {
