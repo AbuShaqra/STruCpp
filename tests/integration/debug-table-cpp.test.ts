@@ -23,7 +23,7 @@ import * as os from "os";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
-import { hasGpp, CXX_STD } from "./test-helpers.js";
+import {hasGpp, CXX_STD, runProgram} from "./test-helpers.js";
 /**
  * Harness for the retained-library-FB round trip. Kept out of the test body so
  * the C++ is readable as C++ rather than as an escaped template literal.
@@ -488,7 +488,7 @@ int main() {
         `"${path.join(dir, "generated.cpp")}" "${path.join(dir, "generated_debug.cpp")}"`,
       { encoding: "utf-8" },
     );
-    expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin).trim()).toBe("ALL_OK");
   });
 
   // handle_ptr() serves a value without copying it, so a caller can hand it
@@ -632,7 +632,7 @@ int main() {
         `"${path.join(dir, "generated.cpp")}" "${path.join(dir, "generated_debug.cpp")}"`,
       { encoding: "utf-8" },
     );
-    expect(execSync(`"${bin2}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin2).trim()).toBe("ALL_OK");
   });
 });
 
@@ -771,7 +771,7 @@ int main() {
         `"${path.join(dir, "generated_debug.cpp")}"`,
       { encoding: "utf-8" },
     );
-    expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin).trim()).toBe("ALL_OK");
   });
 
   // The gap this closes, proved against the real generated C++ rather than the
@@ -828,6 +828,6 @@ END_CONFIGURATION`,
         `"${path.join(dir, "generated_debug.cpp")}" ${sources.join(" ")}`,
       { encoding: "utf-8" },
     );
-    expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin).trim()).toBe("ALL_OK");
   });
 });

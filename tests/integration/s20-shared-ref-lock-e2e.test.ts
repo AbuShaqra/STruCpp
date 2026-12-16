@@ -16,7 +16,13 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {
+  hasGpp,
+  RUNTIME_INCLUDE_PATH,
+  runProgram,
+  runProgramMerged,
+  runProgramRaw,
+} from "./test-helpers.js";
 
 const SOURCE = `TYPE ST : STRUCT a : DINT; q : DINT; arr : ARRAY[0..2] OF DINT; END_STRUCT END_TYPE
 CONFIGURATION Cfg
@@ -84,7 +90,7 @@ function hasTsan(dir: string): boolean {
     execSync(
       `g++ -fsanitize=thread "${probe}" -o "${path.join(dir, "tsan_probe")}" 2>&1`,
     );
-    execSync(`"${path.join(dir, "tsan_probe")}"`);
+    runProgram(path.join(dir, "tsan_probe"), { timeout: 120000 });
     return true;
   } catch {
     return false;
@@ -162,8 +168,7 @@ END_PROGRAM`);
           `"${path.join(dir, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
         { encoding: "utf-8" },
       );
-      return execSync(`"${exe}" 2>&1`, {
-        encoding: "utf-8",
+      return runProgramMerged(exe, {
         timeout: 240000,
         env: {
           ...process.env,
@@ -335,11 +340,9 @@ END_PROGRAM`,
           `"${path.join(dir, "unbound_main.cpp")}" -o "${exe}" 2>&1`,
       );
       let output = "";
-      try {
-        execSync(`"${exe}" 2>&1`, { encoding: "utf-8", stdio: "pipe" });
-      } catch (e) {
-        output = String((e as { stdout?: string }).stdout);
-      }
+      const run = runProgramRaw(exe);
+      output = `${run.stdout}${run.stderr}`;
+      expect(run.timedOut).toBe(false);
       expect(output).toMatch(/Unbound REFERENCE TO ri in P, line 11/);
     }, 300000);
 

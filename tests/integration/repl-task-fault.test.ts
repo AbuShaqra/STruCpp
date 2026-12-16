@@ -20,6 +20,7 @@ import {
   REPL_PATH,
   cxxEnv,
   CXX_STD,
+  runProgramRaw,
 } from "./test-helpers.js";
 
 const SOURCE = `FUNCTION_BLOCK FB
@@ -84,9 +85,8 @@ describe.skipIf(!(hasGpp && hasCc))(
 
     it("reports the faulting task, stops it and keeps the others running", () => {
       const binPath = build(SOURCE, "two");
-      const run = spawnSync(binPath, [], {
+      const run = runProgramRaw(binPath, {
         input: "run 2\nget OK1.N\nquit\n",
-        encoding: "utf-8",
         timeout: 10000,
       });
       const out = `${run.stdout}${run.stderr}`;
@@ -106,8 +106,8 @@ describe.skipIf(!(hasGpp && hasCc))(
         ),
         "one",
       );
-      const run = spawnSync(binPath, ["--cyclic"], {
-        encoding: "utf-8",
+      const run = runProgramRaw(binPath, {
+        args: ["--cyclic"],
         timeout: 10000,
       });
       const out = `${run.stdout}${run.stderr}`;

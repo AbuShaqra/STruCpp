@@ -22,6 +22,7 @@ import {
   REPL_PATH,
   cxxEnv,
   CXX_STD,
+  runProgram,
 } from './test-helpers.js';
 
 const describeIfCompilers = hasGpp && hasCc ? describe : describe.skip;
@@ -78,12 +79,7 @@ describeIfCompilers('REPL Runner Integration Tests', () => {
     );
 
     // Run with piped commands
-    const output = execSync(
-      `echo "${replCommands}" | "${binPath}"`,
-      { encoding: 'utf-8', timeout: 10000 },
-    );
-
-    return output;
+    return runProgram(binPath, { input: `${replCommands}\n`, timeout: 10000 });
   }
 
   it('should compile and run a simple counter program', () => {

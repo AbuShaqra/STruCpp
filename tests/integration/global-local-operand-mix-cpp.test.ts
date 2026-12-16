@@ -26,15 +26,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as os from "os";
 import { compile } from "../../src/index.js";
-import {
-  hasGpp,
-  createPCH,
-  compileWithGpp,
-  compileAndRunStandalone,
-  RUNTIME_INCLUDE_PATH,
-  cxxEnv,
-  CXX_STD,
-} from "./test-helpers.js";
+import {hasGpp, createPCH, compileWithGpp, compileAndRunStandalone, RUNTIME_INCLUDE_PATH, cxxEnv, CXX_STD, runProgram} from "./test-helpers.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
 
@@ -546,10 +538,7 @@ describeIfGpp(
         `g++ -std=${CXX_STD} -O2 -DSTRUCPP_THREADED -pthread -I"${RUNTIME_INCLUDE_PATH}" "${srcPath}" -o "${binPath}" 2>&1`,
         { encoding: "utf-8", env: cxxEnv },
       );
-      return execSync(`"${binPath}"`, {
-        encoding: "utf-8",
-        timeout: 30000,
-      }).trim();
+      return runProgram(binPath, { timeout: 30000 }).trim();
     }
 
     it("never returns a torn value while writers hammer the same global", () => {

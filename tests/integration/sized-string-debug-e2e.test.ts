@@ -13,7 +13,7 @@ import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import { hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, runProgram} from "./test-helpers.js";
 
 const SOURCE = `TYPE S4 : STRING(4); END_TYPE
 VAR_GLOBAL gl : STRING(6) := 'list'; END_VAR
@@ -140,7 +140,7 @@ int main() {
           .join(" "),
       { encoding: "utf-8" },
     );
-    return execSync(`"${bin}"`, { encoding: "utf-8" }).trim();
+    return runProgram(bin).trim();
   };
   const expected = [
     "hello|cd|cfg|list|qq|",

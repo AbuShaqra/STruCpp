@@ -14,7 +14,7 @@ import { spawnSync } from "child_process";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { hasGpp } from "./test-helpers.js";
+import { hasGpp, runProgramRaw } from "./test-helpers.js";
 
 const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
 const LIBS_DIR = path.resolve(__dirname, "../../libs");
@@ -163,9 +163,8 @@ describe.skipIf(!hasGpp)(
       expect(header.match(/class MC_POWER\s*[{:]/g)).toHaveLength(1);
       expect(header.match(/class R_TRIG\s*[{:]/g)).toHaveLength(1);
       // The REPL the build links: four cycles, then the program's values
-      const run = spawnSync(path.join(out, "prog"), [], {
+      const run = runProgramRaw(path.join(out, "prog"), {
         input: "run 4\nget INST.CALLS\nget INST.CV\nget INST.EDGES\nquit\n",
-        encoding: "utf-8",
         timeout: 60000,
       });
       expect(run.stdout).toMatch(/CALLS\D*4\b/);

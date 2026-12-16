@@ -13,7 +13,7 @@ import { execSync } from "child_process";
 import { compile, compileStlib } from "../../src/index.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
-import { hasGpp, CXX_STD } from "./test-helpers.js";
+import {hasGpp, CXX_STD, runProgram} from "./test-helpers.js";
 
 const RUNTIME_INCLUDE = path.resolve(__dirname, "../../src/runtime/include");
 
@@ -131,6 +131,6 @@ describe.skipIf(!hasGpp)("debug table over library shapes — g++ e2e", () => {
         `"${path.join(dir, "generated_debug.cpp")}" ${sources.join(" ")}`,
       { encoding: "utf-8" },
     );
-    expect(execSync(`"${bin}"`, { encoding: "utf-8" }).trim()).toBe("ALL_OK");
+    expect(runProgram(bin).trim()).toBe("ALL_OK");
   });
 });

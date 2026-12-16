@@ -17,7 +17,7 @@ import * as path from "path";
 import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH, CXX_STD } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, CXX_STD, runProgram} from "./test-helpers.js";
 
 const MAIN_CPP = `#include "generated.hpp"
 #include <iostream>
@@ -52,7 +52,7 @@ function build(
       `"${path.join(dir, "generated.cpp")}" "${path.join(dir, "main.cpp")}" -o "${exe}" 2>&1`,
     { encoding: "utf-8" },
   );
-  return execSync(`"${exe}"`, { encoding: "utf-8", timeout: 10000 }).trim();
+  return runProgram(exe, { timeout: 10000 }).trim();
 }
 
 const LIBRARY = `FUNCTION_BLOCK LBase

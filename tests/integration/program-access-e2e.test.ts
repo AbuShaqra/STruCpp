@@ -12,12 +12,7 @@ import * as path from "path";
 import * as os from "os";
 import { execSync } from "child_process";
 import { compile } from "../../src/index.js";
-import {
-  hasGpp,
-  CXX_STD,
-  RUNTIME_INCLUDE_PATH,
-  runE2ETestPipeline,
-} from "./test-helpers.js";
+import {hasGpp, CXX_STD, RUNTIME_INCLUDE_PATH, runE2ETestPipeline, runProgram} from "./test-helpers.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
 const ON = { features: ["+program_methods"] };
@@ -82,7 +77,7 @@ describeIfGpp("a PROGRAM reached by name, end to end", () => {
         .join(" ")} -o "${bin}" 2>&1`,
       { encoding: "utf-8" },
     );
-    return execSync(`"${bin}"`, { encoding: "utf-8", timeout: 5000 }).trim();
+    return runProgram(bin, { timeout: 5000 }).trim();
   }
 
   it("without a CONFIGURATION: MAIN and an FB reach the instance PRG_A's body runs on", () => {

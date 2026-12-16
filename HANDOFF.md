@@ -17,6 +17,14 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  - **Test infrastructure merged (#476, `fix/test-program-timeouts`): every compiled test program runs under a hard
+    timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
+    item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
+    has `runProgram`/`runProgramRaw`/`runProgramMerged` (`spawnSync`, SIGKILL at the deadline, wrapped in coreutils
+    `timeout -k 1` so the program dies even if the runner is killed); every test that runs a compiled binary uses one
+    (37 files), `runE2ETestPipeline` keeps a signal-killed program's exit code 1 (a deadline kill throws), and
+    `tests/integration/program-timeout.test.ts` checks an endless loop is killed and leaves no process. Left: the default
+    deadlines (5 s standalone, 10 s pipeline) are unchanged, so a very slow target still trips them.
   - **Item 115 (branch `fix/s21-constant-writes`, PR #475, not merged): constant writes item 96 does not see.** Four
     silent gaps.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
