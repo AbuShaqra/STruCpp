@@ -15,9 +15,13 @@ import type {
   FunctionBlockDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
+  PropertyDeclaration,
+  ReferenceKind,
+  Statement,
   TypeDeclaration,
   TypeReference,
   VarDeclaration,
+  VariableExpression,
   IECType,
 } from "../frontend/ast.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
@@ -294,7 +298,17 @@ export function constantMemberAt(
   ownFb: string | undefined,
   internals = false,
 ): ConstantMember | undefined {
-  const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
+  const walked = walkConstantPath(
+    expr,
+    scope,
+    tables,
+    ownFb,
+    internals,
+    false,
+    {
+      followPublic: true,
+    },
+  );
   return walked?.constant?.root === false ? walked.constant : undefined;
 }
 
@@ -311,7 +325,17 @@ export function fbInstanceAt(
   ownFb: string | undefined,
   internals = false,
 ): { path: string; constant: boolean } | undefined {
-  const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
+  const walked = walkConstantPath(
+    expr,
+    scope,
+    tables,
+    ownFb,
+    internals,
+    false,
+    {
+      followPublic: true,
+    },
+  );
   if (walked === undefined) return undefined;
   const end = walked.end;
   return end.libraryFb === true ||
@@ -332,7 +356,9 @@ export function constantReboundAt(
   ownFb: string | undefined,
   internals = false,
 ): string | undefined {
-  const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true);
+  const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true, {
+    followPublic: true,
+  });
   return walked?.reference === true && walked.constant !== undefined
     ? walked.path
     : undefined;
@@ -345,6 +371,366 @@ interface WalkedPath {
   constant?: (ConstantMember & { root: boolean }) | undefined;
   /** The path's last step (or its root, with no step) is declared REFERENCE TO. */
   reference?: boolean;
+}
+
+/** `expr`'s own access steps, legacy fields converted when it has no chain. */
+function expressionSteps(expr: VariableExpression): AccessStep[] {
+  return (
+    expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ]
+  );
+}
+
+/** Whether `name` is `fb` or one of its bases. */
+function chainHas(
+  tables: SymbolTables,
+  fb: FunctionBlockSymbol,
+  name: string,
+): boolean {
+  const upper = name.toUpperCase();
+  const seen = new Set<string>();
+  let current: FunctionBlockSymbol | undefined = fb;
+  while (current !== undefined && !seen.has(current.name.toUpperCase())) {
+    if (current.name.toUpperCase() === upper) return true;
+    seen.add(current.name.toUpperCase());
+    current = tables.lookupFunctionBlockBase(current);
+  }
+  return false;
+}
+
+/** A value without its parentheses. */
+function withoutParens(value: Expression | undefined): Expression | undefined {
+  let e = value;
+  while (e?.kind === "ParenthesizedExpression") e = e.expression;
+  return e;
+}
+
+/** The ADR/REF/REF_LINK operand a value is, when it is one. */
+function pointerOperandOf(
+  value: Expression | undefined,
+): Expression | undefined {
+  const call = withoutParens(value);
+  return call?.kind === "FunctionCallExpression" &&
+    call.arguments.length === 1 &&
+    ["ADR", "REF", "REF_LINK"].includes(call.functionName.toUpperCase())
+    ? withoutParens(call.arguments[0]!.value)
+    : undefined;
+}
+
+/** Whether a type's reference kind is a REFERENCE TO (aliasing the object). */
+function isReferenceKind(kind: ReferenceKind): boolean {
+  return kind === "ref_to" || kind === "reference_to";
+}
+
+/** The reference kind a type declares, a TYPE alias chain followed. */
+function referenceKindOf(
+  type: TypeReference,
+  tables: SymbolTables,
+  depth = 0,
+): ReferenceKind {
+  if (type.referenceKind !== "none" || depth > 16) return type.referenceKind;
+  const symbol = tables.globalScope.lookup(type.name);
+  if (symbol?.kind !== "type") return "none";
+  const definition = symbol.declaration?.definition;
+  return definition?.kind === "TypeReference"
+    ? referenceKindOf(definition, tables, depth + 1)
+    : "none";
+}
+
+/** Whether a value denotes the instance itself (`ADR(THIS^)`, `THIS^`). */
+function isInstanceValue(value: Expression | undefined): boolean {
+  if (isSelfPointer(value)) return true;
+  let e = value;
+  while (e?.kind === "ParenthesizedExpression") e = e.expression;
+  return (
+    e?.kind === "VariableExpression" &&
+    (e.name.toUpperCase() === "THIS" || e.name.toUpperCase() === "SUPER") &&
+    expressionSteps(e).every((s) => s.kind === "dereference")
+  );
+}
+
+/** Whether a value is the instance itself (`ADR(THIS^)`). */
+function isSelfPointer(value: Expression | undefined): boolean {
+  const operand = pointerOperandOf(value);
+  return (
+    operand?.kind === "VariableExpression" &&
+    operand.name.toUpperCase() === "THIS" &&
+    operand.fieldAccess.length === 0 &&
+    operand.subscripts.length === 0 &&
+    (operand.accessChain === undefined ||
+      operand.accessChain.every((st) => st.kind === "dereference"))
+  );
+}
+
+/**
+ * The values a PROPERTY's GET can return (`PK := ADR(THIS^)`), its statements
+ * read as the getter runs: a local keeps the value assigned before its use, a
+ * property the GET names is followed on the instance (`dynamic` is the type
+ * the getter runs on, an override included), a branch adds the values its
+ * paths can leave, and a RETURN leaves with the values its path holds.
+ */
+function propertyGetterValue(
+  property: PropertyDeclaration | undefined,
+  owner: FunctionBlockSymbol,
+  tables: SymbolTables,
+  dynamic: FunctionBlockSymbol = owner,
+  visited = new Set<string>(),
+  memo = new Map<string, Expression[]>(),
+): Expression[] {
+  if (property === undefined) return [];
+  const key = `${dynamic.name.toUpperCase()}|${owner.name.toUpperCase()}|${property.name.toUpperCase()}`;
+  const cached = memo.get(key);
+  if (cached !== undefined) return cached;
+  if (visited.has(key)) return [];
+  visited.add(key);
+  try {
+    const result = getterValue(property, owner, tables, dynamic, visited, memo);
+    if (result.length > 0) memo.set(key, result);
+    return result;
+  } finally {
+    visited.delete(key);
+  }
+}
+
+/** propertyGetterValue's body, once its property is on the visited path. */
+function getterValue(
+  property: PropertyDeclaration,
+  owner: FunctionBlockSymbol,
+  tables: SymbolTables,
+  dynamic: FunctionBlockSymbol,
+  visited: Set<string>,
+  memo: Map<string, Expression[]>,
+): Expression[] {
+  const body =
+    property.getter !== undefined && property.getter.length > 0
+      ? property.getter
+      : property.getterMethod === undefined
+        ? undefined
+        : owner.declaration.methods.find(
+            (m) =>
+              m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+          )?.body;
+  if (body === undefined) return [];
+  const upper = property.name.toUpperCase();
+  // The accessor's own names hide a property of the same name
+  const accessor =
+    property.getterMethod === undefined
+      ? undefined
+      : owner.declaration.methods.find(
+          (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+        );
+  const locals = new Set(
+    [...(property.getterVarBlocks ?? []), ...(accessor?.varBlocks ?? [])]
+      .flatMap((b) => b.declarations)
+      .flatMap((d) => d.names.map((n) => n.toUpperCase())),
+  );
+  /** The value an accessor local is declared with, before any assignment. */
+  const initializers = new Map<string, Expression>();
+  for (const block of [
+    ...(property.getterVarBlocks ?? []),
+    ...(accessor?.varBlocks ?? []),
+  ]) {
+    for (const decl of block.declarations) {
+      if (decl.initialValue === undefined) continue;
+      for (const n of decl.names) {
+        initializers.set(n.toUpperCase(), decl.initialValue);
+      }
+    }
+  }
+  /** The expressions a value stands for now, a local's copy included. */
+  const deref = (value: Expression, guard: Set<string>): Expression[] => {
+    let current = value;
+    for (let depth = 0; depth < 32; depth++) {
+      while (current.kind === "ParenthesizedExpression") {
+        current = current.expression;
+      }
+      if (
+        current.kind !== "VariableExpression" ||
+        current.fieldAccess.length > 0 ||
+        current.subscripts.length > 0 ||
+        current.isDereference
+      ) {
+        return [current];
+      }
+      const name = current.name.toUpperCase();
+      const held = assigned.get(name);
+      if (held !== undefined) {
+        if (guard.has(name)) return [];
+        const out: Expression[] = [];
+        for (const next of held) {
+          const copy = new Set(guard);
+          copy.add(name);
+          out.push(...deref(next, copy));
+        }
+        return out;
+      }
+      // An accessor local starts at its initializer; unassigned it holds
+      // its default, which is no path to follow
+      if (locals.has(name)) {
+        const initial = initializers.get(name);
+        if (initial === undefined || guard.has(name)) return [];
+        guard.add(name);
+        current = initial;
+        continue;
+      }
+      // The getter's own C++ scope names the property it sees; the access is
+      // virtual, so the most derived override on the instance answers
+      const lexical = tables.propertyInChain(owner, name);
+      if (lexical !== undefined) {
+        const chosen = tables.propertyInChain(dynamic, name, false) ?? lexical;
+        return propertyGetterValue(
+          chosen.property,
+          chosen.owner,
+          tables,
+          dynamic,
+          visited,
+          memo,
+        );
+      }
+      return [current];
+    }
+    return [];
+  };
+  // The accessor's local values, straight-line; a branch's local assignment
+  // is not merged (the property's own values are)
+  const assigned = new Map<string, Expression[]>();
+  /** The value paths of a conditional: its branch bodies and an else. */
+  const branchBodies = (
+    stmt: Statement,
+  ): { bodies: Statement[][]; hasElse: boolean } => {
+    if (stmt.kind === "CaseStatement") {
+      const cases = stmt.cases ?? [];
+      const elseStatements = stmt.elseStatements ?? [];
+      return {
+        bodies: [
+          ...cases.map((c) => c.statements),
+          ...(elseStatements.length > 0 ? [elseStatements] : []),
+        ],
+        hasElse: elseStatements.length > 0,
+      };
+    }
+    if (stmt.kind !== "IfStatement") return { bodies: [], hasElse: true };
+    const condition = stmt.condition;
+    const literal =
+      condition.kind === "LiteralExpression" && condition.literalType === "BOOL"
+        ? condition.value === true
+        : undefined;
+    const elseStatements = stmt.elseStatements ?? [];
+    if (literal === true)
+      return { bodies: [stmt.thenStatements ?? []], hasElse: true };
+    if (literal === false) {
+      return {
+        bodies: [
+          ...(stmt.elsifClauses ?? []).map((c) => c.statements),
+          ...(elseStatements.length > 0 ? [elseStatements] : []),
+        ],
+        hasElse: elseStatements.length > 0,
+      };
+    }
+    return {
+      bodies: [
+        stmt.thenStatements ?? [],
+        ...(stmt.elsifClauses ?? []).map((c) => c.statements),
+        ...(elseStatements.length > 0 ? [elseStatements] : []),
+      ],
+      hasElse: elseStatements.length > 0,
+    };
+  };
+  interface Flow {
+    values: Expression[];
+    returned: Expression[];
+    always: boolean;
+  }
+  const unique = (list: readonly Expression[]): Expression[] =>
+    list.filter((e, i) => list.indexOf(e) === i);
+  /** The values the property can hold along each path of `stmts`. */
+  const evalBlock = (
+    stmts: readonly Statement[],
+    state: readonly Expression[],
+    depth: number,
+  ): Flow => {
+    let values = [...state];
+    const returned: Expression[] = [];
+    for (const stmt of stmts) {
+      if (stmt.kind === "ReturnStatement") {
+        return {
+          values: [],
+          returned: unique([...returned, ...values]),
+          always: true,
+        };
+      }
+      if (
+        stmt.kind === "AssignmentStatement" ||
+        stmt.kind === "RefAssignStatement"
+      ) {
+        const target = stmt.target;
+        if (target.kind !== "VariableExpression") continue;
+        if (
+          target.fieldAccess.length > 0 ||
+          target.subscripts.length > 0 ||
+          target.isDereference
+        ) {
+          continue;
+        }
+        const source =
+          stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
+        const assignedValues = deref(source, new Set());
+        const name = target.name.toUpperCase();
+        if (name === upper) values = assignedValues;
+        if (assignedValues.length > 0) assigned.set(name, assignedValues);
+        else assigned.delete(name);
+        continue;
+      }
+      if (
+        depth < 8 &&
+        (stmt.kind === "IfStatement" || stmt.kind === "CaseStatement")
+      ) {
+        const { bodies, hasElse } = branchBodies(stmt);
+        const merged: Expression[] = [];
+        let allReturn = bodies.length > 0;
+        for (const branch of bodies) {
+          const flow = evalBlock(branch, values, depth + 1);
+          // A path that returns leaves with its own value, always
+          returned.push(...flow.returned);
+          if (flow.always) continue;
+          allReturn = false;
+          merged.push(...flow.values);
+        }
+        if (!hasElse) {
+          allReturn = false;
+          merged.push(...values);
+        }
+        values = unique(merged);
+        if (allReturn) {
+          return { values: [], returned: unique(returned), always: true };
+        }
+        continue;
+      }
+      if (
+        depth < 8 &&
+        (stmt.kind === "ForStatement" ||
+          stmt.kind === "WhileStatement" ||
+          stmt.kind === "RepeatStatement")
+      ) {
+        const loopBody =
+          (stmt as { body?: Statement[] }).body ??
+          (stmt as { statements?: Statement[] }).statements ??
+          [];
+        const flow = evalBlock(loopBody, values, depth + 1);
+        returned.push(...flow.returned);
+        values = unique([...values, ...flow.values]);
+        continue;
+      }
+    }
+    return { values, returned: unique(returned), always: false };
+  };
+  const flow = evalBlock(body, [], 0);
+  return unique([...flow.returned, ...flow.values]);
 }
 
 /**
@@ -361,16 +747,43 @@ function walkConstantPath(
   ownFb: string | undefined,
   internals: boolean,
   rebind = false,
+  context: {
+    /** The block THIS names, when a getter's value is walked on its instance. */
+    thisOwner?: FunctionBlockSymbol;
+    /** The synthetic paths already expanded, so a getter returning itself ends. */
+    expanded?: Set<string>;
+    /** How many getter values this walk is nested in; a bound ends a growing path. */
+    depth?: number;
+    /** Follow a PUBLIC property on an instance the walk cannot reach. */
+    followPublic?: boolean;
+    /** The getter expansions in progress; a property read again ends there. */
+    expanding?: Set<string>;
+    /** The walk names the property's declared type: its members are read by type. */
+    byType?: boolean;
+    /** Whether THIS is the enclosing block's own instance (a property may return another). */
+    ownInstance?: boolean;
+    /** The block whose getter is being read: its own scope is reachable too. */
+    getterOwner?: string;
+  } = {},
 ): WalkedPath | undefined {
+  if ((context.depth ?? 0) > 32) return undefined;
+  const expanded = context.expanded ?? new Set<string>();
+  const expanding = context.expanding ?? new Set<string>();
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   if (e.kind !== "VariableExpression") return undefined;
   const own = ownFb === undefined ? undefined : tables.getFBScope(ownFb);
+  const getterOwn =
+    context.getterOwner === undefined
+      ? undefined
+      : tables.getFBScope(context.getterOwner);
   const reachable = (container: Scope): boolean => {
     if (internals || !tables.isFBScope(container)) return true;
-    for (let s = own, d = 0; s !== undefined && d < 32; d++) {
-      if (s === container) return true;
-      s = s.baseScope;
+    for (const start of [own, getterOwn]) {
+      for (let s = start, d = 0; s !== undefined && d < 32; d++) {
+        if (s === container) return true;
+        s = s.baseScope;
+      }
     }
     return false;
   };
@@ -394,10 +807,17 @@ function walkConstantPath(
       type.referenceKind === "pointer_to" ||
       type.referenceKind === "ref_to"
     ) {
-      // A multi-level pointer is not followed
-      return type.referenceChain === undefined
-        ? { pointee: { ...type, referenceKind: "none", isReference: false } }
-        : {};
+      // A multi-level pointer keeps the remaining levels on its pointee
+      const levels = type.referenceChain ?? [type.referenceKind];
+      const rest = levels.slice(1);
+      const pointee: TypeReference = {
+        ...type,
+        isReference: rest[0] === "ref_to",
+        referenceKind: rest[0] ?? "none",
+      };
+      if (rest.length > 1) pointee.referenceChain = [...rest];
+      else delete pointee.referenceChain;
+      return { pointee };
     }
     if (type.arrayDimensions !== undefined) {
       if (type.elementTypeName === undefined) return {};
@@ -423,12 +843,18 @@ function walkConstantPath(
   let reference = false;
   // The own instance, where a VAR_INPUT CONSTANT is constant too
   let ownInstance = false;
+  /** Whether the path left the own instance through a pointer or reference. */
+  let viaPointer = false;
   const upper = e.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
-    if (own === undefined) return undefined;
-    at = { scope: upper === "THIS" ? own : own.baseScope };
+    const root =
+      context.thisOwner === undefined
+        ? own
+        : tables.getFBScope(context.thisOwner.name);
+    if (root === undefined) return undefined;
+    at = { scope: upper === "THIS" ? root : root.baseScope };
     path = `${upper}^`;
-    ownInstance = true;
+    ownInstance = context.ownInstance ?? true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
   } else {
     const sym = scope.lookupStorage(e.name);
@@ -468,12 +894,14 @@ function walkConstantPath(
       at = containerOf(at.pointee);
       path += "^";
       ownInstance = false;
+      viaPointer = true;
       continue;
     }
     if (step.kind === "subscript") {
       at = at.element === undefined ? {} : containerOf(at.element);
       path += "[..]";
       ownInstance = false;
+      viaPointer = false;
       continue;
     }
     if (at.fields !== undefined) {
@@ -488,17 +916,395 @@ function walkConstantPath(
         reference = last;
         if (!(rebind && last)) constant = undefined;
       }
+      // A pointer or reference member reaches another object
+      viaPointer =
+        field.type.referenceKind === "pointer_to" ||
+        field.type.referenceKind === "reference_to";
       at = containerOf(field.type);
       ownInstance = false;
       continue;
     }
     const container = at.scope;
+    // `THIS^.PG^.kf`: a PROPERTY whose GET returns ADR(THIS^) is the
+    // instance the path has reached, so the dereference after it continues
+    // there (also after a member, an index or a dereference before it); a
+    // REFERENCE TO property names it without a dereference
+    const next = steps[index + 1];
+    if (
+      container !== undefined &&
+      (reachable(container) ||
+        context.followPublic === true ||
+        context.byType === true)
+    ) {
+      const staticOwner = tables.fbSymbolOfScope(container);
+      const found = tables.propertyInChain(staticOwner, step.name);
+      const kind =
+        found === undefined
+          ? "none"
+          : referenceKindOf(found.property.type, tables);
+      const explicit = next?.kind === "dereference";
+      const implicit = !explicit && isReferenceKind(kind);
+      if (
+        found !== undefined &&
+        (explicit || implicit) &&
+        (found.property.visibility === "PUBLIC" || reachable(container))
+      ) {
+        // A getter is virtual: on THIS/SUPER's own instance the enclosing
+        // block is exact; a by-value object is its declared type; a pointer
+        // or reference may hold any block deriving from its declared type
+        const ownSym =
+          ownFb === undefined ? undefined : tables.lookupFunctionBlock(ownFb);
+        const candidates =
+          (upper === "THIS" || upper === "SUPER") &&
+          ownInstance &&
+          ownSym !== undefined
+            ? [ownSym]
+            : staticOwner === undefined
+              ? [found.owner]
+              : viaPointer
+                ? tables.functionBlocksDerivingFrom(staticOwner.name)
+                : [staticOwner];
+        const rest = steps.slice(index + (explicit ? 2 : 1));
+        /** A getter value's path walked once, with THIS on `target`. */
+        const walkOn = (
+          synthetic: VariableExpression,
+          target: FunctionBlockSymbol,
+          options: {
+            byType?: boolean;
+            /** The block whose scope the getter's body is read in. */
+            owner?: string;
+            ownInstance?: boolean;
+          } = {},
+        ): WalkedPath | undefined => {
+          const key = `${target.name.toUpperCase()}|${synthetic.name.toUpperCase()}${expressionSteps(
+            synthetic,
+          )
+            .map((s) =>
+              s.kind === "field"
+                ? `.${s.name.toUpperCase()}`
+                : s.kind === "dereference"
+                  ? "^"
+                  : "[..]",
+            )
+            .join("")}`;
+          if (expanded.has(key)) return undefined;
+          expanded.add(key);
+          try {
+            return walkConstantPath(
+              synthetic,
+              scope,
+              tables,
+              ownFb,
+              internals,
+              rebind,
+              {
+                thisOwner: target,
+                expanded,
+                expanding,
+                depth: (context.depth ?? 0) + 1,
+                ...(context.followPublic === true
+                  ? { followPublic: true }
+                  : {}),
+                ...(options.byType === true ? { byType: true } : {}),
+                ...(options.ownInstance !== undefined
+                  ? { ownInstance: options.ownInstance }
+                  : {}),
+                ...(options.owner !== undefined
+                  ? { getterOwner: options.owner }
+                  : {}),
+              },
+            );
+          } finally {
+            expanded.delete(key);
+          }
+        };
+        // The call site sees the property's declared type: the returned
+        // pointer or reference is dereferenced, and its pointee's members
+        // resolve statically, whichever instance the GET returns
+        const declared = containerOf(found.property.type);
+        const pointee =
+          kind === "pointer_to" || isReferenceKind(kind)
+            ? declared.pointee !== undefined
+              ? containerOf(declared.pointee)
+              : declared.scope !== undefined
+                ? declared
+                : undefined
+            : undefined;
+        const declaredOwner =
+          pointee?.scope === undefined
+            ? undefined
+            : tables.fbSymbolOfScope(pointee.scope);
+        /** Whether a candidate's getter may return the instance it runs on. */
+        const returnsSelf = candidates.some((candidate) => {
+          const chosen =
+            tables.propertyInChain(candidate, step.name, false) ?? found;
+          const values = propertyGetterValue(
+            chosen.property,
+            chosen.owner,
+            tables,
+            candidate,
+          );
+          return values.length === 0 || values.some(isInstanceValue);
+        });
+        const declaredWalk =
+          declaredOwner === undefined
+            ? undefined
+            : walkOn(
+                {
+                  ...e,
+                  name: "THIS",
+                  subscripts: [],
+                  fieldAccess: [],
+                  isDereference: false,
+                  accessChain: [{ kind: "dereference" }, ...rest],
+                },
+                declaredOwner,
+                // The pointee's members are read as the declared type's
+                { byType: true, ownInstance: returnsSelf },
+              );
+        /** The getter's own target walk, when it reaches the constant `name`. */
+        const tracedHit = (
+          name?: string,
+          any = false,
+        ): WalkedPath | undefined => {
+          // A walk that names no constant still ends somewhere: an instance
+          // call asks for that when the declared pointee is not a block
+          let fallback: WalkedPath | undefined;
+          for (const candidate of candidates) {
+            // A getter that reads its own property again would expand for
+            // ever: the property it read names the write instead
+            const read = `${candidate.name.toUpperCase()}|${step.name.toUpperCase()}`;
+            if (expanding.has(read)) continue;
+            expanding.add(read);
+            try {
+              // The call is virtual too: the candidate's own override of the
+              // property answers
+              const chosen =
+                tables.propertyInChain(candidate, step.name, false) ?? found;
+              const values = propertyGetterValue(
+                chosen.property,
+                chosen.owner,
+                tables,
+                candidate,
+              );
+              // The getter's own value answers the question, so every value
+              // a branch can leave with is walked
+              for (const value of values) {
+                const operand = pointerOperandOf(value);
+                const root =
+                  operand?.kind === "VariableExpression"
+                    ? operand
+                    : value.kind === "VariableExpression"
+                      ? value
+                      : undefined;
+                if (root === undefined) continue;
+                // A pointer's value is the target after a dereference; an
+                // ADR/REF operand, or a REFERENCE TO's value, is the target.
+                // An operand's storage is the target too (`ADR(THIS^.pptr)`).
+                const fromRoot = [...expressionSteps(root)];
+                const forms: AccessStep[][] = [];
+                const isReference = isReferenceKind(
+                  referenceKindOf(chosen.property.type, tables),
+                );
+                if (operand === undefined && !isReference) {
+                  forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+                } else {
+                  forms.push([...fromRoot, ...rest]);
+                  if (operand !== undefined) {
+                    forms.push([...fromRoot, { kind: "dereference" }, ...rest]);
+                  }
+                }
+                for (const accessChain of forms) {
+                  const hit = walkOn(
+                    {
+                      ...root,
+                      subscripts: [],
+                      fieldAccess: [],
+                      isDereference: false,
+                      accessChain,
+                    },
+                    candidate,
+                    // The getter's body is read in its own block's scope,
+                    // and the members after it as the declared type's
+                    { owner: chosen.owner.name, byType: true },
+                  );
+                  if (hit === undefined) continue;
+                  if (
+                    name !== undefined &&
+                    hit.constant?.member.name.toUpperCase() !==
+                      name.toUpperCase()
+                  ) {
+                    continue;
+                  }
+                  // A path that keeps growing names no further member
+                  if (hit.path.toUpperCase().split(/[.[\]^]+/).length > 16) {
+                    continue;
+                  }
+                  if (hit.constant !== undefined) return hit;
+                  if (any && hit.end.scope !== undefined) {
+                    fallback ??= hit;
+                  }
+                }
+              }
+            } finally {
+              expanding.delete(read);
+            }
+          }
+          return fallback;
+        };
+        // A getter value may point into the instance through any pointer it
+        // holds; without a points-to analysis it is treated as possibly inside
+        /** Whether the steps after the property leave the instance's storage. */
+        const pathLeaves = (): boolean => {
+          if (pointee === undefined) return false;
+          let at: PathContainer = pointee;
+          // A value a getter returns may point into the constant (the
+          // conservative rule); a member's value does not
+          let mayBeInside = true;
+          for (const [index, step] of rest.entries()) {
+            const last = index === rest.length - 1;
+            if (step.kind === "dereference") {
+              if (mayBeInside) {
+                mayBeInside = false;
+                at = at.pointee === undefined ? {} : containerOf(at.pointee);
+                continue;
+              }
+              return true;
+            }
+            mayBeInside = false;
+            if (step.kind === "subscript") {
+              at = at.element === undefined ? {} : containerOf(at.element);
+              continue;
+            }
+            if (at.fields !== undefined) {
+              const field = at.fields.find((f) =>
+                f.names.some(
+                  (n) => n.toUpperCase() === step.name.toUpperCase(),
+                ),
+              );
+              if (field === undefined) return false;
+              // A reference member's last step is the wrapper inside the
+              // constant; steps after it continue through the referent
+              if (
+                !last &&
+                referenceKindOf(field.type, tables) === "reference_to"
+              ) {
+                return true;
+              }
+              at = containerOf(field.type);
+              continue;
+            }
+            const holder = at.scope;
+            const member = holder?.lookupMember(step.name);
+            if (member !== undefined) {
+              const type = (member.declaration as VarDeclaration | undefined)
+                ?.type;
+              if (type === undefined) return false;
+              if (!last && referenceKindOf(type, tables) === "reference_to") {
+                return true;
+              }
+              at = containerOf(type);
+              continue;
+            }
+            const property = tables.propertyInChain(
+              holder === undefined ? undefined : tables.fbSymbolOfScope(holder),
+              step.name,
+            );
+            if (property === undefined) return false;
+            mayBeInside = true;
+            at = containerOf(property.property.type);
+          }
+          return false;
+        };
+        /** The constant the property read, unless the path then leaves it. */
+        const receiverConstant =
+          constant === undefined || pathLeaves()
+            ? undefined
+            : { ...constant, root: false };
+        if (declaredWalk !== undefined) {
+          if (declaredWalk.constant === undefined) {
+            // The declared type has no such constant: the static view
+            // decides, and the walk ends where the property value does
+            return {
+              path:
+                declaredWalk.reference === true
+                  ? declaredWalk.path.replace(/^THIS\^/, path)
+                  : path,
+              end: declaredWalk.end,
+              constant: receiverConstant,
+              ...(declaredWalk.reference === true ? { reference: true } : {}),
+            };
+          }
+          const hit = tracedHit(declaredWalk.constant.member.name);
+          if (hit?.constant !== undefined) {
+            return {
+              path: hit.path,
+              end: hit.end,
+              constant: hit.constant,
+              ...(hit.reference === true ? { reference: true } : {}),
+            };
+          }
+          // The name the write reaches is the property it read
+          const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+          const reached = declaredWalk.constant.path.replace(
+            /^THIS\^/,
+            written,
+          );
+          return {
+            path: reached,
+            end: declaredWalk.end,
+            constant: { ...declaredWalk.constant, path: reached },
+            ...(declaredWalk.reference === true ? { reference: true } : {}),
+          };
+        }
+        // The declared pointee is not a block this walk can resolve (an
+        // alias, a further pointer level, an array or a STRUCT): the
+        // getter's own value answers
+        const hit = tracedHit(undefined, true);
+        if (hit !== undefined) {
+          return {
+            // Name the write by the path it was written as
+            path: hit.path.replace(/^THIS\^/, path),
+            end: hit.end,
+            constant: hit.constant ?? receiverConstant,
+            ...(hit.reference === true ? { reference: true } : {}),
+          };
+        }
+        return {
+          path,
+          end: {},
+          constant: receiverConstant,
+        };
+      }
+    }
     const member = container?.lookupMember(step.name);
-    // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable
+    // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable, and a
+    // PUBLIC CONSTANT member is one the language lets another block write
+    const publicConstant = (): boolean => {
+      if (!isConstantSymbol(member)) return false;
+      const upper = step.name.toUpperCase();
+      let owner = tables.fbSymbolOfScope(container!);
+      for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+        const block = owner.declaration.varBlocks.find(
+          (b) =>
+            b.access?.[0] === "PUBLIC" &&
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+        );
+        if (block !== undefined) return true;
+        owner = tables.lookupFunctionBlockBase(owner);
+      }
+      return false;
+    };
     const visible =
-      member?.kind === "variable" &&
-      (member.isInput || member.isOutput || member.isInOut);
-    if (member === undefined || !(visible || reachable(container!))) {
+      (member?.kind === "variable" &&
+        (member.isInput || member.isOutput || member.isInOut)) ||
+      publicConstant();
+    if (
+      member === undefined ||
+      !(visible || reachable(container!) || context.byType === true)
+    ) {
       return { path, end: {}, constant };
     }
     const spelled = spelledName(member, step.name);
@@ -522,6 +1328,9 @@ function walkConstantPath(
     } else if (constant === undefined && isConstantSymbol(member) && !input) {
       constant = { path, member, root: false };
     }
+    viaPointer =
+      declared?.referenceKind === "pointer_to" ||
+      declared?.referenceKind === "reference_to";
     at = containerOf(declared);
     ownInstance = false;
   }
@@ -1109,6 +1918,70 @@ export class SymbolTables {
   /** Whether `scope` is a FUNCTION_BLOCK's own scope. */
   isFBScope(scope: Scope): boolean {
     return [...this.fbScopes.values()].includes(scope);
+  }
+
+  /** The FUNCTION_BLOCK whose own scope is `scope`, when it is one. */
+  fbSymbolOfScope(scope: Scope): FunctionBlockSymbol | undefined {
+    for (const [name, s] of this.fbScopes) {
+      if (s === scope) return this.lookupFunctionBlock(name);
+    }
+    return undefined;
+  }
+
+  /**
+   * Property `name` on `fb` or a base, and the block declaring it; with
+   * `membersHide`, a member of the name in a nearer block hides it.
+   */
+  propertyInChain(
+    fb: FunctionBlockSymbol | undefined,
+    name: string,
+    membersHide = true,
+  ): { property: PropertyDeclaration; owner: FunctionBlockSymbol } | undefined {
+    const upper = name.toUpperCase();
+    const seen = new Set<string>();
+    let current = fb;
+    while (current !== undefined && !seen.has(current.name.toUpperCase())) {
+      seen.add(current.name.toUpperCase());
+      // A property of the same block wins over its member of the name;
+      // a nearer block's member hides a base's property
+      const property = current.declaration.properties.find(
+        (p) => p.name.toUpperCase() === upper,
+      );
+      if (property !== undefined) return { property, owner: current };
+      if (
+        membersHide &&
+        current.declaration.varBlocks.some((b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+        )
+      ) {
+        return undefined;
+      }
+      current = this.lookupFunctionBlockBase(current);
+    }
+    return undefined;
+  }
+
+  /** Every FUNCTION_BLOCK, source or library, that is `baseName` or derives from it. */
+  functionBlocksDerivingFrom(baseName: string): FunctionBlockSymbol[] {
+    const upper = baseName.toUpperCase();
+    const seen = new Set<string>();
+    const out: FunctionBlockSymbol[] = [];
+    const add = (sym: FunctionBlockSymbol | undefined): void => {
+      if (sym === undefined) return;
+      const key = `${sym.libraryName?.toUpperCase() ?? ""}|${sym.name.toUpperCase()}`;
+      if (seen.has(key) || !chainHas(this, sym, upper)) return;
+      seen.add(key);
+      out.push(sym);
+    };
+    for (const name of this.fbScopes.keys()) {
+      add(this.lookupFunctionBlock(name));
+    }
+    for (const blocks of this.libraryFunctionBlocks.values()) {
+      for (const sym of blocks.values()) add(sym);
+    }
+    return out;
   }
 
   /**

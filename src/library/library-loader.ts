@@ -361,6 +361,8 @@ function makeVarSymbol(
     sourceSpan: createDefaultSourceSpan(),
     names: [v.name],
     type,
+    // A VAR CONSTANT of a library block: writes and addresses are refused
+    ...(v.readOnly === true ? { libraryConstant: true as const } : {}),
   };
   return {
     name: v.name,
