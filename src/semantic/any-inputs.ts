@@ -506,6 +506,17 @@ export function lowerAnyInputs(
       if (call.anyArgument !== undefined || call.instance !== undefined) return;
       const params = callees.get(call.functionName.toUpperCase());
       if (params === undefined) return;
+      // A named argument claims its slot; positionals fill the rest in
+      // declaration order, as codegen's bindArgumentsByName binds them
+      const claimed = new Set(
+        call.arguments.flatMap((a) => {
+          const name = a.name?.toUpperCase();
+          return name === undefined || name === "EN" || name === "ENO"
+            ? []
+            : [name];
+        }),
+      );
+      const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
       let position = 0;
       for (const arg of call.arguments) {
         const argName = arg.name?.toUpperCase();
@@ -513,7 +524,7 @@ export function lowerAnyInputs(
         const param =
           argName !== undefined
             ? params.find((p) => p.name.toUpperCase() === argName)
-            : params[position];
+            : free[position];
         if (argName === undefined) position++;
         if (param?.generic === undefined || arg.isOutput) continue;
         if (isAnyArgument(arg.value)) continue;

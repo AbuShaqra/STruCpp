@@ -16,7 +16,28 @@ This file is the summary; that file is the detail.
   four files passes alone, 68/68);
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 110 is the current one.**
+  - **Item 110 (branch `fix/s21-arg-binding`, PR #477 open; full gate pending at the pause — merge it when the gate is
+    clean): positional arguments bound to the wrong input.** The checker
+    bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
+    `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
+    mapping now does the same (`CallParameter`, `callParametersOfBlocks`, `bindCallArguments`, `callParameters`,
+    `argumentBinding` in type-checker.ts), threaded through `checkStrictArguments`, `wrapAnyArguments`, the bare-value
+    settle loop, `thisAsAddressArguments`, `refuseValueViewArguments`, `refuseNarrowAddressArguments`,
+    `refuseIntegerPointerArguments`, `refuseInstanceArguments` and the enum, STRUCT, REFERENCE TO and VAR_IN_OUT checks
+    (`boundArgumentInput`); a binding with an output parameter for the argument is trusted (its absence of an input is
+    not a fall-through), which also fixed the library FUNCTION with a VAR_OUTPUT before an ANY input (`LO(y, x)`). An FB
+    call has its own binding (`fbPositionalParameters`: VAR_INPUT and VAR_IN_OUT, base first, a named argument taking no
+    positional slot, as `fbPositionalParams`; a library FB's archive lists its bases' inputs then in-outs), and a
+    library FUNCTION shadowed by an FB instance keeps the instance's path; the ANY pre-pass (`any-inputs.ts`) wraps
+    with the same claimed/free rule. Tests: 8 semantic in
+    `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
+    `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
+    Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the
+    index), pre-existing; `o := 5` on a VAR_OUTPUT is accepted and emits invalid C++, pre-existing; an FB invocation's
+    positional arguments use the raw positional index and do not skip a slot a named argument claimed
+    (`codegen.ts:19040`, the checker's `fbPositionalParameters` mirrors it), so `b(a := 1, x)` assigns `a` twice and
+    leaves an ANY input unbound, and `b(1)` silently omits it — pre-existing in codegen and checker alike.
   - **Test infrastructure merged (#476, `fix/test-program-timeouts`): every compiled test program runs under a hard
     timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
     item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
@@ -1796,6 +1817,10 @@ what to do instead. Delete an entry once the trap itself is gone.
 - **A gate piped to `tail` hides its verdict** (2026-12-16). `... | tail -60` reports the tail process's exit
   status, and the captured output held only the coverage table: a killed or failing run read as `exit 0` with no
   test counts. Redirect the whole run to a log (`> /tmp/gate.log 2>&1`) and read the summary and status there.
+- **Never run Prettier on `HANDOFF.md`** (2026-12-16). It reads `_` and `*` in prose as emphasis and rewrote
+  `FUNCTION_BLOCK` as `FUNCTION*BLOCK`, escaped underscores and reflowed whole blocks: 74 unrelated lines changed in one
+  commit and the next review caught it. `format:check` covers `src/` only; edit HANDOFF by hand, and restore it from the
+  last good commit after such a run.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
