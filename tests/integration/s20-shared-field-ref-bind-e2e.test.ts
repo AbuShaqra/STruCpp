@@ -16,7 +16,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
-import { hasGpp, RUNTIME_INCLUDE_PATH } from "./test-helpers.js";
+import {hasGpp, RUNTIME_INCLUDE_PATH, runProgramMerged} from "./test-helpers.js";
 
 const TYPES = `TYPE THS : STRUCT r : REFERENCE TO DINT; END_STRUCT END_TYPE
 TYPE TGS : STRUCT r : REFERENCE TO DINT; arr : ARRAY[0..1] OF THS; n : INT; END_STRUCT END_TYPE
@@ -192,7 +192,7 @@ END_PROGRAM
           `"${path.join(dir, "main.cpp")}" -o "${exe}" 2>&1`,
         { encoding: "utf-8" },
       );
-      return execSync(`"${exe}" 2>&1`, { encoding: "utf-8", timeout: 120000 });
+      return runProgramMerged(exe, { timeout: 120000 });
     };
 
     // a: g via gs.r; lv, b: gs.r rebound to lv (11 + g's 7); c: g via

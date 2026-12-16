@@ -11,14 +11,7 @@ import * as path from "path";
 import * as os from "os";
 import { compile, compileStlib } from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
-import {
-  hasGpp,
-  createPCH,
-  compileAndRunStandalone,
-  CXX_STD,
-  RUNTIME_INCLUDE_PATH,
-  cxxEnv,
-} from "./test-helpers.js";
+import {hasGpp, createPCH, compileAndRunStandalone, CXX_STD, RUNTIME_INCLUDE_PATH, cxxEnv, runProgram} from "./test-helpers.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
 
@@ -351,7 +344,7 @@ END_CONFIGURATION
         { encoding: "utf-8", env: cxxEnv },
       );
       expect(
-        execSync(`"${bin}"`, { encoding: "utf-8", timeout: 10000 }).trim(),
+        runProgram(bin, { timeout: 10000 }).trim(),
       ).toBe("1 11 1 11");
     });
   });
