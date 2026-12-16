@@ -12890,7 +12890,9 @@ export class CodeGenerator {
       const aliasedReference = this.isReferenceToAliasName(reached.name);
       if (reachedKind === "none" && !aliasedReference) continue;
       const reachedTarget =
-        this.referenceToAliasBase(reached.name) ?? reached.name;
+        this.aliasTargetType(
+          this.referenceToAliasBase(reached.name) ?? reached.name,
+        ) ?? reached.name;
       if (
         (reachedKind !== "reference_to" && !aliasedReference) ||
         (reached.referenceChain?.length ?? 1) !== 1 ||
@@ -12908,7 +12910,7 @@ export class CodeGenerator {
       split = {
         prefix,
         rest: [],
-        target: reached.name,
+        target: reachedTarget,
         ...(outer !== undefined ? { outer } : {}),
       };
       last = k;
@@ -20761,6 +20763,24 @@ export class CodeGenerator {
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAliasName(name: string | undefined): boolean {
     return this.referenceToAliasBase(name) !== undefined;
+  }
+
+  /** `name` through TYPE aliases of a non-reference type, to the type it names. */
+  private aliasTargetType(name: string | undefined): string | undefined {
+    let upper = name?.toUpperCase();
+    for (let depth = 0; depth < 32 && upper !== undefined; depth++) {
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+      if (def?.kind !== "TypeReference") return upper;
+      if ((def.referenceKind ?? "none") !== "none") return upper;
+      if (def.arrayDimensions !== undefined) return upper;
+      const next = def.name.toUpperCase();
+      if (next === upper) return upper;
+      upper = next;
+    }
+    return upper;
   }
 
   /** The type a TYPE alias (through aliases) of a REFERENCE TO refers to. */
