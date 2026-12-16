@@ -53,7 +53,9 @@ This file is the summary; that file is the detail.
     `gcb.RG^.mm()`, `ADR(gb.PK^)`). Left: a
     property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
     GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
-    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a property returning a POINTER TO
+    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a `REF=` that
+    rebinds a constant instance's `REF_TO` member (`gb.m REF= gi`) is not reported (constantReboundAt accepts only a
+    source REFERENCE TO), pre-existing; a property returning a POINTER TO
     a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
     same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
     (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not

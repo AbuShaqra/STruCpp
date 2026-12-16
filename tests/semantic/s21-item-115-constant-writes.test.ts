@@ -1020,12 +1020,16 @@ END_PROGRAM`;
       "ADR() cannot take the constant 'gb': a write through the address would change it";
     expect(errors(POINTER("gb.PK^.pb"), [], features)).toEqual([ADR_MESSAGE]);
     expect(errors(POINTER("gb.PK^.pb^"), [], features)).toEqual([]);
-    // A REF_TO slot's storage is inside; a getter's pointer may be inside
+    // A REF_TO slot's storage is inside; a getter's pointer may be inside;
+    // a reference member's ADR behind a property is the wrapper itself
     expect(errors(POINTER("gb.PK^.m"), [], features)).toEqual([ADR_MESSAGE]);
     expect(errors(POINTER("gb.PK^.Q2^"), [], features)).toEqual([ADR_MESSAGE]);
+    expect(errors(POINTER("gb.PK^.r"), [], features)).toEqual([ADR_MESSAGE]);
     // After a getter's pointer, the steps resolve on its pointee again
     expect(errors(POINTER("gb.PK^.Q2^.pb^"), [], features)).toEqual([]);
-    expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([]);
+    expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([
+      ADR_MESSAGE,
+    ]);
     // Without a points-to analysis a pointer a getter returns may point into
     // the constant, so the call and the REF= are refused conservatively
     expect(
