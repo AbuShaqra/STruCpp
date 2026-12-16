@@ -276,6 +276,16 @@ function populateManifestSymbols(
  *     inheritance and interface implementation
  *   - `InterfaceDeclaration.extends` — interface inheritance
  */
+/** The library's and its dependencies' enumerations: member owners and each type's members. */
+interface EnumIndex {
+  /** Upper-cased member name -> its owning enum type's upper-cased name (one owner). */
+  ownerOf: ReadonlyMap<string, string>;
+  /** Upper-cased enum type name -> its upper-cased member names. */
+  membersOf: ReadonlyMap<string, ReadonlySet<string>>;
+}
+
+const NO_ENUMS: EnumIndex = { ownerOf: new Map(), membersOf: new Map() };
+
 function collectReferencedNames(
   node: ASTNode,
   out: References,
@@ -284,7 +294,7 @@ function collectReferencedNames(
   /** Whether an upper-cased type name is a FUNCTION_BLOCK. */
   isBlock: (upper: string) => boolean = () => false,
   /** Upper-cased names of library or unit enum members -> their enum type's name. */
-  enumMembers: ReadonlyMap<string, string> = new Map<string, string>(),
+  enumMembers: EnumIndex = NO_ENUMS,
 ): void {
   walkAST(node, (n) => {
     // A METHOD, accessor or ACTION adds its own locals to its block's members
@@ -344,8 +354,12 @@ function collectReferencedNames(
           ve.subscripts.length === 0 &&
           (ve.accessChain?.length ?? 0) === 0;
         if (!locals.reads.has(upper)) {
-          if (bare && enumMembers.has(upper) && ve.libraryGlobal !== true) {
-            const owner = enumMembers.get(upper);
+          if (
+            bare &&
+            enumMembers.ownerOf.has(upper) &&
+            ve.libraryGlobal !== true
+          ) {
+            const owner = enumMembers.ownerOf.get(upper);
             if (owner !== undefined) out.types.add(owner);
           } else {
             out.variables.add(upper);
@@ -359,7 +373,8 @@ function collectReferencedNames(
             !bare &&
             step?.kind === "field" &&
             ve.libraryGlobal !== true &&
-            enumMembers.get(step.name.toUpperCase()) === upper
+            enumMembers.membersOf.get(upper)?.has(step.name.toUpperCase()) ===
+              true
           ) {
             out.types.add(upper);
           }
@@ -549,7 +564,7 @@ function collectInheritedReferences(
   ownership: SymbolOwnership,
   dependencies: readonly StlibArchive[],
   referenced: References,
-  enumMembers: ReadonlyMap<string, string>,
+  enumMembers: EnumIndex,
 ): readonly LibraryChunkDep[] {
   const seen = new Set([type]);
   let current = type;
@@ -604,12 +619,15 @@ function computeChunkDeps(
     ),
   ]);
   const isBlock = (upper: string): boolean => blocks.has(upper);
-  const enumMembers = new Map<string, string>();
+  const enumOwnerOf = new Map<string, string>();
+  const enumMembersOf = new Map<string, Set<string>>();
   for (const t of ast.types) {
     if (t.definition.kind !== "EnumDefinition") continue;
-    for (const m of t.definition.members) {
-      enumMembers.set(m.name.toUpperCase(), t.name.toUpperCase());
-    }
+    const members = new Set(
+      t.definition.members.map((m) => m.name.toUpperCase()),
+    );
+    enumMembersOf.set(t.name.toUpperCase(), members);
+    for (const m of members) enumOwnerOf.set(m, t.name.toUpperCase());
   }
   // A name this library declares shadows a dependency's enum member
   const ownDeclared = new Set<string>();
@@ -630,14 +648,22 @@ function computeChunkDeps(
   for (const d of dependencies) {
     for (const t of d.manifest.types) {
       if (t.kind !== "enum") continue;
-      for (const m of t.members ?? []) {
-        const upper = m.name.toUpperCase();
-        if (!ownDeclared.has(upper) && !enumMembers.has(upper)) {
-          enumMembers.set(upper, t.name.toUpperCase());
+      const typeUpper = t.name.toUpperCase();
+      const members = new Set(
+        (t.members ?? []).map((m) => m.name.toUpperCase()),
+      );
+      if (!enumMembersOf.has(typeUpper)) enumMembersOf.set(typeUpper, members);
+      for (const upper of members) {
+        if (!ownDeclared.has(upper) && !enumOwnerOf.has(upper)) {
+          enumOwnerOf.set(upper, typeUpper);
         }
       }
     }
   }
+  const enumMembers: EnumIndex = {
+    ownerOf: enumOwnerOf,
+    membersOf: enumMembersOf,
+  };
 
   // The library's global FB_init function: its globals and what their FB_init reads
   if (fbInitGlobals !== undefined) {

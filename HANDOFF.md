@@ -25,7 +25,8 @@ This file is the summary; that file is the detail.
     from its resolved enum type (`resolvedType.typeKind === "enum"`); when the checker kept no resolved type (an
     initial value), the enum-owner lookup seeds it unless the enclosing POU declares the name. `computeChunkDeps`
     (`src/library/library-chunks.ts`) records the enumeration as a dependency of a library chunk whose body reads one
-    of its values bare or as `EA#LA`, so a consumer calling that function gets the enum chunk. Tests: 4 semantic in
+    of its values bare or as `EA#LA` (the enum's own member set), so a consumer calling that function gets the enum
+    chunk. Tests: 5 semantic in
     `tests/semantic/s21-item-108-bare-library-enum.test.ts`, 2 g++ e2e in
     `tests/integration/s21-item-108-bare-library-enum-e2e.test.ts` (print `1 0` and `1`). Left: a source global or
     PROGRAM named like the library enumeration's type still emits `EA::LA` against a shadowed type name (pre-existing

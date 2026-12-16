@@ -96,4 +96,30 @@ END_PROGRAM`,
     expect(result.headerCode).toContain("enum class EA");
     expect(result.cppCode).toContain("EA::LA == EA::LB");
   });
+
+  it("keeps the qualified enumeration when another enum shares its member names", () => {
+    const library = compileStlib(
+      [
+        {
+          source: `TYPE EA : (LA, LB); END_TYPE
+TYPE EB : (LA, LB); END_TYPE
+FUNCTION F : BOOL
+F := EA#LA = EA#LB;
+END_FUNCTION`,
+          fileName: "ea.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const result = compile(
+      `PROGRAM Main
+VAR b : BOOL; END_VAR
+b := F();
+END_PROGRAM`,
+      { headerFileName: "generated.hpp", libraries: [library] },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.headerCode).toContain("enum class EA");
+    expect(result.cppCode).toContain("EA::LA == EA::LB");
+  });
 });
