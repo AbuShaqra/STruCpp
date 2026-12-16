@@ -298,7 +298,17 @@ export function constantMemberAt(
   ownFb: string | undefined,
   internals = false,
 ): ConstantMember | undefined {
-  const walked = walkConstantPath(expr, scope, tables, ownFb, internals);
+  const walked = walkConstantPath(
+    expr,
+    scope,
+    tables,
+    ownFb,
+    internals,
+    false,
+    {
+      followPublic: true,
+    },
+  );
   return walked?.constant?.root === false ? walked.constant : undefined;
 }
 
@@ -346,7 +356,9 @@ export function constantReboundAt(
   ownFb: string | undefined,
   internals = false,
 ): string | undefined {
-  const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true);
+  const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true, {
+    followPublic: true,
+  });
   return walked?.reference === true && walked.constant !== undefined
     ? walked.path
     : undefined;
@@ -1133,7 +1145,26 @@ function walkConstantPath(
           }
           return fallback;
         };
-        /** A value the getter can return, and whether it lies in the instance. */
+        /** Whether a bare THIS-rooted value ends in a pointer/reference member. */
+        const endsInPointerMember = (value: VariableExpression): boolean => {
+          const pathSteps = expressionSteps(value);
+          const last = pathSteps[pathSteps.length - 1];
+          if (last === undefined || last.kind !== "field") return false;
+          for (const candidate of candidates) {
+            const member = tables
+              .getFBScope(candidate.name)
+              ?.lookupMember(last.name);
+            if (member === undefined) continue;
+            const type = (member.declaration as VarDeclaration | undefined)
+              ?.type;
+            return (
+              type?.referenceKind === "pointer_to" ||
+              isReferenceKind(type?.referenceKind ?? "none")
+            );
+          }
+          return false;
+        };
+        /** A value the getter can return, and whether it may lie in the instance. */
         const valueIsInside = (value: Expression): boolean => {
           const operand = pointerOperandOf(value);
           const root = operand ?? value;
@@ -1145,12 +1176,12 @@ function walkConstantPath(
             return false;
           }
           // ADR/REF of a member is the member's storage; a bare path of the
-          // instance itself is the instance, a bare member pointer is not
-          return operand !== undefined
-            ? true
-            : expressionSteps(root).every((s) => s.kind === "dereference");
+          // instance itself is the instance; another bare path is the value
+          // of a member, which points elsewhere only when that member is a
+          // pointer or reference
+          return operand !== undefined || !endsInPointerMember(root);
         };
-        /** Whether every value a getter can leave with stays in the instance. */
+        /** Whether some value a getter can leave with may stay in the instance. */
         const valueInside = (): boolean =>
           candidates.some((candidate) => {
             const chosen =

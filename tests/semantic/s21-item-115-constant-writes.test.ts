@@ -1252,6 +1252,107 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KI'"]);
   });
 
+  it("follows a bare member value and a PUBLIC property from outside", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // REF= THIS^.member and a property read through the instance stay inside
+    expect(
+      errors(
+        `FUNCTION_BLOCK B VAR PUBLIC v : INT; END_VAR
+METHOD mm v := v + 1; END_METHOD
+PROPERTY PK : POINTER TO B GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PUBLIC v : INT; other : B; r : REFERENCE TO B; END_VAR
+PROPERTY PR : REFERENCE TO B GET PR REF= THIS^.other; END_GET END_PROPERTY
+PROPERTY PB : POINTER TO B GET PB := THIS^.other.PK; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C EXTENDS FB
+VAR CONSTANT kh : FB := (v := 0); END_VAR
+METHOD m
+THIS^.kh.PR.v := 3;
+THIS^.kh.PR.mm();
+THIS^.kh.PB^.v := 3;
+THIS^.kh.PB^.mm();
+END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "Cannot assign to CONSTANT variable 'THIS^.KH'",
+      "Cannot assign to CONSTANT variable 'THIS^.KH'",
+      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
+      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
+    ]);
+    // A REF= behind a PUBLIC property of an unrelated block is a constant rebind
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB VAR PUBLIC rc : REFERENCE TO INT; END_VAR
+PROPERTY PK : POINTER TO FB GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR CONSTANT kh : FB := (rc := REF(y)); END_VAR
+VAR y, y2 : INT; END_VAR
+METHOD m
+THIS^.kh.PK^.rc REF= y2;
+END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
+    ]);
+    // The same property from outside a constant instance
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO FB GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f.PK^.kf := 3; END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A PUBLIC CONSTANT member behind a property
+    expect(
+      errors(
+        `FUNCTION_BLOCK DD
+VAR PUBLIC CONSTANT kf : INT := 5; END_VAR
+PROPERTY PK : POINTER TO DD GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL od : DD; END_VAR
+PROGRAM Main
+od.PK^.kf := 3;
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    // A getter that returns an outside pointer leaves the constant behind
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PUBLIC v : INT; END_VAR
+PROPERTY RG : POINTER TO FB GET RG := gp; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gp : POINTER TO FB; END_VAR
+VAR_GLOBAL gfb : FB; END_VAR
+FUNCTION_BLOCK C
+VAR CONSTANT kh : FB := (v := 0); END_VAR
+METHOD m
+THIS^.kh.RG^.v := 3;
+END_METHOD END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR
