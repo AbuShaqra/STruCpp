@@ -1403,6 +1403,95 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
   });
 
+  it("follows a self-returning property and the object's own type", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // One value of a nested property may be the instance
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PUBLIC v : INT; b : BOOL; END_VAR
+VAR gp : POINTER TO FB; END_VAR
+PROPERTY Q : POINTER TO FB
+GET IF b THEN Q := ADR(THIS^); ELSE Q := gp; END_IF END_GET END_PROPERTY
+PROPERTY PB : POINTER TO FB GET PB := THIS^.Q; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK P EXTENDS FB
+VAR CONSTANT k : FB := (b := TRUE); END_VAR
+METHOD m THIS^.k.PB^.v := 3; END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gfb : FB; END_VAR
+VAR_GLOBAL gp : POINTER TO FB := ADR(gfb); END_VAR
+PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.K'"]);
+    // A dereference of a property that returns THIS^ keeps the instance
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PUBLIC x : INT; END_VAR
+PROPERTY Q : POINTER TO FB GET Q := ADR(THIS^); END_GET END_PROPERTY
+PROPERTY PB : POINTER TO INT GET PB := ADR(THIS^.Q^.x); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK P EXTENDS FB
+VAR CONSTANT k : FB := (x := 0); END_VAR
+METHOD m THIS^.k.PB^ := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.K'"]);
+    // A by-value member's property is its own type's, not the enclosing one
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR PUBLIC v : INT; END_VAR
+PROPERTY PK : POINTER TO B GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB EXTENDS B
+VAR PUBLIC other : B; END_VAR
+PROPERTY RG : POINTER TO B GET RG := THIS^.other.PK; END_GET END_PROPERTY
+PROPERTY PK : POINTER TO B GET PK := gp; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D
+VAR CONSTANT kh : FB := (other := (v := 0)); END_VAR
+METHOD m THIS^.kh.RG^.v := 3; END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gb : B; END_VAR
+VAR_GLOBAL gp : POINTER TO B := ADR(gb); END_VAR
+PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    // SUPER^ picks the base's property, not the derived override
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR PUBLIC v : INT; END_VAR
+PROPERTY P : POINTER TO B GET P := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+PROPERTY P : POINTER TO B GET P := gp; END_GET END_PROPERTY
+PROPERTY PB : POINTER TO B GET PB := SUPER^.P; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gb : B; END_VAR
+VAR_GLOBAL gp : POINTER TO B := ADR(gb); END_VAR
+FUNCTION_BLOCK E
+VAR CONSTANT kd : D := (v := 0); END_VAR
+METHOD m THIS^.kd.PB^.v := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR e : E; END_VAR e(); e.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KD'"]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR

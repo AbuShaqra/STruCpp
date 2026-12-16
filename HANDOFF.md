@@ -42,7 +42,7 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (27) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (28) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. The write

@@ -1160,21 +1160,23 @@ function walkConstantPath(
         ): boolean => {
           if (depth > 8) return true;
           const first = candidates[0];
-          let at: PathContainer = {
-            scope:
-              first === undefined ? undefined : tables.getFBScope(first.name),
-          };
-          if (at.scope === undefined) return true;
-          let leading = true;
+          const rootName = root.name.toUpperCase();
+          const ownScope =
+            first === undefined ? undefined : tables.getFBScope(first.name);
+          const instanceScope =
+            rootName === "SUPER" ? ownScope?.baseScope : ownScope;
+          let at: PathContainer = { scope: instanceScope };
+          if (instanceScope === undefined) return true;
+          // The expression currently denotes the instance itself
+          let atInstance = true;
           for (const step of expressionSteps(root)) {
             if (step.kind === "dereference") {
-              // THIS^ is the instance itself; any other dereference leaves it
-              if (!leading) return false;
-              leading = false;
+              // Dereferencing the instance keeps it; another pointer leaves
+              if (!atInstance) return false;
               continue;
             }
-            leading = false;
             if (step.kind === "subscript") {
+              atInstance = false;
               if (at.element === undefined) return true;
               const kind = referenceKindOf(at.element, tables);
               if (
@@ -1187,6 +1189,7 @@ function walkConstantPath(
               continue;
             }
             if (at.fields !== undefined) {
+              atInstance = false;
               const field = at.fields.find((f) =>
                 f.names.some(
                   (n) => n.toUpperCase() === step.name.toUpperCase(),
@@ -1208,6 +1211,7 @@ function walkConstantPath(
               holder === undefined ? undefined : tables.fbSymbolOfScope(holder);
             const member = holder?.lookupMember(step.name);
             if (member !== undefined) {
+              atInstance = false;
               const type = (member.declaration as VarDeclaration | undefined)
                 ?.type;
               if (type === undefined) return false;
@@ -1221,24 +1225,27 @@ function walkConstantPath(
               at = containerOf(type);
               continue;
             }
-            // A property read: the values it can return decide
+            // A property read: the object's own type picks the getter, and
+            // its values decide; a value that may be the instance keeps it
             const property = tables.propertyInChain(ownerFb, step.name);
             if (property === undefined) return false;
-            const chosen =
-              first === undefined
-                ? property
-                : (tables.propertyInChain(first, step.name, false) ?? property);
             const values = propertyGetterValue(
-              chosen.property,
-              chosen.owner,
+              property.property,
+              property.owner,
               tables,
-              first ?? chosen.owner,
+              ownerFb ?? property.owner,
             );
             if (values.length === 0) return true;
-            if (!values.every((value) => valueIsInside(value, depth + 1))) {
+            if (!values.some((value) => valueIsInside(value, depth + 1))) {
               return false;
             }
-            at = containerOf(chosen.property.type);
+            if (values.some(isInstanceValue)) {
+              atInstance = true;
+              at = { scope: holder };
+            } else {
+              atInstance = false;
+              at = containerOf(property.property.type);
+            }
           }
           return true;
         };
