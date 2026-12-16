@@ -1158,9 +1158,19 @@ function walkConstantPath(
         const pathLeaves = (): boolean => {
           if (pointee === undefined) return false;
           let at: PathContainer = pointee;
+          // A value a getter returns may point into the constant (the
+          // conservative rule); a member's value does not
+          let mayBeInside = true;
           for (const [index, step] of rest.entries()) {
             const last = index === rest.length - 1;
-            if (step.kind === "dereference") return true;
+            if (step.kind === "dereference") {
+              if (mayBeInside) {
+                mayBeInside = false;
+                continue;
+              }
+              return true;
+            }
+            mayBeInside = false;
             if (step.kind === "subscript") {
               at = at.element === undefined ? {} : containerOf(at.element);
               continue;
@@ -1173,7 +1183,7 @@ function walkConstantPath(
               );
               if (field === undefined) return false;
               if (
-                isReferenceKind(referenceKindOf(field.type, tables)) &&
+                referenceKindOf(field.type, tables) === "reference_to" &&
                 !(rebind && last)
               ) {
                 return true;
@@ -1188,7 +1198,7 @@ function walkConstantPath(
                 ?.type;
               if (type === undefined) return false;
               if (
-                isReferenceKind(referenceKindOf(type, tables)) &&
+                referenceKindOf(type, tables) === "reference_to" &&
                 !(rebind && last)
               ) {
                 return true;
@@ -1201,6 +1211,7 @@ function walkConstantPath(
               step.name,
             );
             if (property === undefined) return false;
+            mayBeInside = true;
             at = containerOf(property.property.type);
           }
           return false;
