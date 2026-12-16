@@ -430,4 +430,122 @@ END_CONFIGURATION
       "iec_bind_shared(S.R, strucpp::iec_var_at(GD->value), *GD)",
     );
   });
+
+  it("locks an inherited alias reference member and skips FB/interface aliases", () => {
+    const inherited = compile(
+      `TYPE XX : STRUCT v : DINT; END_STRUCT END_TYPE
+TYPE RD : STRUCT XX : XX; END_STRUCT END_TYPE
+TYPE RR : REFERENCE TO RD; END_TYPE
+FUNCTION_BLOCK Base VAR r : RR; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Child EXTENDS Base
+VAR_EXTERNAL gd : RD; END_VAR
+VAR_OUTPUT q : ULINT; n : DINT; END_VAR
+r REF= gd; q := ADR(r.XX.v); r.XX.v := 5; n := r.XX.v;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL gd : RD; END_VAR
+VAR c : Child; END_VAR
+c();
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : RD; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+PROGRAM p2 WITH t2 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(inherited.errors).toEqual([]);
+    const race = inherited.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+    expect(race).toHaveLength(1);
+    expect(race[0]).toContain(
+      "ADR of the reference 'r', which may be bound to a shared global",
+    );
+    expect(inherited.cppCode).toContain("iec_ref_lock(R,");
+    expect(inherited.cppCode).toContain(".XX_.V = ");
+    expect(inherited.cppCode).not.toContain(".XX.V");
+    const excluded =
+      raceWarnings(`FUNCTION_BLOCK FB2 VAR_OUTPUT x : DINT; END_VAR END_FUNCTION_BLOCK
+TYPE FBX : FB2; END_TYPE
+TYPE RFB : REFERENCE TO FBX; END_TYPE
+INTERFACE I_A METHOD M : DINT END_METHOD END_INTERFACE
+TYPE IX : I_A; END_TYPE
+TYPE RIX : REFERENCE TO IX; END_TYPE
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR rg : REFERENCE TO DINT; rf : RFB; f : FB2; r : RIX; n : DINT; END_VAR
+rg REF= g;
+rf REF= f;
+n := rf.x;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+PROGRAM p2 WITH t2 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(excluded).toEqual([]);
+  });
+
+  it("wraps a raw-held elementary alias for REF, REF_LINK and REFERENCE TO inputs", () => {
+    const result = compile(
+      `TYPE MYDINT : DINT; END_TYPE
+TYPE S10 : STRING(10); END_TYPE
+TYPE SG : STRUCT x : MYDINT; s : S10; END_STRUCT END_TYPE
+FUNCTION F : DINT
+VAR_INPUT r : REFERENCE TO MYDINT; END_VAR
+F := r;
+END_FUNCTION
+FUNCTION FS : DINT
+VAR_INPUT s : REFERENCE TO S10; END_VAR
+FS := LEN(s);
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL gd : MYDINT; gs : SG; gst : S10; END_VAR
+VAR rp : REF_TO MYDINT; q : ULINT; n : DINT; END_VAR
+rp := REF_LINK(gd);
+rp := REF(gd);
+rp := REF_LINK(gs.x);
+q := ADR(gd);
+n := F(gd);
+n := F(gs.x);
+n := FS(gst);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : MYDINT; gs : SG; gst : S10; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+PROGRAM p2 WITH t2 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain(
+      "RP = REF(strucpp::iec_var_at(GD->value))",
+    );
+    expect(result.cppCode).toContain(
+      "RP = REF(strucpp::iec_var_at(GS->value.X))",
+    );
+    expect(result.cppCode).toContain("Q = &(GD->value);");
+    expect(result.cppCode).toContain(
+      "iec_shared_ref<IEC_REFERENCE_TO<MYDINT>>(strucpp::iec_var_at(GD->value), *GD)",
+    );
+    expect(result.cppCode).toContain(
+      "iec_shared_ref<IEC_REFERENCE_TO<S10>>(strucpp::iec_var_at(GST->value), *GST)",
+    );
+  });
 });

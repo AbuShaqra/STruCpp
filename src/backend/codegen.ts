@@ -12485,7 +12485,12 @@ export class CodeGenerator {
       }
       const rendered = this.renderInOutBound(operand);
       // A reference binds a raw-held elementary alias through its variable wrapper
-      return what === "REF=" ? this.aliasVarBound(operand, rendered) : rendered;
+      return what === "REF=" ||
+        what === "REF" ||
+        what === "REF_LINK" ||
+        what === "REFERENCE TO argument"
+        ? this.aliasVarBound(operand, rendered)
+        : rendered;
     }
     // A REFERENCE TO that may be bound into a shared global: its address is
     // the global's storage without the global's lock, as the global's own is
@@ -12682,7 +12687,7 @@ export class CodeGenerator {
     }
     const type = this.currentScopeVarTypes.get(upper);
     if (type === undefined) return true;
-    const target = this.referenceToAliasBase(type) ?? type;
+    const target = this.resolvedTypeName(type) ?? type;
     return !this.isFBType(target) && !this.isInterfaceType(target);
   }
 
@@ -14109,7 +14114,12 @@ export class CodeGenerator {
         const decl = block.declarations.find((d) =>
           d.names.some((n) => n.toUpperCase() === upper),
         );
-        if (decl !== undefined) return decl.type.referenceKind;
+        if (decl !== undefined) {
+          return decl.type.referenceKind === "reference_to" ||
+            this.isReferenceToAliasName(decl.type.name)
+            ? "reference_to"
+            : decl.type.referenceKind;
+        }
       }
       current = fb.extends?.toUpperCase();
     }
