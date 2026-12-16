@@ -51,4 +51,49 @@ END_PROGRAM`,
     expect(result.headerCode ?? "").not.toContain("enum class EA");
     expect(result.cppCode).toContain("B = LA;");
   });
+
+  it("does not seed from a POU local of the enumerator's name", () => {
+    // The initial value's operands keep no resolved type; the local `LA`
+    // names the program's variable, not the library enumeration
+    const result = compile(
+      `VAR_GLOBAL MyInt : INT; END_VAR
+TYPE SB : STRUCT flag : BOOL; END_STRUCT END_TYPE
+PROGRAM Main
+VAR LA : BOOL := TRUE; s : SB := (flag := LA = LA); b : BOOL; END_VAR
+b := s.flag;
+END_PROGRAM`,
+      { headerFileName: "generated.hpp", libraries: [LIBRARY()] },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.headerCode ?? "").not.toContain("enum class EA");
+  });
+
+  it("follows a library body's enum values to the enum's chunk", () => {
+    const library = compileStlib(
+      [
+        {
+          source: `TYPE EA : (X1, LA, LB); END_TYPE
+FUNCTION FBARE : BOOL
+FBARE := LA = LB;
+END_FUNCTION
+FUNCTION FTYP : BOOL
+FTYP := EA#LA = EA#LB;
+END_FUNCTION`,
+          fileName: "ea.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const result = compile(
+      `PROGRAM Main
+VAR b1, b2 : BOOL; END_VAR
+b1 := FBARE();
+b2 := FTYP();
+END_PROGRAM`,
+      { headerFileName: "generated.hpp", libraries: [library] },
+    );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.headerCode).toContain("enum class EA");
+    expect(result.cppCode).toContain("EA::LA == EA::LB");
+  });
 });

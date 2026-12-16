@@ -283,8 +283,8 @@ function collectReferencedNames(
   locals: Scope = EMPTY_SCOPE,
   /** Whether an upper-cased type name is a FUNCTION_BLOCK. */
   isBlock: (upper: string) => boolean = () => false,
-  /** Upper-cased names of library or unit enum members. */
-  enumMembers: ReadonlySet<string> = new Set<string>(),
+  /** Upper-cased names of library or unit enum members -> their enum type's name. */
+  enumMembers: ReadonlyMap<string, string> = new Map<string, string>(),
 ): void {
   walkAST(node, (n) => {
     // A METHOD, accessor or ACTION adds its own locals to its block's members
@@ -344,8 +344,24 @@ function collectReferencedNames(
           ve.subscripts.length === 0 &&
           (ve.accessChain?.length ?? 0) === 0;
         if (!locals.reads.has(upper)) {
-          if (!(bare && enumMembers.has(upper) && ve.libraryGlobal !== true)) {
+          if (bare && enumMembers.has(upper) && ve.libraryGlobal !== true) {
+            const owner = enumMembers.get(upper);
+            if (owner !== undefined) out.types.add(owner);
+          } else {
             out.variables.add(upper);
+          }
+          // `EA#LA` or `EA.LA`: the enumeration's chunk declares the value
+          const steps =
+            ve.accessChain ??
+            ve.fieldAccess.map((name) => ({ kind: "field" as const, name }));
+          const step = steps.length === 1 ? steps[0] : undefined;
+          if (
+            !bare &&
+            step?.kind === "field" &&
+            ve.libraryGlobal !== true &&
+            enumMembers.get(step.name.toUpperCase()) === upper
+          ) {
+            out.types.add(upper);
           }
         }
         break;
@@ -533,7 +549,7 @@ function collectInheritedReferences(
   ownership: SymbolOwnership,
   dependencies: readonly StlibArchive[],
   referenced: References,
-  enumMembers: ReadonlySet<string>,
+  enumMembers: ReadonlyMap<string, string>,
 ): readonly LibraryChunkDep[] {
   const seen = new Set([type]);
   let current = type;
@@ -588,10 +604,12 @@ function computeChunkDeps(
     ),
   ]);
   const isBlock = (upper: string): boolean => blocks.has(upper);
-  const enumMembers = new Set<string>();
+  const enumMembers = new Map<string, string>();
   for (const t of ast.types) {
     if (t.definition.kind !== "EnumDefinition") continue;
-    for (const m of t.definition.members) enumMembers.add(m.name.toUpperCase());
+    for (const m of t.definition.members) {
+      enumMembers.set(m.name.toUpperCase(), t.name.toUpperCase());
+    }
   }
   // A name this library declares shadows a dependency's enum member
   const ownDeclared = new Set<string>();
@@ -614,7 +632,9 @@ function computeChunkDeps(
       if (t.kind !== "enum") continue;
       for (const m of t.members ?? []) {
         const upper = m.name.toUpperCase();
-        if (!ownDeclared.has(upper)) enumMembers.add(upper);
+        if (!ownDeclared.has(upper) && !enumMembers.has(upper)) {
+          enumMembers.set(upper, t.name.toUpperCase());
+        }
       }
     }
   }

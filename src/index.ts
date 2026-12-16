@@ -575,7 +575,25 @@ function shakeLibraryChunks(
   }
   const sourceNames = sourceNamesOverLibraryEnums(ast);
   const bareEnumMembers = new Set<string>();
-  walkAST(ast, (node: ASTNode): void => {
+  /** The variables a program, function, block or interface declares (methods too). */
+  const declaredVars = (pou: {
+    varBlocks?: VarBlock[];
+    methods?: Array<{ varBlocks?: VarBlock[] }>;
+  }): Set<string> => {
+    const names = new Set<string>();
+    for (const blocks of [
+      pou.varBlocks ?? [],
+      ...(pou.methods ?? []).map((m) => m.varBlocks ?? []),
+    ]) {
+      for (const b of blocks) {
+        for (const d of b.declarations) {
+          for (const n of d.names) names.add(n.toUpperCase());
+        }
+      }
+    }
+    return names;
+  };
+  const visit = (node: ASTNode, localVars: ReadonlySet<string>): void => {
     switch (node.kind) {
       case "FunctionCallExpression": {
         const fc = node as FunctionCallExpression;
@@ -604,7 +622,12 @@ function shakeLibraryChunks(
           if (resolved?.typeKind === "enum") {
             // Its enumeration's C++ declaration is needed to qualify the value
             typeNames.add((resolved as EnumType).name.toUpperCase());
-          } else if (resolved === undefined) {
+          } else if (
+            resolved === undefined &&
+            !localVars.has(ve.name.toUpperCase())
+          ) {
+            // An operand type the checker did not keep (an initial value): a
+            // library enumerator unless this POU declares the name
             bareEnumMembers.add(ve.name.toUpperCase());
           }
         }
@@ -640,7 +663,20 @@ function shakeLibraryChunks(
         break;
       }
     }
-  });
+  };
+  const walkWith = (root: ASTNode, localVars: ReadonlySet<string>): void =>
+    walkAST(root, (node: ASTNode) => visit(node, localVars));
+  for (const prog of ast.programs) walkWith(prog, declaredVars(prog));
+  for (const fn of ast.functions) walkWith(fn, declaredVars(fn));
+  for (const fb of ast.functionBlocks) walkWith(fb, declaredVars(fb));
+  for (const itf of ast.interfaces) {
+    if (itf.library === undefined) walkWith(itf, declaredVars(itf));
+  }
+  for (const t of ast.types) walkWith(t, new Set());
+  for (const c of ast.configurations) walkWith(c, new Set());
+  for (const block of ast.globalVarBlocks) walkWith(block, new Set());
+  for (const action of ast.actions) walkWith(action, new Set());
+  for (const t of ast.referenceArrayAliases ?? []) walkWith(t, new Set());
 
   // BFS through the chunk dep graph.
   const reachable = new Set<string>(); // keys: "<library>:<chunk>"

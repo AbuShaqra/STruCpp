@@ -57,4 +57,43 @@ int main() {
     }).trim();
     expect(out).toBe("1 0");
   });
+
+  it("builds a library function whose body uses bare enum values", () => {
+    const library = compileStlib(
+      [
+        {
+          source: `TYPE EA : (X1, LA, LB); END_TYPE
+FUNCTION FBARE : BOOL
+FBARE := LA < LB;
+END_FUNCTION`,
+          fileName: "ea.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const r = compile(
+      `PROGRAM Main
+VAR b : BOOL; END_VAR
+b := FBARE();
+END_PROGRAM`,
+      { headerFileName: "generated.hpp", libraries: [library] },
+    );
+    expect(r.errors).toEqual([]);
+    const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p; p.run(); auto& q = p;
+    std::cout << (+q.B) << std::endl;
+    return 0;
+}
+`;
+    const out = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode!,
+      cppCode: r.cppCode!,
+      testName: "s21_108_lib_body_enum",
+      mainCode: main,
+    }).trim();
+    expect(out).toBe("1");
+  });
 });

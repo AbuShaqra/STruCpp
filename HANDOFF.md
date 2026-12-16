@@ -22,10 +22,14 @@ This file is the summary; that file is the detail.
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
     `enum class EA` was absent and g++ failed. `shakeLibraryChunks` now seeds the enum type of a bare enum-member read
-    from its resolved enum type (`resolvedType.typeKind === "enum"`), with the enum-owner lookup as the fallback when
-    no resolved type is present; a source name of the member (its resolved type is not the enumeration) seeds nothing.
-    Tests: 2 semantic in `tests/semantic/s21-item-108-bare-library-enum.test.ts`, 1 g++ e2e in
-    `tests/integration/s21-item-108-bare-library-enum-e2e.test.ts` (prints `1 0`).
+    from its resolved enum type (`resolvedType.typeKind === "enum"`); when the checker kept no resolved type (an
+    initial value), the enum-owner lookup seeds it unless the enclosing POU declares the name. `computeChunkDeps`
+    (`src/library/library-chunks.ts`) records the enumeration as a dependency of a library chunk whose body reads one
+    of its values bare or as `EA#LA`, so a consumer calling that function gets the enum chunk. Tests: 4 semantic in
+    `tests/semantic/s21-item-108-bare-library-enum.test.ts`, 2 g++ e2e in
+    `tests/integration/s21-item-108-bare-library-enum-e2e.test.ts` (print `1 0` and `1`). Left: a source global or
+    PROGRAM named like the library enumeration's type still emits `EA::LA` against a shadowed type name (pre-existing
+    codegen decision, recorded).
   - **Item 110 merged (#477, `f395e6d2`): positional arguments bound to the wrong input.** The checker
     bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
     `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
