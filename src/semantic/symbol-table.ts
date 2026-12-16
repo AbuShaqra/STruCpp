@@ -423,6 +423,18 @@ function referenceKindOf(
     : "none";
 }
 
+/** Whether a value denotes the instance itself (`ADR(THIS^)`, `THIS^`). */
+function isInstanceValue(value: Expression | undefined): boolean {
+  if (isSelfPointer(value)) return true;
+  let e = value;
+  while (e?.kind === "ParenthesizedExpression") e = e.expression;
+  return (
+    e?.kind === "VariableExpression" &&
+    (e.name.toUpperCase() === "THIS" || e.name.toUpperCase() === "SUPER") &&
+    expressionSteps(e).every((s) => s.kind === "dereference")
+  );
+}
+
 /** Whether a value is the instance itself (`ADR(THIS^)`). */
 function isSelfPointer(value: Expression | undefined): boolean {
   const operand = pointerOperandOf(value);
@@ -511,11 +523,8 @@ function getterValue(
       }
     }
   }
-  /** The expression a value stands for now, a local's copy included. */
-  const deref = (
-    value: Expression,
-    guard: Set<string>,
-  ): Expression | undefined => {
+  /** The expressions a value stands for now, a local's copy included. */
+  const deref = (value: Expression, guard: Set<string>): Expression[] => {
     let current = value;
     for (let depth = 0; depth < 32; depth++) {
       while (current.kind === "ParenthesizedExpression") {
@@ -527,21 +536,25 @@ function getterValue(
         current.subscripts.length > 0 ||
         current.isDereference
       ) {
-        return current;
+        return [current];
       }
       const name = current.name.toUpperCase();
       const held = assigned.get(name);
       if (held !== undefined) {
-        if (guard.has(name)) return undefined;
-        guard.add(name);
-        current = held;
-        continue;
+        if (guard.has(name)) return [];
+        const out: Expression[] = [];
+        for (const next of held) {
+          const copy = new Set(guard);
+          copy.add(name);
+          out.push(...deref(next, copy));
+        }
+        return out;
       }
       // An accessor local starts at its initializer; unassigned it holds
       // its default, which is no path to follow
       if (locals.has(name)) {
         const initial = initializers.get(name);
-        if (initial === undefined || guard.has(name)) return undefined;
+        if (initial === undefined || guard.has(name)) return [];
         guard.add(name);
         current = initial;
         continue;
@@ -551,7 +564,7 @@ function getterValue(
       const lexical = tables.propertyInChain(owner, name);
       if (lexical !== undefined) {
         const chosen = tables.propertyInChain(dynamic, name, false) ?? lexical;
-        const values = propertyGetterValue(
+        return propertyGetterValue(
           chosen.property,
           chosen.owner,
           tables,
@@ -559,15 +572,14 @@ function getterValue(
           visited,
           memo,
         );
-        return values.length === 1 ? values[0] : undefined;
       }
-      return current;
+      return [current];
     }
-    return undefined;
+    return [];
   };
   // The accessor's local values, straight-line; a branch's local assignment
   // is not merged (the property's own values are)
-  const assigned = new Map<string, Expression>();
+  const assigned = new Map<string, Expression[]>();
   /** The value paths of a conditional: its branch bodies and an else. */
   const branchBodies = (
     stmt: Statement,
@@ -648,12 +660,10 @@ function getterValue(
         }
         const source =
           stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
-        const assignedValue = deref(source, new Set());
+        const assignedValues = deref(source, new Set());
         const name = target.name.toUpperCase();
-        if (name === upper) {
-          values = assignedValue === undefined ? [] : [assignedValue];
-        }
-        if (assignedValue !== undefined) assigned.set(name, assignedValue);
+        if (name === upper) values = assignedValues;
+        if (assignedValues.length > 0) assigned.set(name, assignedValues);
         else assigned.delete(name);
         continue;
       }
@@ -666,11 +676,11 @@ function getterValue(
         let allReturn = bodies.length > 0;
         for (const branch of bodies) {
           const flow = evalBlock(branch, values, depth + 1);
-          if (flow.always) returned.push(...flow.returned);
-          else {
-            allReturn = false;
-            merged.push(...flow.values);
-          }
+          // A path that returns leaves with its own value, always
+          returned.push(...flow.returned);
+          if (flow.always) continue;
+          allReturn = false;
+          merged.push(...flow.values);
         }
         if (!hasElse) {
           allReturn = false;
@@ -1015,7 +1025,7 @@ function walkConstantPath(
             tables,
             candidate,
           );
-          return values.length === 0 || values.some(isSelfPointer);
+          return values.length === 0 || values.some(isInstanceValue);
         });
         const declaredWalk =
           declaredOwner === undefined
@@ -1207,14 +1217,37 @@ function walkConstantPath(
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
-        return { path, end: {}, constant };
+        return {
+          path,
+          end: {},
+          constant: valueInside() ? constant : undefined,
+        };
       }
     }
     const member = container?.lookupMember(step.name);
-    // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable
+    // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable, and a
+    // PUBLIC CONSTANT member is one the language lets another block write
+    const publicConstant = (): boolean => {
+      if (!isConstantSymbol(member)) return false;
+      const upper = step.name.toUpperCase();
+      let owner = tables.fbSymbolOfScope(container!);
+      for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+        const block = owner.declaration.varBlocks.find(
+          (b) =>
+            b.access?.[0] === "PUBLIC" &&
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+        );
+        if (block !== undefined) return true;
+        owner = tables.lookupFunctionBlockBase(owner);
+      }
+      return false;
+    };
     const visible =
-      member?.kind === "variable" &&
-      (member.isInput || member.isOutput || member.isInOut);
+      (member?.kind === "variable" &&
+        (member.isInput || member.isOutput || member.isInOut)) ||
+      publicConstant();
     if (
       member === undefined ||
       !(visible || reachable(container!) || context.byType === true)

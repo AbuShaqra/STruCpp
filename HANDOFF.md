@@ -42,7 +42,7 @@ This file is the summary; that file is the detail.
     at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
     call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
     the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (24) and
+    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (25) and
     `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. Left: the
@@ -53,7 +53,8 @@ This file is the summary; that file is the detail.
     a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
     same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
     (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not
-    checked here).
+    checked here); an assignment nested deeper than 8 conditionals is not merged into a getter's values, and a chain of
+    N two-valued getters costs 2^N expansions (2 s at N=16) — a may-set cap is not yet applied.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape

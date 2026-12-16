@@ -1151,6 +1151,107 @@ PROGRAM Main VAR d : D; END_VAR d(); d.n(); END_PROGRAM`,
     ).toEqual([]);
   });
 
+  it("follows a nested RETURN, a multi-valued property and a PUBLIC constant", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    // A RETURN inside a branch inside a branch keeps its own value
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR PUBLIC b, x : BOOL; z : INT; END_VAR
+PROPERTY PK : POINTER TO FB
+GET
+PK := ADR(THIS^);
+IF b THEN
+  IF x THEN RETURN; END_IF
+END_IF
+PK := gp;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gp : POINTER TO FB; END_VAR
+FUNCTION_BLOCK C EXTENDS FB
+VAR CONSTANT kh : FB := (b := TRUE, x := TRUE, z := 7); END_VAR
+METHOD m
+THIS^.kh.PK^.z := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    // A PUBLIC CONSTANT member is writable from outside, but still a constant
+    expect(
+      errors(
+        `FUNCTION_BLOCK D
+VAR PUBLIC CONSTANT kf : INT := 5; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL gd : D; END_VAR
+PROGRAM Main
+gd.kf := 3;
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'gd.kf'"]);
+    // A property assigned another property's several values is followed too
+    expect(
+      errors(
+        `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
+FUNCTION_BLOCK B VAR CONSTANT kf : INT := 5; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR a : S; b : BOOL; END_VAR
+PROPERTY Q : POINTER TO S
+GET IF b THEN Q := ADR(THIS^.a); ELSE Q := ADR(THIS^.a); END_IF END_GET
+END_PROPERTY
+PROPERTY PK : POINTER TO S
+GET PK := Q; END_GET
+END_PROPERTY
+METHOD m THIS^.PK^.sub.kf := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.SUB.KF'"]);
+    // A pointer member holds an outside object even when no path is traced
+    expect(
+      errors(
+        `TYPE S : STRUCT z : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK D
+VAR PUBLIC p : POINTER TO S; END_VAR
+PROPERTY PK : POINTER TO S
+GET PK := THIS^.p; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gs : S; END_VAR
+VAR_GLOBAL gsp : POINTER TO S := ADR(gs); END_VAR
+FUNCTION_BLOCK C EXTENDS D
+VAR CONSTANT kh : D := (p := gsp); END_VAR
+METHOD m THIS^.kh.PK^.z := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([]);
+    // A REFERENCE TO property bound to THIS^ returns the own instance
+    expect(
+      errors(
+        `FUNCTION_BLOCK FB
+VAR_INPUT CONSTANT ki : INT; END_VAR
+PROPERTY P : REFERENCE TO FB
+GET P REF= THIS^; END_GET
+END_PROPERTY
+METHOD m THIS^.P.ki := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KI'"]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR
