@@ -8992,7 +8992,10 @@ export class TypeChecker {
     let wrapped = false;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput || isAnyArgument(arg.value)) return;
-      const input = binding?.get(arg)?.input ?? boundInput(inputs, arg, i);
+      const input =
+        binding !== undefined
+          ? binding.get(arg)?.input
+          : boundInput(inputs, arg, i);
       const constraint = input?.type.anyConstraint;
       if (input === undefined || constraint === undefined) return;
       arg.value = anyArgumentOf(arg.value, constraint, input.name, callee);
@@ -9268,7 +9271,10 @@ export class TypeChecker {
         const binding = this.argumentBinding(expr, scope);
         stripEnEno([...expr.arguments]).forEach((arg, i) => {
           if (arg.isOutput) return;
-          const input = binding?.get(arg)?.input ?? boundInput(inputs, arg, i);
+          const input =
+            binding !== undefined
+              ? binding.get(arg)?.input
+              : boundInput(inputs, arg, i);
           if (input === undefined) return;
           this.settleBareValue(arg.value, input.type.name, scope);
         });
@@ -22839,10 +22845,11 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const argName = arg.name?.toUpperCase();
       const input =
-        binding?.get(arg)?.input ??
-        (argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName));
+        binding !== undefined
+          ? binding.get(arg)?.input
+          : argName === undefined
+            ? inputs[i]
+            : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
       const level = referenceShapeOf(input.type)?.chain[0];
       if (
@@ -22983,10 +22990,11 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const argName = arg.name?.toUpperCase();
       const input =
-        binding?.get(arg)?.input ??
-        (argName === undefined
-          ? inputs[i]
-          : inputs.find((p) => p.name.toUpperCase() === argName));
+        binding !== undefined
+          ? binding.get(arg)?.input
+          : argName === undefined
+            ? inputs[i]
+            : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
       const type = input.type;
       const base = canonicalElementaryName(this.aliasBase(type.name));
@@ -24036,6 +24044,7 @@ export class TypeChecker {
       fn !== undefined &&
       expr.instance === undefined &&
       !expr.functionName.includes(".") &&
+      !this.calledInstance(expr.functionName, scope) &&
       this.findUserFunction(expr.functionName) === undefined
     ) {
       let position = 0;
@@ -24058,13 +24067,7 @@ export class TypeChecker {
         return param;
       });
     }
-    const sym = scope.lookup(expr.functionName);
-    if (sym?.kind !== "variable" || expr.instance) return undefined;
-    const declared = sym.declaration as VarDeclaration | undefined;
-    if (!declared) return undefined;
-    const blocks = this.symbolTables.lookupFunctionBlock(declared.type.name)
-      ?.declaration.varBlocks;
-    return blocks === undefined ? undefined : callParametersOfBlocks(blocks);
+    return undefined;
   }
 
   /**
@@ -28015,7 +28018,10 @@ export class TypeChecker {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const input = binding?.get(arg)?.input ?? boundInput(inputs, arg, i);
+      const input =
+        binding !== undefined
+          ? binding.get(arg)?.input
+          : boundInput(inputs, arg, i);
       if (!input) return;
       const refKind = input.type.referenceKind;
       if (refKind !== undefined && refKind !== "none") return;

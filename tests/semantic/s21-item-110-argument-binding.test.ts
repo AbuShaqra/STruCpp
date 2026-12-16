@@ -6,7 +6,7 @@
  * order (VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT alike).
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 
 const errors = (
   source: string,
@@ -63,5 +63,85 @@ VAR x : INT; y : INT; END_VAR
 y := fb2(c := TRUE, ADR(x));
 END_PROGRAM`),
     ).toEqual([]);
+  });
+
+  it("does not rebind an argument the mapping already placed", () => {
+    // `y` binds the VAR_OUTPUT, `x` the ANY input: no argument is an input
+    // where the binding says otherwise
+    expect(
+      errors(`PROGRAM Main VAR y, x : INT; END_VAR y := 0; END_PROGRAM`),
+    ).toEqual([]);
+    const anyLibrary = compileStlib(
+      [
+        {
+          source: `FUNCTION LO : INT
+VAR_OUTPUT o : INT; END_VAR
+VAR_INPUT v : ANY; END_VAR
+LO := 0;
+END_FUNCTION`,
+          fileName: "lo.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const withLibrary = (source: string): string[] =>
+      compile(source, {
+        headerFileName: "generated.hpp",
+        libraries: [anyLibrary],
+      }).errors.map((e) => e.message);
+    expect(
+      withLibrary(`PROGRAM Main
+VAR y, x : INT; END_VAR
+y := LO(y, x);
+END_PROGRAM`),
+    ).toEqual([]);
+    // A named input before a positional output: `s` binds `o` (STRING)
+    expect(
+      errors(`FUNCTION F : INT
+VAR_OUTPUT o : STRING; END_VAR
+VAR_INPUT v : INT; END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main VAR y : INT; s : STRING; END_VAR
+y := F(v := 1, s);
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
+  it("leaves a call of an FB instance and a shadowed library function alone", () => {
+    const fnLibrary = compileStlib(
+      [
+        {
+          source: `FUNCTION SH : INT
+VAR_INPUT q : STRING; END_VAR
+SH := 0;
+END_FUNCTION`,
+          fileName: "sh.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    // `SH` is an FB instance here, not the library FUNCTION
+    expect(
+      compile(
+        `FUNCTION_BLOCK T VAR_INPUT p : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR SH : T; END_VAR SH(5); END_PROGRAM`,
+        {
+          headerFileName: "generated.hpp",
+          libraries: [fnLibrary],
+        },
+      ).errors.map((e) => e.message),
+    ).toEqual([]);
+    // A derived FB binds its positional arguments base-first, as codegen does
+    expect(
+      errors(`FUNCTION_BLOCK Base VAR_INPUT x : STRING; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base VAR_INPUT y : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR d : Derived; s : STRING; END_VAR d(s, 1); END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errors(`FUNCTION_BLOCK Base VAR_INPUT x : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base VAR_INPUT y : STRING; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR d : Derived; s : STRING; END_VAR d(s); END_PROGRAM`),
+    ).toEqual(["Cannot assign STRING to INT"]);
   });
 });
