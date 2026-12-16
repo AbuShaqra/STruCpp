@@ -1834,9 +1834,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   `FUNCTION_BLOCK` as `FUNCTION*BLOCK`, escaped underscores and reflowed whole blocks: 74 unrelated lines changed in one
   commit and the next review caught it. `format:check` covers `src/` only; edit HANDOFF by hand, and restore it from the
   last good commit after such a run.
-- **Full gates run with `--maxWorkers=1` (user ruling, 2026-12-16).** `--maxWorkers=4` under `memory-cap.mjs` reached
-  ~260% CPU (that script caps memory only) and the host throttled; one worker is the cap, and a reviewer's test run must
-  not overlap a gate.
+- **Full gates run with at most `--maxWorkers=2` (user ruling, 2026-12-16: 1, then 2 for the next runs).**
+  `--maxWorkers=4` under `memory-cap.mjs` reached ~260% CPU (that script caps memory only) and the host throttled; a
+  reviewer's test run must not overlap a gate.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
