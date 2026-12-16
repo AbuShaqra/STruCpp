@@ -33,7 +33,10 @@ This file is the summary; that file is the detail.
     `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
     `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
     Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the
-    index), pre-existing; `o := 5` on a VAR_OUTPUT is accepted and emits invalid C++, pre-existing.
+    index), pre-existing; `o := 5` on a VAR_OUTPUT is accepted and emits invalid C++, pre-existing; an FB invocation's
+    positional arguments use the raw positional index and do not skip a slot a named argument claimed
+    (`codegen.ts:19040`, the checker's `fbPositionalParameters` mirrors it), so `b(a := 1, x)` assigns `a` twice and
+    leaves an ANY input unbound, and `b(1)` silently omits it — pre-existing in codegen and checker alike.
   - **Test infrastructure merged (#476, `fix/test-program-timeouts`): every compiled test program runs under a hard
     timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
     item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
