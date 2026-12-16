@@ -144,4 +144,39 @@ FUNCTION_BLOCK Derived EXTENDS Base VAR_INPUT y : STRING; END_VAR END_FUNCTION_B
 PROGRAM Main VAR d : Derived; s : STRING; END_VAR d(s); END_PROGRAM`),
     ).toEqual(["Cannot assign STRING to INT"]);
   });
+
+  it("binds an FB invocation's positional arguments as codegen does", () => {
+    const withString = (call: string): string => `FUNCTION_BLOCK B
+VAR_INPUT a : STRING; c : BOOL; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : B; s : STRING; END_VAR
+s := 'x';
+${call}
+END_PROGRAM`;
+    // `s` fills the first VAR_INPUT slot; a named argument takes none
+    expect(errors(withString("d(c := TRUE, s);"))).toEqual([]);
+    expect(errors(withString("d(c := TRUE, 5);"))).toEqual([
+      "Cannot assign INT to STRING",
+    ]);
+    // A named argument before a positional ANY input still wraps it
+    const any = compile(
+      `FUNCTION_BLOCK B
+VAR_INPUT v : ANY; a : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR b : B; x : INT; END_VAR
+b(a := 1, x);
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(any.errors.map((e) => e.message)).toEqual([]);
+    expect(any.cppCode).toContain("iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, X)");
+    // A derived FB binds its base's VAR_INPUT first, as fbPositionalParams
+    expect(
+      errors(`FUNCTION_BLOCK Base VAR_INPUT x : STRING; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Derived EXTENDS Base VAR_INPUT y : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR d : Derived; s : STRING; END_VAR s := 'x'; d(s, 1); END_PROGRAM`),
+    ).toEqual([]);
+  });
 });
