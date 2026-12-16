@@ -9,16 +9,24 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-15)
+## State (2026-12-16)
 
-- **`development`:** last code change S21 item 125 (#474), before it `f85eeac5` (item 124, #473). Full coverage run of item 124
-  on 2026-12-15: 783 files, 11,196 tests passed, 1 skipped, coverage 95.00 %, 8 cases on time limits under load (each of the
-  four files passes alone, 68/68);
+- **`development`:** last code change S21 item 110 (#477, `f395e6d2`), before it the test-program timeouts (#476,
+  `4fb1728b`), item 115 (#475, `eb7904c6`) and item 125 (#474, `a0a5416c`). Full coverage run of item 110 on its final
+  tree: 789 files passed (1 skipped), 11,262 tests passed (1 skipped), coverage thresholds met, exit 0. Item 108 is the
+  current one (branch `fix/s21-bare-library-enum`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 110 is the current one.**
-  - **Item 110 (branch `fix/s21-arg-binding`, PR #477 open; full gate pending at the pause — merge it when the gate is
-    clean): positional arguments bound to the wrong input.** The checker
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 108 is the current one.**
+  - **Item 108 (branch `fix/s21-bare-library-enum`, in progress): a bare library enum value fails g++.** A library
+    enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
+    emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
+    `enum class EA` was absent and g++ failed. `shakeLibraryChunks` now seeds the enum type of a bare enum-member read
+    from its resolved enum type (`resolvedType.typeKind === "enum"`), with the enum-owner lookup as the fallback when
+    no resolved type is present; a source name of the member (its resolved type is not the enumeration) seeds nothing.
+    Tests: 2 semantic in `tests/semantic/s21-item-108-bare-library-enum.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-108-bare-library-enum-e2e.test.ts` (prints `1 0`).
+  - **Item 110 merged (#477, `f395e6d2`): positional arguments bound to the wrong input.** The checker
     bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
     `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
     mapping now does the same (`CallParameter`, `callParametersOfBlocks`, `bindCallArguments`, `callParameters`,
