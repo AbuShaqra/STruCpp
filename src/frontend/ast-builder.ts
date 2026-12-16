@@ -4376,13 +4376,14 @@ export class ASTBuilder {
     const caret = children.Caret ? { selfCaret: true as const } : {};
 
     const stepsNode = getFirstNode(children.memberSteps);
+    const steps = stepsNode
+      ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
+      : [];
     const target: VariableExpression = {
       ...this.selfAccessVariable(
         "THIS",
         memberName,
-        stepsNode
-          ? this.buildAccessChain(stepsNode.children as CstChildren, 0)
-          : [],
+        steps,
         nodeToSourceSpan(node),
       ),
       ...caret,
@@ -4423,13 +4424,33 @@ export class ASTBuilder {
       }
     }
 
-    const selfCall: FunctionCallExpression = {
-      kind: "FunctionCallExpression",
-      sourceSpan: nodeToSourceSpan(node),
-      functionName: `THIS.${memberName}`,
-      arguments: args,
-      ...caret,
-    };
+    // `THIS^.gs[1].kc(args)`: the call goes to the last field, on the
+    // access path before it, not to the block member itself
+    const last = steps[steps.length - 1];
+    const selfCall: FunctionCallExpression | MethodCallExpression =
+      last?.kind === "field"
+        ? {
+            kind: "MethodCallExpression",
+            sourceSpan: nodeToSourceSpan(node),
+            object: {
+              ...this.selfAccessVariable(
+                "THIS",
+                memberName,
+                steps.slice(0, -1),
+                nodeToSourceSpan(node),
+              ),
+              ...caret,
+            },
+            methodName: last.name,
+            arguments: args,
+          }
+        : {
+            kind: "FunctionCallExpression",
+            sourceSpan: nodeToSourceSpan(node),
+            functionName: `THIS.${memberName}`,
+            arguments: args,
+            ...caret,
+          };
     // `THIS^.M().N();`: the selectors on the method's result, ending with a call
     const call = this.applyCallResultSelectors(selfCall, node);
     return {
