@@ -403,15 +403,22 @@ function chainHas(
   return false;
 }
 
+/** A value without its parentheses. */
+function withoutParens(value: Expression | undefined): Expression | undefined {
+  let e = value;
+  while (e?.kind === "ParenthesizedExpression") e = e.expression;
+  return e;
+}
+
 /** The ADR/REF/REF_LINK operand a value is, when it is one. */
 function pointerOperandOf(
   value: Expression | undefined,
 ): Expression | undefined {
-  return value !== undefined &&
-    value.kind === "FunctionCallExpression" &&
-    value.arguments.length === 1 &&
-    ["ADR", "REF", "REF_LINK"].includes(value.functionName.toUpperCase())
-    ? value.arguments[0]!.value
+  const call = withoutParens(value);
+  return call?.kind === "FunctionCallExpression" &&
+    call.arguments.length === 1 &&
+    ["ADR", "REF", "REF_LINK"].includes(call.functionName.toUpperCase())
+    ? withoutParens(call.arguments[0]!.value)
     : undefined;
 }
 
@@ -1145,41 +1152,108 @@ function walkConstantPath(
           }
           return fallback;
         };
-        /** Whether a bare THIS-rooted value ends in a pointer/reference member. */
-        const endsInPointerMember = (value: VariableExpression): boolean => {
-          const pathSteps = expressionSteps(value);
-          const last = pathSteps[pathSteps.length - 1];
-          if (last === undefined || last.kind !== "field") return false;
-          for (const candidate of candidates) {
-            const member = tables
-              .getFBScope(candidate.name)
-              ?.lookupMember(last.name);
-            if (member === undefined) continue;
-            const type = (member.declaration as VarDeclaration | undefined)
-              ?.type;
-            return (
-              type?.referenceKind === "pointer_to" ||
-              isReferenceKind(type?.referenceKind ?? "none")
+        /** Whether a THIS-rooted path stays in the instance's storage. */
+        const valuePathInside = (
+          root: VariableExpression,
+          storage: boolean,
+          depth: number,
+        ): boolean => {
+          if (depth > 8) return true;
+          const first = candidates[0];
+          let at: PathContainer = {
+            scope:
+              first === undefined ? undefined : tables.getFBScope(first.name),
+          };
+          if (at.scope === undefined) return true;
+          let leading = true;
+          for (const step of expressionSteps(root)) {
+            if (step.kind === "dereference") {
+              // THIS^ is the instance itself; any other dereference leaves it
+              if (!leading) return false;
+              leading = false;
+              continue;
+            }
+            leading = false;
+            if (step.kind === "subscript") {
+              if (at.element === undefined) return true;
+              const kind = referenceKindOf(at.element, tables);
+              if (
+                !storage &&
+                (kind === "pointer_to" || isReferenceKind(kind))
+              ) {
+                return false;
+              }
+              at = containerOf(at.element);
+              continue;
+            }
+            if (at.fields !== undefined) {
+              const field = at.fields.find((f) =>
+                f.names.some(
+                  (n) => n.toUpperCase() === step.name.toUpperCase(),
+                ),
+              );
+              if (field === undefined) return false;
+              const kind = referenceKindOf(field.type, tables);
+              if (
+                !storage &&
+                (kind === "pointer_to" || isReferenceKind(kind))
+              ) {
+                return false;
+              }
+              at = containerOf(field.type);
+              continue;
+            }
+            const holder = at.scope;
+            const ownerFb =
+              holder === undefined ? undefined : tables.fbSymbolOfScope(holder);
+            const member = holder?.lookupMember(step.name);
+            if (member !== undefined) {
+              const type = (member.declaration as VarDeclaration | undefined)
+                ?.type;
+              if (type === undefined) return false;
+              const kind = referenceKindOf(type, tables);
+              if (
+                !storage &&
+                (kind === "pointer_to" || isReferenceKind(kind))
+              ) {
+                return false;
+              }
+              at = containerOf(type);
+              continue;
+            }
+            // A property read: the values it can return decide
+            const property = tables.propertyInChain(ownerFb, step.name);
+            if (property === undefined) return false;
+            const chosen =
+              first === undefined
+                ? property
+                : (tables.propertyInChain(first, step.name, false) ?? property);
+            const values = propertyGetterValue(
+              chosen.property,
+              chosen.owner,
+              tables,
+              first ?? chosen.owner,
             );
+            if (values.length === 0) return true;
+            if (!values.every((value) => valueIsInside(value, depth + 1))) {
+              return false;
+            }
+            at = containerOf(chosen.property.type);
           }
-          return false;
+          return true;
         };
         /** A value the getter can return, and whether it may lie in the instance. */
-        const valueIsInside = (value: Expression): boolean => {
+        const valueIsInside = (value: Expression, depth = 0): boolean => {
           const operand = pointerOperandOf(value);
-          const root = operand ?? value;
-          if (root.kind !== "VariableExpression") return false;
+          const root = withoutParens(operand ?? value);
+          if (root?.kind !== "VariableExpression") return false;
           if (
             root.name.toUpperCase() !== "THIS" &&
             root.name.toUpperCase() !== "SUPER"
           ) {
             return false;
           }
-          // ADR/REF of a member is the member's storage; a bare path of the
-          // instance itself is the instance; another bare path is the value
-          // of a member, which points elsewhere only when that member is a
-          // pointer or reference
-          return operand !== undefined || !endsInPointerMember(root);
+          return valuePathInside(root, operand !== undefined, depth);
         };
         /** Whether some value a getter can leave with may stay in the instance. */
         const valueInside = (): boolean =>
@@ -1192,7 +1266,10 @@ function walkConstantPath(
               tables,
               candidate,
             );
-            return values.length === 0 || values.some(valueIsInside);
+            return (
+              values.length === 0 ||
+              values.some((value) => valueIsInside(value))
+            );
           });
         if (declaredWalk !== undefined) {
           // A getter that returns a pointer outside the instance the path

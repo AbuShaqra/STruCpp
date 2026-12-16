@@ -1353,6 +1353,56 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     ).toEqual([]);
   });
 
+  it("leaves the instance through any pointer path", () => {
+    const features = { features: ["fb_property", "self_caret"] };
+    const OUTSIDE = (getter: string): string => `FUNCTION_BLOCK C
+VAR PUBLIC v : INT; END_VAR
+PROPERTY PK : POINTER TO C GET PK := gp; END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL gc : C; END_VAR
+VAR_GLOBAL gp : POINTER TO C := ADR(gc); END_VAR
+TYPE SC : STRUCT p : POINTER TO C; END_STRUCT END_TYPE
+TYPE PC : POINTER TO C; END_TYPE
+FUNCTION_BLOCK B
+VAR PUBLIC v : INT; p : POINTER TO C; s : SC; pa : ARRAY[0..1] OF POINTER TO C; alias : PC; other : C; END_VAR
+PROPERTY PB : POINTER TO C GET ${getter} END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK P EXTENDS B
+VAR CONSTANT k : B := (v := 7); END_VAR
+METHOD m THIS^.k.PB^.v := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`;
+    for (const getter of [
+      "PB := gp;",
+      "PB := THIS^.p;",
+      "PB := THIS^.p^;",
+      "PB := THIS^.s.p;",
+      "PB := THIS^.pa[0];",
+      "PB := THIS^.alias;",
+      "PB := THIS^.other.PK;",
+    ]) {
+      expect(errors(OUTSIDE(getter), [], features)).toEqual([]);
+    }
+    // A parenthesized ADR operand is still the member's address
+    expect(
+      errors(
+        `FUNCTION_BLOCK B VAR PUBLIC v : INT; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR CONSTANT kf : INT := 5; END_VAR
+VAR PUBLIC other : B; END_VAR
+PROPERTY PB : POINTER TO B GET PB := ADR((THIS^.other)); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK C
+VAR CONSTANT kh : FB := (other := (v := 0)); END_VAR
+METHOD m THIS^.kh.PB^.v := 3; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+  });
+
   it("resolves a property's members on its declared type", () => {
     const SOURCE = (use: string): string => `FUNCTION_BLOCK B
 VAR kf : INT := 5; END_VAR
