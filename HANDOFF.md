@@ -27,10 +27,12 @@ This file is the summary; that file is the detail.
     alias, and a field through it `s.r.x`, found by `sharedMemberReference`) — (`ADR of the reference 'rg', which may be
     bound to a shared global: ...`); a reference to an FB or interface, an alias of one included, is excluded; the ANY
     caller passes the ANY wording; and `isSharedGlobalRaceWarning` lets the warning through `analyze()` as a build
-    reports it. Tests: 6 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
+    reports it; a field through a reference member of an alias type (`s.r.x`) resolves on the target and locks. Tests: 7
+    in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
     unit-wide, so a local reference bound only to a local variable is warned when another reference of the unit binds a
     shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a TYPE alias of REFERENCE TO is
-    refused by the checker ("an ANY input takes an elementary value here"), pre-existing (`type-checker.ts:9209`).
+    refused by the checker ("an ANY input takes an elementary value here"), pre-existing (`type-checker.ts:9209`), and
+    `FW(s.r.x)` through an alias reference member fails with "the type of 's' is not known here" (checker).
   - **Item 108 merged (#478, `cf64bf6c`): a bare library enum value fails g++.** A library
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so

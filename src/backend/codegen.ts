@@ -12866,11 +12866,25 @@ export class CodeGenerator {
       ? { prefix: this.accessPrefix(expr, []), rest: [], target: root.name }
       : undefined;
     let last = -1;
+    // After a reference whose type is a TYPE alias, the steps that follow
+    // resolve on its target type
+    let aliasRoot: { name: string; referenceKind: "none" } | undefined;
+    let aliasFrom = 0;
     for (let k = 0; k < steps.length; k++) {
       const step = steps[k]!;
       if (step.kind === "field" && /^\d+$/.test(step.name)) break;
       const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
-      const reached = resolveAccessType(root, prefix, this.storeLookup);
+      const reached =
+        aliasRoot === undefined
+          ? resolveAccessType(root, prefix, this.storeLookup)
+          : resolveAccessType(
+              aliasRoot,
+              this.accessPrefix(
+                { ...expr, name: aliasRoot.name },
+                steps.slice(aliasFrom, k + 1),
+              ),
+              this.storeLookup,
+            );
       if (reached === undefined) return undefined;
       const reachedKind = reached.referenceKind ?? "none";
       const aliasedReference = this.isReferenceToAliasName(reached.name);
@@ -12898,6 +12912,10 @@ export class CodeGenerator {
         ...(outer !== undefined ? { outer } : {}),
       };
       last = k;
+      if (aliasedReference && reachedKind !== "reference_to") {
+        aliasRoot = { name: reachedTarget, referenceKind: "none" };
+        aliasFrom = k + 1;
+      }
     }
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;

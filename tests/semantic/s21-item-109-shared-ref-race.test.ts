@@ -235,4 +235,43 @@ END_CONFIGURATION
 `);
     expect(found).toEqual([]);
   });
+  it("resolves a field through a reference member of an alias type", () => {
+    const result = compile(
+      `TYPE RD : STRUCT x : DINT; END_STRUCT END_TYPE
+TYPE RR : REFERENCE TO RD; END_TYPE
+TYPE SR : STRUCT r : RR; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL gd : RD; END_VAR
+VAR s : SR; q : ULINT; n : DINT; END_VAR
+s.r REF= gd;
+q := ADR(s.r.x);
+q := REF_LINK(s.r.x);
+s.r.x := 5;
+n := s.r.x;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL gd : RD; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    const race = result.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+    expect(race).toHaveLength(2);
+    expect(race[0]).toContain(
+      "ADR of the reference 's.r', which may be bound to a shared global",
+    );
+    expect(race[1]).toContain(
+      "REF_LINK of the reference 's.r', which may be bound to a shared global",
+    );
+    expect(result.cppCode).toContain("iec_ref_lock(S.R");
+    expect(result.cppCode).not.toContain("S.R.X");
+  });
 });
