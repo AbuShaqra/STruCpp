@@ -1164,7 +1164,11 @@ function walkConstantPath(
                   ? declaredWalk.path.replace(/^THIS\^/, path)
                   : path,
               end: declaredWalk.end,
-              constant,
+              // A constant the property read is reached through the property
+              constant:
+                constant === undefined
+                  ? undefined
+                  : { ...constant, root: false },
               ...(declaredWalk.reference === true ? { reference: true } : {}),
             };
           }
@@ -1199,14 +1203,19 @@ function walkConstantPath(
             // Name the write by the path it was written as
             path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant: hit.constant ?? constant,
+            constant:
+              hit.constant ??
+              (constant === undefined
+                ? undefined
+                : { ...constant, root: false }),
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
         return {
           path,
           end: {},
-          constant,
+          constant:
+            constant === undefined ? undefined : { ...constant, root: false },
         };
       }
     }

@@ -986,6 +986,24 @@ END_PROGRAM`,
     ).toEqual([
       "Cannot call the CONSTANT function block instance 'ic.S.sub': a call changes its inputs, outputs and state",
     ]);
+    // ADR through a property on a CONSTANT instance root is refused too
+    expect(
+      errors(
+        `FUNCTION_BLOCK B
+VAR PUBLIC v : INT := 7; END_VAR
+PROPERTY PK : POINTER TO B GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT gb : B := (v := 11); END_VAR
+PROGRAM Main
+VAR p : POINTER TO B; END_VAR
+p := ADR(gb.PK^);
+END_PROGRAM`,
+        [],
+        features,
+      ),
+    ).toEqual([
+      "ADR() cannot take the constant 'gb': a write through the address would change it",
+    ]);
     // Without a points-to analysis a pointer a getter returns may point into
     // the constant, so the call and the REF= are refused conservatively
     expect(
@@ -1085,7 +1103,7 @@ END_PROGRAM`,
     ).toEqual([
       "Cannot call the CONSTANT function block instance 'ic': a call changes its inputs, outputs and state",
     ]);
-    // Every path returns the outside pointer: the call is not a constant call
+    // Without a points-to analysis the call is refused conservatively
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -1222,7 +1240,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.SUB.KF'"]);
-    // A pointer member holds an outside object even when no path is traced
+    // A pointer member may point into the constant: refused conservatively
     expect(
       errors(
         `TYPE S : STRUCT z : INT; END_STRUCT END_TYPE
@@ -1339,7 +1357,7 @@ END_PROGRAM`,
         features,
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
-    // A getter that returns an outside pointer leaves the constant behind
+    // A getter's pointer may point into the constant: refused conservatively
     expect(
       errors(
         `FUNCTION_BLOCK FB

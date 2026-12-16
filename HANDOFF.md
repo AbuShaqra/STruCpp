@@ -33,8 +33,7 @@ This file is the summary; that file is the detail.
     again (a memo keeps a chain linear), the accessor's own names hide a property of the name. The GET's value is then
     traced only to name the write: the traced target when it reaches the same member (`P^.KF`), else the property path
     (`THIS^.PK^.KF`); a getter value that reads the same property again ends within 32 nested expansions and falls back
-    to the property path. A getter value outside the reached instance (a global pointer, a pointer/reference member)
-    leaves the outer constant behind, so a call or `REF=` through it is not a constant write. A
+    to the property path. A
     getter's THIS is the candidate instance, not the enclosing block. A
     property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
     included, as the code generator resolves it). (c) A multi-level
@@ -49,9 +48,9 @@ This file is the summary; that file is the detail.
     and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`). A
     getter value is treated as possibly inside the constant: without a points-to analysis a pointer it returns may point
     at the constant, so a write, `ADR`, call or `REF=` through a property that actually returns an external pointer is
-    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). Left: a write to a CONSTANT instance root
-    is refused before the walk (analyzer/type-checker short-circuit), so `gcb.RG^.v` where RG returns an outside pointer
-    is refused while the call form `gcb.RG^.mm()` is accepted; a
+    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). The
+    same holds for a write, `ADR`, call or `REF=` through a property on a CONSTANT instance root (`gcb.RG^.v`,
+    `gcb.RG^.mm()`, `ADR(gb.PK^)`). Left: a
     property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
     GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
     an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a property returning a POINTER TO
