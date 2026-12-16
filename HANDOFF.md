@@ -9,60 +9,33 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-15)
+## State (2026-12-16)
 
-- **`development`:** last code change S21 item 125 (#474), before it `f85eeac5` (item 124, #473). Full coverage run of item 124
-  on 2026-12-15: 783 files, 11,196 tests passed, 1 skipped, coverage 95.00 %, 8 cases on time limits under load (each of the
-  four files passes alone, 68/68);
+- **`development`:** last code change S21 item 115 (#475, `eb7904c6`). Full coverage run on its final tree: 786 files
+  (1 skipped), 11,251 tests passed (1 skipped), coverage thresholds met, exit 0; before it `a0a5416c` (item 125, #474)
+  and `f85eeac5` (item 124, #473). Next item 110 (branch `fix/s21-arg-binding`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
-  - **Item 115 (branch `fix/s21-constant-writes`, PR #475, not merged): constant writes item 96 does not see.** Four
-    silent gaps.
-    (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
-    onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
-    `ADR(SUPER^.lk)` are refused by the item-96 checks. (b) `THIS^.PG^.kf := 3` through a PROPERTY whose GET returns
-    `ADR(THIS^)` was not followed: `walkConstantPath` dereferences the property's declared type and resolves the
-    members after it statically, as the generated C++ does (`get_PK()->KF` on the declared pointee), whatever instance
-    the GET returns; a derived block's shadowing `VAR CONSTANT` is therefore not reached through a base-typed property
-    (a POINTER TO D property does reach it). A GET returning a pointer to an object without a constant member (a STRUCT
-    field) keeps the write accepted. It follows a REFERENCE TO property
-    with or without a `^` (a `GET P REF= THIS^` is read as an assignment), reads the GET's statements along every path
-    (a copy keeps its value, a later assignment replaces it, an IF/CASE/loop merges the values its branches can leave,
-    a constant-true IF takes its branch only, a RETURN leaves with the values its path holds), every reference resolves
-    again (a memo keeps a chain linear), the accessor's own names hide a property of the name. The GET's value is then
-    traced only to name the write: the traced target when it reaches the same member (`P^.KF`), else the property path
-    (`THIS^.PK^.KF`); a getter value that reads the same property again ends within 32 nested expansions and falls back
-    to the property path. A
-    getter's THIS is the candidate instance, not the enclosing block. A
-    property of the same block wins over a member of the name; a nearer block's member hides a base property (a VAR_TEMP
-    included, as the code generator resolves it). (c) A multi-level
-    pointer (`pp : POINTER TO POINTER TO G`, `pp^^.kf`) stopped
-    at the first `^`: `containerOf` peels one reference level per dereference. (d) `THIS^.gs[1].kc(i := 3)` parsed as a
-    call of `THIS.GS` and dropped `[1].kc`: `buildThisStatement` builds a `MethodCallExpression` on the access path before
-    the last field, so the call is checked (a `VAR CONSTANT` array element is refused as a constant-instance call) and the
-    named argument reaches the method. Tests `tests/semantic/s21-item-115-constant-writes.test.ts` (28) and
-    `tests/integration/s21-item-115-constant-writes-e2e.test.ts` (2, g++ run: `50 6`). The property branch also answers
-    for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
-    that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. The write
-    and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`). A
-    getter value is treated as possibly inside the constant: without a points-to analysis a pointer it returns may point
-    at the constant, so a write, `ADR`, call or `REF=` through a property that actually returns an external pointer is
-    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). The
-    same holds for a write, `ADR`, call or `REF=` through a property on a CONSTANT instance root (`gcb.RG^.v`,
-    `gcb.RG^.mm()`, `ADR(gb.PK^)`). Left: a
-    property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
-    GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
-    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a `REF=` that
-    rebinds a constant instance's `REF_TO` member (`gb.m REF= gi`) is not reported (constantReboundAt accepts only a
-    source REFERENCE TO), pre-existing; a call through a reference member behind a property (`gb.PK^.r.m()`) is
-    refused conservatively (the generated C++ also lacks the reference deref there, `.M()` on
-    `IEC_REFERENCE_TO`, so accepting it needs a codegen change first); a property returning a POINTER TO
-    a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
-    same gap, pre-existing); an interface's property prototype accessed through an interface variable is not followed
-    (no FB scope), pre-existing; an alias of REFERENCE TO generates a member access on `IEC_REFERENCE_TO` (codegen, not
-    checked here); an assignment nested deeper than 8 conditionals is not merged into a getter's values, and a chain of
-    N two-valued getters costs 2^N expansions (2 s at N=16) — a may-set cap is not yet applied.
+  - **Item 110 (branch `fix/s21-arg-binding`, in progress): positional arguments bound to the wrong input.** The checker
+    binds a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
+    `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`): a mixed
+    named/positional call is checked against another input (`fa(c := TRUE, i, t)` names BOOL, codegen binds INT), and a
+    library FUNCTION whose VAR_OUTPUT precedes an ANY input shifts every positional argument. Fix: one slot mapping
+    shared by both (named arguments claim by name; positional arguments fill the remaining VAR_INPUT/VAR_OUTPUT/VAR_IN_OUT
+    slots in declaration order) used by the strict-argument, ANY-wrap, address/narrow and view checks, with a full
+    parameter list for library manifests too.
+  - **Item 115 merged (#475, `eb7904c6`): constant writes item 96 does not see.** A library FB's `VAR CONSTANT` reaches a
+    derived FB (`libraryConstant`); a property's GET is read as a path-sensitive set of values (branches, per-path RETURN,
+    constant-true IF, loops, initializers, a memo and a cycle guard) and the members after it resolve on its declared type,
+    matching the emitted C++ (`get_PK()->KF`); a REFERENCE TO property is followed with or without `^` and `REF=` is read
+    as an assignment; PUBLIC properties and PUBLIC CONSTANT members are followed from another block; a write/`ADR`/call/
+    `REF=` through a property on a CONSTANT receiver is refused. Tests: 28 in `s21-item-115-constant-writes.test.ts`, 2 g++
+    e2e. Left: a getter value is treated as possibly inside the constant (the user chose conservative refusal without a
+    points-to analysis, 2026-12-16); a property returning a POINTER TO a library FB (nor a direct `p^.lk`); an interface's
+    property prototype; alias-of-REFERENCE codegen; an ADR of an accessor reference local; a `REF=` rebinding a `REF_TO`/
+    `REFERENCE TO` member of a constant; a call through a reference member behind a property; nesting deeper than 8
+    conditionals; the 2^N multi-valued chain.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape
