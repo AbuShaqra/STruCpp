@@ -9,14 +9,14 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-15)
+## State (2026-12-16)
 
-- **`development`:** last code change S21 item 125 (#474), before it `f85eeac5` (item 124, #473). Full coverage run of item 124
-  on 2026-12-15: 783 files, 11,196 tests passed, 1 skipped, coverage 95.00 %, 8 cases on time limits under load (each of the
-  four files passes alone, 68/68);
+- **`development`:** last code change the test-program timeouts (#476, `4fb1728b`), before it S21 item 115 (#475,
+  `eb7904c6`; full coverage run on its final tree: 786 files, 11,251 tests passed, 1 skipped, coverage thresholds met)
+  and item 125 (#474, `a0a5416c`). Next item 110 (branch `fix/s21-arg-binding`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-    toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 115 is the next one.**
+    toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 110 is the current one.**
   - **Item 110 (branch `fix/s21-arg-binding`, PR open): positional arguments bound to the wrong input.** The checker
     bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
     `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
@@ -25,12 +25,32 @@ This file is the summary; that file is the detail.
     settle loop, `thisAsAddressArguments`, `refuseValueViewArguments`, `refuseNarrowAddressArguments`,
     `refuseIntegerPointerArguments` and `refuseInstanceArguments`; a binding with an output parameter for the argument
     is trusted (its absence of an input is not a fall-through), which also fixed the library FUNCTION with a VAR_OUTPUT
-    before an ANY input (`LO(y, x)`). An FB-instance call and a library FUNCTION shadowed by an instance keep their own
-    paths (codegen binds FB arguments base-first). Tests: 4 semantic in
+    before an ANY input (`LO(y, x)`). An FB call has its own binding (`fbPositionalParameters`: VAR_INPUT and VAR_IN_OUT,
+    base first, a named argument taking no positional slot, as `fbPositionalParams`), and a library FUNCTION shadowed
+    by an FB instance keeps the instance's path. Tests: 4 semantic in
     `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
     `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
     Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the
     index), pre-existing; `o := 5` on a VAR_OUTPUT is accepted and emits invalid C++, pre-existing.
+  - **Test infrastructure merged (#476, `fix/test-program-timeouts`): every compiled test program runs under a hard
+    timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
+    item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
+    has `runProgram`/`runProgramRaw`/`runProgramMerged` (`spawnSync`, SIGKILL at the deadline, wrapped in coreutils
+    `timeout -k 1` so the program dies even if the runner is killed); every test that runs a compiled binary uses one
+    (37 files), `runE2ETestPipeline` keeps a signal-killed program's exit code 1 (a deadline kill throws), and
+    `tests/integration/program-timeout.test.ts` checks an endless loop is killed and leaves no process. Left: the default
+    deadlines (5 s standalone, 10 s pipeline) are unchanged, so a very slow target still trips them.
+  - **Item 115 merged (#475, `eb7904c6`): constant writes item 96 does not see.** A library FB's `VAR CONSTANT` reaches a
+    derived FB (`libraryConstant`); a property's GET is read as a path-sensitive set of values (branches, per-path RETURN,
+    constant-true IF, loops, initializers, a memo and a cycle guard) and the members after it resolve on its declared type,
+    matching the emitted C++ (`get_PK()->KF`); a REFERENCE TO property is followed with or without `^` and `REF=` is read
+    as an assignment; PUBLIC properties and PUBLIC CONSTANT members are followed from another block; a write/`ADR`/call/
+    `REF=` through a property on a CONSTANT receiver is refused. Tests: 28 in `s21-item-115-constant-writes.test.ts`, 2 g++
+    e2e. Left: a getter value is treated as possibly inside the constant (the user chose conservative refusal without a
+    points-to analysis, 2026-12-16); a property returning a POINTER TO a library FB (nor a direct `p^.lk`); an interface's
+    property prototype; alias-of-REFERENCE codegen; an ADR of an accessor reference local; a `REF=` rebinding a `REF_TO`/
+    `REFERENCE TO` member of a constant; a call through a reference member behind a property; nesting deeper than 8
+    conditionals; the 2^N multi-valued chain.
   - **Item 125 merged (#474): a wrong type through `^^`.** A dereference reached a type only
     as an elementary last step: `rr^^` of a `REF_TO REF_TO` and a whole `pa^` were untyped, so `rr^^ := 'abc'` and an
     `ARRAY OF INT` through a pointer into an `ARRAY OF REAL` passed. `inferVariableType` now takes the declaration's shape

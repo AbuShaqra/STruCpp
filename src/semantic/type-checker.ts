@@ -24071,6 +24071,53 @@ export class TypeChecker {
   }
 
   /**
+   * The VAR_INPUT and VAR_IN_OUT a positional argument of an FB call binds, in
+   * codegen's order: base first, then each block's declarations (`fbPositionalParams`).
+   */
+  private fbPositionalParameters(
+    fbTypeName: string | undefined,
+  ): CallParameter[] | undefined {
+    if (fbTypeName === undefined) return undefined;
+    const chain: FunctionBlockSymbol[] = [];
+    let current: string | undefined = fbTypeName.toUpperCase();
+    while (current !== undefined && chain.length < 32) {
+      const owner: string = current;
+      const fb = this.symbolTables.lookupFunctionBlock(owner);
+      if (fb === undefined) break;
+      chain.unshift(fb);
+      current = this.symbolTables.lookupFunctionBlockBase(fb)?.name.toUpperCase();
+    }
+    let position = 0;
+    const params: CallParameter[] = [];
+    for (const fb of chain) {
+      for (const block of fb.declaration.varBlocks) {
+        if (
+          block.blockType !== "VAR_INPUT" &&
+          block.blockType !== "VAR_IN_OUT"
+        ) {
+          continue;
+        }
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            params.push({
+              name,
+              position: position++,
+              output: false,
+              input: {
+                name,
+                type: decl.type,
+                inOut: block.blockType === "VAR_IN_OUT",
+                position: position - 1,
+              },
+            });
+          }
+        }
+      }
+    }
+    return params.length > 0 ? params : undefined;
+  }
+
+  /**
    * The parameter each argument of a call binds, as codegen binds them; undefined
    * when the callee's full parameter list is not known.
    */
@@ -24078,6 +24125,27 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): Map<Argument, CallParameter> | undefined {
+    // An FB invocation: positional arguments fill VAR_INPUT and VAR_IN_OUT
+    // slots in declaration order, and a named argument does not take one
+    const fbParams = this.fbPositionalParameters(
+      this.calledFbType(expr, scope),
+    );
+    if (fbParams !== undefined) {
+      const binding = new Map<Argument, CallParameter>();
+      let k = 0;
+      for (const arg of stripEnEno([...expr.arguments])) {
+        if (arg.isOutput) continue;
+        const name = arg.name?.toUpperCase();
+        if (name !== undefined) {
+          const param = fbParams.find((p) => p.name.toUpperCase() === name);
+          if (param !== undefined) binding.set(arg, param);
+          continue;
+        }
+        const param = fbParams[k++];
+        if (param !== undefined) binding.set(arg, param);
+      }
+      return binding;
+    }
     const params = this.callParameters(expr, scope);
     return params === undefined
       ? undefined
