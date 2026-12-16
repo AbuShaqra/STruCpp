@@ -238,4 +238,31 @@ fb(c := TRUE, x);
 END_PROGRAM`),
     ).toEqual([]);
   });
+
+  it("lists a library FB's base inputs first", () => {
+    const library = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LBase
+VAR_INPUT a : STRING; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK LDerived EXTENDS LBase
+VAR_INPUT b : INT; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "lb.st",
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "L" },
+    ).archive;
+    const call = (statement: string): string[] =>
+      compile(
+        `PROGRAM Main VAR d : LDerived; END_VAR
+${statement}
+END_PROGRAM`,
+        { headerFileName: "generated.hpp", libraries: [library] },
+      ).errors.map((e) => e.message);
+    expect(call("d(5);")).toEqual(["Cannot assign INT to STRING"]);
+    expect(call("d('x');")).toEqual([]);
+    expect(call("d(a := 5);")).toEqual(["Cannot assign INT to STRING"]);
+  });
 });

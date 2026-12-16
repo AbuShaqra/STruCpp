@@ -24101,24 +24101,35 @@ export class TypeChecker {
       }
     }
     if (chain.length > 0) return params.length > 0 ? params : undefined;
-    // A library FB: its archive lists inputs, then in-outs (codegen's order)
-    const library = this.symbolTables.lookupFunctionBlock(fbTypeName);
-    if (library === undefined) return undefined;
-    for (const member of [...library.inputs, ...library.inouts]) {
-      const type = (member.declaration as VarDeclaration | undefined)?.type;
-      if (type === undefined) continue;
-      params.push({
-        name: member.name,
-        position: position++,
-        output: false,
-        input: {
-          name: member.name,
-          type,
-          inOut: member.isInOut === true,
-          position: position - 1,
-          fromLibrary: true,
-        },
-      });
+    // A library FB: its archive lists inputs, then in-outs, its bases first
+    const first = this.symbolTables.lookupFunctionBlock(fbTypeName);
+    if (first === undefined) return undefined;
+    const bases: FunctionBlockSymbol[] = [];
+    for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
+      bases.unshift(fb);
+    }
+    for (const base of bases) {
+      for (const [members, inOut] of [
+        [base.inputs, false],
+        [base.inouts, true],
+      ] as const) {
+        for (const member of members) {
+          const type = (member.declaration as VarDeclaration | undefined)?.type;
+          if (type === undefined) continue;
+          params.push({
+            name: member.name,
+            position: position++,
+            output: false,
+            input: {
+              name: member.name,
+              type,
+              inOut,
+              position: position - 1,
+              fromLibrary: true,
+            },
+          });
+        }
+      }
     }
     return params.length > 0 ? params : undefined;
   }
