@@ -28,7 +28,8 @@ This file is the summary; that file is the detail.
     not a fall-through), which also fixed the library FUNCTION with a VAR_OUTPUT before an ANY input (`LO(y, x)`). An FB
     call has its own binding (`fbPositionalParameters`: VAR_INPUT and VAR_IN_OUT, base first, a named argument taking no
     positional slot, as `fbPositionalParams`; a library FB's archive lists its bases' inputs then in-outs), and a
-    library FUNCTION shadowed by an FB instance keeps the instance's path. Tests: 7 semantic in
+    library FUNCTION shadowed by an FB instance keeps the instance's path; the ANY pre-pass (`any-inputs.ts`) wraps
+    with the same claimed/free rule. Tests: 8 semantic in
     `tests/semantic/s21-item-110-argument-binding.test.ts` and 1 g++ e2e in
     `tests/integration/s21-item-110-argument-binding-e2e.test.ts` (the mixed call prints `10`).
     Left: method calls (`f.M(q := TRUE, s)`) are not threaded (codegen binds them by name; the checker still uses the

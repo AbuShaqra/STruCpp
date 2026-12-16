@@ -265,4 +265,32 @@ END_PROGRAM`,
     expect(call("d('x');")).toEqual([]);
     expect(call("d(a := 5);")).toEqual(["Cannot assign INT to STRING"]);
   });
+
+  it("wraps an ANY argument for the input it binds", () => {
+    // A named argument before the positional ones
+    expect(
+      errors(`FUNCTION F : INT
+VAR_INPUT a : INT; v : ANY; b : INT; END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main VAR x, y : INT; r : INT; END_VAR
+r := F(v := x, 7, 5);
+END_PROGRAM`),
+    ).toEqual([]);
+    // The positional fills `v2`, whose type class governs its argument
+    const typedAny = (call: string): string[] =>
+      errors(`FUNCTION F : INT
+VAR_INPUT v1 : ANY; v2 : ANY_INT; END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main VAR x : INT; s : STRING; r : INT; END_VAR
+${call}
+END_PROGRAM`);
+    expect(typedAny("r := F(v1 := x, s);")).toEqual([
+      "Argument 'v2' of 'F' expects ANY_INT, got STRING",
+    ]);
+    expect(typedAny("r := F(x, s);")).toEqual([
+      "Argument 'v2' of 'F' expects ANY_INT, got STRING",
+    ]);
+  });
 });
