@@ -495,6 +495,33 @@ END_RESOURCE
 END_CONFIGURATION
 `);
     expect(excluded).toEqual([]);
+    const inheritedFb =
+      raceWarnings(`FUNCTION_BLOCK FB2 VAR_OUTPUT x : DINT; END_VAR END_FUNCTION_BLOCK
+TYPE FBX : FB2; END_TYPE
+TYPE RFB : REFERENCE TO FBX; END_TYPE
+INTERFACE I_A METHOD M : DINT END_METHOD END_INTERFACE
+TYPE IX : I_A; END_TYPE
+TYPE RIX : REFERENCE TO IX; END_TYPE
+FUNCTION_BLOCK Base VAR rf : RFB; ri : RIX; rd : REFERENCE TO FB2; END_VAR END_FUNCTION_BLOCK
+FUNCTION_BLOCK Child EXTENDS Base
+VAR f : FB2; q : ULINT; n : DINT; END_VAR
+rf REF= f; rd REF= f;
+q := ADR(rf); q := ADR(rf.x); n := rf.x; q := ADR(ri); q := ADR(rd);
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR rg : REFERENCE TO DINT; c : Child; q : ULINT; END_VAR
+rg REF= g; q := ADR(rg); c();
+END_PROGRAM
+CONFIGURATION Config0 VAR_GLOBAL g : DINT; END_VAR RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(inheritedFb).toHaveLength(1);
+    expect(inheritedFb[0]).toContain("ADR of the reference 'rg'");
   });
 
   it("wraps a raw-held elementary alias for REF, REF_LINK and REFERENCE TO inputs", () => {

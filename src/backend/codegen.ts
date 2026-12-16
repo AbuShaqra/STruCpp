@@ -12685,7 +12685,9 @@ export class CodeGenerator {
     ) {
       return false;
     }
-    const type = this.currentScopeVarTypes.get(upper);
+    const type =
+      this.currentScopeVarTypes.get(upper) ??
+      this.inheritedMemberTypeName(upper);
     if (type === undefined) return true;
     const target = this.resolvedTypeName(type) ?? type;
     return !this.isFBType(target) && !this.isInterfaceType(target);

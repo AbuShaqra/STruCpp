@@ -32,7 +32,7 @@ This file is the summary; that file is the detail.
     resolution follow TYPE aliases and reference aliases (`RR : REFERENCE TO RD2`), a root variable of an alias reference
     type (`r : RR`, `VAR_EXTERNAL gr : RR2`) locks and warns, `isReferenceMember` follows alias reference members in
     addresses (`ADR(gs.r.XX.v)`), `memberReferenceKind` follows an inherited alias reference member, an alias of a
-    reference target resolves to the FB/interface it names (excluded from warning/lock), and `REF=`, `REF`, `REF_LINK` and
+    reference target resolves to the FB/interface it names (excluded from warning/lock, inherited members too), and `REF=`, `REF`, `REF_LINK` and
     a REFERENCE TO input of a raw-held elementary/string alias global wrap it in `iec_var_at` (ADR stays raw). Tests: 13
     in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
     unit-wide, so a local reference bound only to a local variable is warned when another reference of the unit binds a
