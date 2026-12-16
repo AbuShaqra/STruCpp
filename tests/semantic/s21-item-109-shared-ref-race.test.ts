@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * S21 item 109: a REFERENCE TO that may be bound to a shared global warns
+ * when its address is taken (ADR, REF_LINK, an ANY input argument), as the
+ * shared global itself does: the address is the global's storage without its
+ * lock.
+ */
+import { describe, it, expect } from "vitest";
+import { compile } from "../../src/index.js";
+
+type Options = Parameters<typeof compile>[1];
+
+const SOURCE = (tasks: 1 | 2, body: string): string => `FUNCTION FW : DINT
+VAR_INPUT v : ANY; END_VAR
+FW := 0;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR rg : REFERENCE TO DINT; q : ULINT; n : DINT; END_VAR
+rg REF= g;
+${body}
+END_PROGRAM
+PROGRAM Other
+VAR n : DINT; END_VAR
+n := n + 1;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+${tasks === 2 ? "TASK t2(INTERVAL := T#50ms, PRIORITY := 2);\n" : ""}PROGRAM p1 WITH t1 : Main;
+${tasks === 2 ? "PROGRAM p2 WITH t2 : Other;\n" : ""}END_RESOURCE
+END_CONFIGURATION
+`;
+
+const raceWarnings = (src: string, options: Options = {}): string[] => {
+  const r = compile(src, options);
+  expect(r.errors).toEqual([]);
+  return r.warnings
+    .map((w) => w.message)
+    .filter((m) => m.includes("STRUCPP_THREADED"));
+};
+
+describe("S21 item 109: a REFERENCE TO a shared global by address", () => {
+  it("warns for ADR, REF_LINK and an ANY argument with two tasks", () => {
+    const found = raceWarnings(
+      SOURCE(2, "q := ADR(rg); q := REF_LINK(rg); n := FW(rg);"),
+    );
+    expect(found).toHaveLength(3);
+    expect(found[0]).toContain(
+      "ADR of the reference 'rg', which may be bound to a shared global",
+    );
+    expect(found[1]).toContain(
+      "REF_LINK of the reference 'rg', which may be bound to a shared global",
+    );
+    expect(found[2]).toContain(
+      "The address passed to ANY input 'v' of the reference 'rg', which may be bound to a shared global",
+    );
+  });
+
+  it("gives none for one task in an unthreaded build, and warns threaded", () => {
+    const body = "q := ADR(rg); n := FW(rg);";
+    expect(raceWarnings(SOURCE(1, body))).toEqual([]);
+    expect(raceWarnings(SOURCE(1, body), { threaded: true })).toHaveLength(2);
+  });
+
+  it("gives none when no reference can bind a shared global", () => {
+    const found = raceWarnings(`FUNCTION FW : DINT
+VAR_INPUT v : ANY; END_VAR
+FW := 0;
+END_FUNCTION
+PROGRAM Main
+VAR x : DINT; rg : REFERENCE TO DINT; q : ULINT; n : DINT; END_VAR
+rg REF= x;
+q := ADR(rg);
+q := ADR(x);
+n := FW(rg);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`);
+    expect(found).toEqual([]);
+  });
+});

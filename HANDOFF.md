@@ -11,14 +11,22 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-16)
 
-- **`development`:** last code change S21 item 110 (#477, `f395e6d2`), before it the test-program timeouts (#476,
-  `4fb1728b`), item 115 (#475, `eb7904c6`) and item 125 (#474, `a0a5416c`). Full coverage run of item 110 on its final
-  tree: 789 files passed (1 skipped), 11,262 tests passed (1 skipped), coverage thresholds met, exit 0. Item 108 is the
-  current one (branch `fix/s21-bare-library-enum`).
+- **`development`:** last code change S21 item 108 (#478, `cf64bf6c`), before it item 110 (#477, `f395e6d2`), the
+  test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Full coverage run of item 108 on its final
+  tree (one worker): 791 files passed (1 skipped), 11,269 tests passed (1 skipped), coverage thresholds met, exit 0.
+  Item 109 is the current one (branch `fix/s21-shared-ref-race`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 108 is the current one.**
-  - **Item 108 (branch `fix/s21-bare-library-enum`, in progress): a bare library enum value fails g++.** A library
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 109 is the current one.**
+  - **Item 109 (branch `fix/s21-shared-ref-race`, in progress): a REFERENCE TO a shared global gets no race warning.**
+    With `rg REF= g` (`g` a CONFIGURATION global read by two tasks), `ADR(rg)` and an ANY argument `FW(rg)` take the
+    unlocked storage with no warning, while `ADR(g)` and `FW(g)` warn. The shared-global warnings in `codegen.ts`
+    (`addressedOperandBody`) keyed on `programExternals` by the operand's own name; `isLockedSharedReference` already
+    knows a REFERENCE TO that may be bound into a shared global (`programExternals` / `unitBindsSharedGlobals`). Fixed:
+    `addressedOperandBody` warns for `ADR`, `REF_LINK` and an ANY argument of such a reference (`ADR of the reference
+    'rg', which may be bound to a shared global: ...`), and the ANY caller passes the ANY wording for it. Tests: 3 in
+    `tests/semantic/s21-item-109-shared-ref-race.test.ts` (two tasks, threaded, and no binding to a shared global).
+  - **Item 108 merged (#478, `cf64bf6c`): a bare library enum value fails g++.** A library
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
     `enum class EA` was absent and g++ failed. `shakeLibraryChunks` now seeds the enum type of a bare enum-member read

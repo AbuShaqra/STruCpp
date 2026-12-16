@@ -12433,6 +12433,28 @@ export class CodeGenerator {
       }
       return this.renderInOutBound(operand);
     }
+    // A REFERENCE TO that may be bound into a shared global: its address is
+    // the global's storage without the global's lock, as the global's own is
+    if (
+      (what === "ADR" ||
+        what === "REF_LINK" ||
+        what.startsWith("The address passed to ANY input")) &&
+      operand.kind === "VariableExpression" &&
+      !operand.isDereference &&
+      this.isLockedSharedReference(operand.name.toUpperCase()) &&
+      this.tasksMayRace() &&
+      !serialized
+    ) {
+      this.codegenWarnings.push({
+        message:
+          `${what} of the reference '${operand.name}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+          `accesses through the result are not serialized by the global's lock, ` +
+          `so another task using that global at the same time races with them`,
+        line: at.sourceSpan.startLine,
+        column: at.sourceSpan.startCol,
+        file: at.sourceSpan.file,
+      });
+    }
     if (
       what === "ADR" ||
       (what === "REF" &&
@@ -16318,7 +16340,8 @@ export class CodeGenerator {
     const shared =
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
-      this.programExternals.has(operand.name.toUpperCase());
+      (this.programExternals.has(operand.name.toUpperCase()) ||
+        this.isLockedSharedReference(operand.name.toUpperCase()));
     const value =
       operand.kind !== "VariableExpression"
         ? this.generateExpression(operand)
