@@ -9,16 +9,29 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-15)
+## State (2026-12-16)
 
-- **`development`:** last code change S21 item 125 (#474), before it `f85eeac5` (item 124, #473). Full coverage run of item 124
-  on 2026-12-15: 783 files, 11,196 tests passed, 1 skipped, coverage 95.00 %, 8 cases on time limits under load (each of the
-  four files passes alone, 68/68);
+- **`development`:** last code change S21 item 110 (#477, `f395e6d2`), before it the test-program timeouts (#476,
+  `4fb1728b`), item 115 (#475, `eb7904c6`) and item 125 (#474, `a0a5416c`). Full coverage run of item 110 on its final
+  tree: 789 files passed (1 skipped), 11,262 tests passed (1 skipped), coverage thresholds met, exit 0. Item 108 is the
+  current one (branch `fix/s21-bare-library-enum`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 110 is the current one.**
-  - **Item 110 (branch `fix/s21-arg-binding`, PR #477 open; full gate pending at the pause — merge it when the gate is
-    clean): positional arguments bound to the wrong input.** The checker
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 108 is the current one.**
+  - **Item 108 (branch `fix/s21-bare-library-enum`, in progress): a bare library enum value fails g++.** A library
+    enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
+    emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
+    `enum class EA` was absent and g++ failed. `shakeLibraryChunks` now seeds the enum type of a bare enum-member read
+    from its resolved enum type (`resolvedType.typeKind === "enum"`); when the checker kept no resolved type (an
+    initial value), the enum-owner lookup seeds it unless the enclosing POU declares the name. `computeChunkDeps`
+    (`src/library/library-chunks.ts`) records the enumeration as a dependency of a library chunk whose body reads one
+    of its values bare or as `EA#LA` (the enum's own member set), so a consumer calling that function gets the enum
+    chunk. Tests: 5 semantic in
+    `tests/semantic/s21-item-108-bare-library-enum.test.ts`, 2 g++ e2e in
+    `tests/integration/s21-item-108-bare-library-enum-e2e.test.ts` (print `1 0` and `1`). Left: a source global or
+    PROGRAM named like the library enumeration's type still emits `EA::LA` against a shadowed type name (pre-existing
+    codegen decision, recorded).
+  - **Item 110 merged (#477, `f395e6d2`): positional arguments bound to the wrong input.** The checker
     bound a positional argument by its argument index or a filtered input list (`boundInput`, `inputs[positional++]`,
     `inputs[i]`), while codegen fills the unclaimed slots in declaration order (`bindArgumentsByName`). One shared
     mapping now does the same (`CallParameter`, `callParametersOfBlocks`, `bindCallArguments`, `callParameters`,
@@ -1821,6 +1834,9 @@ what to do instead. Delete an entry once the trap itself is gone.
   `FUNCTION_BLOCK` as `FUNCTION*BLOCK`, escaped underscores and reflowed whole blocks: 74 unrelated lines changed in one
   commit and the next review caught it. `format:check` covers `src/` only; edit HANDOFF by hand, and restore it from the
   last good commit after such a run.
+- **Full gates run with at most `--maxWorkers=2` (user ruling, 2026-12-16: 1, then 2 for the next runs).**
+  `--maxWorkers=4` under `memory-cap.mjs` reached ~260% CPU (that script caps memory only) and the host throttled; a
+  reviewer's test run must not overlap a gate.
 - **Cap vitest with both `--minWorkers=1` and `--maxWorkers=N`.** `--maxWorkers=2` alone runs no tests here
   (`RangeError: options.minThreads and options.maxThreads must not conflict`).
 
