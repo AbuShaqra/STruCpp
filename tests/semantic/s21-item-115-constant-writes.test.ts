@@ -1004,6 +1004,21 @@ END_PROGRAM`,
     ).toEqual([
       "ADR() cannot take the constant 'gb': a write through the address would change it",
     ]);
+    // A pointer member's storage is inside the constant, its target is not
+    const POINTER = (operand: string): string => `FUNCTION_BLOCK B
+VAR PUBLIC v : INT := 7; pb : POINTER TO B; END_VAR
+PROPERTY PK : POINTER TO B GET PK := ADR(THIS^); END_GET END_PROPERTY
+END_FUNCTION_BLOCK
+VAR_GLOBAL og : B; END_VAR
+VAR_GLOBAL CONSTANT gb : B := (pb := ADR(og), v := 11); END_VAR
+PROGRAM Main
+VAR p : POINTER TO B; q : ULINT; END_VAR
+q := ADR(${operand});
+END_PROGRAM`;
+    expect(errors(POINTER("gb.PK^.pb"), [], features)).toEqual([
+      "ADR() cannot take the constant 'gb': a write through the address would change it",
+    ]);
+    expect(errors(POINTER("gb.PK^.pb^"), [], features)).toEqual([]);
     // Without a points-to analysis a pointer a getter returns may point into
     // the constant, so the call and the REF= are refused conservatively
     expect(

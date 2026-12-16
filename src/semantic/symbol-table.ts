@@ -1154,6 +1154,62 @@ function walkConstantPath(
         };
         // A getter value may point into the instance through any pointer it
         // holds; without a points-to analysis it is treated as possibly inside
+        /** Whether the steps after the property leave the instance's storage. */
+        const pathLeaves = (): boolean => {
+          if (pointee === undefined) return false;
+          let at: PathContainer = pointee;
+          for (const [index, step] of rest.entries()) {
+            const last = index === rest.length - 1;
+            if (step.kind === "dereference") return true;
+            if (step.kind === "subscript") {
+              at = at.element === undefined ? {} : containerOf(at.element);
+              continue;
+            }
+            if (at.fields !== undefined) {
+              const field = at.fields.find((f) =>
+                f.names.some(
+                  (n) => n.toUpperCase() === step.name.toUpperCase(),
+                ),
+              );
+              if (field === undefined) return false;
+              if (
+                isReferenceKind(referenceKindOf(field.type, tables)) &&
+                !(rebind && last)
+              ) {
+                return true;
+              }
+              at = containerOf(field.type);
+              continue;
+            }
+            const holder = at.scope;
+            const member = holder?.lookupMember(step.name);
+            if (member !== undefined) {
+              const type = (member.declaration as VarDeclaration | undefined)
+                ?.type;
+              if (type === undefined) return false;
+              if (
+                isReferenceKind(referenceKindOf(type, tables)) &&
+                !(rebind && last)
+              ) {
+                return true;
+              }
+              at = containerOf(type);
+              continue;
+            }
+            const property = tables.propertyInChain(
+              holder === undefined ? undefined : tables.fbSymbolOfScope(holder),
+              step.name,
+            );
+            if (property === undefined) return false;
+            at = containerOf(property.property.type);
+          }
+          return false;
+        };
+        /** The constant the property read, unless the path then leaves it. */
+        const receiverConstant =
+          constant === undefined || pathLeaves()
+            ? undefined
+            : { ...constant, root: false };
         if (declaredWalk !== undefined) {
           if (declaredWalk.constant === undefined) {
             // The declared type has no such constant: the static view
@@ -1164,11 +1220,7 @@ function walkConstantPath(
                   ? declaredWalk.path.replace(/^THIS\^/, path)
                   : path,
               end: declaredWalk.end,
-              // A constant the property read is reached through the property
-              constant:
-                constant === undefined
-                  ? undefined
-                  : { ...constant, root: false },
+              constant: receiverConstant,
               ...(declaredWalk.reference === true ? { reference: true } : {}),
             };
           }
@@ -1203,19 +1255,14 @@ function walkConstantPath(
             // Name the write by the path it was written as
             path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant:
-              hit.constant ??
-              (constant === undefined
-                ? undefined
-                : { ...constant, root: false }),
+            constant: hit.constant ?? receiverConstant,
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
         return {
           path,
           end: {},
-          constant:
-            constant === undefined ? undefined : { ...constant, root: false },
+          constant: receiverConstant,
         };
       }
     }
