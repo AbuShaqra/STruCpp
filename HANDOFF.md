@@ -11,20 +11,21 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 119 (#490), before it item 118 (#489, `42d2632b`),
-  item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`), item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`),
-  item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`), item 109 (#479, `20a75844`),
-  item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item
-  115 (#475, `eb7904c6`).
+- **`development`:** last code change S21 item 121 (#491), before it item 119 (#490, `79b9e171`),
+  item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`), item 114 (#486, `491b0f7b`),
+  item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`),
+  item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts
+  (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 121 is next.
+  Item 126 is next.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 121 is next.**
-  - **Item 119 merged (#490): a test file's own VAR CONSTANT is a constant.** `buildTestScope` (analyzer.ts)
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 126 is next.**
+  - **Item 121 merged (#491): STRUCT field defaults reading a global through a member or a library global.** `struct-defaults.ts` now refuses non-constant globals reached by a member/subscript/list path (`lh.q`, `G[0]`, `GVL.LH.Q`) with the existing `global variable, not a constant` error; non-constant library globals (from `manifest.globals`, first declaration/source wins) are included, including a library's own STRUCT. A source CONSTANT read through a member or element (`KC.X`, `GARR[0]`, list-qualified) is refused as `reads a constant through a member or element, which is not folded` (library constants still compile as their inline globals precede types). Inherited STRUCT fields (source EXTENDS chains and library base STRUCTs' manifest fields/extends) are in the shadowed-field set, so `CFG.Q` stays a field when a source or library global is named `CFG`. Tests: 6 semantic in `tests/semantic/s21-item-121-struct-default-globals.test.ts`, 1 g++ e2e in `tests/integration/s21-item-121-struct-default-globals-e2e.test.ts`; reviewer CLEAN at `6783cf3c`; struct-related suites 5 files / 53 tests passed.
+  - **Item 119 merged (#490, `79b9e171`): a test file's own VAR CONSTANT is a constant.** `buildTestScope` (analyzer.ts)
     defines test-local `VAR CONSTANT` symbols as `kind: "constant"`, so assignment, FOR, `REF=`, `ADR`/`REF`,
     `VAR_IN_OUT`, output capture, constant FB calls and property/struct writes are refused while reads work;
     test member-access/path checks (`checkTestMemberAccess`, `checkTestLibraryMethodCall`, `checkTestMemberPath`)
