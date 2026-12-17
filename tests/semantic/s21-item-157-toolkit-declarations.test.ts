@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * S21 item 157: declarations from a TwinCAT project that failed the compiler:
+ * `AT %Q*` / `AT %I*` wildcard locations; a PROPERTY named like its STRUCT
+ * type; an enumeration value assigned to a variable of its base type; and a
+ * lowered property getter returning REFERENCE TO warned as a REFERENCE TO
+ * output.
+ */
+import { describe, it, expect } from "vitest";
+import { compile, parse } from "../../src/index.js";
+
+const errorsOf = (source: string): string[] =>
+  compile(source, { headerFileName: "generated.hpp" }).errors.map(
+    (e) => e.message,
+  );
+
+describe("S21 item 157: toolkit declarations", () => {
+  it("parses AT %Q* and AT %I* wildcard locations as unlocated", () => {
+    const source = `VAR_GLOBAL
+  wOutput0 AT %Q*    : ARRAY[2..7] OF UINT;
+  wOutput1 AT %Q*    : ARRAY[0..7] OF UINT;
+END_VAR
+PROGRAM Main
+VAR
+  x AT %Q* : ARRAY[2..7] OF UINT;
+  b AT %I* : BOOL;
+  c : BOOL AT %IW*;
+END_VAR
+x[2] := 1;
+b := TRUE;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL
+  gq AT %Q* : ARRAY[0..1] OF UINT;
+END_VAR
+RESOURCE Res0 ON PLC
+TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+PROGRAM p1 WITH t1 : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+    expect(parse(source).errors).toEqual([]);
+    const r = compile(source, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    expect(r.headerCode).toContain("// AT %Q*");
+    expect(r.headerCode).toContain("locatedVarsCount = 0");
+  });
+
+  it("lets a PROPERTY named like its STRUCT type shadow the type", () => {
+    const r = compile(
+      `TYPE ST_AXIS_FLAGS : STRUCT
+  x : INT;
+END_STRUCT
+END_TYPE
+FUNCTION_BLOCK FB
+VAR st : ST_AXIS_FLAGS; END_VAR
+PROPERTY ST_AXIS_FLAGS : REFERENCE TO ST_AXIS_FLAGS
+GET
+  ST_AXIS_FLAGS REF= st;
+END_GET
+END_PROPERTY
+METHOD M_Clear_Flags : BOOL
+  ST_AXIS_FLAGS.x := 1;
+  M_Clear_Flags := TRUE;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+f();
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("this->get_ST_AXIS_FLAGS()");
+  });
+
+  it("assigns an enumeration value to a variable of its base type only", () => {
+    const source = (target: string): string => `TYPE E_Run_State : UINT (
+  nIdle := 0,
+  nRun := 1
+);
+END_TYPE
+TYPE ST_AXIS_OUT : STRUCT
+  wState : ${target};
+END_STRUCT
+END_TYPE
+FUNCTION_BLOCK FB
+VAR d : ST_AXIS_OUT; END_VAR
+METHOD M_Run : BOOL
+  d.wState := E_Run_State.nRun;
+  M_Run := TRUE;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+f();
+END_PROGRAM
+`;
+    const r = compile(source("UINT"), { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("static_cast<UINT_t>(E_RUN_STATE::NRUN)");
+    expect(errorsOf(source("DINT"))).toEqual([
+      "Cannot assign E_Run_State to DINT",
+    ]);
+  });
+
+  it("does not warn on a lowered getter of a REFERENCE TO property", () => {
+    const r = compile(
+      `TYPE ST_SENSOR_FRAME : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK AxisControl
+VAR st : ST_SENSOR_FRAME; END_VAR
+PROPERTY ST_AXIS_OUT : REFERENCE TO ST_SENSOR_FRAME
+GET
+  VAR t : ST_SENSOR_FRAME; END_VAR
+  t.x := 1;
+  ST_AXIS_OUT REF= st;
+END_GET
+END_PROPERTY
+METHOD M_Read : INT
+  ST_AXIS_OUT.x := 5;
+  M_Read := ST_AXIS_OUT.x;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : AxisControl; END_VAR
+f();
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.warnings).toEqual([]);
+    // A real METHOD's REFERENCE TO output still warns
+    const real = compile(
+      `FUNCTION_BLOCK H
+METHOD MR : INT
+VAR_OUTPUT o : REFERENCE TO DINT; END_VAR
+MR := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR h : H; END_VAR
+h();
+END_PROGRAM
+`,
+    );
+    expect(real.warnings.map((w) => w.message)).toEqual([
+      "VAR_OUTPUT 'o' of 'H.MR' is a REFERENCE TO, which an output cannot be; declare it REF_TO or POINTER TO",
+    ]);
+  });
+});

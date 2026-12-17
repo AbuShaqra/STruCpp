@@ -459,6 +459,11 @@ export function unusableAddressMessage(decl: VarDeclaration): string {
   return `Invalid address format: ${decl.address}`;
 }
 
+/** A partly specified location (`AT %I*`, `AT %Q*`): no fixed slot; treated as unlocated. */
+export function isWildcardAddress(address: string): boolean {
+  return /^%[IQM][XBWDL]?\*$/i.test(address);
+}
+
 /**
  * Information about a located variable for validation.
  */
@@ -2490,7 +2495,9 @@ export class SemanticAnalyzer {
         // built, unlocated, and the user is told where to move it rather than
         // having a build refused over something that used to pass.
         if (decl.address) {
-          if (parseAddress(decl.address)) {
+          if (isWildcardAddress(decl.address)) {
+            // A partly specified location: no fixed slot to warn about
+          } else if (parseAddress(decl.address)) {
             this.addWarning(
               `Located variable '${decl.names[0] ?? ""}' at ${decl.address} is declared in a top-level VAR_GLOBAL, ` +
                 `where the compiler cannot bind it, so the address is ignored. ` +
@@ -2659,7 +2666,11 @@ export class SemanticAnalyzer {
               // LOCATABLE_BLOCK_TYPES). Report and do NOT record the declaration,
               // so a located VAR_EXTERNAL cannot also collide with the global that
               // legitimately claims the address.
-              if (decl.address && !LOCATABLE_BLOCK_TYPES.has(block.blockType)) {
+              if (
+                decl.address &&
+                !isWildcardAddress(decl.address) &&
+                !LOCATABLE_BLOCK_TYPES.has(block.blockType)
+              ) {
                 this.addError(
                   `Variable '${name}' in ${block.blockType} cannot have a location ('AT ${decl.address}'). Only VAR and VAR_GLOBAL declarations may be located.` +
                     (block.blockType === "VAR_EXTERNAL"
@@ -2669,7 +2680,7 @@ export class SemanticAnalyzer {
                   decl.sourceSpan.startCol,
                   decl.sourceSpan.file,
                 );
-              } else if (decl.address) {
+              } else if (decl.address && !isWildcardAddress(decl.address)) {
                 const parsed = parseAddress(decl.address);
                 if (parsed) {
                   this.locatedVars.push({
@@ -4653,7 +4664,7 @@ export class SemanticAnalyzer {
       for (const block of config.varBlocks) {
         if (block.blockType !== "VAR_GLOBAL") continue;
         for (const decl of block.declarations) {
-          if (!decl.address) continue;
+          if (!decl.address || isWildcardAddress(decl.address)) continue;
           for (const name of decl.names) {
             const key = name.toUpperCase();
             if (seen.has(key)) continue;
@@ -9333,6 +9344,9 @@ export class SemanticAnalyzer {
     ) {
       return;
     }
+
+    // A PROPERTY or member of the enclosing block hides a type of its name
+    if (this.isContextName(expr.name.toUpperCase(), ctx)) return;
 
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";

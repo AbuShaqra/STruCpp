@@ -355,6 +355,15 @@ TEST variables their type default and completes their lists. Its review found th
     156. **Getter expansion limits (follow-up of item 115).** An assignment nested deeper than 8 conditionals is not
          merged into a getter's values, and a chain of N two-valued getters costs 2^N expansions (2 s at N=16); add
          a may-set cap.
+    157. **TwinCAT project declarations that failed the compiler (user, 2026-12-17; branch
+         `fix/s21-toolkit-declarations`).** (a) `AT %Q*` / `AT %I*` wildcard direct addresses (standard IEC
+         incomplete locations) now parse and are treated as unlocated. (b) A property or member named like a STRUCT
+         type (case-insensitively equal to the type's name) shadows the global type in the analyzer. (c) An enumeration
+         value assigned to a variable of its base type (`UINT := E.Member`) is allowed in the default TwinCAT/CODESYS
+         flavor and cast in C++ (`static_cast<UINT_t>(...)`), refused under `--dialect iec-3` and `--strict`.
+         (d) Synthetic `__GET_`/`__SET_` accessor methods are exempt from the `VAR_OUTPUT ... is a REFERENCE TO`
+         warning. Tests: 4 semantic in `tests/semantic/s21-item-157-toolkit-declarations.test.ts`, 1 g++ e2e in
+         `tests/integration/s21-item-157-toolkit-declarations-e2e.test.ts`.
   - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
     library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
     the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`

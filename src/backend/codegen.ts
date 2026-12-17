@@ -11668,6 +11668,9 @@ export class CodeGenerator {
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
+    if (expr.enumBaseCast !== undefined) {
+      code = `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.enumBaseCast)}>(${code})`;
+    }
     if (expr.selectedAddress === true) {
       return `strucpp::selected_address(${code})`;
     }

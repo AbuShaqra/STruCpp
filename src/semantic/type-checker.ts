@@ -113,6 +113,7 @@ import {
   type AccessLookup,
   type AccessType,
   evalIntConst,
+  implicitEnumBaseName,
 } from "./type-utils.js";
 import {
   type GlobalItem,
@@ -14053,15 +14054,21 @@ export class TypeChecker {
     const pous: Array<{ name: string; varBlocks: readonly VarBlock[] }> = [
       ...ast.functions,
       ...ast.functionBlocks.flatMap((fb) =>
-        fb.methods.map((m) => ({ ...m, name: `${fb.name}.${m.name}` })),
+        fb.methods
+          .filter((m) => m.fromAccessor !== true)
+          .map((m) => ({ ...m, name: `${fb.name}.${m.name}` })),
       ),
       ...ast.programs.flatMap((p) =>
-        p.methods.map((m) => ({ ...m, name: `${p.name}.${m.name}` })),
+        p.methods
+          .filter((m) => m.fromAccessor !== true)
+          .map((m) => ({ ...m, name: `${p.name}.${m.name}` })),
       ),
       ...ast.interfaces
         .filter((i) => i.library === undefined)
         .flatMap((i) =>
-          i.methods.map((m) => ({ ...m, name: `${i.name}.${m.name}` })),
+          i.methods
+            .filter((m) => m.fromAccessor !== true)
+            .map((m) => ({ ...m, name: `${i.name}.${m.name}` })),
         ),
     ];
     for (const pou of pous) {
@@ -18001,6 +18008,30 @@ export class TypeChecker {
         ];
       if (base !== undefined && _isTypeInCategory(base, "ANY_INT")) {
         valueType = base;
+      }
+    }
+
+    // An enumeration value stored in its own base elementary type (TwinCAT):
+    // C++ casts the enum class to that base
+    if (valueType.typeKind === "enum" && targetType.typeKind === "elementary") {
+      const upper = typeNameUtil(valueType).toUpperCase();
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      const base =
+        def?.kind === "EnumDefinition"
+          ? (def.baseType?.name ?? implicitEnumBaseName(def.members))
+          : undefined;
+      if (
+        base !== undefined &&
+        canonicalElementaryName(this.elementaryAliasName(base)) ===
+          canonicalElementaryName(
+            this.elementaryAliasName(typeNameUtil(targetType)),
+          )
+      ) {
+        value.enumBaseCast = base.toUpperCase();
+        return;
       }
     }
 
