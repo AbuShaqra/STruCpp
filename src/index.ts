@@ -2229,7 +2229,11 @@ function runPipeline(
     };
   }
   try {
-    const projectModelResult = buildProjectModel(ast);
+    const projectModelResult = buildProjectModel(
+      ast,
+      withLibraryOverrides(withYieldedFunctions(mergedOptions.libraries ?? []))
+        .archives,
+    );
     projectModel = projectModelResult.model;
     for (const err of projectModelResult.errors) {
       const entry: CompileError = {

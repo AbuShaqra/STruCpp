@@ -27,6 +27,10 @@ import type { CompileError, SourceSpan } from "./types.js";
 import { walkAST } from "./ast-utils.js";
 import { sameInlineElementTypes } from "./frontend/lower-inline-array-elements.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./semantic/string-default-length.js";
+import type {
+  LibraryGlobalEntry,
+  StlibArchive,
+} from "./library/library-manifest.js";
 
 // =============================================================================
 // Project Model Interfaces
@@ -125,6 +129,8 @@ export interface VarExternalDeclaration {
   elementMaxLength?: number | string;
   referenceKind?: string;
   referenceChain?: ReferenceKind[];
+  /** The block was declared VAR_EXTERNAL CONSTANT. */
+  constant?: true;
   /** Location of the declaration, so a "no matching VAR_GLOBAL" diagnostic can
    *  point at the offending line instead of being emitted file-less. */
   sourceSpan?: SourceSpan;
@@ -614,13 +620,33 @@ export class ProjectModelBuilder {
   private fileScopeGlobals: Map<string, ProjectVarDeclaration> = new Map();
   /** Each FUNCTION's VAR_EXTERNAL references to CONFIGURATION globals (validated, not in the model). */
   private functionExternals: Map<string, VarExternalDeclaration[]> = new Map();
+  /** Globals of the loaded libraries, by upper-case name. */
+  private libraryGlobals = new Map<
+    string,
+    { entry: LibraryGlobalEntry; library: string }
+  >();
 
   /**
    * Build the project model from an AST.
    */
-  build(ast: CompilationUnit): ProjectModelResult {
+  build(
+    ast: CompilationUnit,
+    libraries: readonly StlibArchive[] = [],
+  ): ProjectModelResult {
     this.errors = [];
     this.warnings = [];
+    this.libraryGlobals = new Map();
+    for (const archive of libraries) {
+      for (const entry of archive.manifest.globals ?? []) {
+        const key = entry.name.toUpperCase();
+        if (!this.libraryGlobals.has(key)) {
+          this.libraryGlobals.set(key, {
+            entry,
+            library: archive.manifest.name,
+          });
+        }
+      }
+    }
     this.programs = new Map();
     this.functions = new Map();
     this.functionExternals = new Map();
@@ -690,7 +716,7 @@ export class ProjectModelBuilder {
             // mapVarTypeToCpp's IEC_${name} default.
             this.addVarExternal(
               varExternal,
-              this.convertVarExternal(varName, decl),
+              this.convertVarExternal(varName, decl, block.isConstant === true),
               `program '${prog.name}'`,
             );
           }
@@ -736,7 +762,7 @@ export class ProjectModelBuilder {
           for (const varName of decl.names) {
             this.addVarExternal(
               externals,
-              this.convertVarExternal(varName, decl),
+              this.convertVarExternal(varName, decl, block.isConstant === true),
               `function '${func.name}'`,
             );
           }
@@ -789,7 +815,7 @@ export class ProjectModelBuilder {
           for (const varName of decl.names) {
             this.addVarExternal(
               varExternal,
-              this.convertVarExternal(varName, decl),
+              this.convertVarExternal(varName, decl, block.isConstant === true),
               `function block '${fb.name}'`,
             );
           }
@@ -1169,8 +1195,14 @@ export class ProjectModelBuilder {
     ext: VarExternalDeclaration,
     ownerLabel: string,
   ): void {
-    const fileScope = this.fileScopeGlobals.get(ext.name.toUpperCase());
+    const key = ext.name.toUpperCase();
+    const fileScope = this.fileScopeGlobals.get(key);
     if (!fileScope) {
+      const libraryGlobal = this.libraryGlobals.get(key);
+      if (libraryGlobal !== undefined) {
+        this.validateLibraryExternal(libraryGlobal, ext, ownerLabel);
+        return;
+      }
       varExternal.push(ext);
       return;
     }
@@ -1207,6 +1239,81 @@ export class ProjectModelBuilder {
         ext.sourceSpan?.startLine ?? 0,
         ext.sourceSpan?.startCol ?? 0,
         ext.sourceSpan?.file,
+      );
+    }
+  }
+
+  /** Validate a VAR_EXTERNAL against a library's global of the name; it is not a project global. */
+  private validateLibraryExternal(
+    libraryGlobal: { entry: LibraryGlobalEntry; library: string },
+    ext: VarExternalDeclaration,
+    ownerLabel: string,
+  ): void {
+    const entry = libraryGlobal.entry;
+    const target: ExternalTarget = {
+      typeName: entry.type,
+      configName: libraryGlobal.library,
+      ...(entry.maxLength !== undefined ? { maxLength: entry.maxLength } : {}),
+      ...(entry.referenceKind !== undefined
+        ? { referenceKind: entry.referenceKind }
+        : {}),
+      ...(entry.referenceChain !== undefined
+        ? { referenceChain: entry.referenceChain }
+        : {}),
+      ...(entry.arrayDimensions !== undefined
+        ? { arrayDimensions: entry.arrayDimensions }
+        : {}),
+      ...(entry.elementTypeName !== undefined
+        ? { elementTypeName: entry.elementTypeName }
+        : {}),
+      ...(entry.elementReferenceChain !== undefined
+        ? { elementReferenceChain: entry.elementReferenceChain }
+        : {}),
+      ...(entry.elementMaxLength !== undefined
+        ? { elementMaxLength: entry.elementMaxLength }
+        : {}),
+    };
+    const span = ext.sourceSpan;
+    if (
+      !sameInlineElementTypes(
+        target.typeName,
+        ext.typeName,
+        this.unit?.types ?? [],
+      )
+    ) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${target.typeName}' but found '${ext.typeName}'`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
+      );
+    } else if (referenceLevelsDiffer(target, ext)) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${declaredTypeText(target)}' but found '${declaredTypeText(ext)}'`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
+      );
+    } else if (stringLengthsDiffer(target, ext)) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${stringTypeText(target)}' but found '${stringTypeText(ext)}'`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
+      );
+    } else if (arrayShapesDiffer(target, ext)) {
+      this.addError(
+        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${arrayTypeText(target)}' but found '${arrayTypeText(ext)}'`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
+      );
+    } else if (entry.constant === true && ext.constant !== true) {
+      this.addError(
+        `VAR_EXTERNAL '${ext.name}' names the VAR_GLOBAL CONSTANT '${entry.name}': declare it VAR_EXTERNAL CONSTANT`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
       );
     }
   }
@@ -1358,11 +1465,13 @@ export class ProjectModelBuilder {
   private convertVarExternal(
     name: string,
     decl: VarDeclaration,
+    constant = false,
   ): VarExternalDeclaration {
     return {
       name,
       typeName: decl.type.name,
       sourceSpan: decl.sourceSpan,
+      ...(constant ? { constant: true as const } : {}),
       ...(decl.type.maxLength !== undefined
         ? { maxLength: decl.type.maxLength }
         : {}),
@@ -1456,7 +1565,10 @@ export class ProjectModelBuilder {
  * Build a project model from an AST.
  * Convenience function that creates a builder and builds the model.
  */
-export function buildProjectModel(ast: CompilationUnit): ProjectModelResult {
+export function buildProjectModel(
+  ast: CompilationUnit,
+  libraries: readonly StlibArchive[] = [],
+): ProjectModelResult {
   const builder = new ProjectModelBuilder();
-  return builder.build(ast);
+  return builder.build(ast, libraries);
 }

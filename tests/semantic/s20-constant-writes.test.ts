@@ -218,16 +218,14 @@ END_PROGRAM`),
     ).toEqual([`4:1 ${ASSIGN("gv")}`]);
   });
 
-  it("leaves a VAR_EXTERNAL of a library global refused as before", () => {
+  it("accepts a VAR_EXTERNAL of a library global, constant declared CONSTANT", () => {
     expect(
       messages(`PROGRAM MAIN
 VAR_EXTERNAL CONSTANT LK : INT; END_VAR
 VAR x : INT; END_VAR
 x := LK;
 END_PROGRAM`),
-    ).toEqual([
-      "VAR_EXTERNAL 'LK' in program 'MAIN' has no matching VAR_GLOBAL declaration",
-    ]);
+    ).toEqual([]);
   });
 });
 
