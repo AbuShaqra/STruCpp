@@ -1300,6 +1300,7 @@ function walkConstantPath(
     const visible =
       (member?.kind === "variable" &&
         (member.isInput || member.isOutput || member.isInOut)) ||
+      (member?.kind === "constant" && member.isInput === true) ||
       publicConstant();
     if (
       member === undefined ||
