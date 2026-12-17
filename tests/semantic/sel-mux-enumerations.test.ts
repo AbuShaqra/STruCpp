@@ -45,9 +45,11 @@ describe("SEL / MUX of enumerations", () => {
         expect(errors("r := MUX(0, c, Col#A, 1);", options)).toEqual([
           "The inputs of MUX must be of one type: got COL and INT",
         ]);
-        expect(errors("i := SEL(g, c, Col#A);", options)).toEqual([
-          "Cannot assign Col to INT",
-        ]);
+        const intoInt =
+          options.strict === true || options.dialect === "iec-3"
+            ? ["Cannot assign Col to INT"]
+            : [];
+        expect(errors("i := SEL(g, c, Col#A);", options)).toEqual(intoInt);
       });
     });
   }

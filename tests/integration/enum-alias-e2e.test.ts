@@ -45,7 +45,10 @@ const MODES: Array<[string, Parameters<typeof compile>[1]]> = [
   ["strict", { strict: true }],
 ];
 
-function errorsFor(body: string): string[] {
+function errorsFor(
+  body: string,
+  options: Parameters<typeof compile>[1] = {},
+): string[] {
   return compile(
     `TYPE E2 : (A, B, C); END_TYPE
 TYPE E3 : (X, Y); END_TYPE
@@ -54,7 +57,7 @@ PROGRAM Main
 VAR d : E2; a : E2A; other : E3; i : INT; END_VAR
 ${body}
 END_PROGRAM`,
-    {},
+    options,
   ).errors.map((e) => e.message);
 }
 
@@ -78,7 +81,11 @@ describe("an alias of an enumeration", () => {
     expect(errorsFor("a := E3#X;")).toEqual(["Cannot assign E3 to E2"]);
     expect(errorsFor("a := other;")).toEqual(["Cannot assign E3 to E2"]);
     expect(errorsFor("a := 1;")).toEqual(["Cannot assign INT to E2"]);
-    expect(errorsFor("i := a;")).toEqual(["Cannot assign E2 to INT"]);
+    // The default flavour takes an enum value into its base type; IEC-3 does not
+    expect(errorsFor("i := a;")).toEqual([]);
+    expect(errorsFor("i := a;", { dialect: "iec-3" })).toContain(
+      "Cannot assign E2 to INT",
+    );
     expect(errorsFor("i := a + 1;")).toHaveLength(1);
   });
 });

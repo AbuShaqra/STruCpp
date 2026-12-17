@@ -216,18 +216,18 @@ FUNCTION_BLOCK Fb_Motor
 VAR_INPUT p : St_Point; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR pt : St_Point; ot : St_Other; i : INT; m : Fb_Motor; e : E_Mode; END_VAR
+VAR pt : St_Point; ot : St_Other; i : INT; m : Fb_Motor; e : E_Mode; r : REAL; END_VAR
 i := pt;
 ot := pt;
 m(p := ot);
-i := e;
+r := e;
 END_PROGRAM
 `);
     expect(r.errors.map((e) => e.message)).toEqual([
       "Cannot assign St_Point to INT",
       "Cannot assign St_Point to St_Other",
       "Cannot assign St_Other to parameter 'p' of type St_Point",
-      "Cannot assign E_Mode to INT",
+      "Cannot assign E_Mode to REAL",
     ]);
   });
 

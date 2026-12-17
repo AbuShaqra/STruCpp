@@ -75,7 +75,7 @@ describe("method result through an indexed element", () => {
     const r = compile(
       `${TYPES}
 PROGRAM Main
-VAR n : INT; fbarr : ARRAY[1..2] OF FB_A; arr : ARRAY[1..1] OF I_S; END_VAR
+VAR n : DINT; fbarr : ARRAY[1..2] OF FB_A; arr : ARRAY[1..1] OF I_S; END_VAR
 n := arr[1].State();
 n := fbarr[1].State();
 END_PROGRAM
@@ -83,8 +83,8 @@ END_PROGRAM
       { headerFileName: "g.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign E_St to INT",
-      "Cannot assign E_St to INT",
+      "Cannot assign E_St to DINT",
+      "Cannot assign E_St to DINT",
     ]);
   });
 });
