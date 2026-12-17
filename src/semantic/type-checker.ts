@@ -81,8 +81,7 @@ import type {
 } from "./symbol-table.js";
 import { Scope as SymbolScope } from "./symbol-table.js";
 import {
-  constantMemberPath,
-  constantStorageName,
+  constantWriteTarget,
   isConstantSymbol,
   isEnumValueNameIn,
 } from "./symbol-table.js";
@@ -14772,14 +14771,11 @@ export class TypeChecker {
       );
       return true;
     };
-    if (this.isWriteProtected(scope.lookupStorage(source.name), source.name)) {
+    const constant = this.writeTargetInfo(source, scope);
+    if (constant !== undefined) {
       return fail(
-        `${what} cannot be bound to the constant '${source.name.toUpperCase()}'`,
+        `${what} cannot be bound to the constant '${constant.root ? source.name.toUpperCase() : constant.path}'`,
       );
-    }
-    const member = this.constantMember(source, scope);
-    if (member !== undefined) {
-      return fail(`${what} cannot be bound to the constant '${member}'`);
     }
     const enumValue =
       sym?.kind === "type"
@@ -19967,20 +19963,15 @@ export class TypeChecker {
       fail("a bit of a variable");
       return;
     }
-    const member = this.constantMember(value, scope);
-    if (member !== undefined) {
-      fail(`the constant '${member}'`);
+    if (this.namesProperty(value, scope, true)) return;
+    const constant = this.writeTargetInfo(value, scope);
+    if (constant !== undefined) {
+      fail(`the constant '${constant.root ? value.name : constant.path}'`);
       return;
     }
     const upper = value.name.toUpperCase();
     if (upper === "THIS" || upper === "SUPER") return;
     const sym = scope.lookup(value.name);
-    // A base FB's VAR CONSTANT, which lookup does not inherit
-    const stored = scope.lookupStorage(value.name);
-    if (stored !== sym && this.isWriteProtected(stored, value.name)) {
-      fail(`the constant '${value.name}'`);
-      return;
-    }
     if (!sym) {
       if (value.resolvedType?.typeKind === "enum") fail("an enumeration value");
       return;
@@ -20731,16 +20722,48 @@ export class TypeChecker {
    * CONSTANT, or a library's constant. Undefined for a variable, and where
    * a dereference leaves the constant (`kp^`, a REFERENCE TO).
    */
+  /** The constant a write to `expr` would change, root or member; a PROPERTY is no constant. */
+  private writeTargetInfo(
+    expr: Expression,
+    scope: Scope,
+  ): { path: string; root: boolean } | undefined {
+    const e = unparenthesized(expr);
+    if (e.kind !== "VariableExpression") return undefined;
+    if (this.namesProperty(e, scope, true)) return undefined;
+    if (
+      !this.features.has("program_methods") &&
+      scope.lookup(e.name)?.kind === "program"
+    ) {
+      return undefined;
+    }
+    const info = constantWriteTarget(
+      e,
+      scope,
+      this.symbolTables,
+      this.currentFBName,
+      this.testBody,
+    );
+    if (info === undefined) return undefined;
+    if (info.root) {
+      return this.isWriteProtected(scope.lookupStorage(e.name), e.name)
+        ? info
+        : undefined;
+    }
+    return info;
+  }
+
+  /**
+   * The constant whose storage `expr` names, as written (`kc`, also for
+   * `karr[1]` or `ks.m`): a VAR CONSTANT, a VAR_GLOBAL or VAR_EXTERNAL
+   * CONSTANT, or a library's constant. Undefined for a variable, and where
+   * a dereference leaves the constant (`kp^`, a REFERENCE TO).
+   */
   private constantStorage(expr: Expression, scope: Scope): string | undefined {
     const e = unparenthesized(expr);
     if (e.kind !== "VariableExpression") return undefined;
-    const root = constantStorageName(e, scope);
-    if (root !== undefined) {
-      return this.isWriteProtected(scope.lookupStorage(e.name), e.name)
-        ? root
-        : undefined;
-    }
-    return this.constantMember(e, scope);
+    const info = this.writeTargetInfo(e, scope);
+    if (info === undefined) return undefined;
+    return info.root ? e.name : info.path;
   }
 
   /**
@@ -20751,30 +20774,9 @@ export class TypeChecker {
     value: VariableExpression,
     scope: Scope,
   ): string | undefined {
-    return this.isWriteProtected(scope.lookupStorage(value.name), value.name)
-      ? value.name
-      : this.constantMember(value, scope);
-  }
-
-  /** The constant member `expr` reaches (`m.k`, `THIS^.kb`, `SUPER^.kb`, `Main.k`). */
-  private constantMember(expr: Expression, scope: Scope): string | undefined {
-    const e = unparenthesized(expr);
-    // `Main.k` without program_methods is refused as such
-    if (
-      e.kind === "VariableExpression" &&
-      !this.features.has("program_methods") &&
-      scope.lookup(e.name)?.kind === "program"
-    ) {
-      return undefined;
-    }
-    // A test file reaches an FB's internals
-    return constantMemberPath(
-      expr,
-      scope,
-      this.symbolTables,
-      this.currentFBName,
-      this.testBody,
-    );
+    const info = this.writeTargetInfo(value, scope);
+    if (info === undefined) return undefined;
+    return info.root ? value.name : info.path;
   }
 
   /**
