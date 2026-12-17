@@ -2045,18 +2045,37 @@ export class SemanticAnalyzer {
         }
         const inputs = prog.varBlocks
           .filter((b) => b.blockType === "VAR_INPUT")
-          .flatMap((b) => b.declarations.flatMap((d) => d.names));
+          .flatMap((b) =>
+            b.declarations.flatMap((d) =>
+              d.names.map((name) => ({
+                name,
+                constant: b.isConstant === true,
+              })),
+            ),
+          );
         let positional = 0;
         for (const arg of reach.arguments) {
           const name = arg.name?.toUpperCase();
           if (name === "EN" || name === "ENO") continue;
           if (name === undefined) {
-            positional++;
+            const input = inputs[positional++];
+            if (!arg.isOutput && input?.constant === true) {
+              error(
+                `Cannot assign to CONSTANT variable '${P}.${input.name}'`,
+                reach.span,
+              );
+            }
             continue;
           }
+          const found = member(prog, name);
           const wanted = arg.isOutput ? "VAR_OUTPUT" : "VAR_INPUT";
-          if (member(prog, name)?.block.blockType !== wanted) {
+          if (found?.block.blockType !== wanted) {
             error(`PROGRAM ${P} has no ${wanted} '${arg.name}'`, reach.span);
+          } else if (!arg.isOutput && found.block.isConstant) {
+            error(
+              `Cannot assign to CONSTANT variable '${P}.${found.decl.names.find((n) => n.toUpperCase() === name) ?? arg.name}'`,
+              reach.span,
+            );
           }
         }
         if (positional > inputs.length) {

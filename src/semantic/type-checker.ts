@@ -2989,6 +2989,7 @@ export class TypeChecker {
     if (memberUpper === "EN" || memberUpper === "ENO") return;
     const upper = this.aliasBase(ownerName);
     if (this.resolveFieldTypeAnywhere(upper, name) !== undefined) return;
+    if (this.fbPropertyType(upper, name) !== undefined) return;
     let what: string | undefined;
     if (this.isArrayTypeName(upper)) {
       what = "An ARRAY";
@@ -3015,6 +3016,8 @@ export class TypeChecker {
       what = `STRUCT '${upper}'`;
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
       what = `Function block '${upper}'`;
+    } else if (this.interfaceNamed(upper) !== undefined) {
+      what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
     const span = expr.sourceSpan;
@@ -9873,6 +9876,7 @@ export class TypeChecker {
     this.adaptCharConversionArgument(expr);
     this.validateReferenceArguments(expr, scope);
     this.checkOutputBindings(expr, scope);
+    this.refuseConstantProgramInputs(expr, scope);
     this.checkDottedMethodCall(expr, scope);
     this.checkMethodCallArgumentNames(expr, scope);
     this.checkFunctionCallArgumentNames(expr, scope);
@@ -24861,6 +24865,55 @@ export class TypeChecker {
       return;
     }
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
+  }
+
+  /** A call of a PROGRAM instance writing a VAR_INPUT CONSTANT (`pr(ic := 11)`). */
+  private refuseConstantProgramInputs(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (expr.instance !== undefined || expr.functionName.includes(".")) return;
+    const sym = scope.lookup(expr.functionName);
+    if (sym?.kind !== "variable") return;
+    const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+    if (
+      declared === undefined ||
+      (declared.referenceKind ?? "none") !== "none" ||
+      declared.arrayDimensions !== undefined
+    ) {
+      return;
+    }
+    const upper = this.aliasBase(declared.name).toUpperCase();
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === upper,
+    );
+    if (program === undefined) return;
+    const inputs: Array<{ name: string; constant: boolean }> = [];
+    for (const block of program.varBlocks) {
+      if (block.blockType !== "VAR_INPUT") continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          inputs.push({ name, constant: block.isConstant === true });
+        }
+      }
+    }
+    if (inputs.length === 0) return;
+    let positional = 0;
+    for (const arg of stripEnEno([...expr.arguments])) {
+      if (arg.isOutput) continue;
+      const input =
+        arg.name !== undefined
+          ? inputs.find((i) => i.name.toUpperCase() === arg.name!.toUpperCase())
+          : inputs[positional++];
+      if (input?.constant !== true) continue;
+      const span = expr.sourceSpan;
+      this.addError(
+        `Cannot assign to CONSTANT variable '${expr.functionName}.${input.name}'`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
   }
 
   /** A PROGRAM call's `o => kc`: the output is copied into a constant. */
