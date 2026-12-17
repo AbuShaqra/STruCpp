@@ -18926,7 +18926,7 @@ export class TypeChecker {
     return (
       (type.referenceKind === undefined || type.referenceKind === "none") &&
       type.arrayDimensions === undefined &&
-      this.interfaceNamed(type.name) !== undefined
+      this.interfaceNamed(this.aliasBase(type.name)) !== undefined
     );
   }
 
@@ -23407,13 +23407,42 @@ export class TypeChecker {
         return undefined;
       }
       const operand = stripEnEno([...inner.arguments])[0]?.value;
-      const type =
-        operand === undefined ? undefined : this.accessedType(operand, scope);
-      return type === undefined
+      const bare = operand === undefined ? undefined : unparenthesized(operand);
+      if (bare === undefined) return undefined;
+      const type = this.accessedType(bare, scope);
+      const shape = this.declaredReferenceShape(bare, scope);
+      let key: string | undefined;
+      if (shape !== undefined) {
+        const declaredBase = shape.base;
+        const expanded = this.aliasExpandedShape(shape);
+        let chain = [...expanded.chain];
+        while (chain[0] === "reference_to") chain = chain.slice(1);
+        const resolved = this.stringAliasResolved({
+          chain: [],
+          base: expanded.base,
+          ...(expanded.length !== undefined ? { length: expanded.length } : {}),
+        });
+        const baseName = resolved.base.toUpperCase();
+        const canonical =
+          ELEMENTARY_TYPES[baseName] !== undefined
+            ? canonicalElementaryName(baseName)
+            : baseName;
+        const aliasBase = this.aliasBase(declaredBase).toUpperCase();
+        const raw =
+          chain.length === 0 &&
+          (this.subrangeThroughAliases(declaredBase) !== undefined ||
+            ((ELEMENTARY_TYPES[aliasBase] !== undefined ||
+              isStringBase(aliasBase)) &&
+              declaredBase.toUpperCase() !== aliasBase));
+        key = `${chain.join(",")}|${canonical}|${resolved.length ?? ""}|${raw ? "raw" : "wrap"}`;
+      } else if (type !== undefined) {
+        key = `${type.referenceKind ?? "none"}|${this.aliasBase(type.name).toUpperCase()}`;
+      }
+      return key === undefined
         ? undefined
         : {
-            interface: this.isInterfaceDeclType(type),
-            key: this.aliasBase(type.name).toUpperCase(),
+            interface: type !== undefined && this.isInterfaceDeclType(type),
+            key,
           };
     };
     const leftAdr = adrKey(expr.left);
@@ -23634,6 +23663,26 @@ export class TypeChecker {
     if (level !== "pointer_to" && level !== "ref_to") return;
     const levelText = level === "ref_to" ? "REF_TO" : "POINTER TO";
     const span = value.sourceSpan;
+    // An ADR of an interface variable is the variable's wrapper address, not
+    // the implementing instance a pointer or REF_TO input refers to.
+    for (const operand of selected.addresses) {
+      const type = this.accessedType(unparenthesized(operand), scope);
+      if (type === undefined || !this.isInterfaceDeclType(type)) continue;
+      const name = type.name.toUpperCase();
+      const targetInterface =
+        target.chain.length === 1 &&
+        this.interfaceNamed(this.aliasBase(target.base)) !== undefined;
+      this.addError(
+        targetInterface
+          ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
+          : `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      this.refusedSelections.add(selection);
+      return;
+    }
     const others = selected.others.filter((o) => !isUntypedZero(o));
     if (others.length > 0) {
       if (

@@ -28,12 +28,20 @@ VAR_INPUT r : REF_TO INT; END_VAR
 FRD := r^;
 END_FUNCTION
 PROGRAM MAIN
-VAR x : INT := 3; px : POINTER TO INT; rd : REF_TO INT; out, out2 : INT; END_VAR
+VAR x : INT := 3; px : POINTER TO INT; rd : REF_TO INT;
+  r : REF_TO INT; rr : REF_TO INT; ppx : POINTER TO POINTER TO INT; rp : REF_TO POINTER TO INT;
+  out, out2, out3, out4 : INT; END_VAR
 px := ADR(x);
 rd := ADR(px^);
 rd^ := 11;
 out := x;
 out2 := FRD(ADR(px^));
+r := REF(x);
+rr := ADR(r^);
+out3 := FRD(ADR(r^));
+ppx := ADR(px);
+rp := ADR(ppx^);
+out4 := rp^^;
 END_PROGRAM
 `,
       {
@@ -45,7 +53,7 @@ END_PROGRAM
     const main = `#include <iostream>
 int main() {
     strucpp::Program_MAIN c; c.run();
-    std::cout << (+c.OUT) << " " << (+c.OUT2) << std::endl;
+    std::cout << (+c.OUT) << " " << (+c.OUT2) << " " << (+c.OUT3) << " " << (+c.OUT4) << std::endl;
     return 0;
 }
 `;
@@ -58,7 +66,7 @@ int main() {
         testName: "s21_128_adr_deref",
         mainCode: main,
       }).trim(),
-    ).toBe("11 11");
+    ).toBe("11 11 11 11");
   });
 
   it("passes MAX of addresses to a POINTER TO input", () => {

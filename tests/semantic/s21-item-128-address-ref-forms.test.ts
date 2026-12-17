@@ -44,6 +44,34 @@ END_PROGRAM
     );
   });
 
+  it("binds a REF_TO to ADR of a REF_TO dereference and of pointer-to-pointer", () => {
+    const r = compileWith(`TYPE PI : POINTER TO INT; END_TYPE
+PROGRAM MAIN
+VAR x : INT; r : REF_TO INT; rd : REF_TO INT;
+  px : POINTER TO INT; ppx : POINTER TO POINTER TO INT; rp : REF_TO POINTER TO INT;
+  up : POINTER TO PI; rup : REF_TO PI; out : INT; END_VAR
+r := REF(x);
+rd := ADR(r^);
+px := ADR(x);
+ppx := ADR(px);
+rp := ADR(ppx^);
+rup := ADR(up^);
+out := rd^;
+END_PROGRAM
+`);
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain(
+      'RD = &((*strucpp::iec_deref(R, strucpp::iec_site{"MAIN", 7})));',
+    );
+    expect(r.cppCode).toContain(
+      'RP = &((*strucpp::iec_deref(PPX, strucpp::iec_site{"MAIN", 10})));',
+    );
+    expect(r.cppCode).toContain(
+      'RUP = &((*strucpp::iec_deref(UP, strucpp::iec_site{"MAIN", 11})));',
+    );
+    expect(r.cppCode).not.toContain("iec_pointee_var((*strucpp::iec_deref(R");
+  });
+
   it("passes ADR of a pointer dereference to a REF_TO input", () => {
     expect(
       errors(`FUNCTION FRD : INT
@@ -113,12 +141,80 @@ END_PROGRAM
   });
 
   it("compares ADR of variables of different types by address", () => {
-    const r = compileWith(`PROGRAM MAIN
-VAR x : INT; y : DINT; b : BOOL; END_VAR
+    const r = compileWith(`TYPE MI : INT; END_TYPE
+TYPE S10 : STRING(10); END_TYPE
+PROGRAM MAIN
+VAR x : INT; y : DINT; z : MI; px : POINTER TO INT; r : REF_TO INT;
+  s : STRING(10); s2 : STRING(20); a : S10; b : BOOL; END_VAR
 b := ADR(x) = ADR(y);
+b := ADR(x) = ADR(z);
+b := ADR(x) = ADR(px);
+b := ADR(x) = ADR(r);
+b := ADR(s) = ADR(s2);
+b := ADR(a) = ADR(s);
+b := ADR((x)) = ADR((y));
 END_PROGRAM
 `);
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("B = strucpp::address_equal(&(X), &(Y));");
+    for (const [l, r2] of [
+      ["X", "Y"],
+      ["X", "Z"],
+      ["X", "PX"],
+      ["X", "R"],
+      ["S", "S2"],
+      ["A", "S"],
+      ["(X)", "(Y)"],
+    ]) {
+      expect(r.cppCode).toContain(`strucpp::address_equal(&(${l}), &(${r2}));`);
+    }
+  });
+
+  it("refuses MAX of an interface variable address for a pointer input", () => {
+    const base = `INTERFACE ITF END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS ITF END_FUNCTION_BLOCK
+FUNCTION F2 : INT
+VAR_INPUT p : POINTER TO ITF; END_VAR
+F2 := 1;
+END_FUNCTION
+FUNCTION F4 : INT
+VAR_INPUT r : REF_TO FB; END_VAR
+F4 := 1;
+END_FUNCTION
+`;
+    expect(
+      errors(
+        `${base}PROGRAM MAIN
+VAR f : FB; itf : ITF; out : INT; END_VAR
+itf := f; out := F2(MAX(ADR(itf), ADR(itf)));
+END_PROGRAM
+`,
+      ),
+    ).toEqual([
+      "ADR of a variable of interface ITF gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself",
+    ]);
+    expect(
+      errors(
+        `${base}PROGRAM MAIN
+VAR f : FB; itf : ITF; out : INT; END_VAR
+itf := f; out := F4(MAX(ADR(itf), ADR(f)));
+END_PROGRAM
+`,
+      ),
+    ).toEqual([
+      "ADR of a variable of interface ITF gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself",
+    ]);
+  });
+
+  it("compares ADR of an alias of an interface variable", () => {
+    const r = compileWith(`TYPE ITFA : ITF; END_TYPE
+INTERFACE ITF END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS ITF END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR f : FB; a : ITFA; rf : REF_TO FB; b : BOOL; END_VAR
+rf := REF(f); b := rf = ADR(a);
+END_PROGRAM
+`);
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("B = strucpp::address_equal(RF, &(A));");
   });
 });

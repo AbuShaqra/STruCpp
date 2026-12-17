@@ -12857,13 +12857,39 @@ export class CodeGenerator {
     ) {
       return false;
     }
+    // A REF_TO dereference already yields the variable wrapper; only a
+    // POINTER TO dereference yields the raw value a wrapper holds.
+    const target = this.dereferencedOperandType(operand);
+    const kind =
+      target === undefined
+        ? "pointer_to"
+        : (target.referenceChain?.[0] ??
+          target.referenceKind ??
+          this.aliasReferenceKind(target.name) ??
+          "none");
+    if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
-    return (
-      pointee === undefined ||
-      (pointee.referenceKind ?? "none") !== "none" ||
-      pointee.arrayDimensions !== undefined ||
-      !this.heldAsSubrange(pointee.name)
-    );
+    if (pointee === undefined) return true;
+    if ((pointee.referenceKind ?? "none") !== "none") return false;
+    if (this.aliasReferenceKind(pointee.name) !== undefined) return false;
+    return !this.heldAsSubrange(pointee.name);
+  }
+
+  /** The declared type of `operand` before its trailing dereference. */
+  private dereferencedOperandType(
+    operand: VariableExpression,
+  ): TypeShape | undefined {
+    const chain = operand.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      if (chain[chain.length - 1]!.kind !== "dereference") return undefined;
+      return this.declaredStoreType({
+        ...operand,
+        accessChain: chain.slice(0, -1),
+        isDereference: false,
+      });
+    }
+    if (!operand.isDereference) return undefined;
+    return this.declaredStoreType({ ...operand, isDereference: false });
   }
 
   /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
