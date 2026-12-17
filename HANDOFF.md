@@ -41,8 +41,11 @@ This file is the summary; that file is the detail.
     `untypedIntegerCache` split plain/excluded. 8000-term subtraction, 6000-term `2147483647 + 1 + ...` into LINT
     compile clean (~0.8–0.9 s); 12000 terms also clean. Tests: 2 semantic in
     `tests/semantic/s21-item-113-long-expression.test.ts` (6000-term AND; 3000-term subtraction and 1500-term CASE
-    label) and 1 g++ e2e in `tests/integration/s21-item-113-long-expression-e2e.test.ts`; focused suites 17 files /
-    258 tests passed.
+    label) and 1 g++ e2e in `tests/integration/s21-item-113-long-expression-e2e.test.ts`. Second review fixes:
+    left-spine codegen applies `generateExpression` postprocessing (`addressInto`, `enumBaseCast`,
+    `selectedAddress`, `viewedResult`) to inner nodes; `inferBinaryChain` pre-marks `innerChainNodes` before the
+    bottom-up loop so inner chains skip `refuseAddressArithmetic`; `typedConstantOverflow` keeps the paren/unary
+    operand type. Focused suites 17 files / 258 tests passed.
   - **Item 112 merged (#482, `62c31a1a`): test-file declarations that fail g++.** In a `--test` file: a member store
     through a `REFERENCE TO` STRUCT, a STRUCT field named like its FB type, `p : POINTER TO FB; p := ADR(f)`, a
     variable of a `REFERENCE TO FB` alias type, and a variable of an INTERFACE alias type ("abstract type").

@@ -11873,7 +11873,17 @@ export class CodeGenerator {
     if (chained !== undefined) return chained;
     const snapshot = this.argumentSnapshots.get(expr);
     if (snapshot !== undefined) return snapshot;
-    let code = this.generateExpressionUnconverted(expr);
+    return this.applyExpressionPostprocessing(
+      expr,
+      this.generateExpressionUnconverted(expr),
+    );
+  }
+
+  /** The wrappers generateExpression puts around an expression's own C++. */
+  private applyExpressionPostprocessing(
+    expr: Expression,
+    code: string,
+  ): string {
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
@@ -14838,12 +14848,15 @@ export class CodeGenerator {
         }
         const folded = this.pastDintConstant(node);
         if (folded !== undefined) {
-          left = folded;
+          left =
+            i === 0 ? folded : this.applyExpressionPostprocessing(node, folded);
           cache.set(node, left);
           continue;
         }
         const right = this.generateExpression(node.right);
-        left = this.generateBinaryNode(node, left, right);
+        const code = this.generateBinaryNode(node, left, right);
+        // The chain top is wrapped by generateExpression once it returns
+        left = i === 0 ? code : this.applyExpressionPostprocessing(node, code);
         cache.set(node, left);
       }
       return left;

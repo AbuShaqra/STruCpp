@@ -5564,6 +5564,19 @@ export class TypeChecker {
       nodes.push(leftOperand);
       leftOperand = leftOperand.left;
     }
+    // The operands of a + / - chain are checked with it, as one chain
+    for (const node of nodes) {
+      if (node.operator !== "+" && node.operator !== "-") continue;
+      for (let side of [node.left, node.right]) {
+        while (side.kind === "ParenthesizedExpression") side = side.expression;
+        if (
+          side.kind === "BinaryExpression" &&
+          (side.operator === "+" || side.operator === "-")
+        ) {
+          this.innerChainNodes.add(side);
+        }
+      }
+    }
     let leftType = this.resolveExprType(leftOperand, scope);
     const saved = this.binaryChainCache;
     const cache = new Map<Expression, IECType | undefined>();
@@ -8621,7 +8634,6 @@ export class TypeChecker {
         continue;
       }
       pop(have ? result : undefined);
-      have = false;
     }
     return found;
   }
