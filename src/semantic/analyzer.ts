@@ -6794,7 +6794,9 @@ export class SemanticAnalyzer {
           callerFB,
           getAncestors,
         );
-        for (const arg of expr.arguments) stack.push(arg.value);
+        for (let i = expr.arguments.length - 1; i >= 0; i--) {
+          stack.push(expr.arguments[i]!.value);
+        }
       } else if (expr.kind === "FunctionCallExpression") {
         const call = expr;
         if (call.instance === undefined) {
@@ -6807,9 +6809,11 @@ export class SemanticAnalyzer {
             getAncestors,
           );
         }
-        for (const arg of call.arguments) stack.push(arg.value);
+        for (let i = call.arguments.length - 1; i >= 0; i--) {
+          stack.push(call.arguments[i]!.value);
+        }
       } else if (expr.kind === "BinaryExpression") {
-        stack.push(expr.left, expr.right);
+        stack.push(expr.right, expr.left);
       } else if (expr.kind === "UnaryExpression") {
         stack.push(expr.operand);
       } else if (expr.kind === "ParenthesizedExpression") {

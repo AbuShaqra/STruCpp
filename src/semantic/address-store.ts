@@ -48,49 +48,115 @@ export function addressSource(
   value: Expression,
   userFunction: (name: string) => boolean = () => false,
   pointerRead: (e: Expression) => boolean = () => false,
+  cache?: Map<Expression, AddressSource | undefined>,
 ): AddressSource | undefined {
-  switch (value.kind) {
-    case "ParenthesizedExpression":
-      return addressSource(value.expression, userFunction, pointerRead);
-    case "RefExpression":
-      return { op: "REF", node: value, operand: value.operand };
-    case "FunctionCallExpression": {
-      if (value.instance !== undefined) return undefined;
-      const name = value.functionName.toUpperCase();
-      if (name === "ADR") {
-        // A user FUNCTION ADR returns a value, not an address
-        if (userFunction("ADR")) return undefined;
-        return {
-          op: "ADR",
-          node: value,
-          operand: stripEnEno(value.arguments)[0]?.value,
-        };
-      }
-      const first = PASS_THROUGH[name];
-      if (first === undefined || userFunction(name)) return undefined;
-      for (const arg of stripEnEno(value.arguments).slice(first)) {
-        if (arg.isOutput) continue;
-        const source = addressSource(arg.value, userFunction, pointerRead);
-        if (source) return source;
-      }
-      return undefined;
-    }
-    case "BinaryExpression":
-      if (value.operator === "+") {
-        return (
-          addressSource(value.left, userFunction, pointerRead) ??
-          addressSource(value.right, userFunction, pointerRead)
-        );
-      }
-      // ADR(x) - n is an address; ADR(x) - ADR(y) or - p is a difference, an integer.
-      return value.operator === "-" &&
-        addressSource(value.right, userFunction, pointerRead) === undefined &&
-        !pointerRead(value.right)
-        ? addressSource(value.left, userFunction, pointerRead)
-        : undefined;
-    default:
-      return undefined;
+  interface Frame {
+    e: Expression;
+    phase: number;
+    args?: Expression[];
+    idx?: number;
   }
+  const stack: Frame[] = [{ e: value, phase: 0 }];
+  let result: AddressSource | undefined;
+  const finish = (v: AddressSource | undefined): void => {
+    const done = stack.pop();
+    if (cache !== undefined && done !== undefined) cache.set(done.e, v);
+    result = v;
+  };
+  while (stack.length > 0) {
+    const f = stack[stack.length - 1]!;
+    const e = f.e;
+    if (f.phase === 0) {
+      if (cache !== undefined && cache.has(e)) {
+        finish(cache.get(e));
+      } else if (e.kind === "ParenthesizedExpression") {
+        f.phase = 5;
+        stack.push({ e: e.expression, phase: 0 });
+      } else if (e.kind === "RefExpression") {
+        finish({ op: "REF", node: e, operand: e.operand });
+      } else if (e.kind === "FunctionCallExpression") {
+        if (e.instance !== undefined) {
+          finish(undefined);
+        } else {
+          const name = e.functionName.toUpperCase();
+          if (name === "ADR") {
+            // A user FUNCTION ADR returns a value, not an address
+            if (userFunction("ADR")) {
+              finish(undefined);
+            } else {
+              finish({
+                op: "ADR",
+                node: e,
+                operand: stripEnEno(e.arguments)[0]?.value,
+              });
+            }
+          } else {
+            const first = PASS_THROUGH[name];
+            if (first === undefined || userFunction(name)) {
+              finish(undefined);
+            } else {
+              const args = stripEnEno(e.arguments)
+                .slice(first)
+                .filter((a) => !a.isOutput)
+                .map((a) => a.value);
+              if (args.length === 0) {
+                finish(undefined);
+              } else {
+                f.args = args;
+                f.idx = 0;
+                f.phase = 2;
+                stack.push({ e: args[0]!, phase: 0 });
+              }
+            }
+          }
+        }
+      } else if (e.kind === "BinaryExpression" && e.operator === "+") {
+        f.phase = 3;
+        stack.push({ e: e.left, phase: 0 });
+      } else if (e.kind === "BinaryExpression" && e.operator === "-") {
+        f.phase = 4;
+        stack.push({ e: e.right, phase: 0 });
+      } else {
+        finish(undefined);
+      }
+      continue;
+    }
+    if (f.phase === 5) {
+      finish(result);
+    } else if (f.phase === 3) {
+      if (result !== undefined) {
+        finish(result);
+      } else {
+        f.phase = 6;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+      }
+    } else if (f.phase === 6) {
+      finish(result);
+    } else if (f.phase === 4) {
+      // ADR(x) - n is an address; ADR(x) - ADR(y) or - p is a difference, an integer.
+      if (result === undefined && !pointerRead((e as BinaryExpression).right)) {
+        f.phase = 7;
+        stack.push({ e: (e as BinaryExpression).left, phase: 0 });
+      } else {
+        finish(undefined);
+      }
+    } else if (f.phase === 7) {
+      finish(result);
+    } else {
+      if (result !== undefined) {
+        finish(result);
+      } else {
+        const next = (f.idx ?? 0) + 1;
+        if (next >= (f.args?.length ?? 0)) {
+          finish(undefined);
+        } else {
+          f.idx = next;
+          stack.push({ e: f.args![next]!, phase: 0 });
+        }
+      }
+    }
+  }
+  return result;
 }
 
 /**
@@ -124,8 +190,17 @@ export function addressMisuse(
   userFunction: (name: string) => boolean = () => false,
   pointerRead: (e: Expression) => boolean = () => false,
 ): boolean {
-  const isAddress = (e: Expression): boolean =>
-    addressSource(e, userFunction, pointerRead) !== undefined || pointerRead(e);
+  const sourceCache = new Map<Expression, AddressSource | undefined>();
+  const addressCache = new Map<Expression, boolean>();
+  const isAddress = (e: Expression): boolean => {
+    const hit = addressCache.get(e);
+    if (hit !== undefined) return hit;
+    const value =
+      addressSource(e, userFunction, pointerRead, sourceCache) !== undefined ||
+      pointerRead(e);
+    addressCache.set(e, value);
+    return value;
+  };
   interface Frame {
     e: Expression;
     phase: number;

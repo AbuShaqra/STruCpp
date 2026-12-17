@@ -31,9 +31,18 @@ This file is the summary; that file is the detail.
     folds the left spine of a binary chain bottom-up in `inferBinaryChain` with a resolved-type cache, and codegen
     does so in `generateBinaryExpression` (`binaryCodegenCache`, memoized `widenedPowerType`, `fitsDint`,
     `holdsWideConstantShift`, `pastDintConstantCpp` untyped-constant cache); AST builder hoists `nodeToSourceSpan`
-    out of the binary loops (parse is linear). Tests: 2 semantic in `tests/semantic/s21-item-113-long-expression.test.ts`
-    (6000-term AND; 3000-term subtraction and 1500-term CASE label) and 1 g++ e2e in
-    `tests/integration/s21-item-113-long-expression-e2e.test.ts`.
+    out of the binary loops (parse is linear). Review fixes: iterative `wideShiftArithmeticValue`,
+    `isUntypedBitConstant`, `addressSource`, `isOffsetComputedAddress`, `holdsRefusedReferenceArithmetic`,
+    `isAddressOperand`/`isAddressArithmetic`/`isAddressVariable` and `adrArithmetic` (rendered whole from the chain
+    top, term info memoized); memoized `untypedConstantKind` left spine, `addressChainSummary` (replaces per-node
+    `chainTerms` scans), `isAddressValue` and `addressSource`/`addressMisuse` caches; `refuseStringOperands` checks
+    string kinds before `addressSource`; pointer offsets count for `pointerOperandInfo` via +/- only; codegen
+    `pastDintConstant` runs on every left-spine node; diagnostic order restored in analyzer and power marking;
+    `untypedIntegerCache` split plain/excluded. 8000-term subtraction, 6000-term `2147483647 + 1 + ...` into LINT
+    compile clean (~0.8–0.9 s); 12000 terms also clean. Tests: 2 semantic in
+    `tests/semantic/s21-item-113-long-expression.test.ts` (6000-term AND; 3000-term subtraction and 1500-term CASE
+    label) and 1 g++ e2e in `tests/integration/s21-item-113-long-expression-e2e.test.ts`; focused suites 17 files /
+    258 tests passed.
   - **Item 112 merged (#482, `62c31a1a`): test-file declarations that fail g++.** In a `--test` file: a member store
     through a `REFERENCE TO` STRUCT, a STRUCT field named like its FB type, `p : POINTER TO FB; p := ADR(f)`, a
     variable of a `REFERENCE TO FB` alias type, and a variable of an INTERFACE alias type ("abstract type").

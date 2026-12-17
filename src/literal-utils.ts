@@ -214,10 +214,12 @@ export function exactIntegerValue(expr: Expression): bigint | undefined {
  * is not one.
  */
 export type UntypedIntegerValue = { value: bigint; pastDint: boolean };
-export type UntypedIntegerCache = WeakMap<
-  Expression,
-  UntypedIntegerValue | null
->;
+type UntypedIntegerMap = WeakMap<Expression, UntypedIntegerValue | null>;
+/** Per-compilation caches, one for each `realPowersExcluded` mode. */
+export interface UntypedIntegerCache {
+  plain: UntypedIntegerMap;
+  excluded: UntypedIntegerMap;
+}
 
 export function untypedIntegerConstant(
   expr: Expression,
@@ -225,6 +227,12 @@ export function untypedIntegerConstant(
   cache?: UntypedIntegerCache,
 ): UntypedIntegerValue | undefined {
   type Res = UntypedIntegerValue | undefined;
+  const map =
+    cache === undefined
+      ? undefined
+      : realPowersExcluded
+        ? cache.excluded
+        : cache.plain;
   const outside = (v: bigint): boolean => v > 2147483647n || v < -2147483648n;
   const literal = (e: Expression): Res => {
     if (e.kind !== "LiteralExpression") return undefined;
@@ -247,8 +255,8 @@ export function untypedIntegerConstant(
   let have = false;
   const pop = (v: Res): void => {
     const node = stack[stack.length - 1]?.e;
-    if (cache !== undefined && node !== undefined) {
-      cache.set(node, v ?? null);
+    if (map !== undefined && node !== undefined) {
+      map.set(node, v ?? null);
     }
     stack.pop();
     result = v;
@@ -257,8 +265,8 @@ export function untypedIntegerConstant(
   while (stack.length > 0) {
     const top = stack[stack.length - 1]!;
     const e = top.e;
-    if (top.phase === 0 && cache?.has(e) === true) {
-      pop(cache.get(e) ?? undefined);
+    if (top.phase === 0 && map?.has(e) === true) {
+      pop(map.get(e) ?? undefined);
       continue;
     }
     if (top.phase === 0) {

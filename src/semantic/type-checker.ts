@@ -6660,24 +6660,81 @@ export class TypeChecker {
     }
   }
 
+  private untypedBitCache = new WeakMap<Expression, boolean>();
+
   private isUntypedBitConstant(expr: Expression): boolean {
-    if (this.untypedConstantKind(expr) === "INT") return true;
-    switch (expr.kind) {
-      case "ParenthesizedExpression":
-        return this.isUntypedBitConstant(expr.expression);
-      case "UnaryExpression":
-        return (
-          expr.operator === "NOT" && this.isUntypedBitConstant(expr.operand)
-        );
-      case "BinaryExpression":
-        return (
-          ["AND", "OR", "XOR"].includes(expr.operator) &&
-          this.isUntypedBitConstant(expr.left) &&
-          this.isUntypedBitConstant(expr.right)
-        );
-      default:
-        return false;
+    const cached = this.untypedBitCache.get(expr);
+    if (cached !== undefined) return cached;
+    interface Frame {
+      e: Expression;
+      phase: number;
     }
+    const stack: Frame[] = [{ e: expr, phase: 0 }];
+    let result = false;
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      if (f.phase === 0) {
+        const hit = this.untypedBitCache.get(cur);
+        if (hit !== undefined) {
+          result = hit;
+          stack.pop();
+          continue;
+        }
+        if (this.untypedConstantKind(cur) === "INT") {
+          this.untypedBitCache.set(cur, true);
+          result = true;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "UnaryExpression") {
+          if (cur.operator !== "NOT") {
+            this.untypedBitCache.set(cur, false);
+            result = false;
+            stack.pop();
+            continue;
+          }
+          f.phase = 1;
+          stack.push({ e: cur.operand, phase: 0 });
+          continue;
+        }
+        if (
+          cur.kind === "BinaryExpression" &&
+          ["AND", "OR", "XOR"].includes(cur.operator)
+        ) {
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        this.untypedBitCache.set(cur, false);
+        result = false;
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        this.untypedBitCache.set(cur, result);
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        if (!result) {
+          this.untypedBitCache.set(cur, false);
+          stack.pop();
+          continue;
+        }
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      this.untypedBitCache.set(cur, result);
+      stack.pop();
+    }
+    return result;
   }
 
   /**
@@ -7075,20 +7132,23 @@ export class TypeChecker {
   /** The signed terms of a + / - chain, through parentheses. */
   private chainTerms(e: Expression): Array<{ expr: Expression; sign: number }> {
     const terms: Array<{ expr: Expression; sign: number }> = [];
-    const flatten = (x: Expression, sign: number): void => {
+    const stack: Array<{ x: Expression; sign: number }> = [{ x: e, sign: 1 }];
+    while (stack.length > 0) {
+      const { x, sign } = stack.pop()!;
       if (x.kind === "ParenthesizedExpression") {
-        flatten(x.expression, sign);
+        stack.push({ x: x.expression, sign });
       } else if (
         x.kind === "BinaryExpression" &&
         (x.operator === "+" || x.operator === "-")
       ) {
-        flatten(x.left, sign);
-        flatten(x.right, x.operator === "-" ? -sign : sign);
+        stack.push(
+          { x: x.right, sign: x.operator === "-" ? -sign : sign },
+          { x: x.left, sign },
+        );
       } else {
         terms.push({ expr: x, sign });
       }
-    };
-    flatten(e, 1);
+    }
     return terms;
   }
 
@@ -7167,6 +7227,7 @@ export class TypeChecker {
       operand.sourceSpan.file,
     );
     this.refusedReferenceArithmetic.add(expr);
+    this.refusedArithmeticEpoch++;
     return true;
   }
 
@@ -7196,31 +7257,85 @@ export class TypeChecker {
       operand.sourceSpan.file,
     );
     this.refusedReferenceArithmetic.add(expr);
+    this.refusedArithmeticEpoch++;
     return true;
   }
 
   /** Operators refused by refuseReferenceArithmetic and refuseReferenceOrdering. */
   private refusedReferenceArithmetic = new WeakSet<Expression>();
 
+  /** Bumped whenever a node is added to refusedReferenceArithmetic. */
+  private refusedArithmeticEpoch = 0;
+
+  private refusedArithmeticCache = new WeakMap<
+    Expression,
+    { epoch: number; value: boolean }
+  >();
+
   /** Whether `e` is, or holds through parentheses and operators, arithmetic refuseReferenceArithmetic refused. */
   private holdsRefusedReferenceArithmetic(e: Expression): boolean {
-    switch (e.kind) {
-      case "ParenthesizedExpression":
-        return this.holdsRefusedReferenceArithmetic(e.expression);
-      case "UnaryExpression":
-        return (
-          this.refusedReferenceArithmetic.has(e) ||
-          this.holdsRefusedReferenceArithmetic(e.operand)
-        );
-      case "BinaryExpression":
-        return (
-          this.refusedReferenceArithmetic.has(e) ||
-          this.holdsRefusedReferenceArithmetic(e.left) ||
-          this.holdsRefusedReferenceArithmetic(e.right)
-        );
-      default:
-        return false;
+    const epoch = this.refusedArithmeticEpoch;
+    interface Frame {
+      e: Expression;
+      phase: number;
     }
+    const stack: Frame[] = [{ e, phase: 0 }];
+    let result = false;
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      if (f.phase === 0) {
+        const hit = this.refusedArithmeticCache.get(cur);
+        if (hit !== undefined && hit.epoch === epoch) {
+          result = hit.value;
+          stack.pop();
+          continue;
+        }
+        if (this.refusedReferenceArithmetic.has(cur)) {
+          this.refusedArithmeticCache.set(cur, { epoch, value: true });
+          result = true;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "UnaryExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.operand, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "BinaryExpression") {
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        this.refusedArithmeticCache.set(cur, { epoch, value: false });
+        result = false;
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        this.refusedArithmeticCache.set(cur, { epoch, value: result });
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        if (result) {
+          this.refusedArithmeticCache.set(cur, { epoch, value: true });
+          stack.pop();
+          continue;
+        }
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      this.refusedArithmeticCache.set(cur, { epoch, value: result });
+      stack.pop();
+    }
+    return result;
   }
 
   /** A REF_TO value: `REF(x)`, or a REF_TO variable, member, call result or selection (a REFERENCE TO one included). */
@@ -7262,27 +7377,128 @@ export class TypeChecker {
     return symbol?.kind === "variable" ? symbol.declaration?.type : undefined;
   }
 
+  /** A + / - chain's address terms: count, signed net, first address, and net sign of other __XWORD terms. */
+  private addressChainCache = new WeakMap<
+    Expression,
+    {
+      scope: Scope;
+      summary: {
+        count: number;
+        net: number;
+        first: Expression | undefined;
+        xw: number;
+      };
+    }
+  >();
+
+  private addressChainSummary(
+    e: Expression,
+    scope: Scope,
+  ): { count: number; net: number; first: Expression | undefined; xw: number } {
+    const cached = this.addressChainCache.get(e);
+    if (cached !== undefined && cached.scope === scope) return cached.summary;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      op?: string;
+      left?: {
+        count: number;
+        net: number;
+        first: Expression | undefined;
+        xw: number;
+      };
+    }
+    const empty = (): {
+      count: number;
+      net: number;
+      first: Expression | undefined;
+      xw: number;
+    } => ({
+      count: 0,
+      net: 0,
+      first: undefined,
+      xw: 0,
+    });
+    const stack: Frame[] = [{ e, phase: 0 }];
+    let result = empty();
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      if (f.phase === 0) {
+        const hit = this.addressChainCache.get(cur);
+        if (hit !== undefined && hit.scope === scope) {
+          result = hit.summary;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (
+          cur.kind === "BinaryExpression" &&
+          (cur.operator === "+" || cur.operator === "-")
+        ) {
+          f.op = cur.operator;
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        if (this.isAddressTerm(cur, scope)) {
+          result = { count: 1, net: 1, first: cur, xw: 0 };
+        } else if (
+          cur.resolvedType !== undefined &&
+          typeNameUtil(cur.resolvedType).toUpperCase() === "__XWORD"
+        ) {
+          result = { count: 0, net: 0, first: undefined, xw: 1 };
+        } else {
+          result = empty();
+        }
+        this.addressChainCache.set(cur, { scope, summary: result });
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        this.addressChainCache.set(cur, { scope, summary: result });
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        f.left = result;
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      const l = f.left!;
+      const r = result;
+      const minus = f.op === "-";
+      const combined = {
+        count: l.count + r.count,
+        net: l.net + (minus ? -r.net : r.net),
+        first: l.first ?? r.first,
+        xw: l.xw + (minus ? -r.xw : r.xw),
+      };
+      this.addressChainCache.set(cur, { scope, summary: combined });
+      result = combined;
+      stack.pop();
+    }
+    return result;
+  }
+
   /**
    * A + / - chain of addresses: an address is offset by + or - an integer, or
    * subtracted from another address. One taken from a value, or two added,
    * is refused.
    */
   private refuseAddressArithmetic(expr: BinaryExpression, scope: Scope): void {
-    const terms = this.chainTerms(expr);
-    const addresses = terms.filter((t) => this.isAddressTerm(t.expr, scope));
-    const net = addresses.reduce((n, t) => n + t.sign, 0);
-    if (addresses.length === 0 || net === 0 || net === 1) return;
+    const summary = this.addressChainSummary(expr, scope);
+    const net = summary.net;
+    if (summary.count === 0 || net === 0 || net === 1) return;
     // `xw - ADR(y)`: an __XWORD term is an address that balances the chain
-    const xwordNet = terms
-      .filter(
-        (t) =>
-          !addresses.includes(t) &&
-          t.expr.resolvedType !== undefined &&
-          typeNameUtil(t.expr.resolvedType).toUpperCase() === "__XWORD",
-      )
-      .reduce((n, t) => n + t.sign, net);
+    const xwordNet = net + summary.xw;
     if (xwordNet === 0 || xwordNet === 1) return;
-    const at = addresses[0]!.expr;
+    const at = summary.first!;
     this.addError(
       "An address is offset by + or - an integer, or subtracted from another address: it cannot be subtracted from a value or added to an address",
       at.sourceSpan.startLine,
@@ -7596,6 +7812,9 @@ export class TypeChecker {
     rightType: IECType,
     scope: Scope,
   ): boolean {
+    const l = this.stringKindOf(leftType);
+    const r = this.stringKindOf(rightType);
+    if (l === undefined && r === undefined) return false;
     // A POINTER TO STRING read (`ps <> 0`) and an address are no strings here.
     const user = (name: string): boolean =>
       this.findUserFunction(name) !== undefined;
@@ -7608,9 +7827,6 @@ export class TypeChecker {
     ) {
       return false;
     }
-    const l = this.stringKindOf(leftType);
-    const r = this.stringKindOf(rightType);
-    if (l === undefined && r === undefined) return false;
     const fail = (message: string): true => {
       this.addError(
         message,
@@ -7787,26 +8003,26 @@ export class TypeChecker {
    * in that width (checkSignedShiftOperand reports it).
    */
   private markConstantRotate(target: ElementaryType, value: Expression): void {
-    const visit = (e: Expression, name: string): void => {
-      switch (e.kind) {
-        case "ParenthesizedExpression":
-          return visit(e.expression, name);
-        case "UnaryExpression":
-          if (["-", "+", "NOT"].includes(e.operator)) visit(e.operand, name);
-          return;
-        case "BinaryExpression":
-          if (!WIDE_SHIFT_OPERATORS.has(e.operator)) return;
-          visit(e.left, name);
-          visit(e.right, name);
-          return;
-        case "FunctionCallExpression":
-          return this.markRotateCall(e, name, visit);
-        default:
-          return;
-      }
-    };
     const name = this.aliasBase(target.name).toUpperCase();
-    visit(value, name);
+    const stack: Array<{ e: Expression; source: string }> = [
+      { e: value, source: name },
+    ];
+    while (stack.length > 0) {
+      const { e, source } = stack.pop()!;
+      if (e.kind === "ParenthesizedExpression") {
+        stack.push({ e: e.expression, source });
+      } else if (e.kind === "UnaryExpression") {
+        if (["-", "+", "NOT"].includes(e.operator)) {
+          stack.push({ e: e.operand, source });
+        }
+      } else if (e.kind === "BinaryExpression") {
+        if (!WIDE_SHIFT_OPERATORS.has(e.operator)) continue;
+        stack.push({ e: e.right, source }, { e: e.left, source });
+      } else if (e.kind === "FunctionCallExpression") {
+        const next = this.markRotateCall(e, source);
+        if (next !== undefined) stack.push(next);
+      }
+    }
     // Stored whole into a bit string: silent, as the typed form
     let top = value;
     while (top.kind === "ParenthesizedExpression") top = top.expression;
@@ -7823,28 +8039,28 @@ export class TypeChecker {
   private markRotateCall(
     call: FunctionCallExpression,
     name: string,
-    visit: (e: Expression, name: string) => void,
-  ): void {
-    if (call.instance !== undefined) return;
+  ): { e: Expression; source: string } | undefined {
+    if (call.instance !== undefined) return undefined;
     const upper = call.functionName.toUpperCase();
-    if (this.findUserFunction(upper) || this.ownMethod(upper)) return;
-    const args = stripEnEno(call.arguments);
-    if (args.some((a) => a.isOutput)) return;
-    if (upper === "MOVE" || /^[A-Z]+_TO_[A-Z]+$/.test(upper)) {
-      if (args.length !== 1 || args[0]!.name !== undefined) return;
-      const source = upper === "MOVE" ? name : upper.split("_TO_")[0]!;
-      visit(args[0]!.value, source);
-      return;
+    if (this.findUserFunction(upper) || this.ownMethod(upper)) {
+      return undefined;
     }
-    if (upper !== "ROL" && upper !== "ROR") return;
-    if (args.length !== 2) return;
+    const args = stripEnEno(call.arguments);
+    if (args.some((a) => a.isOutput)) return undefined;
+    if (upper === "MOVE" || /^[A-Z]+_TO_[A-Z]+$/.test(upper)) {
+      if (args.length !== 1 || args[0]!.name !== undefined) return undefined;
+      const source = upper === "MOVE" ? name : upper.split("_TO_")[0]!;
+      return { e: args[0]!.value, source };
+    }
+    if (upper !== "ROL" && upper !== "ROR") return undefined;
+    if (args.length !== 2) return undefined;
     const inArg =
       args.find((a) => a.name?.toUpperCase() === "IN") ??
       args.find((a) => a.name === undefined);
-    if (inArg === undefined) return;
-    if (this.untypedConstantKind(inArg.value) !== "INT") return;
+    if (inArg === undefined) return undefined;
+    if (this.untypedConstantKind(inArg.value) !== "INT") return undefined;
     const v = this.constantIntegerValue(inArg.value);
-    if (v === undefined) return;
+    if (v === undefined) return undefined;
     const bits = BIT_STRING_BITS[name] ?? ELEMENTARY_TYPES[name]?.sizeBits;
     if (
       bits === undefined ||
@@ -7852,7 +8068,7 @@ export class TypeChecker {
       (BIT_STRING_BITS[name] === undefined &&
         integerTypeRange(name) === undefined)
     ) {
-      return;
+      return undefined;
     }
     const width = WIDTH_BIT_STRING[bits];
     // A constant wider than the target keeps the rotation it had
@@ -7861,9 +8077,10 @@ export class TypeChecker {
       v >= 1n << BigInt(bits) ||
       v < -(1n << BigInt(bits - 1))
     ) {
-      return;
+      return undefined;
     }
     call.rotateWidth = width;
+    return undefined;
   }
 
   /**
@@ -7941,69 +8158,70 @@ export class TypeChecker {
    */
   private markWideConstantShifts(
     target: ElementaryType,
-    value: Expression,
+    root: Expression,
   ): void {
     const name = this.aliasBase(target.name).toUpperCase();
     if (!WIDE_SHIFT_TARGETS.has(name)) return;
-    const visit = (e: Expression, top: boolean): void => {
-      switch (e.kind) {
-        case "ParenthesizedExpression":
-          return visit(e.expression, top);
-        case "UnaryExpression":
-          if (e.operator === "-" || e.operator === "+") visit(e.operand, false);
-          return;
-        case "BinaryExpression": {
-          if (!WIDE_SHIFT_OPERATORS.has(e.operator)) return;
-          // A constant subexpression that leaves DINT is computed wide:
-          // `SHL(1, 30) * 4 / li` must not overflow DINT before the division
-          const exact = this.constantShiftArithmetic(e);
-          if (exact?.pastDint === true) {
-            for (const shift of exact.shifts) this.markShiftChain(shift, name);
-          }
-          visit(e.left, false);
-          visit(e.right, false);
-          return;
+    const stack: Array<{ e: Expression; top: boolean }> = [
+      { e: root, top: true },
+    ];
+    while (stack.length > 0) {
+      const { e, top } = stack.pop()!;
+      if (e.kind === "ParenthesizedExpression") {
+        stack.push({ e: e.expression, top });
+      } else if (e.kind === "UnaryExpression") {
+        if (e.operator === "-" || e.operator === "+") {
+          stack.push({ e: e.operand, top: false });
         }
-        case "FunctionCallExpression": {
-          // At the top of a compared operand every untyped shift takes the
-          // width; nested in arithmetic only one that leaves DINT is widened
-          if (this.untypedConstantShift(e, true) !== undefined) {
-            if (top || this.shiftChainPastDint(e)) {
-              this.markShiftChain(e, name);
-            }
-            return;
-          }
-          // A selection call of untyped operands (`MAX(SHL(1, 40), 1)`) takes
-          // the width as a whole: visit its value arguments
-          const fnUpper = e.functionName.toUpperCase();
-          if (
-            FUNCTION_COMPARISON_FUNCTIONS.has(fnUpper) &&
-            this.isStandardFunctionName(fnUpper)
-          ) {
-            const args = stripEnEno([...e.arguments]).filter(
-              (a) => !a.isOutput,
-            );
-            const values =
-              fnUpper === "SEL" || fnUpper === "MUX" ? args.slice(1) : args;
-            for (const a of values) visit(a.value, top);
-          }
-          return;
+      } else if (e.kind === "BinaryExpression") {
+        if (!WIDE_SHIFT_OPERATORS.has(e.operator)) continue;
+        // A constant subexpression that leaves DINT is computed wide:
+        // `SHL(1, 30) * 4 / li` must not overflow DINT before the division
+        const exact = this.constantShiftArithmetic(e);
+        if (exact?.pastDint === true) {
+          for (const shift of exact.shifts) this.markShiftChain(shift, name);
         }
-        default:
-          return;
+        stack.push({ e: e.right, top: false }, { e: e.left, top: false });
+      } else if (e.kind === "FunctionCallExpression") {
+        // At the top of a compared operand every untyped shift takes the
+        // width; nested in arithmetic only one that leaves DINT is widened
+        if (this.untypedConstantShift(e, true) !== undefined) {
+          if (top || this.shiftChainPastDint(e)) {
+            this.markShiftChain(e, name);
+          }
+          continue;
+        }
+        // A selection call of untyped operands (`MAX(SHL(1, 40), 1)`) takes
+        // the width as a whole: visit its value arguments
+        const fnUpper = e.functionName.toUpperCase();
+        if (
+          FUNCTION_COMPARISON_FUNCTIONS.has(fnUpper) &&
+          this.isStandardFunctionName(fnUpper)
+        ) {
+          const args = stripEnEno([...e.arguments]).filter((a) => !a.isOutput);
+          const values =
+            fnUpper === "SEL" || fnUpper === "MUX" ? args.slice(1) : args;
+          for (let i = values.length - 1; i >= 0; i--) {
+            stack.push({ e: values[i]!.value, top });
+          }
+        }
       }
-    };
-    visit(value, true);
+    }
   }
 
   /** An untyped constant shift (nested ones too) whose value or an inner shift's is past DINT. */
-  private shiftChainPastDint(e: Expression): boolean {
-    while (e.kind === "ParenthesizedExpression") e = e.expression;
-    const v = this.untypedConstantShift(e, true);
-    if (v === undefined || e.kind !== "FunctionCallExpression") return false;
-    if (v > 2147483647n) return true;
-    const inArg = stripEnEno(e.arguments)[0]?.value;
-    return inArg !== undefined && this.shiftChainPastDint(inArg);
+  private shiftChainPastDint(expr: Expression): boolean {
+    let e: Expression = expr;
+    for (let depth = 0; depth < 64; depth++) {
+      while (e.kind === "ParenthesizedExpression") e = e.expression;
+      const v = this.untypedConstantShift(e, true);
+      if (v === undefined || e.kind !== "FunctionCallExpression") return false;
+      if (v > 2147483647n) return true;
+      const inArg = stripEnEno(e.arguments)[0]?.value;
+      if (inArg === undefined) return false;
+      e = inArg;
+    }
+    return false;
   }
 
   /**
@@ -8012,60 +8230,136 @@ export class TypeChecker {
    * (the result included) is past DINT. Undefined for anything else.
    */
   private constantShiftArithmetic(
-    expr: Expression,
+    root: Expression,
   ): { shifts: Expression[]; pastDint: boolean } | undefined {
-    const shifts: Expression[] = [];
-    let pastDint = false;
-    const note = (v: bigint): bigint => {
-      if (v > 2147483647n || v < -2147483648n) pastDint = true;
-      return v;
+    interface Entry {
+      value: bigint | undefined;
+      pastDint: boolean;
+      shifts: Expression[];
+    }
+    const outside = (v: bigint): boolean => v > 2147483647n || v < -2147483648n;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      l?: Entry;
+    }
+    const stack: Frame[] = [{ e: root, phase: 0 }];
+    let result: Entry = { value: undefined, pastDint: false, shifts: [] };
+    const pop = (v: Entry): void => {
+      const node = stack[stack.length - 1]?.e;
+      if (node !== undefined) this.constantShiftCache.set(node, v);
+      stack.pop();
+      result = v;
     };
-    const value = (e: Expression): bigint | undefined => {
-      switch (e.kind) {
-        case "LiteralExpression":
-          return (e.typePrefix ?? "") === ""
-            ? this.constantIntegerValue(e)
-            : undefined;
-        case "ParenthesizedExpression":
-          return value(e.expression);
-        case "UnaryExpression": {
-          const v = value(e.operand);
-          if (v === undefined) return undefined;
-          return e.operator === "-"
-            ? note(-v)
-            : e.operator === "+"
-              ? v
-              : undefined;
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const e = top.e;
+      if (top.phase === 0) {
+        const hit = this.constantShiftCache.get(e);
+        if (hit !== undefined) {
+          stack.pop();
+          result = hit;
+          continue;
         }
-        case "BinaryExpression": {
-          const l = value(e.left);
-          const r = value(e.right);
-          if (l === undefined || r === undefined) return undefined;
-          switch (e.operator) {
-            case "+":
-              return note(l + r);
-            case "-":
-              return note(l - r);
-            case "*":
-              return note(l * r);
-            case "/":
-              return r === 0n ? undefined : note(l / r);
-            default:
-              return undefined;
-          }
-        }
-        case "FunctionCallExpression": {
+        if (e.kind === "LiteralExpression") {
+          pop({
+            value:
+              (e.typePrefix ?? "") === ""
+                ? this.constantIntegerValue(e)
+                : undefined,
+            pastDint: false,
+            shifts: [],
+          });
+        } else if (e.kind === "ParenthesizedExpression") {
+          top.phase = 3;
+          stack.push({ e: e.expression, phase: 0 });
+        } else if (e.kind === "UnaryExpression") {
+          top.phase = 3;
+          stack.push({ e: e.operand, phase: 0 });
+        } else if (e.kind === "BinaryExpression") {
+          top.phase = 1;
+          stack.push({ e: e.left, phase: 0 });
+        } else if (e.kind === "FunctionCallExpression") {
           const v = this.untypedConstantShift(e, true);
-          if (v === undefined) return undefined;
-          shifts.push(e);
-          return note(v);
+          pop(
+            v === undefined
+              ? { value: undefined, pastDint: false, shifts: [] }
+              : { value: v, pastDint: outside(v), shifts: [e] },
+          );
+        } else {
+          pop({ value: undefined, pastDint: false, shifts: [] });
         }
-        default:
-          return undefined;
+        continue;
       }
-    };
-    return value(expr) !== undefined && shifts.length > 0
-      ? { shifts, pastDint }
+      if (top.phase === 1) {
+        top.l = result;
+        top.phase = 2;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      if (top.phase === 2) {
+        const r = result;
+        const l = top.l;
+        if (
+          e.kind !== "BinaryExpression" ||
+          l?.value === undefined ||
+          r.value === undefined
+        ) {
+          pop({ value: undefined, pastDint: false, shifts: [] });
+          continue;
+        }
+        const shifts = [...l.shifts, ...r.shifts];
+        let value: bigint;
+        switch (e.operator) {
+          case "+":
+            value = l.value + r.value;
+            break;
+          case "-":
+            value = l.value - r.value;
+            break;
+          case "*":
+            value = l.value * r.value;
+            break;
+          case "/":
+            if (r.value === 0n) {
+              pop({ value: undefined, pastDint: false, shifts: [] });
+              continue;
+            }
+            value = l.value / r.value;
+            break;
+          default:
+            pop({ value: undefined, pastDint: false, shifts: [] });
+            continue;
+        }
+        pop({
+          value,
+          pastDint: l.pastDint || r.pastDint || outside(value),
+          shifts,
+        });
+        continue;
+      }
+      const inner = result;
+      if (e.kind === "ParenthesizedExpression") {
+        pop(inner);
+      } else if (e.kind === "UnaryExpression" && inner.value !== undefined) {
+        if (e.operator === "-") {
+          const value = -inner.value;
+          pop({
+            value,
+            pastDint: inner.pastDint || outside(value),
+            shifts: inner.shifts,
+          });
+        } else if (e.operator === "+") {
+          pop(inner);
+        } else {
+          pop({ value: undefined, pastDint: false, shifts: [] });
+        }
+      } else {
+        pop({ value: undefined, pastDint: false, shifts: [] });
+      }
+    }
+    return result.value !== undefined && result.shifts.length > 0
+      ? { shifts: result.shifts, pastDint: result.pastDint }
       : undefined;
   }
 
@@ -8081,48 +8375,99 @@ export class TypeChecker {
       return undefined;
     }
     let shifts = 0;
-    const value = (e: Expression): bigint | undefined => {
-      switch (e.kind) {
-        case "LiteralExpression":
-          return (e.typePrefix ?? "") === ""
-            ? this.constantIntegerValue(e)
-            : undefined;
-        case "ParenthesizedExpression":
-          return value(e.expression);
-        case "UnaryExpression": {
-          const v = value(e.operand);
-          if (v === undefined) return undefined;
-          return e.operator === "-" ? -v : e.operator === "+" ? v : undefined;
-        }
-        case "BinaryExpression": {
-          const l = value(e.left);
-          const r = value(e.right);
-          if (l === undefined || r === undefined) return undefined;
-          switch (e.operator) {
-            case "+":
-              return l + r;
-            case "-":
-              return l - r;
-            case "*":
-              return l * r;
-            case "/":
-              return r === 0n ? undefined : l / r;
-            default:
-              return undefined;
-          }
-        }
-        case "FunctionCallExpression": {
-          if (e.constantShiftType === undefined) return undefined;
-          shifts++;
-          return (
-            this.untypedConstantShift(e) ?? this.untypedConstantShift(e, true)
+    interface Frame {
+      e: Expression;
+      phase: number;
+      op?: string;
+    }
+    const stack: Frame[] = [{ e: top, phase: 0 }];
+    const values: (bigint | undefined)[] = [];
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      if (f.phase === 0) {
+        const e = f.e;
+        if (e.kind === "LiteralExpression") {
+          stack.pop();
+          values.push(
+            (e.typePrefix ?? "") === ""
+              ? this.constantIntegerValue(e)
+              : undefined,
           );
+        } else if (e.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: e.expression, phase: 0 });
+        } else if (e.kind === "UnaryExpression") {
+          f.phase = 1;
+          f.op = e.operator;
+          stack.push({ e: e.operand, phase: 0 });
+        } else if (e.kind === "BinaryExpression") {
+          f.phase = 1;
+          f.op = e.operator;
+          stack.push({ e: e.left, phase: 0 });
+        } else if (
+          e.kind === "FunctionCallExpression" &&
+          e.constantShiftType !== undefined
+        ) {
+          shifts++;
+          stack.pop();
+          values.push(
+            this.untypedConstantShift(e) ?? this.untypedConstantShift(e, true),
+          );
+        } else {
+          stack.pop();
+          values.push(undefined);
         }
-        default:
-          return undefined;
+        continue;
       }
-    };
-    const v = value(top);
+      const e = f.e;
+      if (f.phase === 1) {
+        if (e.kind === "ParenthesizedExpression") {
+          stack.pop();
+          continue;
+        }
+        if (e.kind === "UnaryExpression") {
+          const v = values.pop();
+          stack.pop();
+          values.push(
+            v === undefined
+              ? undefined
+              : f.op === "-"
+                ? -v
+                : f.op === "+"
+                  ? v
+                  : undefined,
+          );
+          continue;
+        }
+        f.phase = 2;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      const r = values.pop();
+      const l = values.pop();
+      stack.pop();
+      if (l === undefined || r === undefined) {
+        values.push(undefined);
+        continue;
+      }
+      switch (f.op) {
+        case "+":
+          values.push(l + r);
+          break;
+        case "-":
+          values.push(l - r);
+          break;
+        case "*":
+          values.push(l * r);
+          break;
+        case "/":
+          values.push(r === 0n ? undefined : l / r);
+          break;
+        default:
+          values.push(undefined);
+      }
+    }
+    const v = values.pop();
     return shifts > 0 ? v : undefined;
   }
 
@@ -8200,26 +8545,67 @@ export class TypeChecker {
    * least DINT, so a narrow one (`INT#32767 + 1`) overflows only its target.
    */
   private typedConstantOverflow(
-    expr: Expression,
+    root: Expression,
   ): { at: Expression; value: bigint; type: string } | undefined {
     let found: { at: Expression; value: bigint; type: string } | undefined;
-    const typeOf = (e: Expression): string | undefined => {
-      switch (e.kind) {
-        case "LiteralExpression":
-          return e.literalType === "INT" && (e.typePrefix ?? "") !== ""
-            ? this.aliasBase(e.typePrefix!).toUpperCase()
-            : undefined;
-        case "ParenthesizedExpression":
-          return typeOf(e.expression);
-        case "UnaryExpression":
-          return typeOf(e.operand);
-        case "BinaryExpression": {
-          if (!["+", "-", "*", "/"].includes(e.operator)) return undefined;
-          const type = this.computedIntegerType(
-            typeOf(e.left),
-            typeOf(e.right),
+    type Res = string | undefined;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      l?: Res;
+      r?: Res;
+    }
+    const stack: Frame[] = [{ e: root, phase: 0 }];
+    let result: Res;
+    let have = false;
+    const pop = (v: Res): void => {
+      stack.pop();
+      result = v;
+      have = true;
+    };
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const e = top.e;
+      if (top.phase === 0) {
+        if (e.kind === "LiteralExpression") {
+          pop(
+            e.literalType === "INT" && (e.typePrefix ?? "") !== ""
+              ? this.aliasBase(e.typePrefix!).toUpperCase()
+              : undefined,
           );
-          if (found !== undefined) return undefined;
+        } else if (e.kind === "ParenthesizedExpression") {
+          top.phase = 3;
+          stack.push({ e: e.expression, phase: 0 });
+        } else if (e.kind === "UnaryExpression") {
+          top.phase = 3;
+          stack.push({ e: e.operand, phase: 0 });
+        } else if (
+          e.kind === "BinaryExpression" &&
+          ["+", "-", "*", "/"].includes(e.operator)
+        ) {
+          top.phase = 1;
+          stack.push({ e: e.left, phase: 0 });
+        } else {
+          pop(undefined);
+        }
+        continue;
+      }
+      if (top.phase === 1) {
+        top.l = have ? result : undefined;
+        have = false;
+        top.phase = 2;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      if (top.phase === 2) {
+        const r = have ? result : undefined;
+        have = false;
+        if (e.kind !== "BinaryExpression") {
+          pop(undefined);
+          continue;
+        }
+        const type = this.computedIntegerType(top.l, r);
+        if (found === undefined) {
           const v = this.constantIntegerValue(e);
           const range = type === undefined ? undefined : integerTypeRange(type);
           if (
@@ -8230,13 +8616,13 @@ export class TypeChecker {
           ) {
             found = { at: e, value: v, type };
           }
-          return type;
         }
-        default:
-          return undefined;
+        pop(type);
+        continue;
       }
-    };
-    typeOf(expr);
+      pop(have ? result : undefined);
+      have = false;
+    }
     return found;
   }
 
@@ -8316,49 +8702,122 @@ export class TypeChecker {
     }
   }
 
-  private constantIntegerValue(expr: Expression): bigint | undefined {
-    switch (expr.kind) {
-      case "LiteralExpression": {
-        if (expr.literalType !== "INT") return undefined;
-        const raw =
-          (expr.typePrefix ?? "") !== ""
-            ? expr.rawValue.slice(expr.rawValue.indexOf("#") + 1)
-            : expr.rawValue;
-        return exactIntegerLiteralValue(raw);
-      }
-      case "ParenthesizedExpression":
-        return this.constantIntegerValue(expr.expression);
-      case "UnaryExpression": {
-        const v = this.constantIntegerValue(expr.operand);
-        if (v === undefined) return undefined;
-        return expr.operator === "-"
-          ? -v
-          : expr.operator === "+"
-            ? v
-            : undefined;
-      }
-      case "BinaryExpression": {
-        const l = this.constantIntegerValue(expr.left);
-        const r = this.constantIntegerValue(expr.right);
-        if (l === undefined || r === undefined) return undefined;
-        switch (expr.operator) {
-          case "+":
-            return l + r;
-          case "-":
-            return l - r;
-          case "*":
-            return l * r;
-          case "/":
-            return r === 0n ? undefined : l / r;
-          case "**":
-            return constantIntegerPower(l, r);
-          default:
-            return undefined;
-        }
-      }
-      default:
-        return undefined;
+  private constantIntegerCache = new WeakMap<Expression, bigint | null>();
+
+  private constantIntegerValue(root: Expression): bigint | undefined {
+    const cached = this.constantIntegerCache.get(root);
+    if (cached !== undefined) return cached ?? undefined;
+    type Res = bigint | undefined;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      l?: Res;
     }
+    const stack: Frame[] = [{ e: root, phase: 0 }];
+    let result: Res;
+    let have = false;
+    const pop = (v: Res): void => {
+      const node = stack[stack.length - 1]?.e;
+      if (node !== undefined) this.constantIntegerCache.set(node, v ?? null);
+      stack.pop();
+      result = v;
+      have = true;
+    };
+    while (stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      const e = top.e;
+      if (top.phase === 0) {
+        const hit = this.constantIntegerCache.get(e);
+        if (hit !== undefined) {
+          stack.pop();
+          result = hit ?? undefined;
+          have = true;
+          continue;
+        }
+        if (e.kind === "LiteralExpression") {
+          if (e.literalType !== "INT") {
+            pop(undefined);
+          } else {
+            const raw =
+              (e.typePrefix ?? "") !== ""
+                ? e.rawValue.slice(e.rawValue.indexOf("#") + 1)
+                : e.rawValue;
+            pop(exactIntegerLiteralValue(raw));
+          }
+        } else if (e.kind === "ParenthesizedExpression") {
+          top.phase = 3;
+          stack.push({ e: e.expression, phase: 0 });
+        } else if (e.kind === "UnaryExpression") {
+          if (e.operator !== "-" && e.operator !== "+") {
+            pop(undefined);
+          } else {
+            top.phase = 3;
+            stack.push({ e: e.operand, phase: 0 });
+          }
+        } else if (e.kind === "BinaryExpression") {
+          top.phase = 1;
+          stack.push({ e: e.left, phase: 0 });
+        } else {
+          pop(undefined);
+        }
+        continue;
+      }
+      if (top.phase === 1) {
+        if (!have || result === undefined) {
+          have = false;
+          pop(undefined);
+          continue;
+        }
+        top.l = result;
+        have = false;
+        top.phase = 2;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      if (top.phase === 2) {
+        const r = have ? result : undefined;
+        have = false;
+        const l = top.l;
+        if (
+          e.kind !== "BinaryExpression" ||
+          l === undefined ||
+          r === undefined
+        ) {
+          pop(undefined);
+          continue;
+        }
+        switch (e.operator) {
+          case "+":
+            pop(l + r);
+            break;
+          case "-":
+            pop(l - r);
+            break;
+          case "*":
+            pop(l * r);
+            break;
+          case "/":
+            pop(r === 0n ? undefined : l / r);
+            break;
+          case "**":
+            pop(constantIntegerPower(l, r));
+            break;
+          default:
+            pop(undefined);
+        }
+        continue;
+      }
+      const v = have ? result : undefined;
+      have = false;
+      if (e.kind === "ParenthesizedExpression") {
+        pop(v);
+      } else if (e.kind === "UnaryExpression" && v !== undefined) {
+        pop(e.operator === "-" ? -v : e.operator === "+" ? v : undefined);
+      } else {
+        pop(undefined);
+      }
+    }
+    return have ? result : undefined;
   }
 
   /**
@@ -14685,36 +15144,98 @@ export class TypeChecker {
     const user = (name: string): boolean =>
       this.findUserFunction(name) !== undefined;
     const fromPointer = (e: Expression): boolean => {
-      const v = unparenthesized(e);
-      if (v.kind === "BinaryExpression") return v.addressArithmetic === true;
-      if (v.kind !== "FunctionCallExpression") return false;
-      return passThroughArguments(v, user)?.some(fromPointer) === true;
-    };
-    const computed = (e: Expression): boolean => {
-      const v = unparenthesized(e);
-      if (
-        v.resolvedType !== undefined &&
-        typeNameUtil(v.resolvedType).toUpperCase() === "__XWORD" &&
-        !this.isAddressDifference(v) &&
-        fromPointer(v)
-      ) {
-        return true;
+      const pending: Expression[] = [e];
+      while (pending.length > 0) {
+        const v = unparenthesized(pending.pop()!);
+        if (v.kind === "BinaryExpression") {
+          if (v.addressArithmetic === true) return true;
+        } else if (v.kind === "FunctionCallExpression") {
+          const args = passThroughArguments(v, user);
+          if (args !== undefined) {
+            for (let i = args.length - 1; i >= 0; i--) pending.push(args[i]!);
+          }
+        }
       }
-      if (v.kind !== "BinaryExpression") return false;
-      if (v.operator === "+") {
-        return (
-          (computed(v.left) && !this.isAddressOperandOfDifference(v.right)) ||
-          (computed(v.right) && !this.isAddressOperandOfDifference(v.left))
-        );
-      }
-      return (
-        v.operator === "-" &&
-        computed(v.left) &&
-        !this.isAddressOperandOfDifference(v.right)
-      );
+      return false;
     };
-    const v = unparenthesized(value);
-    return v.kind === "BinaryExpression" && computed(v);
+    const isComputedAddress = (v: Expression): boolean =>
+      v.resolvedType !== undefined &&
+      typeNameUtil(v.resolvedType).toUpperCase() === "__XWORD" &&
+      !this.isAddressDifference(v) &&
+      fromPointer(v);
+    interface Frame {
+      v: Expression;
+      phase: number;
+      left?: boolean;
+    }
+    const root = unparenthesized(value);
+    if (root.kind !== "BinaryExpression") return false;
+    const memo = new Map<Expression, boolean>();
+    const stack: Frame[] = [{ v: root, phase: 0 }];
+    let result = false;
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.v;
+      if (f.phase === 0) {
+        const known = memo.get(cur);
+        if (known !== undefined) {
+          result = known;
+          stack.pop();
+          continue;
+        }
+        if (isComputedAddress(cur)) {
+          memo.set(cur, true);
+          result = true;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind !== "BinaryExpression") {
+          memo.set(cur, false);
+          result = false;
+          stack.pop();
+          continue;
+        }
+        if (cur.operator === "+") {
+          f.phase = 1;
+          stack.push({ v: unparenthesized(cur.left), phase: 0 });
+        } else if (cur.operator === "-") {
+          f.phase = 3;
+          stack.push({ v: unparenthesized(cur.left), phase: 0 });
+        } else {
+          memo.set(cur, false);
+          result = false;
+          stack.pop();
+        }
+        continue;
+      }
+      const binary = cur as BinaryExpression;
+      if (f.phase === 1) {
+        f.left = result;
+        if (result && !this.isAddressOperandOfDifference(binary.right)) {
+          memo.set(cur, true);
+          result = true;
+          stack.pop();
+        } else {
+          f.phase = 2;
+          stack.push({ v: unparenthesized(binary.right), phase: 0 });
+        }
+        continue;
+      }
+      if (f.phase === 2) {
+        const done: boolean =
+          result && !this.isAddressOperandOfDifference(binary.left);
+        memo.set(cur, done);
+        result = done;
+        stack.pop();
+        continue;
+      }
+      const done: boolean =
+        result && !this.isAddressOperandOfDifference(binary.right);
+      memo.set(cur, done);
+      result = done;
+      stack.pop();
+    }
+    return result;
   }
 
   /** `a - b` of two addresses (ADR, REF or __XWORD values): an offset, no address. */
@@ -15440,77 +15961,71 @@ export class TypeChecker {
    * refused.
    */
   private refuseTypeAsValue(
-    value: Expression,
+    root: Expression,
     scope: Scope,
     /** The declared type of the variable stored in, when known. */
     targetTypeName?: string,
   ): boolean {
     let refused = false;
-    const visit = (e: Expression, context: string | undefined): void => {
-      switch (e.kind) {
-        case "ParenthesizedExpression":
-          visit(e.expression, context);
-          return;
-        case "UnaryExpression":
-          visit(e.operand, context);
-          return;
-        case "BinaryExpression":
-          // `k = Pump`: each side of a comparison has the other's type as context
-          if (e.operator === "=" || e.operator === "<>") {
-            visit(e.left, this.contextTypeNameOf(e.right, scope));
-            visit(e.right, this.contextTypeNameOf(e.left, scope));
-            return;
-          }
-          visit(e.left, context);
-          visit(e.right, context);
-          return;
-        case "VariableExpression": {
-          if (
-            e.fieldAccess.length > 0 ||
-            e.subscripts.length > 0 ||
-            e.isDereference ||
-            (e.accessChain?.length ?? 0) > 0
-          ) {
-            return;
-          }
-          const sym = scope.lookup(e.name);
-          const kind = sym?.kind;
-          if (kind !== "type" && kind !== "functionBlock") return;
-          // Only a POU-level type, not one a POU's own scope declares (an
-          // accessor's property), nor a member of the block being checked,
-          // nor the name of an enumeration value (`k := Motor`)
-          if (this.symbolTables.globalScope.lookup(e.name) !== sym) return;
-          // An enumeration value of the name: the one the target's type is,
-          // or one no TYPE or FB of the sources shares its name with
-          if (
-            this.enumValueOfTarget(e.name, context) ||
-            (this.isEnumValueName(e.name) && !this.isSourceTypeName(e.name))
-          ) {
-            return;
-          }
-          if (
-            this.currentFBName !== undefined &&
-            (this.fbMemberNames(this.currentFBName)?.has(
-              e.name.toUpperCase(),
-            ) ??
-              true)
-          ) {
-            return;
-          }
-          refused = true;
-          this.addError(
-            `'${e.name}' names a ${kind === "type" ? "type" : "function block"}, not a value`,
-            e.sourceSpan.startLine,
-            e.sourceSpan.startCol,
-            e.sourceSpan.file,
+    const stack: Array<{ e: Expression; context: string | undefined }> = [
+      { e: root, context: targetTypeName },
+    ];
+    while (stack.length > 0) {
+      const { e, context } = stack.pop()!;
+      if (e.kind === "ParenthesizedExpression") {
+        stack.push({ e: e.expression, context });
+      } else if (e.kind === "UnaryExpression") {
+        stack.push({ e: e.operand, context });
+      } else if (e.kind === "BinaryExpression") {
+        // `k = Pump`: each side of a comparison has the other's type as context
+        if (e.operator === "=" || e.operator === "<>") {
+          stack.push(
+            { e: e.right, context: this.contextTypeNameOf(e.left, scope) },
+            { e: e.left, context: this.contextTypeNameOf(e.right, scope) },
           );
-          return;
+        } else {
+          stack.push({ e: e.right, context }, { e: e.left, context });
         }
-        default:
-          return;
+      } else if (e.kind === "VariableExpression") {
+        if (
+          e.fieldAccess.length > 0 ||
+          e.subscripts.length > 0 ||
+          e.isDereference ||
+          (e.accessChain?.length ?? 0) > 0
+        ) {
+          continue;
+        }
+        const sym = scope.lookup(e.name);
+        const kind = sym?.kind;
+        if (kind !== "type" && kind !== "functionBlock") continue;
+        // Only a POU-level type, not one a POU's own scope declares (an
+        // accessor's property), nor a member of the block being checked,
+        // nor the name of an enumeration value (`k := Motor`)
+        if (this.symbolTables.globalScope.lookup(e.name) !== sym) continue;
+        // An enumeration value of the name: the one the target's type is,
+        // or one no TYPE or FB of the sources shares its name with
+        if (
+          this.enumValueOfTarget(e.name, context) ||
+          (this.isEnumValueName(e.name) && !this.isSourceTypeName(e.name))
+        ) {
+          continue;
+        }
+        if (
+          this.currentFBName !== undefined &&
+          (this.fbMemberNames(this.currentFBName)?.has(e.name.toUpperCase()) ??
+            true)
+        ) {
+          continue;
+        }
+        refused = true;
+        this.addError(
+          `'${e.name}' names a ${kind === "type" ? "type" : "function block"}, not a value`,
+          e.sourceSpan.startLine,
+          e.sourceSpan.startCol,
+          e.sourceSpan.file,
+        );
       }
-    };
-    visit(value, targetTypeName);
+    }
     return refused;
   }
 
@@ -17021,7 +17536,7 @@ export class TypeChecker {
             stack.push(value.left);
           }
         } else if (["+", "-", "*", "/", "MOD"].includes(value.operator)) {
-          stack.push(value.left, value.right);
+          stack.push(value.right, value.left);
         }
       }
     }
@@ -17066,7 +17581,7 @@ export class TypeChecker {
             value.realPower = true;
           }
         } else if (["+", "-", "*", "/"].includes(value.operator)) {
-          stack.push(value.left, value.right);
+          stack.push(value.right, value.left);
         }
       } else if (value.kind === "FunctionCallExpression") {
         for (const a of this.realPowerOperands(value) ?? []) stack.push(a);
@@ -22292,18 +22807,72 @@ export class TypeChecker {
    * offset by + or - an integer. A difference of two addresses is a byte
    * count, not an address, and neither is arithmetic on one.
    */
+  private addressValueCache = new WeakMap<
+    Expression,
+    { scope: Scope; value: boolean }
+  >();
+
   private isAddressValue(expr: Expression, scope: Scope): boolean {
-    if (expr.kind === "ParenthesizedExpression") {
-      return this.isAddressValue(expr.expression, scope);
+    const cached = this.addressValueCache.get(expr);
+    if (cached !== undefined && cached.scope === scope) return cached.value;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      left?: boolean;
     }
-    if (expr.kind === "BinaryExpression") {
-      if (expr.addressArithmetic !== true) return false;
-      const left = this.isAddressValue(expr.left, scope);
-      const right = this.isAddressValue(expr.right, scope);
-      return expr.operator === "-" ? left && !right : left !== right;
+    const stack: Frame[] = [{ e: expr, phase: 0 }];
+    let result = false;
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      if (f.phase === 0) {
+        const hit = this.addressValueCache.get(cur);
+        if (hit !== undefined && hit.scope === scope) {
+          result = hit.value;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "BinaryExpression") {
+          if (cur.addressArithmetic !== true) {
+            this.addressValueCache.set(cur, { scope, value: false });
+            result = false;
+            stack.pop();
+            continue;
+          }
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        result =
+          (isAddressOf(cur) && !this.isUserAdrCall(cur)) ||
+          this.isReferenceItself(cur, scope);
+        this.addressValueCache.set(cur, { scope, value: result });
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        this.addressValueCache.set(cur, { scope, value: result });
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        f.left = result;
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      const binary = cur as BinaryExpression;
+      const left = f.left ?? false;
+      result = binary.operator === "-" ? left && !result : left !== result;
+      this.addressValueCache.set(cur, { scope, value: result });
+      stack.pop();
     }
-    if (isAddressOf(expr) && !this.isUserAdrCall(expr)) return true;
-    return this.isReferenceItself(expr, scope);
+    return result;
   }
 
   /**
@@ -25868,9 +26437,7 @@ export class TypeChecker {
     // A pointer offset (`p + 2`) is still the pointer's C++ type
     if (
       inner.kind === "BinaryExpression" &&
-      (inner.operator === "+" || inner.operator === "-") &&
-      (inner.resolvedType === undefined ||
-        inner.resolvedType.typeKind === "reference")
+      (inner.operator === "+" || inner.operator === "-")
     ) {
       const left = this.pointerOperandInfo(inner.left, scope);
       const right = this.pointerOperandInfo(inner.right, scope);
@@ -27560,38 +28127,88 @@ export class TypeChecker {
    * literal, or unary +/-, NOT, parentheses, + - * / MOD and generic standard
    * function calls over untyped constants only. Mixed INT/REAL is not one.
    */
+  private untypedKindCache = new WeakMap<Expression, StrictConstKind | null>();
+
+  private constantShiftCache = new WeakMap<
+    Expression,
+    { value: bigint | undefined; pastDint: boolean; shifts: Expression[] }
+  >();
+
   private untypedConstantKind(expr: Expression): StrictConstKind | undefined {
+    const cached = this.untypedKindCache.get(expr);
+    if (cached !== undefined) return cached ?? undefined;
+    let result: StrictConstKind | undefined;
+    if (expr.kind === "BinaryExpression") {
+      const nodes: BinaryExpression[] = [];
+      let leftOperand: Expression = expr;
+      let base: StrictConstKind | undefined;
+      let known = false;
+      while (leftOperand.kind === "BinaryExpression") {
+        const hit = this.untypedKindCache.get(leftOperand);
+        if (hit !== undefined) {
+          base = hit ?? undefined;
+          known = true;
+          break;
+        }
+        nodes.push(leftOperand);
+        leftOperand = leftOperand.left;
+      }
+      let l = known ? base : this.untypedConstantKind(leftOperand);
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!;
+        const r = this.untypedConstantKind(node.right);
+        l =
+          STRICT_CONSTANT_OPS.has(node.operator) && l === r && l !== "BOOL"
+            ? l
+            : undefined;
+        this.untypedKindCache.set(node, l ?? null);
+      }
+      return l;
+    }
     switch (expr.kind) {
       case "LiteralExpression":
-        if ((expr.typePrefix ?? "") !== "") return undefined;
-        return expr.literalType === "INT" ||
-          expr.literalType === "REAL" ||
-          expr.literalType === "BOOL"
-          ? expr.literalType
-          : undefined;
+        if ((expr.typePrefix ?? "") !== "") {
+          result = undefined;
+        } else {
+          result =
+            expr.literalType === "INT" ||
+            expr.literalType === "REAL" ||
+            expr.literalType === "BOOL"
+              ? expr.literalType
+              : undefined;
+        }
+        break;
       case "ParenthesizedExpression":
-        return this.untypedConstantKind(expr.expression);
+        result = this.untypedConstantKind(expr.expression);
+        break;
       case "UnaryExpression": {
         const k = this.untypedConstantKind(expr.operand);
-        if (expr.operator === "NOT") return k === "REAL" ? undefined : k;
-        return k === "BOOL" ? undefined : k;
-      }
-      case "BinaryExpression": {
-        if (!STRICT_CONSTANT_OPS.has(expr.operator)) return undefined;
-        const l = this.untypedConstantKind(expr.left);
-        const r = this.untypedConstantKind(expr.right);
-        return l === r && l !== "BOOL" ? l : undefined;
+        result =
+          expr.operator === "NOT"
+            ? k === "REAL"
+              ? undefined
+              : k
+            : k === "BOOL"
+              ? undefined
+              : k;
+        break;
       }
       case "FunctionCallExpression": {
         const args = this.strictGenericArgs(expr);
-        if (!args || args.length === 0) return undefined;
+        if (!args || args.length === 0) {
+          result = undefined;
+          break;
+        }
         const kinds = new Set(args.map((a) => this.untypedConstantKind(a)));
-        if (kinds.size !== 1 || kinds.has(undefined)) return undefined;
-        return [...kinds][0];
+        result =
+          kinds.size !== 1 || kinds.has(undefined) ? undefined : [...kinds][0];
+        break;
       }
       default:
-        return undefined;
+        result = undefined;
     }
+    this.untypedKindCache.set(expr, result ?? null);
+    return result;
   }
 
   /**
