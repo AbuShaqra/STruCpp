@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 126 (#492), before it item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 127 (#493), before it item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -20,10 +20,31 @@ This file is the summary; that file is the detail.
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 127 is next.
+  Item 128 is next.
+  Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
+  127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
+  `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
+  three tests build library STRUCT defaults reading global FB instances, now refused by item 121. The reviewer saw
+  the same item 126 output failure in `tests/integration/evaluation-order-e2e.test.ts` and
+  `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 127 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 128 is next.**
+  - **Item 127 merged (#493): names and constants that failed g++.** `array-bounds.ts`: a STRING/WSTRING length in a
+    POU/element type refuses an undeclared name, enumeration value, CONFIGURATION constant, VAR_EXTERNAL variable,
+    library constant with no recorded value or shared library constant (`libraryConstantKind`); supplied constants
+    and unambiguous archive C++ constants stay accepted; TYPE/VAR_GLOBAL messages distinguish no-value/shared library
+    constants. CASE labels: a single label reading a variable is refused (`refuseVariableCaseLabel`, qualified enum
+    labels `E.EB`/`le.L1` beside a variable allowed, unknown member reported as such); labels naming source, library,
+    inherited-base or library-base constants lower to selector comparisons (`caseCompare`, `caseLabelSymbol` via
+    `lookupStorage`/`isConstantSymbol`); library `readOnly` constant values now load as declaration `initialValue` in
+    `makeVarSymbol`, so duplicate-label warnings and `--strict` errors cover inherited constants. A CONFIGURATION/
+    RESOURCE global colliding with a FUNCTION/FUNCTION_BLOCK/PROGRAM/INTERFACE/TYPE is refused in
+    `validateConfigurationGlobalNames` (enum members exempt for item 79). `-9223372036854775808` emits
+    `(-9223372036854775807LL - 1)` in `codegen`/`type-codegen` (`negativeLiteralMin`). Tests: 15 semantic in
+    `tests/semantic/s21-item-127-names-constants.test.ts`, 3 g++ e2e runs in
+    `tests/integration/s21-item-127-names-constants-e2e.test.ts`; reviewer CLEAN at `60a32b25`; targeted suites 41
+    files / 913 tests passed; lint/format/typecheck/build clean.
   - **Item 126 merged (#492): ARRAY forms that failed g++.** (a) A STRUCT field default naming a constant ARRAY lowers through `generateInitializerValue` unwrapping the folded parenthesized array literal; a scalar field naming an ARRAY constant is refused (`Cannot assign an array to a single value`; library array aliases resolve through manifest baseType/arrayDimensions, unknown old archives not refused). (b) 2D/3D runtime arrays have element-typed initializer-list constructors (`initializer_list<T>` flat and nested) for mixed literal kinds and TIME/LTIME rows; headers stay C++14-clean. (c) 4+ dimensional ARRAYs: named ARRAY types use nested `Array1D` via `formatArrayType`; nested `IEC_ARRAY_1D::at(i, ...)` accesses levels; `rank`/`lower_bound`/`upper_bound` recurse through nested elements; a `leaf_type` flat initializer constructor fills row-major mixed literals; `iec_subrange_store_each` recursively checks nested arrays; 4D+ ARRAY OF STRUCT initializers use the leaf composite type via `StructInitEmitter.typeCppName` (codegen `structTypeCppName` resolves local/library aliases and library STRUCTs, passed as `TypeCodeGenOptions.structCppName`). (d) `checkVariableSubscripts` uses the field's declaration TypeReference shape, so `s.a[1,1]` on a 1D ARRAY field is refused. Tests: 7 semantic in `tests/semantic/s21-item-126-array-forms.test.ts`, 3 g++ e2e runs in `tests/integration/s21-item-126-array-forms-e2e.test.ts`; reviewer CLEAN at `3cbf8032`; targeted suites 13 files / 186 tests.
   - **Item 121 merged (#491, `cf3786b4`): STRUCT field defaults reading a global through a member or a library global.** `struct-defaults.ts` now refuses non-constant globals reached by a member/subscript/list path (`lh.q`, `G[0]`, `GVL.LH.Q`) with the existing `global variable, not a constant` error; non-constant library globals (from `manifest.globals`, first declaration/source wins) are included, including a library's own STRUCT. A source CONSTANT read through a member or element (`KC.X`, `GARR[0]`, list-qualified) is refused as `reads a constant through a member or element, which is not folded` (library constants still compile as their inline globals precede types). Inherited STRUCT fields (source EXTENDS chains and library base STRUCTs' manifest fields/extends) are in the shadowed-field set, so `CFG.Q` stays a field when a source or library global is named `CFG`. Tests: 6 semantic in `tests/semantic/s21-item-121-struct-default-globals.test.ts`, 1 g++ e2e in `tests/integration/s21-item-121-struct-default-globals-e2e.test.ts`; reviewer CLEAN at `6783cf3c`; struct-related suites 5 files / 53 tests passed.
   - **Item 119 merged (#490, `79b9e171`): a test file's own VAR CONSTANT is a constant.** `buildTestScope` (analyzer.ts)
