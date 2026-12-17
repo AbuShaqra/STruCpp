@@ -11,19 +11,33 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 114 (#486), before it item 113 (#484, `d784132a`),
-  item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`), item 109 (#479, `20a75844`),
-  item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and
-  item 115 (#475, `eb7904c6`).
+- **`development`:** last code change S21 item 116 (#487), before it item 114 (#486, `491b0f7b`),
+  item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`),
+  item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts
+  (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 116 is next.
+  Item 117 is next.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 116 is next.**
-  - **Item 114 merged (#486): an operator keyword used as a name is never checked.** `NOT`, `AND`, `OR`, `XOR`
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 117 is next.**
+  - **Item 116 merged (#487): constant gaps g++ catches first.** (a) A call writing a PROGRAM's `VAR_INPUT CONSTANT`
+    is refused for bare instances (`pr(ic := 11)`, positional `pr(11)`), members (`h.pr(...)`), arrays of programs
+    (`arr[0](...)`), references (`r(...)`) and direct `Prg(...)` calls under `program_methods`, naming the receiver
+    path (`h.pr.ic`, `arr[..].ic`, `r.ic`); `type-checker.ts` `calledProgramType`/`callReceiverText`/
+    `refuseConstantProgramInputs`, analyzer `validateProgramAccess`. (b) `symbol-table.ts` `walkConstantPath`
+    `visible` now includes a constant instance's `VAR_INPUT CONSTANT` member, so `kh.rk REF= y` is refused
+    (`constantReboundAt`); non-constant instances still accept it. (c) `reportUnknownMember` reports
+    `Interface 'I' has no member 'kf'` for implementation members reached through a local interface (`itf.kf := 1`,
+    `ADR(itf.kf)`), while interface properties and declared methods stay accepted (a declared method used as a value
+    is silent as before). Tests: 4 semantic in `tests/semantic/s21-item-116-constant-gaps.test.ts` and 1 g++ e2e in
+    `tests/integration/s21-item-116-constant-gaps-e2e.test.ts`; reviewer CLEAN at `ee700e26`; targeted suites 13
+    files / 258 tests passed. Left (pre-existing): `THIS^.pr(...)` / `THIS.pr(...)` of a program-typed FB member
+    still bypasses the check because such a member fails g++ even for non-constant calls (`field 'PR' has incomplete
+    type`).
+  - **Item 114 merged (#486, `491b0f7b`): an operator keyword used as a name is never checked.** `NOT`, `AND`, `OR`, `XOR`
     and `MOD` parse as variable names via `identifierOrKeyword`; `checkNameDeclared`'s standard-function safety net
     accepted them, so `y := -NOT;`, `k := AND OR 3;` and `k := MOD;` compiled with no declaration. The exemption now
     skips those five words (`OPERATOR_KEYWORD_NAMES`, `analyzer.ts`), so undeclared uses report
