@@ -714,7 +714,8 @@ export function tasksMayRace(
 /** A warning of an access to a shared global that {@link tasksMayRace} makes racy. */
 export function isSharedGlobalRaceWarning(message: string): boolean {
   return (
-    message.includes("the shared global '") &&
+    (message.includes("the shared global '") ||
+      message.includes("which may be bound to a shared global")) &&
     message.includes("in a build with STRUCPP_THREADED")
   );
 }
@@ -11088,15 +11089,16 @@ export class CodeGenerator {
   /** Member and element lookups over the AST and the library FBs. */
   private readonly accessLookup: AccessLookup = {
     field: (type, field) => {
+      const resolved = this.resolvedTypeName(type) ?? type;
       const local = this.ast
-        ? resolveFieldDeclarationUtil(type, field, this.ast)
+        ? resolveFieldDeclarationUtil(resolved, field, this.ast)
         : undefined;
       if (local) return local;
       // A library function block (or the one a block declared here extends)
       // and its bases: member types come from the manifest.
       let owner: string | undefined = (
-        (this.ast && undeclaredFbAncestor(type, this.ast)) ??
-        type
+        (this.ast && undeclaredFbAncestor(resolved, this.ast)) ??
+        resolved
       ).toUpperCase();
       for (let depth = 0; owner !== undefined && depth < 32; depth++) {
         const key = `${owner}.${field.toUpperCase()}`;
@@ -12396,21 +12398,71 @@ export class CodeGenerator {
       operand.kind === "VariableExpression"
     ) {
       const split = this.sharedMemberReference(operand);
+      if (split !== undefined) {
+        if (split.rest.length > 0) {
+          // A field through a member reference (`s.r.x`): the same unlocked
+          // storage; a shared-global root keeps its own warning below
+          const root = operand.name.toUpperCase();
+          if (
+            !this.programExternals.has(root) &&
+            (what === "ADR" ||
+              what === "REF" ||
+              what === "REF_LINK" ||
+              what.startsWith("The address passed to ANY input")) &&
+            this.tasksMayRace() &&
+            !serialized
+          ) {
+            const prefix = split.prefix;
+            const fields =
+              prefix.fieldAccess.length > 0
+                ? prefix.fieldAccess
+                : (prefix.accessChain ?? []).flatMap((st) =>
+                    st.kind === "field" ? [st.name] : [],
+                  );
+            const written = [prefix.name, ...fields].join(".");
+            this.codegenWarnings.push({
+              message:
+                `${what} of the reference '${written}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using that global at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          }
+        }
+      }
       if (split !== undefined && split.rest.length === 0) {
-        if (
-          this.programExternals.has(operand.name.toUpperCase()) &&
-          this.tasksMayRace() &&
-          !serialized
-        ) {
-          this.codegenWarnings.push({
-            message:
-              `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
-              `accesses through the result are not serialized by the global's lock, ` +
-              `so another task using '${operand.name}' at the same time races with them`,
-            line: at.sourceSpan.startLine,
-            column: at.sourceSpan.startCol,
-            file: at.sourceSpan.file,
-          });
+        if (this.tasksMayRace() && !serialized) {
+          const root = operand.name.toUpperCase();
+          if (this.programExternals.has(root)) {
+            this.codegenWarnings.push({
+              message:
+                `${what} of the shared global '${operand.name}': in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using '${operand.name}' at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          } else {
+            const fields =
+              operand.fieldAccess.length > 0
+                ? operand.fieldAccess
+                : (operand.accessChain ?? []).flatMap((st) =>
+                    st.kind === "field" ? [st.name] : [],
+                  );
+            const written = [operand.name, ...fields].join(".");
+            this.codegenWarnings.push({
+              message:
+                `${what} of the reference '${written}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+                `accesses through the result are not serialized by the global's lock, ` +
+                `so another task using that global at the same time races with them`,
+              line: at.sourceSpan.startLine,
+              column: at.sourceSpan.startCol,
+              file: at.sourceSpan.file,
+            });
+          }
         }
         return this.unlockedAccess(this.memberReferenceRead(operand, split));
       }
@@ -12431,7 +12483,37 @@ export class CodeGenerator {
           file: at.sourceSpan.file,
         });
       }
-      return this.renderInOutBound(operand);
+      const rendered = this.renderInOutBound(operand);
+      // A reference binds a raw-held elementary alias through its variable wrapper
+      return what === "REF=" ||
+        what === "REF" ||
+        what === "REF_LINK" ||
+        what === "REFERENCE TO argument"
+        ? this.aliasVarBound(operand, rendered)
+        : rendered;
+    }
+    // A REFERENCE TO that may be bound into a shared global: its address is
+    // the global's storage without the global's lock, as the global's own is
+    if (
+      (what === "ADR" ||
+        what === "REF" ||
+        what === "REF_LINK" ||
+        what.startsWith("The address passed to ANY input")) &&
+      operand.kind === "VariableExpression" &&
+      !operand.isDereference &&
+      this.isLockedSharedReference(operand.name.toUpperCase()) &&
+      this.tasksMayRace() &&
+      !serialized
+    ) {
+      this.codegenWarnings.push({
+        message:
+          `${what} of the reference '${operand.name}', which may be bound to a shared global: in a build with STRUCPP_THREADED, ` +
+          `accesses through the result are not serialized by the global's lock, ` +
+          `so another task using that global at the same time races with them`,
+        line: at.sourceSpan.startLine,
+        column: at.sourceSpan.startCol,
+        file: at.sourceSpan.file,
+      });
     }
     if (
       what === "ADR" ||
@@ -12594,17 +12676,21 @@ export class CodeGenerator {
    * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
    */
   private isLockedSharedReference(upper: string): boolean {
+    const aliased = this.isReferenceToAliasName(
+      this.currentScopeVarTypeRefs.get(upper)?.name,
+    );
     if (
-      this.scopeRefKind(upper) !== "reference_to" ||
+      (this.scopeRefKind(upper) !== "reference_to" && !aliased) ||
       (!this.programExternals.has(upper) && !this.unitBindsSharedGlobals)
     ) {
       return false;
     }
-    const type = this.currentScopeVarTypes.get(upper);
-    return (
-      type === undefined ||
-      (!this.isFBType(type) && !this.isInterfaceType(type))
-    );
+    const type =
+      this.currentScopeVarTypes.get(upper) ??
+      this.inheritedMemberTypeName(upper);
+    if (type === undefined) return true;
+    const target = this.resolvedTypeName(type) ?? type;
+    return !this.isFBType(target) && !this.isInterfaceType(target);
   }
 
   /**
@@ -12771,14 +12857,24 @@ export class CodeGenerator {
           referenceKind: "reference_to" as const,
         })
       : (this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper));
-    const root =
+    const declaredRoot =
       self !== undefined
         ? { name: self, referenceKind: "none" as const }
         : declared;
+    if (declaredRoot === undefined) return undefined;
+    const declaredKind = declaredRoot.referenceKind ?? "none";
+    const root =
+      viaReference &&
+      declaredKind === "none" &&
+      this.isReferenceToAliasName(declaredRoot.name)
+        ? {
+            name: this.resolvedTypeName(declaredRoot.name) ?? declaredRoot.name,
+            referenceKind: "reference_to" as const,
+          }
+        : declaredRoot;
     if (
-      root === undefined ||
       (root.referenceKind ?? "none") !==
-        (viaReference ? "reference_to" : "none")
+      (viaReference ? "reference_to" : "none")
     ) {
       return undefined;
     }
@@ -12786,22 +12882,46 @@ export class CodeGenerator {
     // `gs.rp^.x`: through a pointer, as it was
     if (steps.some((st) => st.kind === "dereference")) return undefined;
     // The plain reference itself is the first split (isLockedSharedReference)
+    const rootType = this.resolvedTypeName(root.name) ?? root.name;
     let split: MemberReferenceSplit | undefined = viaReference
-      ? { prefix: this.accessPrefix(expr, []), rest: [], target: root.name }
+      ? { prefix: this.accessPrefix(expr, []), rest: [], target: rootType }
       : undefined;
     let last = -1;
+    // After a reference whose type is a TYPE alias, the steps that follow
+    // resolve on its target type
+    let aliasRoot: { name: string; referenceKind: "none" } | undefined;
+    let aliasFrom = 0;
     for (let k = 0; k < steps.length; k++) {
       const step = steps[k]!;
       if (step.kind === "field" && /^\d+$/.test(step.name)) break;
       const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
-      const reached = resolveAccessType(root, prefix, this.storeLookup);
+      const reached =
+        aliasRoot === undefined
+          ? resolveAccessType(root, prefix, this.storeLookup)
+          : resolveAccessType(
+              aliasRoot,
+              this.accessPrefix(
+                { ...expr, name: aliasRoot.name },
+                steps.slice(aliasFrom, k + 1),
+              ),
+              this.storeLookup,
+            );
       if (reached === undefined) return undefined;
-      if ((reached.referenceKind ?? "none") === "none") continue;
+      const reachedKind = reached.referenceKind ?? "none";
+      const aliasedReference = this.isReferenceToAliasName(reached.name);
+      const reachedTarget = this.resolvedTypeName(reached.name) ?? reached.name;
+      if (reachedKind === "none" && !aliasedReference) {
+        if (reachedTarget !== reached.name) {
+          aliasRoot = { name: reachedTarget, referenceKind: "none" };
+          aliasFrom = k + 1;
+        }
+        continue;
+      }
       if (
-        reached.referenceKind !== "reference_to" ||
+        (reachedKind !== "reference_to" && !aliasedReference) ||
         (reached.referenceChain?.length ?? 1) !== 1 ||
-        this.isFBType(reached.name) ||
-        this.isInterfaceType(reached.name)
+        this.isFBType(reachedTarget) ||
+        this.isInterfaceType(reachedTarget)
       ) {
         // Inside a target: reached under that target's lock, as it was
         if (split !== undefined) break;
@@ -12814,10 +12934,14 @@ export class CodeGenerator {
       split = {
         prefix,
         rest: [],
-        target: reached.name,
+        target: reachedTarget,
         ...(outer !== undefined ? { outer } : {}),
       };
       last = k;
+      if (aliasedReference || reachedTarget !== reached.name) {
+        aliasRoot = { name: reachedTarget, referenceKind: "none" };
+        aliasFrom = k + 1;
+      }
     }
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
@@ -13940,7 +14064,13 @@ export class CodeGenerator {
   private scopeRefKind(upper: string): string | undefined {
     const key = upper.toUpperCase();
     const own = this.currentScopeVarRefKinds.get(key);
-    if (own !== undefined || this.currentScopeVarTypes.has(key)) return own;
+    if (own !== undefined) return own;
+    if (this.currentScopeVarTypes.has(key)) {
+      const typeName =
+        this.currentScopeVarTypeRefs.get(key)?.name ??
+        this.globalDeclType(key)?.name;
+      return this.isReferenceToAliasName(typeName) ? "reference_to" : undefined;
+    }
     return this.inheritedReferenceKind(key);
   }
 
@@ -13986,7 +14116,12 @@ export class CodeGenerator {
         const decl = block.declarations.find((d) =>
           d.names.some((n) => n.toUpperCase() === upper),
         );
-        if (decl !== undefined) return decl.type.referenceKind;
+        if (decl !== undefined) {
+          return decl.type.referenceKind === "reference_to" ||
+            this.isReferenceToAliasName(decl.type.name)
+            ? "reference_to"
+            : decl.type.referenceKind;
+        }
       }
       current = fb.extends?.toUpperCase();
     }
@@ -13999,7 +14134,8 @@ export class CodeGenerator {
       !this.atNamespaceScope &&
       this.initializerDepth === 0 &&
       !this.baseMayHide(upper) &&
-      this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to"
+      (this.namespaceGlobalTypeRef(upper)?.referenceKind === "reference_to" ||
+        this.isReferenceToAliasName(this.namespaceGlobalTypeRef(upper)?.name))
     );
   }
 
@@ -14127,7 +14263,8 @@ export class CodeGenerator {
 
     // Field access (struct members) — detect property reads and bit access on last field
     if (expr.fieldAccess.length > 0) {
-      let currentType = baseType ?? this.rootVariableType(nameUpper);
+      const initialType = baseType ?? this.rootVariableType(nameUpper);
+      let currentType = this.resolvedTypeName(initialType) ?? initialType;
       let bitOwner = currentType ?? this.bitRootType(nameUpper);
       for (let i = 0; i < expr.fieldAccess.length; i++) {
         const field = expr.fieldAccess[i]!;
@@ -14248,7 +14385,8 @@ export class CodeGenerator {
     site?: { sourceSpan: SourceSpan },
   ): string {
     let result = base;
-    let currentType = baseType ?? this.rootVariableType(baseNameUpper);
+    const initialType = baseType ?? this.rootVariableType(baseNameUpper);
+    let currentType = this.resolvedTypeName(initialType) ?? initialType;
     let bitOwner = currentType ?? this.bitRootType(baseNameUpper);
     // The written path, for a fault naming a REFERENCE TO member
     let path = baseNameUpper;
@@ -16318,7 +16456,9 @@ export class CodeGenerator {
     const shared =
       operand.kind === "VariableExpression" &&
       !operand.isDereference &&
-      this.programExternals.has(operand.name.toUpperCase());
+      (this.programExternals.has(operand.name.toUpperCase()) ||
+        this.isLockedSharedReference(operand.name.toUpperCase()) ||
+        this.sharedMemberReference(operand) !== undefined);
     const value =
       operand.kind !== "VariableExpression"
         ? this.generateExpression(operand)
@@ -17695,7 +17835,8 @@ export class CodeGenerator {
       );
       return d === undefined
         ? undefined
-        : d.type.referenceKind === "reference_to" &&
+        : (d.type.referenceKind === "reference_to" ||
+            this.isReferenceToAliasName(d.type.name)) &&
             (arrays || d.type.arrayDimensions === undefined);
     };
     let current: string | undefined = typeName.toUpperCase();
@@ -17996,16 +18137,17 @@ export class CodeGenerator {
     memberName: string,
   ): string | undefined {
     if (!typeName) return undefined;
+    const resolved = this.resolvedTypeName(typeName) ?? typeName;
     if (this.ast) {
-      const result = resolveFieldTypeUtil(typeName, memberName, this.ast);
+      const result = resolveFieldTypeUtil(resolved, memberName, this.ast);
       if (result) return result;
     }
     // Fallback: a field of a library FB or of a library base, then a library STRUCT field
-    const key = `${typeName.toUpperCase()}.${memberName.toUpperCase()}`;
+    const key = `${resolved.toUpperCase()}.${memberName.toUpperCase()}`;
     return (
-      this.libraryBaseFieldType(typeName, memberName) ??
+      this.libraryBaseFieldType(resolved, memberName) ??
       this.libraryStructFieldTypes.get(key) ??
-      this.libraryStructShapeField(typeName, memberName)?.type.name
+      this.libraryStructShapeField(resolved, memberName)?.type.name
     );
   }
 
@@ -20661,6 +20803,31 @@ export class CodeGenerator {
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
   private isReferenceToAliasName(name: string | undefined): boolean {
     return this.referenceToAliasBase(name) !== undefined;
+  }
+
+  /** `name` through TYPE aliases of a non-reference type, to the type it names. */
+  private aliasTargetType(name: string | undefined): string | undefined {
+    let upper = name?.toUpperCase();
+    for (let depth = 0; depth < 32 && upper !== undefined; depth++) {
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+      if (def?.kind !== "TypeReference") return upper;
+      if ((def.referenceKind ?? "none") !== "none") return upper;
+      if (def.arrayDimensions !== undefined) return upper;
+      const next = def.name.toUpperCase();
+      if (next === upper) return upper;
+      upper = next;
+    }
+    return upper;
+  }
+
+  /** The type `name` names through a reference alias and TYPE aliases (`RR`→`RD2`→`RD`). */
+  private resolvedTypeName(name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    const target = this.referenceToAliasBase(name) ?? name;
+    return this.aliasTargetType(target) ?? target;
   }
 
   /** The type a TYPE alias (through aliases) of a REFERENCE TO refers to. */
