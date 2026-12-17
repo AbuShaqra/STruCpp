@@ -27903,6 +27903,29 @@ export class TypeChecker {
     }
   }
 
+  /** A CASE label's symbol: in scope, else an inherited base FB member. */
+  private caseLabelSymbol(name: string, scope: Scope): AnySymbol | undefined {
+    return scope.lookup(name) ?? scope.lookupStorage(name);
+  }
+
+  /** True for an enumeration value written `E.M` when a variable is named `E`. */
+  private isQualifiedEnumLabel(v: VariableExpression): boolean {
+    if (
+      v.fieldAccess.length !== 1 ||
+      v.subscripts.length > 0 ||
+      v.isDereference
+    ) {
+      return false;
+    }
+    const named = this.symbolTables.lookupType(v.name)?.resolvedType;
+    return (
+      named?.typeKind === "enum" &&
+      (named as EnumType).values.some(
+        (m) => m.toUpperCase() === v.fieldAccess[0]!.toUpperCase(),
+      )
+    );
+  }
+
   /** A CASE label reading a variable is refused: a label must be constant. */
   private refuseVariableCaseLabel(expr: Expression, scope: Scope): void {
     let variable: string | undefined;
@@ -27911,9 +27934,11 @@ export class TypeChecker {
       if (node.kind !== "VariableExpression") return;
       const v = node as VariableExpression;
       if (v.typedLiteral || v.enumType !== undefined || v.namesType) return;
-      const sym = scope.lookup(v.name);
+      if (this.isQualifiedEnumLabel(v)) return;
+      const sym = this.caseLabelSymbol(v.name, scope);
       if (sym?.kind !== "variable") return;
-      if (this.isLibraryGlobal(v, sym)) return;
+      const decl = sym.declaration as VarDeclaration | undefined;
+      if (decl?.libraryConstant === true) return;
       variable = v.name;
       return false;
     });
@@ -27927,8 +27952,8 @@ export class TypeChecker {
   }
 
   /**
-   * Mark a CASE label naming a constant of the sources: the C++ name is an
-   * IECVar, not a `case` constant, so codegen compares the selector.
+   * Mark a CASE label naming a constant: the C++ name is an IECVar, not a
+   * `case` constant, so codegen compares the selector.
    */
   private markCaseLabelConstant(expr: Expression, scope: Scope): void {
     let named = false;
@@ -27946,7 +27971,13 @@ export class TypeChecker {
       ) {
         return;
       }
-      if (scope.lookup(v.name)?.kind === "constant") {
+      const sym = this.caseLabelSymbol(v.name, scope);
+      if (
+        sym?.kind === "constant" ||
+        (sym?.kind === "variable" &&
+          (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
+            true)
+      ) {
         named = true;
         return false;
       }

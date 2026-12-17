@@ -9,7 +9,8 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 describe.skipIf(!hasGpp)(
@@ -100,6 +101,70 @@ int main() {
           mainCode: main,
         }).trim(),
       ).toBe("1110");
+    });
+
+    it("runs CASE labels naming library, inherited, library-base and qualified enum constants", () => {
+      const lib = compileStlib(
+        [
+          {
+            source: `VAR_GLOBAL CONSTANT LN : INT := 5; END_VAR
+  FUNCTION_BLOCK LB VAR CONSTANT KN : INT := 2; END_VAR VAR x : INT; END_VAR END_FUNCTION_BLOCK`,
+            fileName: "l.st",
+          },
+        ],
+        { name: "L127", version: "1.0.0", namespace: "L127" },
+      );
+      expect(lib.errors).toEqual([]);
+      const archive = loadStlibArchive(JSON.parse(JSON.stringify(lib.archive)));
+      const r = compile(
+        `TYPE E : (EA, EB); END_TYPE
+  FUNCTION_BLOCK B VAR CONSTANT K : INT := 2; END_VAR END_FUNCTION_BLOCK
+  FUNCTION_BLOCK D EXTENDS B
+  VAR i : INT; END_VAR
+  VAR_OUTPUT out : INT; END_VAR
+  i := 2;
+  CASE i OF K: out := 1; ELSE out := 0; END_CASE;
+  END_FUNCTION_BLOCK
+  FUNCTION_BLOCK L EXTENDS LB
+  VAR i : INT; END_VAR
+  VAR_OUTPUT out : INT; END_VAR
+  i := 2;
+  CASE i OF KN: out := 2; ELSE out := 0; END_CASE;
+  END_FUNCTION_BLOCK
+  PROGRAM MAIN
+  VAR d : D; l : L; e : E; i, out : INT; END_VAR
+  d(); l();
+  out := d.out + l.out;
+  i := 6;
+  CASE i OF LN + 1: out := out + 10; ELSE out := out + 1; END_CASE;
+  e := E.EA;
+  CASE e OF E.EB: out := out + 100; ELSE out := out + 1; END_CASE;
+  END_PROGRAM
+  `,
+        {
+          headerFileName: "generated.hpp",
+          libraries: [archive],
+          features: ["+library_namespaces"],
+        },
+      );
+      expect(r.errors).toEqual([]);
+      const main = `#include <iostream>
+  int main() {
+      strucpp::Program_MAIN c; c.run();
+      std::cout << (+c.OUT) << std::endl;
+      return 0;
+  }
+  `;
+      expect(
+        compileAndRunStandalone({
+          tempDir,
+          pchPath,
+          headerCode: r.headerCode!,
+          cppCode: r.cppCode!,
+          testName: "s21_127_case_library_const",
+          mainCode: main,
+        }).trim(),
+      ).toBe("14");
     });
   },
 );

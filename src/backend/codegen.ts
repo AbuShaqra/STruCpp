@@ -11510,22 +11510,20 @@ export class CodeGenerator {
   /**
    * Whether a range label of `stmt` has a bound that is no integer or
    * character literal (an enum value, a constant): `switch` cannot expand it.
-   * So too a label naming a library constant, which `case` cannot name.
+   * So too a label naming a constant (`caseCompare`) or a library constant,
+   * which `case` cannot name.
    */
   private caseNeedsComparisons(stmt: CaseStatement): boolean {
-    const library = (e: Expression | undefined): boolean => {
+    const compare = (e: Expression | undefined): boolean => {
       if (e?.caseCompare === true) return true;
       while (e?.kind === "ParenthesizedExpression") e = e.expression;
-      return (
-        e?.caseCompare === true ||
-        (e?.kind === "VariableExpression" && e.caseLibraryConstant === true)
-      );
+      return e?.kind === "VariableExpression" && e.caseLibraryConstant === true;
     };
     return stmt.cases.some((c) =>
       c.labels.some(
         (label) =>
-          library(label.start) ||
-          library(label.end) ||
+          compare(label.start) ||
+          compare(label.end) ||
           (label.end !== undefined &&
             this.charLabelRange(label.start, label.end) === undefined &&
             (this.evaluateLiteralInt(label.start) === undefined ||

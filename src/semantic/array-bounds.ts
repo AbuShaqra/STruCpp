@@ -463,9 +463,11 @@ class BoundResolver {
     return this.suppliedNames.has(name.toUpperCase());
   }
 
-  /** Whether a library declares a global constant `name`. */
-  namesLibraryConstant(name: string): boolean {
-    return this.library.has(name.toUpperCase());
+  /** Whether a library declares a constant `name`, and whether several do. */
+  libraryConstantKind(name: string): "none" | "single" | "shared" {
+    const entry = this.library.get(name.toUpperCase());
+    if (entry === undefined) return "none";
+    return entry.shared ? "shared" : "single";
   }
 
   /** Whether `name` is a bare value of an enumeration of the sources. */
@@ -1131,11 +1133,17 @@ export function resolveArrayBounds(
         );
         return 1;
       }
-      if (
-        globalScope &&
-        !resolver.namesGlobalConstant(name) &&
-        options.libraryConstantNames?.has(name.toUpperCase()) !== true
-      ) {
+      const libraryKind = resolver.libraryConstantKind(name);
+      const cppConstant =
+        options.libraryConstantNames?.has(name.toUpperCase()) === true &&
+        libraryKind !== "shared";
+      const libraryNote =
+        libraryKind === "shared"
+          ? `'${name}' is declared by more than one library, so it carries no value here`
+          : libraryKind === "single"
+            ? `'${name}' is a library constant, which carries no value here`
+            : undefined;
+      if (globalScope && !resolver.namesSupplied(name) && !cppConstant) {
         const config = configurationOf(name);
         errors.push(
           diagnostic(
@@ -1143,19 +1151,16 @@ export function resolveArrayBounds(
             `The length of ${written}(${name}) must be an integer constant: ${
               config !== undefined
                 ? `'${name}' is a constant of CONFIGURATION '${config}', which a TYPE or file-level VAR_GLOBAL cannot name`
-                : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
+                : libraryNote !== undefined
+                  ? libraryNote
+                  : `'${name}' is no file-level or library global constant, the only constants a TYPE or file-level VAR_GLOBAL can name`
             }`,
           ),
         );
       }
       // In a POU only a supplied or library C++ constant can stand as a
       // template argument by its name.
-      if (
-        !globalScope &&
-        !resolver.namesSupplied(name) &&
-        !resolver.namesLibraryConstant(name) &&
-        options.libraryConstantNames?.has(name.toUpperCase()) !== true
-      ) {
+      if (!globalScope && !resolver.namesSupplied(name) && !cppConstant) {
         const config = configurationOf(name);
         errors.push(
           diagnostic(
@@ -1165,7 +1170,9 @@ export function resolveArrayBounds(
                 ? `'${name}' is an enumeration value`
                 : config !== undefined
                   ? `'${name}' is a constant of CONFIGURATION '${config}', which a POU names only through VAR_EXTERNAL CONSTANT`
-                  : `'${name}' is not declared`
+                  : libraryNote !== undefined
+                    ? libraryNote
+                    : `'${name}' is not declared`
             }`,
           ),
         );

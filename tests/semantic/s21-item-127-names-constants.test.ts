@@ -7,7 +7,9 @@
  * LINT's minimum literal.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
+import { loadStlibArchive } from "../../src/library/library-loader.js";
+import type { StlibArchive } from "../../src/library/library-manifest.js";
 
 const errors = (
   source: string,
@@ -16,6 +18,17 @@ const errors = (
   compile(source, { headerFileName: "generated.hpp", ...options }).errors.map(
     (e) => e.message,
   );
+
+/** A library compiled from `source` and loaded as a consumer loads it. */
+const archive = (name: string, source: string): StlibArchive => {
+  const r = compileStlib([{ source, fileName: `${name}.st` }], {
+    name,
+    version: "1.0.0",
+    namespace: name,
+  });
+  expect(r.errors).toEqual([]);
+  return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
+};
 
 describe("S21 item 127: names and constants that fail g++", () => {
   it("refuses an undeclared name and an enumeration value as a STRING length", () => {
@@ -154,6 +167,98 @@ END_PROGRAM
       ]);
     },
   );
+
+  it("allows a qualified enum CASE label when a variable shares the enum name", () => {
+    const r = compile(
+      `TYPE E : (EA, EB); END_TYPE
+PROGRAM P
+VAR e : E; END_VAR
+CASE e OF E.EB: e := EA; END_CASE;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("case E::EB:");
+  });
+
+  it("compares CASE labels naming library, inherited and library-base constants", () => {
+    const lib = archive(
+      "LC",
+      `VAR_GLOBAL CONSTANT LN : INT := 5; END_VAR
+FUNCTION_BLOCK LB VAR CONSTANT KN : INT := 2; END_VAR VAR x : INT; END_VAR END_FUNCTION_BLOCK`,
+    );
+    const r = compile(
+      `FUNCTION_BLOCK B
+VAR CONSTANT K : INT := 2; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR i : INT; r : INT; END_VAR
+CASE i OF K: r := 1; ELSE r := 0; END_CASE;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK L EXTENDS LB
+VAR i : INT; r : INT; END_VAR
+CASE i OF KN: r := 1; ELSE r := 0; END_CASE;
+END_FUNCTION_BLOCK
+PROGRAM P
+VAR i, r : INT; d : D; l : L; END_VAR
+CASE i OF LN + 1: r := 1; ELSE r := 0; END_CASE;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [lib] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("== K)");
+    expect(r.cppCode).toContain("== KN)");
+    expect(r.cppCode).toContain("iec_add");
+    expect(r.cppCode).not.toContain("case K:");
+    expect(r.cppCode).not.toContain("case KN:");
+  });
+
+  it("refuses a non-constant library global as a CASE label", () => {
+    const lib = archive("LV", "VAR_GLOBAL V : INT := 3; END_VAR");
+    expect(
+      errors(
+        `PROGRAM P VAR i : INT; END_VAR CASE i OF V: i := 1; END_CASE; END_PROGRAM
+`,
+        { libraries: [lib] },
+      ),
+    ).toEqual(["CASE label is not a constant expression: 'V' is a variable"]);
+  });
+
+  it("refuses library constants with no value as STRING lengths", () => {
+    const lib = archive(
+      "LO",
+      "VAR_GLOBAL CONSTANT O : SINT := 100 + 100; END_VAR",
+    );
+    expect(
+      errors(`PROGRAM P VAR s : STRING(O); END_VAR END_PROGRAM`, {
+        libraries: [lib],
+      }),
+    ).toEqual([
+      "The length of STRING(O) must be an integer constant whose value is known here: 'O' is a library constant, which carries no value here",
+    ]);
+    expect(
+      errors(
+        `TYPE T : STRING(O); END_TYPE PROGRAM P VAR s : T; END_VAR END_PROGRAM`,
+        {
+          libraries: [lib],
+        },
+      ),
+    ).toEqual([
+      "The length of STRING(O) must be an integer constant: 'O' is a library constant, which carries no value here",
+    ]);
+    const a = archive("LA", "VAR_GLOBAL CONSTANT NN : INT := 4; END_VAR");
+    const b = archive("LBB", "VAR_GLOBAL CONSTANT NN : INT := 6; END_VAR");
+    expect(
+      errors(`PROGRAM P VAR s : STRING(NN); END_VAR END_PROGRAM`, {
+        libraries: [a, b],
+        features: ["+library_namespaces"],
+      }),
+    ).toEqual([
+      "The length of STRING(NN) must be an integer constant whose value is known here: 'NN' is declared by more than one library, so it carries no value here",
+    ]);
+  });
 
   it("writes a subrange from LINT's minimum literal as a signed C++ constant", () => {
     const r = compile(
