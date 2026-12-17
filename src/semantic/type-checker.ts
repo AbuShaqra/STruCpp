@@ -1492,7 +1492,7 @@ export class TypeChecker {
     const sym = scope.lookup(expr.name);
     let declared: TypeReference | undefined;
     let rest = steps;
-    if (sym?.kind === "variable") {
+    if (sym?.kind === "variable" || sym?.kind === "constant") {
       declared = sym.declaration?.type;
     } else if (sym?.kind === "program") {
       // `MAIN.x`: an unknown x or a VAR_EXTERNAL is the analyzer's to refuse
@@ -1723,14 +1723,10 @@ export class TypeChecker {
         typed.push(arg.value);
       }
     }
+    const binding = this.argumentBinding(call, scope);
     try {
-      this.checkStrictArguments(
-        inputs,
-        call.arguments,
-        scope,
-        false,
-        this.argumentBinding(call, scope),
-      );
+      this.checkStrictArguments(inputs, call.arguments, scope, false, binding);
+      this.validateReferenceToArguments(inputs, call.arguments, scope, binding);
     } finally {
       for (const value of typed) delete value.resolvedType;
     }
