@@ -1927,6 +1927,12 @@ export class STParser extends CstParser {
         ALT: (): CstNode => this.SUBRULE2(this.superMemberTail),
       },
     ]);
+    // `SUPER^.cb[1].M().N();`: selectors on the call result, ending with a call
+    this.MANY({
+      GATE: (): boolean =>
+        this.isCallResultSelectorAhead() && this.isCallLastAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.callResultSelector),
+    });
     // SUPER.member := expr; SUPER.member REF= variable;
     this.OPTION3(() => {
       this.OR3([

@@ -145,4 +145,70 @@ PROGRAM MAIN VAR f : FB; END_VAR f.M(); END_PROGRAM
       'strucpp::iec_ref(this->R, "r", strucpp::iec_site{"FB.M"',
     );
   });
+
+  it("keeps selectors on THIS/SUPER member-chain call results and checks reference calls", () => {
+    const base = `INTERFACE I_C
+METHOD Inc : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_C IMPLEMENTS I_C
+VAR_OUTPUT n : INT; END_VAR
+METHOD Self : I_C
+Self := THIS^;
+END_METHOD
+METHOD Inc : INT
+n := n + 1; Inc := n;
+END_METHOD
+END_FUNCTION_BLOCK
+`;
+    const r = compile(
+      `${base}FUNCTION_BLOCK FB
+VAR cs : ARRAY[0..1] OF FB_C; pc : POINTER TO FB_C; END_VAR
+VAR_OUTPUT x : INT; END_VAR
+METHOD Run
+x := THIS^.cs[0].Self().Inc();
+x := THIS.cs[1].Self().Inc();
+x := THIS^.pc^.Self().Inc();
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK B
+VAR cb : ARRAY[0..1] OF FB_C; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+METHOD Run
+SUPER^.cb[1].Self().Inc();
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB; d : D; END_VAR f.Run(); d.Run(); END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", features: ["+self_caret"] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain(".SELF()).INC();");
+    expect(
+      compile(
+        `FUNCTION_BLOCK C
+VAR_INPUT i : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR PUBLIC r : REFERENCE TO C; END_VAR
+METHOD M
+THIS^.r(bogus := 1);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR f : FB; r : REFERENCE TO C; END_VAR
+f.M();
+r(bogus := 1);
+END_PROGRAM
+`,
+        { headerFileName: "generated.hpp", features: ["+self_caret"] },
+      )
+        .errors.map((e) => e.message)
+        .sort(),
+    ).toEqual([
+      "C has no input or output named BOGUS",
+      "C has no input or output named BOGUS",
+    ]);
+  });
 });

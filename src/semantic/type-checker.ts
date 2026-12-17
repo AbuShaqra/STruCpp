@@ -28171,7 +28171,11 @@ export class TypeChecker {
     type: VarDeclaration["type"],
     args: readonly Argument[],
   ): void {
-    if (type.referenceKind !== "none" || type.arrayDimensions !== undefined) {
+    if (
+      (type.referenceKind !== "none" &&
+        type.referenceKind !== "reference_to") ||
+      type.arrayDimensions !== undefined
+    ) {
       return;
     }
     // A block declared here, or a library block (its interface is recorded).

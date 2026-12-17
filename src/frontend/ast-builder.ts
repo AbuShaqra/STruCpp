@@ -4166,10 +4166,10 @@ export class ASTBuilder {
     };
   }
 
-  /** `THIS^.M().a`, `SUPER.M().N()`: the selectors applied to a THIS/SUPER method call. */
+  /** `THIS^.M().a`, `SUPER.M().N()`, `THIS^.cs[0].M().N()`: selectors on a THIS/SUPER call. */
   private selectorsOnSelfCall(expr: Expression, node: CstNode): Expression {
-    return expr.kind === "FunctionCallExpression" &&
-      expr.functionName.includes(".")
+    return expr.kind === "FunctionCallExpression" ||
+      expr.kind === "MethodCallExpression"
       ? this.applyCallResultSelectors(expr, node)
       : expr;
   }
@@ -4566,22 +4566,28 @@ export class ASTBuilder {
           args.push(this.buildArgument(argNode));
         }
       }
+      const bodyCall: FunctionCallExpression = {
+        kind: "FunctionCallExpression",
+        sourceSpan: nodeToSourceSpan(node),
+        functionName: "SUPER",
+        arguments: args,
+        ...caret,
+      };
+      const selected = this.applyCallResultSelectors(bodyCall, node);
       return {
         kind: "FunctionCallStatement",
         sourceSpan: nodeToSourceSpan(node),
-        call: {
-          kind: "FunctionCallExpression",
-          sourceSpan: nodeToSourceSpan(node),
-          functionName: "SUPER",
-          arguments: args,
-          ...caret,
-        },
+        call:
+          selected.kind === "FunctionCallExpression" ||
+          selected.kind === "MethodCallExpression"
+            ? selected
+            : bodyCall,
       };
     }
 
     // SUPER.method(args), SUPER^.member[i].M(args) — parent method call
     const tail = this.buildMemberTail(tailNode);
-    const call = this.buildSelfTailCall(
+    const selfCall = this.buildSelfTailCall(
       "SUPER",
       tail,
       nodeToSourceSpan(node),
@@ -4593,10 +4599,15 @@ export class ASTBuilder {
       arguments: tail.args,
       ...caret,
     };
+    const call = this.applyCallResultSelectors(selfCall, node);
     return {
       kind: "FunctionCallStatement",
       sourceSpan: nodeToSourceSpan(node),
-      call,
+      call:
+        call.kind === "FunctionCallExpression" ||
+        call.kind === "MethodCallExpression"
+          ? call
+          : selfCall,
     };
   }
 
