@@ -18827,10 +18827,7 @@ export class CodeGenerator {
   ): FunctionCallExpression | undefined {
     const object = call.object;
     if (object.kind !== "VariableExpression") return undefined;
-    if (
-      call.fbInstanceCall !== true &&
-      !(this.isTestMainCodegen() && this.testFbMemberCall(call))
-    ) {
+    if (call.fbInstanceCall !== true && !this.testFbMemberCall(call)) {
       return undefined;
     }
     if (object.name.toUpperCase() === "SUPER") return undefined;
@@ -18864,10 +18861,20 @@ export class CodeGenerator {
     const object = call.object;
     if (object.kind !== "VariableExpression") return false;
     const upper = object.name.toUpperCase();
-    const base =
+    const program = this.reachedProgramNamed(upper);
+    const base: TypeReference | undefined =
       this.currentScopeVarTypeRefs.get(upper) ??
       this.globalVarTypeRef(upper) ??
-      this.namespaceGlobalTypeRef(upper);
+      this.namespaceGlobalTypeRef(upper) ??
+      (program !== undefined
+        ? {
+            kind: "TypeReference",
+            sourceSpan: object.sourceSpan,
+            name: program,
+            isReference: false,
+            referenceKind: "none",
+          }
+        : undefined);
     if (base === undefined) return false;
     const reached = resolveAccessType(base, object, this.accessLookup);
     if (
@@ -18909,7 +18916,8 @@ export class CodeGenerator {
     let type =
       this.currentScopeVarTypes.get(rootUpper) ??
       this.inheritedMemberTypeName(rootUpper) ??
-      this.namespaceGlobalType(rootUpper);
+      this.namespaceGlobalType(rootUpper) ??
+      this.reachedProgramNamed(rootUpper);
     // A member of an alias (`TYPE A : S;`) is the aliased type's
     for (const member of members) {
       type =

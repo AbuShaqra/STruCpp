@@ -28107,7 +28107,7 @@ export class TypeChecker {
           ? binding.get(arg)?.input
           : boundInput(inputs, arg, i);
       if (!input) return;
-      if (input.type.name.toUpperCase() === ANY_TYPE_NAME) {
+      if (this.aliasBase(input.type.name).toUpperCase() === ANY_TYPE_NAME) {
         // A generic ANY input's argument is checked by inferAnyArgument; an
         // input declared explicitly as the descriptor is a STRUCT input
         if (input.type.anyConstraint !== undefined) return;
@@ -28172,7 +28172,7 @@ export class TypeChecker {
     const kind =
       input.type.arrayDimensions !== undefined
         ? "ARRAY"
-        : name.toUpperCase() === ANY_TYPE_NAME
+        : this.aliasBase(name).toUpperCase() === ANY_TYPE_NAME
           ? "STRUCT"
           : (this.compositeTypeKind(name) ??
             (this.isFbTypeName(this.aliasTarget(name))

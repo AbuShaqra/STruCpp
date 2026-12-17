@@ -594,7 +594,13 @@ class TestFunctionGenerator {
         }
       }
     }
-    this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    const setupNames = [...varTypes.keys()].map((n) => n.toUpperCase());
+    this.testCodegen.setScopeFromVarTypes(
+      varTypes,
+      varTypeRefs,
+      setupNames,
+      setupNames,
+    );
     // CONFIGURATION globals named here: pointer members, declared before the
     // SETUP variables whose initial values may read them
     const sharedGlobals = this.testCodegen.reachConfigurationGlobals(
@@ -620,7 +626,7 @@ class TestFunctionGenerator {
               : "";
           const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
           for (const name of decl.names) {
-            const cppName = this.testCodegen.localDeclarationName(name);
+            const cppName = this.testCodegen.setupDeclarationName(name);
             lines.push(
               shared !== undefined
                 ? `    ${cppType}& ${cppName} = ${shared};`
@@ -654,7 +660,7 @@ class TestFunctionGenerator {
             continue;
           }
           for (const name of decl.names) {
-            const cppName = this.testCodegen.localDeclarationName(name);
+            const cppName = this.testCodegen.setupDeclarationName(name);
             for (const line of this.testCodegen.emitSetupFbInit(
               decl,
               cppName,
@@ -740,7 +746,19 @@ class TestFunctionGenerator {
       }
     }
 
-    this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    const setupNames =
+      setup?.varBlocks.flatMap((b) =>
+        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+      ) ?? [];
+    const ownNames = tc.varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    );
+    this.testCodegen.setScopeFromVarTypes(
+      varTypes,
+      varTypeRefs,
+      setupNames,
+      ownNames,
+    );
     // CONFIGURATION globals the test names, unless a SETUP or TEST variable hides them
     const hidden = declaredNames([
       ...(setup?.varBlocks ?? []),

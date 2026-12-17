@@ -29,7 +29,7 @@ VAR_OUTPUT o : DINT; END_VAR
 o := v + 2;
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR fbs : ARRAY[0..1] OF P; END_VAR
+VAR fbs : ARRAY[0..1] OF P; p : P; st : ST; END_VAR
 fbs[1](4);
 END_PROGRAM
 `;
@@ -87,6 +87,20 @@ END_TEST
     expect(main).not.toMatch(/\bMAIN\(5\)/);
   });
 
+  it("resolves an FB member of a reached PROGRAM's struct", () => {
+    const main = testMainFor(
+      SOURCE,
+      `TEST 't'
+MAIN.ST.P(7);
+ASSERT_EQ(MAIN.ST.P.O, 8);
+END_TEST
+`,
+    );
+    expect(main).toMatch(/__test_program_MAIN\.ST_\.P_\.V = 7;/);
+    expect(main).toMatch(/__test_program_MAIN\.ST_\.P_\(\);/);
+    expect(main).not.toContain(".P(7)");
+  });
+
   it("mangles a test variable named like its FB type apart from case", () => {
     const main = testMainFor(
       SOURCE,
@@ -106,6 +120,37 @@ END_TEST
     expect(main).toContain("G_.ENO = true;");
     expect(main).toContain("IEC_REFERENCE_TO<G> R;");
     expect(main).toContain("R.bind(G_);");
+  });
+
+  it("keeps mangled names distinct from other locals and in MOCK paths", () => {
+    const main = testMainFor(
+      SOURCE,
+      `SETUP
+VAR g : G; g_ : DINT; END_VAR
+g(3);
+g_ := 9;
+END_SETUP
+TEST 't'
+VAR h : G; h_ : DINT; END_VAR
+MOCK g;
+g(4);
+h(5);
+h_ := 1;
+MOCK_VERIFY_CALLED(g);
+ASSERT_EQ(g.o, 6);
+END_TEST
+`,
+    );
+    expect(main).toMatch(/G G__;/);
+    expect(main).toMatch(/IEC_DINT G_;/);
+    expect(main).toContain("s.G__.__mocked_ = true;");
+    expect(main).toContain("s.G__.__mock_state_.call_count");
+    expect(main).toContain("G H;");
+    expect(main).toContain("IEC_DINT H_;");
+    expect(main).toContain("s.G__.V = 4;");
+    expect(main).toContain("H.V = 5;");
+    expect(main).toContain("H_ = 1;");
+    expect(main).toContain("s.G__.O,");
   });
 
   it("refuses a plain value passed to a library FUNCTION's explicit descriptor input", () => {
@@ -151,6 +196,62 @@ END_TEST
     expect(errors).toEqual([
       "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
       "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
+    ]);
+    const aliasLib = compileStlib(
+      [
+        {
+          source: `TYPE D : __SYSTEM.AnyType; END_TYPE
+FUNCTION SSYS : INT
+VAR_INPUT d : D; END_VAR
+SSYS := DINT_TO_INT(d.diSize);
+END_FUNCTION
+`,
+          fileName: "alias.st",
+        },
+      ],
+      { name: "aliaslib", version: "1.0.0", namespace: "aliaslib" },
+    );
+    expect(aliasLib.errors).toEqual([]);
+    const aliasLibraries: StlibArchive[] = [aliasLib.archive];
+    const source = compile(
+      `PROGRAM Main
+VAR i : DINT; n : INT; END_VAR
+n := SSYS(d := i);
+END_PROGRAM
+`,
+      { isTestBuild: true, libraries: aliasLibraries },
+    );
+    expect(source.errors.map((e) => e.message)).toEqual([
+      "Cannot pass a value of type DINT to input 'D', which takes a STRUCT",
+    ]);
+    const aliasCompiled = compile(
+      `PROGRAM Main
+VAR i : INT; END_VAR
+i := 1;
+END_PROGRAM
+`,
+      { isTestBuild: true, libraries: aliasLibraries },
+    );
+    expect(aliasCompiled.errors).toEqual([]);
+    const aliasParsed = parseTestFile(
+      `TEST 't'
+VAR x : INT; r : INT; END_VAR
+r := SSYS(d := x);
+r := SSYS(x);
+END_TEST
+`,
+      "t.test.st",
+    );
+    expect(aliasParsed.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        aliasParsed.testFile!,
+        aliasCompiled.symbolTables!,
+        aliasCompiled.ast,
+      ).errors.map((e) => e.message),
+    ).toEqual([
+      "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
+      "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
     ]);
   });
 });

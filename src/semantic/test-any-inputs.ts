@@ -37,8 +37,9 @@ import { ANY_TYPE_NAME } from "./any-inputs.js";
 interface Input {
   name: string;
   generic: boolean;
-  /** Declared `__SYSTEM.AnyType` itself, not lowered from a generic ANY. */
-  descriptor: boolean;
+  /** The declared type, for an explicit descriptor input (direct, no reference or array). */
+  typeName: string;
+  direct: boolean;
 }
 
 /** `name` typed `type`, generic when lowered from ANY / ANY_<type>. */
@@ -46,11 +47,11 @@ function inputOf(name: string, type: TypeReference): Input {
   return {
     name,
     generic: type.anyConstraint !== undefined,
-    descriptor:
+    typeName: type.name,
+    direct:
       type.anyConstraint === undefined &&
       (type.referenceKind ?? "none") === "none" &&
-      type.arrayDimensions === undefined &&
-      type.name.toUpperCase() === ANY_TYPE_NAME,
+      type.arrayDimensions === undefined,
   };
 }
 
@@ -291,13 +292,15 @@ export function testAnyInputErrors(
       ...(file !== undefined ? { file } : {}),
     });
   };
+  const isDescriptorInput = (input: Input): boolean =>
+    input.direct && upper(resolveType(input.typeName)) === ANY_TYPE_NAME;
   const checkArguments = (
     args: readonly Argument[],
     inputs: readonly Input[] | undefined,
   ): void => {
     if (
       inputs === undefined ||
-      !inputs.some((i) => i.generic || i.descriptor)
+      !inputs.some((i) => i.generic || isDescriptorInput(i))
     ) {
       return;
     }
@@ -315,7 +318,7 @@ export function testAnyInputErrors(
         refuse(input.name, arg.value);
         continue;
       }
-      if (input.descriptor) {
+      if (isDescriptorInput(input)) {
         const v = arg.value;
         const path = v.kind === "VariableExpression" ? pathOf(v) : undefined;
         const type = path !== undefined ? typeOf(path) : undefined;

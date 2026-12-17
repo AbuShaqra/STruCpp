@@ -21,15 +21,18 @@ This file is the summary; that file is the detail.
   - **Item 111 (branch `fix/s21-test-file-calls`, in progress): test-file calls that fail g++.**
     In a `--test` file: an FB held in a STRUCT (positional `sa[1].p(4)`, nested `ns.inner.p(...)`, through
     `REFERENCE TO ST`) was not marked an FB call (`memberInstanceCall` needs `fbInstanceCall`, which only the type
-    checker sets); fixed in `memberInstanceCall`/`testFbMemberCall` for the test main, and `setScopeFromVarTypes`
-    now fills `currentScopeVarRefKinds` and test `resolveType` keeps the `IEC_REFERENCE_TO<...>` wrapper for a
-    reference to an FB. `Main.fbs[1](...)` was emitted as `MAIN(5)` ('MAIN' was not declared): `getFBInvocationType`
-    now resolves a reached PROGRAM as the base of the instance path, and `emitPOUCallLine` only `.run()`s a plain
-    instance call. A test variable named like its FB/struct type (`g : G`, `st : ST`) hid the type in C++ (`G G`
-    then `G` used as a type): `localDeclarationName` mangles such test locals to `G_`. A plain value passed to a
-    library FUNCTION's explicit `__SYSTEM.AnyType` input is refused in the test file and in sources (the type
-    checker skipped all `__SYSTEM_ANYTYPE` inputs in `checkStrictArguments`; now only generic ANY inputs are
-    skipped, and the explicit descriptor input is checked as a STRUCT input). Tests: 4 semantic in
+    checker sets); fixed in `memberInstanceCall`/`testFbMemberCall` (an FB member reached through a PROGRAM root,
+    `MAIN.st.p(...)`/`MAIN.ST.P(...)`, too), and `setScopeFromVarTypes` now fills `currentScopeVarRefKinds` and test
+    `resolveType` keeps the `IEC_REFERENCE_TO<...>` wrapper for a reference to an FB. `Main.fbs[1](...)` was emitted
+    as `MAIN(5)` ('MAIN' was not declared): `getFBInvocationType` and `invocationTargetType` resolve a reached
+    PROGRAM as the base of the instance path, and `emitPOUCallLine` only `.run()`s a plain instance call. A test or
+    SETUP variable named like its FB/struct type (`g : G`, `st : ST`) hid the type in C++ (`G G` then `G` used as a
+    type): `mangleLocalNames`/`setupDeclarationName`/`localDeclarationName` mangle such locals (`G_`, avoiding
+    other locals and `MOCK` paths), setup members and test locals separately. A plain value passed to a library
+    FUNCTION's explicit `__SYSTEM.AnyType` input (also through a type alias, e.g. `D : __SYSTEM.AnyType`) is refused
+    in the test file and in sources (the type checker skipped all `__SYSTEM_ANYTYPE` inputs in
+    `checkStrictArguments`; now only generic ANY inputs are skipped, and the explicit descriptor input is resolved
+    through aliases and checked as a STRUCT input). Tests: 6 semantic in
     `tests/semantic/s21-item-111-test-file-calls.test.ts`, 1 g++ e2e in
     `tests/integration/s21-item-111-test-file-calls-e2e.test.ts`.
   - **Item 109 merged (#479, `20a75844`): a REFERENCE TO a shared global gets no race warning.** With `rg REF= g`
