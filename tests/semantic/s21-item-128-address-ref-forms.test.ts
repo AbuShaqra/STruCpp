@@ -143,10 +143,12 @@ END_PROGRAM
   it("compares ADR of variables of different types by address", () => {
     const r = compileWith(`TYPE MI : INT; END_TYPE
 TYPE S10 : STRING(10); END_TYPE
+TYPE SR : INT(0..10); END_TYPE
 PROGRAM MAIN
 VAR x : INT; y : DINT; z : MI; px : POINTER TO INT; r : REF_TO INT;
   s : STRING(10); s2 : STRING(20); a : S10;
-  ar1 : ARRAY[1..3] OF INT; ar2 : ARRAY[1..4] OF INT; b : BOOL; END_VAR
+  ar1 : ARRAY[1..3] OF INT; ar2 : ARRAY[1..4] OF INT;
+  am : ARRAY[1..3] OF MI; asr1 : ARRAY[1..3] OF SR; asr2 : ARRAY[1..4] OF SR; b : BOOL; END_VAR
 b := ADR(x) = ADR(y);
 b := ADR(x) = ADR(z);
 b := ADR(x) = ADR(px);
@@ -155,6 +157,8 @@ b := ADR(s) = ADR(s2);
 b := ADR(a) = ADR(s);
 b := ADR((x)) = ADR((y));
 b := ADR(ar1) = ADR(ar2);
+b := ADR(am) = ADR(ar1);
+b := ADR(asr1) = ADR(asr2);
 END_PROGRAM
 `);
     expect(r.errors).toEqual([]);
@@ -167,6 +171,8 @@ END_PROGRAM
       ["A", "S"],
       ["(X)", "(Y)"],
       ["AR1", "AR2"],
+      ["AM", "AR1"],
+      ["ASR1", "ASR2"],
     ]) {
       expect(r.cppCode).toContain(`strucpp::address_equal(&(${l}), &(${r2}));`);
     }

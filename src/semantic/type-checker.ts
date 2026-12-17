@@ -23410,11 +23410,37 @@ export class TypeChecker {
       const bare = operand === undefined ? undefined : unparenthesized(operand);
       if (bare === undefined) return undefined;
       const type = this.accessedType(bare, scope);
-      const arrayKey = this.inlineArrayKey(bare, scope);
       const shape = this.declaredReferenceShape(bare, scope);
       let key: string | undefined;
-      if (arrayKey !== undefined) {
-        key = `array:${arrayKey}`;
+      if (
+        type?.arrayDimensions !== undefined &&
+        type.elementTypeName !== undefined &&
+        type.elementReferenceChain === undefined &&
+        (type.referenceKind ?? "none") === "none"
+      ) {
+        const bounds = type.arrayDimensions
+          .map((d) => `${d.start}..${d.end}`)
+          .join(",");
+        const element = type.elementTypeName;
+        const elementAlias = this.aliasBase(element).toUpperCase();
+        const resolved = this.stringAliasResolved({
+          chain: [],
+          base: element,
+          ...(type.elementMaxLength !== undefined
+            ? { length: type.elementMaxLength }
+            : {}),
+        });
+        const baseName = resolved.base.toUpperCase();
+        const canonical =
+          ELEMENTARY_TYPES[baseName] !== undefined
+            ? canonicalElementaryName(baseName)
+            : baseName;
+        const raw =
+          this.subrangeThroughAliases(element) !== undefined ||
+          ((ELEMENTARY_TYPES[elementAlias] !== undefined ||
+            isStringBase(elementAlias)) &&
+            element.toUpperCase() !== elementAlias);
+        key = `array[${bounds}]|${canonical}|${resolved.length ?? type.elementMaxLength ?? ""}|${raw ? "raw" : "wrap"}`;
       } else if (shape !== undefined) {
         const declaredBase = shape.base;
         const expanded = this.aliasExpandedShape(shape);
