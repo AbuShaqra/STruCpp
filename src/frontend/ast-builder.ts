@@ -3836,6 +3836,60 @@ export class ASTBuilder {
   }
 
   /**
+   * A call on a THIS/SUPER member tail: a method on the path, an instance
+   * held at a subscript or dereference (`THIS^.cs[0]()`), or a plain method
+   * `THIS.M()` / `SUPER.M()`.
+   */
+  private buildSelfTailCall(
+    self: "THIS" | "SUPER",
+    tail: {
+      name: string;
+      isCall: boolean;
+      args: Argument[];
+      steps: AccessStep[];
+    },
+    span: SourceSpan,
+    marks: { selfCaret?: true; bareCaret?: true },
+  ): FunctionCallExpression | MethodCallExpression | undefined {
+    if (!tail.isCall) return undefined;
+    const last = tail.steps[tail.steps.length - 1];
+    if (last?.kind === "field") {
+      return {
+        kind: "MethodCallExpression",
+        sourceSpan: span,
+        object: {
+          ...this.selfAccessVariable(
+            self,
+            tail.name,
+            tail.steps.slice(0, -1),
+            span,
+          ),
+          ...marks,
+        },
+        methodName: last.name,
+        arguments: tail.args,
+      };
+    }
+    if (tail.steps.length > 0) {
+      return {
+        kind: "FunctionCallExpression",
+        sourceSpan: span,
+        functionName: self,
+        arguments: tail.args,
+        instance: this.selfAccessVariable(self, tail.name, tail.steps, span),
+        ...marks,
+      };
+    }
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: span,
+      functionName: `${self}.${tail.name}`,
+      arguments: tail.args,
+      ...marks,
+    };
+  }
+
+  /**
    * `THIS.member` / `SUPER.member` followed by further `steps` as one
    * variable access: `THIS.a.b`, `SUPER.arr[i]`.
    */
@@ -3890,15 +3944,13 @@ export class ASTBuilder {
 
     const tail = this.buildMemberTail(tailNode);
     const caret = children.Caret ? { selfCaret: true as const } : {};
-    if (tail.isCall) {
-      return {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: `THIS.${tail.name}`,
-        arguments: tail.args,
-        ...caret,
-      };
-    }
+    const call = this.buildSelfTailCall(
+      "THIS",
+      tail,
+      nodeToSourceSpan(node),
+      caret,
+    );
+    if (call !== undefined) return call;
 
     return {
       ...this.selfAccessVariable(
@@ -3943,16 +3995,14 @@ export class ASTBuilder {
 
     const tail = this.buildMemberTail(tailNode);
 
-    // SUPER.method(args) — parent method call
-    if (tail.isCall) {
-      return {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: `SUPER.${tail.name}`,
-        arguments: tail.args,
-        ...caret,
-      };
-    }
+    // SUPER.method(args), SUPER^.member[i].M(args) — parent method call
+    const call = this.buildSelfTailCall(
+      "SUPER",
+      tail,
+      nodeToSourceSpan(node),
+      caret,
+    );
+    if (call !== undefined) return call;
 
     // SUPER.member — parent member access
     return {
@@ -4431,32 +4481,27 @@ export class ASTBuilder {
     }
 
     // `THIS^.gs[1].kc(args)`: the call goes to the last field, on the
-    // access path before it, not to the block member itself
-    const last = steps[steps.length - 1];
-    const selfCall: FunctionCallExpression | MethodCallExpression =
-      last?.kind === "field"
-        ? {
-            kind: "MethodCallExpression",
-            sourceSpan: nodeToSourceSpan(node),
-            object: {
-              ...this.selfAccessVariable(
-                "THIS",
-                memberName,
-                steps.slice(0, -1),
-                nodeToSourceSpan(node),
-              ),
-              ...caret,
-            },
-            methodName: last.name,
-            arguments: args,
-          }
-        : {
-            kind: "FunctionCallExpression",
-            sourceSpan: nodeToSourceSpan(node),
-            functionName: `THIS.${memberName}`,
-            arguments: args,
-            ...caret,
-          };
+    // access path before it, not to the block member itself; a call on a
+    // subscript or dereference (`THIS^.cs[0]()`) invokes that element
+    const selfCall =
+      this.buildSelfTailCall(
+        "THIS",
+        {
+          name: memberName,
+          isCall: true,
+          args,
+          steps,
+        },
+        nodeToSourceSpan(node),
+        caret,
+      ) ??
+      ({
+        kind: "FunctionCallExpression",
+        sourceSpan: nodeToSourceSpan(node),
+        functionName: `THIS.${memberName}`,
+        arguments: args,
+        ...caret,
+      } as FunctionCallExpression);
     // `THIS^.M().N();`: the selectors on the method's result, ending with a call
     const call = this.applyCallResultSelectors(selfCall, node);
     return {
@@ -4534,18 +4579,24 @@ export class ASTBuilder {
       };
     }
 
-    // SUPER.method(args) — parent method call
+    // SUPER.method(args), SUPER^.member[i].M(args) — parent method call
     const tail = this.buildMemberTail(tailNode);
+    const call = this.buildSelfTailCall(
+      "SUPER",
+      tail,
+      nodeToSourceSpan(node),
+      caret,
+    ) ?? {
+      kind: "FunctionCallExpression" as const,
+      sourceSpan: nodeToSourceSpan(node),
+      functionName: `SUPER.${tail.name}`,
+      arguments: tail.args,
+      ...caret,
+    };
     return {
       kind: "FunctionCallStatement",
       sourceSpan: nodeToSourceSpan(node),
-      call: {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: `SUPER.${tail.name}`,
-        arguments: tail.args,
-        ...caret,
-      },
+      call,
     };
   }
 

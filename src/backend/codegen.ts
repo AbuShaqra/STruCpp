@@ -7680,7 +7680,7 @@ export class CodeGenerator {
         const memberInstanceCall =
           stmt.call.kind === "MethodCallExpression"
             ? this.memberInstanceCall(stmt.call)
-            : undefined;
+            : this.thisMemberInstanceCall(stmt.call);
         if (memberInstanceCall !== undefined) {
           this.generateFBInvocation(memberInstanceCall, indent);
         } else if (
@@ -19225,6 +19225,51 @@ export class CodeGenerator {
       functionName: object.name,
       arguments: call.arguments,
       instance,
+    };
+  }
+
+  /**
+   * `THIS.member(args)` where `member` is an FB instance member of the
+   * enclosing block, not a method: the call invokes that instance.
+   */
+  private thisMemberInstanceCall(
+    call: FunctionCallExpression,
+  ): FunctionCallExpression | undefined {
+    if (call.instance !== undefined) return undefined;
+    const parts = call.functionName.split(".");
+    if (parts.length !== 2 || parts[0]!.toUpperCase() !== "THIS") {
+      return undefined;
+    }
+    const owner = this.currentFBName;
+    if (owner === undefined) return undefined;
+    const member = parts[1]!;
+    if (this.findMethodDeclaration(owner, member) !== undefined)
+      return undefined;
+    const memberType = this.resolveMemberType(owner, member);
+    if (memberType === undefined) return undefined;
+    const target = this.fbAliasTarget(memberType);
+    if (
+      !this.isFBType(target) &&
+      !this.knownProgramTypes.has(target.toUpperCase())
+    ) {
+      return undefined;
+    }
+    const instance: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: call.sourceSpan,
+      name: "THIS",
+      subscripts: [],
+      fieldAccess: [member],
+      isDereference: false,
+      accessChain: [{ kind: "field", name: member }],
+    };
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: call.sourceSpan,
+      functionName: "THIS",
+      arguments: call.arguments,
+      instance,
+      ...(call.selfCaret === true ? { selfCaret: true as const } : {}),
     };
   }
 
