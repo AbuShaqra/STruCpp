@@ -19963,7 +19963,7 @@ export class TypeChecker {
       fail("a bit of a variable");
       return;
     }
-    if (this.namesProperty(value, scope, true)) return;
+    if (this.hidesGlobalAsOwnProperty(value)) return;
     const constant = this.writeTargetInfo(value, scope);
     if (constant !== undefined) {
       fail(`the constant '${constant.root ? value.name : constant.path}'`);
@@ -19974,14 +19974,6 @@ export class TypeChecker {
     const sym = scope.lookup(value.name);
     if (!sym) {
       if (value.resolvedType?.typeKind === "enum") fail("an enumeration value");
-      return;
-    }
-    if (this.isWriteProtected(sym, value.name)) {
-      fail(
-        (sym as { declaration?: VarDeclaration }).declaration !== undefined
-          ? `the constant '${value.name}'`
-          : "a constant value",
-      );
       return;
     }
     if (sym.kind !== "variable") return;
@@ -20716,12 +20708,25 @@ export class TypeChecker {
     return sym?.kind === "constant" || !this.isEnumValueName(name);
   }
 
-  /**
-   * The constant whose storage `expr` names, as written (`kc`, also for
-   * `karr[1]` or `ks.m`): a VAR CONSTANT, a VAR_GLOBAL or VAR_EXTERNAL
-   * CONSTANT, or a library's constant. Undefined for a variable, and where
-   * a dereference leaves the constant (`kp^`, a REFERENCE TO).
-   */
+  /** The enclosing FB's bare PROPERTY of this name hides a global constant. */
+  private hidesGlobalAsOwnProperty(expr: Expression): boolean {
+    if (expr.kind !== "VariableExpression") return false;
+    const fb = this.currentFBName;
+    if (fb === undefined) return false;
+    if (
+      expr.isDereference ||
+      expr.fieldAccess.length > 0 ||
+      expr.subscripts.length > 0 ||
+      (expr.accessChain?.length ?? 0) > 0
+    ) {
+      return false;
+    }
+    return (
+      this.fbPropertyType(fb, expr.name) !== undefined ||
+      this.libraryFbHasProperty(fb, expr.name)
+    );
+  }
+
   /** The constant a write to `expr` would change, root or member; a PROPERTY is no constant. */
   private writeTargetInfo(
     expr: Expression,
@@ -20729,7 +20734,7 @@ export class TypeChecker {
   ): { path: string; root: boolean } | undefined {
     const e = unparenthesized(expr);
     if (e.kind !== "VariableExpression") return undefined;
-    if (this.namesProperty(e, scope, true)) return undefined;
+    if (this.hidesGlobalAsOwnProperty(e)) return undefined;
     if (
       !this.features.has("program_methods") &&
       scope.lookup(e.name)?.kind === "program"

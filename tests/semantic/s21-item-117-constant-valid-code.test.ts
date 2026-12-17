@@ -59,6 +59,93 @@ PROGRAM MAIN VAR g : G; END_VAR g(); END_PROGRAM
     ).toEqual([]);
   });
 
+  it("accepts VAR_IN_OUT through a reference or pointer in a constant", () => {
+    const inc = `FUNCTION Inc : INT
+VAR_IN_OUT x : INT; END_VAR
+x := x + 1; Inc := x;
+END_FUNCTION
+`;
+    expect(
+      errors(`${inc}VAR_GLOBAL gv : INT; END_VAR
+PROGRAM P
+VAR CONSTANT kp : POINTER TO INT := ADR(gv); END_VAR
+VAR o : INT; END_VAR
+o := Inc(kp^);
+END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errors(`${inc}TYPE S : STRUCT i : INT; END_STRUCT END_TYPE
+TYPE SR : STRUCT rc : REFERENCE TO S; n : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK G
+VAR CONSTANT ks : SR := (n := 1); END_VAR
+VAR o : INT; END_VAR
+o := Inc(ks.rc.i);
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR g : G; END_VAR g(); END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errors(`${inc}PROGRAM P
+VAR z : INT := 0; END_VAR
+VAR CONSTANT kr : REFERENCE TO INT REF= z; END_VAR
+VAR o : INT; END_VAR
+o := Inc(kr);
+END_PROGRAM
+`),
+    ).toEqual([]);
+  });
+
+  it("still refuses a property of a constant instance as a constant", () => {
+    const h = `FUNCTION_BLOCK H
+VAR_INPUT d : INT; END_VAR
+VAR v : INT; END_VAR
+PROPERTY P : INT
+GET P := v; END_GET
+SET v := P; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+`;
+    expect(
+      errors(`${h}PROGRAM MAIN
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR p : POINTER TO INT; r : REFERENCE TO INT; END_VAR
+p := ADR(kh.P);
+r REF= kh.P;
+END_PROGRAM
+`),
+    ).toEqual([
+      "ADR() cannot take the constant 'kh': a write through the address would change it",
+      "REF= cannot be bound to the constant 'kh'",
+    ]);
+    expect(
+      errors(`FUNCTION Inc : INT
+VAR_IN_OUT x : INT; END_VAR
+x := x + 1; Inc := x;
+END_FUNCTION
+${h}PROGRAM MAIN
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR v : INT; END_VAR
+v := Inc(kh.P);
+END_PROGRAM
+`),
+    ).toEqual([
+      "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'kh'",
+    ]);
+    expect(
+      errors(`FUNCTION_BLOCK FO
+VAR_OUTPUT q : INT; END_VAR
+q := 1;
+END_FUNCTION_BLOCK
+${h}PROGRAM MAIN
+VAR CONSTANT kh : H := (d := 1); END_VAR
+VAR f : FO; END_VAR
+f(q => kh.P);
+END_PROGRAM
+`),
+    ).toEqual(["Cannot assign to CONSTANT variable 'kh'"]);
+  });
+
   it("accepts a write through a constant pointer", () => {
     expect(
       errors(`VAR_GLOBAL gv : INT := 0; END_VAR

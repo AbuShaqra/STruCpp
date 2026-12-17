@@ -82,11 +82,22 @@ VAR_GLOBAL LV : INT := 9; END_VAR`,
     expect(lib.errors).toEqual([]);
     const libraries: StlibArchive[] = [lib.archive];
     const r = compile(
-      `PROGRAM Main
+      `FUNCTION_BLOCK FBX
+VAR_EXTERNAL CONSTANT LK : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := LK;
+END_FUNCTION_BLOCK
+FUNCTION Fext : INT
+VAR_EXTERNAL CONSTANT LK : INT; END_VAR
+Fext := LK;
+END_FUNCTION
+PROGRAM Main
 VAR_EXTERNAL CONSTANT LK : INT; END_VAR
 VAR_EXTERNAL LV : INT; END_VAR
 VAR_OUTPUT o : INT; END_VAR
-o := LK + LV;
+VAR f : FBX; END_VAR
+f();
+o := LK + LV + f.o + Fext();
 LV := 2;
 o := o + LV;
 END_PROGRAM
@@ -110,6 +121,6 @@ int main() {
         testName: "s21_117_library_external",
         mainCode: main,
       }).trim(),
-    ).toBe("18");
+    ).toBe("32");
   });
 });
