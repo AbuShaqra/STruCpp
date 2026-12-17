@@ -236,6 +236,13 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
       [
         {
           source: `TYPE LibS : STRUCT y : INT; END_STRUCT END_TYPE
+TYPE LibR : REFERENCE TO LibS; END_TYPE
+TYPE LibRA : LibR; END_TYPE
+FUNCTION_BLOCK LibInner
+PROPERTY Val : INT
+GET Val := 3; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
 FUNCTION FL : INT
 FL := 1;
 END_FUNCTION
@@ -268,6 +275,44 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
     ).toEqual([
       "Cannot access members of type 'LIBS' directly — declare a variable of type 'LIBS' first.",
     ]);
+    // A library alias of REFERENCE TO and a library FB's PROPERTY resolve too
+    const libRef = (type: string): string => `FUNCTION_BLOCK FB
+VAR s : LibR; r : INT; END_VAR
+PROPERTY ${type} : ${type}
+GET ${type} REF= s; END_GET
+END_PROPERTY
+METHOD M : INT
+  r := ${type}.y;
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`;
+    for (const type of ["LibR", "LibRA"]) {
+      const r = compile(libRef(type), {
+        libraries: [lib.archive],
+        headerFileName: "generated.hpp",
+      });
+      expect(r.errors).toEqual([]);
+      expect(r.cppCode).toContain("iec_ref(this->get_" + type.toUpperCase());
+    }
+    const libFb = compile(
+      `FUNCTION_BLOCK FB
+VAR inst : LibInner; r : INT; END_VAR
+PROPERTY LibInner : LibInner
+GET LibInner := inst; END_GET
+END_PROPERTY
+METHOD M : INT
+  r := LibInner.Val;
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`,
+      { libraries: [lib.archive], headerFileName: "generated.hpp" },
+    );
+    expect(libFb.errors).toEqual([]);
+    expect(libFb.cppCode).toContain("this->get_LIBINNER().get_VAL()");
     // A REFERENCE TO property whose target lacks the member is still refused
     expect(
       errorsOf(`TYPE P : STRUCT x : INT; END_STRUCT END_TYPE

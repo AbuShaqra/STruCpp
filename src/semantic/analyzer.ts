@@ -9454,9 +9454,9 @@ export class SemanticAnalyzer {
         return false;
       }
       const upper = name.toUpperCase();
-      const def: TypeDefinition | undefined = ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def: TypeDefinition | undefined =
+        ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
       if (def?.kind === "StructDefinition") {
         return def.fields.some((f) =>
           f.names.some((n) => n.toUpperCase() === fu),
@@ -9496,13 +9496,19 @@ export class SemanticAnalyzer {
             }
             if (
               fbSym !== undefined &&
-              [
-                ...fbSym.inputs,
-                ...fbSym.outputs,
-                ...fbSym.inouts,
-                ...fbSym.locals,
-                ...(fbSym.temps ?? []),
-              ].some((v) => v.name.toUpperCase() === fu)
+              (fbSym.declaration.properties.some(
+                (p) => p.name.toUpperCase() === fu,
+              ) ||
+                fbSym.declaration.methods.some(
+                  (m) => m.name.toUpperCase() === fu,
+                ) ||
+                [
+                  ...fbSym.inputs,
+                  ...fbSym.outputs,
+                  ...fbSym.inouts,
+                  ...fbSym.locals,
+                  ...(fbSym.temps ?? []),
+                ].some((v) => v.name.toUpperCase() === fu))
             ) {
               return true;
             }
