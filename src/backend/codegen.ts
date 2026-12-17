@@ -18046,7 +18046,24 @@ export class CodeGenerator {
    * Check if a type name refers to a known interface type.
    */
   private isInterfaceType(typeName: string): boolean {
-    return this.knownInterfaceTypes.has(typeName.toUpperCase());
+    let upper = typeName.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      if (this.knownInterfaceTypes.has(upper)) return true;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (
+        def?.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return false;
+      }
+      const next = def.name.toUpperCase();
+      if (next === upper) return false;
+      upper = next;
+    }
+    return false;
   }
 
   /**
@@ -18756,13 +18773,16 @@ export class CodeGenerator {
         base === undefined
           ? undefined
           : resolveAccessType(base, instance, this.accessLookup);
-      return target !== undefined &&
-        (target.referenceKind === undefined ||
-          target.referenceKind === "none") &&
-        target.arrayDimensions === undefined &&
-        this.isFBType(target.name)
-        ? target.name
-        : undefined;
+      if (
+        target === undefined ||
+        (target.referenceKind !== undefined &&
+          target.referenceKind !== "none") ||
+        target.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      const targetName = this.fbAliasTarget(target.name);
+      return this.isFBType(targetName) ? targetName : undefined;
     }
     // `units[0](…)` on a file-level global array (not shadowed here)
     const globalArray = isElementCall
@@ -18806,13 +18826,11 @@ export class CodeGenerator {
       const def = this.ast.types.find(
         (t) => t.name.toUpperCase() === upper,
       )?.definition;
-      if (
-        def?.kind !== "TypeReference" ||
-        def.arrayDimensions !== undefined ||
-        (def.referenceKind ?? "none") !== "none"
-      ) {
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
         return name;
       }
+      const kind = def.referenceKind ?? "none";
+      if (kind !== "none" && kind !== "reference_to") return name;
       current = def.name;
     }
     return name;
