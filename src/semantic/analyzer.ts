@@ -67,8 +67,8 @@ import { testAnyInputErrors } from "./test-any-inputs.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
 import {
-  constantMemberPath,
   constantReboundAt,
+  constantWriteTarget,
   fbInstanceAt,
   isConstantSymbol,
   isEnumValueNameIn,
@@ -4466,6 +4466,16 @@ export class SemanticAnalyzer {
   ): void {
     const constant = (name: string): boolean => {
       if (results.includes(name.toUpperCase())) return false;
+      // A PROPERTY of the enclosing block hides a global of the name
+      if (fbName !== undefined) {
+        const fb = this.symbolTables.lookupFunctionBlock(fbName);
+        if (
+          fb !== undefined &&
+          this.symbolTables.propertyInChain(fb, name) !== undefined
+        ) {
+          return false;
+        }
+      }
       const sym = scope.lookupStorage(name);
       if (!isConstantSymbol(sym)) return false;
       // A library constant named like an enumeration value is reported as ambiguous
@@ -4490,18 +4500,21 @@ export class SemanticAnalyzer {
       if (stmt.kind === "AssignmentStatement") {
         const target = stmt.target;
         if (target.kind === "VariableExpression") {
-          if (constant(target.name)) {
-            report(target.name, stmt.sourceSpan);
-          } else if (scope.lookup(target.name)?.kind !== "program") {
-            // `m.k`, `THIS^.kb`, `SUPER^.kb` (`Main.k` is refused with the PROGRAM's reach)
-            const member = constantMemberPath(
-              target,
-              scope,
-              this.symbolTables,
-              fbName,
-              this.constantCheckInternals,
-            );
-            if (member !== undefined) report(member, stmt.sourceSpan);
+          // `m.k`, `THIS^.kb`, `SUPER^.kb` (`Main.k` is refused with the PROGRAM's reach)
+          const info = constantWriteTarget(
+            target,
+            scope,
+            this.symbolTables,
+            fbName,
+            this.constantCheckInternals,
+          );
+          if (info?.root === true) {
+            if (constant(target.name)) report(target.name, stmt.sourceSpan);
+          } else if (
+            info !== undefined &&
+            scope.lookup(target.name)?.kind !== "program"
+          ) {
+            report(info.path, stmt.sourceSpan);
           }
         }
       }

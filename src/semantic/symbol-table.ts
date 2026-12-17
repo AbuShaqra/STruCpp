@@ -1316,8 +1316,10 @@ function walkConstantPath(
       tables.isFBScope(container!);
     path += `.${spelled}`;
     const declared = (member.declaration as VarDeclaration | undefined)?.type;
-    if (declared?.referenceKind === "reference_to") {
-      // A REFERENCE TO member leaves the constant, as a dereference does
+    // A VAR_IN_OUT is bound to the caller's storage: it leaves the constant
+    // as a REFERENCE TO member does, reaching what the call bound it to
+    const inOut = member.kind === "variable" && member.isInOut === true;
+    if (declared?.referenceKind === "reference_to" || inOut) {
       reference = last;
       if (rebind && last) {
         if (constant === undefined && isConstantSymbol(member) && !input) {
@@ -1331,7 +1333,8 @@ function walkConstantPath(
     }
     viaPointer =
       declared?.referenceKind === "pointer_to" ||
-      declared?.referenceKind === "reference_to";
+      declared?.referenceKind === "reference_to" ||
+      inOut;
     at = containerOf(declared);
     ownInstance = false;
   }
@@ -1347,6 +1350,31 @@ export function constantMemberPath(
   internals = false,
 ): string | undefined {
   return constantMemberAt(expr, scope, tables, ownFb, internals)?.path;
+}
+
+/** The constant a write to `expr` would change, root or member; undefined where a dereference, VAR_IN_OUT or REFERENCE TO leaves it. */
+export function constantWriteTarget(
+  expr: Expression,
+  scope: Scope,
+  tables: SymbolTables,
+  ownFb: string | undefined,
+  internals = false,
+): { path: string; root: boolean } | undefined {
+  const walked = walkConstantPath(
+    expr,
+    scope,
+    tables,
+    ownFb,
+    internals,
+    false,
+    {
+      followPublic: true,
+    },
+  );
+  const constant = walked?.constant;
+  return constant === undefined
+    ? undefined
+    : { path: constant.path, root: constant.root };
 }
 
 /** `sym`'s name as its declaration spells it, else `fallback`. */

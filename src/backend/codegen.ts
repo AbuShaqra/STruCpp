@@ -4510,6 +4510,7 @@ export class CodeGenerator {
     fb: Pick<CompilationUnit["functionBlocks"][0], "varBlocks">,
   ): Array<{ name: string; typeName: string; cppType: string }> {
     const fileScopeGlobals = this.fileScopeGlobalNames();
+    const libraryGlobals = this.libraryGlobalNames;
     const externals: Array<{
       name: string;
       typeName: string;
@@ -4520,7 +4521,11 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         const cppType = this.mapTypeRefToCpp(decl.type);
         for (const name of decl.names) {
-          if (fileScopeGlobals.has(name.toUpperCase())) continue;
+          const upper = name.toUpperCase();
+          // A file-scope or library global is reached by name, as in a PROGRAM
+          if (fileScopeGlobals.has(upper) || libraryGlobals.has(upper)) {
+            continue;
+          }
           externals.push({ name, typeName: decl.type.name, cppType });
         }
       }
