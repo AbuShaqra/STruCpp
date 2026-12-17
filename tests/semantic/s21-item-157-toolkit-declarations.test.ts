@@ -101,9 +101,70 @@ END_PROGRAM
 `;
     const r = compile(source("UINT"), { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("static_cast<UINT_t>(E_RUN_STATE::NRUN)");
+    expect(r.cppCode).toContain(
+      "static_cast<UINT_t>(static_cast<E_RUN_STATE>(E_RUN_STATE::NRUN))",
+    );
     expect(errorsOf(source("DINT"))).toEqual([
       "Cannot assign E_Run_State to DINT",
+    ]);
+    // Refused under the IEC profile and --strict
+    expect(
+      compile(source("UINT"), { dialect: "iec-3" }).errors.map(
+        (e) => e.message,
+      ),
+    ).toContain("Cannot assign E_Run_State to UINT");
+    expect(
+      compile(source("UINT"), { strict: true }).errors.map((e) => e.message),
+    ).toEqual(["Cannot assign E_Run_State to UINT"]);
+    // An enum variable or array element casts through the enum class
+    const vars = compile(
+      `TYPE E : UINT (a := 0, b := 1); END_TYPE
+PROGRAM Main
+VAR u : UINT; v : E; arr : ARRAY[0..1] OF E; END_VAR
+v := E.b;
+u := v;
+u := arr[0];
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(vars.errors).toEqual([]);
+    expect(vars.cppCode).toContain("static_cast<UINT_t>(static_cast<E>(V))");
+  });
+
+  it("still refuses a METHOD or property named like a STRUCT type", () => {
+    expect(
+      errorsOf(`TYPE M : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+METHOD M
+  M.x := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+f();
+END_PROGRAM
+`),
+    ).toEqual([
+      "Cannot access members of type 'M' directly — declare a variable of type 'M' first.",
+    ]);
+    expect(
+      errorsOf(`TYPE P : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+PROPERTY P : BOOL
+GET
+  P.x := 1;
+  P := TRUE;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; END_VAR
+f();
+END_PROGRAM
+`),
+    ).toEqual([
+      "Cannot access members of type 'P' directly — declare a variable of type 'P' first.",
     ]);
   });
 

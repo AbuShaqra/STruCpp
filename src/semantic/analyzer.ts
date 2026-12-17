@@ -9345,8 +9345,8 @@ export class SemanticAnalyzer {
       return;
     }
 
-    // A PROPERTY or member of the enclosing block hides a type of its name
-    if (this.isContextName(expr.name.toUpperCase(), ctx)) return;
+    // A PROPERTY of the enclosing block hides a type of its name
+    if (this.isFbProperty(expr.name.toUpperCase(), ctx)) return;
 
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";
@@ -9429,6 +9429,42 @@ export class SemanticAnalyzer {
       }
       sym = this.symbolTables.lookupFunctionBlockBase(sym);
     }
+  }
+
+  /** True when `upper` names a REFERENCE TO PROPERTY of the enclosing FB or of a base. */
+  private isFbProperty(upper: string, ctx: UndeclaredVarContext): boolean {
+    if (ctx.fbName === undefined) return false;
+    const found = this.symbolTables.globalScope.lookup(ctx.fbName);
+    if (found?.kind !== "functionBlock") return false;
+    const isReference = (type: TypeReference): boolean => {
+      let cur: TypeReference | undefined = type;
+      for (let depth = 0; depth < 16 && cur !== undefined; depth++) {
+        const kind = cur.referenceKind ?? "none";
+        if (kind === "reference_to") return true;
+        if (kind !== "none" || cur.arrayDimensions !== undefined) return false;
+        const def = this.undeclaredUnit?.types.find(
+          (t: TypeDeclaration) =>
+            t.name.toUpperCase() === cur!.name.toUpperCase(),
+        )?.definition;
+        if (def?.kind !== "TypeReference") return false;
+        cur = def;
+      }
+      return false;
+    };
+    let sym: FunctionBlockSymbol | undefined = found;
+    const seen = new Set<FunctionBlockSymbol>();
+    while (sym !== undefined && !seen.has(sym)) {
+      seen.add(sym);
+      if (
+        sym.declaration.properties.some(
+          (p) => p.name.toUpperCase() === upper && isReference(p.type),
+        )
+      ) {
+        return true;
+      }
+      sym = this.symbolTables.lookupFunctionBlockBase(sym);
+    }
+    return false;
   }
 
   /**

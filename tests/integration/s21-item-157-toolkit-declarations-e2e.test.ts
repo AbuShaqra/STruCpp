@@ -27,6 +27,7 @@ VAR
   stState : ST_AXIS_FLAGS;
   stGo : ST_SENSOR_FRAME;
   d : ST_AXIS_OUT;
+  v : E_Run_State;
 END_VAR
 PROPERTY ST_AXIS_FLAGS : REFERENCE TO ST_AXIS_FLAGS
 GET
@@ -45,6 +46,8 @@ END_PROPERTY
 METHOD M_Run : UINT
   ST_AXIS_FLAGS.x := 5;
   d.wState := E_Run_State.nRun;
+  v := E_Run_State.nRun;
+  d.wState := v;
   ST_AXIS_OUT.x := 3;
   M_Run := d.wState + UINT#4;
 END_METHOD

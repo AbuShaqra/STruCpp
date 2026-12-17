@@ -18011,9 +18011,15 @@ export class TypeChecker {
       }
     }
 
-    // An enumeration value stored in its own base elementary type (TwinCAT):
-    // C++ casts the enum class to that base
-    if (valueType.typeKind === "enum" && targetType.typeKind === "elementary") {
+    // An enumeration value stored in its own base elementary type: a
+    // TwinCAT/CODESYS relaxation, refused under iec-3 and --strict; C++ casts
+    // the enum class to that base
+    if (
+      !this.strict &&
+      !this.inOutErrors &&
+      valueType.typeKind === "enum" &&
+      targetType.typeKind === "elementary"
+    ) {
       const upper = typeNameUtil(valueType).toUpperCase();
       const def =
         this.ast?.types.find((t) => t.name.toUpperCase() === upper)
@@ -18031,6 +18037,7 @@ export class TypeChecker {
           )
       ) {
         value.enumBaseCast = base.toUpperCase();
+        value.enumBaseFrom = upper;
         return;
       }
     }
