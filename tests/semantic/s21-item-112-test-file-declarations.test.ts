@@ -7,7 +7,7 @@
  * a variable of an INTERFACE alias type ("abstract type").
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 import { parseTestFile } from "../../src/testing/test-parser.js";
 import {
   buildPOUInfoFromAST,
@@ -72,5 +72,83 @@ END_TEST
     expect(main).toContain("P = &(F);");
     expect(main).toContain("IEC_ITF<IA> IA_;");
     expect(main).not.toContain("IA IA_;");
+  });
+
+  it("handles interface aliases in SIZEOF, hidden interface methods and library aliases", () => {
+    const sizeofAlias = compile(
+      `INTERFACE I
+METHOD M : DINT
+END_METHOD
+END_INTERFACE
+TYPE IA : I; END_TYPE
+PROGRAM Main
+VAR n : DINT; END_VAR
+n := SIZEOF(IA);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(sizeofAlias.errors).toEqual([]);
+    expect(sizeofAlias.cppCode).toContain("IEC_ITF<class ::strucpp::I>");
+    const hidden = compile(
+      `INTERFACE I0
+METHOD X : INT
+END_METHOD
+END_INTERFACE
+INTERFACE X EXTENDS I0
+END_INTERFACE
+TYPE XA : X; END_TYPE
+TYPE XA2 : XA; END_TYPE
+FUNCTION_BLOCK FImp IMPLEMENTS X
+METHOD X : INT
+X := 3;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR xa : XA2; i : X; f : FImp; n : INT; END_VAR
+f();
+i := f;
+xa := i;
+n := xa.X();
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(hidden.errors).toEqual([]);
+    expect(hidden.cppCode).toContain("static_cast<I0&>(itf_ref(XA)).X()");
+    const lib = compileStlib(
+      [
+        {
+          source: `INTERFACE I_Base
+METHOD Get : INT
+END_METHOD
+END_INTERFACE
+TYPE LI : I_Base; END_TYPE
+FUNCTION_BLOCK LFB
+VAR_INPUT v : INT; END_VAR
+VAR_OUTPUT o : INT; END_VAR
+o := v;
+END_FUNCTION_BLOCK
+TYPE L_FBA : LFB; END_TYPE
+`,
+          fileName: "l.st",
+        },
+      ],
+      { name: "libx", version: "1.0.0", namespace: "libx" },
+    );
+    expect(lib.errors).toEqual([]);
+    const libUser = compile(
+      `TYPE IA : LI; END_TYPE
+TYPE UA : L_FBA; END_TYPE
+PROGRAM Main
+VAR ia : IA; a : UA; END_VAR
+a(3);
+END_PROGRAM
+`,
+      { libraries: [lib.archive], headerFileName: "generated.hpp" },
+    );
+    expect(libUser.errors).toEqual([]);
+    expect(libUser.headerCode).toContain("IEC_ITF<IA> IA_");
+    expect(libUser.cppCode).toContain("A.V = 3;");
   });
 });

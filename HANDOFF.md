@@ -26,9 +26,13 @@ This file is the summary; that file is the detail.
     alias variable is declared `IEC_ITF<Alias>` (in sources too); `fbAliasTarget` follows an alias of `REFERENCE TO`
     so a call through `ra : R_FB_A` (`TYPE R_FB_A : R_FB`, `TYPE R_FB : REFERENCE TO FB`) is an FB invocation, and
     `getFBInvocationType`'s pointer/member/element branch applies `fbAliasTarget` to the resolved FB alias type
-    (`p^(3)` on `POINTER TO FBA`). Tests: 1 semantic in
+    (`p^(3)` on `POINTER TO FBA`). Interface aliases also resolve for `SIZEOF(IA)` (the actual interface class,
+    not the alias, in `IEC_ITF<class ...>`) and for hidden interface methods (`static_cast<Base&>(itf_ref(x))`);
+    alias chains through library TYPE aliases follow `libraryAliasBases`/symbol tables. Tests: 2 semantic in
     `tests/semantic/s21-item-112-test-file-declarations.test.ts`, 1 g++ e2e in
-    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`.
+    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`. Left (pre-existing): the source type
+    checker refuses `ia := f` on an interface alias variable ("Cannot assign FImp to IA"; direct interface
+    accepted), and a TYPE alias of `POINTER TO FBA` does not route `p^(...)` as an FB call.
   - **Item 111 merged (#481, `226392dc`): test-file calls that fail g++.** In a `--test` file: an FB held in a
     STRUCT (positional, nested, through `REFERENCE TO ST`) was not marked an FB call; fixed in
     `memberInstanceCall`/`testFbMemberCall` and `setScopeFromVarTypes` fills `currentScopeVarRefKinds` while test

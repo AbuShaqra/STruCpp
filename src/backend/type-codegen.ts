@@ -97,6 +97,8 @@ export interface TypeCodeGenOptions {
     | undefined;
   /** Whether a type name is an INTERFACE: a field or element of one holds a reference (`IEC_ITF`). */
   isInterfaceType?: ((typeName: string) => boolean) | undefined;
+  /** The INTERFACE class a type alias (chain) resolves to, for SIZEOF's `class` spelling. */
+  interfaceClassOf?: ((typeName: string) => string | undefined) | undefined;
   /** Upper-cased names of library enumerations: a field of one gets its `IEC_` wrapper. */
   libraryEnumNames?: ReadonlySet<string> | undefined;
   /** Whether a type name this unit does not declare is a library subrange, held as its raw number. */
@@ -1080,9 +1082,13 @@ export class TypeCodeGenerator {
             arg.namesType === true
           ) {
             const declared = this.typesByName.get(arg.name.toUpperCase());
-            return sizeOfTypeCpp(
+            const itfClass =
               this.options.isInterfaceType?.(arg.name) === true
-                ? `IEC_ITF<${arg.name}>`
+                ? (this.options.interfaceClassOf?.(arg.name) ?? arg.name)
+                : undefined;
+            return sizeOfTypeCpp(
+              itfClass !== undefined
+                ? `IEC_ITF<${itfClass}>`
                 : this.mapTypeToCpp(arg.name),
               declared?.definition.kind === "StructDefinition"
                 ? "struct"
