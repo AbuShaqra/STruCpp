@@ -10881,6 +10881,14 @@ export class SemanticAnalyzer {
       for (const decl of block.declarations) {
         this.refuseElementVla(decl, types);
         this.validateSingleTypeReference(decl.type, context);
+        if (block.isConstant && decl.initialValue === undefined) {
+          this.addError(
+            `CONSTANT variable '${decl.names.join(", ")}' must have an initializer`,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
+        }
       }
     }
   }
@@ -10894,17 +10902,25 @@ export class SemanticAnalyzer {
       for (const decl of block.declarations) {
         for (const varName of decl.names) {
           try {
-            scope.define({
-              name: varName,
-              kind: "variable",
-              declaration: decl,
-              isInput: false,
-              isOutput: false,
-              isInOut: false,
-              isExternal: false,
-              isGlobal: false,
-              isRetain: false,
-            });
+            if (block.isConstant) {
+              scope.define({
+                name: varName,
+                kind: "constant",
+                declaration: decl,
+              });
+            } else {
+              scope.define({
+                name: varName,
+                kind: "variable",
+                declaration: decl,
+                isInput: false,
+                isOutput: false,
+                isInOut: false,
+                isExternal: false,
+                isGlobal: false,
+                isRetain: false,
+              });
+            }
           } catch {
             // Ignore duplicates within test blocks
           }
