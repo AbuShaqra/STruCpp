@@ -272,6 +272,11 @@ export class TypeCodeGenerator {
       this.bitInitFieldType(fieldName, owner),
     arrayElementTypeName: (typeName: string | undefined) =>
       this.bitInitElementType(typeName),
+    typeCppName: (typeName: string): string | undefined =>
+      this.typesByName.get(typeName.toUpperCase())?.definition.kind ===
+      "StructDefinition"
+        ? typeName
+        : undefined,
   };
   /** Every type of the unit by upper-case name, for BIT members in initializers. */
   private typesByName: Map<string, TypeDeclaration> = new Map();

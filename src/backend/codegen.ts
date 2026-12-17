@@ -21406,6 +21406,13 @@ export class CodeGenerator {
         typeName !== undefined && typeName !== "" && this.ast
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
+      typeCppName: (typeName: string): string | undefined => {
+        const upper = typeName.toUpperCase();
+        const def = this.ast?.types.find(
+          (t) => t.name.toUpperCase() === upper,
+        )?.definition;
+        return def?.kind === "StructDefinition" ? typeName : undefined;
+      },
       emitBindTarget: (operand: Expression): string =>
         this.pointeeOfWrapper(operand)
           ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`

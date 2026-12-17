@@ -48,6 +48,8 @@ export interface StructInitEmitter {
   ): string | undefined;
   /** ST element type of the array type `typeName`, when resolvable. */
   arrayElementTypeName(typeName: string | undefined): string | undefined;
+  /** C++ type of a composite ST type `typeName` whose element type is not directly known. */
+  typeCppName?(typeName: string): string | undefined;
   /** The variable `REF(x)` binds a reference to (`REF(p^)`: what p points to); absent, emitValue. */
   emitBindTarget?(operand: Expression): string;
   /** True when `fieldName` of `ownerTypeName` is a REFERENCE TO; absent, none is. */
@@ -110,12 +112,16 @@ export function generateInitializerValue(
     // `typename typename …::element_type::element_type`, which is not even valid
     // C++.
     const rows = isArrayLiteralOf(value) && value.elementsAreArrays !== true;
-    const elementCppType = rows
-      ? cppTypeExpr
-      : arrayElementCppType(cppTypeExpr);
     const elementStType = rows
       ? stTypeName
       : emitter.arrayElementTypeName(stTypeName);
+    const leafCppType =
+      rows || elementStType === undefined
+        ? undefined
+        : emitter.typeCppName?.(elementStType);
+    const elementCppType = rows
+      ? cppTypeExpr
+      : (leafCppType ?? arrayElementCppType(cppTypeExpr));
     const elements = value.elements.map((element) =>
       generateInitializerValue(
         element,

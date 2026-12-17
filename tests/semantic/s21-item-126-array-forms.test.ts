@@ -65,6 +65,15 @@ END_PROGRAM
     ).toEqual([]);
   });
 
+  it("refuses a scalar STRUCT field default naming an ARRAY constant", () => {
+    expect(
+      errors(`VAR_GLOBAL CONSTANT CA : ARRAY[0..0] OF INT := [5]; END_VAR
+TYPE S : STRUCT x : INT := CA; END_STRUCT END_TYPE
+PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
+`),
+    ).toEqual(["Cannot assign an array to a single value"]);
+  });
+
   it("checks the index count of an ARRAY STRUCT field", () => {
     expect(
       errors(`TYPE S : STRUCT a : ARRAY[0..1] OF INT; END_STRUCT END_TYPE

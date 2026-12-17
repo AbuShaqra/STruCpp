@@ -22,7 +22,7 @@ import type {
   LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
-import { ELEMENTARY_TYPES } from "./type-utils.js";
+import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -334,6 +334,19 @@ function aliasBaseOf(unit: CompilationUnit, name: string): string {
   return upper;
 }
 
+/** Whether a STRUCT field's declared type is an ARRAY (inline, named or library alias). */
+function fieldIsArray(
+  type: CompilationUnit["types"][number]["definition"] extends never
+    ? never
+    : Parameters<typeof resolveArrayShape>[0],
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): boolean {
+  if (resolveArrayShape(type, unit) !== undefined) return true;
+  const lib = libraryTypes.get(type.name.toUpperCase());
+  return lib?.arrayDimensions !== undefined;
+}
+
 /**
  * Fold the global constants in the field defaults of every STRUCT of `unit`.
  * Mutates `unit`. Returns one error per global variable a default names.
@@ -417,6 +430,23 @@ export function foldStructFieldDefaults(
       }
       const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
       field.initialValue = folder.fold(field.initialValue, name);
+      let folded: Expression = field.initialValue;
+      while (folded.kind === "ParenthesizedExpression") {
+        folded = folded.expression;
+      }
+      if (
+        folded.kind === "ArrayLiteralExpression" &&
+        !fieldIsArray(field.type, unit, libraryTypes)
+      ) {
+        const span = field.initialValue.sourceSpan;
+        errors.push({
+          message: "Cannot assign an array to a single value",
+          line: span.startLine,
+          column: span.startCol,
+          severity: "error",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+      }
       // NOT of an untyped constant takes the element's bit string type
       const element = aliasBaseOf(
         unit,
