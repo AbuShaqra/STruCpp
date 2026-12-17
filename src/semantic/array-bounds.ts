@@ -186,6 +186,8 @@ interface LocalLevel {
   decls: Declared;
   /** Names this level declares VAR_EXTERNAL CONSTANT: their declaration is a global's. */
   externals?: ReadonlySet<string>;
+  /** Names this level declares a variable (VAR_EXTERNAL included). */
+  variables?: ReadonlySet<string>;
   /** The level of a library FUNCTION_BLOCK. */
   library?: true;
 }
@@ -350,10 +352,16 @@ class BoundResolver {
     keep: ReadonlySet<string> = new Set(),
     decls: Declared = new Map(),
     externals?: Set<string>,
+    variables?: Set<string>,
   ): void {
     for (const block of blocks) {
       const external = block.blockType === "VAR_EXTERNAL";
-      if (external && !block.isConstant) continue;
+      if (external && !block.isConstant) {
+        for (const decl of block.declarations) {
+          for (const name of decl.names) variables?.add(name.toUpperCase());
+        }
+        continue;
+      }
       for (const decl of block.declarations) {
         for (const name of decl.names) {
           const upper = name.toUpperCase();
@@ -369,6 +377,7 @@ class BoundResolver {
           } else if (!keep.has(upper)) {
             into.set(upper, VARIABLE);
             decls.set(upper, VARIABLE);
+            variables?.add(upper);
           }
         }
       }
@@ -418,10 +427,12 @@ class BoundResolver {
         };
       }
       const externals = new Set<string>();
+      const variables = new Set<string>();
       const local: LocalLevel = {
         constants: new Map(),
         decls: new Map(),
         externals,
+        variables,
       };
       this.addConstants(
         level.blocks,
@@ -429,6 +440,7 @@ class BoundResolver {
         new Set(),
         local.decls,
         externals,
+        variables,
       );
       return local;
     });
@@ -438,6 +450,27 @@ class BoundResolver {
   namesLocal(name: string): boolean {
     const upper = name.toUpperCase();
     return this.locals.some((level) => level.constants.has(upper));
+  }
+
+  /** Whether a variable of `name` is declared in the levels `enter` set, VAR_EXTERNAL included. */
+  namesLocalVariable(name: string): boolean {
+    const upper = name.toUpperCase();
+    return this.locals.some((level) => level.variables?.has(upper) === true);
+  }
+
+  /** Whether `name` is a caller-supplied constant. */
+  namesSupplied(name: string): boolean {
+    return this.suppliedNames.has(name.toUpperCase());
+  }
+
+  /** Whether a library declares a global constant `name`. */
+  namesLibraryConstant(name: string): boolean {
+    return this.library.has(name.toUpperCase());
+  }
+
+  /** Whether `name` is a bare value of an enumeration of the sources. */
+  namesEnumValue(name: string): boolean {
+    return this.bareMembers.has(name.toUpperCase());
   }
 
   /** Whether a variable of `name` is in scope (a local or a file-level global), hiding constants. */
@@ -1086,6 +1119,7 @@ export function resolveArrayBounds(
       // C++ of no declared name is (a supplied constant's is)
       if (
         resolver.namesLocal(name) ||
+        resolver.namesLocalVariable(name) ||
         (resolver.namesSourceGlobal(name) &&
           options.libraryConstantNames?.has(name.toUpperCase()) !== true)
       ) {
@@ -1113,6 +1147,29 @@ export function resolveArrayBounds(
             }`,
           ),
         );
+      }
+      // In a POU only a supplied or library C++ constant can stand as a
+      // template argument by its name.
+      if (
+        !globalScope &&
+        !resolver.namesSupplied(name) &&
+        !resolver.namesLibraryConstant(name) &&
+        options.libraryConstantNames?.has(name.toUpperCase()) !== true
+      ) {
+        const config = configurationOf(name);
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) must be an integer constant whose value is known here: ${
+              resolver.namesEnumValue(name)
+                ? `'${name}' is an enumeration value`
+                : config !== undefined
+                  ? `'${name}' is a constant of CONFIGURATION '${config}', which a POU names only through VAR_EXTERNAL CONSTANT`
+                  : `'${name}' is not declared`
+            }`,
+          ),
+        );
+        return 1;
       }
       return name;
     };

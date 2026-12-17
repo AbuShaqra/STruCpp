@@ -4659,6 +4659,18 @@ export class SemanticAnalyzer {
     const topLevel = new Set(
       [...counts].filter(([, count]) => count === 1).map(([name]) => name),
     );
+    // A top-level declaration's C++ name: a CONFIGURATION global of the same
+    // name is another declaration of it (a FUNCTION or a TYPE alias fails g++).
+    const declared = new Map<string, string>();
+    const claim = (name: string, noun: string): void => {
+      const upper = name.toUpperCase();
+      if (!declared.has(upper)) declared.set(upper, noun);
+    };
+    for (const fn of ast.functions) claim(fn.name, "a FUNCTION");
+    for (const fb of ast.functionBlocks) claim(fb.name, "a FUNCTION_BLOCK");
+    for (const prog of ast.programs) claim(prog.name, "a PROGRAM");
+    for (const iface of ast.interfaces) claim(iface.name, "an INTERFACE");
+    for (const type of ast.types) claim(type.name, "a TYPE");
     // A global another CONFIGURATION declares: by upper-case name, its configuration.
     const configOf = new Map<string, string>();
     for (const config of ast.configurations) {
@@ -4676,13 +4688,23 @@ export class SemanticAnalyzer {
               );
             }
             configOf.set(upper, other ?? config.name.toUpperCase());
-            if (!topLevel.has(upper)) continue;
-            this.addError(
-              `Global '${name.toUpperCase()}' of CONFIGURATION ${config.name.toUpperCase()} is also declared in a top-level VAR_GLOBAL; rename one of them`,
-              decl.sourceSpan.startLine,
-              decl.sourceSpan.startCol,
-              decl.sourceSpan.file,
-            );
+            if (topLevel.has(upper)) {
+              this.addError(
+                `Global '${name.toUpperCase()}' of CONFIGURATION ${config.name.toUpperCase()} is also declared in a top-level VAR_GLOBAL; rename one of them`,
+                decl.sourceSpan.startLine,
+                decl.sourceSpan.startCol,
+                decl.sourceSpan.file,
+              );
+            }
+            const conflict = declared.get(upper);
+            if (conflict !== undefined) {
+              this.addError(
+                `Global '${name}' of CONFIGURATION ${config.name.toUpperCase()} is also declared as ${conflict}; rename one of them`,
+                decl.sourceSpan.startLine,
+                decl.sourceSpan.startCol,
+                decl.sourceSpan.file,
+              );
+            }
           }
         }
       }

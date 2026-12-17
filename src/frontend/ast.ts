@@ -53,6 +53,11 @@ export interface TypedNode extends ASTNode {
   enumBaseCast?: string;
   /** The enumeration's C++ type name, for the cast through it. */
   enumBaseFrom?: string;
+  /**
+   * Set by the type checker on a CASE label naming a constant: its C++ name
+   * is an IECVar, not a constant expression, so codegen compares the selector.
+   */
+  caseCompare?: true;
 }
 
 // =============================================================================
