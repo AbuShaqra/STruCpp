@@ -298,6 +298,45 @@ TEST variables their type default and completes their lists. Its review found th
     both change a global (g++'s order); a library global whose initial value calls a METHOD of another global of that library
     ("'GK' was not declared"); an input typed with an alias of an INTERFACE, a REFERENCE TO property or a block result given to an INTERFACE input, and
     2-D ARRAY literals as arguments (g++).
+  - **New S21 items 145+ (follow-ups of items 108, 109, 110 and 115; user 2026-12-17; to copy into the toolkit's
+    docs/fork-followups.md after 144):**
+    145. **A REFERENCE TO warning is unit-wide (follow-up of item 109).** `unitBindsSharedGlobals` is per unit, so a
+         local reference bound only to a local variable is warned when another reference of the unit binds a shared
+         global; track which references can actually bind a shared global.
+    146. **ANY and member checks refuse alias reference types (follow-up of item 109).** `FW(rg)` with `rg` of a
+         TYPE alias of REFERENCE TO is refused ("an ANY input takes an elementary value here",
+         `type-checker.ts:9209`) and `FW(s.r.x)` through an alias reference member fails with "the type of 's' is
+         not known here"; resolve aliases in the checker.
+    147. **A property through a reference to a TYPE alias is not resolved (follow-up of item 109).**
+         `r : REFERENCE TO FBX` / `RFB` emits `iec_ref(...).P` instead of `.get_P()` (`resolvePropertyName` does
+         not follow aliases) and fails g++.
+    148. **A source name shadows a library enumeration's type in codegen (follow-up of item 108).** A source global
+         or PROGRAM named like the library enumeration's type still emits `EA::LA` against the shadowed type name
+         (pre-existing codegen decision).
+    149. **Method-call arguments are not threaded through the shared binding (follow-up of item 110).**
+         `f.M(q := TRUE, s)` is bound by name in codegen while the checker still uses the positional index.
+    150. **A store into a VAR_OUTPUT is accepted (follow-up of item 110).** `o := 5` on a VAR_OUTPUT passes
+         analysis and emits invalid C++; refuse it.
+    151. **FB positional arguments ignore a named argument's claim (follow-up of item 110).** An FB invocation's
+         positional arguments use the raw positional index and do not skip a slot a named argument claimed
+         (`codegen.ts:19040`, checker `fbPositionalParameters`): `b(a := 1, x)` assigns `a` twice and leaves an ANY
+         input unbound; `b(1)` silently omits the ANY input.
+    152. **A points-to analysis for getter return values (follow-up of item 115).** Item 115 treats a getter value as
+         possibly inside the constant, so writes, `ADR`, calls and `REF=` through a property returning an external
+         pointer are refused conservatively (user decision 2026-12-16); add points-to to accept those.
+    153. **Constant members behind properties: declared-pointee and getter gaps (follow-up of item 115).** A
+         property whose declared pointee is an alias, a further pointer level, ARRAY or STRUCT is followed through
+         the GET's value only; a getter value `t REF= s; PK := ADR(t)` is unresolved; a `gb.m REF= gi` rebinding a
+         constant instance's REF_TO member is not reported (`constantReboundAt` accepts only a source REFERENCE TO).
+    154. **Library blocks and interfaces in constant paths (follow-up of item 115).** A property returning a
+         POINTER TO a library FB, a direct `p^.lk` on a POINTER TO LB (no scope to walk), and an interface property
+         prototype through an interface variable are not followed (pre-existing).
+    155. **A reference member behind a property (follow-up of item 115).** `gb.PK^.r.m()` is refused conservatively
+         because codegen lacks the reference deref there (`.M()` on `IEC_REFERENCE_TO`); accepting it needs codegen
+         first.
+    156. **Getter expansion limits (follow-up of item 115).** An assignment nested deeper than 8 conditionals is not
+         merged into a getter's values, and a chain of N two-valued getters costs 2^N expansions (2 s at N=16); add
+         a may-set cap.
   - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
     library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
     the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`
