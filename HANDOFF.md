@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 127 (#493), before it item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 128 (#494), before it item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -20,7 +20,7 @@ This file is the summary; that file is the detail.
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 128 is next.
+  Item 129 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -29,7 +29,18 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 128 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 129 is next.**
+  - **Item 128 merged (#494): address and REF_TO forms that failed g++.** `pointeeOfWrapper` checks
+    `dereferencedOperandType`: only a POINTER TO dereference yielding a raw value goes through
+    `strucpp::iec_pointee_var`; REF_TO dereferences and pointer/REF_TO targets take the address they already have
+    (`ADR(px^)`, `ADR(r^)`, `ADR(ppx^)`, pointer aliases, subranges). `addressSelectionInputs` accepts MAX/MIN/LIMIT via
+    `passThroughArguments` so `MAX(ADR(x), ADR(y))` into POINTER TO / REF_TO inputs uses `selected_address`; interface
+    address operands in selections are refused for interface targets and REF_TO inputs. New runtime
+    `strucpp::address_equal` (C++14 SFINAE: existing `==` when well-formed, else `address_bits`) backs `addressEqual`
+    (`ADR(itf)`, interface aliases, ADR of differing scalar/alias/string-length/raw/subrange/inline-array storage).
+    Tests: 9 semantic in `tests/semantic/s21-item-128-address-ref-forms.test.ts`, 3 g++ e2e runs in
+    `tests/integration/s21-item-128-address-ref-forms-e2e.test.ts`; reviewer CLEAN at `199ce6f0`; focused suites 267
+    tests passed after final fixes; lint/format/typecheck/build clean.
   - **Item 127 merged (#493): names and constants that failed g++.** `array-bounds.ts`: a STRING/WSTRING length in a
     POU/element type refuses an undeclared name, enumeration value, CONFIGURATION constant, VAR_EXTERNAL variable,
     library constant with no recorded value or shared library constant (`libraryConstantKind`); supplied constants

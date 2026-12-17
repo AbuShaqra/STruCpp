@@ -17866,11 +17866,17 @@ export class TypeChecker {
     scope: Scope,
   ): { addresses: Expression[]; others: Expression[] } | undefined {
     const inner = unparenthesized(value);
+    const name =
+      inner.kind === "FunctionCallExpression"
+        ? inner.functionName.toUpperCase()
+        : "";
+    const selection = name === "SEL" || name === "MUX";
+    const passThrough = name === "MAX" || name === "MIN" || name === "LIMIT";
     if (
       inner.kind !== "FunctionCallExpression" ||
       inner.instance !== undefined ||
-      !["SEL", "MUX"].includes(inner.functionName.toUpperCase()) ||
-      !this.isStandardFunctionName(inner.functionName.toUpperCase()) ||
+      (!selection && !passThrough) ||
+      !this.isStandardFunctionName(name) ||
       this.refusedSelections.has(inner) ||
       this.selectionResultAccessType(inner, scope) !== undefined
     ) {
@@ -17879,7 +17885,10 @@ export class TypeChecker {
     const user = (n: string): boolean => this.findUserFunction(n) !== undefined;
     const addresses: Expression[] = [];
     const others: Expression[] = [];
-    for (const input of this.selectedInputs(inner)) {
+    const inputs = selection
+      ? this.selectedInputs(inner)
+      : (passThroughArguments(inner, user) ?? []);
+    for (const input of inputs) {
       const source = addressSource(input, user, this.isPointerRead);
       if (source === undefined) {
         others.push(input);
@@ -18917,7 +18926,7 @@ export class TypeChecker {
     return (
       (type.referenceKind === undefined || type.referenceKind === "none") &&
       type.arrayDimensions === undefined &&
-      this.interfaceNamed(type.name) !== undefined
+      this.interfaceNamed(this.aliasBase(type.name)) !== undefined
     );
   }
 
@@ -23386,6 +23395,97 @@ export class TypeChecker {
       this.isPointerAliasTarget(e, scope) ||
       addressSource(e, user, this.isPointerRead) !== undefined;
     const equality = expr.operator === "=" || expr.operator === "<>";
+    const adrKey = (
+      e: Expression,
+    ): { interface: boolean; key: string } | undefined => {
+      const inner = unparenthesized(e);
+      if (
+        inner.kind !== "FunctionCallExpression" ||
+        inner.instance !== undefined ||
+        !isAdrCall(inner, user("ADR"))
+      ) {
+        return undefined;
+      }
+      const operand = stripEnEno([...inner.arguments])[0]?.value;
+      const bare = operand === undefined ? undefined : unparenthesized(operand);
+      if (bare === undefined) return undefined;
+      const type = this.accessedType(bare, scope);
+      const shape = this.declaredReferenceShape(bare, scope);
+      let key: string | undefined;
+      if (
+        type?.arrayDimensions !== undefined &&
+        type.elementTypeName !== undefined &&
+        type.elementReferenceChain === undefined &&
+        (type.referenceKind ?? "none") === "none"
+      ) {
+        const bounds = type.arrayDimensions
+          .map((d) => `${d.start}..${d.end}`)
+          .join(",");
+        const element = type.elementTypeName;
+        const elementAlias = this.aliasBase(element).toUpperCase();
+        const resolved = this.stringAliasResolved({
+          chain: [],
+          base: element,
+          ...(type.elementMaxLength !== undefined
+            ? { length: type.elementMaxLength }
+            : {}),
+        });
+        const baseName = resolved.base.toUpperCase();
+        const canonical =
+          ELEMENTARY_TYPES[baseName] !== undefined
+            ? canonicalElementaryName(baseName)
+            : baseName;
+        const raw =
+          this.subrangeThroughAliases(element) !== undefined ||
+          ((ELEMENTARY_TYPES[elementAlias] !== undefined ||
+            isStringBase(elementAlias)) &&
+            element.toUpperCase() !== elementAlias);
+        key = `array[${bounds}]|${canonical}|${resolved.length ?? type.elementMaxLength ?? ""}|${raw ? "raw" : "wrap"}`;
+      } else if (shape !== undefined) {
+        const declaredBase = shape.base;
+        const expanded = this.aliasExpandedShape(shape);
+        let chain = [...expanded.chain];
+        while (chain[0] === "reference_to") chain = chain.slice(1);
+        const resolved = this.stringAliasResolved({
+          chain: [],
+          base: expanded.base,
+          ...(expanded.length !== undefined ? { length: expanded.length } : {}),
+        });
+        const baseName = resolved.base.toUpperCase();
+        const canonical =
+          ELEMENTARY_TYPES[baseName] !== undefined
+            ? canonicalElementaryName(baseName)
+            : baseName;
+        const aliasBase = this.aliasBase(declaredBase).toUpperCase();
+        const raw =
+          chain.length === 0 &&
+          (this.subrangeThroughAliases(declaredBase) !== undefined ||
+            ((ELEMENTARY_TYPES[aliasBase] !== undefined ||
+              isStringBase(aliasBase)) &&
+              declaredBase.toUpperCase() !== aliasBase));
+        key = `${chain.join(",")}|${canonical}|${resolved.length ?? ""}|${raw ? "raw" : "wrap"}`;
+      } else if (type !== undefined) {
+        key = `${type.referenceKind ?? "none"}|${this.aliasBase(type.name).toUpperCase()}`;
+      }
+      return key === undefined
+        ? undefined
+        : {
+            interface: type !== undefined && this.isInterfaceDeclType(type),
+            key,
+          };
+    };
+    const leftAdr = adrKey(expr.left);
+    const rightAdr = adrKey(expr.right);
+    if (
+      equality &&
+      (leftAdr?.interface === true ||
+        rightAdr?.interface === true ||
+        (leftAdr !== undefined &&
+          rightAdr !== undefined &&
+          leftAdr.key !== rightAdr.key))
+    ) {
+      expr.addressEqual = true;
+    }
     // `SEL(c, ADR(x), ADR(y)) = ADR(x)`: the selection yields an integer, so both sides compare at width
     if (
       isAddress(expr.left) &&
@@ -23592,6 +23692,28 @@ export class TypeChecker {
     if (level !== "pointer_to" && level !== "ref_to") return;
     const levelText = level === "ref_to" ? "REF_TO" : "POINTER TO";
     const span = value.sourceSpan;
+    // An ADR of an interface variable is the variable's wrapper address, not
+    // the implementing instance a pointer or REF_TO input refers to.
+    const targetInterface =
+      target.chain.length === 1 &&
+      this.interfaceNamed(this.aliasBase(target.base)) !== undefined;
+    if (targetInterface || level === "ref_to") {
+      for (const operand of selected.addresses) {
+        const type = this.accessedType(unparenthesized(operand), scope);
+        if (type === undefined || !this.isInterfaceDeclType(type)) continue;
+        const name = type.name.toUpperCase();
+        this.addError(
+          targetInterface
+            ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
+            : `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        this.refusedSelections.add(selection);
+        return;
+      }
+    }
     const others = selected.others.filter((o) => !isUntypedZero(o));
     if (others.length > 0) {
       if (

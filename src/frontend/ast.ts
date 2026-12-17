@@ -919,6 +919,12 @@ export interface BinaryExpression extends TypedNode {
   right: Expression;
   /** Set by the type checker when `=` / `<>` compares a POINTER TO or REF_TO itself, not what it refers to. */
   comparesReferences?: true;
+  /**
+   * Set by the type checker on `=`/`<>` of an interface variable's address:
+   * codegen compares with `strucpp::address_equal`, which accepts unrelated
+   * C++ pointer types.
+   */
+  addressEqual?: true;
   /** Set by the type checker when `+` / `-` has a POINTER TO, REF_TO or ADR() operand: address arithmetic. */
   addressArithmetic?: true;
   /** `xw * 2`: the type MIN, MAX, LIMIT and MUX balance it as (its pre-ULINT type). */

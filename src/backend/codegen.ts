@@ -12762,6 +12762,10 @@ export class CodeGenerator {
         file: at.sourceSpan.file,
       });
     }
+    if (what === "ADR" && this.pointeeOfWrapper(operand)) {
+      const code = this.unlockedAccess(this.generateExpression(operand));
+      return `strucpp::iec_pointee_var(${code})`;
+    }
     if (
       what === "ADR" ||
       (what === "REF" &&
@@ -12844,19 +12848,48 @@ export class CodeGenerator {
    * (`iec_pointee_var`); a subrange's variable is held raw, so `p^` is it.
    */
   private pointeeOfWrapper(operand: Expression): boolean {
+    while (operand.kind === "ParenthesizedExpression") {
+      operand = operand.expression;
+    }
     if (
       operand.kind !== "VariableExpression" ||
       !this.endsWithDereference(operand)
     ) {
       return false;
     }
+    // A REF_TO dereference already yields the variable wrapper; only a
+    // POINTER TO dereference yields the raw value a wrapper holds.
+    const target = this.dereferencedOperandType(operand);
+    const kind =
+      target === undefined
+        ? "pointer_to"
+        : (target.referenceChain?.[0] ??
+          target.referenceKind ??
+          this.aliasReferenceKind(target.name) ??
+          "none");
+    if (kind !== "pointer_to") return false;
     const pointee = this.declaredStoreType(operand);
-    return (
-      pointee === undefined ||
-      (pointee.referenceKind ?? "none") !== "none" ||
-      pointee.arrayDimensions !== undefined ||
-      !this.heldAsSubrange(pointee.name)
-    );
+    if (pointee === undefined) return true;
+    if ((pointee.referenceKind ?? "none") !== "none") return false;
+    if (this.aliasReferenceKind(pointee.name) !== undefined) return false;
+    return !this.heldAsSubrange(pointee.name);
+  }
+
+  /** The declared type of `operand` before its trailing dereference. */
+  private dereferencedOperandType(
+    operand: VariableExpression,
+  ): TypeShape | undefined {
+    const chain = operand.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      if (chain[chain.length - 1]!.kind !== "dereference") return undefined;
+      return this.declaredStoreType({
+        ...operand,
+        accessChain: chain.slice(0, -1),
+        isDereference: false,
+      });
+    }
+    if (!operand.isDereference) return undefined;
+    return this.declaredStoreType({ ...operand, isDereference: false });
   }
 
   /** The access `v` ends with `^` (`p^`, `s.p^`, `a[1]^`). */
@@ -15009,6 +15042,10 @@ export class CodeGenerator {
     // A comparison nested directly in a comparison comes from a chain such
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
+      if (expr.addressEqual === true) {
+        const equal = `strucpp::address_equal(${left}, ${right})`;
+        return expr.operator === "<>" ? `!${equal}` : equal;
+      }
       // A POINTER TO or REF_TO STRING compared itself is no text comparison
       const texts =
         expr.comparesReferences === true
