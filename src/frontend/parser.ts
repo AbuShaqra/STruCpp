@@ -1781,12 +1781,12 @@ export class STParser extends CstParser {
     ) {
       return true;
     }
-    // `units[0](`, also after field steps (`GVL_A.units[0](`, `a.b[i](`):
-    // a path whose last step is a subscript, followed directly by `(`.
+    // `units[0](`, `kps^.fa[1](`, `kh.pc^(`: a path whose last step is a
+    // subscript or a dereference, followed directly by `(`.
     // 64 tokens covers any realistic path and index list.
     const MAX_LOOKAHEAD = 64;
     let i = 2;
-    let subscripted = false;
+    let callable = false;
     while (i <= MAX_LOOKAHEAD) {
       const t = this.LA(i)?.tokenType;
       if (t === undefined) return false;
@@ -1794,7 +1794,7 @@ export class STParser extends CstParser {
         t === tokens.Dot &&
         this.isIdentifierOrKeywordToken(this.LA(i + 1).tokenType)
       ) {
-        subscripted = false;
+        callable = false;
         i += 2;
       } else if (t === tokens.LBracket) {
         // Walk to the matching `]`, allowing nested subscripts (`a[b[i]]`)
@@ -1805,10 +1805,13 @@ export class STParser extends CstParser {
           if (inner === tokens.LBracket) depth++;
           else if (inner === tokens.RBracket && --depth === 0) break;
         }
-        subscripted = true;
+        callable = true;
+        i++;
+      } else if (t === tokens.Caret) {
+        callable = true;
         i++;
       } else {
-        return t === tokens.LParen && subscripted;
+        return t === tokens.LParen && callable;
       }
     }
     return false;
@@ -1924,6 +1927,12 @@ export class STParser extends CstParser {
         ALT: (): CstNode => this.SUBRULE2(this.superMemberTail),
       },
     ]);
+    // `SUPER^.cb[1].M().N();`: selectors on the call result, ending with a call
+    this.MANY({
+      GATE: (): boolean =>
+        this.isCallResultSelectorAhead() && this.isCallLastAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.callResultSelector),
+    });
     // SUPER.member := expr; SUPER.member REF= variable;
     this.OPTION3(() => {
       this.OR3([
@@ -1975,25 +1984,22 @@ export class STParser extends CstParser {
     });
   });
 
-  /** `.member` or `.method(args)` after SUPER or SUPER^. */
+  /** `.member`, `.member[.step...].method(args)` or `.method(args)` after SUPER or SUPER^. */
   public superMemberTail = this.RULE("superMemberTail", () => {
     this.CONSUME(tokens.Dot);
     this.SUBRULE(this.identifierOrKeyword);
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
-        ALT: (): void => {
-          this.CONSUME(tokens.LParen);
-          this.OPTION2(() => this.SUBRULE(this.argumentList));
-          this.CONSUME(tokens.RParen);
-        },
+    this.OPTION({
+      GATE: (): boolean => this.isMemberStepAhead(),
+      DEF: (): CstNode => this.SUBRULE(this.memberSteps),
+    });
+    this.OPTION2({
+      GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.LParen);
+        this.OPTION3(() => this.SUBRULE(this.argumentList));
+        this.CONSUME(tokens.RParen);
       },
-      {
-        GATE: (): boolean => this.isMemberStepAhead(),
-        ALT: (): CstNode => this.SUBRULE(this.memberSteps),
-      },
-      { ALT: (): void => undefined },
-    ]);
+    });
   });
 
   /** SUPER followed by `^` (caret form) or `.` (IEC form). */
@@ -2805,25 +2811,21 @@ export class STParser extends CstParser {
     });
   });
 
-  /** `.member` or `.method(args)` after THIS or THIS^. */
+  /** `.member`, `.member[.step...].method(args)` or `.method(args)` after THIS or THIS^. */
   public selfMemberTail = this.RULE("selfMemberTail", () => {
     this.CONSUME(tokens.Dot);
     this.SUBRULE(this.identifierOrKeyword);
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
-        ALT: (): void => {
-          this.CONSUME(tokens.LParen);
-          this.OPTION2(() => this.SUBRULE(this.argumentList));
-          this.CONSUME(tokens.RParen);
-        },
+    this.OPTION(() => {
+      this.SUBRULE(this.memberSteps);
+    });
+    this.OPTION2({
+      GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.LParen);
+        this.OPTION3(() => this.SUBRULE(this.argumentList));
+        this.CONSUME(tokens.RParen);
       },
-      {
-        GATE: (): boolean => this.isMemberStepAhead(),
-        ALT: (): CstNode => this.SUBRULE(this.memberSteps),
-      },
-      { ALT: (): void => undefined },
-    ]);
+    });
   });
 
   /**

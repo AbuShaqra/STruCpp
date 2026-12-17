@@ -11,19 +11,37 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 117 (#488), before it item 116 (#487, `a57499f6`),
-  item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
-  item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
-  the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
+- **`development`:** last code change S21 item 118 (#489), before it item 117 (#488, `ab714991`),
+  item 116 (#487, `a57499f6`), item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`),
+  item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`),
+  item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 118 is next.
+  Item 119 is next.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 118 is next.**
-  - **Item 117 merged (#488): valid code refused around constants accepted.** `constantWriteTarget`
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 119 is next.**
+  - **Item 118 merged (#489): calls that failed g++ or were parse gaps.** (a) `THIS^.c(i := 2)` / `THIS.c(...)`
+    invoke a member FB instance with its mangled/`iec_ref` expression (`selfMemberInstanceCall`, `getFBInvocationType`
+    handles `SUPER` roots and `reference_to`); `THIS^.cs[0](...)` keeps its subscript; `SUPER^.c(...)`,
+    `SUPER.c(...)`, `SUPER^.cb[0](...)`, `SUPER.cb[0](...)` invoke the base member/array element. Last-step
+    `REFERENCE TO` members on THIS/SUPER dereference through `iec_ref` (`THIS^.r(i := 2)`, `THIS^.r.M()`).
+    (b) Parse gaps fixed: `kps^.fa[1]()`, `kh.pc^()` (`isInstanceCallAhead` walks caret and accepts a final
+    subscript/dereference before `(`); `SUPER^.cb[1].M()` (`superMemberTail` allows steps before a call);
+    `THIS^.cs[0].M()` expression (`selfMemberTail` likewise); selectors on THIS/SUPER call chains kept
+    (`THIS^.cs[0].Self().Inc()`, statement `SUPER^.cb[1].Self().Inc();`; `selectorsOnSelfCall` applies to
+    `MethodCallExpression`/instance calls; `superCallStatement` parses selector loops). (c) THIS/SUPER member calls
+    validate unknown members, named arguments and callable kind (`checkDottedMethodCall` no longer skips THIS/SUPER;
+    `calledFbType` resolves instance paths via `memberChainOwner`; `checkFbInstanceCallNames` checks instance calls;
+    `checkFbCallArgumentNames` accepts `reference_to`). Tests: 5 semantic in
+    `tests/semantic/s21-item-118-calls-fail-gpp.test.ts`, 4 g++ e2e runs in
+    `tests/integration/s21-item-118-calls-fail-gpp-e2e.test.ts` (test file call into an FB's internal `c : C`
+    already compiled at base, locked); reviewer CLEAN at `b082e54f`; targeted suites 12 files / 355 tests + 10
+    related suites / 53 tests. Left (pre-existing): `THIS` in a PROGRAM METHOD is `Undeclared variable 'THIS'`;
+    `SUPER^.BM().M();` as a statement still fails parse (chain after a call result).
+  - **Item 117 merged (#488, `ab714991`): valid code refused around constants accepted.** `constantWriteTarget`
     (symbol-table.ts) gives the walked root/member constant path and undefined where a dereference, REFERENCE TO or
     VAR_IN_OUT leaves it; analyzer assignment targets and type-checker `writeTargetInfo` (`constantStorage` for
     ADR/REF, `writtenConstant` for outputs/in-outs, `refuseReferenceToUnbindable` for REF= sources,
