@@ -251,18 +251,18 @@ INTERFACE I_S
   METHOD State : E_St
   END_METHOD
 END_INTERFACE
-FUNCTION F2 : INT
+FUNCTION F2 : DINT
 VAR_INPUT vi : I_S; END_VAR
 VAR_IN_OUT vio : I_S; END_VAR
 F2 := vi.State();
 F2 := vio.State();
 END_FUNCTION
 PROGRAM Main
-VAR one : I_S; n : INT; END_VAR
+VAR one : I_S; n : DINT; END_VAR
 n := one.State();
 END_PROGRAM
 `),
-    ).toEqual(Array(3).fill("Cannot assign E_St to INT"));
+    ).toEqual(Array(3).fill("Cannot assign E_St to DINT"));
   });
 });
 
@@ -273,7 +273,7 @@ describe("a FUNCTION result is checked as a variable of its type", () => {
         errorsOf(
           `TYPE E_St : (Idle, Busy); END_TYPE
 TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
-FUNCTION F1 : INT
+FUNCTION F1 : DINT
 VAR t : TIME; e : E_St; END_VAR
 F1 := t;
 F1 := e;
@@ -288,8 +288,8 @@ END_FUNCTION
           options,
         ),
       ).toEqual([
-        "Cannot assign TIME to INT",
-        "Cannot assign E_St to INT",
+        "Cannot assign TIME to DINT",
+        "Cannot assign E_St to DINT",
         "Cannot assign TIME to S",
       ]);
     });

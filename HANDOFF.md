@@ -11,16 +11,18 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 157 (#483, `af7529f8`), before it item 112 (#482, `62c31a1a`),
-  item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
-  the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Last full coverage run was item 111
-  (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0); items 112 and 157 ran targeted suites
-  under the batch gate policy, so the next batch full gate is owed. Item 113 is the current one (branch
-  `fix/s21-long-expression`).
+- **`development`:** last code change S21 item 113 (#484, `d784132a`), before it item 157 (#483, `af7529f8`),
+  item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`),
+  item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
+  Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
+  Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
+  failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
+  updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
+  Item 114 is next (branch `fix/s21-operator-keyword-name`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 113 is the current one.**
-  - **Item 113 (branch `fix/s21-long-expression`, in progress): a long expression overflows the stack.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 114 is next.**
+  - **Item 113 merged (#484, `d784132a`): a long expression overflows the stack.**
     A few thousand binary terms (`y := k = 1 AND ...`, `1 - 1 - ...`, a CASE label `1 - -1 - ...`) hit
     "Semantic analysis failed: Maximum call stack size exceeded". Recursive consumers of the left-heavy binary
     tree made stack-safe/iterative or memoized: `walkAST` (preorder explicit stack, `getChildren` exported),

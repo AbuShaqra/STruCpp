@@ -620,8 +620,7 @@ END_PROGRAM
   });
 
   it("refuses an enumeration through a pointer stored as a number, and the reverse", () => {
-    expect(
-      diags(`TYPE E : (A, B); END_TYPE
+    const src = `TYPE E : (A, B); END_TYPE
 PROGRAM Main
 VAR e : E; pe : POINTER TO E; x : INT; pi : POINTER TO INT; i : INT; e2 : E; END_VAR
 pe := ADR(e); pi := ADR(x);
@@ -629,8 +628,13 @@ i := pe^;
 e2 := pi^;
 e2 := pe^;
 END_PROGRAM
-`).errors,
-    ).toEqual(["5:6: Cannot assign E to INT", "6:7: Cannot assign INT to E"]);
+`;
+    // The default flavour takes an enum value into its base type; IEC-3 does not
+    expect(diags(src).errors).toEqual(["6:7: Cannot assign INT to E"]);
+    expect(diags(src, MODES.strict).errors).toEqual([
+      "5:6: Cannot assign E to INT",
+      "6:7: Cannot assign INT to E",
+    ]);
   });
 
   it("names the conversion in a softened warning", () => {

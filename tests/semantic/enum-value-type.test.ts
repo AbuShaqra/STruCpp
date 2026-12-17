@@ -36,13 +36,22 @@ describe("an enumeration value is not an integer", () => {
     ["i := E2.B;", "Cannot assign E2 to INT"],
     ["i := A;", "Cannot assign E2 to INT"],
     ["i := X;", "Cannot assign EV to INT"],
+    ["s.i := E2#B;", "Cannot assign E2 to INT"],
+  ])(
+    "takes %s into the base type only in the default flavour",
+    (body, message) => {
+      expect(errorsFor(body)).toEqual([]);
+      expect(errorsFor(body, "iec-3")).toEqual([message]);
+    },
+  );
+
+  it.each([
     ["dd := EV#Y;", "Cannot assign EV to DINT"],
     ["r := E2#B;", "Cannot assign E2 to REAL"],
     ["w := E2#B;", "Cannot assign E2 to WORD"],
     ["bb := E2#B;", "Cannot assign E2 to BOOL"],
     ["str := E2#B;", "Cannot assign E2 to STRING"],
-    ["s.i := E2#B;", "Cannot assign E2 to INT"],
-  ])("refuses %s", (body, message) => {
+  ])("refuses %s into a type that is not its base", (body, message) => {
     expect(errorsFor(body)).toEqual([message]);
     expect(errorsFor(body, "iec-3")).toEqual([message]);
   });

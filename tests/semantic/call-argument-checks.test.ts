@@ -590,7 +590,8 @@ VAR i : INT := Red; j : INT; END_VAR
 j := Red;
 END_PROGRAM
 `;
-    for (const options of [{}, IEC, STRICT]) {
+    expect(diagnostics(src, {}, libs).errors).toEqual([]);
+    for (const options of [IEC, STRICT]) {
       expect(diagnostics(src, options, libs).errors).toEqual([
         "3: Cannot assign U1 to INT",
         "4: Cannot assign U1 to INT",
@@ -669,7 +670,8 @@ VAR i : INT := Red; j : INT; END_VAR
 j := Red;
 END_PROGRAM
 `;
-    for (const options of [{}, IEC, STRICT]) {
+    expect(diagnostics(src, {}, libs).errors).toEqual([]);
+    for (const options of [IEC, STRICT]) {
       expect(diagnostics(src, options, libs).errors).toEqual([
         "2: Cannot assign LCOLOR to INT",
         "3: Cannot assign LCOLOR to INT",
