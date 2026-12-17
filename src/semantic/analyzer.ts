@@ -392,6 +392,15 @@ function resolveLocatedShape(
   return { elementTypeName: shape.elementTypeName, slotCount };
 }
 
+/** Operator keywords the standard function table lists, which are no names. */
+const OPERATOR_KEYWORD_NAMES: ReadonlySet<string> = new Set([
+  "NOT",
+  "AND",
+  "OR",
+  "XOR",
+  "MOD",
+]);
+
 // =============================================================================
 // Analysis Result
 // =============================================================================
@@ -9767,8 +9776,13 @@ export class SemanticAnalyzer {
       return;
     }
 
-    // 5. Standard functions (safety net)
-    if (this.stdRegistry.isStandardFunction(name)) return;
+    // 5. Standard functions (safety net); operator keywords are no names
+    if (
+      !OPERATOR_KEYWORD_NAMES.has(upper) &&
+      this.stdRegistry.isStandardFunction(name)
+    ) {
+      return;
+    }
 
     // 6. Enum member names (bare enum values like Stopped, Running, Manual)
     const enumEntry = this.enumMemberMap.get(upper);
