@@ -99,12 +99,15 @@ class Folder {
             const member = expr.fieldAccess[0]!.toUpperCase();
             if (this.globals.variables.has(member)) {
               this.constant(member, expr, field);
+            } else {
+              this.refuseConstantAccess(member, expr, field);
             }
-          } else if (
-            !this.shadowed.has(root) &&
-            this.globals.variables.has(root)
-          ) {
-            this.constant(root, expr, field);
+          } else if (!this.shadowed.has(root)) {
+            if (this.globals.variables.has(root)) {
+              this.constant(root, expr, field);
+            } else {
+              this.refuseConstantAccess(root, expr, field);
+            }
           }
           return expr;
         }
@@ -210,6 +213,25 @@ class Folder {
       value: set,
       rawValue: set ? "TRUE" : "FALSE",
     };
+  }
+
+  /** Refuse a default that reads a source constant through a member, element or dereference. */
+  private refuseConstantAccess(
+    name: string,
+    expr: VariableExpression,
+    field: string,
+  ): void {
+    if (!this.globals.constants.has(name)) return;
+    const path = [expr.name, ...expr.fieldAccess].join(".");
+    this.errors.push({
+      message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a constant through a member or element, which is not folded`,
+      line: expr.sourceSpan.startLine,
+      column: expr.sourceSpan.startCol,
+      severity: "error",
+      ...(expr.sourceSpan.file !== undefined
+        ? { file: expr.sourceSpan.file }
+        : {}),
+    });
   }
 
   /** The folded value of global `name`; undefined when it is no constant. */
@@ -345,12 +367,22 @@ export function foldStructFieldDefaults(
   const folder = new Folder(globals, supplied, errors);
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
-    // A default may name another field of the STRUCT: that is no global.
-    const fields = new Set(
-      type.definition.fields.flatMap((f) =>
-        f.names.map((n) => n.toUpperCase()),
-      ),
-    );
+    // A default may name another field of the STRUCT (own or inherited): that is no global.
+    const fields = new Set<string>();
+    const seen = new Set<string>();
+    let current: CompilationUnit["types"][number] | undefined = type;
+    while (current !== undefined && !seen.has(current.name.toUpperCase())) {
+      seen.add(current.name.toUpperCase());
+      if (current.definition.kind !== "StructDefinition") break;
+      for (const f of current.definition.fields) {
+        for (const n of f.names) fields.add(n.toUpperCase());
+      }
+      const base: string | undefined = current.extends?.name.toUpperCase();
+      current =
+        base === undefined
+          ? undefined
+          : unit.types.find((t) => t.name.toUpperCase() === base);
+    }
     folder.shadowed = fields;
     for (const field of type.definition.fields) {
       // A POINTER TO / REF_TO / REFERENCE TO default is refused by the type checker.
