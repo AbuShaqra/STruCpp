@@ -28111,6 +28111,8 @@ export class TypeChecker {
         // A generic ANY input's argument is checked by inferAnyArgument; an
         // input declared explicitly as the descriptor is a STRUCT input
         if (input.type.anyConstraint !== undefined) return;
+        // A test body's value gets the test-file message from test-any-inputs.ts
+        if (this.testBody) return;
         if (arg.value.resolvedType === undefined) {
           this.resolveExprType(arg.value, scope);
         }

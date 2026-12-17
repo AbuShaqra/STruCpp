@@ -253,5 +253,37 @@ END_TEST
       "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
       "Passing a value to the input 'D' of type __SYSTEM.AnyType is not supported in a test file yet",
     ]);
+    const own = compile(
+      `FUNCTION SSYS : INT
+VAR_INPUT d : __SYSTEM.AnyType; END_VAR
+SSYS := DINT_TO_INT(d.diSize);
+END_FUNCTION
+PROGRAM Main
+VAR a : __SYSTEM.AnyType; z : INT; END_VAR
+z := SSYS(d := a);
+END_PROGRAM
+`,
+      { isTestBuild: true },
+    );
+    expect(own.errors).toEqual([]);
+    const ownParsed = parseTestFile(
+      `TEST 't'
+VAR x : INT; r : INT; END_VAR
+r := SSYS(d := x);
+r := SSYS(x);
+END_TEST
+`,
+      "t.test.st",
+    );
+    expect(
+      analyzeTestFile(
+        ownParsed.testFile!,
+        own.symbolTables!,
+        own.ast,
+      ).errors.map((e) => e.message),
+    ).toEqual([
+      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
+      "Passing a value to the input 'd' of type __SYSTEM.AnyType is not supported in a test file yet",
+    ]);
   });
 });

@@ -32,7 +32,7 @@ This file is the summary; that file is the detail.
     FUNCTION's explicit `__SYSTEM.AnyType` input (also through a type alias, e.g. `D : __SYSTEM.AnyType`) is refused
     in the test file and in sources (the type checker skipped all `__SYSTEM_ANYTYPE` inputs in
     `checkStrictArguments`; now only generic ANY inputs are skipped, and the explicit descriptor input is resolved
-    through aliases and checked as a STRUCT input). Tests: 6 semantic in
+    through aliases and checked as a STRUCT input; in a test body only the test-file message is reported). Tests: 6 semantic in
     `tests/semantic/s21-item-111-test-file-calls.test.ts`, 1 g++ e2e in
     `tests/integration/s21-item-111-test-file-calls-e2e.test.ts`.
   - **Item 109 merged (#479, `20a75844`): a REFERENCE TO a shared global gets no race warning.** With `rg REF= g`
