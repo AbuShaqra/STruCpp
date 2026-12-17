@@ -27835,10 +27835,16 @@ export class TypeChecker {
     for (const c of stmt.cases) {
       for (const label of c.labels) {
         this.markLibraryConstantLabel(label.start, scope);
+        // A range bound that is a variable lowers to runtime comparisons
+        if (label.end === undefined) {
+          this.refuseVariableCaseLabel(label.start, scope);
+        }
+        this.markCaseLabelConstant(label.start, scope);
         // A range of non-literal bounds lowers to runtime comparisons, not switch
         if (!comparisons) this.refuseNonConstantCaseLabel(label.start, scope);
         if (label.end !== undefined) {
           this.markLibraryConstantLabel(label.end, scope);
+          this.markCaseLabelConstant(label.end, scope);
           if (!comparisons) this.refuseNonConstantCaseLabel(label.end, scope);
         }
         let named =
@@ -27895,6 +27901,85 @@ export class TypeChecker {
         }
       }
     }
+  }
+
+  /** A CASE label's symbol: in scope, else an inherited base FB member. */
+  private caseLabelSymbol(name: string, scope: Scope): AnySymbol | undefined {
+    return scope.lookup(name) ?? scope.lookupStorage(name);
+  }
+
+  /** The enumeration `E` of a qualified `E.M` written `E.M`, even beside a variable `E`. */
+  private qualifiedEnumLabel(v: VariableExpression): EnumType | undefined {
+    if (
+      v.fieldAccess.length !== 1 ||
+      v.subscripts.length > 0 ||
+      v.isDereference
+    ) {
+      return undefined;
+    }
+    const named = this.symbolTables.lookupType(v.name)?.resolvedType;
+    return named?.typeKind === "enum" ? (named as EnumType) : undefined;
+  }
+
+  /** A CASE label reading a variable is refused: a label must be constant. */
+  private refuseVariableCaseLabel(expr: Expression, scope: Scope): void {
+    let variable: string | undefined;
+    walkAST(expr, (node): boolean | void => {
+      if (variable !== undefined) return false;
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      if (v.typedLiteral || v.enumType !== undefined || v.namesType) return;
+      if (this.qualifiedEnumLabel(v) !== undefined) {
+        this.refuseUnknownEnumValue(v);
+        return;
+      }
+      const sym = this.caseLabelSymbol(v.name, scope);
+      if (!isConstantSymbol(sym) && sym?.kind === "variable") {
+        variable = v.name;
+        return false;
+      }
+    });
+    if (variable === undefined) return;
+    this.addError(
+      `CASE label is not a constant expression: '${variable}' is a variable`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
+  /**
+   * Mark a CASE label naming a constant: the C++ name is an IECVar, not a
+   * `case` constant, so codegen compares the selector.
+   */
+  private markCaseLabelConstant(expr: Expression, scope: Scope): void {
+    let named = false;
+    walkAST(expr, (node): boolean | void => {
+      if (named) return false;
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      if (
+        v.typedLiteral ||
+        v.enumType !== undefined ||
+        v.namesType ||
+        v.subscripts.length > 0 ||
+        v.fieldAccess.length > 0 ||
+        v.isDereference
+      ) {
+        return;
+      }
+      const sym = this.caseLabelSymbol(v.name, scope);
+      if (
+        sym?.kind === "constant" ||
+        (sym?.kind === "variable" &&
+          (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
+            true)
+      ) {
+        named = true;
+        return false;
+      }
+    });
+    if (named) expr.caseCompare = true;
   }
 
   /**
@@ -27995,13 +28080,10 @@ export class TypeChecker {
       return undefined;
     }
     if (e.fieldAccess.length === 0) {
-      const sym = scope.lookup(e.name);
+      const sym = this.caseLabelSymbol(e.name, scope);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        // A library CONSTANT carries the value its archive records
-        const constant =
-          sym.kind === "constant" || this.isLibraryGlobal(e, sym);
-        return constant && decl?.initialValue !== undefined
+        return isConstantSymbol(sym) && decl?.initialValue !== undefined
           ? evalIntConst(decl.initialValue)
           : undefined;
       }

@@ -1386,6 +1386,8 @@ export class TypeCodeGenerator {
   }
 
   private unaryExprToCpp(expr: UnaryExpression): string {
+    const minimum = this.negativeLiteralMin(expr);
+    if (minimum !== undefined) return minimum;
     const operand = this.expressionToCpp(expr.operand);
     // NOT of an untyped constant typed from the element (`w : WORD := NOT 16#0F`)
     const contextType = untypedNotTarget(expr);
@@ -1402,6 +1404,26 @@ export class TypeCodeGenerator {
 
     const cppOp = opMap[expr.operator] ?? expr.operator;
     return `${cppOp}${operand}`;
+  }
+
+  /** `-9223372036854775808` as a C++ constant expression: its magnitude needs unsigned. */
+  private negativeLiteralMin(expr: UnaryExpression): string | undefined {
+    if (expr.operator !== "-") return undefined;
+    let operand = expr.operand;
+    while (operand.kind === "ParenthesizedExpression") {
+      operand = operand.expression;
+    }
+    if (
+      operand.kind !== "LiteralExpression" ||
+      operand.literalType !== "INT" ||
+      operand.typePrefix !== undefined
+    ) {
+      return undefined;
+    }
+    const exact = exactIntegerValue(expr);
+    return exact === -9223372036854775808n
+      ? formatIntegerLiteral(exact.toString(), Number(exact))
+      : undefined;
   }
 
   /**
