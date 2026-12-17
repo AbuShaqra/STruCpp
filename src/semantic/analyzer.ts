@@ -459,6 +459,11 @@ export function unusableAddressMessage(decl: VarDeclaration): string {
   return `Invalid address format: ${decl.address}`;
 }
 
+/** A partly specified location (`AT %I*`, `AT %Q*`): no fixed slot; treated as unlocated. */
+export function isWildcardAddress(address: string): boolean {
+  return /^%[IQM][XBWDL]?\*$/i.test(address);
+}
+
 /**
  * Information about a located variable for validation.
  */
@@ -2490,7 +2495,9 @@ export class SemanticAnalyzer {
         // built, unlocated, and the user is told where to move it rather than
         // having a build refused over something that used to pass.
         if (decl.address) {
-          if (parseAddress(decl.address)) {
+          if (isWildcardAddress(decl.address)) {
+            // A partly specified location: no fixed slot to warn about
+          } else if (parseAddress(decl.address)) {
             this.addWarning(
               `Located variable '${decl.names[0] ?? ""}' at ${decl.address} is declared in a top-level VAR_GLOBAL, ` +
                 `where the compiler cannot bind it, so the address is ignored. ` +
@@ -2659,7 +2666,11 @@ export class SemanticAnalyzer {
               // LOCATABLE_BLOCK_TYPES). Report and do NOT record the declaration,
               // so a located VAR_EXTERNAL cannot also collide with the global that
               // legitimately claims the address.
-              if (decl.address && !LOCATABLE_BLOCK_TYPES.has(block.blockType)) {
+              if (
+                decl.address &&
+                !isWildcardAddress(decl.address) &&
+                !LOCATABLE_BLOCK_TYPES.has(block.blockType)
+              ) {
                 this.addError(
                   `Variable '${name}' in ${block.blockType} cannot have a location ('AT ${decl.address}'). Only VAR and VAR_GLOBAL declarations may be located.` +
                     (block.blockType === "VAR_EXTERNAL"
@@ -2669,7 +2680,7 @@ export class SemanticAnalyzer {
                   decl.sourceSpan.startCol,
                   decl.sourceSpan.file,
                 );
-              } else if (decl.address) {
+              } else if (decl.address && !isWildcardAddress(decl.address)) {
                 const parsed = parseAddress(decl.address);
                 if (parsed) {
                   this.locatedVars.push({
@@ -4653,7 +4664,7 @@ export class SemanticAnalyzer {
       for (const block of config.varBlocks) {
         if (block.blockType !== "VAR_GLOBAL") continue;
         for (const decl of block.declarations) {
-          if (!decl.address) continue;
+          if (!decl.address || isWildcardAddress(decl.address)) continue;
           for (const name of decl.names) {
             const key = name.toUpperCase();
             if (seen.has(key)) continue;
@@ -9334,6 +9345,17 @@ export class SemanticAnalyzer {
       return;
     }
 
+    // A PROPERTY of the enclosing block hides a type of its name
+    const member =
+      expr.accessChain?.find((step) => step.kind === "field")?.name ??
+      expr.fieldAccess[0];
+    if (
+      member !== undefined &&
+      this.isFbProperty(expr.name.toUpperCase(), ctx, member)
+    ) {
+      return;
+    }
+
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";
     else if (sym.kind === "program") noun = "program";
@@ -9415,6 +9437,140 @@ export class SemanticAnalyzer {
       }
       sym = this.symbolTables.lookupFunctionBlockBase(sym);
     }
+  }
+
+  /** Whether a PROPERTY declared `type` can be accessed as `.field`. */
+  private propertyAllowsMember(type: TypeReference, field: string): boolean {
+    const ast = this.undeclaredUnit;
+    const fu = field.toUpperCase();
+    let name = type.name;
+    let kind: string = type.referenceKind ?? "none";
+    let dims = type.arrayDimensions;
+    for (let depth = 0; depth < 32; depth++) {
+      if (dims !== undefined) return false;
+      if (kind === "reference_to") {
+        kind = "none";
+      } else if (kind !== "none") {
+        return false;
+      }
+      const upper = name.toUpperCase();
+      const def: TypeDefinition | undefined =
+        ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+        this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def?.kind === "StructDefinition") {
+        return def.fields.some((f) =>
+          f.names.some((n) => n.toUpperCase() === fu),
+        );
+      }
+      if (def?.kind === "TypeReference") {
+        if (def.arrayDimensions !== undefined) return false;
+        kind = def.referenceKind ?? "none";
+        name = def.name;
+        continue;
+      }
+      if (def !== undefined) return false;
+      {
+        let fbDecl: FunctionBlockDeclaration | undefined =
+          ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+        let fbSym = this.symbolTables.lookupFunctionBlock(upper);
+        if (fbDecl !== undefined || fbSym !== undefined) {
+          const seen = new Set<string>();
+          let current: string | undefined = upper;
+          while (current !== undefined && !seen.has(current)) {
+            seen.add(current);
+            fbDecl = ast?.functionBlocks.find(
+              (f) => f.name.toUpperCase() === current,
+            );
+            fbSym = this.symbolTables.lookupFunctionBlock(current);
+            if (
+              fbDecl !== undefined &&
+              (fbDecl.varBlocks.some((b) =>
+                b.declarations.some((d) =>
+                  d.names.some((n) => n.toUpperCase() === fu),
+                ),
+              ) ||
+                fbDecl.methods.some((m) => m.name.toUpperCase() === fu) ||
+                fbDecl.properties.some((p) => p.name.toUpperCase() === fu))
+            ) {
+              return true;
+            }
+            if (
+              fbSym !== undefined &&
+              (fbSym.declaration.properties.some(
+                (p) => p.name.toUpperCase() === fu,
+              ) ||
+                fbSym.declaration.methods.some(
+                  (m) => m.name.toUpperCase() === fu,
+                ) ||
+                [
+                  ...fbSym.inputs,
+                  ...fbSym.outputs,
+                  ...fbSym.inouts,
+                  ...fbSym.locals,
+                  ...(fbSym.temps ?? []),
+                ].some((v) => v.name.toUpperCase() === fu))
+            ) {
+              return true;
+            }
+            const next: string | undefined =
+              fbDecl?.extends ?? fbSym?.declaration.extends;
+            current = next?.toUpperCase();
+          }
+          return false;
+        }
+      }
+      const iface = ast?.interfaces.find((i) => i.name.toUpperCase() === upper);
+      if (iface !== undefined) {
+        return (
+          iface.methods.some((m) => m.name.toUpperCase() === fu) ||
+          iface.properties.some((p) => p.name.toUpperCase() === fu)
+        );
+      }
+      if (ELEMENTARY_TYPES[upper] !== undefined) return false;
+      const resolved = this.symbolTables.lookupType(upper)?.resolvedType;
+      if (resolved?.typeKind === "struct") {
+        const fields = (resolved as { fields?: Map<string, unknown> }).fields;
+        if (fields !== undefined) {
+          for (const fieldName of fields.keys()) {
+            if (fieldName.toUpperCase() === fu) return true;
+          }
+          return false;
+        }
+      }
+      if (resolved !== undefined && resolved.typeKind !== "struct") {
+        return false;
+      }
+      // An unknown library type: assume the member exists
+      return true;
+    }
+    return false;
+  }
+
+  /** True when `upper` names a PROPERTY of the enclosing FB or of a base with `field`. */
+  private isFbProperty(
+    upper: string,
+    ctx: UndeclaredVarContext,
+    field: string,
+  ): boolean {
+    if (ctx.fbName === undefined) return false;
+    const found = this.symbolTables.globalScope.lookup(ctx.fbName);
+    if (found?.kind !== "functionBlock") return false;
+    let sym: FunctionBlockSymbol | undefined = found;
+    const seen = new Set<FunctionBlockSymbol>();
+    while (sym !== undefined && !seen.has(sym)) {
+      seen.add(sym);
+      if (
+        sym.declaration.properties.some(
+          (p) =>
+            p.name.toUpperCase() === upper &&
+            this.propertyAllowsMember(p.type, field),
+        )
+      ) {
+        return true;
+      }
+      sym = this.symbolTables.lookupFunctionBlockBase(sym);
+    }
+    return false;
   }
 
   /**

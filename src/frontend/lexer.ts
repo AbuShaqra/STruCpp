@@ -735,7 +735,7 @@ export const Ampersand = createToken({ name: "Ampersand", pattern: /&/ });
 // Located variable prefix
 export const DirectAddress = createToken({
   name: "DirectAddress",
-  pattern: /%[IQM][XBWDL]?[0-9]+(?:\.[0-9]+)*/i,
+  pattern: /%[IQM][XBWDL]?(?:\*|[0-9]+(?:\.[0-9]+)*)/i,
 });
 
 // =============================================================================

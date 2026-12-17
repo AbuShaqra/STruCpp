@@ -366,6 +366,43 @@ TEST variables their type default and completes their lists. Its review found th
     156. **Getter expansion limits (follow-up of item 115).** An assignment nested deeper than 8 conditionals is not
          merged into a getter's values, and a chain of N two-valued getters costs 2^N expansions (2 s at N=16); add
          a may-set cap.
+    157. **TwinCAT project declarations that failed the compiler (user, 2026-12-17; branch
+         `fix/s21-toolkit-declarations`).** (a) `AT %Q*` / `AT %I*` wildcard direct addresses (standard IEC
+         incomplete locations) now parse and are treated as unlocated. (b) A property or member named like a STRUCT
+         type (case-insensitively equal to the type's name) shadows the global type in the analyzer. (c) An enumeration
+         value assigned to a variable of its base type (`UINT := E.Member`) is allowed in the default TwinCAT/CODESYS
+         flavor and cast in C++ (`static_cast<UINT_t>(...)`), refused under `--dialect iec-3` and `--strict`.
+         (d) Synthetic `__GET_`/`__SET_` accessor methods are exempt from the `VAR_OUTPUT ... is a REFERENCE TO`
+         warning. Tests: 6 semantic in `tests/semantic/s21-item-157-toolkit-declarations.test.ts` (including inherited FB member and library STRUCT field checks), 1 g++ e2e in
+         `tests/integration/s21-item-157-toolkit-declarations-e2e.test.ts`. Left: a PROPERTY named like an
+         enumeration TYPE hides enum-qualified access (`E.Member`) in codegen (pre-existing, `selfPropertyAccess`
+         runs before the enum branch); an enum-typed value stored in a base integer casts through the enum class
+         (`static_cast<Base>(static_cast<E>(v))`), and raw enum variables/array elements work.
+    158. **TwinCAT call-argument and literal syntax (user projects, 2026-12-17).** Omitted named-argument values
+         (`X := ,` / `X := )`, `Y => ,` / `Y => )`), a trailing comma in a call argument list, empty FB instance-init
+         parentheses (`fb : FBType();`), and an empty array literal `[]` fail the parser; TwinCAT/CODESYS flavour.
+    159. **`AND_THEN` and `OR_ELSE` short-circuit operators (user projects, 2026-12-17).** TwinCAT/CODESYS
+         flavour parser, type checker and codegen; seen in two projects (23+ uses).
+    160. **Keywords used as ordinary names and `METHOD INTERNAL` (user projects, 2026-12-17).** Variables/properties
+         named `Task`, `Ref` or `OVERRIDE` fail to parse; `METHOD INTERNAL ...` visibility is not accepted
+         (TwinCAT/CODESYS flavour).
+    161. **Statement labels and a permissive FOR form (user projects, 2026-12-17).** A `label :` before a statement
+         and `FOR i := a TO j := n DO` are accepted by TwinCAT and rejected by the parser.
+    162. **Enumerations in integer operations (user projects, 2026-12-17).** TwinCAT compares an enum with an
+         integer, applies arithmetic (`E + 1`) or `NOT` to an enum; gate as the item 157(c) enum relaxation.
+    163. **Void METHOD/ACTION calls in expressions and ACTION named arguments (user projects, 2026-12-17).** A
+         METHOD/ACTION without a return type called in an expression, and named arguments bound to an ACTION
+         (`fb.Action(x := 1)`), are refused; TwinCAT/CODESYS flavour.
+    164. **A CHAR compared with an integer (user projects, 2026-12-17).** TwinCAT accepts `c = 16#A` / `c = 1`;
+         decide and gate whether this is flavour leniency.
+    165. **Array bounds from a POU's `VAR CONSTANT` or a GVL-qualified constant (user projects, 2026-12-17).**
+         `ARRAY[0..MAX_ROWS]` with `MAX_ROWS` declared later in `VAR CONSTANT` (initializer a conversion/call over a
+         GVL-qualified constant) is refused as "not a constant" (four CSV programs in one project).
+    166. **An FB `VAR_INPUT` read outside the block (user projects, 2026-12-17).** TwinCAT reads `fb.Input` from
+         another POU; this compiler deliberately allows writing it, not reading; decide flavour vs core.
+    167. **TwinCAT default-flavour features for projects (user projects, 2026-12-17).** Project sources use postfix
+         enum bases `( … )UINT` and conditional pragmas `{IF defined(...)}`; both need their features enabled by
+         the toolkit/profile (postfix_enum_base, conditional_pragmas).
   - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
     library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
     the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`

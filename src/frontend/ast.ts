@@ -46,6 +46,13 @@ export interface TypedNode extends ASTNode {
    * address to the input's pointer type.
    */
   selectedAddress?: true;
+  /**
+   * Set by the type checker on an enumeration value stored in its base
+   * elementary type (`u := E.A`): the base type name, cast to in C++.
+   */
+  enumBaseCast?: string;
+  /** The enumeration's C++ type name, for the cast through it. */
+  enumBaseFrom?: string;
 }
 
 // =============================================================================
