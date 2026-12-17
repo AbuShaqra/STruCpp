@@ -30,7 +30,8 @@ This file is the summary; that file is the detail.
     not the alias, in `IEC_ITF<class ...>`) and for hidden interface methods (`static_cast<Base&>(itf_ref(x))`);
     alias chains through library TYPE aliases follow `libraryAliasBases`/symbol tables. Tests: 2 semantic in
     `tests/semantic/s21-item-112-test-file-declarations.test.ts`, 1 g++ e2e in
-    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`. Left (pre-existing): the source type
+    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`; focused related suites run per the batch
+    gate policy (full gate deferred to the batch). Left (pre-existing): the source type
     checker refuses `ia := f` on an interface alias variable ("Cannot assign FImp to IA"; direct interface
     accepted), and a TYPE alias of `POINTER TO FBA` does not route `p^(...)` as an FB call.
   - **Item 111 merged (#481, `226392dc`): test-file calls that fail g++.** In a `--test` file: an FB held in a
@@ -1930,6 +1931,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **Gate policy (user, 2026-12-17):** per item run targeted suites + lint/typecheck/format/build before merging;
+  run the full `test:coverage` gate once per batch (before starting the next batch or a main merge), not per item.
+  The 2-worker cap stays (`--minWorkers=1 --maxWorkers=2`).
 - **Getter-value points-to (2026-12-16):** a getter's returned pointer may point at a constant and there is no
   points-to analysis; item 115 therefore treats it as possibly inside and refuses conservatively (a write, `ADR`, call
   or `REF=` through a property that actually returns an external pointer is refused). Building the points-to analysis is
