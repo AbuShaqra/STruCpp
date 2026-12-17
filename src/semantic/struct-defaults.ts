@@ -18,7 +18,10 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import type { CompileError } from "../types.js";
-import type { StlibArchive } from "../library/library-manifest.js";
+import type {
+  LibraryTypeEntry,
+  StlibArchive,
+} from "../library/library-manifest.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
@@ -355,7 +358,12 @@ export function foldStructFieldDefaults(
     ...globals.variables,
     ...globals.lists,
   ]);
+  const libraryTypes = new Map<string, LibraryTypeEntry>();
   for (const archive of libraries) {
+    for (const entry of archive.manifest.types) {
+      const upper = entry.name.toUpperCase();
+      if (!libraryTypes.has(upper)) libraryTypes.set(upper, entry);
+    }
     for (const entry of archive.manifest.globals ?? []) {
       const upper = entry.name.toUpperCase();
       if (seen.has(upper)) continue;
@@ -367,21 +375,35 @@ export function foldStructFieldDefaults(
   const folder = new Folder(globals, supplied, errors);
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
-    // A default may name another field of the STRUCT (own or inherited): that is no global.
+    // A default may name another field of the STRUCT (own or inherited,
+    // including a library base): that is no global.
     const fields = new Set<string>();
-    const seen = new Set<string>();
-    let current: CompilationUnit["types"][number] | undefined = type;
-    while (current !== undefined && !seen.has(current.name.toUpperCase())) {
-      seen.add(current.name.toUpperCase());
-      if (current.definition.kind !== "StructDefinition") break;
-      for (const f of current.definition.fields) {
-        for (const n of f.names) fields.add(n.toUpperCase());
+    const seenTypes = new Set<string>();
+    let currentName: string | undefined = type.name.toUpperCase();
+    while (currentName !== undefined && !seenTypes.has(currentName)) {
+      seenTypes.add(currentName);
+      const current = unit.types.find(
+        (t) => t.name.toUpperCase() === currentName,
+      );
+      if (current !== undefined) {
+        if (current.definition.kind === "StructDefinition") {
+          for (const f of current.definition.fields) {
+            for (const n of f.names) fields.add(n.toUpperCase());
+          }
+        }
+        currentName = current.extends?.name.toUpperCase();
+        continue;
       }
-      const base: string | undefined = current.extends?.name.toUpperCase();
-      current =
-        base === undefined
-          ? undefined
-          : unit.types.find((t) => t.name.toUpperCase() === base);
+      const library = libraryTypes.get(currentName);
+      if (
+        library !== undefined &&
+        (library.kind === "struct" || library.kind === "union")
+      ) {
+        for (const f of library.fields ?? []) fields.add(f.name.toUpperCase());
+        currentName = library.extends?.toUpperCase();
+        continue;
+      }
+      currentName = undefined;
     }
     folder.shadowed = fields;
     for (const field of type.definition.fields) {

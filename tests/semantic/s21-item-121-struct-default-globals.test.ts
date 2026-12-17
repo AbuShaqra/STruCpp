@@ -108,6 +108,44 @@ PROGRAM MAIN VAR s : Der; END_VAR END_PROGRAM
     ).toEqual([]);
   });
 
+  it("keeps a field inherited from a library STRUCT base as a field", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE Rec : STRUCT q : INT; END_STRUCT END_TYPE
+TYPE LBase : STRUCT CFG : Rec; END_STRUCT END_TYPE`,
+          fileName: "g.st",
+        },
+      ],
+      { name: "L3", version: "1.0.0", namespace: "L3" },
+    );
+    expect(lib.errors).toEqual([]);
+    const options = {
+      headerFileName: "generated.hpp",
+      features: ["+struct_extends"],
+      libraries: [lib.archive],
+    };
+    expect(
+      errors(
+        `VAR_GLOBAL CFG : INT := 1; END_VAR
+TYPE DER EXTENDS LBase : STRUCT a : INT := CFG.Q; END_STRUCT END_TYPE
+PROGRAM MAIN VAR s : DER; END_VAR END_PROGRAM
+`,
+        options,
+      ),
+    ).toEqual([]);
+    expect(
+      errors(
+        `VAR_GLOBAL CFG : INT := 1; END_VAR
+TYPE Mid EXTENDS LBase : STRUCT b : INT; END_STRUCT END_TYPE
+TYPE DER EXTENDS Mid : STRUCT a : INT := CFG.Q; END_STRUCT END_TYPE
+PROGRAM MAIN VAR s : DER; END_VAR END_PROGRAM
+`,
+        options,
+      ),
+    ).toEqual([]);
+  });
+
   it("refuses a global member read in a library's own STRUCT default", () => {
     const lib = compileStlib(
       [
