@@ -13,7 +13,7 @@
  * layers need it and neither should depend on the other for it.
  */
 
-import type { Expression } from "./frontend/ast.js";
+import type { BinaryExpression, Expression } from "./frontend/ast.js";
 
 import { cp1252Byte } from "./byte-utils.js";
 
@@ -213,43 +213,104 @@ export function exactIntegerValue(expr: Expression): bigint | undefined {
  * `**` the type checker marked as a real power (stored in a REAL or LREAL)
  * is not one.
  */
+export type UntypedIntegerValue = { value: bigint; pastDint: boolean };
+type UntypedIntegerMap = WeakMap<Expression, UntypedIntegerValue | null>;
+/** Per-compilation caches, one for each `realPowersExcluded` mode. */
+export interface UntypedIntegerCache {
+  plain: UntypedIntegerMap;
+  excluded: UntypedIntegerMap;
+}
+
 export function untypedIntegerConstant(
   expr: Expression,
   realPowersExcluded = false,
-): { value: bigint; pastDint: boolean } | undefined {
+  cache?: UntypedIntegerCache,
+): UntypedIntegerValue | undefined {
+  type Res = UntypedIntegerValue | undefined;
+  const map =
+    cache === undefined
+      ? undefined
+      : realPowersExcluded
+        ? cache.excluded
+        : cache.plain;
   const outside = (v: bigint): boolean => v > 2147483647n || v < -2147483648n;
-  switch (expr.kind) {
-    case "LiteralExpression": {
-      if (expr.literalType !== "INT" || (expr.typePrefix ?? "") !== "") {
-        return undefined;
-      }
-      const value = exactIntegerLiteralValue(expr.rawValue);
-      return value === undefined
-        ? undefined
-        : { value, pastDint: outside(value) };
+  const literal = (e: Expression): Res => {
+    if (e.kind !== "LiteralExpression") return undefined;
+    if (e.literalType !== "INT" || (e.typePrefix ?? "") !== "") {
+      return undefined;
     }
-    case "ParenthesizedExpression":
-      return untypedIntegerConstant(expr.expression, realPowersExcluded);
-    case "UnaryExpression": {
-      if (expr.operator !== "-" && expr.operator !== "+") return undefined;
-      const inner = untypedIntegerConstant(expr.operand, realPowersExcluded);
-      if (inner === undefined) return undefined;
-      const value = expr.operator === "-" ? -inner.value : inner.value;
-      return { value, pastDint: inner.pastDint || outside(value) };
+    const value = exactIntegerLiteralValue(e.rawValue);
+    return value === undefined
+      ? undefined
+      : { value, pastDint: outside(value) };
+  };
+  interface Frame {
+    e: Expression;
+    phase: number;
+    l?: Res;
+    r?: Res;
+  }
+  const stack: Frame[] = [{ e: expr, phase: 0 }];
+  let result: Res;
+  let have = false;
+  const pop = (v: Res): void => {
+    const node = stack[stack.length - 1]?.e;
+    if (map !== undefined && node !== undefined) {
+      map.set(node, v ?? null);
     }
-    case "BinaryExpression": {
-      if (
-        realPowersExcluded &&
-        expr.operator === "**" &&
-        expr.realPower === true
-      ) {
-        return undefined;
+    stack.pop();
+    result = v;
+    have = true;
+  };
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    const e = top.e;
+    if (top.phase === 0 && map?.has(e) === true) {
+      pop(map.get(e) ?? undefined);
+      continue;
+    }
+    if (top.phase === 0) {
+      if (e.kind === "LiteralExpression") {
+        pop(literal(e));
+      } else if (e.kind === "ParenthesizedExpression") {
+        top.phase = 3;
+        stack.push({ e: e.expression, phase: 0 });
+      } else if (e.kind === "UnaryExpression") {
+        if (e.operator !== "-" && e.operator !== "+") {
+          pop(undefined);
+        } else {
+          top.phase = 3;
+          stack.push({ e: e.operand, phase: 0 });
+        }
+      } else if (e.kind === "BinaryExpression") {
+        if (realPowersExcluded && e.operator === "**" && e.realPower === true) {
+          pop(undefined);
+        } else {
+          top.phase = 1;
+          stack.push({ e: e.left, phase: 0 });
+        }
+      } else {
+        pop(undefined);
       }
-      const l = untypedIntegerConstant(expr.left, realPowersExcluded);
-      const r = untypedIntegerConstant(expr.right, realPowersExcluded);
-      if (l === undefined || r === undefined) return undefined;
+      continue;
+    }
+    if (top.phase === 1) {
+      top.l = have ? result : undefined;
+      have = false;
+      top.phase = 2;
+      stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+      continue;
+    }
+    if (top.phase === 2) {
+      const r = have ? result : undefined;
+      have = false;
+      const l = top.l;
+      if (e.kind !== "BinaryExpression" || l === undefined || r === undefined) {
+        pop(undefined);
+        continue;
+      }
       let value: bigint;
-      switch (expr.operator) {
+      switch (e.operator) {
         case "+":
           value = l.value + r.value;
           break;
@@ -260,32 +321,52 @@ export function untypedIntegerConstant(
           value = l.value * r.value;
           break;
         case "/":
-          if (r.value === 0n) return undefined;
+          if (r.value === 0n) {
+            pop(undefined);
+            continue;
+          }
           value = l.value / r.value;
           break;
         case "**": {
-          if (r.value < 0n) return undefined;
+          if (r.value < 0n) {
+            pop(undefined);
+            continue;
+          }
           if (l.value >= -1n && l.value <= 1n) {
             value = r.value % 2n === 0n ? l.value * l.value : l.value;
             if (r.value === 0n) value = 1n;
           } else if (r.value > 64n) {
-            return undefined;
+            pop(undefined);
+            continue;
           } else {
             value = l.value ** r.value;
           }
           if (value > IEC_INTEGER_MAX || value < IEC_INTEGER_MIN) {
-            return undefined;
+            pop(undefined);
+            continue;
           }
           break;
         }
         default:
-          return undefined;
+          pop(undefined);
+          continue;
       }
-      return { value, pastDint: l.pastDint || r.pastDint || outside(value) };
+      pop({ value, pastDint: l.pastDint || r.pastDint || outside(value) });
+      continue;
     }
-    default:
-      return undefined;
+    // phase 3: parenthesized or unary operand ready
+    const inner = have ? result : undefined;
+    have = false;
+    if (e.kind === "ParenthesizedExpression") {
+      pop(inner);
+    } else if (e.kind === "UnaryExpression" && inner !== undefined) {
+      const value = e.operator === "-" ? -inner.value : inner.value;
+      pop({ value, pastDint: inner.pastDint || outside(value) });
+    } else {
+      pop(undefined);
+    }
   }
+  return have ? result : undefined;
 }
 
 /** The `$` escapes of Ed. 3 Table 6 that name one character. */

@@ -54,7 +54,12 @@ import {
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
-import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
+import {
+  getChildren,
+  isEnEnoArgument,
+  stripEnEno,
+  walkAST,
+} from "../ast-utils.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
@@ -2236,6 +2241,16 @@ export class CodeGenerator {
    * it then is too.
    */
   private widenedPowerType(expr: Expression): string | undefined {
+    const cached = this.powerTypeCache.get(expr);
+    if (cached !== undefined) return cached ?? undefined;
+    const value = this.widenedPowerTypeUncached(expr);
+    this.powerTypeCache.set(expr, value ?? null);
+    return value;
+  }
+
+  private powerTypeCache = new WeakMap<Expression, string | null>();
+
+  private widenedPowerTypeUncached(expr: Expression): string | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
         return this.widenedPowerType(expr.expression);
@@ -2270,6 +2285,16 @@ export class CodeGenerator {
    * INT, but its operand is not).
    */
   private fitsDint(expr: Expression): boolean {
+    const cached = this.fitsDintCache.get(expr);
+    if (cached !== undefined) return cached;
+    const value = this.fitsDintUncached(expr);
+    this.fitsDintCache.set(expr, value);
+    return value;
+  }
+
+  private fitsDintCache = new WeakMap<Expression, boolean>();
+
+  private fitsDintUncached(expr: Expression): boolean {
     switch (expr.kind) {
       case "LiteralExpression":
         if ((expr.typePrefix ?? "") === "") {
@@ -2290,29 +2315,98 @@ export class CodeGenerator {
 
   /** `pt + 1`, `ADR(x) - 4`: arithmetic on an address, which no integer helper takes. */
   private isAddressArithmetic(expr: BinaryExpression): boolean {
-    if (expr.addressArithmetic === true) return true;
-    if (expr.operator !== "+" && expr.operator !== "-") return false;
-    return [expr.left, expr.right].some((e) => this.isAddressOperand(e));
+    return this.isAddressOperand(expr);
   }
+
+  /** Cached isAddressOperand results, by expression. */
+  private addressOperandCache = new WeakMap<Expression, boolean>();
 
   /** ADR(), a POINTER TO or REF_TO variable itself, or address arithmetic. */
   private isAddressOperand(e: Expression): boolean {
-    switch (e.kind) {
-      case "ParenthesizedExpression":
-        return this.isAddressOperand(e.expression);
-      case "BinaryExpression":
-        return this.isAddressArithmetic(e);
-      case "FunctionCallExpression":
-        return /^ADR(INST)?$/i.test(e.functionName);
-      case "VariableExpression":
-        return this.isAddressVariable(e);
-      default:
-        return false;
+    const cached = this.addressOperandCache.get(e);
+    if (cached !== undefined) return cached;
+    interface Frame {
+      e: Expression;
+      phase: number;
     }
+    const stack: Frame[] = [{ e, phase: 0 }];
+    let result = false;
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      if (f.phase === 0) {
+        const hit = this.addressOperandCache.get(cur);
+        if (hit !== undefined) {
+          result = hit;
+          stack.pop();
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "BinaryExpression") {
+          if (cur.addressArithmetic === true) {
+            this.addressOperandCache.set(cur, true);
+            result = true;
+            stack.pop();
+            continue;
+          }
+          if (cur.operator !== "+" && cur.operator !== "-") {
+            this.addressOperandCache.set(cur, false);
+            result = false;
+            stack.pop();
+            continue;
+          }
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        if (cur.kind === "FunctionCallExpression") {
+          result = /^ADR(INST)?$/i.test(cur.functionName);
+        } else if (cur.kind === "VariableExpression") {
+          result = this.isAddressVariable(cur);
+        } else {
+          result = false;
+        }
+        this.addressOperandCache.set(cur, result);
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        this.addressOperandCache.set(cur, result);
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        if (result) {
+          this.addressOperandCache.set(cur, true);
+          stack.pop();
+          continue;
+        }
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      this.addressOperandCache.set(cur, result);
+      stack.pop();
+    }
+    return result;
   }
+
+  private isAddressVariableCache = new WeakMap<Expression, boolean>();
 
   /** A POINTER TO or REF_TO variable, member or element itself, also through a type alias. */
   private isAddressVariable(e: VariableExpression): boolean {
+    const cached = this.isAddressVariableCache.get(e);
+    if (cached !== undefined) return cached;
+    const result = this.isAddressVariableUncached(e);
+    this.isAddressVariableCache.set(e, result);
+    return result;
+  }
+
+  private isAddressVariableUncached(e: VariableExpression): boolean {
     const isAddress = (kind: string | undefined): boolean =>
       kind === "pointer_to" || kind === "ref_to";
     if (isAddress(this.refAssignTargetKind(e))) return true;
@@ -2348,7 +2442,12 @@ export class CodeGenerator {
   /** An untyped integer literal (in parentheses or negated) outside DINT. */
   private isPastDintLiteral(expr: Expression): boolean {
     // A folded untyped constant subexpression past DINT (`2147483647 + 1`)
-    if (untypedIntegerConstant(expr, true)?.pastDint === true) return true;
+    if (
+      untypedIntegerConstant(expr, true, this.untypedConstantCache)
+        ?.pastDint === true
+    ) {
+      return true;
+    }
     // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts), or arithmetic on one
     if (this.holdsWideConstantShift(expr)) return true;
     if (expr.kind === "ParenthesizedExpression") {
@@ -2373,6 +2472,16 @@ export class CodeGenerator {
    * type checker marked as shifted in 64 bits (markWideConstantShifts).
    */
   private holdsWideConstantShift(expr: Expression): boolean {
+    const cached = this.wideShiftCache.get(expr);
+    if (cached !== undefined) return cached;
+    const value = this.holdsWideConstantShiftUncached(expr);
+    this.wideShiftCache.set(expr, value);
+    return value;
+  }
+
+  private wideShiftCache = new WeakMap<Expression, boolean>();
+
+  private holdsWideConstantShiftUncached(expr: Expression): boolean {
     switch (expr.kind) {
       case "FunctionCallExpression":
         // A constant rotated in an LWORD (markConstantRotate) too
@@ -2523,39 +2632,70 @@ export class CodeGenerator {
     }
     let net = 0;
     let proto: string | undefined;
-    const render = (e: Expression, sign: number): string => {
+    let xwordNet = 0;
+    interface Frame {
+      e: Expression;
+      sign: number;
+      phase: number;
+    }
+    const parts: string[] = [];
+    const stack: Frame[] = [{ e: expr, sign: 1, phase: 0 }];
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const e = f.e;
+      if (f.phase === 3) {
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 1) {
+        parts.push(")");
+        stack.pop();
+        continue;
+      }
+      if (f.phase === 2) {
+        const binary = e as BinaryExpression;
+        parts.push(` ${binary.operator} `);
+        f.phase = 3;
+        stack.push({
+          e: binary.right,
+          sign: binary.operator === "-" ? -f.sign : f.sign,
+          phase: 0,
+        });
+        continue;
+      }
       if (this.isAdrCall(e) || this.isPointerVariable(e)) {
         const generated = this.generateExpression(e);
         const address = this.isAdrCall(e) ? generated : `${generated}.get()`;
-        net += sign;
-        if (sign > 0 && proto === undefined) proto = address;
-        return `strucpp::iec_byte_addr(${address})`;
-      }
-      if (
+        net += f.sign;
+        if (f.sign > 0 && proto === undefined) proto = address;
+        parts.push(`strucpp::iec_byte_addr(${address})`);
+        stack.pop();
+      } else if (
         e.kind === "ParenthesizedExpression" &&
         this.addressTermCount(e) > 0
       ) {
-        return `(${render(e.expression, sign)})`;
-      }
-      if (
+        parts.push("(");
+        f.phase = 1;
+        stack.push({ e: e.expression, sign: f.sign, phase: 0 });
+      } else if (
         e.kind === "BinaryExpression" &&
         (e.operator === "+" || e.operator === "-") &&
         this.addressTermCount(e) > 0
       ) {
-        const left = render(e.left, sign);
-        const right = render(e.right, e.operator === "-" ? -sign : sign);
-        return `${left} ${e.operator} ${right}`;
+        f.phase = 2;
+        stack.push({ e: e.left, sign: f.sign, phase: 0 });
+      } else {
+        if (
+          e.resolvedType !== undefined &&
+          typeNameUtil(e.resolvedType).toUpperCase() === "__XWORD"
+        ) {
+          xwordNet += f.sign;
+        }
+        parts.push(`strucpp::iec_byte_offset(${this.generateExpression(e)})`);
+        stack.pop();
       }
-      if (
-        e.resolvedType !== undefined &&
-        typeNameUtil(e.resolvedType).toUpperCase() === "__XWORD"
-      ) {
-        xwordNet += sign;
-      }
-      return `strucpp::iec_byte_offset(${this.generateExpression(e)})`;
-    };
-    let xwordNet = 0;
-    const total = render(expr, 1);
+    }
+    const total = parts.join("");
     if (net === 1 && proto !== undefined) {
       // decltype: the address is not evaluated a second time
       return `reinterpret_cast<decltype(${proto})>(${total})`;
@@ -2576,32 +2716,92 @@ export class CodeGenerator {
     return type !== undefined && pointerReadTarget(type, e) !== undefined;
   }
 
+  /** Memoized address terms and ADR presence of a + / - chain, by expression. */
+  private adrTermInfoCache = new WeakMap<
+    Expression,
+    { count: number; holds: boolean }
+  >();
+
   /** The address terms (ADR(x), POINTER TO variables) of a + / - chain. */
   private addressTermCount(e: Expression): number {
-    if (this.isAdrCall(e) || this.isPointerVariable(e)) return 1;
-    if (e.kind === "ParenthesizedExpression") {
-      return this.addressTermCount(e.expression);
-    }
-    if (
-      e.kind === "BinaryExpression" &&
-      (e.operator === "+" || e.operator === "-")
-    ) {
-      return this.addressTermCount(e.left) + this.addressTermCount(e.right);
-    }
-    return 0;
+    return this.adrTermInfo(e).count;
   }
 
   /** An ADR(x) term of a + / - chain, through parentheses. */
   private holdsAdrTerm(e: Expression): boolean {
-    if (this.isAdrCall(e)) return true;
-    if (e.kind === "ParenthesizedExpression") {
-      return this.holdsAdrTerm(e.expression);
+    return this.adrTermInfo(e).holds;
+  }
+
+  private adrTermInfo(e: Expression): { count: number; holds: boolean } {
+    const cached = this.adrTermInfoCache.get(e);
+    if (cached !== undefined) return cached;
+    interface Frame {
+      e: Expression;
+      phase: number;
+      count?: number;
+      holds?: boolean;
     }
-    return (
-      e.kind === "BinaryExpression" &&
-      (e.operator === "+" || e.operator === "-") &&
-      (this.holdsAdrTerm(e.left) || this.holdsAdrTerm(e.right))
-    );
+    const stack: Frame[] = [{ e, phase: 0 }];
+    let result = { count: 0, holds: false };
+    const finish = (v: { count: number; holds: boolean }): void => {
+      stack.pop();
+      result = v;
+    };
+    while (stack.length > 0) {
+      const f = stack[stack.length - 1]!;
+      const cur = f.e;
+      const hit = this.adrTermInfoCache.get(cur);
+      if (hit !== undefined) {
+        stack.pop();
+        result = hit;
+        if (stack.length === 0) return result;
+        continue;
+      }
+      if (f.phase === 0) {
+        if (this.isAdrCall(cur) || this.isPointerVariable(cur)) {
+          const v = { count: 1, holds: this.isAdrCall(cur) };
+          this.adrTermInfoCache.set(cur, v);
+          finish(v);
+          continue;
+        }
+        if (cur.kind === "ParenthesizedExpression") {
+          f.phase = 1;
+          stack.push({ e: cur.expression, phase: 0 });
+          continue;
+        }
+        if (
+          cur.kind === "BinaryExpression" &&
+          (cur.operator === "+" || cur.operator === "-")
+        ) {
+          f.phase = 2;
+          stack.push({ e: cur.left, phase: 0 });
+          continue;
+        }
+        const v = { count: 0, holds: false };
+        this.adrTermInfoCache.set(cur, v);
+        finish(v);
+        continue;
+      }
+      if (f.phase === 1) {
+        this.adrTermInfoCache.set(cur, result);
+        finish(result);
+        continue;
+      }
+      if (f.phase === 2) {
+        f.count = result.count;
+        f.holds = result.holds;
+        f.phase = 3;
+        stack.push({ e: (cur as BinaryExpression).right, phase: 0 });
+        continue;
+      }
+      const v = {
+        count: (f.count ?? 0) + result.count,
+        holds: (f.holds ?? false) || result.holds,
+      };
+      this.adrTermInfoCache.set(cur, v);
+      finish(v);
+    }
+    return result;
   }
 
   protected mapTypeRefToCpp(typeRef: TypeShape): string {
@@ -8701,14 +8901,13 @@ export class CodeGenerator {
     // Calls, and PROPERTY reads whose getter reads or writes beyond its instance
     const calls: Expression[] = [];
     const vars: VariableExpression[] = [];
-    const visit = (node: ASTNode): void => {
-      walkAST(node, (n) => {
-        if (n === node) return true;
-        if (n.kind.endsWith("Statement")) return false;
-        parent.set(n, node);
-        visit(n);
-        return false;
-      });
+    const stack: Array<{ node: ASTNode; owner: ASTNode | undefined }> = [
+      { node: stmt, owner: undefined },
+    ];
+    while (stack.length > 0) {
+      const { node, owner } = stack.pop()!;
+      if (owner !== undefined) parent.set(node, owner);
+      if (node !== stmt && node.kind.endsWith("Statement")) continue;
       if (
         node.kind === "FunctionCallExpression" ||
         node.kind === "MethodCallExpression"
@@ -8717,8 +8916,13 @@ export class CodeGenerator {
       } else if (node.kind === "VariableExpression") {
         vars.push(node as VariableExpression);
       }
-    };
-    visit(stmt);
+      const children = getChildren(node);
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (child === undefined || child === null) continue;
+        stack.push({ node: child, owner: node });
+      }
+    }
     const effects = new Map<ASTNode, CallEffects>();
     for (const c of calls) {
       effects.set(
@@ -11665,9 +11869,21 @@ export class CodeGenerator {
    * Returns the C++ expression as a string.
    */
   protected generateExpression(expr: Expression): string {
+    const chained = this.binaryCodegenCache?.get(expr);
+    if (chained !== undefined) return chained;
     const snapshot = this.argumentSnapshots.get(expr);
     if (snapshot !== undefined) return snapshot;
-    let code = this.generateExpressionUnconverted(expr);
+    return this.applyExpressionPostprocessing(
+      expr,
+      this.generateExpressionUnconverted(expr),
+    );
+  }
+
+  /** The wrappers generateExpression puts around an expression's own C++. */
+  private applyExpressionPostprocessing(
+    expr: Expression,
+    code: string,
+  ): string {
     // An ARRAY result an ARRAY[*] input views: an lvalue until the call ends
     if (
       (expr.kind === "FunctionCallExpression" ||
@@ -11718,8 +11934,11 @@ export class CodeGenerator {
           ? `union_read(${code})`
           : code;
       }
-      case "BinaryExpression":
-        return pastDintConstantCpp(expr) ?? this.generateBinaryExpression(expr);
+      case "BinaryExpression": {
+        const constant = this.pastDintConstant(expr);
+        if (constant !== undefined) return constant;
+        return this.generateBinaryExpression(expr);
+      }
       case "UnaryExpression":
         return pastDintConstantCpp(expr) ?? this.generateUnaryExpression(expr);
       case "ParenthesizedExpression":
@@ -14587,8 +14806,91 @@ export class CodeGenerator {
    * Generate C++ for a binary expression.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
-    const left = this.generateExpression(expr.left);
-    const right = this.generateExpression(expr.right);
+    // An address chain renders whole from its top; inner +/- nodes are unused
+    if (
+      (expr.operator === "+" || expr.operator === "-") &&
+      (this.holdsAdrTerm(expr) || this.addressTermCount(expr) >= 2)
+    ) {
+      let sequenced = false;
+      for (
+        let e: Expression = expr;
+        e.kind === "BinaryExpression";
+        e = e.left
+      ) {
+        if (this.sequencedBinaries.has(e)) {
+          sequenced = true;
+          break;
+        }
+      }
+      if (!sequenced) {
+        const bytes = this.adrArithmetic(expr);
+        if (bytes !== undefined) return bytes;
+      }
+    }
+    const nodes: BinaryExpression[] = [];
+    let leftOperand: Expression = expr;
+    while (leftOperand.kind === "BinaryExpression") {
+      nodes.push(leftOperand);
+      leftOperand = leftOperand.left;
+    }
+    let left = this.generateExpression(leftOperand);
+    const saved = this.binaryCodegenCache;
+    const cache = new Map<Expression, string>();
+    this.binaryCodegenCache = cache;
+    try {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!;
+        const snapshot = this.argumentSnapshots.get(node);
+        if (snapshot !== undefined) {
+          left = snapshot;
+          cache.set(node, left);
+          continue;
+        }
+        const folded = this.pastDintConstant(node);
+        if (folded !== undefined) {
+          left =
+            i === 0 ? folded : this.applyExpressionPostprocessing(node, folded);
+          cache.set(node, left);
+          continue;
+        }
+        const right = this.generateExpression(node.right);
+        const code = this.generateBinaryNode(node, left, right);
+        // The chain top is wrapped by generateExpression once it returns
+        left = i === 0 ? code : this.applyExpressionPostprocessing(node, code);
+        cache.set(node, left);
+      }
+      return left;
+    } finally {
+      this.binaryCodegenCache = saved;
+    }
+  }
+
+  /** Left-spine results already emitted while folding a long binary chain. */
+  private binaryCodegenCache: Map<Expression, string> | undefined;
+
+  /** Folded untyped integer constants of this emission. */
+  private untypedConstantCache: import("../literal-utils.js").UntypedIntegerCache =
+    { plain: new WeakMap(), excluded: new WeakMap() };
+
+  /** The folded C++ of an untyped integer constant past DINT, if `expr` is one. */
+  private pastDintConstant(expr: Expression): string | undefined {
+    const type = this.baseTypeName(expr);
+    if (
+      type === undefined ||
+      !/^(SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BYTE|WORD|DWORD|LWORD|__XWORD)$/.test(
+        type,
+      )
+    ) {
+      return undefined;
+    }
+    return pastDintConstantCpp(expr, this.untypedConstantCache);
+  }
+
+  private generateBinaryNode(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // Operands evaluated left to right, as ST does: the right one holds a
     // call that writes what the left one reads (registerEvaluationOrder)
     if (this.sequencedBinaries.has(expr)) {

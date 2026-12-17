@@ -346,15 +346,19 @@ class StandardParameterNames {
   }
 
   /** The values of every enumeration of the sources, inline ones included. */
-  private collectEnumMembers(node: unknown, seen: Set<object>): void {
-    if (node === null || typeof node !== "object" || seen.has(node)) return;
-    seen.add(node);
-    const { kind, name } = node as { kind?: unknown; name?: unknown };
-    if (kind === "EnumMember" && typeof name === "string") {
-      this.otherNames.add(name.toUpperCase());
-    }
-    for (const child of Object.values(node)) {
-      this.collectEnumMembers(child, seen);
+  private collectEnumMembers(root: unknown, seen: Set<object>): void {
+    const stack: unknown[] = [root];
+    while (stack.length > 0) {
+      const node = stack.pop();
+      if (node === null || typeof node !== "object" || seen.has(node)) {
+        continue;
+      }
+      seen.add(node);
+      const { kind, name } = node as { kind?: unknown; name?: unknown };
+      if (kind === "EnumMember" && typeof name === "string") {
+        this.otherNames.add(name.toUpperCase());
+      }
+      for (const child of Object.values(node)) stack.push(child);
     }
   }
 
@@ -990,6 +994,25 @@ class StandardParameterNames {
         break;
     }
     this.seen.add(node);
+    if (kind === "BinaryExpression") {
+      // Fold a left-nested chain iteratively (a few thousand terms)
+      const rights: unknown[] = [];
+      let cur: unknown = (node as { left?: unknown }).left;
+      rights.push((node as { right?: unknown }).right);
+      while (cur !== null && typeof cur === "object") {
+        if (this.seen.has(cur)) {
+          cur = undefined;
+          break;
+        }
+        if ((cur as { kind?: unknown }).kind !== "BinaryExpression") break;
+        this.seen.add(cur);
+        rights.push((cur as { right?: unknown }).right);
+        cur = (cur as { left?: unknown }).left;
+      }
+      if (cur !== undefined) this.visit(cur, inner);
+      for (let i = rights.length - 1; i >= 0; i--) this.visit(rights[i], inner);
+      return;
+    }
     for (const [key, child] of Object.entries(node)) {
       if (key !== "sourceSpan") this.visit(child, inner);
     }
