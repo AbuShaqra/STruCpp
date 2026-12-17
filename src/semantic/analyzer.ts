@@ -6161,53 +6161,52 @@ export class SemanticAnalyzer {
    * Validate a single expression recursively for std function args, bit access, and ADR issues.
    */
   private validateExpression(
-    expr: Expression,
+    root: Expression,
     varTypeMap: Map<string, string>,
     ast: CompilationUnit,
   ): void {
-    // Check bit access bounds on variable expressions
-    if (expr.kind === "VariableExpression") {
-      this.checkBitAccess(expr, varTypeMap, ast, expr.subscripts.length > 0);
-      this.requireAdrFeatureInIndices(expr, varTypeMap);
-    }
-
-    if (
-      (expr.kind === "VariableExpression" ||
-        expr.kind === "FunctionCallExpression") &&
-      expr.selfCaret === true
-    ) {
-      this.requireFeature("self_caret", "THIS^.member", expr.sourceSpan);
-    }
-
-    // Validate standard function argument counts and ADR l-value requirement
-    if (
-      expr.kind === "FunctionCallExpression" &&
-      !expr.functionName.includes(".")
-    ) {
-      this.checkStdFunctionArgs(expr, varTypeMap);
-    }
-
-    // Recurse into sub-expressions
-    if (expr.kind === "BinaryExpression") {
-      this.validateExpression(expr.left, varTypeMap, ast);
-      this.validateExpression(expr.right, varTypeMap, ast);
-    } else if (expr.kind === "UnaryExpression") {
-      this.validateExpression(expr.operand, varTypeMap, ast);
-    } else if (expr.kind === "FunctionCallExpression") {
-      for (const arg of expr.arguments) {
-        this.validateExpression(arg.value, varTypeMap, ast);
+    const stack: Expression[] = [root];
+    while (stack.length > 0) {
+      const expr = stack.pop()!;
+      // Check bit access bounds on variable expressions
+      if (expr.kind === "VariableExpression") {
+        this.checkBitAccess(expr, varTypeMap, ast, expr.subscripts.length > 0);
+        this.requireAdrFeatureInIndices(expr, varTypeMap);
       }
-    } else if (expr.kind === "MethodCallExpression") {
-      this.validateExpression(expr.object, varTypeMap, ast);
-      for (const arg of expr.arguments) {
-        this.validateExpression(arg.value, varTypeMap, ast);
+      if (
+        (expr.kind === "VariableExpression" ||
+          expr.kind === "FunctionCallExpression") &&
+        expr.selfCaret === true
+      ) {
+        this.requireFeature("self_caret", "THIS^.member", expr.sourceSpan);
       }
-    } else if (expr.kind === "ParenthesizedExpression") {
-      this.validateExpression(expr.expression, varTypeMap, ast);
-    } else if (expr.kind === "CallResultAccessExpression") {
-      this.validateExpression(expr.call, varTypeMap, ast);
-      for (const idx of callResultIndices(expr)) {
-        this.validateExpression(idx, varTypeMap, ast);
+      // Validate standard function argument counts and ADR l-value requirement
+      if (
+        expr.kind === "FunctionCallExpression" &&
+        !expr.functionName.includes(".")
+      ) {
+        this.checkStdFunctionArgs(expr, varTypeMap);
+      }
+      // Recurse into sub-expressions
+      if (expr.kind === "BinaryExpression") {
+        stack.push(expr.right, expr.left);
+      } else if (expr.kind === "UnaryExpression") {
+        stack.push(expr.operand);
+      } else if (expr.kind === "FunctionCallExpression") {
+        for (let i = expr.arguments.length - 1; i >= 0; i--) {
+          stack.push(expr.arguments[i]!.value);
+        }
+      } else if (expr.kind === "MethodCallExpression") {
+        for (let i = expr.arguments.length - 1; i >= 0; i--) {
+          stack.push(expr.arguments[i]!.value);
+        }
+        stack.push(expr.object);
+      } else if (expr.kind === "ParenthesizedExpression") {
+        stack.push(expr.expression);
+      } else if (expr.kind === "CallResultAccessExpression") {
+        const indices = callResultIndices(expr);
+        for (let i = indices.length - 1; i >= 0; i--) stack.push(indices[i]!);
+        stack.push(expr.call);
       }
     }
   }
@@ -6774,94 +6773,52 @@ export class SemanticAnalyzer {
    * Walk an expression tree looking for method calls that violate access modifiers.
    */
   private walkExpressionForAccessViolations(
-    expr: Expression,
+    root: Expression,
     varTypeMap: Map<string, string>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
   ): void {
-    if (expr.kind === "MethodCallExpression") {
-      this.checkMethodCallAccess(
-        expr as {
-          object: Expression;
-          methodName: string;
-          sourceSpan: { startLine: number; startCol: number; file?: string };
-        },
-        varTypeMap,
-        methodVisibility,
-        callerFB,
-        getAncestors,
-      );
-      // Also check arguments
-      const args = (expr as { arguments: Array<{ value: Expression }> })
-        .arguments;
-      for (const arg of args) {
-        this.walkExpressionForAccessViolations(
-          arg.value,
+    const stack: Expression[] = [root];
+    while (stack.length > 0) {
+      const expr = stack.pop()!;
+      if (expr.kind === "MethodCallExpression") {
+        this.checkMethodCallAccess(
+          expr as {
+            object: Expression;
+            methodName: string;
+            sourceSpan: { startLine: number; startCol: number; file?: string };
+          },
           varTypeMap,
           methodVisibility,
           callerFB,
           getAncestors,
         );
+        for (let i = expr.arguments.length - 1; i >= 0; i--) {
+          stack.push(expr.arguments[i]!.value);
+        }
+      } else if (expr.kind === "FunctionCallExpression") {
+        const call = expr;
+        if (call.instance === undefined) {
+          this.checkDottedFunctionCallAccess(
+            call.functionName,
+            call.sourceSpan,
+            varTypeMap,
+            methodVisibility,
+            callerFB,
+            getAncestors,
+          );
+        }
+        for (let i = call.arguments.length - 1; i >= 0; i--) {
+          stack.push(call.arguments[i]!.value);
+        }
+      } else if (expr.kind === "BinaryExpression") {
+        stack.push(expr.right, expr.left);
+      } else if (expr.kind === "UnaryExpression") {
+        stack.push(expr.operand);
+      } else if (expr.kind === "ParenthesizedExpression") {
+        stack.push(expr.expression);
       }
-    } else if (expr.kind === "FunctionCallExpression") {
-      // `x := inst.M()`: the method's visibility, as for a statement call.
-      const call = expr;
-      if (call.instance === undefined) {
-        this.checkDottedFunctionCallAccess(
-          call.functionName,
-          call.sourceSpan,
-          varTypeMap,
-          methodVisibility,
-          callerFB,
-          getAncestors,
-        );
-      }
-      const args = (expr as { arguments: Array<{ value: Expression }> })
-        .arguments;
-      for (const arg of args) {
-        this.walkExpressionForAccessViolations(
-          arg.value,
-          varTypeMap,
-          methodVisibility,
-          callerFB,
-          getAncestors,
-        );
-      }
-    } else if (expr.kind === "BinaryExpression") {
-      const bin = expr as { left: Expression; right: Expression };
-      this.walkExpressionForAccessViolations(
-        bin.left,
-        varTypeMap,
-        methodVisibility,
-        callerFB,
-        getAncestors,
-      );
-      this.walkExpressionForAccessViolations(
-        bin.right,
-        varTypeMap,
-        methodVisibility,
-        callerFB,
-        getAncestors,
-      );
-    } else if (expr.kind === "UnaryExpression") {
-      const un = expr as { operand: Expression };
-      this.walkExpressionForAccessViolations(
-        un.operand,
-        varTypeMap,
-        methodVisibility,
-        callerFB,
-        getAncestors,
-      );
-    } else if (expr.kind === "ParenthesizedExpression") {
-      const paren = expr as { expression: Expression };
-      this.walkExpressionForAccessViolations(
-        paren.expression,
-        varTypeMap,
-        methodVisibility,
-        callerFB,
-        getAncestors,
-      );
     }
   }
 
@@ -7266,10 +7223,19 @@ export class SemanticAnalyzer {
           this.requireAdrFeatureIn(index);
         }
         break;
-      case "BinaryExpression":
-        this.requireAdrFeatureIn(expr.left);
-        this.requireAdrFeatureIn(expr.right);
+      case "BinaryExpression": {
+        const rights: Expression[] = [];
+        let cur: Expression = expr;
+        while (cur.kind === "BinaryExpression") {
+          rights.push(cur.right);
+          cur = cur.left;
+        }
+        this.requireAdrFeatureIn(cur);
+        for (let i = rights.length - 1; i >= 0; i--) {
+          this.requireAdrFeatureIn(rights[i]);
+        }
         break;
+      }
       case "UnaryExpression":
       case "RefExpression":
       case "DrefExpression":
@@ -9189,10 +9155,19 @@ export class SemanticAnalyzer {
           this.checkExpressionForUndeclaredVars(index, scope, ctx);
         }
         break;
-      case "BinaryExpression":
-        this.checkExpressionForUndeclaredVars(expr.left, scope, ctx);
-        this.checkExpressionForUndeclaredVars(expr.right, scope, ctx);
+      case "BinaryExpression": {
+        const rights: Expression[] = [];
+        let cur: Expression = expr;
+        while (cur.kind === "BinaryExpression") {
+          rights.push(cur.right);
+          cur = cur.left;
+        }
+        this.checkExpressionForUndeclaredVars(cur, scope, ctx);
+        for (let i = rights.length - 1; i >= 0; i--) {
+          this.checkExpressionForUndeclaredVars(rights[i]!, scope, ctx);
+        }
         break;
+      }
       case "UnaryExpression":
         this.checkExpressionForUndeclaredVars(expr.operand, scope, ctx);
         break;
@@ -9445,7 +9420,7 @@ export class SemanticAnalyzer {
     const fu = field.toUpperCase();
     let name = type.name;
     let kind: string = type.referenceKind ?? "none";
-    let dims = type.arrayDimensions;
+    const dims = type.arrayDimensions;
     for (let depth = 0; depth < 32; depth++) {
       if (dims !== undefined) return false;
       if (kind === "reference_to") {

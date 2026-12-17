@@ -268,14 +268,17 @@ export function formatIntegerLiteral(rawValue: string, value: number): string {
  * through a `**` stored in a REAL or LREAL. Undefined otherwise, and for
  * `-3000000000`, which stays as written.
  */
-export function pastDintConstantCpp(expr: Expression): string | undefined {
+export function pastDintConstantCpp(
+  expr: Expression,
+  cache?: import("../literal-utils.js").UntypedIntegerCache,
+): string | undefined {
   if (
     expr.kind === "UnaryExpression" &&
     expr.operand.kind === "LiteralExpression"
   ) {
     return undefined;
   }
-  const c = untypedIntegerConstant(expr, true);
+  const c = untypedIntegerConstant(expr, true, cache);
   if (c === undefined || !c.pastDint) return undefined;
   const v =
     c.value > IEC_INTEGER_MAX || c.value < IEC_INTEGER_MIN

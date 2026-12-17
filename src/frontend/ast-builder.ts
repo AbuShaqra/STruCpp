@@ -2720,6 +2720,7 @@ export class ASTBuilder {
     let left = this.buildXorExpression(firstXorExpr);
     if (!left) return undefined;
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < xorExprs.length; i++) {
       const xorExpr = xorExprs[i];
       if (!xorExpr) continue;
@@ -2728,7 +2729,7 @@ export class ASTBuilder {
 
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: "OR" as BinaryOperator,
         left,
         right,
@@ -2754,6 +2755,7 @@ export class ASTBuilder {
     let left = this.buildAndExpression(firstAndExpr);
     if (!left) return undefined;
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < andExprs.length; i++) {
       const andExpr = andExprs[i];
       if (!andExpr) continue;
@@ -2762,7 +2764,7 @@ export class ASTBuilder {
 
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: "XOR" as BinaryOperator,
         left,
         right,
@@ -2788,6 +2790,7 @@ export class ASTBuilder {
     let left = this.buildComparisonExpression(firstCompExpr);
     if (!left) return undefined;
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < compExprs.length; i++) {
       const compExpr = compExprs[i];
       if (!compExpr) continue;
@@ -2796,7 +2799,7 @@ export class ASTBuilder {
 
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: "AND" as BinaryOperator,
         left,
         right,
@@ -2905,6 +2908,7 @@ export class ASTBuilder {
     }
     opTokens.sort((a, b) => a.offset - b.offset);
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < mulExprs.length; i++) {
       const mulExpr = mulExprs[i];
       if (!mulExpr) continue;
@@ -2914,7 +2918,7 @@ export class ASTBuilder {
       const op = opTokens[i - 1]?.op ?? "+";
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: op,
         left,
         right,
@@ -2953,6 +2957,7 @@ export class ASTBuilder {
     }
     opTokens.sort((a, b) => a.offset - b.offset);
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < powerExprs.length; i++) {
       const powerExpr = powerExprs[i];
       if (!powerExpr) continue;
@@ -2962,7 +2967,7 @@ export class ASTBuilder {
       const op = opTokens[i - 1]?.op ?? "*";
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: op,
         left,
         right,
@@ -2988,6 +2993,7 @@ export class ASTBuilder {
     let left = this.buildUnaryExpression(firstUnaryExpr);
     if (!left) return undefined;
 
+    const sourceSpan = nodeToSourceSpan(node);
     for (let i = 1; i < unaryExprs.length; i++) {
       const unaryExpr = unaryExprs[i];
       if (!unaryExpr) continue;
@@ -2996,7 +3002,7 @@ export class ASTBuilder {
 
       left = {
         kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
+        sourceSpan,
         operator: "**" as BinaryOperator,
         left,
         right,
@@ -5031,33 +5037,36 @@ export function buildTestAST(
 /**
  * Recursively set the file field on all sourceSpan objects in an AST.
  */
-function setFileOnSpans(node: unknown, fileName: string): void {
-  if (node === null || node === undefined || typeof node !== "object") return;
-
-  const obj = node as Record<string, unknown>;
-  if (
-    obj.sourceSpan &&
-    typeof obj.sourceSpan === "object" &&
-    "file" in (obj.sourceSpan as Record<string, unknown>)
-  ) {
-    (obj.sourceSpan as Record<string, unknown>).file = fileName;
-  }
-
-  for (const [key, value] of Object.entries(obj)) {
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        setFileOnSpans(item, fileName);
+function setFileOnSpans(root: unknown, fileName: string): void {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (node === null || node === undefined || typeof node !== "object") {
+      continue;
+    }
+    const obj = node as Record<string, unknown>;
+    const span = obj.sourceSpan;
+    if (
+      span !== null &&
+      typeof span === "object" &&
+      "file" in (span as Record<string, unknown>)
+    ) {
+      (span as Record<string, unknown>).file = fileName;
+    }
+    for (const [key, value] of Object.entries(obj)) {
+      if (key === "sourceSpan") continue;
+      if (Array.isArray(value)) {
+        for (let i = value.length - 1; i >= 0; i--) stack.push(value[i]);
+      } else if (typeof value === "object" && value !== null) {
+        // Secondary spans such as methodNameSpan carry their own file field.
+        if (
+          key.endsWith("Span") &&
+          "file" in (value as Record<string, unknown>)
+        ) {
+          (value as Record<string, unknown>).file = fileName;
+        }
+        stack.push(value);
       }
-    } else if (typeof value === "object" && value !== null) {
-      // Secondary spans such as methodNameSpan carry their own file field.
-      if (
-        key !== "sourceSpan" &&
-        key.endsWith("Span") &&
-        "file" in (value as Record<string, unknown>)
-      ) {
-        (value as Record<string, unknown>).file = fileName;
-      }
-      setFileOnSpans(value, fileName);
     }
   }
 }
