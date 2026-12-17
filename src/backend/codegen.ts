@@ -11510,18 +11510,20 @@ export class CodeGenerator {
   /**
    * Whether a range label of `stmt` has a bound that is no integer or
    * character literal (an enum value, a constant): `switch` cannot expand it.
-   * So too a label naming a library constant, which `case` cannot name.
+   * So too a label naming a constant (`caseCompare`) or a library constant,
+   * which `case` cannot name.
    */
   private caseNeedsComparisons(stmt: CaseStatement): boolean {
-    const library = (e: Expression | undefined): boolean => {
+    const compare = (e: Expression | undefined): boolean => {
+      if (e?.caseCompare === true) return true;
       while (e?.kind === "ParenthesizedExpression") e = e.expression;
       return e?.kind === "VariableExpression" && e.caseLibraryConstant === true;
     };
     return stmt.cases.some((c) =>
       c.labels.some(
         (label) =>
-          library(label.start) ||
-          library(label.end) ||
+          compare(label.start) ||
+          compare(label.end) ||
           (label.end !== undefined &&
             this.charLabelRange(label.start, label.end) === undefined &&
             (this.evaluateLiteralInt(label.start) === undefined ||
@@ -15684,6 +15686,8 @@ export class CodeGenerator {
    * Generate C++ for a unary expression.
    */
   private generateUnaryExpression(expr: UnaryExpression): string {
+    const minimum = this.negativeLiteralMin(expr);
+    if (minimum !== undefined) return minimum;
     const operand = this.generateExpression(expr.operand);
 
     switch (expr.operator) {
@@ -15722,6 +15726,26 @@ export class CodeGenerator {
       case "+":
         return `+${operand}`;
     }
+  }
+
+  /** `-9223372036854775808` as a C++ constant expression: its magnitude needs unsigned. */
+  private negativeLiteralMin(expr: UnaryExpression): string | undefined {
+    if (expr.operator !== "-") return undefined;
+    let operand = expr.operand;
+    while (operand.kind === "ParenthesizedExpression") {
+      operand = operand.expression;
+    }
+    if (
+      operand.kind !== "LiteralExpression" ||
+      operand.literalType !== "INT" ||
+      operand.typePrefix !== undefined
+    ) {
+      return undefined;
+    }
+    const exact = exactIntegerValue(expr);
+    return exact === -9223372036854775808n
+      ? formatIntegerLiteral(exact.toString(), Number(exact))
+      : undefined;
   }
 
   /**

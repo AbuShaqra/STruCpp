@@ -363,6 +363,17 @@ function makeVarSymbol(
     type,
     // A VAR CONSTANT of a library block: writes and addresses are refused
     ...(v.readOnly === true ? { libraryConstant: true as const } : {}),
+    ...(v.readOnly === true && typeof v.value === "number"
+      ? {
+          initialValue: {
+            kind: "LiteralExpression" as const,
+            sourceSpan: createDefaultSourceSpan(),
+            literalType: "INT" as const,
+            value: v.value,
+            rawValue: String(v.value),
+          },
+        }
+      : {}),
   };
   return {
     name: v.name,
