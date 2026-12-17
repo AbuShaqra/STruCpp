@@ -17866,11 +17866,17 @@ export class TypeChecker {
     scope: Scope,
   ): { addresses: Expression[]; others: Expression[] } | undefined {
     const inner = unparenthesized(value);
+    const name =
+      inner.kind === "FunctionCallExpression"
+        ? inner.functionName.toUpperCase()
+        : "";
+    const selection = name === "SEL" || name === "MUX";
+    const passThrough = name === "MAX" || name === "MIN" || name === "LIMIT";
     if (
       inner.kind !== "FunctionCallExpression" ||
       inner.instance !== undefined ||
-      !["SEL", "MUX"].includes(inner.functionName.toUpperCase()) ||
-      !this.isStandardFunctionName(inner.functionName.toUpperCase()) ||
+      (!selection && !passThrough) ||
+      !this.isStandardFunctionName(name) ||
       this.refusedSelections.has(inner) ||
       this.selectionResultAccessType(inner, scope) !== undefined
     ) {
@@ -17879,7 +17885,10 @@ export class TypeChecker {
     const user = (n: string): boolean => this.findUserFunction(n) !== undefined;
     const addresses: Expression[] = [];
     const others: Expression[] = [];
-    for (const input of this.selectedInputs(inner)) {
+    const inputs = selection
+      ? this.selectedInputs(inner)
+      : (passThroughArguments(inner, user) ?? []);
+    for (const input of inputs) {
       const source = addressSource(input, user, this.isPointerRead);
       if (source === undefined) {
         others.push(input);
@@ -23386,6 +23395,39 @@ export class TypeChecker {
       this.isPointerAliasTarget(e, scope) ||
       addressSource(e, user, this.isPointerRead) !== undefined;
     const equality = expr.operator === "=" || expr.operator === "<>";
+    const adrKey = (
+      e: Expression,
+    ): { interface: boolean; key: string } | undefined => {
+      const inner = unparenthesized(e);
+      if (
+        inner.kind !== "FunctionCallExpression" ||
+        inner.instance !== undefined ||
+        !isAdrCall(inner, user("ADR"))
+      ) {
+        return undefined;
+      }
+      const operand = stripEnEno([...inner.arguments])[0]?.value;
+      const type =
+        operand === undefined ? undefined : this.accessedType(operand, scope);
+      return type === undefined
+        ? undefined
+        : {
+            interface: this.isInterfaceDeclType(type),
+            key: this.aliasBase(type.name).toUpperCase(),
+          };
+    };
+    const leftAdr = adrKey(expr.left);
+    const rightAdr = adrKey(expr.right);
+    if (
+      equality &&
+      (leftAdr?.interface === true ||
+        rightAdr?.interface === true ||
+        (leftAdr !== undefined &&
+          rightAdr !== undefined &&
+          leftAdr.key !== rightAdr.key))
+    ) {
+      expr.addressEqual = true;
+    }
     // `SEL(c, ADR(x), ADR(y)) = ADR(x)`: the selection yields an integer, so both sides compare at width
     if (
       isAddress(expr.left) &&

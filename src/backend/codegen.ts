@@ -12762,6 +12762,10 @@ export class CodeGenerator {
         file: at.sourceSpan.file,
       });
     }
+    if (what === "ADR" && this.pointeeOfWrapper(operand)) {
+      const code = this.unlockedAccess(this.generateExpression(operand));
+      return `strucpp::iec_pointee_var(${code})`;
+    }
     if (
       what === "ADR" ||
       (what === "REF" &&
@@ -12844,6 +12848,9 @@ export class CodeGenerator {
    * (`iec_pointee_var`); a subrange's variable is held raw, so `p^` is it.
    */
   private pointeeOfWrapper(operand: Expression): boolean {
+    while (operand.kind === "ParenthesizedExpression") {
+      operand = operand.expression;
+    }
     if (
       operand.kind !== "VariableExpression" ||
       !this.endsWithDereference(operand)
@@ -15009,6 +15016,10 @@ export class CodeGenerator {
     // A comparison nested directly in a comparison comes from a chain such
     // as `a < b = c`; parenthesise it so C++ keeps the ST grouping.
     if (isComparison(expr.operator)) {
+      if (expr.addressEqual === true) {
+        const equal = `strucpp::address_equal(${left}, ${right})`;
+        return expr.operator === "<>" ? `!${equal}` : equal;
+      }
       // A POINTER TO or REF_TO STRING compared itself is no text comparison
       const texts =
         expr.comparesReferences === true
