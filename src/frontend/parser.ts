@@ -2805,25 +2805,21 @@ export class STParser extends CstParser {
     });
   });
 
-  /** `.member` or `.method(args)` after THIS or THIS^. */
+  /** `.member`, `.member[.step...].method(args)` or `.method(args)` after THIS or THIS^. */
   public selfMemberTail = this.RULE("selfMemberTail", () => {
     this.CONSUME(tokens.Dot);
     this.SUBRULE(this.identifierOrKeyword);
-    this.OR([
-      {
-        GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
-        ALT: (): void => {
-          this.CONSUME(tokens.LParen);
-          this.OPTION2(() => this.SUBRULE(this.argumentList));
-          this.CONSUME(tokens.RParen);
-        },
+    this.OPTION(() => {
+      this.SUBRULE(this.memberSteps);
+    });
+    this.OPTION2({
+      GATE: (): boolean => this.LA(1).tokenType === tokens.LParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.LParen);
+        this.OPTION3(() => this.SUBRULE(this.argumentList));
+        this.CONSUME(tokens.RParen);
       },
-      {
-        GATE: (): boolean => this.isMemberStepAhead(),
-        ALT: (): CstNode => this.SUBRULE(this.memberSteps),
-      },
-      { ALT: (): void => undefined },
-    ]);
+    });
   });
 
   /**

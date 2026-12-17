@@ -82,4 +82,67 @@ PROGRAM MAIN VAR d : D; END_VAR d(); END_PROGRAM
     expect(superCall.errors).toEqual([]);
     expect(superCall.cppCode).toContain("static_cast<B&>(*this).CB");
   });
+
+  it("validates THIS and SUPER member calls and argument names", () => {
+    expect(
+      compile(
+        `${C}FUNCTION_BLOCK FB
+VAR c : C; cs : ARRAY[0..1] OF C; x : INT; END_VAR
+METHOD M
+THIS^.c(bogus := 1);
+THIS.cs[0](i := 'abc');
+THIS.cs[0](bogus := 1);
+THIS.x(1);
+THIS.nope(i := 1);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB; END_VAR f.M(); END_PROGRAM
+`,
+        { headerFileName: "generated.hpp", features: ["+self_caret"] },
+      ).errors.map((e) => e.message),
+    ).toEqual([
+      "C has no input or output named BOGUS",
+      "Cannot assign STRING to INT",
+      "C has no input or output named BOGUS",
+      "Cannot call 'THIS.x': it is a member that is not a function block instance, not a method",
+      "Function block 'FB' has no method 'NOPE'",
+    ]);
+    expect(
+      compile(
+        `${C}FUNCTION_BLOCK B
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+METHOD M
+SUPER^.nope(1);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR d : D; END_VAR d.M(); END_PROGRAM
+`,
+        { headerFileName: "generated.hpp", features: ["+self_caret"] },
+      ).errors.map((e) => e.message),
+    ).toEqual(["Function block 'B' has no method 'NOPE'"]);
+  });
+
+  it("parses THIS member calls in expressions and calls through a REFERENCE TO member", () => {
+    const r = compile(
+      `${C}FUNCTION_BLOCK FB
+VAR cs : ARRAY[0..1] OF C; pc : POINTER TO C; r : REFERENCE TO C; END_VAR
+METHOD M : INT
+M := THIS^.cs[0].M();
+M := THIS.cs[0].M();
+M := THIS^.pc^.M();
+THIS^.r(i := 2);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN VAR f : FB; END_VAR f.M(); END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", features: ["+self_caret"] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("(*this).CS");
+    expect(r.cppCode).toContain("iec_deref((*this).PC");
+    expect(r.cppCode).toContain(
+      'strucpp::iec_ref(this->R, "r", strucpp::iec_site{"FB.M"',
+    );
+  });
 });

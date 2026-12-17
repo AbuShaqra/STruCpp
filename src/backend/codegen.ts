@@ -7680,7 +7680,7 @@ export class CodeGenerator {
         const memberInstanceCall =
           stmt.call.kind === "MethodCallExpression"
             ? this.memberInstanceCall(stmt.call)
-            : this.thisMemberInstanceCall(stmt.call);
+            : this.selfMemberInstanceCall(stmt.call);
         if (memberInstanceCall !== undefined) {
           this.generateFBInvocation(memberInstanceCall, indent);
         } else if (
@@ -12420,16 +12420,18 @@ export class CodeGenerator {
           if (this.isRefInOutMember(currentType, field)) {
             result = `(*${result})`;
           }
-          if (!isLast) {
+          if (
+            this.memberReferenceKind(currentType, field.toUpperCase()) ===
+            "reference_to"
+          ) {
             // `THIS.rf.P`, `THIS.rf.v`: past a REFERENCE TO member, the object it is bound to
-            if (
-              this.memberReferenceKind(currentType, field.toUpperCase()) ===
-              "reference_to"
-            ) {
+            if (!isLast) {
+              result = this.refTarget(result, field, expr);
+            } else if (!this.keepReferenceWrapper) {
               result = this.refTarget(result, field, expr);
             }
-            currentType = fieldType;
           }
+          currentType = fieldType;
         }
       }
       return result;
@@ -12471,16 +12473,18 @@ export class CodeGenerator {
           if (this.isRefInOutMember(currentType, field)) {
             result = `(*${result})`;
           }
-          if (!isLast) {
+          if (
+            this.memberReferenceKind(currentType, field.toUpperCase()) ===
+            "reference_to"
+          ) {
             // `THIS.rf.P`, `THIS.rf.v`: past a REFERENCE TO member, the object it is bound to
-            if (
-              this.memberReferenceKind(currentType, field.toUpperCase()) ===
-              "reference_to"
-            ) {
+            if (!isLast) {
+              result = this.refTarget(result, field, expr);
+            } else if (!this.keepReferenceWrapper) {
               result = this.refTarget(result, field, expr);
             }
-            currentType = fieldType;
           }
+          currentType = fieldType;
         }
       }
       return result;
@@ -14171,9 +14175,24 @@ export class CodeGenerator {
       (expr.accessChain?.length ?? 0) > 0;
     if (!hasAccess) return false;
     const upper = expr.name.toUpperCase();
-    const root =
+    let root =
       this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper);
-    if (root === undefined) return false;
+    if (root === undefined) {
+      const owner =
+        upper === "THIS"
+          ? this.currentFBName
+          : upper === "SUPER"
+            ? this.currentFBExtends
+            : undefined;
+      if (owner === undefined) return false;
+      root = {
+        kind: "TypeReference",
+        sourceSpan: expr.sourceSpan,
+        name: owner,
+        isReference: false,
+        referenceKind: "none",
+      };
+    }
     const type = resolveAccessType(root, expr, this.storeLookup);
     return type?.referenceKind === "reference_to";
   }
@@ -19108,17 +19127,25 @@ export class CodeGenerator {
               isReference: false,
               referenceKind: "none",
             }
-          : (this.currentScopeVarTypeRefs.get(rootUpper) ??
-            globalType ??
-            (program !== undefined
-              ? {
-                  kind: "TypeReference",
-                  sourceSpan: instance.sourceSpan,
-                  name: program,
-                  isReference: false,
-                  referenceKind: "none",
-                }
-              : undefined));
+          : rootUpper === "SUPER" && this.currentFBExtends !== undefined
+            ? {
+                kind: "TypeReference",
+                sourceSpan: instance.sourceSpan,
+                name: this.currentFBExtends,
+                isReference: false,
+                referenceKind: "none",
+              }
+            : (this.currentScopeVarTypeRefs.get(rootUpper) ??
+              globalType ??
+              (program !== undefined
+                ? {
+                    kind: "TypeReference",
+                    sourceSpan: instance.sourceSpan,
+                    name: program,
+                    isReference: false,
+                    referenceKind: "none",
+                  }
+                : undefined));
       const target =
         base === undefined
           ? undefined
@@ -19126,7 +19153,8 @@ export class CodeGenerator {
       if (
         target === undefined ||
         (target.referenceKind !== undefined &&
-          target.referenceKind !== "none") ||
+          target.referenceKind !== "none" &&
+          target.referenceKind !== "reference_to") ||
         target.arrayDimensions !== undefined
       ) {
         return undefined;
@@ -19229,18 +19257,22 @@ export class CodeGenerator {
   }
 
   /**
-   * `THIS.member(args)` where `member` is an FB instance member of the
-   * enclosing block, not a method: the call invokes that instance.
+   * `THIS.member(args)` or `SUPER^.member(args)` where `member` is an FB
+   * instance member, not a method: the call invokes that instance.
    */
-  private thisMemberInstanceCall(
+  private selfMemberInstanceCall(
     call: FunctionCallExpression,
   ): FunctionCallExpression | undefined {
     if (call.instance !== undefined) return undefined;
     const parts = call.functionName.split(".");
-    if (parts.length !== 2 || parts[0]!.toUpperCase() !== "THIS") {
-      return undefined;
-    }
-    const owner = this.currentFBName;
+    if (parts.length !== 2) return undefined;
+    const prefix = parts[0]!.toUpperCase();
+    const owner =
+      prefix === "THIS"
+        ? this.currentFBName
+        : prefix === "SUPER"
+          ? this.currentFBExtends
+          : undefined;
     if (owner === undefined) return undefined;
     const member = parts[1]!;
     if (this.findMethodDeclaration(owner, member) !== undefined)
@@ -19257,19 +19289,26 @@ export class CodeGenerator {
     const instance: VariableExpression = {
       kind: "VariableExpression",
       sourceSpan: call.sourceSpan,
-      name: "THIS",
+      name: prefix,
       subscripts: [],
       fieldAccess: [member],
       isDereference: false,
       accessChain: [{ kind: "field", name: member }],
+      ...(prefix === "THIS" && call.selfCaret === true
+        ? { selfCaret: true as const }
+        : {}),
+      ...(prefix === "SUPER" && call.bareCaret === true
+        ? { bareCaret: true as const }
+        : {}),
     };
     return {
       kind: "FunctionCallExpression",
       sourceSpan: call.sourceSpan,
-      functionName: "THIS",
+      functionName: prefix,
       arguments: call.arguments,
       instance,
       ...(call.selfCaret === true ? { selfCaret: true as const } : {}),
+      ...(call.bareCaret === true ? { bareCaret: true as const } : {}),
     };
   }
 

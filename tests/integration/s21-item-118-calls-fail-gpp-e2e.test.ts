@@ -83,13 +83,14 @@ FUNCTION_BLOCK H
 VAR PUBLIC pc : POINTER TO C; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK B
-VAR cb : ARRAY[0..1] OF C; END_VAR
+VAR c : C; cb : ARRAY[0..1] OF C; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK D EXTENDS B
 VAR_OUTPUT res : INT; END_VAR
 METHOD Run : INT
 SUPER^.cb[1].M();
-Run := SUPER^.cb[1].o;
+SUPER^.c(i := 6);
+Run := SUPER^.cb[1].o + SUPER^.c.o;
 END_METHOD
 res := Run();
 END_FUNCTION_BLOCK
@@ -125,7 +126,44 @@ int main() {
         testName: "s21_118_chain_calls",
         mainCode: main,
       }).trim(),
-    ).toBe("3 4 1");
+    ).toBe("3 4 7");
+  });
+
+  it("runs a call through a REFERENCE TO FB member on THIS", () => {
+    const r = compile(
+      `${C}FUNCTION_BLOCK FB
+VAR PUBLIC r : REFERENCE TO C; END_VAR
+METHOD M
+THIS^.r(i := 5);
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM MAIN
+VAR f : FB; t : C; o : INT; END_VAR
+f.r REF= t;
+f.M();
+o := t.o;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", features: ["+self_caret"] },
+    );
+    expect(r.errors).toEqual([]);
+    const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN c; c.run();
+    std::cout << (+c.O) << std::endl;
+    return 0;
+}
+`;
+    expect(
+      compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode!,
+        cppCode: r.cppCode!,
+        testName: "s21_118_ref_member",
+        mainCode: main,
+      }).trim(),
+    ).toBe("5");
   });
 
   it("runs a test file call into an FB's internal FB", () => {
