@@ -3017,6 +3017,10 @@ export class TypeChecker {
     } else if (this.isClosedFunctionBlock(upper, memberUpper)) {
       what = `Function block '${upper}'`;
     } else if (this.interfaceNamed(upper) !== undefined) {
+      const method = this.lookupChainMethod(upper, name);
+      if (method !== undefined && method !== "missing" && method !== "action") {
+        return;
+      }
       what = `Interface '${upper}'`;
     }
     if (what === undefined) return;
@@ -24867,26 +24871,86 @@ export class TypeChecker {
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
   }
 
+  /** The PROGRAM a call invokes: a variable, member, array element or reference of its type. */
+  private calledProgramType(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): ProgramDeclaration | undefined {
+    let typeName: string | undefined;
+    if (expr.instance !== undefined) {
+      const inst = expr.instance;
+      if (inst.kind !== "VariableExpression") return undefined;
+      const upper = inst.name.toUpperCase();
+      if (upper === "THIS" || upper === "SUPER") return undefined;
+      const sym = scope.lookup(inst.name);
+      const declared =
+        (sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined) ?? this.inheritedMemberType(inst.name);
+      if (declared === undefined) return undefined;
+      const accessed = resolveAccessType(declared, inst, this.accessLookup);
+      if (accessed === undefined || accessed.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      typeName = accessed.name;
+    } else {
+      const parts = expr.functionName.split(".");
+      const sym = scope.lookup(parts[0]!);
+      const declared =
+        sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      if (declared === undefined) return undefined;
+      let current: string | undefined = declared.name;
+      for (let i = 1; i < parts.length && current !== undefined; i++) {
+        current = this.resolveFieldTypeAnywhere(
+          this.aliasBase(current),
+          parts[i]!,
+        );
+      }
+      typeName = current;
+    }
+    if (typeName === undefined) return undefined;
+    const upper = this.aliasBase(typeName).toUpperCase();
+    return this.ast?.programs.find((p) => p.name.toUpperCase() === upper);
+  }
+
+  /** The receiver of a call as written (`pr`, `h.pr`, `arr[..]`, `r^`). */
+  private callReceiverText(expr: FunctionCallExpression): string {
+    const inst = expr.instance;
+    if (inst === undefined) return expr.functionName;
+    if (inst.kind !== "VariableExpression") {
+      return expr.functionName.length > 0 ? expr.functionName : "instance";
+    }
+    let text = inst.name;
+    const steps = inst.accessChain ?? [
+      ...inst.subscripts.map(() => ({
+        kind: "subscript" as const,
+        indices: [] as Expression[],
+      })),
+      ...inst.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ];
+    let dereferenced = false;
+    for (const step of steps) {
+      if (step.kind === "subscript") {
+        text += "[..]";
+      } else if (step.kind === "field") {
+        text += `.${step.name}`;
+      } else if (step.kind === "dereference") {
+        text += "^";
+        dereferenced = true;
+      }
+    }
+    if (inst.isDereference && !dereferenced) text += "^";
+    return text;
+  }
+
   /** A call of a PROGRAM instance writing a VAR_INPUT CONSTANT (`pr(ic := 11)`). */
   private refuseConstantProgramInputs(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (expr.instance !== undefined || expr.functionName.includes(".")) return;
-    const sym = scope.lookup(expr.functionName);
-    if (sym?.kind !== "variable") return;
-    const declared = (sym.declaration as VarDeclaration | undefined)?.type;
-    if (
-      declared === undefined ||
-      (declared.referenceKind ?? "none") !== "none" ||
-      declared.arrayDimensions !== undefined
-    ) {
-      return;
-    }
-    const upper = this.aliasBase(declared.name).toUpperCase();
-    const program = this.ast?.programs.find(
-      (p) => p.name.toUpperCase() === upper,
-    );
+    const program = this.calledProgramType(expr, scope);
     if (program === undefined) return;
     const inputs: Array<{ name: string; constant: boolean }> = [];
     for (const block of program.varBlocks) {
@@ -24898,6 +24962,7 @@ export class TypeChecker {
       }
     }
     if (inputs.length === 0) return;
+    const receiver = this.callReceiverText(expr);
     let positional = 0;
     for (const arg of stripEnEno([...expr.arguments])) {
       if (arg.isOutput) continue;
@@ -24908,7 +24973,7 @@ export class TypeChecker {
       if (input?.constant !== true) continue;
       const span = expr.sourceSpan;
       this.addError(
-        `Cannot assign to CONSTANT variable '${expr.functionName}.${input.name}'`,
+        `Cannot assign to CONSTANT variable '${receiver}.${input.name}'`,
         span.startLine,
         span.startCol,
         span.file,

@@ -60,6 +60,32 @@ pr(ic := 11);
 END_PROGRAM
 `;
     expect(errors(open)).toEqual([]);
+    const receivers = `${PROGRAM}PROGRAM Holder
+VAR pr : Prg; END_VAR
+END_PROGRAM
+`;
+    expect(
+      errors(`${receivers}PROGRAM MAIN
+VAR h : Holder; END_VAR
+h.pr(ic := 11);
+END_PROGRAM
+`),
+    ).toEqual(["Cannot assign to CONSTANT variable 'h.pr.ic'"]);
+    expect(
+      errors(`${PROGRAM}PROGRAM MAIN
+VAR arr : ARRAY[0..1] OF Prg; END_VAR
+arr[0](ic := 11);
+END_PROGRAM
+`),
+    ).toEqual(["Cannot assign to CONSTANT variable 'arr[..].ic'"]);
+    expect(
+      errors(`${PROGRAM}PROGRAM MAIN
+VAR pr : Prg; r : REFERENCE TO Prg; END_VAR
+r REF= pr;
+r(ic := 11);
+END_PROGRAM
+`),
+    ).toEqual(["Cannot assign to CONSTANT variable 'r.ic'"]);
   });
 
   it("refuses a direct PROGRAM call writing a VAR_INPUT CONSTANT", () => {
@@ -154,6 +180,18 @@ PROGRAM MAIN
 VAR itf : I; c : C; n : INT; END_VAR
 itf := c;
 n := itf.M();
+END_PROGRAM
+`),
+    ).toEqual([]);
+    // A declared method as a value is left to the later checks, as on an FB
+    expect(
+      errors(`INTERFACE IMy
+METHOD M : INT
+END_METHOD
+END_INTERFACE
+PROGRAM MAIN
+VAR itfVar : IMy; n : INT; END_VAR
+n := itfVar.M;
 END_PROGRAM
 `),
     ).toEqual([]);
