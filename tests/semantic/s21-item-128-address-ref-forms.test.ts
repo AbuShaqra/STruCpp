@@ -145,7 +145,8 @@ END_PROGRAM
 TYPE S10 : STRING(10); END_TYPE
 PROGRAM MAIN
 VAR x : INT; y : DINT; z : MI; px : POINTER TO INT; r : REF_TO INT;
-  s : STRING(10); s2 : STRING(20); a : S10; b : BOOL; END_VAR
+  s : STRING(10); s2 : STRING(20); a : S10;
+  ar1 : ARRAY[1..3] OF INT; ar2 : ARRAY[1..4] OF INT; b : BOOL; END_VAR
 b := ADR(x) = ADR(y);
 b := ADR(x) = ADR(z);
 b := ADR(x) = ADR(px);
@@ -153,6 +154,7 @@ b := ADR(x) = ADR(r);
 b := ADR(s) = ADR(s2);
 b := ADR(a) = ADR(s);
 b := ADR((x)) = ADR((y));
+b := ADR(ar1) = ADR(ar2);
 END_PROGRAM
 `);
     expect(r.errors).toEqual([]);
@@ -164,6 +166,7 @@ END_PROGRAM
       ["S", "S2"],
       ["A", "S"],
       ["(X)", "(Y)"],
+      ["AR1", "AR2"],
     ]) {
       expect(r.cppCode).toContain(`strucpp::address_equal(&(${l}), &(${r2}));`);
     }
@@ -179,6 +182,10 @@ END_FUNCTION
 FUNCTION F4 : INT
 VAR_INPUT r : REF_TO FB; END_VAR
 F4 := 1;
+END_FUNCTION
+FUNCTION F5 : INT
+VAR_INPUT p : POINTER TO INT; END_VAR
+F5 := 1;
 END_FUNCTION
 `;
     expect(
@@ -203,6 +210,14 @@ END_PROGRAM
     ).toEqual([
       "ADR of a variable of interface ITF gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself",
     ]);
+    // A POINTER TO a non-interface type takes any address, as a plain call does.
+    expect(
+      errors(`${base}PROGRAM MAIN
+VAR itf : ITF; out : INT; END_VAR
+out := F5(SEL(TRUE, ADR(itf), ADR(itf)));
+END_PROGRAM
+`),
+    ).toEqual([]);
   });
 
   it("compares ADR of an alias of an interface variable", () => {

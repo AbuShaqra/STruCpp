@@ -23410,9 +23410,12 @@ export class TypeChecker {
       const bare = operand === undefined ? undefined : unparenthesized(operand);
       if (bare === undefined) return undefined;
       const type = this.accessedType(bare, scope);
+      const arrayKey = this.inlineArrayKey(bare, scope);
       const shape = this.declaredReferenceShape(bare, scope);
       let key: string | undefined;
-      if (shape !== undefined) {
+      if (arrayKey !== undefined) {
+        key = `array:${arrayKey}`;
+      } else if (shape !== undefined) {
         const declaredBase = shape.base;
         const expanded = this.aliasExpandedShape(shape);
         let chain = [...expanded.chain];
@@ -23665,23 +23668,25 @@ export class TypeChecker {
     const span = value.sourceSpan;
     // An ADR of an interface variable is the variable's wrapper address, not
     // the implementing instance a pointer or REF_TO input refers to.
-    for (const operand of selected.addresses) {
-      const type = this.accessedType(unparenthesized(operand), scope);
-      if (type === undefined || !this.isInterfaceDeclType(type)) continue;
-      const name = type.name.toUpperCase();
-      const targetInterface =
-        target.chain.length === 1 &&
-        this.interfaceNamed(this.aliasBase(target.base)) !== undefined;
-      this.addError(
-        targetInterface
-          ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
-          : `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
-      this.refusedSelections.add(selection);
-      return;
+    const targetInterface =
+      target.chain.length === 1 &&
+      this.interfaceNamed(this.aliasBase(target.base)) !== undefined;
+    if (targetInterface || level === "ref_to") {
+      for (const operand of selected.addresses) {
+        const type = this.accessedType(unparenthesized(operand), scope);
+        if (type === undefined || !this.isInterfaceDeclType(type)) continue;
+        const name = type.name.toUpperCase();
+        this.addError(
+          targetInterface
+            ? `ADR of a variable of interface ${name} gives the address of the variable, but a POINTER TO an interface points at the implementing instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`
+            : `ADR of a variable of interface ${name} gives the address of the interface variable, not of an instance: take ADR of the FUNCTION_BLOCK instance, or use the interface variable itself`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        this.refusedSelections.add(selection);
+        return;
+      }
     }
     const others = selected.others.filter((o) => !isUntypedZero(o));
     if (others.length > 0) {
