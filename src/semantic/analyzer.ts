@@ -3919,14 +3919,24 @@ export class SemanticAnalyzer {
           : undefined;
       } else if (step.kind === "field") {
         if (!currentTypeName) return;
-        const fieldType: string | undefined =
-          resolveFieldType(currentTypeName, step.name, ast) ??
-          this.libraryFieldType(currentTypeName, step.name);
-        if (!fieldType) return;
-        currentTypeName = fieldType;
-        currentShape =
-          resolveArrayShapeByName(fieldType, ast) ??
-          this.libraryArrayShape(fieldType);
+        const fieldDecl = resolveFieldDeclaration(
+          currentTypeName,
+          step.name,
+          ast,
+        );
+        if (fieldDecl !== undefined) {
+          currentTypeName = fieldDecl.type.name;
+          currentShape =
+            resolveArrayShape(fieldDecl.type, ast) ??
+            this.libraryArrayShape(fieldDecl.type.name);
+        } else {
+          const fieldType = this.libraryFieldType(currentTypeName, step.name);
+          if (!fieldType) return;
+          currentTypeName = fieldType;
+          currentShape =
+            resolveArrayShapeByName(fieldType, ast) ??
+            this.libraryArrayShape(fieldType);
+        }
       } else {
         // Dereference — pointer semantics are out of scope for this check.
         return;

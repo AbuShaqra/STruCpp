@@ -48,6 +48,8 @@ export interface StructInitEmitter {
   ): string | undefined;
   /** ST element type of the array type `typeName`, when resolvable. */
   arrayElementTypeName(typeName: string | undefined): string | undefined;
+  /** C++ type of a composite ST type `typeName` whose element type is not directly known. */
+  typeCppName?(typeName: string): string | undefined;
   /** The variable `REF(x)` binds a reference to (`REF(p^)`: what p points to); absent, emitValue. */
   emitBindTarget?(operand: Expression): string;
   /** True when `fieldName` of `ownerTypeName` is a REFERENCE TO; absent, none is. */
@@ -73,6 +75,21 @@ export function generateInitializerValue(
   emitter: StructInitEmitter,
   depth = 0,
 ): string {
+  // A folded array/struct constant (`:= CONST_ARRAY`) arrives parenthesized.
+  if (
+    value.kind === "ParenthesizedExpression" &&
+    (value.expression.kind === "ArrayLiteralExpression" ||
+      value.expression.kind === "StructInitializerExpression" ||
+      value.expression.kind === "ParenthesizedExpression")
+  ) {
+    return generateInitializerValue(
+      value.expression,
+      cppTypeExpr,
+      stTypeName,
+      emitter,
+      depth,
+    );
+  }
   if (value.kind === "StructInitializerExpression") {
     return generateStructInitializer(
       value,
@@ -95,12 +112,16 @@ export function generateInitializerValue(
     // `typename typename …::element_type::element_type`, which is not even valid
     // C++.
     const rows = isArrayLiteralOf(value) && value.elementsAreArrays !== true;
-    const elementCppType = rows
-      ? cppTypeExpr
-      : arrayElementCppType(cppTypeExpr);
     const elementStType = rows
       ? stTypeName
       : emitter.arrayElementTypeName(stTypeName);
+    const leafCppType =
+      rows || elementStType === undefined
+        ? undefined
+        : emitter.typeCppName?.(elementStType);
+    const elementCppType = rows
+      ? cppTypeExpr
+      : (leafCppType ?? arrayElementCppType(cppTypeExpr));
     const elements = value.elements.map((element) =>
       generateInitializerValue(
         element,
