@@ -105,6 +105,8 @@ export interface TypeCodeGenOptions {
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
   /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
   callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
+  /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
+  structCppName?: ((typeName: string) => string | undefined) | undefined;
 }
 
 /**
@@ -272,6 +274,29 @@ export class TypeCodeGenerator {
       this.bitInitFieldType(fieldName, owner),
     arrayElementTypeName: (typeName: string | undefined) =>
       this.bitInitElementType(typeName),
+    typeCppName: (typeName: string): string | undefined => {
+      const known = this.options.structCppName?.(typeName);
+      if (known !== undefined) return known;
+      let upper = typeName.toUpperCase();
+      const seen = new Set<string>();
+      for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+        seen.add(upper);
+        const def = this.typesByName.get(upper)?.definition;
+        if (def?.kind === "StructDefinition") {
+          return this.mapStructFieldTypeToCpp(typeName);
+        }
+        if (
+          def?.kind === "TypeReference" &&
+          def.arrayDimensions === undefined &&
+          (def.referenceKind ?? "none") === "none"
+        ) {
+          upper = def.name.toUpperCase();
+          continue;
+        }
+        return undefined;
+      }
+      return undefined;
+    },
   };
   /** Every type of the unit by upper-case name, for BIT members in initializers. */
   private typesByName: Map<string, TypeDeclaration> = new Map();
@@ -866,7 +891,7 @@ export class TypeCodeGenerator {
 
     // Generate appropriate Array template based on dimensions
     let cppType: string;
-    if (numDims <= 3 && bounds.length === numDims) {
+    if (bounds.length === numDims) {
       cppType = formatArrayType(elementType, bounds);
     } else {
       // Fallback for higher dimensions: use nested std::array (loses bounds info)

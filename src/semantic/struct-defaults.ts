@@ -22,7 +22,7 @@ import type {
   LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
-import { ELEMENTARY_TYPES } from "./type-utils.js";
+import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
 /** The global variables a field default may name, by upper-case name. */
@@ -335,6 +335,54 @@ function aliasBaseOf(unit: CompilationUnit, name: string): string {
 }
 
 /**
+ * Whether a STRUCT field's declared type is an ARRAY (inline, local alias,
+ * library array or alias of one); "unknown" when the archive records too little.
+ */
+function fieldIsArray(
+  type: Parameters<typeof resolveArrayShape>[0],
+  unit: CompilationUnit,
+  libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
+): boolean | "unknown" {
+  if (type.arrayDimensions !== undefined) return true;
+  if (resolveArrayShape(type, unit) !== undefined) return true;
+  let upper = type.name.toUpperCase();
+  const seen = new Set<string>();
+  for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+    seen.add(upper);
+    const decl = unit.types.find((t) => t.name.toUpperCase() === upper);
+    if (decl !== undefined) {
+      const def = decl.definition;
+      if (def.kind === "ArrayDefinition") return true;
+      if (def.kind !== "TypeReference") return false;
+      if (def.arrayDimensions !== undefined) return true;
+      if ((def.referenceKind ?? "none") !== "none") return false;
+      upper = def.name.toUpperCase();
+      continue;
+    }
+    if (ELEMENTARY_TYPES[upper] !== undefined) return false;
+    const lib = libraryTypes.get(upper);
+    if (lib === undefined) return "unknown";
+    if (lib.kind === "struct" || lib.kind === "union" || lib.kind === "enum") {
+      return false;
+    }
+    if (lib.arrayDimensions !== undefined) return true;
+    if (
+      lib.pointerTarget !== undefined ||
+      lib.refTarget !== undefined ||
+      lib.referenceTarget !== undefined
+    ) {
+      return false;
+    }
+    if (lib.baseType !== undefined) {
+      upper = lib.baseType.toUpperCase();
+      continue;
+    }
+    return "unknown";
+  }
+  return "unknown";
+}
+
+/**
  * Fold the global constants in the field defaults of every STRUCT of `unit`.
  * Mutates `unit`. Returns one error per global variable a default names.
  */
@@ -417,6 +465,23 @@ export function foldStructFieldDefaults(
       }
       const name = `${type.name}.${field.names[0] ?? ""}`.toUpperCase();
       field.initialValue = folder.fold(field.initialValue, name);
+      let folded: Expression = field.initialValue;
+      while (folded.kind === "ParenthesizedExpression") {
+        folded = folded.expression;
+      }
+      if (
+        folded.kind === "ArrayLiteralExpression" &&
+        fieldIsArray(field.type, unit, libraryTypes) === false
+      ) {
+        const span = field.initialValue.sourceSpan;
+        errors.push({
+          message: "Cannot assign an array to a single value",
+          line: span.startLine,
+          column: span.startCol,
+          severity: "error",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+      }
       // NOT of an untyped constant takes the element's bit string type
       const element = aliasBaseOf(
         unit,

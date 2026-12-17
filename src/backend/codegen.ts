@@ -3962,6 +3962,7 @@ export class CodeGenerator {
             this.enumTypeMembers.has(n) && this.libraryEnumTypeNames.has(n),
         ),
       ),
+      structCppName: (t): string | undefined => this.structTypeCppName(t),
     });
     if (ast.types.length > 0) {
       const lateStructNames = new Set(lateStructs.map((n) => n.toUpperCase()));
@@ -21374,6 +21375,41 @@ export class CodeGenerator {
    * helpers the statement path uses, so `p.X` in a body and `X :=` in an
    * initializer always name the same C++ member.
    */
+  /** The C++ name of a STRUCT type, or a local/library alias chain to one, else undefined. */
+  private structTypeCppName(typeName: string): string | undefined {
+    let upper = typeName.toUpperCase();
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+      seen.add(upper);
+      const def: TypeDefinition | undefined =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+      if (def?.kind === "StructDefinition") {
+        return this.mapVarTypeToCpp(typeName);
+      }
+      if (
+        def?.kind === "TypeReference" &&
+        def.arrayDimensions === undefined &&
+        (def.referenceKind ?? "none") === "none"
+      ) {
+        upper = def.name.toUpperCase();
+        continue;
+      }
+      const libDef = this.libraryTypeDefinitions.get(upper);
+      if (libDef?.kind === "StructDefinition") {
+        return this.mapVarTypeToCpp(typeName);
+      }
+      const base = this.libraryAliasBases.get(upper);
+      if (def === undefined && base !== undefined && base !== upper) {
+        upper = base;
+        continue;
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
   private getStructInitEmitter(): StructInitEmitter {
     this.structInitEmitter ??= {
       emitValue: (value: Expression, stTypeName?: string): string =>
@@ -21406,6 +21442,8 @@ export class CodeGenerator {
         typeName !== undefined && typeName !== "" && this.ast
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
+      typeCppName: (typeName: string): string | undefined =>
+        this.structTypeCppName(typeName),
       emitBindTarget: (operand: Expression): string =>
         this.pointeeOfWrapper(operand)
           ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
