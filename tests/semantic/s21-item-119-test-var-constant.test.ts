@@ -9,18 +9,25 @@ import { describe, it, expect } from "vitest";
 import { compile, parseTestFile, analyzeTestFile } from "../../src/index.js";
 import { uppercaseSource } from "../../src/frontend/lexer.js";
 
-const SOURCE = `FUNCTION_BLOCK H
+const SOURCE = `TYPE Point : STRUCT x : INT; y : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK H
 VAR d : INT; rc : REFERENCE TO INT; END_VAR
 d := d;
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK KFB
 VAR_INPUT i : INT; END_VAR
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK REFIN
+VAR_INPUT r : REFERENCE TO INT; END_VAR
+END_FUNCTION_BLOCK
+VAR_GLOBAL CONSTANT EXT : INT := 2; END_VAR
 FUNCTION Inc : INT
 VAR_IN_OUT x : INT; END_VAR
 x := x + 1; Inc := x;
 END_FUNCTION
-PROGRAM MAIN END_PROGRAM
+PROGRAM MAIN
+VAR x : INT; END_VAR
+END_PROGRAM
 `;
 
 const testErrors = (test: string): string[] => {
@@ -107,5 +114,36 @@ x := kn + 1;
 ASSERT_EQ(x, 2);
 END_TEST`),
     ).toEqual([]);
+  });
+
+  it("checks reference inputs and members through a test-local constant", () => {
+    expect(
+      testErrors(`TEST 'refin'
+VAR CONSTANT kn : INT := 1; END_VAR
+VAR rf : REFIN; END_VAR
+rf(r := kn);
+END_TEST`),
+    ).toEqual([
+      "4:9 REFERENCE TO input 'r' needs a variable to refer to, not a constant",
+    ]);
+    expect(
+      testErrors(`TEST 'external'
+VAR_EXTERNAL CONSTANT EXT : INT; END_VAR
+END_TEST`),
+    ).toEqual([]);
+    expect(
+      testErrors(`TEST 'member struct'
+VAR CONSTANT ks : Point := (x := 1, y := 2); END_VAR
+VAR x : INT; END_VAR
+x := ks.nosuch;
+END_TEST`),
+    ).toEqual(["4:6 STRUCT 'Point' has no member 'NOSUCH'"]);
+    expect(
+      testErrors(`TEST 'member program'
+VAR CONSTANT p : MAIN := (x := 1); END_VAR
+VAR y : INT; END_VAR
+y := p.zz;
+END_TEST`),
+    ).toEqual(["4:6 PROGRAM MAIN has no variable 'ZZ'"]);
   });
 });

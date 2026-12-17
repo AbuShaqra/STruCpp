@@ -10539,7 +10539,7 @@ export class SemanticAnalyzer {
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
         let typeName: string | undefined;
         let first = 0;
-        if (sym?.kind === "variable") {
+        if (sym?.kind === "variable" || sym?.kind === "constant") {
           typeName = sym.declaration?.type?.name;
           const program =
             typeName === undefined
@@ -10700,14 +10700,15 @@ export class SemanticAnalyzer {
     const program =
       sym?.kind === "program"
         ? sym
-        : sym?.kind === "variable" && sym.declaration?.type?.name !== undefined
+        : (sym?.kind === "variable" || sym?.kind === "constant") &&
+            sym.declaration?.type?.name !== undefined
           ? this.symbolTables.globalScope.lookup(sym.declaration.type.name)
           : undefined;
     if (program?.kind === "program") {
       if (rest.length === 0 || rest[0] === "[]") return;
       typeName = programMember(program.declaration, rest[0]!)?.type;
       rest = rest.slice(1);
-    } else if (sym?.kind === "variable") {
+    } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       typeName = sym.declaration?.type?.name;
     } else {
       return;
@@ -10878,10 +10879,32 @@ export class SemanticAnalyzer {
     types: ReadonlyMap<string, TypeDeclaration> = new Map(),
   ): void {
     for (const block of varBlocks) {
+      if (block.isConstant) {
+        if (block.blockType === "VAR_OUTPUT") {
+          this.addError(
+            "VAR_OUTPUT cannot be CONSTANT",
+            block.sourceSpan.startLine,
+            block.sourceSpan.startCol,
+            block.sourceSpan.file,
+          );
+        } else if (block.blockType === "VAR_IN_OUT") {
+          this.addError(
+            "VAR_IN_OUT cannot be CONSTANT",
+            block.sourceSpan.startLine,
+            block.sourceSpan.startCol,
+            block.sourceSpan.file,
+          );
+        }
+      }
       for (const decl of block.declarations) {
         this.refuseElementVla(decl, types);
         this.validateSingleTypeReference(decl.type, context);
-        if (block.isConstant && decl.initialValue === undefined) {
+        if (
+          block.isConstant &&
+          block.blockType !== "VAR_INPUT" &&
+          block.blockType !== "VAR_EXTERNAL" &&
+          decl.initialValue === undefined
+        ) {
           this.addError(
             `CONSTANT variable '${decl.names.join(", ")}' must have an initializer`,
             decl.sourceSpan.startLine,

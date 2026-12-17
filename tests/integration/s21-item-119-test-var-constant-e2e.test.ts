@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * E2E for S21 item 119: a test file's SETUP and TEST VAR CONSTANT blocks
- * build as const C++ and run.
+ * are read as constants and run.
  */
 import { describe, it, expect } from "vitest";
 import { runE2ETestPipeline, hasGpp } from "./test-helpers.js";
@@ -30,5 +30,26 @@ END_TEST
     });
     expect(exitCode).toBe(0);
     expect(stdout).toContain("[PASS] reads test var constants");
+  });
+
+  it("runs a write through a test-local constant REFERENCE TO", () => {
+    const { stdout, exitCode } = runE2ETestPipeline({
+      sourceST: `PROGRAM MAIN
+VAR x : INT; END_VAR
+x := 1;
+END_PROGRAM
+`,
+      testST: `TEST 'writes through a constant reference'
+VAR y : INT := 0; END_VAR
+VAR CONSTANT kr : REFERENCE TO INT := REF(y); END_VAR
+kr := 5;
+ASSERT_EQ(y, 5);
+END_TEST
+`,
+      testFileName: "s21_119_ref.test.st",
+      tempDirPrefix: "strucpp-s21-119-ref-",
+    });
+    expect(exitCode).toBe(0);
+    expect(stdout).toContain("[PASS] writes through a constant reference");
   });
 });

@@ -865,7 +865,7 @@ class TestFunctionGenerator {
   private generateTestLocals(lines: string[], varBlocks: VarBlock[]): void {
     for (const varBlock of varBlocks) {
       for (const decl of varBlock.declarations) {
-        this.generateVarDeclaration(lines, decl, varBlock.isConstant);
+        this.generateVarDeclaration(lines, decl);
       }
     }
     for (const varBlock of varBlocks) {
@@ -885,13 +885,8 @@ class TestFunctionGenerator {
     }
   }
 
-  private generateVarDeclaration(
-    lines: string[],
-    decl: VarDeclaration,
-    constant = false,
-  ): void {
+  private generateVarDeclaration(lines: string[], decl: VarDeclaration): void {
     const cppType = this.testCodegen.resolveType(decl.type);
-    const qualifier = constant ? "const " : "";
     // A reached PROGRAM has one instance: the test's variable names it.
     const shared = this.testCodegen.sharedInstanceOfType(decl.type.name);
     const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
@@ -899,30 +894,26 @@ class TestFunctionGenerator {
     for (const name of decl.names) {
       const cppName = this.testCodegen.localDeclarationName(name);
       if (shared !== undefined) {
-        lines.push(
-          `${this.indent}${qualifier}${cppType}& ${cppName} = ${shared};`,
-        );
+        lines.push(`${this.indent}${cppType}& ${cppName} = ${shared};`);
       } else if (ctorArgs !== undefined && !decl.initialValue) {
-        lines.push(
-          `${this.indent}${qualifier}${cppType} ${cppName}(${ctorArgs});`,
-        );
+        lines.push(`${this.indent}${cppType} ${cppName}(${ctorArgs});`);
       } else if (ctorArgs !== undefined && decl.initialValue) {
         lines.push(
-          `${this.indent}${qualifier}${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
+          `${this.indent}${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
         );
       } else if (decl.initialValue) {
         // A SETUP/TEST var is a declaration, so `p : Point := (x := 1.0)` is the
         // legal form and must go through the initializer lowering — the plain
         // expression emitter has no target type and cannot lower it.
         lines.push(
-          `${this.indent}${qualifier}${cppType} ${cppName} = ${this.testCodegen.emitInitializer(
+          `${this.indent}${cppType} ${cppName} = ${this.testCodegen.emitInitializer(
             decl.initialValue,
             cppType,
             decl.type.name,
           )};`,
         );
       } else {
-        lines.push(`${this.indent}${qualifier}${cppType} ${cppName};`);
+        lines.push(`${this.indent}${cppType} ${cppName};`);
       }
     }
   }
