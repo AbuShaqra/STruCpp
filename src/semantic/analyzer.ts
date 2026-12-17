@@ -9346,7 +9346,15 @@ export class SemanticAnalyzer {
     }
 
     // A PROPERTY of the enclosing block hides a type of its name
-    if (this.isFbProperty(expr.name.toUpperCase(), ctx)) return;
+    const member =
+      expr.accessChain?.find((step) => step.kind === "field")?.name ??
+      expr.fieldAccess[0];
+    if (
+      member !== undefined &&
+      this.isFbProperty(expr.name.toUpperCase(), ctx, member)
+    ) {
+      return;
+    }
 
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";
@@ -9431,33 +9439,91 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** True when `upper` names a REFERENCE TO PROPERTY of the enclosing FB or of a base. */
-  private isFbProperty(upper: string, ctx: UndeclaredVarContext): boolean {
+  /** Whether a PROPERTY declared `type` can be accessed as `.field`. */
+  private propertyAllowsMember(type: TypeReference, field: string): boolean {
+    const ast = this.undeclaredUnit;
+    const fu = field.toUpperCase();
+    let name = type.name;
+    let kind: string = type.referenceKind ?? "none";
+    let dims = type.arrayDimensions;
+    for (let depth = 0; depth < 32; depth++) {
+      if (dims !== undefined) return false;
+      if (kind === "reference_to") {
+        kind = "none";
+      } else if (kind !== "none") {
+        return false;
+      }
+      const upper = name.toUpperCase();
+      const def: TypeDefinition | undefined = ast?.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind === "StructDefinition") {
+        return def.fields.some((f) =>
+          f.names.some((n) => n.toUpperCase() === fu),
+        );
+      }
+      if (def?.kind === "TypeReference") {
+        if (def.arrayDimensions !== undefined) return false;
+        kind = def.referenceKind ?? "none";
+        name = def.name;
+        continue;
+      }
+      if (def !== undefined) return false;
+      const fb =
+        ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
+        this.symbolTables.lookupFunctionBlock(upper)?.declaration;
+      if (fb !== undefined) {
+        if (
+          fb.varBlocks.some((b) =>
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === fu),
+            ),
+          ) ||
+          fb.methods.some((m) => m.name.toUpperCase() === fu) ||
+          fb.properties.some((p) => p.name.toUpperCase() === fu)
+        ) {
+          return true;
+        }
+        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        return (
+          sym !== undefined &&
+          [...sym.inputs, ...sym.outputs, ...sym.inouts, ...sym.locals].some(
+            (v) => v.name.toUpperCase() === fu,
+          )
+        );
+      }
+      const iface = ast?.interfaces.find((i) => i.name.toUpperCase() === upper);
+      if (iface !== undefined) {
+        return (
+          iface.methods.some((m) => m.name.toUpperCase() === fu) ||
+          iface.properties.some((p) => p.name.toUpperCase() === fu)
+        );
+      }
+      if (ELEMENTARY_TYPES[upper] !== undefined) return false;
+      // A library type this unit does not declare: assume the member exists
+      return true;
+    }
+    return false;
+  }
+
+  /** True when `upper` names a PROPERTY of the enclosing FB or of a base with `field`. */
+  private isFbProperty(
+    upper: string,
+    ctx: UndeclaredVarContext,
+    field: string,
+  ): boolean {
     if (ctx.fbName === undefined) return false;
     const found = this.symbolTables.globalScope.lookup(ctx.fbName);
     if (found?.kind !== "functionBlock") return false;
-    const isReference = (type: TypeReference): boolean => {
-      let cur: TypeReference | undefined = type;
-      for (let depth = 0; depth < 16 && cur !== undefined; depth++) {
-        const kind = cur.referenceKind ?? "none";
-        if (kind === "reference_to") return true;
-        if (kind !== "none" || cur.arrayDimensions !== undefined) return false;
-        const def = this.undeclaredUnit?.types.find(
-          (t: TypeDeclaration) =>
-            t.name.toUpperCase() === cur!.name.toUpperCase(),
-        )?.definition;
-        if (def?.kind !== "TypeReference") return false;
-        cur = def;
-      }
-      return false;
-    };
     let sym: FunctionBlockSymbol | undefined = found;
     const seen = new Set<FunctionBlockSymbol>();
     while (sym !== undefined && !seen.has(sym)) {
       seen.add(sym);
       if (
         sym.declaration.properties.some(
-          (p) => p.name.toUpperCase() === upper && isReference(p.type),
+          (p) =>
+            p.name.toUpperCase() === upper &&
+            this.propertyAllowsMember(p.type, field),
         )
       ) {
         return true;

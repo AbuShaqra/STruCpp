@@ -168,6 +168,66 @@ END_PROGRAM
     ]);
   });
 
+  it("allows a STRUCT property named like its type and unwraps reference aliases", () => {
+    const byValue = compile(
+      `TYPE ST_X : STRUCT x : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR st : ST_X; r : INT; END_VAR
+PROPERTY ST_X : ST_X
+GET ST_X := st; END_GET
+END_PROPERTY
+METHOD M : INT
+  r := ST_X.x;
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(byValue.errors).toEqual([]);
+    expect(byValue.cppCode).toContain("this->get_ST_X().X");
+    const aliasRef = compile(
+      `TYPE ST_X : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE RST_X : REFERENCE TO ST_X; END_TYPE
+FUNCTION_BLOCK FB
+VAR st : ST_X; r : INT; END_VAR
+PROPERTY ST_X : RST_X
+GET ST_X REF= st; END_GET
+END_PROPERTY
+METHOD M : INT
+  ST_X.x := 2;
+  r := ST_X.x;
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(aliasRef.errors).toEqual([]);
+    expect(aliasRef.cppCode).toContain('iec_ref(this->get_ST_X(), "ST_X",');
+    // A REFERENCE TO property whose target lacks the member is still refused
+    expect(
+      errorsOf(`TYPE P : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE ST_O : STRUCT y : INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR o : ST_O; END_VAR
+PROPERTY P : REFERENCE TO ST_O
+GET P REF= o; END_GET
+END_PROPERTY
+METHOD M : BOOL
+  P.x := 1;
+  M := TRUE;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`),
+    ).toEqual([
+      "Cannot access members of type 'P' directly — declare a variable of type 'P' first.",
+    ]);
+  });
+
   it("does not warn on a lowered getter of a REFERENCE TO property", () => {
     const r = compile(
       `TYPE ST_SENSOR_FRAME : STRUCT x : INT; END_STRUCT END_TYPE

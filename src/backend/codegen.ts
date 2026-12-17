@@ -15555,8 +15555,11 @@ export class CodeGenerator {
       typeName === undefined
         ? undefined
         : this.propertyDeclType(typeName, prop);
+    if (t === undefined || t.arrayDimensions !== undefined) return false;
     return (
-      t?.referenceKind === "reference_to" && t.arrayDimensions === undefined
+      t.referenceKind === "reference_to" ||
+      ((t.referenceKind ?? "none") === "none" &&
+        this.isReferenceToAliasName(t.name))
     );
   }
 
@@ -15575,20 +15578,32 @@ export class CodeGenerator {
     const owner =
       this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
       this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
-    if (owner === undefined) return undefined;
-    const found = owner.properties.find(
-      (p) => p.name.toUpperCase() === prop.toUpperCase(),
-    );
-    if (found !== undefined) return found.type;
-    const bases =
-      owner.kind === "InterfaceDeclaration"
-        ? (owner.extends ?? [])
-        : owner.extends !== undefined
-          ? [owner.extends]
-          : [];
-    for (const base of bases) {
-      const t = this.propertyDeclType(base, prop, depth + 1);
-      if (t !== undefined) return t;
+    if (owner !== undefined) {
+      const found = owner.properties.find(
+        (p) => p.name.toUpperCase() === prop.toUpperCase(),
+      );
+      if (found !== undefined) return found.type;
+      const bases =
+        owner.kind === "InterfaceDeclaration"
+          ? (owner.extends ?? [])
+          : owner.extends !== undefined
+            ? [owner.extends]
+            : [];
+      for (const base of bases) {
+        const t = this.propertyDeclType(base, prop, depth + 1);
+        if (t !== undefined) return t;
+      }
+    }
+    // A library block (or the one a block here extends) and its bases
+    const seen = new Set<string>();
+    let sym = this._symbolTables?.lookupFunctionBlock(upper);
+    while (sym !== undefined && !seen.has(sym.name.toUpperCase())) {
+      seen.add(sym.name.toUpperCase());
+      const found = sym.declaration.properties.find(
+        (p) => p.name.toUpperCase() === prop.toUpperCase(),
+      );
+      if (found !== undefined) return found.type;
+      sym = this._symbolTables?.lookupFunctionBlockBase(sym);
     }
     return undefined;
   }

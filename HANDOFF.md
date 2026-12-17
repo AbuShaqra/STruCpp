@@ -362,7 +362,7 @@ TEST variables their type default and completes their lists. Its review found th
          value assigned to a variable of its base type (`UINT := E.Member`) is allowed in the default TwinCAT/CODESYS
          flavor and cast in C++ (`static_cast<UINT_t>(...)`), refused under `--dialect iec-3` and `--strict`.
          (d) Synthetic `__GET_`/`__SET_` accessor methods are exempt from the `VAR_OUTPUT ... is a REFERENCE TO`
-         warning. Tests: 5 semantic in `tests/semantic/s21-item-157-toolkit-declarations.test.ts`, 1 g++ e2e in
+         warning. Tests: 6 semantic in `tests/semantic/s21-item-157-toolkit-declarations.test.ts`, 1 g++ e2e in
          `tests/integration/s21-item-157-toolkit-declarations-e2e.test.ts`. Left: a PROPERTY named like an
          enumeration TYPE hides enum-qualified access (`E.Member`) in codegen (pre-existing, `selfPropertyAccess`
          runs before the enum branch); an enum-typed value stored in a base integer casts through the enum class
