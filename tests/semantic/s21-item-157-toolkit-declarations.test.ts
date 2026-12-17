@@ -8,7 +8,7 @@
  * output.
  */
 import { describe, it, expect } from "vitest";
-import { compile, parse } from "../../src/index.js";
+import { compile, compileStlib, parse } from "../../src/index.js";
 
 const errorsOf = (source: string): string[] =>
   compile(source, { headerFileName: "generated.hpp" }).errors.map(
@@ -207,6 +207,67 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
     );
     expect(aliasRef.errors).toEqual([]);
     expect(aliasRef.cppCode).toContain('iec_ref(this->get_ST_X(), "ST_X",');
+    // An inherited FB member of a type-named FB property is reached
+    const inherited = compile(
+      `FUNCTION_BLOCK BaseFB
+VAR a : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK DerFB EXTENDS BaseFB
+VAR b : INT; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB
+VAR d : DerFB; r : INT; END_VAR
+PROPERTY DerFB : DerFB
+GET DerFB := d; END_GET
+END_PROPERTY
+METHOD M : INT
+  r := DerFB.a;
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(inherited.errors).toEqual([]);
+    expect(inherited.cppCode).toContain("this->get_DERFB().A");
+    // A library STRUCT property checks its recorded fields
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE LibS : STRUCT y : INT; END_STRUCT END_TYPE
+FUNCTION FL : INT
+FL := 1;
+END_FUNCTION
+`,
+          fileName: "l.st",
+        },
+      ],
+      { name: "libs", version: "1.0.0", namespace: "libs" },
+    );
+    expect(lib.errors).toEqual([]);
+    const libSource = (field: string): string => `FUNCTION_BLOCK FB
+VAR s : LibS; r : INT; END_VAR
+PROPERTY LibS : LibS
+GET LibS := s; END_GET
+END_PROPERTY
+METHOD M : INT
+  r := LibS.${field};
+  M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
+`;
+    expect(
+      compile(libSource("y"), { libraries: [lib.archive] }).errors,
+    ).toEqual([]);
+    expect(
+      compile(libSource("nope"), { libraries: [lib.archive] }).errors.map(
+        (e) => e.message,
+      ),
+    ).toEqual([
+      "Cannot access members of type 'LIBS' directly — declare a variable of type 'LIBS' first.",
+    ]);
     // A REFERENCE TO property whose target lacks the member is still refused
     expect(
       errorsOf(`TYPE P : STRUCT x : INT; END_STRUCT END_TYPE

@@ -9469,28 +9469,49 @@ export class SemanticAnalyzer {
         continue;
       }
       if (def !== undefined) return false;
-      const fb =
-        ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
-        this.symbolTables.lookupFunctionBlock(upper)?.declaration;
-      if (fb !== undefined) {
-        if (
-          fb.varBlocks.some((b) =>
-            b.declarations.some((d) =>
-              d.names.some((n) => n.toUpperCase() === fu),
-            ),
-          ) ||
-          fb.methods.some((m) => m.name.toUpperCase() === fu) ||
-          fb.properties.some((p) => p.name.toUpperCase() === fu)
-        ) {
-          return true;
+      {
+        let fbDecl: FunctionBlockDeclaration | undefined =
+          ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+        let fbSym = this.symbolTables.lookupFunctionBlock(upper);
+        if (fbDecl !== undefined || fbSym !== undefined) {
+          const seen = new Set<string>();
+          let current: string | undefined = upper;
+          while (current !== undefined && !seen.has(current)) {
+            seen.add(current);
+            fbDecl = ast?.functionBlocks.find(
+              (f) => f.name.toUpperCase() === current,
+            );
+            fbSym = this.symbolTables.lookupFunctionBlock(current);
+            if (
+              fbDecl !== undefined &&
+              (fbDecl.varBlocks.some((b) =>
+                b.declarations.some((d) =>
+                  d.names.some((n) => n.toUpperCase() === fu),
+                ),
+              ) ||
+                fbDecl.methods.some((m) => m.name.toUpperCase() === fu) ||
+                fbDecl.properties.some((p) => p.name.toUpperCase() === fu))
+            ) {
+              return true;
+            }
+            if (
+              fbSym !== undefined &&
+              [
+                ...fbSym.inputs,
+                ...fbSym.outputs,
+                ...fbSym.inouts,
+                ...fbSym.locals,
+                ...(fbSym.temps ?? []),
+              ].some((v) => v.name.toUpperCase() === fu)
+            ) {
+              return true;
+            }
+            const next: string | undefined =
+              fbDecl?.extends ?? fbSym?.declaration.extends;
+            current = next?.toUpperCase();
+          }
+          return false;
         }
-        const sym = this.symbolTables.lookupFunctionBlock(upper);
-        return (
-          sym !== undefined &&
-          [...sym.inputs, ...sym.outputs, ...sym.inouts, ...sym.locals].some(
-            (v) => v.name.toUpperCase() === fu,
-          )
-        );
       }
       const iface = ast?.interfaces.find((i) => i.name.toUpperCase() === upper);
       if (iface !== undefined) {
@@ -9500,7 +9521,20 @@ export class SemanticAnalyzer {
         );
       }
       if (ELEMENTARY_TYPES[upper] !== undefined) return false;
-      // A library type this unit does not declare: assume the member exists
+      const resolved = this.symbolTables.lookupType(upper)?.resolvedType;
+      if (resolved?.typeKind === "struct") {
+        const fields = (resolved as { fields?: Map<string, unknown> }).fields;
+        if (fields !== undefined) {
+          for (const fieldName of fields.keys()) {
+            if (fieldName.toUpperCase() === fu) return true;
+          }
+          return false;
+        }
+      }
+      if (resolved !== undefined && resolved.typeKind !== "struct") {
+        return false;
+      }
+      // An unknown library type: assume the member exists
       return true;
     }
     return false;
