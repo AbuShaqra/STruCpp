@@ -90,6 +90,16 @@ struct ArrayBounds {
     }
 };
 
+template<typename T, typename Bounds>
+class IEC_ARRAY_1D;
+
+/** True when an Array1D's element is another Array1D (a 4+-dimensional level). */
+template<typename T>
+struct iec_is_nested_array : std::false_type {};
+
+template<typename T, typename Bounds>
+struct iec_is_nested_array<IEC_ARRAY_1D<T, Bounds>> : std::true_type {};
+
 // Single-dimensional array
 // T is stored directly — caller controls wrapping (IECVar<INT_t> for elementary,
 // bare StructName for composites whose fields already contain IECVar leaves).
@@ -102,7 +112,36 @@ public:
     static constexpr size_t size = Bounds::size;
 
 private:
+    template<typename, typename> friend class IEC_ARRAY_1D;
     std::array<T, size> data_;
+
+    template<typename U>
+    void fill_flat_one(T& elem, const std::initializer_list<U>& init, size_t& pos, std::true_type) noexcept {
+        elem.fill_flat(init, pos);
+    }
+    template<typename U>
+    void fill_flat_one(T& elem, const std::initializer_list<U>& init, size_t& pos, std::false_type) noexcept {
+        if (pos < init.size()) {
+            elem = *(init.begin() + pos);
+            ++pos;
+        }
+    }
+    template<typename U>
+    void fill_flat(const std::initializer_list<U>& init, size_t& pos) noexcept {
+        for (size_t i = 0; i < size && pos < init.size(); ++i) {
+            fill_flat_one(data_[i], init, pos,
+                std::integral_constant<bool, iec_is_nested_array<T>::value>{});
+        }
+    }
+    template<typename U>
+    void init_list(std::initializer_list<U> init, std::true_type) noexcept {
+        detail::iec_array_init(data_, size, init);
+    }
+    template<typename U>
+    void init_list(std::initializer_list<U> init, std::false_type) noexcept {
+        size_t pos = 0;
+        fill_flat(init, pos);
+    }
     
     // Convert IEC 1-based index to 0-based internal index
     static constexpr size_t to_internal_index(int64_t index) noexcept {
@@ -130,10 +169,12 @@ public:
         return *this;
     }
     
-    // Initializer list constructor
+    // Initializer list constructor; a flat list into a nested Array1D chain
+    // (`ARRAY[0..1,0..1,0..1,0..1] := [..]`) fills the innermost elements row-major.
     template<typename U>
     IEC_ARRAY_1D(std::initializer_list<U> init) noexcept : data_{} {
-        detail::iec_array_init(data_, size, init);
+        init_list(init, std::integral_constant<bool,
+            !iec_is_nested_array<T>::value || std::is_assignable<T&, const U&>::value>{});
     }
 
     // Element-typed initializer list, for an array whose element is itself a
@@ -189,6 +230,16 @@ public:
         }
 #endif
         return data_[to_internal_index(index)];
+    }
+
+    // Nested Array1D levels (`ARRAY` of 4+ dimensions): one index per level.
+    template<typename... Rest>
+    decltype(auto) at(int64_t index, Rest... rest) {
+        return at(index).at(rest...);
+    }
+    template<typename... Rest>
+    decltype(auto) at(int64_t index, Rest... rest) const {
+        return at(index).at(rest...);
     }
     
     // Iterators for range-based for loops
@@ -265,6 +316,25 @@ public:
     // row up — which is the difference from writing the same values flat.
     template<typename U>
     IEC_ARRAY_2D(std::initializer_list<std::initializer_list<U>> init) noexcept : data_{} {
+        size_t row = 0;
+        for (const auto& rowInit : init) {
+            if (row >= rows) break;
+            size_t col = 0;
+            for (const auto& val : rowInit) {
+                if (col >= cols) break;
+                data_[row * cols + col] = val;
+                ++col;
+            }
+            ++row;
+        }
+    }
+
+    // Element-typed initializer lists: mixed literal kinds in rows or a flat list
+    // (`[[1, 2.5], [3, 4]]` into REAL) convert each value to T.
+    IEC_ARRAY_2D(std::initializer_list<T> init) noexcept : data_{} {
+        detail::iec_array_init(data_, total_size, init);
+    }
+    IEC_ARRAY_2D(std::initializer_list<std::initializer_list<T>> init) noexcept : data_{} {
         size_t row = 0;
         for (const auto& rowInit : init) {
             if (row >= rows) break;
@@ -401,6 +471,49 @@ public:
     template<typename U>
     IEC_ARRAY_3D(
         std::initializer_list<std::initializer_list<std::initializer_list<U>>> init) noexcept
+        : data_{} {
+        size_t i = 0;
+        for (const auto& planeInit : init) {
+            if (i >= dim1) break;
+            size_t j = 0;
+            for (const auto& rowInit : planeInit) {
+                if (j >= dim2) break;
+                size_t k = 0;
+                for (const auto& val : rowInit) {
+                    if (k >= dim3) break;
+                    data_[i * dim2 * dim3 + j * dim3 + k] = val;
+                    ++k;
+                }
+                ++j;
+            }
+            ++i;
+        }
+    }
+
+    // Element-typed initializer lists for mixed literal kinds.
+    IEC_ARRAY_3D(std::initializer_list<T> init) noexcept : data_{} {
+        detail::iec_array_init(data_, total_size, init);
+    }
+    IEC_ARRAY_3D(std::initializer_list<std::initializer_list<T>> init) noexcept : data_{} {
+        size_t i = 0;
+        for (const auto& planeInit : init) {
+            if (i >= dim1) break;
+            size_t j = 0;
+            for (const auto& rowInit : planeInit) {
+                if (j >= dim2) break;
+                size_t k = 0;
+                for (const auto& val : rowInit) {
+                    if (k >= dim3) break;
+                    data_[i * dim2 * dim3 + j * dim3 + k] = val;
+                    ++k;
+                }
+                ++j;
+            }
+            ++i;
+        }
+    }
+    IEC_ARRAY_3D(
+        std::initializer_list<std::initializer_list<std::initializer_list<T>>> init) noexcept
         : data_{} {
         size_t i = 0;
         for (const auto& planeInit : init) {

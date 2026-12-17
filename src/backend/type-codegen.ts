@@ -866,7 +866,7 @@ export class TypeCodeGenerator {
 
     // Generate appropriate Array template based on dimensions
     let cppType: string;
-    if (numDims <= 3 && bounds.length === numDims) {
+    if (bounds.length === numDims) {
       cppType = formatArrayType(elementType, bounds);
     } else {
       // Fallback for higher dimensions: use nested std::array (loses bounds info)

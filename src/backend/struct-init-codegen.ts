@@ -73,6 +73,21 @@ export function generateInitializerValue(
   emitter: StructInitEmitter,
   depth = 0,
 ): string {
+  // A folded array/struct constant (`:= CONST_ARRAY`) arrives parenthesized.
+  if (
+    value.kind === "ParenthesizedExpression" &&
+    (value.expression.kind === "ArrayLiteralExpression" ||
+      value.expression.kind === "StructInitializerExpression" ||
+      value.expression.kind === "ParenthesizedExpression")
+  ) {
+    return generateInitializerValue(
+      value.expression,
+      cppTypeExpr,
+      stTypeName,
+      emitter,
+      depth,
+    );
+  }
   if (value.kind === "StructInitializerExpression") {
     return generateStructInitializer(
       value,
