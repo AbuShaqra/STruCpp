@@ -11,19 +11,36 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 116 (#487), before it item 114 (#486, `491b0f7b`),
-  item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`), item 111 (#481, `226392dc`),
-  item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts
-  (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
+- **`development`:** last code change S21 item 117 (#488), before it item 116 (#487, `a57499f6`),
+  item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
+  item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
+  the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 117 is next.
+  Item 118 is next.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 117 is next.**
-  - **Item 116 merged (#487): constant gaps g++ catches first.** (a) A call writing a PROGRAM's `VAR_INPUT CONSTANT`
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 118 is next.**
+  - **Item 117 merged (#488): valid code refused around constants accepted.** `constantWriteTarget`
+    (symbol-table.ts) gives the walked root/member constant path and undefined where a dereference, REFERENCE TO or
+    VAR_IN_OUT leaves it; analyzer assignment targets and type-checker `writeTargetInfo` (`constantStorage` for
+    ADR/REF, `writtenConstant` for outputs/in-outs, `refuseReferenceToUnbindable` for REF= sources,
+    `validateInOutArgument`) use it. Accepted: `kh.rc := 3`, `ks.rc.i := 5`, `r REF= kh.rc`, `kp^ := 1`,
+    `Inc(kp^)`, `Inc(ks.rc.i)`, `Inc(kr)`; `kb.bio()` through a constant's VAR_IN_OUT FB member. **Decision
+    (implementation, 2026-12-17, closing the open question in item 117):** a VAR_IN_OUT counts like a REFERENCE TO
+    (leaves the constant, reaching the caller's target), because IEC passes VAR_IN_OUT by reference. A METHOD's bare
+    PROPERTY named like a global constant is no longer taken for it (`P := 3`, `Inc(P)` accept); only the enclosing
+    FB's bare property shadows a global (`hidesGlobalAsOwnProperty`), so a constant instance's property (`kh.P` ADR,
+    REF=, Inc, output capture) stays refused as `'kh'`. `VAR_EXTERNAL` of a library global is validated (type /
+    shape; constant requires VAR_EXTERNAL CONSTANT) and reached by name; codegen `collectFBExternals` skips library
+    globals for FB/FUNCTION as for file-scope globals (`buildProjectModel` takes the finalized libraries). Tests: 7
+    semantic in `tests/semantic/s21-item-117-constant-valid-code.test.ts`, 2 g++ e2e in
+    `tests/integration/s21-item-117-constant-valid-code-e2e.test.ts` (Program/FB/Function library external);
+    reviewer CLEAN at `dc962939`; targeted suites 13 files / 222 tests passed. Left (pre-existing): a PROPERTY passed
+    by VAR_IN_OUT (`Inc(P)`) is accepted semantically but codegen emits `INC(this->get_P())` (rvalue) and fails g++.
+  - **Item 116 merged (#487, `a57499f6`): constant gaps g++ catches first.** (a) A call writing a PROGRAM's `VAR_INPUT CONSTANT`
     is refused for bare instances (`pr(ic := 11)`, positional `pr(11)`), members (`h.pr(...)`), arrays of programs
     (`arr[0](...)`), references (`r(...)`) and direct `Prg(...)` calls under `program_methods`, naming the receiver
     path (`h.pr.ic`, `arr[..].ic`, `r.ic`); `type-checker.ts` `calledProgramType`/`callReceiverText`/
