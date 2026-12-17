@@ -367,6 +367,31 @@ TEST variables their type default and completes their lists. Its review found th
          enumeration TYPE hides enum-qualified access (`E.Member`) in codegen (pre-existing, `selfPropertyAccess`
          runs before the enum branch); an enum-typed value stored in a base integer casts through the enum class
          (`static_cast<Base>(static_cast<E>(v))`), and raw enum variables/array elements work.
+    158. **TwinCAT call-argument and literal syntax (user projects, 2026-12-17).** Omitted named-argument values
+         (`X := ,` / `X := )`, `Y => ,` / `Y => )`), a trailing comma in a call argument list, empty FB instance-init
+         parentheses (`fb : FBType();`), and an empty array literal `[]` fail the parser; TwinCAT/CODESYS flavour.
+    159. **`AND_THEN` and `OR_ELSE` short-circuit operators (user projects, 2026-12-17).** TwinCAT/CODESYS
+         flavour parser, type checker and codegen; seen in two projects (23+ uses).
+    160. **Keywords used as ordinary names and `METHOD INTERNAL` (user projects, 2026-12-17).** Variables/properties
+         named `Task`, `Ref` or `OVERRIDE` fail to parse; `METHOD INTERNAL ...` visibility is not accepted
+         (TwinCAT/CODESYS flavour).
+    161. **Statement labels and a permissive FOR form (user projects, 2026-12-17).** A `label :` before a statement
+         and `FOR i := a TO j := n DO` are accepted by TwinCAT and rejected by the parser.
+    162. **Enumerations in integer operations (user projects, 2026-12-17).** TwinCAT compares an enum with an
+         integer, applies arithmetic (`E + 1`) or `NOT` to an enum; gate as the item 157(c) enum relaxation.
+    163. **Void METHOD/ACTION calls in expressions and ACTION named arguments (user projects, 2026-12-17).** A
+         METHOD/ACTION without a return type called in an expression, and named arguments bound to an ACTION
+         (`fb.Action(x := 1)`), are refused; TwinCAT/CODESYS flavour.
+    164. **A CHAR compared with an integer (user projects, 2026-12-17).** TwinCAT accepts `c = 16#A` / `c = 1`;
+         decide and gate whether this is flavour leniency.
+    165. **Array bounds from a POU's `VAR CONSTANT` or a GVL-qualified constant (user projects, 2026-12-17).**
+         `ARRAY[0..MAX_ROWS]` with `MAX_ROWS` declared later in `VAR CONSTANT` (initializer a conversion/call over a
+         GVL-qualified constant) is refused as "not a constant" (four CSV programs in one project).
+    166. **An FB `VAR_INPUT` read outside the block (user projects, 2026-12-17).** TwinCAT reads `fb.Input` from
+         another POU; this compiler deliberately allows writing it, not reading; decide flavour vs core.
+    167. **TwinCAT default-flavour features for projects (user projects, 2026-12-17).** Project sources use postfix
+         enum bases `( … )UINT` and conditional pragmas `{IF defined(...)}`; both need their features enabled by
+         the toolkit/profile (postfix_enum_base, conditional_pragmas).
   - **Item 143 merged (#467): a name two libraries declare, used by a third.** It means the first user
     library's declaration (a bundled one's only where no user library has it), but the archive recorded the last one's, and
     the clash renames followed: silent wrong values (a library FUNCTION's local `t : T` gave 1500, not 705). `buildChunks`
