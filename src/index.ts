@@ -2109,7 +2109,11 @@ function runPipeline(
         ),
         warnings,
       ).filter((e) => !refusedAt.has(`${e.file ?? ""}:${e.line}:${e.column}`)),
-      ...foldStructFieldDefaults(ast, mergedOptions.globalConstants ?? {}),
+      ...foldStructFieldDefaults(
+        ast,
+        mergedOptions.globalConstants ?? {},
+        mergedOptions.libraries ?? [],
+      ),
       ...lowerActions(ast),
       // After the actions are methods, before any pass reads a member's name
       ...lowerStandardParameterNames(

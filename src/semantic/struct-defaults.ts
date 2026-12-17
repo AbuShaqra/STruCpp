@@ -18,6 +18,7 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import type { CompileError } from "../types.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
@@ -91,7 +92,22 @@ class Folder {
         const bit = this.bitOfConstant(expr, field);
         if (bit !== undefined) return bit;
         const name = globalName(expr, this.globals);
-        if (name === undefined) return expr;
+        if (name === undefined) {
+          // A global variable reached through a member or element (`lh.q`)
+          const root = expr.name.toUpperCase();
+          if (expr.fieldAccess.length > 0 && this.globals.lists.has(root)) {
+            const member = expr.fieldAccess[0]!.toUpperCase();
+            if (this.globals.variables.has(member)) {
+              this.constant(member, expr, field);
+            }
+          } else if (
+            !this.shadowed.has(root) &&
+            this.globals.variables.has(root)
+          ) {
+            this.constant(root, expr, field);
+          }
+          return expr;
+        }
         if (expr.fieldAccess.length === 0 && this.shadowed.has(name)) {
           return expr;
         }
@@ -300,6 +316,7 @@ function aliasBaseOf(unit: CompilationUnit, name: string): string {
 export function foldStructFieldDefaults(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
+  libraries: readonly StlibArchive[] = [],
 ): CompileError[] {
   const globals: Globals = {
     constants: new Map(),
@@ -310,6 +327,20 @@ export function foldStructFieldDefaults(
   };
   collect(unit.globalVarBlocks, globals);
   for (const config of unit.configurations) collect(config.varBlocks, globals);
+  // A library's non-constant global named by a field default is no constant
+  const seen = new Set<string>([
+    ...globals.constants.keys(),
+    ...globals.variables,
+    ...globals.lists,
+  ]);
+  for (const archive of libraries) {
+    for (const entry of archive.manifest.globals ?? []) {
+      const upper = entry.name.toUpperCase();
+      if (seen.has(upper)) continue;
+      seen.add(upper);
+      if (entry.constant !== true) globals.variables.add(upper);
+    }
+  }
   const errors: CompileError[] = [];
   const folder = new Folder(globals, supplied, errors);
   for (const type of unit.types) {
