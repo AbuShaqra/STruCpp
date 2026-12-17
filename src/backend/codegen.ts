@@ -35,6 +35,7 @@ import type {
   ReferenceKind,
   TypeReference,
   TypeDeclaration,
+  TypeDefinition,
   AccessStep,
   ExternalCodePragma,
   MethodDeclaration,
@@ -2489,7 +2490,13 @@ export class CodeGenerator {
           ? "class"
           : undefined;
     // The size of the type itself: no value is built (an ABSTRACT FB has none)
-    return sizeOfTypeCpp(this.mapTypeRefToCpp({ name: value.name }), classKey);
+    const itf = this.interfaceTargetName(value.name);
+    return sizeOfTypeCpp(
+      itf !== undefined
+        ? `IEC_ITF<${itf}>`
+        : this.mapTypeRefToCpp({ name: value.name }),
+      classKey,
+    );
   }
 
   /** `ADR(x)` of the standard function, not a user FUNCTION of that name. */
@@ -3746,6 +3753,7 @@ export class CodeGenerator {
       collisionsOf: (name): ReadonlySet<string> | undefined =>
         collisionsIn(this.ast, name),
       isInterfaceType: (t): boolean => this.isInterfaceType(t),
+      interfaceClassOf: (t): string | undefined => this.interfaceTargetName(t),
       callToCpp: (call): string => this.generateExpression(call),
       isLibrarySubrange: (t): boolean => this.heldAsSubrange(t),
       libraryEnumNames: new Set(
@@ -18046,7 +18054,36 @@ export class CodeGenerator {
    * Check if a type name refers to a known interface type.
    */
   private isInterfaceType(typeName: string): boolean {
-    return this.knownInterfaceTypes.has(typeName.toUpperCase());
+    return this.interfaceTargetName(typeName) !== undefined;
+  }
+
+  /** The INTERFACE a type name or TYPE alias (chain) names, else undefined. */
+  private interfaceTargetName(typeName: string): string | undefined {
+    let upper = typeName.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      if (this.knownInterfaceTypes.has(upper)) return upper;
+      const def: TypeDefinition | undefined =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+      if (
+        def?.kind === "TypeReference" &&
+        def.arrayDimensions === undefined &&
+        (def.referenceKind ?? "none") === "none"
+      ) {
+        const next = def.name.toUpperCase();
+        if (next === upper) return undefined;
+        upper = next;
+        continue;
+      }
+      const base = this.libraryAliasBases.get(upper);
+      if (def === undefined && base !== undefined && base !== upper) {
+        upper = base;
+        continue;
+      }
+      return undefined;
+    }
+    return undefined;
   }
 
   /**
@@ -18756,13 +18793,16 @@ export class CodeGenerator {
         base === undefined
           ? undefined
           : resolveAccessType(base, instance, this.accessLookup);
-      return target !== undefined &&
-        (target.referenceKind === undefined ||
-          target.referenceKind === "none") &&
-        target.arrayDimensions === undefined &&
-        this.isFBType(target.name)
-        ? target.name
-        : undefined;
+      if (
+        target === undefined ||
+        (target.referenceKind !== undefined &&
+          target.referenceKind !== "none") ||
+        target.arrayDimensions !== undefined
+      ) {
+        return undefined;
+      }
+      const targetName = this.fbAliasTarget(target.name);
+      return this.isFBType(targetName) ? targetName : undefined;
     }
     // `units[0](…)` on a file-level global array (not shadowed here)
     const globalArray = isElementCall
@@ -18803,17 +18843,22 @@ export class CodeGenerator {
     for (let depth = 0; depth < 16 && this.ast; depth++) {
       if (this.isFBType(current)) return current;
       const upper = current.toUpperCase();
-      const def = this.ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
-      if (
-        def?.kind !== "TypeReference" ||
-        def.arrayDimensions !== undefined ||
-        (def.referenceKind ?? "none") !== "none"
-      ) {
-        return name;
+      const def: TypeDefinition | undefined =
+        this.ast.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+      if (def !== undefined) {
+        if (def.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+          return name;
+        }
+        const kind = def.referenceKind ?? "none";
+        if (kind !== "none" && kind !== "reference_to") return name;
+        current = def.name;
+        continue;
       }
-      current = def.name;
+      const base = this.libraryAliasBases.get(upper);
+      if (base === undefined || base === upper) return name;
+      current = base;
     }
     return name;
   }
@@ -20439,7 +20484,12 @@ export class CodeGenerator {
     const upper = method.toUpperCase();
     const seen = new Set<string>();
     const walk = (name: string, hiddenBy: boolean): string | undefined => {
-      const current = name.toUpperCase();
+      let current = name.toUpperCase();
+      for (let depth = 0; depth < 32; depth++) {
+        const target = this.interfaceTargetName(current);
+        if (target === undefined || target === current) break;
+        current = target;
+      }
       if (seen.has(current) || seen.size > 256) return undefined;
       seen.add(current);
       const itf = this.ast?.interfaces.find(

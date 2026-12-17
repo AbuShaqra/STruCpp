@@ -11,28 +11,39 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 109 (#479, `20a75844`), before it item 108 (#478, `cf64bf6c`), item
-  110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Full coverage
-  run of item 109 on its final tree (two workers): 793 files (792 passed, 1 skipped), 11,283 tests passed (1 skipped),
-  coverage thresholds met, exit 0. Item 111 is the current one (branch `fix/s21-test-file-calls`).
+- **`development`:** last code change S21 item 111 (#481, `226392dc`), before it item 109 (#479, `20a75844`), item
+  108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115
+  (#475, `eb7904c6`). Full coverage run of item 111 on its final tree (two workers): 795 files (794 passed, 1 skipped),
+  11,289 tests passed (1 skipped), coverage thresholds met, exit 0. Item 112 is the current one (branch
+  `fix/s21-test-file-decls`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 111 is the current one.**
-  - **Item 111 (branch `fix/s21-test-file-calls`, in progress): test-file calls that fail g++.**
-    In a `--test` file: an FB held in a STRUCT (positional `sa[1].p(4)`, nested `ns.inner.p(...)`, through
-    `REFERENCE TO ST`) was not marked an FB call (`memberInstanceCall` needs `fbInstanceCall`, which only the type
-    checker sets); fixed in `memberInstanceCall`/`testFbMemberCall` (an FB member reached through a PROGRAM root,
-    `MAIN.st.p(...)`/`MAIN.ST.P(...)`, too), and `setScopeFromVarTypes` now fills `currentScopeVarRefKinds` and test
-    `resolveType` keeps the `IEC_REFERENCE_TO<...>` wrapper for a reference to an FB. `Main.fbs[1](...)` was emitted
-    as `MAIN(5)` ('MAIN' was not declared): `getFBInvocationType` and `invocationTargetType` resolve a reached
-    PROGRAM as the base of the instance path, and `emitPOUCallLine` only `.run()`s a plain instance call. A test or
-    SETUP variable named like its FB/struct type (`g : G`, `st : ST`) hid the type in C++ (`G G` then `G` used as a
-    type): `mangleLocalNames`/`setupDeclarationName`/`localDeclarationName` mangle such locals (`G_`, avoiding
-    other locals and `MOCK` paths), setup members and test locals separately. A plain value passed to a library
-    FUNCTION's explicit `__SYSTEM.AnyType` input (also through a type alias, e.g. `D : __SYSTEM.AnyType`) is refused
-    in the test file and in sources (the type checker skipped all `__SYSTEM_ANYTYPE` inputs in
-    `checkStrictArguments`; now only generic ANY inputs are skipped, and the explicit descriptor input is resolved
-    through aliases and checked as a STRUCT input; in a test body only the test-file message is reported). Tests: 6 semantic in
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 112 is the current one.**
+  - **Item 112 (branch `fix/s21-test-file-decls`, in progress): test-file declarations that fail g++.**
+    In a `--test` file: a member store through a `REFERENCE TO` STRUCT (`r.a := 7`), a STRUCT field named like its
+    FB type, `p : POINTER TO FB; p := ADR(f)`, a variable of a `REFERENCE TO FB` alias type, and a variable of an
+    INTERFACE alias type ("abstract type"). Fixed: `isInterfaceType` follows TYPE alias chains so an interface
+    alias variable is declared `IEC_ITF<Alias>` (in sources too); `fbAliasTarget` follows an alias of `REFERENCE TO`
+    so a call through `ra : R_FB_A` (`TYPE R_FB_A : R_FB`, `TYPE R_FB : REFERENCE TO FB`) is an FB invocation, and
+    `getFBInvocationType`'s pointer/member/element branch applies `fbAliasTarget` to the resolved FB alias type
+    (`p^(3)` on `POINTER TO FBA`). Interface aliases also resolve for `SIZEOF(IA)` (the actual interface class,
+    not the alias, in `IEC_ITF<class ...>`) and for hidden interface methods (`static_cast<Base&>(itf_ref(x))`);
+    alias chains through library TYPE aliases follow `libraryAliasBases`/symbol tables. Tests: 2 semantic in
+    `tests/semantic/s21-item-112-test-file-declarations.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`; focused related suites run per the batch
+    gate policy (full gate deferred to the batch). Left (pre-existing): the source type
+    checker refuses `ia := f` on an interface alias variable ("Cannot assign FImp to IA"; direct interface
+    accepted), and a TYPE alias of `POINTER TO FBA` does not route `p^(...)` as an FB call.
+  - **Item 111 merged (#481, `226392dc`): test-file calls that fail g++.** In a `--test` file: an FB held in a
+    STRUCT (positional, nested, through `REFERENCE TO ST`) was not marked an FB call; fixed in
+    `memberInstanceCall`/`testFbMemberCall` and `setScopeFromVarTypes` fills `currentScopeVarRefKinds` while test
+    `resolveType` keeps the `IEC_REFERENCE_TO<...>` wrapper. `Main.fbs[1](...)` emitted `MAIN(5)`; `getFBInvocationType`
+    and `invocationTargetType` resolve a reached PROGRAM as the instance base and `emitPOUCallLine` only `.run()`s a
+    plain instance call. Test/SETUP locals named like their type (`g : G`, `st : ST`) are mangled per scope
+    (`mangleLocalNames`/`setupDeclarationName`/`localDeclarationName`, also in MOCK paths). A plain value passed to a
+    library FUNCTION's explicit `__SYSTEM.AnyType` input (also through a type alias) is refused in test files and
+    sources (only generic ANY inputs are skipped in `checkStrictArguments`, explicit descriptor inputs resolve
+    aliases and check as STRUCT inputs; in a test body only the test-file message is reported). Tests: 6 semantic in
     `tests/semantic/s21-item-111-test-file-calls.test.ts`, 1 g++ e2e in
     `tests/integration/s21-item-111-test-file-calls-e2e.test.ts`.
   - **Item 109 merged (#479, `20a75844`): a REFERENCE TO a shared global gets no race warning.** With `rg REF= g`
@@ -1920,6 +1931,9 @@ what to do instead. Delete an entry once the trap itself is gone.
 
 ## Decisions in force (user)
 
+- **Gate policy (user, 2026-12-17):** per item run targeted suites + lint/typecheck/format/build before merging;
+  run the full `test:coverage` gate once per batch (before starting the next batch or a main merge), not per item.
+  The 2-worker cap stays (`--minWorkers=1 --maxWorkers=2`).
 - **Getter-value points-to (2026-12-16):** a getter's returned pointer may point at a constant and there is no
   points-to analysis; item 115 therefore treats it as possibly inside and refuses conservatively (a write, `ADR`, call
   or `REF=` through a property that actually returns an external pointer is refused). Building the points-to analysis is
