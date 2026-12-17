@@ -105,6 +105,8 @@ export interface TypeCodeGenOptions {
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
   /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
   callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
+  /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
+  structCppName?: ((typeName: string) => string | undefined) | undefined;
 }
 
 /**
@@ -273,6 +275,8 @@ export class TypeCodeGenerator {
     arrayElementTypeName: (typeName: string | undefined) =>
       this.bitInitElementType(typeName),
     typeCppName: (typeName: string): string | undefined => {
+      const known = this.options.structCppName?.(typeName);
+      if (known !== undefined) return known;
       let upper = typeName.toUpperCase();
       const seen = new Set<string>();
       for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {

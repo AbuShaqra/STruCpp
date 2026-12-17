@@ -9,7 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const SOURCE = `VAR_GLOBAL CONSTANT CA : ARRAY[0..1] OF INT := [1, 2]; END_VAR
@@ -92,6 +92,50 @@ int main() {
         mainCode: main,
       }).trim(),
     ).toBe("4 3 7 4 11 7");
+  });
+
+  it("runs a STRUCT field default holding a 4D array of a library STRUCT", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE LIBP : STRUCT x : INT; END_STRUCT END_TYPE`,
+          fileName: "p.st",
+        },
+      ],
+      { name: "LP", version: "1.0.0", namespace: "LP" },
+    );
+    expect(lib.errors).toEqual([]);
+    const r = compile(
+      `TYPE S : STRUCT
+  a : ARRAY[0..1,0..1,0..1,0..1] OF LIBP :=
+    [[[[(x:=1),(x:=2)],[(x:=3),(x:=4)]],[[(x:=5),(x:=6)],[(x:=7),(x:=8)]]],
+     [[[(x:=9),(x:=10)],[(x:=11),(x:=12)]],[[(x:=13),(x:=14)],[(x:=15),(x:=16)]]]];
+END_STRUCT END_TYPE
+PROGRAM MAIN
+VAR s : S; o : INT; END_VAR
+o := s.a[0,1,0,1].x;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp", libraries: [lib.archive] },
+    );
+    expect(r.errors).toEqual([]);
+    const main = `#include <iostream>
+int main() {
+    strucpp::Program_MAIN c; c.run();
+    std::cout << (+c.O) << std::endl;
+    return 0;
+}
+`;
+    expect(
+      compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode!,
+        cppCode: r.cppCode!,
+        testName: "s21_126_library_struct_field",
+        mainCode: main,
+      }).trim(),
+    ).toBe("6");
   });
 
   it("runs the fixed array initializers and four-dimensional access", () => {
