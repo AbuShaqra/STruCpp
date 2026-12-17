@@ -586,17 +586,6 @@ class BoundResolver {
   /** Set when an evaluation took a library constant's value. */
   usedLibrary = false;
 
-  /** Whether `name` names a global constant: the sources', a library's or a supplied one. */
-  namesGlobalConstant(name: string): boolean {
-    const upper = name.toUpperCase();
-    const entry = this.globals.get(upper);
-    return (
-      this.suppliedNames.has(upper) ||
-      this.library.has(upper) ||
-      (entry !== undefined && entry !== VARIABLE)
-    );
-  }
-
   /**
    * The value of a STRING length written as a constant's name, when it names
    * an ST constant in scope; undefined for a caller-supplied constant (the

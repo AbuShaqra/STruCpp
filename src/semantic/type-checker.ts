@@ -27908,22 +27908,17 @@ export class TypeChecker {
     return scope.lookup(name) ?? scope.lookupStorage(name);
   }
 
-  /** True for an enumeration value written `E.M` when a variable is named `E`. */
-  private isQualifiedEnumLabel(v: VariableExpression): boolean {
+  /** The enumeration `E` of a qualified `E.M` written `E.M`, even beside a variable `E`. */
+  private qualifiedEnumLabel(v: VariableExpression): EnumType | undefined {
     if (
       v.fieldAccess.length !== 1 ||
       v.subscripts.length > 0 ||
       v.isDereference
     ) {
-      return false;
+      return undefined;
     }
     const named = this.symbolTables.lookupType(v.name)?.resolvedType;
-    return (
-      named?.typeKind === "enum" &&
-      (named as EnumType).values.some(
-        (m) => m.toUpperCase() === v.fieldAccess[0]!.toUpperCase(),
-      )
-    );
+    return named?.typeKind === "enum" ? (named as EnumType) : undefined;
   }
 
   /** A CASE label reading a variable is refused: a label must be constant. */
@@ -27934,13 +27929,15 @@ export class TypeChecker {
       if (node.kind !== "VariableExpression") return;
       const v = node as VariableExpression;
       if (v.typedLiteral || v.enumType !== undefined || v.namesType) return;
-      if (this.isQualifiedEnumLabel(v)) return;
+      if (this.qualifiedEnumLabel(v) !== undefined) {
+        this.refuseUnknownEnumValue(v);
+        return;
+      }
       const sym = this.caseLabelSymbol(v.name, scope);
-      if (sym?.kind !== "variable") return;
-      const decl = sym.declaration as VarDeclaration | undefined;
-      if (decl?.libraryConstant === true) return;
-      variable = v.name;
-      return false;
+      if (!isConstantSymbol(sym) && sym?.kind === "variable") {
+        variable = v.name;
+        return false;
+      }
     });
     if (variable === undefined) return;
     this.addError(
@@ -28083,13 +28080,10 @@ export class TypeChecker {
       return undefined;
     }
     if (e.fieldAccess.length === 0) {
-      const sym = scope.lookup(e.name);
+      const sym = this.caseLabelSymbol(e.name, scope);
       if (sym?.kind === "constant" || sym?.kind === "variable") {
         const decl = sym.declaration as VarDeclaration | undefined;
-        // A library CONSTANT carries the value its archive records
-        const constant =
-          sym.kind === "constant" || this.isLibraryGlobal(e, sym);
-        return constant && decl?.initialValue !== undefined
+        return isConstantSymbol(sym) && decl?.initialValue !== undefined
           ? evalIntConst(decl.initialValue)
           : undefined;
       }

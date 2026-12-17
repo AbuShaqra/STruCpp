@@ -180,6 +180,46 @@ END_PROGRAM
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("case E::EB:");
+    expect(
+      errors(`TYPE E : (EA, EB); END_TYPE
+PROGRAM P
+VAR e : E; END_VAR
+CASE e OF E.NOPE: e := EA; END_CASE;
+END_PROGRAM
+`),
+    ).toEqual(["'NOPE' is not a value of enumeration E"]);
+  });
+
+  it("diagnoses duplicate CASE labels naming inherited base constants", () => {
+    const lib = archive(
+      "LD",
+      `FUNCTION_BLOCK LB VAR CONSTANT KN : INT := 2; END_VAR VAR x : INT; END_VAR END_FUNCTION_BLOCK`,
+    );
+    const src = `FUNCTION_BLOCK B
+VAR CONSTANT K : INT := 2; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR i : INT; END_VAR
+CASE i OF K: i := 1; 2: i := 2; END_CASE;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK L EXTENDS LB
+VAR i : INT; END_VAR
+CASE i OF KN: i := 1; 2: i := 2; END_CASE;
+END_FUNCTION_BLOCK
+PROGRAM P VAR d : D; l : L; END_VAR END_PROGRAM
+`;
+    const overlap =
+      "CASE label 2 overlaps an earlier label; only the first that matches runs";
+    expect(
+      compile(src, {
+        headerFileName: "generated.hpp",
+        libraries: [lib],
+      }).warnings.map((w) => w.message),
+    ).toEqual([overlap, overlap]);
+    expect(errors(src, { libraries: [lib], strict: true })).toEqual([
+      "Duplicate CASE label 2",
+      "Duplicate CASE label 2",
+    ]);
   });
 
   it("compares CASE labels naming library, inherited and library-base constants", () => {
