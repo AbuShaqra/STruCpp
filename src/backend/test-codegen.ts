@@ -40,6 +40,8 @@ export class TestCodeGenerator extends CodeGenerator {
   private userFunctionNames = new Set<string>();
   /** Feature fb_init: a declared instance's FB_init runs at start-up. */
   private readonly fbInitEnabled: boolean;
+  /** C++ names of test locals that would hide a type name (`G : G` → `G_`). */
+  private localMangledNames = new Map<string, string>();
   /** The PROGRAMs the project's own code reaches by name: their one instance is the header's. */
   private productionPrograms: ReadonlySet<string> = new Set();
   /** CONFIGURATION (and RESOURCE) VAR_GLOBALs by upper-case name, one per name; not a file-level global's name. */
@@ -333,13 +335,43 @@ export class TestCodeGenerator extends CodeGenerator {
   ): void {
     this.currentScopeVarTypes.clear();
     this.currentScopeVarTypeRefs.clear();
+    this.currentScopeVarRefKinds.clear();
+    this.localMangledNames.clear();
     for (const [name, typeName] of varTypes) {
       this.currentScopeVarTypes.set(name.toUpperCase(), typeName);
     }
     // The declared types, so `q = r` of two STRUCTs compares them memberwise
     for (const [name, typeRef] of typeRefs) {
-      this.currentScopeVarTypeRefs.set(name.toUpperCase(), typeRef);
+      const upper = name.toUpperCase();
+      this.currentScopeVarTypeRefs.set(upper, typeRef);
+      if (
+        typeRef.referenceKind !== undefined &&
+        typeRef.referenceKind !== "none"
+      ) {
+        this.currentScopeVarRefKinds.set(upper, typeRef.referenceKind);
+      }
     }
+    for (const name of varTypes.keys()) {
+      const upper = name.toUpperCase();
+      if (!this.cppTypeNames().has(upper)) continue;
+      let candidate = `${upper}_`;
+      while (this.cppTypeNames().has(candidate)) candidate += "_";
+      this.localMangledNames.set(upper, candidate);
+    }
+  }
+
+  /** Names C++ spells as unqualified type identifiers in a test main. */
+  private cppTypeNames(): Set<string> {
+    return new Set([
+      ...this.knownFBTypes,
+      ...this.knownInterfaceTypes,
+      ...this.knownStructTypes,
+    ]);
+  }
+
+  /** The C++ name a test local is declared under (mangled when it would hide a type). */
+  localDeclarationName(name: string): string {
+    return this.localMangledNames.get(name.toUpperCase()) ?? name;
   }
 
   /**
@@ -463,8 +495,13 @@ export class TestCodeGenerator extends CodeGenerator {
       if (pou) return pou.cppClassName;
       return this.mapVarTypeToCpp(typeOrName);
     }
-    const pou = this.pouMap.get(typeOrName.name.toUpperCase());
-    if (pou) return pou.cppClassName;
+    const reference =
+      (typeOrName.referenceKind ?? "none") !== "none" ||
+      (typeOrName.referenceChain?.length ?? 0) > 0;
+    if (!reference) {
+      const pou = this.pouMap.get(typeOrName.name.toUpperCase());
+      if (pou) return pou.cppClassName;
+    }
     // Use mapTypeRefToCpp to handle inline array types (__INLINE_ARRAY_*)
     // with arrayDimensions and elementTypeName
     return this.mapTypeRefToCpp(typeOrName);
@@ -502,10 +539,11 @@ export class TestCodeGenerator extends CodeGenerator {
   }
 
   protected override resolveVariableBaseName(name: string): string {
+    const local = this.localDeclarationName(name);
     if (this.setupVarNames.has(name)) {
-      return `s.${name}`;
+      return `s.${local}`;
     }
-    return super.resolveVariableBaseName(name);
+    return local !== name ? local : super.resolveVariableBaseName(name);
   }
 
   /**
@@ -536,7 +574,11 @@ export class TestCodeGenerator extends CodeGenerator {
     indent: string,
   ): void {
     const varType = this.currentScopeVarTypes.get(rawName.toUpperCase());
-    if (varType && this.knownProgramTypes.has(varType.toUpperCase())) {
+    if (
+      instanceName === this.resolveVariableBaseName(rawName) &&
+      varType &&
+      this.knownProgramTypes.has(varType.toUpperCase())
+    ) {
       this.emit(`${indent}${instanceName}.run();`);
     } else {
       this.emit(`${indent}${instanceName}();`);

@@ -28107,8 +28107,14 @@ export class TypeChecker {
           ? binding.get(arg)?.input
           : boundInput(inputs, arg, i);
       if (!input) return;
-      // An ANY input's argument is checked by inferAnyArgument
-      if (input.type.name.toUpperCase() === ANY_TYPE_NAME) return;
+      if (input.type.name.toUpperCase() === ANY_TYPE_NAME) {
+        // A generic ANY input's argument is checked by inferAnyArgument; an
+        // input declared explicitly as the descriptor is a STRUCT input
+        if (input.type.anyConstraint !== undefined) return;
+        if (arg.value.resolvedType === undefined) {
+          this.resolveExprType(arg.value, scope);
+        }
+      }
       const refKind = input.type.referenceKind;
       if (refKind !== undefined && refKind !== "none") return;
       if (
@@ -28166,10 +28172,12 @@ export class TypeChecker {
     const kind =
       input.type.arrayDimensions !== undefined
         ? "ARRAY"
-        : (this.compositeTypeKind(name) ??
-          (this.isFbTypeName(this.aliasTarget(name))
-            ? "FUNCTION_BLOCK"
-            : undefined));
+        : name.toUpperCase() === ANY_TYPE_NAME
+          ? "STRUCT"
+          : (this.compositeTypeKind(name) ??
+            (this.isFbTypeName(this.aliasTarget(name))
+              ? "FUNCTION_BLOCK"
+              : undefined));
     // A UNION input has its own check (validateStructArguments).
     if (kind === undefined || this.isUnionType(name)) return false;
     let what: string | undefined;

@@ -18731,6 +18731,7 @@ export class CodeGenerator {
     ) {
       const rootUpper = instance.name.toUpperCase();
       const globalType = this.namespaceGlobalTypeRef(rootUpper);
+      const program = this.reachedProgramNamed(rootUpper);
       const base: TypeReference | undefined =
         rootUpper === "THIS" && this.currentFBName !== undefined
           ? {
@@ -18740,7 +18741,17 @@ export class CodeGenerator {
               isReference: false,
               referenceKind: "none",
             }
-          : (this.currentScopeVarTypeRefs.get(rootUpper) ?? globalType);
+          : (this.currentScopeVarTypeRefs.get(rootUpper) ??
+            globalType ??
+            (program !== undefined
+              ? {
+                  kind: "TypeReference",
+                  sourceSpan: instance.sourceSpan,
+                  name: program,
+                  isReference: false,
+                  referenceKind: "none",
+                }
+              : undefined));
       const target =
         base === undefined
           ? undefined
@@ -18815,7 +18826,11 @@ export class CodeGenerator {
     call: MethodCallExpression,
   ): FunctionCallExpression | undefined {
     const object = call.object;
-    if (call.fbInstanceCall !== true || object.kind !== "VariableExpression") {
+    if (object.kind !== "VariableExpression") return undefined;
+    if (
+      call.fbInstanceCall !== true &&
+      !(this.isTestMainCodegen() && this.testFbMemberCall(call))
+    ) {
       return undefined;
     }
     if (object.name.toUpperCase() === "SUPER") return undefined;
@@ -18839,6 +18854,41 @@ export class CodeGenerator {
       arguments: call.arguments,
       instance,
     };
+  }
+
+  /**
+   * In a test main, whose bodies the type checker does not annotate: `method`
+   * of the object's STRUCT or FB type is an FB instance (or program).
+   */
+  private testFbMemberCall(call: MethodCallExpression): boolean {
+    const object = call.object;
+    if (object.kind !== "VariableExpression") return false;
+    const upper = object.name.toUpperCase();
+    const base =
+      this.currentScopeVarTypeRefs.get(upper) ??
+      this.globalVarTypeRef(upper) ??
+      this.namespaceGlobalTypeRef(upper);
+    if (base === undefined) return false;
+    const reached = resolveAccessType(base, object, this.accessLookup);
+    if (
+      reached === undefined ||
+      (reached.referenceKind ?? "none") !== "none" ||
+      reached.arrayDimensions !== undefined
+    ) {
+      return false;
+    }
+    const member = this.accessLookup.field(reached.name, call.methodName)?.type;
+    if (
+      member === undefined ||
+      (member.referenceKind ?? "none") !== "none" ||
+      member.arrayDimensions !== undefined
+    ) {
+      return false;
+    }
+    const name = this.fbAliasTarget(member.name);
+    return (
+      this.isFBType(name) || this.knownProgramTypes.has(name.toUpperCase())
+    );
   }
 
   /**
