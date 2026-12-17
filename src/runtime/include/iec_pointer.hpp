@@ -870,6 +870,26 @@ inline selected_address_value selected_address(const T& x) noexcept {
     return selected_address_value{address_bits(x)};
 }
 
+/**
+ * `a = b` of two addresses, also when C++ gives them unrelated pointer types
+ * (two variables of other types, two interface variables, a REF_TO beside the
+ * address of an interface variable): an existing operator compares them by its
+ * own rules; otherwise their address bits.
+ */
+template<typename A, typename B>
+inline auto address_equal_impl(const A& a, const B& b, int)
+    -> decltype(static_cast<bool>(a == b)) {
+    return a == b;
+}
+template<typename A, typename B>
+inline bool address_equal_impl(const A& a, const B& b, long) noexcept {
+    return address_bits(a) == address_bits(b);
+}
+template<typename A, typename B>
+inline bool address_equal(const A& a, const B& b) {
+    return address_equal_impl(a, b, 0);
+}
+
 /** `0 = r`, `NULL <> r`: a REF_TO compared with NULL on the right. */
 template<typename T>
 inline bool operator==(std::nullptr_t, const IEC_REF_TO<T>& r) noexcept { return r.is_null(); }
