@@ -40,6 +40,10 @@ export class TestCodeGenerator extends CodeGenerator {
   private userFunctionNames = new Set<string>();
   /** Feature fb_init: a declared instance's FB_init runs at start-up. */
   private readonly fbInitEnabled: boolean;
+  /** C++ names of test locals that would hide a type name (`G : G` → `G_`). */
+  private localMangledNames = new Map<string, string>();
+  /** C++ names of SETUP members that would hide a type name (`G : G` → `G_`). */
+  private setupMangledNames = new Map<string, string>();
   /** The PROGRAMs the project's own code reaches by name: their one instance is the header's. */
   private productionPrograms: ReadonlySet<string> = new Set();
   /** CONFIGURATION (and RESOURCE) VAR_GLOBALs by upper-case name, one per name; not a file-level global's name. */
@@ -330,16 +334,84 @@ export class TestCodeGenerator extends CodeGenerator {
   setScopeFromVarTypes(
     varTypes: Map<string, string>,
     typeRefs: ReadonlyMap<string, TypeReference> = new Map(),
+    /** SETUP variables visible in this scope (upper case): mangled as setup members. */
+    setupNames?: Iterable<string>,
+    /** Variables declared in this scope (upper case): mangled as locals. */
+    ownNames?: Iterable<string>,
   ): void {
     this.currentScopeVarTypes.clear();
     this.currentScopeVarTypeRefs.clear();
+    this.currentScopeVarRefKinds.clear();
     for (const [name, typeName] of varTypes) {
       this.currentScopeVarTypes.set(name.toUpperCase(), typeName);
     }
     // The declared types, so `q = r` of two STRUCTs compares them memberwise
     for (const [name, typeRef] of typeRefs) {
-      this.currentScopeVarTypeRefs.set(name.toUpperCase(), typeRef);
+      const upper = name.toUpperCase();
+      this.currentScopeVarTypeRefs.set(upper, typeRef);
+      if (
+        typeRef.referenceKind !== undefined &&
+        typeRef.referenceKind !== "none"
+      ) {
+        this.currentScopeVarRefKinds.set(upper, typeRef.referenceKind);
+      }
     }
+    const all = [...varTypes.keys()].map((n) => n.toUpperCase());
+    const setup = new Set(
+      setupNames === undefined
+        ? []
+        : [...setupNames].map((n) => n.toUpperCase()),
+    );
+    const own = new Set(
+      ownNames === undefined
+        ? setupNames === undefined
+          ? all
+          : []
+        : [...ownNames].map((n) => n.toUpperCase()),
+    );
+    this.setupMangledNames = this.mangleLocalNames(setup);
+    this.localMangledNames = this.mangleLocalNames(own);
+  }
+
+  /** The C++ name a SETUP member is declared under. */
+  setupDeclarationName(name: string): string {
+    return this.setupMangledNames.get(name.toUpperCase()) ?? name;
+  }
+
+  /** The C++ name a TEST local is declared under (mangled when it would hide a type). */
+  localDeclarationName(name: string): string {
+    return this.localMangledNames.get(name.toUpperCase()) ?? name;
+  }
+
+  /** Names C++ spells as unqualified type identifiers in a test main. */
+  private cppTypeNames(): Set<string> {
+    return new Set([
+      ...this.knownFBTypes,
+      ...this.knownInterfaceTypes,
+      ...this.knownStructTypes,
+    ]);
+  }
+
+  /** Mangled C++ names for the locals of `names` (upper case) that hide a type name. */
+  private mangleLocalNames(names: ReadonlySet<string>): Map<string, string> {
+    const types = this.cppTypeNames();
+    const taken = new Set(names);
+    const chosen = new Set<string>();
+    const map = new Map<string, string>();
+    for (const upper of [...names].sort()) {
+      if (!types.has(upper)) continue;
+      let candidate = `${upper}_`;
+      while (
+        types.has(candidate) ||
+        taken.has(candidate) ||
+        chosen.has(candidate)
+      ) {
+        candidate += "_";
+      }
+      chosen.add(candidate);
+      map.set(upper, candidate);
+    }
+    return map;
   }
 
   /**
@@ -352,7 +424,10 @@ export class TestCodeGenerator extends CodeGenerator {
     const parts: string[] = [];
     // First element is the root variable
     const rootName = path[0]!;
-    parts.push(prefix + rootName);
+    const cppRoot = prefix.startsWith("s.")
+      ? this.setupDeclarationName(rootName)
+      : this.localDeclarationName(rootName);
+    parts.push(prefix + cppRoot);
     let currentType = this.currentScopeVarTypes.get(rootName.toUpperCase());
 
     for (let i = 1; i < path.length; i++) {
@@ -463,8 +538,13 @@ export class TestCodeGenerator extends CodeGenerator {
       if (pou) return pou.cppClassName;
       return this.mapVarTypeToCpp(typeOrName);
     }
-    const pou = this.pouMap.get(typeOrName.name.toUpperCase());
-    if (pou) return pou.cppClassName;
+    const reference =
+      (typeOrName.referenceKind ?? "none") !== "none" ||
+      (typeOrName.referenceChain?.length ?? 0) > 0;
+    if (!reference) {
+      const pou = this.pouMap.get(typeOrName.name.toUpperCase());
+      if (pou) return pou.cppClassName;
+    }
     // Use mapTypeRefToCpp to handle inline array types (__INLINE_ARRAY_*)
     // with arrayDimensions and elementTypeName
     return this.mapTypeRefToCpp(typeOrName);
@@ -503,9 +583,10 @@ export class TestCodeGenerator extends CodeGenerator {
 
   protected override resolveVariableBaseName(name: string): string {
     if (this.setupVarNames.has(name)) {
-      return `s.${name}`;
+      return `s.${this.setupDeclarationName(name)}`;
     }
-    return super.resolveVariableBaseName(name);
+    const local = this.localDeclarationName(name);
+    return local !== name ? local : super.resolveVariableBaseName(name);
   }
 
   /**
@@ -536,7 +617,11 @@ export class TestCodeGenerator extends CodeGenerator {
     indent: string,
   ): void {
     const varType = this.currentScopeVarTypes.get(rawName.toUpperCase());
-    if (varType && this.knownProgramTypes.has(varType.toUpperCase())) {
+    if (
+      instanceName === this.resolveVariableBaseName(rawName) &&
+      varType &&
+      this.knownProgramTypes.has(varType.toUpperCase())
+    ) {
       this.emit(`${indent}${instanceName}.run();`);
     } else {
       this.emit(`${indent}${instanceName}();`);

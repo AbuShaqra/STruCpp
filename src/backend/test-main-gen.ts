@@ -594,7 +594,13 @@ class TestFunctionGenerator {
         }
       }
     }
-    this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    const setupNames = [...varTypes.keys()].map((n) => n.toUpperCase());
+    this.testCodegen.setScopeFromVarTypes(
+      varTypes,
+      varTypeRefs,
+      setupNames,
+      setupNames,
+    );
     // CONFIGURATION globals named here: pointer members, declared before the
     // SETUP variables whose initial values may read them
     const sharedGlobals = this.testCodegen.reachConfigurationGlobals(
@@ -620,14 +626,15 @@ class TestFunctionGenerator {
               : "";
           const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
           for (const name of decl.names) {
+            const cppName = this.testCodegen.setupDeclarationName(name);
             lines.push(
               shared !== undefined
-                ? `    ${cppType}& ${name} = ${shared};`
+                ? `    ${cppType}& ${cppName} = ${shared};`
                 : ctorArgs !== undefined && decl.initialValue !== undefined
-                  ? `    ${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
+                  ? `    ${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`
                   : ctorArgs !== undefined
-                    ? `    ${cppType} ${name}{${ctorArgs}};`
-                    : `    ${cppType} ${name}${init};`,
+                    ? `    ${cppType} ${cppName}{${ctorArgs}};`
+                    : `    ${cppType} ${cppName}${init};`,
             );
           }
         }
@@ -653,7 +660,11 @@ class TestFunctionGenerator {
             continue;
           }
           for (const name of decl.names) {
-            for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+            const cppName = this.testCodegen.setupDeclarationName(name);
+            for (const line of this.testCodegen.emitSetupFbInit(
+              decl,
+              cppName,
+            )) {
               lines.push(`        ${line}`);
             }
           }
@@ -735,7 +746,19 @@ class TestFunctionGenerator {
       }
     }
 
-    this.testCodegen.setScopeFromVarTypes(varTypes, varTypeRefs);
+    const setupNames =
+      setup?.varBlocks.flatMap((b) =>
+        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+      ) ?? [];
+    const ownNames = tc.varBlocks.flatMap((b) =>
+      b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+    );
+    this.testCodegen.setScopeFromVarTypes(
+      varTypes,
+      varTypeRefs,
+      setupNames,
+      ownNames,
+    );
     // CONFIGURATION globals the test names, unless a SETUP or TEST variable hides them
     const hidden = declaredNames([
       ...(setup?.varBlocks ?? []),
@@ -853,7 +876,8 @@ class TestFunctionGenerator {
           continue;
         }
         for (const name of decl.names) {
-          for (const line of this.testCodegen.emitSetupFbInit(decl, name)) {
+          const cppName = this.testCodegen.localDeclarationName(name);
+          for (const line of this.testCodegen.emitSetupFbInit(decl, cppName)) {
             lines.push(`${this.indent}${line}`);
           }
         }
@@ -868,27 +892,28 @@ class TestFunctionGenerator {
     const ctorArgs = this.testCodegen.programInstanceArgs(decl.type.name);
 
     for (const name of decl.names) {
+      const cppName = this.testCodegen.localDeclarationName(name);
       if (shared !== undefined) {
-        lines.push(`${this.indent}${cppType}& ${name} = ${shared};`);
+        lines.push(`${this.indent}${cppType}& ${cppName} = ${shared};`);
       } else if (ctorArgs !== undefined && !decl.initialValue) {
-        lines.push(`${this.indent}${cppType} ${name}(${ctorArgs});`);
+        lines.push(`${this.indent}${cppType} ${cppName}(${ctorArgs});`);
       } else if (ctorArgs !== undefined && decl.initialValue) {
         lines.push(
-          `${this.indent}${cppType} ${name} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
+          `${this.indent}${cppType} ${cppName} = ${this.programInstanceInit(decl, cppType, ctorArgs)};`,
         );
       } else if (decl.initialValue) {
         // A SETUP/TEST var is a declaration, so `p : Point := (x := 1.0)` is the
         // legal form and must go through the initializer lowering — the plain
         // expression emitter has no target type and cannot lower it.
         lines.push(
-          `${this.indent}${cppType} ${name} = ${this.testCodegen.emitInitializer(
+          `${this.indent}${cppType} ${cppName} = ${this.testCodegen.emitInitializer(
             decl.initialValue,
             cppType,
             decl.type.name,
           )};`,
         );
       } else {
-        lines.push(`${this.indent}${cppType} ${name};`);
+        lines.push(`${this.indent}${cppType} ${cppName};`);
       }
     }
   }

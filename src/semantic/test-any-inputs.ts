@@ -31,16 +31,33 @@ import type {
   Scope,
 } from "./symbol-table.js";
 import { walkAST } from "../ast-utils.js";
+import { ANY_TYPE_NAME } from "./any-inputs.js";
 
-/** One input of a callee (or a member): its name and whether it is generic. */
+/** One input of a callee (or a member): its name, generic ANY or explicit descriptor. */
 interface Input {
   name: string;
   generic: boolean;
+  /** The declared type, for an explicit descriptor input (direct, no reference or array). */
+  typeName: string;
+  direct: boolean;
 }
 
 /** `name` typed `type`, generic when lowered from ANY / ANY_<type>. */
 function inputOf(name: string, type: TypeReference): Input {
-  return { name, generic: type.anyConstraint !== undefined };
+  return {
+    name,
+    generic: type.anyConstraint !== undefined,
+    typeName: type.name,
+    direct:
+      type.anyConstraint === undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      type.arrayDimensions === undefined,
+  };
+}
+
+/** The refusal of a plain value given to the explicit descriptor input `input` in a test file. */
+export function testDescriptorInputMessage(input: string): string {
+  return `Passing a value to the input '${input}' of type __SYSTEM.AnyType is not supported in a test file yet`;
 }
 
 /** The refusal of a value given to the generic input `input` in a test file. */
@@ -275,11 +292,18 @@ export function testAnyInputErrors(
       ...(file !== undefined ? { file } : {}),
     });
   };
+  const isDescriptorInput = (input: Input): boolean =>
+    input.direct && upper(resolveType(input.typeName)) === ANY_TYPE_NAME;
   const checkArguments = (
     args: readonly Argument[],
     inputs: readonly Input[] | undefined,
   ): void => {
-    if (inputs?.some((i) => i.generic) !== true) return;
+    if (
+      inputs === undefined ||
+      !inputs.some((i) => i.generic || isDescriptorInput(i))
+    ) {
+      return;
+    }
     let position = 0;
     for (const arg of args) {
       const argName = arg.name?.toUpperCase();
@@ -289,8 +313,27 @@ export function testAnyInputErrors(
           ? inputs.find((i) => upper(i.name) === argName)
           : inputs[position];
       if (argName === undefined) position++;
-      if (arg.isOutput || input?.generic !== true) continue;
-      refuse(input.name, arg.value);
+      if (arg.isOutput || input === undefined) continue;
+      if (input.generic) {
+        refuse(input.name, arg.value);
+        continue;
+      }
+      if (isDescriptorInput(input)) {
+        const v = arg.value;
+        const path = v.kind === "VariableExpression" ? pathOf(v) : undefined;
+        const type = path !== undefined ? typeOf(path) : undefined;
+        if (type !== undefined && upper(resolveType(type)) === ANY_TYPE_NAME) {
+          continue;
+        }
+        const { startLine, startCol, file } = v.sourceSpan;
+        errors.push({
+          message: testDescriptorInputMessage(input.name),
+          line: startLine,
+          column: startCol,
+          severity: "error",
+          ...(file !== undefined ? { file } : {}),
+        });
+      }
     }
   };
   const pathOf = (v: VariableExpression): string[] => [
