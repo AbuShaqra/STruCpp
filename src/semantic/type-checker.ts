@@ -2449,12 +2449,20 @@ export class TypeChecker {
    */
   resolveExprType(expr: Expression, scope: Scope): IECType | undefined {
     this.lastResolvedScope = scope;
+    if (this.binaryChainCache?.has(expr) === true) {
+      const cached = this.binaryChainCache.get(expr);
+      if (cached !== undefined) expr.resolvedType = cached;
+      return cached;
+    }
     const type = this.inferType(expr, scope);
     if (type) {
       expr.resolvedType = type;
     }
     return type;
   }
+
+  /** Left-spine results already typed while folding a long binary chain. */
+  private binaryChainCache: Map<Expression, IECType | undefined> | undefined;
 
   /**
    * Resolve a struct/FB/program field's declared type name, consulting the local
@@ -4135,7 +4143,7 @@ export class TypeChecker {
       case "VariableExpression":
         return this.inferVariableType(expr, scope);
       case "BinaryExpression":
-        return this.inferBinaryType(expr, scope);
+        return this.inferBinaryChain(expr, scope);
       case "UnaryExpression":
         return this.inferUnaryType(expr, scope);
       case "FunctionCallExpression": {
@@ -5541,6 +5549,39 @@ export class TypeChecker {
   /**
    * Infer type of a binary expression.
    */
+  /**
+   * A left-nested binary chain is folded bottom-up with an explicit loop, so a
+   * few thousand terms do not overflow the call stack; each chain link is
+   * still checked by inferBinaryType.
+   */
+  private inferBinaryChain(
+    expr: BinaryExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const nodes: BinaryExpression[] = [];
+    let leftOperand: Expression = expr;
+    while (leftOperand.kind === "BinaryExpression") {
+      nodes.push(leftOperand);
+      leftOperand = leftOperand.left;
+    }
+    let leftType = this.resolveExprType(leftOperand, scope);
+    const saved = this.binaryChainCache;
+    const cache = new Map<Expression, IECType | undefined>();
+    this.binaryChainCache = cache;
+    try {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!;
+        cache.set(node.left, leftType);
+        const type = this.inferBinaryType(node, scope);
+        if (type !== undefined) node.resolvedType = type;
+        leftType = type;
+      }
+      return leftType;
+    } finally {
+      this.binaryChainCache = saved;
+    }
+  }
+
   private inferBinaryType(
     expr: BinaryExpression,
     scope: Scope,
@@ -16948,24 +16989,21 @@ export class TypeChecker {
    * in DINT), so it wraps only at the target's width.
    */
   private markIntegerPowers(
-    value: Expression,
+    root: Expression,
     target: string,
-    /** Leave a power already marked (by a wider target) as it is. */
     keep = false,
   ): void {
-    switch (value.kind) {
-      case "ParenthesizedExpression":
-        this.markIntegerPowers(value.expression, target, keep);
-        return;
-      case "UnaryExpression":
-        if (value.operator !== "NOT") {
-          this.markIntegerPowers(value.operand, target, keep);
-        }
-        return;
-      case "BinaryExpression": {
-        const integer = (e: Expression): boolean =>
-          e.resolvedType !== undefined && this.isIntegerType(e.resolvedType);
-        if (!integer(value)) return;
+    const integer = (e: Expression): boolean =>
+      e.resolvedType !== undefined && this.isIntegerType(e.resolvedType);
+    const stack: Expression[] = [root];
+    while (stack.length > 0) {
+      const value = stack.pop()!;
+      if (value.kind === "ParenthesizedExpression") {
+        stack.push(value.expression);
+      } else if (value.kind === "UnaryExpression") {
+        if (value.operator !== "NOT") stack.push(value.operand);
+      } else if (value.kind === "BinaryExpression") {
+        if (!integer(value)) continue;
         if (value.operator === "**") {
           // A negative exponent too: the exact integer result is 0, 1 or -1.
           if (
@@ -16980,18 +17018,12 @@ export class TypeChecker {
               ).toUpperCase(),
             );
             this.reportZeroToNegativePower(value);
-            this.markIntegerPowers(value.left, target, keep);
+            stack.push(value.left);
           }
-          return;
+        } else if (["+", "-", "*", "/", "MOD"].includes(value.operator)) {
+          stack.push(value.left, value.right);
         }
-        if (["+", "-", "*", "/", "MOD"].includes(value.operator)) {
-          this.markIntegerPowers(value.left, target, keep);
-          this.markIntegerPowers(value.right, target, keep);
-        }
-        return;
       }
-      default:
-        return;
     }
   }
 
@@ -17014,15 +17046,15 @@ export class TypeChecker {
    * (through parentheses, unary +/- and + - * /) as a real power: computed
    * with `pow` and not folded as an integer (`2 ** 40 / 3` divides as reals).
    */
-  private markRealPowers(value: Expression): void {
-    switch (value.kind) {
-      case "ParenthesizedExpression":
-        this.markRealPowers(value.expression);
-        return;
-      case "UnaryExpression":
-        if (value.operator !== "NOT") this.markRealPowers(value.operand);
-        return;
-      case "BinaryExpression":
+  private markRealPowers(root: Expression): void {
+    const stack: Expression[] = [root];
+    while (stack.length > 0) {
+      const value = stack.pop()!;
+      if (value.kind === "ParenthesizedExpression") {
+        stack.push(value.expression);
+      } else if (value.kind === "UnaryExpression") {
+        if (value.operator !== "NOT") stack.push(value.operand);
+      } else if (value.kind === "BinaryExpression") {
         if (value.operator === "**") {
           // Untyped operands where nothing typed it (a STRUCT field default)
           if (
@@ -17033,20 +17065,12 @@ export class TypeChecker {
           ) {
             value.realPower = true;
           }
-          return;
+        } else if (["+", "-", "*", "/"].includes(value.operator)) {
+          stack.push(value.left, value.right);
         }
-        if (["+", "-", "*", "/"].includes(value.operator)) {
-          this.markRealPowers(value.left);
-          this.markRealPowers(value.right);
-        }
-        return;
-      case "FunctionCallExpression":
-        for (const a of this.realPowerOperands(value) ?? []) {
-          this.markRealPowers(a);
-        }
-        return;
-      default:
-        return;
+      } else if (value.kind === "FunctionCallExpression") {
+        for (const a of this.realPowerOperands(value) ?? []) stack.push(a);
+      }
     }
   }
 
@@ -25842,7 +25866,12 @@ export class TypeChecker {
     let inner = value;
     while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
     // A pointer offset (`p + 2`) is still the pointer's C++ type
-    if (inner.kind === "BinaryExpression") {
+    if (
+      inner.kind === "BinaryExpression" &&
+      (inner.operator === "+" || inner.operator === "-") &&
+      (inner.resolvedType === undefined ||
+        inner.resolvedType.typeKind === "reference")
+    ) {
       const left = this.pointerOperandInfo(inner.left, scope);
       const right = this.pointerOperandInfo(inner.right, scope);
       const lp = left.pointerish || left.chain.length > 0;
@@ -25850,7 +25879,7 @@ export class TypeChecker {
       if (inner.operator === "+") {
         if (lp) return left;
         if (rp) return right;
-      } else if (inner.operator === "-") {
+      } else {
         // `p - n` offsets a pointer; `p - q` is a byte count
         if (lp && !rp) return left;
         if (rp && !lp) return right;
@@ -29082,19 +29111,26 @@ function ownParts(stmt: Statement): Statement {
 }
 
 /** True when a `p^`-like dereference occurs anywhere in the AST subtree. */
-function containsDereference(node: unknown): boolean {
-  if (typeof node !== "object" || node === null) return false;
-  if (Array.isArray(node)) return (node as unknown[]).some(containsDereference);
-  if (Object.getPrototypeOf(node) !== Object.prototype) return false;
-  const n = node as { kind?: unknown; isDereference?: unknown };
-  if (n.kind === "VariableExpression" && n.isDereference === true) return true;
-  if (n.kind === "dereference") return true;
-  return Object.entries(node).some(
-    ([key, value]) =>
-      key !== "resolvedType" &&
-      key !== "sourceSpan" &&
-      containsDereference(value),
-  );
+function containsDereference(root: unknown): boolean {
+  const stack: unknown[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop();
+    if (typeof node !== "object" || node === null) continue;
+    if (Array.isArray(node)) {
+      for (const value of node) stack.push(value);
+      continue;
+    }
+    if (Object.getPrototypeOf(node) !== Object.prototype) continue;
+    const n = node as { kind?: unknown; isDereference?: unknown };
+    if (n.kind === "VariableExpression" && n.isDereference === true) {
+      return true;
+    }
+    if (n.kind === "dereference") return true;
+    for (const [key, value] of Object.entries(node)) {
+      if (key !== "resolvedType" && key !== "sourceSpan") stack.push(value);
+    }
+  }
+  return false;
 }
 
 /**

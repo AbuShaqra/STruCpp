@@ -11,29 +11,41 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-17)
 
-- **`development`:** last code change S21 item 111 (#481, `226392dc`), before it item 109 (#479, `20a75844`), item
-  108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115
-  (#475, `eb7904c6`). Full coverage run of item 111 on its final tree (two workers): 795 files (794 passed, 1 skipped),
-  11,289 tests passed (1 skipped), coverage thresholds met, exit 0. Item 112 is the current one (branch
-  `fix/s21-test-file-decls`).
+- **`development`:** last code change S21 item 157 (#483, `af7529f8`), before it item 112 (#482, `62c31a1a`),
+  item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
+  the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Last full coverage run was item 111
+  (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0); items 112 and 157 ran targeted suites
+  under the batch gate policy, so the next batch full gate is owed. Item 113 is the current one (branch
+  `fix/s21-long-expression`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 112 is the current one.**
-  - **Item 112 (branch `fix/s21-test-file-decls`, in progress): test-file declarations that fail g++.**
-    In a `--test` file: a member store through a `REFERENCE TO` STRUCT (`r.a := 7`), a STRUCT field named like its
-    FB type, `p : POINTER TO FB; p := ADR(f)`, a variable of a `REFERENCE TO FB` alias type, and a variable of an
-    INTERFACE alias type ("abstract type"). Fixed: `isInterfaceType` follows TYPE alias chains so an interface
-    alias variable is declared `IEC_ITF<Alias>` (in sources too); `fbAliasTarget` follows an alias of `REFERENCE TO`
-    so a call through `ra : R_FB_A` (`TYPE R_FB_A : R_FB`, `TYPE R_FB : REFERENCE TO FB`) is an FB invocation, and
-    `getFBInvocationType`'s pointer/member/element branch applies `fbAliasTarget` to the resolved FB alias type
-    (`p^(3)` on `POINTER TO FBA`). Interface aliases also resolve for `SIZEOF(IA)` (the actual interface class,
-    not the alias, in `IEC_ITF<class ...>`) and for hidden interface methods (`static_cast<Base&>(itf_ref(x))`);
-    alias chains through library TYPE aliases follow `libraryAliasBases`/symbol tables. Tests: 2 semantic in
-    `tests/semantic/s21-item-112-test-file-declarations.test.ts`, 1 g++ e2e in
-    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`; focused related suites run per the batch
-    gate policy (full gate deferred to the batch). Left (pre-existing): the source type
-    checker refuses `ia := f` on an interface alias variable ("Cannot assign FImp to IA"; direct interface
-    accepted), and a TYPE alias of `POINTER TO FBA` does not route `p^(...)` as an FB call.
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 113 is the current one.**
+  - **Item 113 (branch `fix/s21-long-expression`, in progress): a long expression overflows the stack.**
+    A few thousand binary terms (`y := k = 1 AND ...`, `1 - 1 - ...`, a CASE label `1 - -1 - ...`) hit
+    "Semantic analysis failed: Maximum call stack size exceeded". Recursive consumers of the left-heavy binary
+    tree made stack-safe/iterative or memoized: `walkAST` (preorder explicit stack, `getChildren` exported),
+    `StandardParameterNames.visit`/`collectEnumMembers`, `setFileOnSpans`, `containsDereference`, `addressMisuse`,
+    `untypedIntegerConstant` (explicit stack + `WeakMap` cache), `pointerOperandInfo` (skip recursion for
+    non-offset/non-reference operators), `markIntegerPowers`/`markRealPowers`, analyzer `validateExpression`,
+    `walkExpressionForAccessViolations`, `checkExpressionForUndeclaredVars`, `requireAdrFeatureIn`; type-checker
+    folds the left spine of a binary chain bottom-up in `inferBinaryChain` with a resolved-type cache, and codegen
+    does so in `generateBinaryExpression` (`binaryCodegenCache`, memoized `widenedPowerType`, `fitsDint`,
+    `holdsWideConstantShift`, `pastDintConstantCpp` untyped-constant cache); AST builder hoists `nodeToSourceSpan`
+    out of the binary loops (parse is linear). Tests: 2 semantic in `tests/semantic/s21-item-113-long-expression.test.ts`
+    (6000-term AND; 3000-term subtraction and 1500-term CASE label) and 1 g++ e2e in
+    `tests/integration/s21-item-113-long-expression-e2e.test.ts`.
+  - **Item 112 merged (#482, `62c31a1a`): test-file declarations that fail g++.** In a `--test` file: a member store
+    through a `REFERENCE TO` STRUCT, a STRUCT field named like its FB type, `p : POINTER TO FB; p := ADR(f)`, a
+    variable of a `REFERENCE TO FB` alias type, and a variable of an INTERFACE alias type ("abstract type").
+    `isInterfaceType`/`interfaceTargetName` follow TYPE alias chains (including library aliases) so an interface
+    alias variable is declared `IEC_ITF<Alias>` in sources and test main; `fbAliasTarget` follows `REFERENCE TO`
+    aliases (and chains) and `getFBInvocationType` applies it in the pointer/member/element branch. `SIZEOF(IA)`
+    uses the actual interface class (`IEC_ITF<class ...>`) and `hiddenInterfaceMethodOwner` resolves alias chains.
+    Tests: 2 semantic in `tests/semantic/s21-item-112-test-file-declarations.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-112-test-file-declarations-e2e.test.ts`; focused suites 11 files/222 tests passed
+    (batch gate policy: full gate deferred). Left (pre-existing): the source type checker refuses `ia := f` on an
+    interface alias variable ("Cannot assign FImp to IA"; direct interface accepted), and a TYPE alias of
+    `POINTER TO FBA` does not route `p^(...)` as an FB call.
   - **Item 111 merged (#481, `226392dc`): test-file calls that fail g++.** In a `--test` file: an FB held in a
     STRUCT (positional, nested, through `REFERENCE TO ST`) was not marked an FB call; fixed in
     `memberInstanceCall`/`testFbMemberCall` and `setScopeFromVarTypes` fills `currentScopeVarRefKinds` while test
@@ -366,8 +378,8 @@ TEST variables their type default and completes their lists. Its review found th
     156. **Getter expansion limits (follow-up of item 115).** An assignment nested deeper than 8 conditionals is not
          merged into a getter's values, and a chain of N two-valued getters costs 2^N expansions (2 s at N=16); add
          a may-set cap.
-    157. **TwinCAT project declarations that failed the compiler (user, 2026-12-17; branch
-         `fix/s21-toolkit-declarations`).** (a) `AT %Q*` / `AT %I*` wildcard direct addresses (standard IEC
+    157. **TwinCAT project declarations that failed the compiler (user, 2026-12-17; Done #483,
+         `af7529f8`).** (a) `AT %Q*` / `AT %I*` wildcard direct addresses (standard IEC
          incomplete locations) now parse and are treated as unlocated. (b) A property or member named like a STRUCT
          type (case-insensitively equal to the type's name) shadows the global type in the analyzer. (c) An enumeration
          value assigned to a variable of its base type (`UINT := E.Member`) is allowed in the default TwinCAT/CODESYS

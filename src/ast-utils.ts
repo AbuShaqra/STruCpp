@@ -101,16 +101,21 @@ export function stripEnEno(args: Argument[]): Argument[] {
  * If visitor returns false, children of that node are skipped.
  */
 export function walkAST(
-  node: ASTNode,
+  root: ASTNode,
   visitor: (node: ASTNode) => boolean | void,
 ): void {
-  const result = visitor(node);
-  if (result === false) return;
-
-  for (const child of getChildren(node)) {
-    // A part the parser could not recover (`IF := 1;`) is missing.
-    if (child === undefined || child === null) continue;
-    walkAST(child, visitor);
+  const stack: ASTNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const result = visitor(node);
+    if (result === false) continue;
+    const children = getChildren(node);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      // A part the parser could not recover (`IF := 1;`) is missing.
+      if (child === undefined || child === null) continue;
+      stack.push(child);
+    }
   }
 }
 
@@ -366,7 +371,7 @@ function isExpression(node: ASTNode): boolean {
  * Returns the direct child ASTNodes of a given node.
  * This is the central dispatch for the recursive walker.
  */
-function getChildren(node: ASTNode): ASTNode[] {
+export function getChildren(node: ASTNode): ASTNode[] {
   const children: ASTNode[] = [];
 
   switch (node.kind) {

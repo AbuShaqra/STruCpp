@@ -7,6 +7,7 @@
  */
 
 import type {
+  BinaryExpression,
   Expression,
   FunctionCallExpression,
   RefExpression,
@@ -123,28 +124,71 @@ export function addressMisuse(
   userFunction: (name: string) => boolean = () => false,
   pointerRead: (e: Expression) => boolean = () => false,
 ): boolean {
-  const misuse = (e: Expression): boolean =>
-    addressMisuse(e, userFunction, pointerRead);
   const isAddress = (e: Expression): boolean =>
     addressSource(e, userFunction, pointerRead) !== undefined || pointerRead(e);
-  switch (value.kind) {
-    case "ParenthesizedExpression":
-      return misuse(value.expression);
-    case "UnaryExpression":
-      return isAddress(value.operand) || misuse(value.operand);
-    case "BinaryExpression": {
-      if (misuse(value.left) || misuse(value.right)) return true;
-      if (COMPARISONS.has(value.operator)) return false;
-      const left = isAddress(value.left);
-      const right = isAddress(value.right);
-      if (value.operator === "+") return left && right;
-      // `xw - ADR(y)`: a difference of two addresses, as `ADR(x) - ADR(y)`
-      if (value.operator === "-") return right && !left && !isXword(value.left);
-      return left || right;
-    }
-    default:
-      return false;
+  interface Frame {
+    e: Expression;
+    phase: number;
+    l?: boolean;
   }
+  const stack: Frame[] = [{ e: value, phase: 0 }];
+  let result = false;
+  const pop = (v: boolean): void => {
+    stack.pop();
+    result = v;
+  };
+  while (stack.length > 0) {
+    const top = stack[stack.length - 1]!;
+    const e = top.e;
+    if (top.phase === 0) {
+      if (e.kind === "ParenthesizedExpression") {
+        top.phase = 3;
+        stack.push({ e: e.expression, phase: 0 });
+      } else if (e.kind === "UnaryExpression") {
+        if (isAddress(e.operand)) {
+          pop(true);
+        } else {
+          top.phase = 3;
+          stack.push({ e: e.operand, phase: 0 });
+        }
+      } else if (e.kind === "BinaryExpression") {
+        top.phase = 1;
+        stack.push({ e: e.left, phase: 0 });
+      } else {
+        pop(false);
+      }
+      continue;
+    }
+    if (top.phase === 1) {
+      if (result) {
+        pop(true);
+      } else {
+        top.l = false;
+        top.phase = 2;
+        stack.push({ e: (e as BinaryExpression).right, phase: 0 });
+      }
+      continue;
+    }
+    if (top.phase === 2) {
+      if (result || e.kind !== "BinaryExpression") {
+        pop(result || false);
+        continue;
+      }
+      if (COMPARISONS.has(e.operator)) {
+        pop(false);
+        continue;
+      }
+      const left = isAddress(e.left);
+      const right = isAddress(e.right);
+      if (e.operator === "+") pop(left && right);
+      else if (e.operator === "-") pop(right && !left && !isXword(e.left));
+      else pop(left || right);
+      continue;
+    }
+    // phase 3: parenthesized/unary operand result already in `result`
+    pop(result);
+  }
+  return result;
 }
 
 /** A value typed `__XWORD` (an address held in an integer), as the checker resolved it. */

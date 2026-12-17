@@ -54,7 +54,12 @@ import {
   integerTypeRange,
   untypedIntegerConstant,
 } from "../literal-utils.js";
-import { isEnEnoArgument, stripEnEno, walkAST } from "../ast-utils.js";
+import {
+  getChildren,
+  isEnEnoArgument,
+  stripEnEno,
+  walkAST,
+} from "../ast-utils.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import type {
   FunctionBlockSymbol,
@@ -2236,6 +2241,16 @@ export class CodeGenerator {
    * it then is too.
    */
   private widenedPowerType(expr: Expression): string | undefined {
+    const cached = this.powerTypeCache.get(expr);
+    if (cached !== undefined) return cached ?? undefined;
+    const value = this.widenedPowerTypeUncached(expr);
+    this.powerTypeCache.set(expr, value ?? null);
+    return value;
+  }
+
+  private powerTypeCache = new WeakMap<Expression, string | null>();
+
+  private widenedPowerTypeUncached(expr: Expression): string | undefined {
     switch (expr.kind) {
       case "ParenthesizedExpression":
         return this.widenedPowerType(expr.expression);
@@ -2270,6 +2285,16 @@ export class CodeGenerator {
    * INT, but its operand is not).
    */
   private fitsDint(expr: Expression): boolean {
+    const cached = this.fitsDintCache.get(expr);
+    if (cached !== undefined) return cached;
+    const value = this.fitsDintUncached(expr);
+    this.fitsDintCache.set(expr, value);
+    return value;
+  }
+
+  private fitsDintCache = new WeakMap<Expression, boolean>();
+
+  private fitsDintUncached(expr: Expression): boolean {
     switch (expr.kind) {
       case "LiteralExpression":
         if ((expr.typePrefix ?? "") === "") {
@@ -2348,7 +2373,12 @@ export class CodeGenerator {
   /** An untyped integer literal (in parentheses or negated) outside DINT. */
   private isPastDintLiteral(expr: Expression): boolean {
     // A folded untyped constant subexpression past DINT (`2147483647 + 1`)
-    if (untypedIntegerConstant(expr, true)?.pastDint === true) return true;
+    if (
+      untypedIntegerConstant(expr, true, this.untypedConstantCache)
+        ?.pastDint === true
+    ) {
+      return true;
+    }
     // An untyped constant shift past DINT in a 64-bit target (markWideConstantShifts), or arithmetic on one
     if (this.holdsWideConstantShift(expr)) return true;
     if (expr.kind === "ParenthesizedExpression") {
@@ -2373,6 +2403,16 @@ export class CodeGenerator {
    * type checker marked as shifted in 64 bits (markWideConstantShifts).
    */
   private holdsWideConstantShift(expr: Expression): boolean {
+    const cached = this.wideShiftCache.get(expr);
+    if (cached !== undefined) return cached;
+    const value = this.holdsWideConstantShiftUncached(expr);
+    this.wideShiftCache.set(expr, value);
+    return value;
+  }
+
+  private wideShiftCache = new WeakMap<Expression, boolean>();
+
+  private holdsWideConstantShiftUncached(expr: Expression): boolean {
     switch (expr.kind) {
       case "FunctionCallExpression":
         // A constant rotated in an LWORD (markConstantRotate) too
@@ -8701,14 +8741,13 @@ export class CodeGenerator {
     // Calls, and PROPERTY reads whose getter reads or writes beyond its instance
     const calls: Expression[] = [];
     const vars: VariableExpression[] = [];
-    const visit = (node: ASTNode): void => {
-      walkAST(node, (n) => {
-        if (n === node) return true;
-        if (n.kind.endsWith("Statement")) return false;
-        parent.set(n, node);
-        visit(n);
-        return false;
-      });
+    const stack: Array<{ node: ASTNode; owner: ASTNode | undefined }> = [
+      { node: stmt, owner: undefined },
+    ];
+    while (stack.length > 0) {
+      const { node, owner } = stack.pop()!;
+      if (owner !== undefined) parent.set(node, owner);
+      if (node !== stmt && node.kind.endsWith("Statement")) continue;
       if (
         node.kind === "FunctionCallExpression" ||
         node.kind === "MethodCallExpression"
@@ -8717,8 +8756,13 @@ export class CodeGenerator {
       } else if (node.kind === "VariableExpression") {
         vars.push(node as VariableExpression);
       }
-    };
-    visit(stmt);
+      const children = getChildren(node);
+      for (let i = children.length - 1; i >= 0; i--) {
+        const child = children[i];
+        if (child === undefined || child === null) continue;
+        stack.push({ node: child, owner: node });
+      }
+    }
     const effects = new Map<ASTNode, CallEffects>();
     for (const c of calls) {
       effects.set(
@@ -11665,6 +11709,8 @@ export class CodeGenerator {
    * Returns the C++ expression as a string.
    */
   protected generateExpression(expr: Expression): string {
+    const chained = this.binaryCodegenCache?.get(expr);
+    if (chained !== undefined) return chained;
     const snapshot = this.argumentSnapshots.get(expr);
     if (snapshot !== undefined) return snapshot;
     let code = this.generateExpressionUnconverted(expr);
@@ -11718,8 +11764,19 @@ export class CodeGenerator {
           ? `union_read(${code})`
           : code;
       }
-      case "BinaryExpression":
-        return pastDintConstantCpp(expr) ?? this.generateBinaryExpression(expr);
+      case "BinaryExpression": {
+        const type = this.baseTypeName(expr);
+        if (
+          type !== undefined &&
+          /^(SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BYTE|WORD|DWORD|LWORD|__XWORD)$/.test(
+            type,
+          )
+        ) {
+          const constant = pastDintConstantCpp(expr, this.untypedConstantCache);
+          if (constant !== undefined) return constant;
+        }
+        return this.generateBinaryExpression(expr);
+      }
       case "UnaryExpression":
         return pastDintConstantCpp(expr) ?? this.generateUnaryExpression(expr);
       case "ParenthesizedExpression":
@@ -14587,8 +14644,43 @@ export class CodeGenerator {
    * Generate C++ for a binary expression.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
-    const left = this.generateExpression(expr.left);
-    const right = this.generateExpression(expr.right);
+    const nodes: BinaryExpression[] = [];
+    let leftOperand: Expression = expr;
+    while (leftOperand.kind === "BinaryExpression") {
+      nodes.push(leftOperand);
+      leftOperand = leftOperand.left;
+    }
+    let left = this.generateExpression(leftOperand);
+    const saved = this.binaryCodegenCache;
+    const cache = new Map<Expression, string>();
+    this.binaryCodegenCache = cache;
+    try {
+      for (let i = nodes.length - 1; i >= 0; i--) {
+        const node = nodes[i]!;
+        const right = this.generateExpression(node.right);
+        left = this.generateBinaryNode(node, left, right);
+        cache.set(node, left);
+      }
+      return left;
+    } finally {
+      this.binaryCodegenCache = saved;
+    }
+  }
+
+  /** Left-spine results already emitted while folding a long binary chain. */
+  private binaryCodegenCache: Map<Expression, string> | undefined;
+
+  /** Folded untyped integer constants of this emission. */
+  private untypedConstantCache = new WeakMap<
+    Expression,
+    import("../literal-utils.js").UntypedIntegerValue | null
+  >();
+
+  private generateBinaryNode(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string {
     // Operands evaluated left to right, as ST does: the right one holds a
     // call that writes what the left one reads (registerEvaluationOrder)
     if (this.sequencedBinaries.has(expr)) {
