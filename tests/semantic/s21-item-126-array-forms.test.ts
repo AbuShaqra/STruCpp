@@ -7,7 +7,7 @@
  * count on an ARRAY field is checked.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 
 const errors = (
   source: string,
@@ -72,6 +72,69 @@ TYPE S : STRUCT x : INT := CA; END_STRUCT END_TYPE
 PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
 `),
     ).toEqual(["Cannot assign an array to a single value"]);
+  });
+
+  it("accepts library array aliases in STRUCT field defaults", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE LIBAL : ARRAY[0..1] OF INT; END_TYPE
+TYPE LIBAL2 : LIBAL; END_TYPE`,
+          fileName: "a.st",
+        },
+      ],
+      { name: "LA", version: "1.0.0", namespace: "LA" },
+    );
+    expect(lib.errors).toEqual([]);
+    const options = { libraries: [lib.archive] };
+    expect(
+      errors(
+        `TYPE L2 : LIBAL; END_TYPE
+TYPE S : STRUCT a : L2 := [1, 2]; END_STRUCT END_TYPE
+PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
+`,
+        options,
+      ),
+    ).toEqual([]);
+    expect(
+      errors(
+        `TYPE S : STRUCT a : LIBAL2 := [1, 2]; END_STRUCT END_TYPE
+PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
+`,
+        options,
+      ),
+    ).toEqual([]);
+  });
+
+  it("accepts 4D arrays of alias and library STRUCT elements", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `TYPE LIBP : STRUCT x : INT; END_STRUCT END_TYPE`,
+          fileName: "p.st",
+        },
+      ],
+      { name: "LP", version: "1.0.0", namespace: "LP" },
+    );
+    expect(lib.errors).toEqual([]);
+    const elements = Array.from({ length: 16 }, (_, i) => `(x:=${i + 1})`).join(
+      ", ",
+    );
+    expect(
+      errors(`TYPE P2 : STRUCT x : INT; END_STRUCT END_TYPE
+TYPE AliasP : P2; END_TYPE
+TYPE A4 : ARRAY[0..1,0..1,0..1,0..1] OF AliasP; END_TYPE
+PROGRAM MAIN VAR a : A4 := [${elements}]; END_VAR END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errors(
+        `TYPE A4L : ARRAY[0..1,0..1,0..1,0..1] OF LIBP; END_TYPE
+PROGRAM MAIN VAR a : A4L := [${elements}]; END_VAR END_PROGRAM
+`,
+        { libraries: [lib.archive] },
+      ),
+    ).toEqual([]);
   });
 
   it("checks the index count of an ARRAY STRUCT field", () => {

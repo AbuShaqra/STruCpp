@@ -334,17 +334,52 @@ function aliasBaseOf(unit: CompilationUnit, name: string): string {
   return upper;
 }
 
-/** Whether a STRUCT field's declared type is an ARRAY (inline, named or library alias). */
+/**
+ * Whether a STRUCT field's declared type is an ARRAY (inline, local alias,
+ * library array or alias of one); "unknown" when the archive records too little.
+ */
 function fieldIsArray(
-  type: CompilationUnit["types"][number]["definition"] extends never
-    ? never
-    : Parameters<typeof resolveArrayShape>[0],
+  type: Parameters<typeof resolveArrayShape>[0],
   unit: CompilationUnit,
   libraryTypes: ReadonlyMap<string, LibraryTypeEntry>,
-): boolean {
+): boolean | "unknown" {
+  if (type.arrayDimensions !== undefined) return true;
   if (resolveArrayShape(type, unit) !== undefined) return true;
-  const lib = libraryTypes.get(type.name.toUpperCase());
-  return lib?.arrayDimensions !== undefined;
+  let upper = type.name.toUpperCase();
+  const seen = new Set<string>();
+  for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+    seen.add(upper);
+    const decl = unit.types.find((t) => t.name.toUpperCase() === upper);
+    if (decl !== undefined) {
+      const def = decl.definition;
+      if (def.kind === "ArrayDefinition") return true;
+      if (def.kind !== "TypeReference") return false;
+      if (def.arrayDimensions !== undefined) return true;
+      if ((def.referenceKind ?? "none") !== "none") return false;
+      upper = def.name.toUpperCase();
+      continue;
+    }
+    if (ELEMENTARY_TYPES[upper] !== undefined) return false;
+    const lib = libraryTypes.get(upper);
+    if (lib === undefined) return "unknown";
+    if (lib.kind === "struct" || lib.kind === "union" || lib.kind === "enum") {
+      return false;
+    }
+    if (lib.arrayDimensions !== undefined) return true;
+    if (
+      lib.pointerTarget !== undefined ||
+      lib.refTarget !== undefined ||
+      lib.referenceTarget !== undefined
+    ) {
+      return false;
+    }
+    if (lib.baseType !== undefined) {
+      upper = lib.baseType.toUpperCase();
+      continue;
+    }
+    return "unknown";
+  }
+  return "unknown";
 }
 
 /**
@@ -436,7 +471,7 @@ export function foldStructFieldDefaults(
       }
       if (
         folded.kind === "ArrayLiteralExpression" &&
-        !fieldIsArray(field.type, unit, libraryTypes)
+        fieldIsArray(field.type, unit, libraryTypes) === false
       ) {
         const span = field.initialValue.sourceSpan;
         errors.push({

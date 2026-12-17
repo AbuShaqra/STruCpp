@@ -21407,11 +21407,37 @@ export class CodeGenerator {
           ? resolveArrayElementTypeUtil(typeName, this.ast)
           : undefined,
       typeCppName: (typeName: string): string | undefined => {
-        const upper = typeName.toUpperCase();
-        const def = this.ast?.types.find(
-          (t) => t.name.toUpperCase() === upper,
-        )?.definition;
-        return def?.kind === "StructDefinition" ? typeName : undefined;
+        let upper = typeName.toUpperCase();
+        const seen = new Set<string>();
+        for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+          seen.add(upper);
+          const def: TypeDefinition | undefined =
+            this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+              ?.definition ??
+            this._symbolTables?.lookupType(upper)?.declaration?.definition;
+          if (def?.kind === "StructDefinition") {
+            return this.mapVarTypeToCpp(typeName);
+          }
+          if (
+            def?.kind === "TypeReference" &&
+            def.arrayDimensions === undefined &&
+            (def.referenceKind ?? "none") === "none"
+          ) {
+            upper = def.name.toUpperCase();
+            continue;
+          }
+          const libDef = this.libraryTypeDefinitions.get(upper);
+          if (libDef?.kind === "StructDefinition") {
+            return this.mapVarTypeToCpp(typeName);
+          }
+          const base = this.libraryAliasBases.get(upper);
+          if (def === undefined && base !== undefined && base !== upper) {
+            upper = base;
+            continue;
+          }
+          return undefined;
+        }
+        return undefined;
       },
       emitBindTarget: (operand: Expression): string =>
         this.pointeeOfWrapper(operand)
