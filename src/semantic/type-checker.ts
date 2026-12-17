@@ -10588,15 +10588,32 @@ export class TypeChecker {
     this.checkedDottedCalls.add(expr);
     const [prefix, methodName] = parts as [string, string];
     const prefixUpper = prefix.toUpperCase();
-    if (prefixUpper === "THIS" || prefixUpper === "SUPER") return;
-    const sym = scope.lookup(prefix);
-    // A member the enclosing FB inherits is checked as its own
-    const type =
-      sym === undefined
-        ? this.inheritedMemberType(prefix)
-        : sym.kind === "variable"
-          ? (sym.declaration as VarDeclaration | undefined)?.type
-          : undefined;
+    let type: VarDeclaration["type"] | undefined;
+    if (prefixUpper === "THIS" || prefixUpper === "SUPER") {
+      const owner =
+        prefixUpper === "THIS"
+          ? this.currentFBName
+          : this.ast.functionBlocks.find(
+              (f) => f.name.toUpperCase() === this.currentFBName?.toUpperCase(),
+            )?.extends;
+      if (owner === undefined) return;
+      type = {
+        kind: "TypeReference",
+        sourceSpan: expr.sourceSpan,
+        name: owner,
+        isReference: false,
+        referenceKind: "none",
+      };
+    } else {
+      const sym = scope.lookup(prefix);
+      // A member the enclosing FB inherits is checked as its own
+      type =
+        sym === undefined
+          ? this.inheritedMemberType(prefix)
+          : sym.kind === "variable"
+            ? (sym.declaration as VarDeclaration | undefined)?.type
+            : undefined;
+    }
     if (!type) return;
     const span = expr.sourceSpan;
     const notInstance = (): void =>
@@ -25130,20 +25147,18 @@ export class TypeChecker {
     if (expr.instance !== undefined) {
       const t = this.resolveExprType(expr.instance, scope);
       if (t?.typeKind === "elementary") return (t as ElementaryType).name;
-      // `p^(...)`: the type the pointer is declared to
       const inst = expr.instance;
-      if (
-        inst.kind !== "VariableExpression" ||
-        !inst.isDereference ||
-        inst.fieldAccess.length > 0 ||
-        inst.subscripts.length > 0
-      ) {
-        return undefined;
+      if (inst.kind === "VariableExpression") {
+        const owner = this.memberChainOwner(inst, scope);
+        if (
+          owner !== undefined &&
+          owner.arrayDimensions === undefined &&
+          (owner.referenceKind ?? "none") === "none"
+        ) {
+          return this.aliasBase(owner.name);
+        }
       }
-      const sym = scope.lookup(inst.name);
-      return sym?.kind === "variable"
-        ? (sym.declaration as VarDeclaration | undefined)?.type.name
-        : undefined;
+      return undefined;
     }
     const parts = expr.functionName.split(".");
     if (parts.length === 1) {
@@ -28123,7 +28138,22 @@ export class TypeChecker {
     call: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (call.instance || call.functionName.includes(".")) return;
+    if (call.instance !== undefined) {
+      const fbType = this.calledFbType(call, scope);
+      if (fbType === undefined) return;
+      this.checkFbCallArgumentNames(
+        {
+          kind: "TypeReference",
+          sourceSpan: call.sourceSpan,
+          name: fbType,
+          isReference: false,
+          referenceKind: "none",
+        },
+        call.arguments,
+      );
+      return;
+    }
+    if (call.functionName.includes(".")) return;
     const sym = scope.lookup(call.functionName);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
@@ -28141,7 +28171,11 @@ export class TypeChecker {
     type: VarDeclaration["type"],
     args: readonly Argument[],
   ): void {
-    if (type.referenceKind !== "none" || type.arrayDimensions !== undefined) {
+    if (
+      (type.referenceKind !== "none" &&
+        type.referenceKind !== "reference_to") ||
+      type.arrayDimensions !== undefined
+    ) {
       return;
     }
     // A block declared here, or a library block (its interface is recorded).
@@ -29337,6 +29371,11 @@ export class TypeChecker {
     scope: Scope,
   ): CallInput[] | undefined {
     if (expr.instance !== undefined) {
+      const fbType = this.calledFbType(expr, scope);
+      if (fbType !== undefined) {
+        const inputs = this.fbInputsOf(fbType);
+        if (inputs !== undefined) return inputs;
+      }
       let t = this.resolveExprType(expr.instance, scope);
       if (t?.typeKind === "reference") {
         t = (t as ReferenceType).referencedType;
