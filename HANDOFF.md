@@ -9,36 +9,54 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-16)
+## State (2026-12-17)
 
-- **`development`:** last code change S21 item 108 (#478, `cf64bf6c`), before it item 110 (#477, `f395e6d2`), the
-  test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Full coverage run of item 108 on its final
-  tree (one worker): 791 files passed (1 skipped), 11,269 tests passed (1 skipped), coverage thresholds met, exit 0.
-  Item 109 is the current one (branch `fix/s21-shared-ref-race`).
+- **`development`:** last code change S21 item 109 (#479, `20a75844`), before it item 108 (#478, `cf64bf6c`), item
+  110 (#477, `f395e6d2`), the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`). Full coverage
+  run of item 109 on its final tree (two workers): 793 files (792 passed, 1 skipped), 11,283 tests passed (1 skipped),
+  coverage thresholds met, exit 0. Item 111 is the current one (branch `fix/s21-test-file-calls`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 109 is the current one.**
-  - **Item 109 (branch `fix/s21-shared-ref-race`, in progress): a REFERENCE TO a shared global gets no race warning.**
-    With `rg REF= g` (`g` a CONFIGURATION global read by two tasks), `ADR(rg)` and an ANY argument `FW(rg)` take the
-    unlocked storage with no warning, while `ADR(g)` and `FW(g)` warn. The shared-global warnings in `codegen.ts`
-    (`addressedOperandBody`) keyed on `programExternals` by the operand's own name. Fixed: `addressedOperandBody` warns
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 111 is the current one.**
+  - **Item 111 (branch `fix/s21-test-file-calls`, in progress): test-file calls that fail g++.**
+    In a `--test` file: an FB held in a STRUCT (positional `sa[1].p(4)`, nested `ns.inner.p(...)`, through
+    `REFERENCE TO ST`) was not marked an FB call (`memberInstanceCall` needs `fbInstanceCall`, which only the type
+    checker sets); fixed in `memberInstanceCall`/`testFbMemberCall` (an FB member reached through a PROGRAM root,
+    `MAIN.st.p(...)`/`MAIN.ST.P(...)`, too), and `setScopeFromVarTypes` now fills `currentScopeVarRefKinds` and test
+    `resolveType` keeps the `IEC_REFERENCE_TO<...>` wrapper for a reference to an FB. `Main.fbs[1](...)` was emitted
+    as `MAIN(5)` ('MAIN' was not declared): `getFBInvocationType` and `invocationTargetType` resolve a reached
+    PROGRAM as the base of the instance path, and `emitPOUCallLine` only `.run()`s a plain instance call. A test or
+    SETUP variable named like its FB/struct type (`g : G`, `st : ST`) hid the type in C++ (`G G` then `G` used as a
+    type): `mangleLocalNames`/`setupDeclarationName`/`localDeclarationName` mangle such locals (`G_`, avoiding
+    other locals and `MOCK` paths), setup members and test locals separately. A plain value passed to a library
+    FUNCTION's explicit `__SYSTEM.AnyType` input (also through a type alias, e.g. `D : __SYSTEM.AnyType`) is refused
+    in the test file and in sources (the type checker skipped all `__SYSTEM_ANYTYPE` inputs in
+    `checkStrictArguments`; now only generic ANY inputs are skipped, and the explicit descriptor input is resolved
+    through aliases and checked as a STRUCT input; in a test body only the test-file message is reported). Tests: 6 semantic in
+    `tests/semantic/s21-item-111-test-file-calls.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-111-test-file-calls-e2e.test.ts`.
+  - **Item 109 merged (#479, `20a75844`): a REFERENCE TO a shared global gets no race warning.** With `rg REF= g`
+    (`g` a CONFIGURATION global read by two tasks), `ADR(rg)` and an ANY argument `FW(rg)` took the unlocked storage
+    with no warning, while `ADR(g)` and `FW(g)` warned. The shared-global warnings in `codegen.ts`
+    (`addressedOperandBody`) keyed on `programExternals` by the operand's own name. `addressedOperandBody` now warns
     for `ADR`, `REF`, `REF_LINK` and an ANY argument of a `REFERENCE TO` that may be bound into a shared global — a
     local (`rg`), one through a TYPE alias, a member reference (`s.r`, `THIS.r`, also a member typed as a reference
     alias, and a field through it `s.r.x`, found by `sharedMemberReference`) — (`ADR of the reference 'rg', which may be
-    bound to a shared global: ...`); a reference to an FB or interface, an alias of one included, is excluded; the ANY
-    caller passes the ANY wording; and `isSharedGlobalRaceWarning` lets the warning through `analyze()` as a build
-    reports it; a field through a reference member of an alias type (`s.r.x`) resolves on the target, through TYPE aliases
-    of the target struct and of arrays too, and locks/mangles (`XX_`); `accessLookup.field`/`resolveMemberType`/root type
-    resolution follow TYPE aliases and reference aliases (`RR : REFERENCE TO RD2`), a root variable of an alias reference
-    type (`r : RR`, `VAR_EXTERNAL gr : RR2`) locks and warns, `isReferenceMember` follows alias reference members in
-    addresses (`ADR(gs.r.XX.v)`), `memberReferenceKind` follows an inherited alias reference member, an alias of a
-    reference target resolves to the FB/interface it names (excluded from warning/lock, inherited members too), and `REF=`, `REF`, `REF_LINK` and
-    a REFERENCE TO input of a raw-held elementary/string alias global wrap it in `iec_var_at` (ADR stays raw). Tests: 13
-    in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left: `unitBindsSharedGlobals` is
-    unit-wide, so a local reference bound only to a local variable is warned when another reference of the unit binds a
-    shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a TYPE alias of REFERENCE TO is
-    refused by the checker ("an ANY input takes an elementary value here"), pre-existing (`type-checker.ts:9209`), and
-    `FW(s.r.x)` through an alias reference member fails with "the type of 's' is not known here" (checker).
+    bound to a shared global: ...`); `isSharedGlobalRaceWarning` lets it through `analyze()`. A reference to an FB or
+    interface, an alias of one included and inherited members too, is excluded. Alias-aware resolution
+    (`resolvedTypeName`, `aliasTargetType`, `accessLookup.field`, `resolveMemberType`, root type resolution,
+    `renderAccessTail`/`generateAccessChain` initial type) and reference detection (`scopeRefKind`,
+    `memberReferenceKind`, `isGlobalReferenceRoot`, `isReferenceMember`, `sharedMemberReference` alias roots) let
+    fields through reference members of alias types (`s.r.x`, through TYPE aliases of structs and arrays) and root
+    variables of alias reference types (`r : RR`, `VAR_EXTERNAL gr : RR2`, inherited members) lock and mangle (`XX_`),
+    and `REF=`, `REF`, `REF_LINK` and a REFERENCE TO input of a raw-held elementary/string alias global wrap it in
+    `iec_var_at` (ADR and ANY stay raw). Tests: 13 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left:
+    `unitBindsSharedGlobals` is unit-wide, so a local reference bound only to a local variable is warned when another
+    reference of the unit binds a shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a
+    TYPE alias of REFERENCE TO is refused by the checker ("an ANY input takes an elementary value here"), pre-existing
+    (`type-checker.ts:9209`), and `FW(s.r.x)` through an alias reference member fails with "the type of 's' is not
+    known here" (checker); property access through a reference to a target TYPE alias resolves no property
+    (`resolvePropertyName` does not follow aliases, pre-existing).
   - **Item 108 merged (#478, `cf64bf6c`): a bare library enum value fails g++.** A library
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so

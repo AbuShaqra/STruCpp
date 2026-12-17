@@ -18731,6 +18731,7 @@ export class CodeGenerator {
     ) {
       const rootUpper = instance.name.toUpperCase();
       const globalType = this.namespaceGlobalTypeRef(rootUpper);
+      const program = this.reachedProgramNamed(rootUpper);
       const base: TypeReference | undefined =
         rootUpper === "THIS" && this.currentFBName !== undefined
           ? {
@@ -18740,7 +18741,17 @@ export class CodeGenerator {
               isReference: false,
               referenceKind: "none",
             }
-          : (this.currentScopeVarTypeRefs.get(rootUpper) ?? globalType);
+          : (this.currentScopeVarTypeRefs.get(rootUpper) ??
+            globalType ??
+            (program !== undefined
+              ? {
+                  kind: "TypeReference",
+                  sourceSpan: instance.sourceSpan,
+                  name: program,
+                  isReference: false,
+                  referenceKind: "none",
+                }
+              : undefined));
       const target =
         base === undefined
           ? undefined
@@ -18815,7 +18826,8 @@ export class CodeGenerator {
     call: MethodCallExpression,
   ): FunctionCallExpression | undefined {
     const object = call.object;
-    if (call.fbInstanceCall !== true || object.kind !== "VariableExpression") {
+    if (object.kind !== "VariableExpression") return undefined;
+    if (call.fbInstanceCall !== true && !this.testFbMemberCall(call)) {
       return undefined;
     }
     if (object.name.toUpperCase() === "SUPER") return undefined;
@@ -18842,6 +18854,51 @@ export class CodeGenerator {
   }
 
   /**
+   * In a test main, whose bodies the type checker does not annotate: `method`
+   * of the object's STRUCT or FB type is an FB instance (or program).
+   */
+  private testFbMemberCall(call: MethodCallExpression): boolean {
+    const object = call.object;
+    if (object.kind !== "VariableExpression") return false;
+    const upper = object.name.toUpperCase();
+    const program = this.reachedProgramNamed(upper);
+    const base: TypeReference | undefined =
+      this.currentScopeVarTypeRefs.get(upper) ??
+      this.globalVarTypeRef(upper) ??
+      this.namespaceGlobalTypeRef(upper) ??
+      (program !== undefined
+        ? {
+            kind: "TypeReference",
+            sourceSpan: object.sourceSpan,
+            name: program,
+            isReference: false,
+            referenceKind: "none",
+          }
+        : undefined);
+    if (base === undefined) return false;
+    const reached = resolveAccessType(base, object, this.accessLookup);
+    if (
+      reached === undefined ||
+      (reached.referenceKind ?? "none") !== "none" ||
+      reached.arrayDimensions !== undefined
+    ) {
+      return false;
+    }
+    const member = this.accessLookup.field(reached.name, call.methodName)?.type;
+    if (
+      member === undefined ||
+      (member.referenceKind ?? "none") !== "none" ||
+      member.arrayDimensions !== undefined
+    ) {
+      return false;
+    }
+    const name = this.fbAliasTarget(member.name);
+    return (
+      this.isFBType(name) || this.knownProgramTypes.has(name.toUpperCase())
+    );
+  }
+
+  /**
    * The declared type of a call target written as a name: a variable of the
    * scope, else a file-level or library VAR_GLOBAL; for `a.b.c` the type of
    * member `c` reached from `a` (undefined when any step is not a field).
@@ -18859,7 +18916,8 @@ export class CodeGenerator {
     let type =
       this.currentScopeVarTypes.get(rootUpper) ??
       this.inheritedMemberTypeName(rootUpper) ??
-      this.namespaceGlobalType(rootUpper);
+      this.namespaceGlobalType(rootUpper) ??
+      this.reachedProgramNamed(rootUpper);
     // A member of an alias (`TYPE A : S;`) is the aliased type's
     for (const member of members) {
       type =
