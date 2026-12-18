@@ -3143,17 +3143,28 @@ export class TypeChecker {
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
       const targetShape = this.referenceShapeOfType(type);
-      if (targetShape?.chain[0] === "ref_to") {
-        if (
-          this.refuseReferenceElement(
-            this.accessTypeToIECType(type),
-            value,
-            scope,
-          )
-        ) {
-          return;
-        }
-      } else if (
+      const kind = targetShape?.chain[0];
+      if (
+        nested &&
+        (kind === "ref_to" || kind === "reference_to") &&
+        this.refuseReferenceElement(
+          this.accessTypeToIECType(type),
+          value,
+          scope,
+        )
+      ) {
+        return;
+      }
+      if (
+        nested &&
+        kind === "pointer_to" &&
+        this.refusePointerElement(this.accessTypeToIECType(type), value, scope)
+      ) {
+        return;
+      }
+      if (
+        kind !== "ref_to" &&
+        kind !== "reference_to" &&
         this.refuseRefToArrayValueUse(
           value,
           false,
@@ -18657,11 +18668,13 @@ export class TypeChecker {
           },
           depth + 1,
         ) ?? this.fallbackElementIEC(type.name);
-      return {
+      const refType = {
         typeKind: "reference",
         referencedType: inner,
         isImplicitDeref: kind === "reference_to",
-      } as ReferenceType;
+        structureReferenceKind: kind,
+      } as ReferenceType & { structureReferenceKind?: ReferenceKind };
+      return refType;
     }
     if (
       type.arrayDimensions !== undefined &&
@@ -18753,11 +18766,13 @@ export class TypeChecker {
         const inner =
           this.accessTypeToIECType(innerAccess, depth + 1) ??
           this.fallbackElementIEC(def.name);
-        return {
+        const refType = {
           typeKind: "reference",
           referencedType: inner,
           isImplicitDeref: defKind === "reference_to",
-        } as ReferenceType;
+          structureReferenceKind: defKind,
+        } as ReferenceType & { structureReferenceKind?: ReferenceKind };
+        return refType;
       }
       if (
         def.arrayDimensions !== undefined &&
@@ -18800,18 +18815,17 @@ export class TypeChecker {
     );
   }
 
-  /** Whether `type` is a REF_TO ARRAY variable or alias type. */
-  private isRefToArrayIECType(type: IECType | undefined): boolean {
-    if (type === undefined) return false;
-    if (type.typeKind === "reference") return true;
-    if (type.typeKind === "array") {
-      return this.isRefToArrayIECType((type as ArrayType).elementType);
-    }
-    const name = typeNameUtil(type);
-    if (!name) return false;
+  /** The reference level a constructed IECType carries, when it is a reference. */
+  private referenceKindOfIECType(
+    type: IECType | undefined,
+  ): ReferenceKind | undefined {
+    if (type?.typeKind !== "reference") return undefined;
+    const ref = type as ReferenceType & {
+      structureReferenceKind?: ReferenceKind;
+    };
     return (
-      this.referenceShapeOfType({ name, referenceKind: "none" })?.chain[0] ===
-      "ref_to"
+      ref.structureReferenceKind ??
+      (ref.isImplicitDeref ? "reference_to" : "ref_to")
     );
   }
 
@@ -18850,11 +18864,13 @@ export class TypeChecker {
   /** An IECType converted back to the declared AccessType shape. */
   private accessTypeFromIECType(type: IECType): AccessType {
     if (type.typeKind === "reference") {
-      const ref = type as ReferenceType;
+      const ref = type as ReferenceType & {
+        structureReferenceKind?: ReferenceKind;
+      };
       const inner = this.accessTypeFromIECType(ref.referencedType);
-      const level: ReferenceKind = ref.isImplicitDeref
-        ? "reference_to"
-        : "ref_to";
+      const level: ReferenceKind =
+        ref.structureReferenceKind ??
+        (ref.isImplicitDeref ? "reference_to" : "ref_to");
       const rest =
         inner.referenceChain ??
         (inner.referenceKind !== undefined && inner.referenceKind !== "none"
@@ -18904,6 +18920,82 @@ export class TypeChecker {
     return this.referenceShapeOfType(access);
   }
 
+  /** An element of a pointer array literal must be a pointer or address. */
+  private refusePointerElement(
+    elementType: IECType | undefined,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    const targetShape = this.referenceShapeFromIECType(elementType);
+    if (targetShape?.chain[0] !== "pointer_to") return false;
+    const inner = unparenthesized(value);
+    if (inner.kind === "LiteralExpression") {
+      const span = inner.sourceSpan;
+      if (
+        inner.literalType === "NULL" ||
+        isUntypedZero(inner) ||
+        this.foldIntegerConstant(inner, scope, 0) === 0n
+      ) {
+        return false;
+      }
+      this.addError(
+        `Cannot assign a literal to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return true;
+    }
+    if (inner.kind === "FunctionCallExpression") {
+      const fn = inner.functionName.toUpperCase();
+      if (fn === "ADR" && this.findUserFunction("ADR") === undefined) {
+        return false;
+      }
+      let shape = this.declaredReferenceShape(inner, scope);
+      if (shape !== undefined && shape.chain.length === 0) {
+        shape = this.aliasExpandedShape(shape);
+      }
+      if (shape?.chain[0] === "pointer_to") return false;
+      this.addError(
+        `Cannot assign ${shape !== undefined && shape.chain.length > 0 ? describeReferenceShape(shape) : "a value"} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
+        inner.sourceSpan.startLine,
+        inner.sourceSpan.startCol,
+        inner.sourceSpan.file,
+      );
+      return true;
+    }
+    if (inner.kind === "VariableExpression") {
+      let shape = this.declaredReferenceShape(inner, scope);
+      if (shape !== undefined && shape.chain.length === 0) {
+        shape = this.aliasExpandedShape(shape);
+      }
+      if (shape?.chain[0] === "pointer_to") return false;
+      if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
+        this.addError(
+          `Cannot assign ${describeReferenceShape(shape)} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer, not a REF_TO`,
+          inner.sourceSpan.startLine,
+          inner.sourceSpan.startCol,
+          inner.sourceSpan.file,
+        );
+        return true;
+      }
+      if (
+        isUntypedZero(inner) ||
+        this.foldIntegerConstant(inner, scope, 0) === 0n
+      ) {
+        return false;
+      }
+      this.addError(
+        `Cannot assign ${shape !== undefined ? describeReferenceShape(shape) : "a value"} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
+        inner.sourceSpan.startLine,
+        inner.sourceSpan.startCol,
+        inner.sourceSpan.file,
+      );
+      return true;
+    }
+    return false;
+  }
+
   /**
    * An element of an array literal whose element type is a REF_TO reference
    * must be a reference of that type (or 0 / NULL), as a scalar store is.
@@ -18919,11 +19011,54 @@ export class TypeChecker {
     if (inner.kind === "LiteralExpression") {
       return this.refuseNonReferenceLiteral(value, scope);
     }
-    if (
-      inner.kind === "RefExpression" ||
-      inner.kind === "FunctionCallExpression"
-    ) {
+    if (inner.kind === "RefExpression") {
       this.validateReferenceValue(targetShape, value, scope);
+      return true;
+    }
+    if (inner.kind === "FunctionCallExpression") {
+      const fn = inner.functionName.toUpperCase();
+      const addressFunction =
+        (fn === "ADR" || fn === "REF") &&
+        this.findUserFunction(fn) === undefined;
+      if (addressFunction) {
+        this.validateReferenceValue(targetShape, value, scope);
+        return true;
+      }
+      let declared = this.declaredReferenceShape(inner, scope);
+      if (declared !== undefined && declared.chain.length > 0) {
+        this.validateReferenceValue(targetShape, value, scope);
+        return true;
+      }
+      if (declared !== undefined && declared.chain.length === 0) {
+        declared = this.aliasExpandedShape(declared);
+        if (declared.chain.length > 0) {
+          this.validateReferenceValue(targetShape, value, scope);
+          return true;
+        }
+      }
+      const resultType = inner.resolvedType;
+      if (
+        resultType?.typeKind === "elementary" &&
+        INTEGER_STORAGE[
+          canonicalElementaryName(
+            this.aliasBase((resultType as ElementaryType).name),
+          )
+        ] !== undefined
+      ) {
+        this.addError(
+          "An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+          inner.sourceSpan.startLine,
+          inner.sourceSpan.startCol,
+          inner.sourceSpan.file,
+        );
+        return true;
+      }
+      this.addError(
+        `Cannot assign ${declared !== undefined ? describeReferenceShape(declared) : "a value"} to ${describeReferenceShape(targetShape)}: a REF_TO takes REF(...), another reference or 0`,
+        inner.sourceSpan.startLine,
+        inner.sourceSpan.startCol,
+        inner.sourceSpan.file,
+      );
       return true;
     }
     if (inner.kind === "VariableExpression") {
@@ -19013,11 +19148,20 @@ export class TypeChecker {
           : elementType.typeKind === "array"
             ? "an ARRAY"
             : typeNameUtil(elementType);
-      const targetRef = this.isRefToArrayIECType(elementType);
+      const elementKind = this.referenceKindOfIECType(elementType);
+      const targetRef =
+        elementKind === "ref_to" || elementKind === "reference_to";
+      const targetPointer = elementKind === "pointer_to";
       for (const element of value.elements) {
         if (
           targetRef &&
           this.refuseReferenceElement(elementType, element, scope)
+        ) {
+          return true;
+        }
+        if (
+          targetPointer &&
+          this.refusePointerElement(elementType, element, scope)
         ) {
           return true;
         }
@@ -19051,10 +19195,17 @@ export class TypeChecker {
           : undefined;
       for (const element of value.elements) {
         const fieldType = fields?.get(element.name.toUpperCase());
-        const fieldRef = this.isRefToArrayIECType(fieldType);
+        const fieldKind = this.referenceKindOfIECType(fieldType);
+        const fieldRef = fieldKind === "ref_to" || fieldKind === "reference_to";
         if (
           fieldRef &&
           this.refuseReferenceElement(fieldType, element.value, scope)
+        ) {
+          return true;
+        }
+        if (
+          fieldKind === "pointer_to" &&
+          this.refusePointerElement(fieldType, element.value, scope)
         ) {
           return true;
         }

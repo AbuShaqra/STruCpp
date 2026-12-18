@@ -742,6 +742,43 @@ END_PROGRAM
     ]);
   });
 
+  it("accepts pointer array literals and refuses a REF_TO value in one", () => {
+    expect(
+      errorsOf(`PROGRAM Main
+VAR x : INT; p1, p2 : POINTER TO INT; arr : ARRAY[0..1] OF POINTER TO INT; END_VAR
+p1 := ADR(x);
+p2 := ADR(x);
+arr := [p1, p2];
+END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errorsOf(`PROGRAM Main
+VAR x : INT; r1 : REF_TO INT; arr : ARRAY[0..1] OF POINTER TO INT; END_VAR
+x := 1;
+r1 := REF(x);
+arr := [r1, r1];
+END_PROGRAM
+`),
+    ).toEqual([
+      "5: Cannot assign REF_TO INT to POINTER TO INT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ]);
+  });
+
+  it("refuses a non-reference function result as a REF_TO array element", () => {
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+TYPE ARR : ARRAY[0..1] OF RA; END_TYPE
+FUNCTION F : INT F := 1; END_FUNCTION
+PROGRAM Main VAR arr : ARR; END_VAR
+arr := [F(), F()];
+END_PROGRAM
+`),
+    ).toEqual([
+      "5: Cannot assign INT to REF_TO ARRAY[0..1] OF INT: a REF_TO takes REF(...), another reference or 0",
+    ]);
+  });
+
   it("refuses a misplaced REF_TO ARRAY as a result or an array element", () => {
     expect(
       errorsOf(`FUNCTION F : REF_TO ARRAY[0..1] OF INT
