@@ -14940,6 +14940,37 @@ export class TypeChecker {
             decl.initialValue.sourceSpan.file,
           );
         }
+        if (
+          shape.chain[0] === "pointer_to" &&
+          decl.initialValue !== undefined &&
+          !isNullInitializer(decl.initialValue)
+        ) {
+          const value = unparenthesized(decl.initialValue);
+          let bad = value.kind === "RefExpression";
+          if (value.kind === "LiteralExpression") {
+            bad =
+              value.literalType !== "NULL" &&
+              !(value.literalType === "INT" && isUntypedZero(value));
+          } else if (value.kind === "VariableExpression") {
+            const valueType = this.accessedStorageType(value, scope);
+            const levels =
+              valueType === undefined
+                ? []
+                : this.referenceLevelsOfType(valueType);
+            bad =
+              levels.length === 0 ||
+              levels[0] === "ref_to" ||
+              levels[0] === "reference_to";
+          }
+          if (bad) {
+            this.addError(
+              `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+              decl.initialValue.sourceSpan.startLine,
+              decl.initialValue.sourceSpan.startCol,
+              decl.initialValue.sourceSpan.file,
+            );
+          }
+        }
       }
     }
   }
@@ -30792,10 +30823,16 @@ export class TypeChecker {
           : boundInput(inputs, arg, i);
       if (!input) return;
       const inputShape = this.referenceShapeOfType(input.type);
+      const inputExpanded =
+        inputShape !== undefined && inputShape.chain.length === 0
+          ? this.aliasExpandedShape(inputShape)
+          : inputShape;
+      const inputKind = inputExpanded?.chain[0];
       if (
         input.type.referenceKind !== "reference_to" &&
-        inputShape?.chain[0] !== "reference_to" &&
-        inputShape?.chain[0] !== "ref_to" &&
+        inputKind !== "reference_to" &&
+        inputKind !== "ref_to" &&
+        inputKind !== "pointer_to" &&
         this.refuseRefToArrayInValue(
           arg.value,
           this.accessTypeToIECType(input.type),

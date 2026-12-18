@@ -860,6 +860,43 @@ END_PROGRAM
     ]);
   });
 
+  it("refuses global pointer-to-array initializers that are not addresses", () => {
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+VAR_GLOBAL a : ARRAY[0..1] OF INT; p : PA := REF(a); q : PA := 5; END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "2: POINTER TO initializers are not supported; assign 'p' in the body instead",
+      "2: POINTER TO initializers are not supported; assign 'q' in the body instead",
+    ]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+VAR_GLOBAL a : ARRAY[0..1] OF INT; p : PA := ADR(a); q : PA := 0; END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([]);
+  });
+
+  it("reports one diagnostic for a REF_TO ARRAY variable at a POINTER TO array input", () => {
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : INT
+VAR_INPUT p : PA; END_VAR
+F := 1;
+END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; r : RA; END_VAR
+r := REF(a);
+F(r);
+END_PROGRAM
+`),
+    ).toEqual([
+      "10: Cannot pass REF_TO ARRAY[0..1] OF INT to the POINTER TO input 'p': a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ]);
+  });
+
   it("refuses a misplaced REF_TO ARRAY as a result or an array element", () => {
     expect(
       errorsOf(`FUNCTION F : REF_TO ARRAY[0..1] OF INT
