@@ -3,7 +3,7 @@
 /**
  * S20 item 93: `VAR_INPUT v : ANY;` (and ANY_NUM, ANY_REAL, ...) in a user
  * FUNCTION was "Undefined type 'ANY'". It is now the descriptor
- * `__SYSTEM.AnyType` (typeclass, pvalue, diSize) in the body, and each
+ * `__SYSTEM.AnyType` (pvalue, diSize, typeclass) in the body, and each
  * argument is checked against the generic type at the call. A generic type
  * anywhere else is refused, and under iec-3 everywhere
  * (tests/integration/s20-any-inputs-e2e.test.ts builds and runs the calls).
@@ -94,7 +94,7 @@ k := F_Fwd(i);`),
     ]);
   });
 
-  it("refuses an argument that is no elementary value", () => {
+  it("accepts an enumeration, STRUCT and ARRAY variable, and still refuses CHAR", () => {
     const r = messages(
       program(`k := F_Any(e1);
 k := F_Any(s1);
@@ -102,9 +102,6 @@ k := F_Any(arr);
 k := F_Any(c);`),
     );
     expect(r.errors).toEqual([
-      "34:12 Argument 'v' of 'F_Any' is an enumeration: an ANY input takes an elementary value here",
-      "35:12 Argument 'v' of 'F_Any' is of type S1: an ANY input takes an elementary value here",
-      "36:12 Argument 'v' of 'F_Any' is of type ARRAY OF INT: an ANY input takes an elementary value here",
       "37:12 Argument 'v' of 'F_Any' is a CHAR, which has no __SYSTEM.TYPE_CLASS: an ANY input does not take it",
     ]);
   });
@@ -116,8 +113,7 @@ k := F_Any(c);`),
 k := F_Any(i + 1);
 k := F_Any('abc');
 k := F_Any(ABS(i));
-k := F_Any(INT#5);
-k := F_Any(w.3);`;
+k := F_Any(INT#5);`;
       const text = (at: string): string =>
         `${at} Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT`;
       const options =
@@ -134,7 +130,7 @@ k := F_Any(w.3);`;
           : mode;
       const r = compile(program(body), options);
       expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual(
-        ["34:12", "35:12", "36:12", "37:12", "38:12", "39:12"].map(text),
+        ["34:12", "35:12", "36:12", "37:12", "38:12"].map(text),
       );
       expect(r.warnings.map((w) => w.message)).not.toContainEqual(
         expect.stringContaining("F_Any"),
@@ -206,7 +202,7 @@ END_PROGRAM`,
     ]);
   });
 
-  it("types a FUNCTION's own result through members, elements and a dereference", () => {
+  it("accepts a FUNCTION's own result, its members, elements and a dereference", () => {
     const r =
       messages(`${FUNCTIONS}TYPE S2 : STRUCT a : INT; b : ARRAY[0..1] OF INT; END_STRUCT END_TYPE
 FUNCTION F_Self : REAL
@@ -224,10 +220,7 @@ VAR k : DINT; END_VAR
 k := F_Any(F_P^);
 k := F_Any(F_P);
 END_FUNCTION`);
-    expect(r.errors).toEqual([
-      "36:12 Argument 'v' of 'F_Any' is an ARRAY: an ANY input takes an elementary value here",
-      "41:12 Argument 'v' of 'F_Any' is a pointer or reference: an ANY input takes an elementary value here",
-    ]);
+    expect(r.errors).toEqual([]);
   });
 
   it("adds no error to an undeclared name or a variable of an undefined type", () => {

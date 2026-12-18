@@ -19,8 +19,9 @@ This file is the summary; that file is the detail.
   Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
-  updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 131 is next.
+  updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
+  (user 2026-12-18: run it after item 142 is merged).
+  Item 131 is in review (fixes applied; PR pending); item 132 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -29,7 +30,7 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is in review; item 132 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -368,12 +369,25 @@ This file is the summary; that file is the detail.
     every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
     again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
     extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
-  - **Item 131 (not started): the user's remaining XAE measurements (TwinCAT 3.1.4026, 64-bit, 2026-12-13)**:
-    USINT 10/1, UINT 11/2, UDINT 12/4, ULINT 13/8, LDATE 46/8, LDATE_AND_TIME 47/8, LTIME_OF_DAY 48/8
-    (TypeClass/diSize); a VAR_IN_OUT (INT or STRUCT) given to ANY is TYPE_REFERENCE 23 with the target's diSize and
-    pValue = ADR; ARRAY[*] in a VAR_IN_OUT is TYPE_POINTER 22 with diSize 8 (a pointer, not an array descriptor);
-    THIS^ is 28 with the instance's size; a BIT (`byV.3`, a STRUCT BIT field) is 1/1, pValue at the containing byte.
-    So TYPE_CLASS also needs 46 LDATE, 47 LDATE_AND_TIME, 48 LTIME_OF_DAY. Left: a 32-bit runtime.
+  - **Item 131 (in review): ANY inputs accept every writable variable TwinCAT accepts.** `ANY` accepts STRUCT,
+    UNION, ARRAY, enum, FB, interface, pointer, REFERENCE TO/REF_TO, subrange, alias, BIT (`w.3` and a STRUCT BIT
+    member), `VAR_IN_OUT`, `ARRAY[*]` views and `THIS^`; `ANY_INT`/`ANY_NUM` (and so `ANY_MAGNITUDE`) take enums,
+    bit strings and BITs (not BOOL or pointers); `ANY_BIT` takes BITs. The descriptor follows the 2026-12-12/13
+    TwinCAT runtime measurements: field order pvalue, diSize, typeclass; TYPE_CLASS adds 42–45; `__XWORD`/`PVOID`
+    are `TYPE_LWORD`; enums `TYPE_ENUM`, subranges `TYPE_SUBRANGE`, REFERENCE TO/REF_TO/VAR_IN_OUT
+    `TYPE_REFERENCE` (target size/address), pointers and `ARRAY[*]` views `TYPE_POINTER` (8 bytes), STRUCT/UNION/
+    FB/interface `TYPE_USERDEF` (`SIZEOF`; interface 8), ARRAY `TYPE_ARRAY`, BIT `TYPE_BIT` (size 1, pValue at
+    the containing byte), elements/members/`p^`/`THIS^` own type. Parenthesized arguments, named bit constants on
+    member paths, inherited/program/test-file BIT bases, `THIS^`/`SUPER^` REF_TO members and a `VAR_IN_OUT` of
+    REF_TO are handled consistently; a `--test` file now passes values to ANY calls/stores
+    (`lowerTestAnyArgument`). CHAR/WCHAR stay refused, also through references and `VAR_IN_OUT`; constants, enum
+    values, literals, expressions, call results, `ADR`, `NULL` and properties stay refused; `fb.v := x` stores
+    stay as item 95 built them. Tests: 19 semantic in `tests/semantic/s21-item-131-any-inputs.test.ts`, 2 g++
+    e2e runs in `tests/integration/s21-item-131-any-inputs-e2e.test.ts`; updated `s20-any-inputs.test.ts` and
+    `s20-any-test-file-refusals.test.ts`; docs `DIALECTS.md`/`IEC_COMPLIANCE.md`. Three review rounds found 14 issues (parenthesized/bit/member codegen, CHAR through references,
+    digit-suffixed member names, TOD/DT constraints, duplicate test-file diagnostics, docs), all fixed; related
+    13 suites 189 tests pass; lint/typecheck/format/build/purity clean. Left: a 32-bit runtime; bare `THIS`,
+    implicit REF_TO member/bit access and `rw.3` stay refused.
   - **Item 123 merged (#472): defaults lost in ARRAYs and test variables.** With
     `D : INT := 7`: a partial list in a STRUCT or FUNCTION_BLOCK initializer (`h : H := (f := [4])`), a STRUCT field of an
     ARRAY type with its own partial default, and `v : T1 := [6]` left the rest 0; a test file's variable without an
@@ -972,8 +986,8 @@ TEST variables their type default and completes their lists. Its review found th
     named inner ARRAY type works today, and `ab[1][0]^` through one is typed by this fix.
   - **Item 93 merged (#434, `ea3e5fe`):** `VAR_INPUT v : ANY;` / `ANY_NUM` in a user
     FUNCTION was "Undefined type 'ANY'". Now (user 2026-12-08: the full descriptor) the input is
-    `__SYSTEM.AnyType` (`typeclass : __SYSTEM.TYPE_CLASS`, `pvalue : POINTER TO BYTE`, `diSize : DINT`) in the
-    body. `src/semantic/any-inputs.ts` (`lowerAnyInputs`, called in `index.ts` after the namespace lowering)
+    `__SYSTEM.AnyType` (`pvalue : POINTER TO BYTE`, `diSize : DINT`, `typeclass : __SYSTEM.TYPE_CLASS`) in the
+    body (field order changed to TwinCAT's by item 131). `src/semantic/any-inputs.ts` (`lowerAnyInputs`, called in `index.ts` after the namespace lowering)
     retypes the input to the STRUCT `__SYSTEM_ANYTYPE` (`TypeReference.anyConstraint` keeps the generic name),
     wraps each argument bound to one in the internal call `__SYSTEM_ANY_ARGUMENT` (`anyArgument`), rewrites
     `__SYSTEM.TYPE_CLASS.M` to the typed literal, and adds the two TYPEs (`systemType`) only to a unit that uses
@@ -1035,11 +1049,11 @@ TEST variables their type default and completes their lists. Its review found th
     as the sources do (`lowerTestFileSystemNames`, called from `analyzeTestFile` when the sources declare the
     descriptor); and `isCaseLabelStart` (parser.ts) scans to the label's colon with no 8-token cap, so
     `MyE.A1, MyE.B1, MyE.C1:` and qualified TYPE_CLASS label lists parse (pre-existing for user enums).
-    Review 4: a `--test` file's value for an ANY input (FUNCTION, FB local or reached through members, METHOD of a
-    block or INTERFACE, a store `f.v := x`) is refused with one message, "Passing a value to the generic (ANY)
-    input 'v' is not supported in a test file yet" (`src/semantic/test-any-inputs.ts`, from `analyzeTestFile`;
-    the FB/FUNCTION path had a STRUCT-type error, `checkTestCallArguments` now skips such a call, and a METHOD
-    call reached g++). The CASE label scan also stops at two adjacent operands (`2: k k k ...` gave one error
+    Review 4 (item 131 later replaced the refusal by wrapping test-file values as in a POU): a `--test` file's
+    value for an ANY input (FUNCTION, FB local or reached through members, METHOD of a block or INTERFACE, a
+    store `f.v := x`) was refused with one message, "Passing a value to the generic (ANY) input 'v' is not
+    supported in a test file yet" (`src/semantic/test-any-inputs.ts`, from `analyzeTestFile`; the FB/FUNCTION
+    path had a STRUCT-type error, `checkTestCallArguments` now skips such a call, and a METHOD call reached g++). The CASE label scan also stops at two adjacent operands (`2: k k k ...` gave one error
     per token since the cap went; now 4, the first at the stray `k`). `__SYSTEM.TYPE_CLASS` / `AnyType` in a test
     file whose sources use no ANY input says so (`lowerTestFileSystemNames` returns the errors and they replace
     the "Undefined type" / "Undeclared variable" at the same place). Review 5: `checkTestCallArguments` checks
