@@ -10342,6 +10342,14 @@ export class TypeChecker {
           scope,
         );
       }
+      this.validateReferenceMethodArguments(
+        this.methodInputsOf(owner?.name, expr.methodName) ??
+          (owner?.name !== undefined
+            ? this.libraryMethodInputs(owner.name, expr.methodName)
+            : undefined),
+        expr.arguments,
+        scope,
+      );
       const chainRet = method ? this.methodReturnType(method) : undefined;
       if (chainRet) expr.resolvedType = chainRet;
       return chainRet;
@@ -10416,6 +10424,11 @@ export class TypeChecker {
         scope,
       );
     }
+    this.validateReferenceMethodArguments(
+      this.methodInputs(objType, expr, scope),
+      expr.arguments,
+      scope,
+    );
 
     if (!objType || !this.ast) return undefined;
 
@@ -18615,6 +18628,46 @@ export class TypeChecker {
     return type.arrayDimensions !== undefined ? "an ARRAY" : type.name;
   }
 
+  /** A declared type converted to the IECType shape literals are checked against. */
+  private accessTypeToIECType(type: AccessType): IECType | undefined {
+    const shape = this.arrayStorageShape(type);
+    if (shape !== undefined) {
+      const elementName = shape.elementName;
+      const elementType =
+        this.resolveNamedType(elementName) ??
+        ELEMENTARY_TYPES[
+          canonicalElementaryName(this.aliasBase(elementName))
+        ] ??
+        ({
+          typeKind: "elementary",
+          name: elementName,
+          sizeBits: 0,
+        } as ElementaryType);
+      return {
+        typeKind: "array",
+        name: type.name,
+        elementType,
+        dimensions: shape.dims,
+      } as ArrayType;
+    }
+    return this.resolveNamedType(type.name);
+  }
+
+  /** Whether `type` is a REF_TO ARRAY variable or alias type. */
+  private isRefToArrayIECType(type: IECType | undefined): boolean {
+    if (type === undefined) return false;
+    if (type.typeKind === "reference") return true;
+    if (type.typeKind === "array") {
+      return this.isRefToArrayIECType((type as ArrayType).elementType);
+    }
+    const name = typeNameUtil(type);
+    if (!name) return false;
+    return (
+      this.referenceShapeOfType({ name, referenceKind: "none" })?.chain[0] ===
+      "ref_to"
+    );
+  }
+
   /**
    * A REF_TO ARRAY variable used as a value without `^` (`x := ra`,
    * `F(ra)`, `b := [ra]`) has no C++ conversion: refuse it clearly.
@@ -18666,7 +18719,7 @@ export class TypeChecker {
           : elementType.typeKind === "array"
             ? "an ARRAY"
             : typeNameUtil(elementType);
-      const targetRef = elementType?.typeKind === "reference";
+      const targetRef = this.isRefToArrayIECType(elementType);
       for (const element of value.elements) {
         if (
           this.refuseRefToArrayInValue(
@@ -18707,7 +18760,7 @@ export class TypeChecker {
               : fieldType.typeKind === "array"
                 ? "an ARRAY"
                 : typeNameUtil(fieldType),
-            fieldType?.typeKind === "reference",
+            this.isRefToArrayIECType(fieldType),
             scope,
           )
         ) {
@@ -18739,15 +18792,25 @@ export class TypeChecker {
       unparenthesized(target),
       scope,
     );
+    let resolved = targetType;
+    if (
+      resolved === undefined ||
+      (resolved.typeKind !== "array" && resolved.typeKind !== "struct")
+    ) {
+      const accessed = this.accessedStorageType(unparenthesized(target), scope);
+      if (accessed !== undefined) {
+        resolved = this.accessTypeToIECType(accessed) ?? resolved;
+      }
+    }
     const targetName =
-      targetType === undefined
+      resolved === undefined
         ? "a value"
-        : targetType.typeKind === "array"
+        : resolved.typeKind === "array"
           ? "an ARRAY"
-          : typeNameUtil(targetType);
+          : typeNameUtil(resolved);
     return this.refuseRefToArrayInValue(
       value,
-      targetType,
+      resolved,
       targetName,
       targetShape?.chain[0] === "ref_to",
       scope,
@@ -25112,6 +25175,16 @@ export class TypeChecker {
     // An alias of a STRING(n) is that STRING(n).
     const t = this.stringAliasResolved(target);
     const v = this.stringAliasResolved(declared);
+    if (t.arrayKey !== undefined || v.arrayKey !== undefined) {
+      const sameLevels =
+        t.chain.length === v.chain.length &&
+        t.chain.every((kind, i) => kind === v.chain[i]);
+      const same =
+        t.arrayKey !== undefined &&
+        v.arrayKey !== undefined &&
+        t.arrayKey === v.arrayKey;
+      return sameLevels && same ? undefined : v;
+    }
     if (!this.isExactlyKnownType(t.base) || !this.isExactlyKnownType(v.base)) {
       return undefined;
     }
@@ -25271,6 +25344,53 @@ export class TypeChecker {
   }
 
   /**
+   * The reference levels a TYPE alias `name` declares (through plain
+   * aliases) and the type they wrap, or undefined for any other type.
+   */
+  private referenceAliasTarget(
+    name: string,
+  ): { levels: ReferenceKind[]; target: AccessType } | undefined {
+    let current = name.toUpperCase();
+    const seen = new Set<string>();
+    for (let i = 0; i < 32; i++) {
+      if (seen.has(current)) return undefined;
+      seen.add(current);
+      const def = this.typeDefinitionByName(current);
+      if (def?.kind !== "TypeReference") return undefined;
+      const kind = def.referenceKind ?? "none";
+      if (kind !== "none") {
+        const target: AccessType = {
+          name: def.name,
+          referenceKind: "none",
+          ...(def.arrayDimensions !== undefined
+            ? { arrayDimensions: def.arrayDimensions }
+            : {}),
+          ...(def.elementTypeName !== undefined
+            ? { elementTypeName: def.elementTypeName }
+            : {}),
+          ...(def.elementReferenceChain !== undefined
+            ? { elementReferenceChain: def.elementReferenceChain }
+            : {}),
+          ...(def.elementMaxLength !== undefined
+            ? { elementMaxLength: def.elementMaxLength }
+            : {}),
+          ...(def.maxLength !== undefined ? { maxLength: def.maxLength } : {}),
+        };
+        return {
+          levels:
+            def.referenceChain !== undefined ? [...def.referenceChain] : [kind],
+          target,
+        };
+      }
+      if (def.arrayDimensions !== undefined) return undefined;
+      const next = def.name.toUpperCase();
+      if (next === current) return undefined;
+      current = next;
+    }
+    return undefined;
+  }
+
+  /**
    * The C++ storage identity of an ARRAY element type: aliases of elementary
    * and string types stay raw, canonical elementary spellings and aliases of
    * STRUCTs/enumerations/arrays resolve to the storage they share.
@@ -25280,12 +25400,39 @@ export class TypeChecker {
     length: number | string | undefined,
     chain: readonly ReferenceKind[],
     depth = 0,
+    underReference = false,
   ): string | undefined {
     if (depth > 16) return undefined;
     if (chain.length > 0) {
-      const inner = this.elementStorageIdentity(name, length, [], depth + 1);
+      const inner = this.elementStorageIdentity(
+        name,
+        length,
+        [],
+        depth + 1,
+        true,
+      );
       if (inner === undefined) return undefined;
       const levels = chain.map((k) => REFERENCE_LEVEL_TEXT[k] ?? k).join(" ");
+      return `${levels} ${inner}`;
+    }
+    const aliasRef = this.referenceAliasTarget(name);
+    if (aliasRef !== undefined) {
+      const target = aliasRef.target;
+      const inner =
+        target.arrayDimensions !== undefined &&
+        target.elementTypeName !== undefined
+          ? this.arrayStorageIdentityFromType(target, depth + 1)
+          : this.elementStorageIdentity(
+              target.name,
+              target.maxLength ?? length,
+              target.elementReferenceChain ?? [],
+              depth + 1,
+              true,
+            );
+      if (inner === undefined) return undefined;
+      const levels = aliasRef.levels
+        .map((k) => REFERENCE_LEVEL_TEXT[k] ?? k)
+        .join(" ");
       return `${levels} ${inner}`;
     }
     const nested = this.arrayStorageIdentityFromType(
@@ -25341,10 +25488,10 @@ export class TypeChecker {
     if (canonical === "STRING" || canonical === "WSTRING") {
       const resolved = len ?? 254;
       const key = `${canonical}(${String(resolved).toUpperCase()})`;
-      return aliased ? `RAW ${key}` : key;
+      return aliased && !underReference ? `RAW ${key}` : key;
     }
     if (ELEMENTARY_TYPES[canonical] !== undefined) {
-      return aliased ? `RAW ${canonical}` : canonical;
+      return aliased && !underReference ? `RAW ${canonical}` : canonical;
     }
     return upper;
   }
@@ -26520,6 +26667,23 @@ export class TypeChecker {
     );
   }
 
+  /** The REF_TO check for a METHOD call's arguments, bound to its inputs. */
+  private validateReferenceMethodArguments(
+    inputs: CallInput[] | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+  ): void {
+    if (!inputs) return;
+    stripEnEno([...args]).forEach((arg, i) => {
+      if (arg.isOutput) return;
+      const input = boundInput(inputs, arg, i);
+      if (input === undefined) return;
+      const shape = this.referenceShapeOfType(input.type);
+      if (shape === undefined) return;
+      this.validateReferenceValue(shape, arg.value, scope);
+    });
+  }
+
   /** The REF_TO check for each argument passed to a REF_TO input. */
   private validateReferenceArguments(
     expr: FunctionCallExpression,
@@ -26527,7 +26691,8 @@ export class TypeChecker {
   ): void {
     const inputs =
       this.callInputs(expr, scope) ??
-      this.libraryShapedFunctionInputs(expr, scope);
+      this.libraryShapedFunctionInputs(expr, scope) ??
+      this.dottedMethodInputs(expr.functionName, scope);
     if (!inputs) return;
     const binding = this.argumentBinding(expr, scope);
     stripEnEno(expr.arguments).forEach((arg, i) => {
@@ -29998,10 +30163,13 @@ export class TypeChecker {
       if (!input) return;
       const inputShape = this.referenceShapeOfType(input.type);
       if (
-        this.refuseRefToArrayValueUse(
+        inputShape?.chain[0] !== "reference_to" &&
+        inputShape?.chain[0] !== "ref_to" &&
+        this.refuseRefToArrayInValue(
           arg.value,
-          inputShape?.chain[0] === "ref_to",
+          this.accessTypeToIECType(input.type),
           this.valueTargetName(input.type),
+          false,
           scope,
         )
       ) {
