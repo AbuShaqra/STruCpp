@@ -266,6 +266,92 @@ END_PROGRAM
     ]);
   });
 
+  it("compares struct, enum, nested and reference array elements and alias storage", () => {
+    expect(
+      errorsOf(`TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE T : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE E : (EA, EB); END_TYPE
+TYPE MI : INT; END_TYPE
+TYPE S10 : STRING(10); END_TYPE
+TYPE AA : ARRAY[0..2] OF S; END_TYPE
+PROGRAM Main
+VAR
+  as2 : ARRAY[0..2] OF S; atArr : ARRAY[0..1] OF T; ae : ARRAY[0..2] OF E;
+  an : ARRAY[0..2] OF ARRAY[0..1] OF INT; ar : ARRAY[0..2] OF REF_TO INT;
+  aa : AA; ami : ARRAY[0..1] OF MI; as10 : ARRAY[0..1] OF S10;
+  rs : REF_TO ARRAY[0..1] OF S; rt : REF_TO ARRAY[0..1] OF S;
+  re : REF_TO ARRAY[0..1] OF E; rn : REF_TO ARRAY[0..1] OF ARRAY[0..1] OF INT;
+  rr : REF_TO ARRAY[0..1] OF REF_TO INT; ri : REF_TO ARRAY[0..1] OF INT;
+  rst : REF_TO ARRAY[0..1] OF STRING(10);
+END_VAR
+rs := REF(as2);
+rs := REF(atArr);
+re := REF(ae);
+rn := REF(an);
+rr := REF(ar);
+rs := REF(aa);
+ri := REF(ami);
+rst := REF(as10);
+END_PROGRAM
+`),
+    ).toEqual([
+      "17: Cannot assign REF_TO ARRAY[0..2] OF S to REF_TO ARRAY[0..1] OF S: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "18: Cannot assign REF_TO ARRAY[0..1] OF T to REF_TO ARRAY[0..1] OF S: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "19: Cannot assign REF_TO ARRAY[0..2] OF E to REF_TO ARRAY[0..1] OF E: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "20: Cannot assign REF_TO ARRAY[0..2] OF ARRAY[0..1] OF INT to REF_TO ARRAY[0..1] OF ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "21: Cannot assign REF_TO ARRAY[0..2] OF REF_TO INT to REF_TO ARRAY[0..1] OF REF_TO INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "22: Cannot assign REF_TO ARRAY[0..2] OF S to REF_TO ARRAY[0..1] OF S: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "23: Cannot assign REF_TO ARRAY[0..1] OF MI to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "24: Cannot assign REF_TO ARRAY[0..1] OF S10 to REF_TO ARRAY[0..1] OF STRING(10): a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+  });
+
+  it("refuses using a REF_TO ARRAY variable as a value without ^", () => {
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR ra : RA; x : INT; b : ARRAY[0..1] OF INT; END_VAR
+x := ra;
+b := ra;
+END_PROGRAM
+`),
+    ).toEqual([
+      "4: Cannot assign REF_TO ARRAY[0..1] OF INT to INT: dereference the REF_TO ARRAY with ^ first",
+      "5: Cannot assign REF_TO ARRAY[0..1] OF INT to ARRAY OF INT: dereference the REF_TO ARRAY with ^ first",
+    ]);
+  });
+
+  it("validates and refuses a REF_TO ARRAY TYPE alias as an input or VAR_IN_OUT", () => {
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : INT
+VAR_INPUT p : RA; END_VAR
+F := p^[0];
+END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..2] OF INT; x : INT; END_VAR
+x := F(a);
+x := F(REF(b));
+END_PROGRAM
+`),
+    ).toEqual([
+      "8: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
+      "9: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+VAR_IN_OUT r : RA; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main VAR a : ARRAY[0..1] OF INT; fb : FB; END_VAR
+fb(r := a);
+END_PROGRAM
+`),
+    ).toEqual([
+      "3: A VAR_IN_OUT cannot be a REF_TO ARRAY in FUNCTION_BLOCK 'FB'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+    ]);
+  });
+
   it("refuses a misplaced REF_TO ARRAY as a result or an array element", () => {
     expect(
       errorsOf(`FUNCTION F : REF_TO ARRAY[0..1] OF INT
@@ -359,6 +445,55 @@ END_PROGRAM
       ),
     ).toEqual([
       "3: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+  });
+
+  it("accepts a library function returning a REF_TO ARRAY alias", () => {
+    const fnLib = archive(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : RA
+VAR a : ARRAY[0..1] OF INT; END_VAR
+a[0] := 7;
+F := REF(a);
+END_FUNCTION`);
+    expect(
+      errorsOf(
+        `PROGRAM Main
+VAR p : RA; x : INT; END_VAR
+p := F();
+x := p^[0];
+END_PROGRAM
+`,
+        { libraries: [fnLib] },
+      ),
+    ).toEqual([]);
+  });
+
+  it("validates a library REF_TO ARRAY alias input", () => {
+    const inLib = archive(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION LF : INT
+VAR_INPUT p : RA; END_VAR
+LF := p^[0];
+END_FUNCTION
+FUNCTION_BLOCK LFB
+VAR_INPUT p : RA; END_VAR
+END_FUNCTION_BLOCK`);
+    expect(
+      errorsOf(
+        `PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..2] OF INT; fb : LFB; x : INT; END_VAR
+x := LF(a);
+x := LF(REF(b));
+fb(p := a);
+fb(p := REF(b));
+END_PROGRAM
+`,
+        { libraries: [inLib] },
+      ),
+    ).toEqual([
+      "3: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
+      "4: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "5: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
+      "6: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 });

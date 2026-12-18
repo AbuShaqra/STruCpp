@@ -7265,28 +7265,52 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]`: the in-out is the reference already, so it is refused. */
+  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]` (or a TYPE alias of one): the in-out is the reference already, so it is refused. */
   private refuseInOutReferenceArray(
     block: VarBlock,
     typeRef: TypeReference,
     context: string,
   ): void {
+    if (block.blockType !== "VAR_IN_OUT") return;
     if (
-      block.blockType !== "VAR_IN_OUT" ||
-      typeRef.arrayDimensions === undefined ||
+      (typeRef.arrayDimensions !== undefined ||
+        (typeRef.referenceKind ?? "none") !== "none") &&
       typeRef.misplacedReferenceArray === true
     ) {
       return;
     }
-    const kind =
-      typeRef.referenceKind === "reference_to"
-        ? "REFERENCE TO ARRAY"
-        : typeRef.referenceKind === "ref_to"
-          ? "REF_TO ARRAY"
+    const arrayRefKind = (
+      t: TypeReference,
+    ): "reference_to" | "ref_to" | undefined =>
+      t.referenceKind === "reference_to" && t.arrayDimensions !== undefined
+        ? "reference_to"
+        : t.referenceKind === "ref_to" && t.arrayDimensions !== undefined
+          ? "ref_to"
           : undefined;
+    let kind = arrayRefKind(typeRef);
+    if (kind === undefined && (typeRef.referenceKind ?? "none") === "none") {
+      let upper = typeRef.name.toUpperCase();
+      const seen = new Set<string>();
+      for (let depth = 0; depth < 32; depth++) {
+        if (seen.has(upper)) break;
+        seen.add(upper);
+        const def =
+          this.symbolTables.lookupType(upper)?.declaration?.definition;
+        if (def?.kind !== "TypeReference") break;
+        const resolved = arrayRefKind(def);
+        if (resolved !== undefined) {
+          kind = resolved;
+          break;
+        }
+        if ((def.referenceKind ?? "none") !== "none") break;
+        upper = def.name.toUpperCase();
+      }
+    }
     if (kind === undefined) return;
+    const text =
+      kind === "reference_to" ? "REFERENCE TO ARRAY" : "REF_TO ARRAY";
     this.addError(
-      `A VAR_IN_OUT cannot be a ${kind} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
+      `A VAR_IN_OUT cannot be a ${text} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
       typeRef.sourceSpan.startLine,
       typeRef.sourceSpan.startCol,
       typeRef.sourceSpan.file,

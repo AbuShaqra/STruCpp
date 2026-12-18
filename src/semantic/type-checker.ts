@@ -18591,6 +18591,49 @@ export class TypeChecker {
     return ELEMENTARY_TYPES[base];
   }
 
+  /**
+   * A REF_TO ARRAY variable used as a value without `^` (`x := ra`,
+   * `b := ra`) has no C++ conversion: refuse it clearly.
+   */
+  private refuseRefToArrayAsValue(
+    targetType: IECType | undefined,
+    target: Expression,
+    value: Expression,
+  ): boolean {
+    const scope = this.lastResolvedScope;
+    if (scope === undefined) return false;
+    const inner = unparenthesized(value);
+    if (inner.kind !== "VariableExpression") return false;
+    if (
+      inner.isDereference ||
+      (inner.accessChain ?? []).some((step) => step.kind === "dereference")
+    ) {
+      return false;
+    }
+    const shape = this.declaredReferenceShape(inner, scope);
+    if (shape?.chain[0] !== "ref_to" || shape.arrayKey === undefined) {
+      return false;
+    }
+    const targetShape = this.declaredReferenceShape(
+      unparenthesized(target),
+      scope,
+    );
+    if (targetShape?.chain[0] === "ref_to") return false;
+    const targetName =
+      targetType === undefined
+        ? "a value"
+        : targetType.typeKind === "array"
+          ? "an ARRAY"
+          : typeNameUtil(targetType);
+    this.addError(
+      `Cannot assign ${describeReferenceShape(shape)} to ${targetName}: dereference the REF_TO ARRAY with ^ first`,
+      inner.sourceSpan.startLine,
+      inner.sourceSpan.startCol,
+      inner.sourceSpan.file,
+    );
+    return true;
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
@@ -18598,6 +18641,7 @@ export class TypeChecker {
     value: Expression,
     argument?: ArgumentAssignment,
   ): void {
+    if (this.refuseRefToArrayAsValue(targetType, target, value)) return;
     if (this.refuseValueIntoReference(target, value, valueType) !== false) {
       return;
     }
@@ -24647,6 +24691,69 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * A value assigned or passed to an inline `REF_TO ARRAY[..]` target: an
+   * array reference of the same bounds, element type and element reference
+   * levels, or a refusal naming the other array.
+   */
+  private validateRefToArrayValue(
+    target: ReferenceShape,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const inner = unparenthesized(value);
+    const targetKey = target.arrayKey;
+    if (targetKey === undefined) return;
+    const mismatch = (sourceKey: string, suffix: string): void => {
+      if (sourceKey === targetKey) return;
+      this.addError(
+        `Cannot assign REF_TO ${sourceKey} to ${describeReferenceShape(target)}: ${suffix}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+    };
+    const refSuffix =
+      "a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type";
+    const holdSuffix =
+      "a REF_TO can only hold a reference to its declared type";
+    if (inner.kind === "RefExpression") {
+      const operand = unparenthesized(inner.operand);
+      if (operand.kind !== "VariableExpression") return;
+      const type = this.accessedType(operand, scope);
+      const key =
+        type === undefined ? undefined : this.arrayStorageKeyFromType(type);
+      if (key !== undefined) mismatch(key, refSuffix);
+      return;
+    }
+    if (inner.kind === "FunctionCallExpression") {
+      const adr =
+        inner.functionName.toUpperCase() === "ADR" &&
+        this.findUserFunction("ADR") === undefined;
+      if (adr) {
+        const operand = stripEnEno(inner.arguments)[0]?.value;
+        if (operand === undefined) return;
+        const type = this.accessedType(unparenthesized(operand), scope);
+        const key =
+          type === undefined ? undefined : this.arrayStorageKeyFromType(type);
+        if (key !== undefined) mismatch(key, refSuffix);
+        return;
+      }
+      const shape = this.declaredReferenceShape(inner, scope);
+      if (shape?.chain[0] === "ref_to" && shape.arrayKey !== undefined) {
+        mismatch(shape.arrayKey, holdSuffix);
+      }
+      return;
+    }
+    if (inner.kind !== "VariableExpression") return;
+    const type = this.accessedType(inner, scope);
+    if (type === undefined) return;
+    const isReference = this.resolveInlineArrayReference(type) !== undefined;
+    if (!isReference) return;
+    const key = this.arrayStorageKeyFromType(type);
+    if (key !== undefined) mismatch(key, holdSuffix);
+  }
+
   /** Report `value` when it cannot be held by a target of shape `t`. */
   private validateReferenceValue(
     declaredTarget: ReferenceShape,
@@ -24654,6 +24761,10 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const t = declaredTarget;
+    if (t.arrayKey !== undefined) {
+      this.validateRefToArrayValue(t, value, scope);
+      return;
+    }
     const inner = unparenthesized(value);
     // One error for a selection already refused
     if (this.refusedSelections.has(inner)) return;
@@ -24767,36 +24878,156 @@ export class TypeChecker {
   }
 
   /**
-   * The reference shape of an inline `REF_TO ARRAY[...] OF T`: chain ref_to
-   * and an ARRAY key, or undefined for any other type.
+   * The inline `REF_TO ARRAY[...] OF T` type `type` names, through TYPE
+   * aliases, or undefined for any other type.
+   */
+  private resolveInlineArrayReference(
+    type: AccessType,
+  ): AccessType | undefined {
+    let current = type;
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32; depth++) {
+      const kind = current.referenceKind ?? "none";
+      if (
+        kind === "ref_to" &&
+        current.arrayDimensions !== undefined &&
+        current.elementTypeName !== undefined
+      ) {
+        return current;
+      }
+      if (kind !== "none" || current.arrayDimensions !== undefined) {
+        return undefined;
+      }
+      const upper = current.name.toUpperCase();
+      if (seen.has(upper)) return undefined;
+      seen.add(upper);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ?? this.libraryReferenceDefinition(upper);
+      if (def?.kind !== "TypeReference") return undefined;
+      if (
+        def.arrayDimensions !== undefined &&
+        def.elementTypeName !== undefined
+      ) {
+        return (def.referenceKind ?? "none") === "ref_to" ? def : undefined;
+      }
+      if ((def.referenceKind ?? "none") !== "none") return undefined;
+      current = { name: def.name, referenceKind: "none" };
+    }
+    return undefined;
+  }
+
+  /**
+   * A stable key of an ARRAY storage type (`ARRAY[0..1] OF INT`, an alias or
+   * a reference element kept as written), or undefined when no array.
+   */
+  private arrayStorageKeyFromType(type: AccessType): string | undefined {
+    let dims: Array<{ start: number; end: number }> | undefined;
+    let elementName: string | undefined;
+    let elementChain: ReferenceKind[] | undefined;
+    let elementLength: number | string | undefined;
+    const fromInline = (t: AccessType): boolean =>
+      t.arrayDimensions !== undefined && t.elementTypeName !== undefined;
+    if (fromInline(type)) {
+      dims = type.arrayDimensions;
+      elementName = type.elementTypeName;
+      elementChain = type.elementReferenceChain;
+      elementLength = type.elementMaxLength;
+    } else {
+      const alias = this.resolveInlineArrayReference(type);
+      if (alias !== undefined && fromInline(alias)) {
+        dims = alias.arrayDimensions;
+        elementName = alias.elementTypeName;
+        elementChain = alias.elementReferenceChain;
+        elementLength = alias.elementMaxLength;
+      } else {
+        let name = type.name.toUpperCase();
+        const seen = new Set<string>();
+        for (let depth = 0; depth < 32; depth++) {
+          if (seen.has(name)) return undefined;
+          seen.add(name);
+          const def =
+            this.ast?.types.find((t) => t.name.toUpperCase() === name)
+              ?.definition ??
+            (this.symbolTables.globalScope.definedByLibrary(name)
+              ? this.symbolTables.lookupType(name)?.declaration?.definition
+              : undefined);
+          if (def === undefined) return undefined;
+          if (def.kind === "ArrayDefinition") {
+            const resolved: Array<{ start: number; end: number }> = [];
+            for (const d of def.dimensions) {
+              if (
+                d.isVariableLength ||
+                d.start === undefined ||
+                d.end === undefined
+              ) {
+                return undefined;
+              }
+              const start = untypedIntegerConstant(d.start)?.value;
+              const end = untypedIntegerConstant(d.end)?.value;
+              if (start === undefined || end === undefined) return undefined;
+              resolved.push({ start: Number(start), end: Number(end) });
+            }
+            dims = resolved;
+            elementName = def.elementType.name;
+            elementChain =
+              def.elementType.referenceChain ??
+              ((def.elementType.referenceKind ?? "none") !== "none"
+                ? [def.elementType.referenceKind]
+                : undefined);
+            elementLength = def.elementType.maxLength;
+            break;
+          }
+          if (def.kind !== "TypeReference") return undefined;
+          if (def.arrayDimensions !== undefined && fromInline(def)) {
+            dims = def.arrayDimensions;
+            elementName = def.elementTypeName;
+            elementChain = def.elementReferenceChain;
+            elementLength = def.elementMaxLength;
+            break;
+          }
+          if ((def.referenceKind ?? "none") !== "none") return undefined;
+          name = def.name.toUpperCase();
+        }
+      }
+    }
+    if (
+      dims === undefined ||
+      dims.some((d) => d === undefined) ||
+      elementName === undefined
+    ) {
+      return undefined;
+    }
+    const bounds = dims.map((d) => `${d.start}..${d.end}`).join(", ");
+    const prefix = (elementChain ?? [])
+      .map((k) => REFERENCE_LEVEL_TEXT[k] ?? k)
+      .join(" ");
+    const length =
+      elementLength === undefined
+        ? ""
+        : `(${String(elementLength).toUpperCase()})`;
+    return `ARRAY[${bounds}] OF ${prefix === "" ? "" : `${prefix} `}${elementName.toUpperCase()}${length}`;
+  }
+
+  /**
+   * The reference shape of an inline `REF_TO ARRAY[...] OF T` or of a TYPE
+   * alias of one: chain ref_to and an ARRAY key, or undefined otherwise.
    */
   private inlineArrayReferenceShape(
     type: AccessType,
   ): ReferenceShape | undefined {
-    if (
-      (type.referenceKind ?? "none") !== "ref_to" ||
-      type.referenceChain !== undefined ||
-      type.arrayDimensions === undefined ||
-      type.elementTypeName === undefined ||
-      type.elementReferenceChain !== undefined
-    ) {
-      return undefined;
-    }
-    const element = this.arrayElementKey(
-      type.elementTypeName,
-      type.elementMaxLength,
-    );
-    if (element === undefined) return undefined;
-    const bounds = type.arrayDimensions
-      .map((d) => `${d.start}..${d.end}`)
-      .join(", ");
-    const key = `ARRAY[${bounds}] OF ${element}`;
+    const resolved = this.resolveInlineArrayReference(type);
+    if (resolved === undefined) return undefined;
+    const key = this.arrayStorageKeyFromType(resolved);
+    if (key === undefined) return undefined;
     return { chain: ["ref_to"], base: key, arrayKey: key };
   }
 
   /** A declared type's reference shape, inline REF_TO ARRAY included. */
   private referenceShapeOfType(type: AccessType): ReferenceShape | undefined {
-    return referenceShapeOf(type) ?? this.inlineArrayReferenceShape(type);
+    const shape = referenceShapeOf(type);
+    if (shape !== undefined && shape.chain.length > 0) return shape;
+    return this.inlineArrayReferenceShape(type) ?? shape;
   }
 
   /**
@@ -24821,8 +25052,18 @@ export class TypeChecker {
       return { ...inner, chain: ["ref_to", ...chain] };
     }
     if (expr.kind === "FunctionCallExpression") {
-      const fn = this.findUserFunction(expr.functionName);
-      if (fn) return referenceShapeOf(fn.returnType);
+      const ret =
+        this.findUserFunction(expr.functionName)?.returnType ??
+        this.symbolTables.lookupFunction(expr.functionName)?.declaration
+          .returnType;
+      if (ret !== undefined) {
+        const shape = this.referenceShapeOfType(ret);
+        if (shape !== undefined) {
+          return shape.chain.length === 0
+            ? this.aliasExpandedShape(shape)
+            : shape;
+        }
+      }
       // `SEL(g, p, ADR(x))`: the pointer or REF_TO it selects
       const selected = this.selectionResultAccessType(expr, scope);
       return selected ? referenceShapeOf(selected) : undefined;
