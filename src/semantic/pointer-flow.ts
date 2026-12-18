@@ -342,6 +342,11 @@ export class PointerFlow {
     scope: PointerScope,
   ): Expression[] {
     const params = this.parameters(call, scope);
+    const claimed = this.claimedParameterNames(call);
+    const free =
+      params === undefined
+        ? undefined
+        : params.filter((p) => !claimed.has(p.name.toUpperCase()));
     const out: Expression[] = [];
     let position = 0;
     for (const arg of call.arguments) {
@@ -351,15 +356,26 @@ export class PointerFlow {
         bound = true;
       } else if (arg.name !== undefined) {
         const upper = arg.name.toUpperCase();
-        const p = params.find((q) => q.name === upper);
+        const p = params.find((q) => q.name.toUpperCase() === upper);
         bound = p === undefined || p.inOut;
       } else {
-        bound = params[position]?.inOut !== false;
+        bound = free![position]?.inOut !== false;
+        position++;
       }
-      if (arg.name === undefined) position++;
       if (bound) out.push(arg.value);
     }
     return out;
+  }
+
+  /** Upper-case names of a call's named non-output arguments. */
+  private claimedParameterNames(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): Set<string> {
+    return new Set(
+      call.arguments.flatMap((a) =>
+        a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
+      ),
+    );
   }
 
   /**
@@ -371,6 +387,11 @@ export class PointerFlow {
     scope: PointerScope,
   ): void {
     const params = this.parameters(call, scope);
+    const claimed = this.claimedParameterNames(call);
+    const free =
+      params === undefined
+        ? undefined
+        : params.filter((p) => !claimed.has(p.name.toUpperCase()));
     let position = 0;
     for (const arg of call.arguments) {
       let written: boolean;
@@ -380,12 +401,12 @@ export class PointerFlow {
         written = true;
       } else if (arg.name !== undefined) {
         const upper = arg.name.toUpperCase();
-        const p = params.find((q) => q.name === upper);
+        const p = params.find((q) => q.name.toUpperCase() === upper);
         written = p === undefined || p.inOut;
       } else {
-        written = params[position]?.inOut !== false;
+        written = free![position]?.inOut !== false;
+        position++;
       }
-      if (!arg.isOutput && arg.name === undefined) position++;
       if (!written || arg.value.kind !== "VariableExpression") continue;
       const cell = this.targetCell(arg.value, scope);
       if (cell === undefined && hasPath(arg.value)) this.imprecise = true;

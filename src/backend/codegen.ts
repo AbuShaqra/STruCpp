@@ -14380,15 +14380,24 @@ export class CodeGenerator {
       const passing = this.argumentPassing(call);
       // An FB instance call names its parameters only through its type: an
       // in-out binds its argument, a VAR_INPUT only reads it
-      const fbType =
+      const fbCall =
         call.kind === "FunctionCallExpression"
-          ? this.getFBInvocationType(call.functionName, call.instance)
-          : undefined;
+          ? call
+          : this.memberInstanceCall(call);
+      const fbType =
+        fbCall === undefined
+          ? undefined
+          : this.getFBInvocationType(fbCall.functionName, fbCall.instance);
       const inouts =
         fbType === undefined ? undefined : this.fbInOutNames(fbType);
       const params =
         fbType === undefined ? [] : this.fbPositionalParams(fbType);
-      const free = params ?? [];
+      const named = new Set(
+        call.arguments.flatMap((a) =>
+          a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
+        ),
+      );
+      const free = (params ?? []).filter((p) => !named.has(p.toUpperCase()));
       let positional = 0;
       for (const a of call.arguments) {
         const param =
@@ -21196,11 +21205,21 @@ export class CodeGenerator {
 
     // Bind each argument to its parameter (named or positional) before the
     // call: an input is assigned, an in-out refers to the argument.
+    const namedParams = new Set(
+      filteredArgs.flatMap((a) =>
+        a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
+      ),
+    );
+    const freeParams = positionalParams?.filter(
+      (p) => !namedParams.has(p.toUpperCase()),
+    );
     const bindings: Array<{ arg: Argument; param: string }> = [];
     let positionalIndex = 0;
     for (const arg of filteredArgs) {
       if (arg.isOutput) continue;
-      const param = arg.name ?? positionalParams?.[positionalIndex];
+      const param =
+        arg.name ??
+        (freeParams !== undefined ? freeParams[positionalIndex] : undefined);
       if (arg.name === undefined) positionalIndex++;
       if (param === undefined) {
         // Positional argument without type info — emit as warning comment
@@ -21553,24 +21572,35 @@ export class CodeGenerator {
       current = fb.extends?.toUpperCase();
     }
     if (chain.length === 0) {
-      const upper = fbTypeName.toUpperCase();
-      const positional = this.libraryFbPositional.get(upper);
-      if (positional !== undefined) {
-        return positional.length > 0 ? positional : undefined;
-      }
-      const inputs = this.fbInputParams.get(upper) ?? [];
-      const inouts = [...(this.fbInoutParams.get(upper) ?? [])];
-      return inputs.length + inouts.length > 0
-        ? [...inputs, ...inouts]
-        : undefined;
+      return this.libraryFbPositionalParams(fbTypeName);
     }
-    return chain.flatMap((fb) =>
+    const local = chain.flatMap((fb) =>
       fb.varBlocks
         .filter(
           (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
         )
         .flatMap((b) => b.declarations.flatMap((d) => d.names)),
     );
+    const inherited =
+      current !== undefined
+        ? (this.libraryFbPositionalParams(current) ?? [])
+        : [];
+    const all = [...inherited, ...local];
+    return all.length > 0 ? all : undefined;
+  }
+
+  /** A library block's positional parameters, its bases' first, or undefined. */
+  private libraryFbPositionalParams(fbTypeName: string): string[] | undefined {
+    const upper = fbTypeName.toUpperCase();
+    const positional = this.libraryFbPositional.get(upper);
+    if (positional !== undefined) {
+      return positional.length > 0 ? positional : undefined;
+    }
+    const inputs = this.fbInputParams.get(upper) ?? [];
+    const inouts = [...(this.fbInoutParams.get(upper) ?? [])];
+    return inputs.length + inouts.length > 0
+      ? [...inputs, ...inouts]
+      : undefined;
   }
 
   /**
