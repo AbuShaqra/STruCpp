@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 133 (#499), before it item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 140 (#500), before it item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -21,16 +21,17 @@ This file is the summary; that file is the detail.
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
   three tests build library STRUCT defaults reading global FB instances, now refused by item 121. The reviewer saw
   the same item 126 output failure in `tests/integration/evaluation-order-e2e.test.ts` and
-  `silent-wrong-values-e2e.test.ts`. These need test updates.
+  `silent-wrong-values-e2e.test.ts`. These need test updates. Also pre-existing: `tests/integration/s20-ref-member-locks-rest-e2e.test.ts`
+  one test expects the old unlocked `this->R = ...` while current code emits `iec_ref(...)` (also at `f514c8c6`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -338,6 +339,23 @@ This file is the summary; that file is the detail.
     g++ runs). Left: `rr^.x` after a nested reference is still untyped and emits C++ that does not compile (`IEC_REF_TO<S>`
     has no member X); a `TYPE PA : POINTER TO ARRAY[...]` STRUCT member (`t.pa^`) is not expanded; the exactness rule
     covers member, subscript and by-value input forms of a dereferenced ARRAY.
+  - **Item 140 merged (#500): pointer elements, string characters and temporal outputs.** `AccessStep` subscripts carry
+    type-checker annotations (`pointerElement`, `pointerTarget`, `pointerWrapped`, `stringElement`, `rawStringBase`).
+    `resolveAccessType`/`AccessLookup.typeAlias` follow plain TYPE aliases (pointer and string aliases included), pointer
+    subscripts reach the pointer target and STRING/WSTRING subscripts CHAR/WCHAR. `inferVariableType` marks pointer
+    elements, raw string bases and THIS/SUPER member paths through a synthetic self symbol (non-annotated self accesses
+    keep the previous `selfMemberType` result); `accessedElementaryType` adapts CHAR literal stores through THIS/SUPER,
+    and `validateInOutArgument` resolves THIS/SUPER members through the same synthetic symbol. Codegen wraps raw pointer
+    targets and string bases with `iec_var_at`, binds pointer elements and THIS/SUPER dereferences correctly, resolves FB
+    invocations through pointer elements and pointer aliases (`getFBInvocationType`), widens/narrows temporal outputs
+    (`TIME` to `LTIME` and date/tod/dt forms), copies string-element outputs through CHAR temporaries, and generalizes
+    shared-global VAR_OUTPUT copies and shared `__DELETE` (parentheses, struct fields, array elements, indexed operands
+    under the lock). Tests 9 semantic in `tests/semantic/s21-item-140-pointer-elements.test.ts`, 9 g++ e2e in
+    `tests/integration/s21-item-140-pointer-elements-e2e.test.ts`; focused suites 44 files / 597 tests (596 passed, one
+    pre-existing failure in `s20-ref-member-locks-rest-e2e` also at `f514c8c6`) and 20 in-out/self files / 268 tests
+    passed; lint/format/typecheck/purity/build clean; independent reviewer CLEAN after three rounds (THIS/SUPER member
+    annotations, CHAR literal adaptation, VAR_IN_OUT pointer dereference fixed). Left (pre-existing): alias `MI` ADD
+    pattern (also fails for scalar alias variables).
   - **Item 139 merged (#469): shared ARRAY globals and pointers to a STRUCT.** (a) A read's
     index was snapshotted at statement start, before an operand or argument to its left (`Bump() + ga[gb[0]]` read `gb`
     first): `sharedIndicesUnderLock` hoists only indices of lvalues a statement writes (`writtenExpressions`), and a read
@@ -650,7 +668,7 @@ TEST variables their type default and completes their lists. Its review found th
     `iec_standard_fb.CTU` refuses `RESET` when another library declares a CTU too. Older bugs its reviews found: item 142.
   - Item 107 merged (#464): stores into and indexes on CONFIGURATION pointer globals (`indexesExternalScalar`). Do not route
     these through `with_lock` as ARRAYs are: a first version did, two tasks could hang and an index ran before the call to
-    its left. Left: items 139 and 140. Item 122 merged (#463).
+    its left. Item 122 merged (#463).
 - **S20, done (user, 2026-12-05)** — the review follow-ups of S18, S19, R18 and #265, listed in the
   toolkit's docs/fork-followups.md "S20": `__QUERYPOINTER` severity and value against the 2026-12-02 decision,
   S19 item 3's address operands of MAX/SHL/ROL still failing g++, the FB_init order check missing direct globals,

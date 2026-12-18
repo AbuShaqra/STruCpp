@@ -275,6 +275,8 @@ interface InOutCopyArg {
   narrowOut?: string;
   /** A long temporal variable bound to its 32-bit form (LTIME to TIME): the narrowing applied on copy-in. */
   narrowIn?: string;
+  /** A 32-bit output bound to its long form (TIME to LTIME): the widening applied on copy-out. */
+  widenOut?: string;
   /** A TIME bound to an LTIME output: copied in with TO_LTIME, out with LTIME_TO_TIME_VALUE. */
   ltimeIntoTime?: true;
   /** A TYPE alias in-out given a variable of its base type: a reference to the variable's value, no copy. */
@@ -594,16 +596,32 @@ const LONG_TEMPORAL_NAMES = new Set([
 /** The 32-bit C++ value type and the long IECVar of each temporal kind. */
 const TEMPORAL_CPP: Record<
   "date" | "tod" | "dt" | "duration",
-  { short: string; long: string; narrow: string }
+  { short: string; long: string; narrow: string; widen: string }
 > = {
   duration: {
     short: "TIME_t",
     long: "IEC_LTIME",
     narrow: "LTIME_TO_TIME_VALUE",
+    widen: "TO_LTIME",
   },
-  date: { short: "DATE_t", long: "IEC_LDATE", narrow: "LDATE_TO_DATE_VALUE" },
-  tod: { short: "TOD_t", long: "IEC_LTOD", narrow: "LTOD_TO_TOD_VALUE" },
-  dt: { short: "DT_t", long: "IEC_LDT", narrow: "LDT_TO_DT_VALUE" },
+  date: {
+    short: "DATE_t",
+    long: "IEC_LDATE",
+    narrow: "LDATE_TO_DATE_VALUE",
+    widen: "TO_LDATE",
+  },
+  tod: {
+    short: "TOD_t",
+    long: "IEC_LTOD",
+    narrow: "LTOD_TO_TOD_VALUE",
+    widen: "TO_LTOD",
+  },
+  dt: {
+    short: "DT_t",
+    long: "IEC_LDT",
+    narrow: "LDT_TO_DT_VALUE",
+    widen: "TO_LDT",
+  },
 };
 
 /**
@@ -7790,11 +7808,58 @@ export class CodeGenerator {
       case "ExternalCodePragma":
         this.generateExternalCodePragma(stmt, indent);
         break;
-      case "DeleteStatement":
-        this.emit(
-          `${indent}strucpp::iec_delete(${this.generateExpression(stmt.pointer)});`,
-        );
+      case "DeleteStatement": {
+        let pointer = stmt.pointer;
+        while (pointer.kind === "ParenthesizedExpression") {
+          pointer = pointer.expression;
+        }
+        if (
+          pointer.kind === "VariableExpression" &&
+          !pointer.isDereference &&
+          this.programExternals.has(pointer.name.toUpperCase()) &&
+          this.scopeRefKind(pointer.name.toUpperCase()) !== "reference_to"
+        ) {
+          // A shared pointer global or a part of one: free and clear its
+          // canonical storage under the global's lock.
+          const ptr = this.externalPointer(pointer.name);
+          const indices = this.accessSteps(pointer)
+            .flatMap((st) => (st.kind === "subscript" ? st.indices : []))
+            .filter(
+              (ix) =>
+                !this.isConstantExpression(ix) &&
+                !this.argumentSnapshots.has(ix),
+            );
+          const reads = indices.map((ix) => {
+            const name = `__gri_${this.tempVarCounter++}`;
+            const code = this.generateExpression(ix);
+            this.argumentSnapshots.set(ix, name);
+            return `const auto ${name} = strucpp::iec_snapshot(${code}); `;
+          });
+          try {
+            const lv =
+              this.accessSteps(pointer).length === 0
+                ? "(*__glk)"
+                : this.renderAccessTail(
+                    "(*__glk)",
+                    pointer,
+                    pointer.name.toUpperCase(),
+                  );
+            const call = `${ptr}->with_lock([&](auto* __glk){ strucpp::iec_delete(${lv}); });`;
+            this.emit(
+              reads.length === 0
+                ? `${indent}${call}`
+                : `${indent}{ ${reads.join("")}${call} }`,
+            );
+          } finally {
+            for (const ix of indices) this.argumentSnapshots.delete(ix);
+          }
+        } else {
+          this.emit(
+            `${indent}strucpp::iec_delete(${this.generateExpression(pointer)});`,
+          );
+        }
         break;
+      }
       case "AssertCall":
         // Only in test files: emitted by the test generator, nested ones too
         for (const line of this.assertEmitter?.(stmt, indent) ?? []) {
@@ -8068,7 +8133,21 @@ export class CodeGenerator {
       this.libraryStructShapeField(type, field),
     arrayElement: (type) =>
       this.accessLookup.arrayElement(type) ?? this.libraryArrayElement(type),
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
+
+  /** A source or library TYPE alias's TypeReference definition, else undefined. */
+  private typeAliasDefinition(name: string): AccessType | undefined {
+    const upper = name.toUpperCase();
+    const local = this.ast?.types.find(
+      (t) => t.name.toUpperCase() === upper,
+    )?.definition;
+    const def =
+      local ??
+      this.libraryTypeDefinitions.get(upper) ??
+      this._symbolTables?.lookupType(upper)?.declaration?.definition;
+    return def?.kind === "TypeReference" ? def : undefined;
+  }
 
   /** The element type of a library ARRAY TYPE, through this unit's and the library's aliases of it. */
   private libraryArrayElement(type: string): AccessType | undefined {
@@ -8699,9 +8778,11 @@ export class CodeGenerator {
     const outOf = (v: string): string =>
       copyArg.narrowOut !== undefined
         ? `${copyArg.narrowOut}(static_cast<int64_t>(${v}))`
-        : copyArg.ltimeIntoTime === true
-          ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
-          : v;
+        : copyArg.widenOut !== undefined
+          ? `${copyArg.widenOut}(${v})`
+          : copyArg.ltimeIntoTime === true
+            ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
+            : v;
     const out = outOf(tmp);
     const bitStore = this.bitStore(arg, out);
     // A dereference, a REFERENCE TO or a bit is no lvalue a reference can hold.
@@ -8758,7 +8839,7 @@ export class CodeGenerator {
   private temporalInOutNarrowing(
     param: TypeReference,
     value: Expression,
-  ): { narrowOut?: string; narrowIn?: string } {
+  ): { narrowOut?: string; narrowIn?: string; widenOut?: string } {
     if (
       (param.referenceKind ?? "none") !== "none" ||
       param.arrayDimensions !== undefined
@@ -8775,9 +8856,11 @@ export class CodeGenerator {
       ["TOD", "LTOD", "tod"],
       ["DT", "LDT", "dt"],
     ] as const) {
-      const narrow = TEMPORAL_CPP[kind].narrow;
+      const { narrow, widen } = TEMPORAL_CPP[kind];
       if (p === long && a === short) return { narrowOut: narrow };
-      if (p === short && a === long) return { narrowIn: narrow };
+      if (p === short && a === long) {
+        return { narrowIn: narrow, widenOut: widen };
+      }
     }
     return {};
   }
@@ -10686,7 +10769,6 @@ export class CodeGenerator {
         });
       } else if (
         param.blockType === "VAR_OUTPUT" &&
-        !isCompositeGlobal(value) &&
         !isUnionMember(value) &&
         (arg.inOutCopy === true ||
           otherLength ||
@@ -10718,6 +10800,7 @@ export class CodeGenerator {
           ...(arg.addressInto !== undefined
             ? { addressInto: arg.addressInto }
             : {}),
+          ...this.temporalInOutNarrowing(param.type, value),
           ...(arg.ltimeIntoTime === true
             ? { ltimeIntoTime: true as const }
             : {}),
@@ -11350,6 +11433,7 @@ export class CodeGenerator {
     },
     arrayElement: (type) =>
       this.ast ? resolveArrayElementAccessType(type, this.ast) : undefined,
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
 
   /**
@@ -12803,6 +12887,12 @@ export class CodeGenerator {
     if (this.pointeeOfWrapper(operand)) {
       return `strucpp::iec_pointee_var(${code})`;
     }
+    if (
+      operand.kind === "VariableExpression" &&
+      operand.stringElement === true
+    ) {
+      return `strucpp::iec_var_at(${code})`;
+    }
     return this.heldAsElementaryAlias(operand)
       ? `strucpp::iec_var_at(${code})`
       : code;
@@ -12813,6 +12903,12 @@ export class CodeGenerator {
     operand: Expression | undefined,
     bound: string,
   ): string {
+    if (
+      operand?.kind === "VariableExpression" &&
+      operand.stringElement === true
+    ) {
+      return `strucpp::iec_var_at(${bound})`;
+    }
     return operand !== undefined && this.heldAsElementaryAlias(operand)
       ? `strucpp::iec_var_at(${bound})`
       : bound;
@@ -14793,18 +14889,45 @@ export class CodeGenerator {
           // task) and iec_runtime_fault(IecFault::ArrayBounds) on -fno-exceptions
           // MCU targets. operator[] stays unchecked+constexpr for the debug-table
           // generator's &arr[i] address-of expressions; POU bodies use .at().
+          const indexAt = step.indices[0] ?? site;
+          const siteCode =
+            indexAt !== undefined
+              ? this.faultSite(indexAt)
+              : 'strucpp::iec_site{"?", 0}';
           if (step.indices.length > 0) {
             const args = step.indices.map((idx) =>
               this.generateExpression(idx),
             );
-            result = `strucpp::iec_at(${result}, ${this.faultSite(step.indices[0]!)}, ${args.join(", ")})`;
+            if (step.stringElement === true) {
+              // A raw IECString alias or pointer target is wrapped as the
+              // IECStringVar whose at() is 1-based and yields a lvalue.
+              const base =
+                step.rawStringBase === true
+                  ? `strucpp::iec_var_at(${result})`
+                  : result;
+              result = `strucpp::iec_at(${base}, ${siteCode}, ${args.join(", ")})`;
+            } else {
+              result = `strucpp::iec_at(${result}, ${siteCode}, ${args.join(", ")})`;
+              if (step.pointerWrapped === true) {
+                result = `strucpp::iec_var_at(${result})`;
+              }
+            }
           }
-          // The element's type, for a property of it (`arr[i].P`)
-          if (currentType !== undefined && this.ast) {
-            const element =
-              resolveArrayElementTypeUtil(currentType, this.ast) ??
-              this.libraryArrayElement(currentType)?.name;
-            if (element !== undefined) currentType = element;
+          if (step.pointerElement === true) {
+            // The pointer subscript's target type, for a field, subscript or bit
+            // of it; the raw target is wrapped as its ST variable where needed
+            if (step.pointerTarget !== undefined) {
+              currentType = step.pointerTarget;
+              bitOwner = currentType;
+            }
+          } else if (step.stringElement !== true) {
+            // The element's type, for a property of it (`arr[i].P`)
+            if (currentType !== undefined && this.ast) {
+              const element =
+                resolveArrayElementTypeUtil(currentType, this.ast) ??
+                this.libraryArrayElement(currentType)?.name;
+              if (element !== undefined) currentType = element;
+            }
           }
           break;
         }
@@ -19366,6 +19489,33 @@ export class CodeGenerator {
     instance?: Expression,
   ): string | undefined {
     const isElementCall = instance !== undefined;
+    if (instance?.kind === "VariableExpression") {
+      let reached = this.declaredStoreType(instance);
+      if (reached === undefined) {
+        const chain = instance.accessChain;
+        const lastStep = chain?.[chain.length - 1];
+        if (
+          lastStep?.kind === "subscript" &&
+          lastStep.pointerElement === true &&
+          lastStep.pointerTarget !== undefined
+        ) {
+          reached = { name: lastStep.pointerTarget, referenceKind: "none" };
+        }
+      }
+      if (
+        reached !== undefined &&
+        (reached.referenceKind ?? "none") === "none" &&
+        reached.arrayDimensions === undefined
+      ) {
+        const targetName = this.fbAliasTarget(reached.name);
+        if (
+          this.isFBType(targetName) ||
+          this.knownProgramTypes.has(targetName.toUpperCase())
+        ) {
+          return targetName;
+        }
+      }
+    }
     // `pf^(…)`, `a.b.fb(…)`, `fbs[i][j](…)`: the function block a pointer or
     // reference points at, a member instance, or an array of arrays' element
     if (
