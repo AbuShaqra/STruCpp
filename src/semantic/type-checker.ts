@@ -22627,6 +22627,7 @@ export class TypeChecker {
       this.symbolTables,
       this.currentFBName,
       this.testBody,
+      this.ast,
     );
     if (info === undefined) return undefined;
     if (info.root) {
