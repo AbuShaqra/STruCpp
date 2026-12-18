@@ -2090,7 +2090,12 @@ export class SemanticAnalyzer {
           }
           const found = member(prog, name);
           const wanted = arg.isOutput ? "VAR_OUTPUT" : "VAR_INPUT";
-          if (found?.block.blockType !== wanted) {
+          if (!arg.isOutput && found?.block.blockType === "VAR_OUTPUT") {
+            error(
+              `'${arg.name}' is a VAR_OUTPUT of PROGRAM '${P}': capture it with '=>'`,
+              reach.span,
+            );
+          } else if (found?.block.blockType !== wanted) {
             error(`PROGRAM ${P} has no ${wanted} '${arg.name}'`, reach.span);
           } else if (!arg.isOutput && found.block.isConstant) {
             error(
@@ -10354,12 +10359,19 @@ export class SemanticAnalyzer {
     // A system name refused above stands in for the errors reported at it
     const at = (e: CompileError): string => `${e.file}:${e.line}:${e.column}`;
     const refused = new Set(systemNameErrors.map(at));
+    const seen = new Set<string>();
+    const errors = [
+      ...systemNameErrors,
+      ...parameterNameErrors,
+      ...this.errors.filter((e) => !refused.has(at(e))),
+    ].filter((e) => {
+      const key = `${e.file ?? ""}:${e.line}:${e.column}:${e.message}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
     return {
-      errors: [
-        ...systemNameErrors,
-        ...parameterNameErrors,
-        ...this.errors.filter((e) => !refused.has(at(e))),
-      ],
+      errors,
       warnings: [...this.warnings],
     };
   }

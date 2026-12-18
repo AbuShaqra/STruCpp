@@ -1465,10 +1465,43 @@ export class TypeChecker {
             scope,
           );
           this.checkOutputBindings(call, scope);
+        } else if (node.kind === "MethodCallExpression") {
+          this.checkTestMethodOutputDirection(
+            node as MethodCallExpression,
+            scope,
+          );
         }
       });
     }
     return { errors: [...this.errors], warnings: [...this.warnings] };
+  }
+
+  /** Named `:=` bound to a METHOD's VAR_OUTPUT in a test body, any receiver. */
+  private checkTestMethodOutputDirection(
+    expr: MethodCallExpression,
+    scope: Scope,
+  ): void {
+    let owner =
+      expr.object.kind === "VariableExpression"
+        ? this.memberChainOwner(expr.object, scope)?.name
+        : undefined;
+    if (owner === undefined) {
+      const objType = this.resolveExprType(expr.object, scope);
+      owner = this.methodCallOwnerTypeName(objType, expr, scope);
+    }
+    if (owner === undefined) return;
+    const params =
+      this.methodCallArgumentsOf(owner, expr.methodName) ??
+      this.callMethodParametersOf(owner, expr.methodName);
+    if (params !== undefined) {
+      this.refuseNamedOutputInputs(
+        new Set(
+          params.filter((p) => p.output).map((p) => p.name.toUpperCase()),
+        ),
+        expr.arguments,
+      );
+    }
+    this.checkMemberFbOutputBindings(expr, owner, scope);
   }
 
   /**
@@ -16912,6 +16945,10 @@ export class TypeChecker {
         ? this.methodParameters(library.method)
         : undefined);
     if (params === undefined) return;
+    this.refuseNamedOutputInputs(
+      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+      expr.arguments,
+    );
     const inputs = params
       .filter((p) => !p.output)
       .map((p) => ({
@@ -22980,6 +23017,17 @@ export class TypeChecker {
     let params: OutputParams | undefined;
     if (expr.functionName.includes(".")) {
       params = this.dottedMethodParameters(expr.functionName, scope);
+      if (params === undefined) {
+        const dotted = this.dottedCallParameters(expr.functionName, scope);
+        if (dotted !== undefined) {
+          this.refuseNamedOutputInputs(
+            new Set(
+              dotted.filter((p) => p.output).map((p) => p.name.toUpperCase()),
+            ),
+            expr.arguments,
+          );
+        }
+      }
     } else {
       if (this.calledInstance(expr.functionName, scope)) return;
       params = this.calledFunctionParameters(expr.functionName);
@@ -23073,6 +23121,22 @@ export class TypeChecker {
       );
   }
 
+  /** A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are captured with `=>`. */
+  private refuseNamedOutputInputs(
+    outputs: ReadonlySet<string>,
+    args: readonly Argument[],
+  ): void {
+    for (const arg of args) {
+      if (arg.name === undefined || arg.isOutput) continue;
+      const upper = arg.name.toUpperCase();
+      if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
+      this.addStrictErrorAt(
+        `'${arg.name}' is a VAR_OUTPUT: capture it with '=>'`,
+        arg.sourceSpan,
+      );
+    }
+  }
+
   /** Check each output argument against its parameter (see checkOutputBinding). */
   private bindOutputs(
     params: OutputParams | undefined,
@@ -23080,6 +23144,10 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (params === undefined || !params.some((p) => p.output)) return;
+    this.refuseNamedOutputInputs(
+      new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
+      args,
+    );
     const expr = { arguments: args };
     const claimed = new Set(
       expr.arguments.flatMap((a) =>
@@ -27644,8 +27712,28 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (!expr.arguments.some((a) => a.isOutput)) return;
+    const hasOutput = expr.arguments.some((a) => a.isOutput);
+    if (
+      !hasOutput &&
+      !expr.arguments.some((a) => a.name !== undefined && !a.isOutput)
+    ) {
+      return;
+    }
     const fbType = this.calledFbType(expr, scope);
+    if (fbType !== undefined) {
+      this.refuseNamedOutputInputs(
+        new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+        expr.arguments,
+      );
+    }
+    const program = this.calledProgramType(expr, scope);
+    if (program !== undefined) {
+      this.refuseNamedOutputInputs(
+        this.programOutputNames(program),
+        expr.arguments,
+      );
+    }
+    if (!hasOutput) return;
     if (fbType === undefined) {
       if (scope.lookup(expr.functionName)?.kind === "program") {
         this.refuseConstantOutputTargets(expr.arguments, scope);
@@ -27653,6 +27741,18 @@ export class TypeChecker {
       return;
     }
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
+  }
+
+  /** The VAR_OUTPUT names of a PROGRAM declaration. */
+  private programOutputNames(program: ProgramDeclaration): Set<string> {
+    const names = new Set<string>();
+    for (const block of program.varBlocks) {
+      if (block.blockType !== "VAR_OUTPUT") continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) names.add(name.toUpperCase());
+      }
+    }
+    return names;
   }
 
   /** The PROGRAM a call invokes: a variable, member, array element or reference of its type. */
@@ -27793,7 +27893,6 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     if (ownerType === undefined) return;
-    if (!expr.arguments.some((a) => a.isOutput)) return;
     if (this.methodParametersOf(ownerType, expr.methodName) !== undefined) {
       return;
     }
@@ -27802,6 +27901,11 @@ export class TypeChecker {
       expr.methodName,
     );
     if (fbType === undefined || !this.isFunctionBlockName(fbType)) return;
+    this.refuseNamedOutputInputs(
+      new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
+      expr.arguments,
+    );
+    if (!expr.arguments.some((a) => a.isOutput)) return;
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
   }
 
@@ -27958,16 +28062,24 @@ export class TypeChecker {
         (f) => f.name.toUpperCase() === name,
       );
       if (!fb) {
-        const lib = this.symbolTables.lookupFunctionBlock(name);
-        for (const m of lib?.outputs ?? []) {
-          const t = m.declaration.type;
-          out.push({
-            name: m.name,
-            typeName: t.name,
-            arrayDimensions: t.arrayDimensions,
-            referenceKind: t.referenceKind,
-            type: t,
-          });
+        const first = this.symbolTables.lookupFunctionBlock(name);
+        if (first !== undefined) {
+          const seen = new Set<FunctionBlockSymbol>();
+          let lib: FunctionBlockSymbol | undefined = first;
+          while (lib !== undefined && !seen.has(lib)) {
+            seen.add(lib);
+            for (const m of lib.outputs) {
+              const t = m.declaration.type;
+              out.push({
+                name: m.name,
+                typeName: t.name,
+                arrayDimensions: t.arrayDimensions,
+                referenceKind: t.referenceKind,
+                type: t,
+              });
+            }
+            lib = this.symbolTables.lookupFunctionBlockBase(lib);
+          }
         }
         break;
       }
@@ -31047,6 +31159,10 @@ export class TypeChecker {
     ) {
       return;
     }
+    this.refuseNamedOutputInputs(
+      new Set(this.fbOutputsOf(type.name).map((o) => o.name.toUpperCase())),
+      args,
+    );
     const known = this.fbParameterNames(type.name);
     if (!known) return;
     for (const arg of args) {
