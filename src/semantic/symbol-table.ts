@@ -9,6 +9,7 @@
 
 import type {
   AccessStep,
+  CompilationUnit,
   EnumType,
   Expression,
   FunctionDeclaration,
@@ -18,12 +19,16 @@ import type {
   PropertyDeclaration,
   ReferenceKind,
   Statement,
+  TestFile,
+  TestStatement,
   TypeDeclaration,
   TypeReference,
+  VarBlock,
   VarDeclaration,
   VariableExpression,
   IECType,
 } from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 
@@ -298,6 +303,7 @@ export function constantMemberAt(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
+  ast?: CompilationUnit,
 ): ConstantMember | undefined {
   const walked = walkConstantPath(
     expr,
@@ -308,6 +314,7 @@ export function constantMemberAt(
     false,
     {
       followPublic: true,
+      ...(ast !== undefined ? { ast } : {}),
     },
   );
   return walked?.constant?.root === false ? walked.constant : undefined;
@@ -325,6 +332,7 @@ export function fbInstanceAt(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
+  ast?: CompilationUnit,
 ): { path: string; constant: boolean } | undefined {
   const walked = walkConstantPath(
     expr,
@@ -335,6 +343,7 @@ export function fbInstanceAt(
     false,
     {
       followPublic: true,
+      ...(ast !== undefined ? { ast } : {}),
     },
   );
   if (walked === undefined) return undefined;
@@ -356,9 +365,11 @@ export function constantReboundAt(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
+  ast?: CompilationUnit,
 ): string | undefined {
   const walked = walkConstantPath(expr, scope, tables, ownFb, internals, true, {
     followPublic: true,
+    ...(ast !== undefined ? { ast } : {}),
   });
   return walked?.reference === true && walked.constant !== undefined
     ? walked.path
@@ -734,6 +745,445 @@ function getterValue(
   return unique([...flow.returned, ...flow.values]);
 }
 
+/** A pointer/reference value the getter points-to walk can follow. */
+interface PendingTarget {
+  value: Expression;
+  /** `REF=` stores the address of the source expression. */
+  asAddress?: true;
+  /** The FB whose body or initializer the expression is written in. */
+  ownerName?: string;
+  /** The POU body the expression is written in, for its locals. */
+  scopeKey?: string;
+  members: ReadonlySet<string>;
+  locals: ReadonlyMap<string, TypeReference>;
+}
+
+/** An initializer expression with the FB scope its THIS and members resolve in. */
+interface InitValue {
+  expr: Expression;
+  owner?: FunctionBlockSymbol;
+  /** THIS in `expr` is the receiver object inside the guarded constant. */
+  thisIsReceiver: boolean;
+}
+
+/** The initializer of a receiver object; unknown when it cannot be matched. */
+interface ObjectInit {
+  value?: InitValue;
+  known: boolean;
+}
+
+interface GetterPointsData {
+  globals: Map<string, PendingTarget[]>;
+  members: Map<string, PendingTarget[]>;
+  paths: Map<string, PendingTarget[]>;
+  locals: Map<string, PendingTarget[]>;
+}
+
+const getterPointsCache = new WeakMap<CompilationUnit, GetterPointsData>();
+const testGetterPointsCache = new WeakMap<
+  CompilationUnit,
+  WeakMap<TestFile, GetterPointsData>
+>();
+
+/** Pointer/reference initializers and assignments across `ast`, for getter values. */
+function getterPointsData(
+  ast: CompilationUnit,
+  testFile?: TestFile,
+): GetterPointsData {
+  if (testFile !== undefined) {
+    const cached = testGetterPointsCache.get(ast)?.get(testFile);
+    if (cached !== undefined) return cached;
+  } else {
+    const cached = getterPointsCache.get(ast);
+    if (cached !== undefined) return cached;
+  }
+  const data: GetterPointsData = {
+    globals: new Map(),
+    members: new Map(),
+    paths: new Map(),
+    locals: new Map(),
+  };
+  const add = (
+    map: Map<string, PendingTarget[]>,
+    key: string,
+    value: PendingTarget,
+  ): void => {
+    map.set(key, [...(map.get(key) ?? []), value]);
+  };
+  const namesAndTypes = (
+    blocks: readonly VarBlock[],
+  ): Map<string, TypeReference> => {
+    const names = new Map<string, TypeReference>();
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          names.set(name.toUpperCase(), decl.type);
+        }
+      }
+    }
+    return names;
+  };
+  const fbs = new Map(
+    ast.functionBlocks.map((fb) => [fb.name.toUpperCase(), fb]),
+  );
+  const chainNames = (name: string): Set<string> => {
+    const names = new Set<string>();
+    const seen = new Set<string>();
+    let current: string | undefined = name.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = fbs.get(current);
+      if (fb === undefined) break;
+      for (const n of namesAndTypes(fb.varBlocks).keys()) names.add(n);
+      current = fb.extends?.toUpperCase();
+    }
+    return names;
+  };
+  const declaringFb = (
+    ownerName: string,
+    member: string,
+  ): string | undefined => {
+    const upper = member.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = ownerName.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = fbs.get(current);
+      if (fb === undefined) break;
+      for (const block of fb.varBlocks) {
+        for (const decl of block.declarations) {
+          if (decl.names.some((n) => n.toUpperCase() === upper)) {
+            return fb.name;
+          }
+        }
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    return undefined;
+  };
+  interface CollectContext {
+    ownerName?: string;
+    scopeKey?: string;
+    members: ReadonlySet<string>;
+    locals: ReadonlyMap<string, TypeReference>;
+  }
+  const pendingOf = (
+    value: Expression,
+    asAddress: boolean,
+    ctx: CollectContext,
+  ): PendingTarget => ({
+    value,
+    ...(asAddress ? { asAddress: true as const } : {}),
+    ...(ctx.ownerName !== undefined ? { ownerName: ctx.ownerName } : {}),
+    ...(ctx.scopeKey !== undefined ? { scopeKey: ctx.scopeKey } : {}),
+    members: ctx.members,
+    locals: ctx.locals,
+  });
+  const recordTarget = (
+    target: Expression,
+    value: Expression,
+    asAddress: boolean,
+    ctx: CollectContext,
+  ): void => {
+    if (target.kind !== "VariableExpression") return;
+    const steps = expressionSteps(target);
+    const root = target.name.toUpperCase();
+    if (steps.length === 0) {
+      if (ctx.locals.has(root)) {
+        if (ctx.scopeKey !== undefined) {
+          add(
+            data.locals,
+            `${ctx.scopeKey}:${root}`,
+            pendingOf(value, asAddress, ctx),
+          );
+        }
+        return;
+      }
+      if (ctx.members.has(root) && ctx.ownerName !== undefined) {
+        const owner = declaringFb(ctx.ownerName, root);
+        if (owner !== undefined) {
+          add(
+            data.members,
+            `${owner.toUpperCase()}.${root}`,
+            pendingOf(value, asAddress, ctx),
+          );
+        }
+        return;
+      }
+      add(data.globals, root, pendingOf(value, asAddress, ctx));
+      return;
+    }
+    let index = 0;
+    if (
+      (root === "THIS" || root === "SUPER") &&
+      steps[0]?.kind === "dereference"
+    ) {
+      index = 1;
+    }
+    const rest = steps.slice(index);
+    const segments = rest.map((step) =>
+      step.kind === "field"
+        ? step.name.toUpperCase()
+        : step.kind === "subscript"
+          ? "[..]"
+          : "^",
+    );
+    if (segments.length === 0) return;
+    const pending = pendingOf(value, asAddress, ctx);
+    if ((root === "THIS" || root === "SUPER") && ctx.ownerName !== undefined) {
+      add(
+        data.paths,
+        `THIS:${ctx.ownerName.toUpperCase()}:${segments.join(".")}`,
+        pending,
+      );
+      return;
+    }
+    if (ctx.locals.has(root)) {
+      if (ctx.scopeKey !== undefined) {
+        add(
+          data.locals,
+          `${ctx.scopeKey}:${[root, ...segments].join(".")}`,
+          pending,
+        );
+      }
+      return;
+    }
+    if (ctx.members.has(root) && ctx.ownerName !== undefined) {
+      add(
+        data.paths,
+        `THIS:${ctx.ownerName.toUpperCase()}:${[root, ...segments].join(".")}`,
+        pending,
+      );
+      return;
+    }
+    add(data.paths, `PATH:${[root, ...segments].join(".")}`, pending);
+  };
+  const collectBody = (
+    body: readonly Statement[],
+    ctx: CollectContext,
+  ): void => {
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          const assignment = node as Extract<
+            Statement,
+            { kind: "AssignmentStatement" }
+          >;
+          recordTarget(assignment.target, assignment.value, false, ctx);
+        } else if (node.kind === "RefAssignStatement") {
+          const assignment = node as Extract<
+            Statement,
+            { kind: "RefAssignStatement" }
+          >;
+          recordTarget(assignment.target, assignment.source, true, ctx);
+        }
+      });
+    }
+  };
+  const collectScope = (
+    blocks: readonly VarBlock[],
+    body: readonly Statement[],
+    ownerName: string | undefined,
+    members: ReadonlySet<string>,
+    scopeKey: string,
+  ): void => {
+    const locals = namesAndTypes(blocks);
+    const ctx: CollectContext = {
+      ...(ownerName !== undefined ? { ownerName } : {}),
+      scopeKey,
+      members,
+      locals,
+    };
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        if (decl.initialValue === undefined) continue;
+        for (const name of decl.names) {
+          add(
+            data.locals,
+            `${scopeKey}:${name.toUpperCase()}`,
+            pendingOf(decl.initialValue, false, ctx),
+          );
+        }
+      }
+    }
+    collectBody(body, ctx);
+  };
+  // Globals and their declaration initializers
+  for (const block of ast.globalVarBlocks) {
+    for (const decl of block.declarations) {
+      if (decl.initialValue === undefined) continue;
+      for (const name of decl.names) {
+        add(
+          data.globals,
+          name.toUpperCase(),
+          pendingOf(decl.initialValue, false, {
+            members: new Set(),
+            locals: new Map(),
+          }),
+        );
+      }
+    }
+  }
+  for (const fb of ast.functionBlocks) {
+    const members = chainNames(fb.name);
+    collectScope([], fb.body, fb.name, members, `FB:${fb.name.toUpperCase()}`);
+    for (const method of fb.methods) {
+      collectScope(
+        method.varBlocks,
+        method.body,
+        fb.name,
+        members,
+        `METHOD:${fb.name.toUpperCase()}:${method.name.toUpperCase()}`,
+      );
+    }
+    for (const prop of fb.properties) {
+      if (prop.getter !== undefined && prop.getter.length > 0) {
+        collectScope(
+          prop.getterVarBlocks ?? [],
+          prop.getter,
+          fb.name,
+          members,
+          `GET:${fb.name.toUpperCase()}:${prop.name.toUpperCase()}`,
+        );
+      }
+      if (prop.setter !== undefined && prop.setter.length > 0) {
+        collectScope(
+          prop.setterVarBlocks ?? [],
+          prop.setter,
+          fb.name,
+          members,
+          `SET:${fb.name.toUpperCase()}:${prop.name.toUpperCase()}`,
+        );
+      }
+    }
+    for (const action of fb.actions) {
+      collectScope(
+        [],
+        action.body,
+        fb.name,
+        members,
+        `ACTION:${fb.name.toUpperCase()}:${action.name.toUpperCase()}`,
+      );
+    }
+  }
+  for (const prog of ast.programs) {
+    const progLocals = namesAndTypes(prog.varBlocks);
+    collectScope(
+      prog.varBlocks,
+      prog.body,
+      undefined,
+      new Set(),
+      `PROG:${prog.name.toUpperCase()}`,
+    );
+    for (const method of prog.methods) {
+      const locals = new Map(progLocals);
+      for (const [name, type] of namesAndTypes(method.varBlocks)) {
+        locals.set(name, type);
+      }
+      const scopeKey = `PROGMETHOD:${prog.name.toUpperCase()}:${method.name.toUpperCase()}`;
+      const ctx: CollectContext = {
+        scopeKey,
+        members: new Set(),
+        locals,
+      };
+      for (const block of method.varBlocks) {
+        for (const decl of block.declarations) {
+          if (decl.initialValue === undefined) continue;
+          for (const name of decl.names) {
+            add(
+              data.locals,
+              `${scopeKey}:${name.toUpperCase()}`,
+              pendingOf(decl.initialValue, false, ctx),
+            );
+          }
+        }
+      }
+      collectBody(method.body, ctx);
+    }
+    for (const action of prog.actions) {
+      collectScope(
+        prog.varBlocks,
+        action.body,
+        undefined,
+        new Set(),
+        `PROGACTION:${prog.name.toUpperCase()}:${action.name.toUpperCase()}`,
+      );
+    }
+  }
+  for (const fn of ast.functions) {
+    collectScope(
+      fn.varBlocks,
+      fn.body,
+      undefined,
+      new Set(),
+      `FN:${fn.name.toUpperCase()}`,
+    );
+  }
+  if (testFile !== undefined) {
+    const setupBlocks = testFile.setup?.varBlocks ?? [];
+    const setupLocals = namesAndTypes(setupBlocks);
+    const collectTestScope = (
+      blocks: readonly VarBlock[],
+      body: readonly TestStatement[],
+      locals: ReadonlyMap<string, TypeReference>,
+      scopeKey: string,
+    ): void => {
+      const ctx: CollectContext = {
+        scopeKey,
+        members: new Set(),
+        locals,
+      };
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          if (decl.initialValue === undefined) continue;
+          for (const name of decl.names) {
+            add(
+              data.locals,
+              `${scopeKey}:${name.toUpperCase()}`,
+              pendingOf(decl.initialValue, false, ctx),
+            );
+          }
+        }
+      }
+      collectBody(body as unknown as Statement[], ctx);
+    };
+    const setupKey = "SETUP";
+    collectTestScope(
+      setupBlocks,
+      testFile.setup?.body ?? [],
+      setupLocals,
+      setupKey,
+    );
+    collectTestScope(
+      [],
+      testFile.teardown?.body ?? [],
+      setupLocals,
+      "TEARDOWN",
+    );
+    testFile.testCases.forEach((testCase, index) => {
+      const locals = new Map(setupLocals);
+      for (const [name, type] of namesAndTypes(testCase.varBlocks)) {
+        locals.set(name, type);
+      }
+      collectTestScope(
+        testCase.varBlocks,
+        testCase.body,
+        locals,
+        `TEST:${index}`,
+      );
+    });
+    let byTest = testGetterPointsCache.get(ast);
+    if (byTest === undefined) {
+      byTest = new WeakMap<TestFile, GetterPointsData>();
+      testGetterPointsCache.set(ast, byTest);
+    }
+    byTest.set(testFile, data);
+  } else {
+    getterPointsCache.set(ast, data);
+  }
+  return data;
+}
+
 /**
  * Walk the access path of `expr` (see constantMemberAt), recording the
  * first constant it passes (its root, or a member) unless a dereference
@@ -765,6 +1215,8 @@ function walkConstantPath(
     ownInstance?: boolean;
     /** The block whose getter is being read: its own scope is reachable too. */
     getterOwner?: string;
+    /** The compilation unit, for getter pointer points-to. */
+    ast?: CompilationUnit;
   } = {},
 ): WalkedPath | undefined {
   if ((context.depth ?? 0) > 32) return undefined;
@@ -841,6 +1293,681 @@ function walkConstantPath(
   let at: PathContainer;
   let path: string;
   let constant: WalkedPath["constant"];
+  let objectInit: ObjectInit = { known: true };
+  let walkedType: TypeReference | undefined;
+  // Points-to for a property getter's returned pointer/reference: whether it
+  // may point inside the constant being walked (unknown counts as inside).
+  const points =
+    context.ast === undefined
+      ? undefined
+      : getterPointsData(context.ast, tables.getterTestFile);
+  type InsideResult = "inside" | "outside" | "unknown";
+  interface ResolveContext {
+    owner?: FunctionBlockSymbol;
+    members: ReadonlySet<string>;
+    locals: ReadonlyMap<string, TypeReference>;
+    scopeKey?: string;
+    receiverInit?: ObjectInit;
+    thisIsReceiver: boolean;
+    seen: Set<string>;
+  }
+  type TargetState =
+    | {
+        kind: "receiver";
+        inside: boolean;
+        type: TypeReference;
+        init: ObjectInit;
+        path: string[];
+        rootOwner?: FunctionBlockSymbol;
+      }
+    | {
+        kind: "global";
+        path: string[];
+        type?: TypeReference;
+        init: ObjectInit;
+      }
+    | { kind: "local" }
+    | { kind: "unknown" };
+  const mergeResults = (results: readonly InsideResult[]): InsideResult =>
+    results.includes("inside")
+      ? "inside"
+      : results.includes("unknown")
+        ? "unknown"
+        : results.length === 0
+          ? "unknown"
+          : "outside";
+  const emptyMembers: ReadonlySet<string> = new Set<string>();
+  const emptyLocals: ReadonlyMap<string, TypeReference> = new Map();
+  const namesAndTypes = (
+    blocks: readonly VarBlock[],
+  ): Map<string, TypeReference> => {
+    const names = new Map<string, TypeReference>();
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          names.set(name.toUpperCase(), decl.type);
+        }
+      }
+    }
+    return names;
+  };
+  const objectInitOf = (
+    expr: Expression | undefined,
+    owner: FunctionBlockSymbol | undefined,
+    thisIsReceiver: boolean,
+  ): ObjectInit =>
+    expr === undefined
+      ? { known: true }
+      : {
+          known: true,
+          value: {
+            expr,
+            ...(owner !== undefined ? { owner } : {}),
+            thisIsReceiver,
+          },
+        };
+  const initFieldOf = (init: ObjectInit, name: string): ObjectInit => {
+    if (!init.known) return { known: false };
+    if (init.value === undefined) return { known: true };
+    const e = withoutParens(init.value.expr);
+    if (e?.kind !== "StructInitializerExpression") return { known: false };
+    const upper = name.toUpperCase();
+    const element = e.elements.find((el) => el.name.toUpperCase() === upper);
+    if (element === undefined) return { known: true };
+    return { known: true, value: { ...init.value, expr: element.value } };
+  };
+  const arrayLowerBound = (type: TypeReference | undefined): number => {
+    if (type === undefined) return 0;
+    if (type.arrayDimensions !== undefined && type.arrayDimensions.length > 0) {
+      return type.arrayDimensions[0]!.start;
+    }
+    const def = tables.lookupType(type.name)?.declaration?.definition;
+    if (def?.kind !== "ArrayDefinition" || def.dimensions.length === 0) {
+      return 0;
+    }
+    const start = def.dimensions[0]!.start;
+    if (
+      start?.kind === "LiteralExpression" &&
+      start.literalType === "INT" &&
+      typeof start.value === "number"
+    ) {
+      return start.value;
+    }
+    return 0;
+  };
+  const initElementOf = (
+    init: ObjectInit,
+    indices: readonly Expression[],
+    arrayType: TypeReference | undefined,
+  ): ObjectInit => {
+    if (!init.known) return { known: false };
+    if (init.value === undefined) return { known: true };
+    const e = withoutParens(init.value.expr);
+    if (e?.kind !== "ArrayLiteralExpression") return { known: false };
+    if (indices.length !== 1) return { known: false };
+    const index = withoutParens(indices[0]);
+    if (
+      index?.kind !== "LiteralExpression" ||
+      index.literalType !== "INT" ||
+      typeof index.value !== "number"
+    ) {
+      return { known: false };
+    }
+    const offset = index.value - arrayLowerBound(arrayType);
+    if (e.fill === true && e.elements[0] !== undefined) {
+      return { known: true, value: { ...init.value, expr: e.elements[0] } };
+    }
+    const element =
+      offset >= 0 && offset < e.elements.length
+        ? e.elements[offset]
+        : e.fillRest;
+    if (element === undefined) return { known: true };
+    return { known: true, value: { ...init.value, expr: element } };
+  };
+  const fbMembersOf = (fb: FunctionBlockSymbol): Set<string> => {
+    const names = new Set<string>();
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = fb;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      for (const block of current.declaration.varBlocks) {
+        for (const decl of block.declarations) {
+          for (const name of decl.names) names.add(name.toUpperCase());
+        }
+      }
+      current = tables.lookupFunctionBlockBase(current);
+    }
+    return names;
+  };
+  const memberOwner = (
+    fb: FunctionBlockSymbol,
+    name: string,
+  ): FunctionBlockSymbol | undefined => {
+    const upper = name.toUpperCase();
+    const seen = new Set<FunctionBlockSymbol>();
+    let current: FunctionBlockSymbol | undefined = fb;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      for (const block of current.declaration.varBlocks) {
+        for (const decl of block.declarations) {
+          if (decl.names.some((n) => n.toUpperCase() === upper)) {
+            return current;
+          }
+        }
+      }
+      current = tables.lookupFunctionBlockBase(current);
+    }
+    return undefined;
+  };
+  const getterScopeOf = (
+    owner: FunctionBlockSymbol,
+    property: PropertyDeclaration,
+  ): { scopeKey?: string; locals: Map<string, TypeReference> } => {
+    const blocks = [...(property.getterVarBlocks ?? [])];
+    const hasGetter =
+      property.getter !== undefined && property.getter.length > 0;
+    if (!hasGetter && property.getterMethod !== undefined) {
+      const accessor = owner.declaration.methods.find(
+        (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
+      );
+      if (accessor !== undefined) blocks.push(...accessor.varBlocks);
+      return {
+        scopeKey: `METHOD:${owner.name.toUpperCase()}:${property.getterMethod.toUpperCase()}`,
+        locals: namesAndTypes(blocks),
+      };
+    }
+    return {
+      ...(hasGetter
+        ? {
+            scopeKey: `GET:${owner.name.toUpperCase()}:${property.name.toUpperCase()}`,
+          }
+        : {}),
+      locals: namesAndTypes(blocks),
+    };
+  };
+  const globalSymbolOf = (name: string): AnySymbol | undefined =>
+    tables.globalScope.lookupStorage(name) ?? tables.globalScope.lookup(name);
+  const classifyGlobalPath = (targetPath: readonly string[]): InsideResult => {
+    const root = targetPath[0];
+    if (root === undefined) return "unknown";
+    const sym = globalSymbolOf(root);
+    if (
+      sym === undefined ||
+      (sym.kind !== "variable" && sym.kind !== "constant")
+    ) {
+      return "unknown";
+    }
+    if (isConstantSymbol(sym)) return "inside";
+    if (constant === undefined) return "unknown";
+    const parts = (text: string): string[] =>
+      text
+        .replace(/\^/g, "")
+        .split(/[.[\]]+/)
+        .filter((p) => p.length > 0)
+        .map((p) => p.toUpperCase());
+    const constantParts = parts(constant.path);
+    const targetParts = targetPath.map((p) => p.toUpperCase());
+    const prefix = (a: readonly string[], b: readonly string[]): boolean =>
+      a.length <= b.length && a.every((v, i) => v === b[i]);
+    if (
+      constantParts.length > 0 &&
+      (prefix(constantParts, targetParts) || prefix(targetParts, constantParts))
+    ) {
+      return "inside";
+    }
+    return "outside";
+  };
+  const classifyState = (state: TargetState): InsideResult => {
+    if (state.kind === "receiver") {
+      return state.inside ? "inside" : "unknown";
+    }
+    if (state.kind === "global") return classifyGlobalPath(state.path);
+    if (state.kind === "local") return "unknown";
+    return "unknown";
+  };
+  const pendingContext = (
+    pending: PendingTarget,
+    seen: Set<string>,
+  ): ResolveContext => {
+    const owner =
+      pending.ownerName === undefined
+        ? undefined
+        : tables.lookupFunctionBlock(pending.ownerName);
+    return {
+      ...(owner !== undefined ? { owner } : {}),
+      members: pending.members,
+      locals: pending.locals,
+      ...(pending.scopeKey !== undefined ? { scopeKey: pending.scopeKey } : {}),
+      thisIsReceiver: false,
+      seen,
+    };
+  };
+  const initContext = (init: InitValue, seen: Set<string>): ResolveContext => ({
+    ...(init.owner !== undefined ? { owner: init.owner } : {}),
+    members: init.owner !== undefined ? fbMembersOf(init.owner) : emptyMembers,
+    locals: emptyLocals,
+    thisIsReceiver: init.thisIsReceiver,
+    seen,
+  });
+  const classifyValue = (
+    value: Expression,
+    ctx: ResolveContext,
+  ): InsideResult => {
+    if (points === undefined) return "unknown";
+    const e = withoutParens(value);
+    if (e === undefined) return "unknown";
+    if (e.kind === "RefExpression") {
+      return classifyPlace(e.operand, ctx);
+    }
+    if (e.kind === "FunctionCallExpression") {
+      const name = e.functionName.toUpperCase();
+      if (
+        (name === "ADR" || name === "REF" || name === "REF_LINK") &&
+        e.arguments.length === 1
+      ) {
+        return classifyPlace(e.arguments[0]!.value, ctx);
+      }
+      return "unknown";
+    }
+    if (e.kind === "VariableExpression") {
+      return classifyVariable(e, ctx, false);
+    }
+    if (e.kind === "LiteralExpression") return "outside";
+    return "unknown";
+  };
+  const classifyPlace = (
+    value: Expression,
+    ctx: ResolveContext,
+  ): InsideResult => {
+    if (points === undefined) return "unknown";
+    const e = withoutParens(value);
+    if (e === undefined) return "unknown";
+    if (e.kind === "VariableExpression") {
+      return classifyVariable(e, ctx, true);
+    }
+    return "unknown";
+  };
+  const classifyPending = (
+    map: Map<string, PendingTarget[]>,
+    key: string,
+    seen: Set<string>,
+    kind: "G" | "M" | "P" | "L",
+  ): InsideResult => {
+    const entries = map.get(key);
+    if (entries === undefined || entries.length === 0) return "unknown";
+    const guard = `${kind}:${key}`;
+    if (seen.has(guard)) return "unknown";
+    seen.add(guard);
+    try {
+      return mergeResults(
+        entries.map((pending) => {
+          const ctx = pendingContext(pending, seen);
+          if (pending.asAddress === true) {
+            return pointerOperandOf(pending.value) !== undefined
+              ? classifyValue(pending.value, ctx)
+              : classifyPlace(pending.value, ctx);
+          }
+          return classifyValue(pending.value, ctx);
+        }),
+      );
+    } finally {
+      seen.delete(guard);
+    }
+  };
+  const classifyMemberPointer = (
+    state: TargetState,
+    ownerFB: FunctionBlockSymbol | undefined,
+    fieldName: string,
+    decl: VarDeclaration,
+    ctx: ResolveContext,
+  ): InsideResult => {
+    if (state.kind !== "receiver" && state.kind !== "global") {
+      return "unknown";
+    }
+    const results: InsideResult[] = [];
+    const fieldInit = initFieldOf(state.init, fieldName);
+    if (!fieldInit.known) {
+      results.push("unknown");
+    } else if (fieldInit.value !== undefined) {
+      results.push(
+        classifyValue(
+          fieldInit.value.expr,
+          initContext(fieldInit.value, ctx.seen),
+        ),
+      );
+    } else if (decl.initialValue !== undefined) {
+      const owner = ownerFB ?? ctx.owner;
+      const init: InitValue = {
+        expr: decl.initialValue,
+        ...(owner !== undefined ? { owner } : {}),
+        thisIsReceiver:
+          state.kind === "receiver"
+            ? state.inside
+            : classifyGlobalPath(state.path) === "inside",
+      };
+      results.push(
+        classifyValue(decl.initialValue, initContext(init, ctx.seen)),
+      );
+    }
+    const ownerType =
+      ownerFB ??
+      (state.type?.name === undefined
+        ? undefined
+        : tables.lookupFunctionBlock(state.type.name));
+    const declaring =
+      ownerType === undefined ? undefined : memberOwner(ownerType, fieldName);
+    if (points !== undefined) {
+      const addPending = (
+        map: Map<string, PendingTarget[]>,
+        key: string,
+        kind: "M" | "P",
+      ): void => {
+        if ((map.get(key)?.length ?? 0) > 0) {
+          results.push(classifyPending(map, key, ctx.seen, kind));
+        }
+      };
+      if (declaring !== undefined) {
+        addPending(
+          points.members,
+          `${declaring.name.toUpperCase()}.${fieldName.toUpperCase()}`,
+          "M",
+        );
+      }
+      const upperField = fieldName.toUpperCase();
+      if (state.kind === "global") {
+        addPending(
+          points.paths,
+          `PATH:${[...state.path, upperField].join(".")}`,
+          "P",
+        );
+      } else {
+        const rootOwner = state.rootOwner ?? ctx.owner;
+        const seenOwners = new Set<FunctionBlockSymbol>();
+        let owner: FunctionBlockSymbol | undefined = rootOwner;
+        const segments = [...state.path, upperField].join(".");
+        while (owner !== undefined && !seenOwners.has(owner)) {
+          seenOwners.add(owner);
+          addPending(
+            points.paths,
+            `THIS:${owner.name.toUpperCase()}:${segments}`,
+            "P",
+          );
+          owner = tables.lookupFunctionBlockBase(owner);
+        }
+      }
+    }
+    return mergeResults(results);
+  };
+  const classifyVariable = (
+    e: VariableExpression,
+    ctx: ResolveContext,
+    placeMode: boolean,
+  ): InsideResult => {
+    if (points === undefined) return "unknown";
+    const root = e.name.toUpperCase();
+    let steps: readonly AccessStep[] = expressionSteps(e);
+    if (ctx.locals.has(root)) {
+      if (steps.length > 0) return "unknown";
+      const type = ctx.locals.get(root);
+      const refKind =
+        type === undefined ? "none" : referenceKindOf(type, tables);
+      if (placeMode) {
+        if (refKind === "reference_to" && ctx.scopeKey !== undefined) {
+          return classifyPending(
+            points.locals,
+            `${ctx.scopeKey}:${root}`,
+            ctx.seen,
+            "L",
+          );
+        }
+        return "outside";
+      }
+      if (ctx.scopeKey !== undefined) {
+        const local = classifyPending(
+          points.locals,
+          `${ctx.scopeKey}:${root}`,
+          ctx.seen,
+          "L",
+        );
+        if (local !== "unknown") return local;
+      }
+      return "unknown";
+    }
+    let state: TargetState;
+    if (root === "THIS" || root === "SUPER") {
+      if (ctx.owner === undefined) return "unknown";
+      const ownerSym =
+        root === "THIS" ? ctx.owner : tables.lookupFunctionBlockBase(ctx.owner);
+      if (ownerSym === undefined) return "unknown";
+      state = {
+        kind: "receiver",
+        inside: ctx.thisIsReceiver,
+        type: {
+          kind: "TypeReference",
+          sourceSpan: e.sourceSpan,
+          name: ownerSym.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        init: ctx.receiverInit ?? { known: true },
+        path: [],
+        rootOwner: ctx.owner,
+      };
+      if (steps[0]?.kind === "dereference") steps = steps.slice(1);
+    } else if (ctx.members.has(root) && ctx.owner !== undefined) {
+      state = {
+        kind: "receiver",
+        inside: ctx.thisIsReceiver,
+        type: {
+          kind: "TypeReference",
+          sourceSpan: e.sourceSpan,
+          name: ctx.owner.name,
+          isReference: false,
+          referenceKind: "none",
+        },
+        init: ctx.receiverInit ?? { known: true },
+        path: [],
+        rootOwner: ctx.owner,
+      };
+      steps = [{ kind: "field", name: root }, ...steps];
+    } else {
+      const sym = globalSymbolOf(e.name);
+      if (
+        sym === undefined ||
+        (sym.kind !== "variable" && sym.kind !== "constant")
+      ) {
+        return "unknown";
+      }
+      const declared = sym.declaration as VarDeclaration | undefined;
+      if (declared === undefined) return "unknown";
+      if (!placeMode && referenceKindOf(declared.type, tables) !== "none") {
+        return classifyPending(points.globals, root, ctx.seen, "G");
+      }
+      state = {
+        kind: "global",
+        path: [root],
+        type: declared.type,
+        init: objectInitOf(declared.initialValue, undefined, false),
+      };
+    }
+    for (const [index, step] of steps.entries()) {
+      const last = index === steps.length - 1;
+      if (step.kind === "field") {
+        const container = containerOf(state.type);
+        const ownerFB =
+          container.scope === undefined
+            ? undefined
+            : tables.fbSymbolOfScope(container.scope);
+        let decl: VarDeclaration | undefined;
+        if (container.fields !== undefined) {
+          const upperField = step.name.toUpperCase();
+          decl = container.fields.find((f) =>
+            f.names.some((n) => n.toUpperCase() === upperField),
+          );
+        } else if (container.scope !== undefined) {
+          const member = container.scope.lookupMember(step.name);
+          decl =
+            member === undefined
+              ? undefined
+              : (member.declaration as VarDeclaration | undefined);
+        }
+        if (decl === undefined) {
+          if (ownerFB !== undefined) {
+            const foundProp = tables.propertyInChain(ownerFB, step.name);
+            if (foundProp !== undefined) {
+              const values = propertyGetterValue(
+                foundProp.property,
+                foundProp.owner,
+                tables,
+                ownerFB,
+              );
+              if (values.length === 0) return "unknown";
+              const receiverInside =
+                state.kind === "receiver"
+                  ? state.inside
+                  : classifyGlobalPath(state.path) !== "outside";
+              const scope = getterScopeOf(foundProp.owner, foundProp.property);
+              const pctx: ResolveContext = {
+                owner: ownerFB,
+                members: fbMembersOf(ownerFB),
+                locals: scope.locals,
+                ...(scope.scopeKey !== undefined
+                  ? { scopeKey: scope.scopeKey }
+                  : {}),
+                receiverInit: state.init,
+                thisIsReceiver: receiverInside,
+                seen: ctx.seen,
+              };
+              const result = mergeResults(
+                values.map((value) => classifyValue(value, pctx)),
+              );
+              return last ? result : mergeResults([result, "unknown"]);
+            }
+          }
+          return "unknown";
+        }
+        const parentInside =
+          state.kind === "receiver"
+            ? state.inside
+            : state.kind === "global"
+              ? classifyGlobalPath(state.path) === "inside"
+              : false;
+        const parentInit = state.init;
+        const childInit = (
+          name: string,
+          fieldDecl: VarDeclaration,
+        ): ObjectInit => {
+          const override = initFieldOf(parentInit, name);
+          if (!override.known) return { known: false };
+          if (override.value !== undefined) return override;
+          return objectInitOf(fieldDecl.initialValue, ownerFB, parentInside);
+        };
+        const fieldRef = referenceKindOf(decl.type, tables);
+        if (fieldRef !== "none") {
+          if (placeMode && last) {
+            if (state.kind === "global") {
+              state = {
+                ...state,
+                path: [...state.path, step.name.toUpperCase()],
+                type: decl.type,
+                init: childInit(step.name, decl),
+              };
+            } else if (state.kind === "receiver") {
+              state = {
+                ...state,
+                type: decl.type,
+                init: childInit(step.name, decl),
+                path: [...state.path, step.name.toUpperCase()],
+              };
+            } else {
+              return "unknown";
+            }
+            continue;
+          }
+          const result = classifyMemberPointer(
+            state,
+            ownerFB,
+            step.name,
+            decl,
+            ctx,
+          );
+          if (!last) return mergeResults([result, "unknown"]);
+          return result;
+        }
+        if (state.kind === "global") {
+          state = {
+            ...state,
+            path: [...state.path, step.name.toUpperCase()],
+            type: decl.type,
+            init: childInit(step.name, decl),
+          };
+        } else if (state.kind === "receiver") {
+          state = {
+            ...state,
+            type: decl.type,
+            init: childInit(step.name, decl),
+            path: [...state.path, step.name.toUpperCase()],
+          };
+        } else {
+          return "unknown";
+        }
+        continue;
+      }
+      if (step.kind === "subscript") {
+        const container = containerOf(state.type);
+        if (container.element === undefined) return "unknown";
+        const elementInit = initElementOf(state.init, step.indices, state.type);
+        state =
+          state.kind === "receiver"
+            ? {
+                ...state,
+                type: container.element,
+                init: elementInit,
+                path: [...state.path, "[..]"],
+              }
+            : {
+                ...state,
+                path: [...state.path, "[..]"],
+                type: container.element,
+                init: elementInit,
+              };
+        continue;
+      }
+      if (state.kind === "global") {
+        if (
+          state.path.length === 1 &&
+          state.type !== undefined &&
+          referenceKindOf(state.type, tables) !== "none"
+        ) {
+          return classifyPending(points.globals, state.path[0]!, ctx.seen, "G");
+        }
+        return "unknown";
+      }
+      if (state.kind === "receiver") {
+        return state.inside ? "inside" : "unknown";
+      }
+      return "unknown";
+    }
+    if (
+      !placeMode &&
+      state.kind === "receiver" &&
+      referenceKindOf(state.type, tables) !== "none" &&
+      steps.length === 0
+    ) {
+      return "unknown";
+    }
+    if (
+      !placeMode &&
+      state.kind === "global" &&
+      state.type !== undefined &&
+      referenceKindOf(state.type, tables) !== "none" &&
+      steps.length > 0
+    ) {
+      return "unknown";
+    }
+    return classifyState(state);
+  };
+
   let reference = false;
   // The own instance, where a VAR_INPUT CONSTANT is constant too
   let ownInstance = false;
@@ -855,6 +1982,7 @@ function walkConstantPath(
     if (root === undefined) return undefined;
     at = { scope: upper === "THIS" ? root : root.baseScope };
     path = `${upper}^`;
+    objectInit = { known: true };
     ownInstance = context.ownInstance ?? true;
     if (steps[0]?.kind === "dereference") steps = steps.slice(1);
   } else {
@@ -862,10 +1990,17 @@ function walkConstantPath(
     if (sym?.kind === "program") {
       at = { scope: tables.getProgramScope(sym.name) };
       path = sym.declaration.name;
+      objectInit = { known: true };
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       const declared = (sym.declaration as VarDeclaration | undefined)?.type;
       at = containerOf(declared);
+      walkedType = declared;
       path = spelledName(sym, e.name);
+      objectInit = objectInitOf(
+        (sym.declaration as VarDeclaration | undefined)?.initialValue,
+        undefined,
+        false,
+      );
       // A constant REFERENCE TO is the reference: what it refers to is not
       reference =
         declared?.referenceKind === "reference_to" && !e.isDereference;
@@ -877,9 +2012,12 @@ function walkConstantPath(
         constant = { path, member: sym, root: true };
       }
       if (e.isDereference && e.accessChain === undefined) {
-        at = at.pointee === undefined ? {} : containerOf(at.pointee);
+        const pointee = at.pointee;
+        at = pointee === undefined ? {} : containerOf(pointee);
+        walkedType = pointee;
         path += "^";
         constant = undefined;
+        objectInit = { known: false };
       }
     } else {
       return undefined;
@@ -892,15 +2030,22 @@ function walkConstantPath(
       // A dereference leaves the constant (`THIS^.kp^`)
       constant = undefined;
       if (at.pointee === undefined) return { path, end: {}, constant };
-      at = containerOf(at.pointee);
+      const pointee = at.pointee;
+      at = containerOf(pointee);
+      walkedType = pointee;
       path += "^";
+      objectInit = { known: false };
       ownInstance = false;
       viaPointer = true;
       continue;
     }
     if (step.kind === "subscript") {
-      at = at.element === undefined ? {} : containerOf(at.element);
+      const elementType = at.element;
+      const elementInit = initElementOf(objectInit, step.indices, walkedType);
+      at = elementType === undefined ? {} : containerOf(elementType);
+      walkedType = elementType;
       path += "[..]";
+      objectInit = elementInit;
       ownInstance = false;
       viaPointer = false;
       continue;
@@ -911,6 +2056,13 @@ function walkConstantPath(
         f.names.some((n) => n.toUpperCase() === upperField),
       );
       if (field === undefined) return { path, end: {}, constant };
+      const parentInside = constant !== undefined;
+      const override = initFieldOf(objectInit, step.name);
+      objectInit = !override.known
+        ? { known: false }
+        : override.value !== undefined
+          ? override
+          : objectInitOf(field.initialValue, undefined, parentInside);
       path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
       // A REFERENCE TO field leaves the constant, as a dereference does
       if (field.type.referenceKind === "reference_to") {
@@ -921,6 +2073,7 @@ function walkConstantPath(
       viaPointer =
         field.type.referenceKind === "pointer_to" ||
         field.type.referenceKind === "reference_to";
+      walkedType = field.type;
       at = containerOf(field.type);
       ownInstance = false;
       continue;
@@ -1013,6 +2166,7 @@ function walkConstantPath(
                 ...(options.owner !== undefined
                   ? { getterOwner: options.owner }
                   : {}),
+                ...(context.ast !== undefined ? { ast: context.ast } : {}),
               },
             );
           } finally {
@@ -1217,9 +2371,42 @@ function walkConstantPath(
           }
           return false;
         };
+        /** Whether the getter's pointer values may point inside the constant. */
+        const getterMayPointInside = (receiverInit: ObjectInit): boolean => {
+          if (points === undefined || candidates.length === 0) return true;
+          for (const candidate of candidates) {
+            const chosen =
+              tables.propertyInChain(candidate, step.name, false) ?? found;
+            const values = propertyGetterValue(
+              chosen.property,
+              chosen.owner,
+              tables,
+              candidate,
+            );
+            if (values.length === 0) return true;
+            const scope = getterScopeOf(chosen.owner, chosen.property);
+            const ctx: ResolveContext = {
+              owner: candidate,
+              members: fbMembersOf(candidate),
+              locals: scope.locals,
+              ...(scope.scopeKey !== undefined
+                ? { scopeKey: scope.scopeKey }
+                : {}),
+              receiverInit,
+              thisIsReceiver: true,
+              seen: new Set<string>(),
+            };
+            for (const value of values) {
+              if (classifyValue(value, ctx) !== "outside") return true;
+            }
+          }
+          return false;
+        };
+        const externalGetter =
+          constant !== undefined && !getterMayPointInside(objectInit);
         /** The constant the property read, unless the path then leaves it. */
         const receiverConstant =
-          constant === undefined || pathLeaves()
+          constant === undefined || externalGetter || pathLeaves()
             ? undefined
             : { ...constant, root: false };
         if (declaredWalk !== undefined) {
@@ -1315,6 +2502,19 @@ function walkConstantPath(
       member.isInput === true &&
       !ownInstance &&
       tables.isFBScope(container!);
+    const memberParentInside = constant !== undefined;
+    const memberOverride = initFieldOf(objectInit, step.name);
+    objectInit = !memberOverride.known
+      ? { known: false }
+      : memberOverride.value !== undefined
+        ? memberOverride
+        : objectInitOf(
+            (member.declaration as VarDeclaration | undefined)?.initialValue,
+            container === undefined
+              ? undefined
+              : tables.fbSymbolOfScope(container),
+            memberParentInside,
+          );
     path += `.${spelled}`;
     const declared = (member.declaration as VarDeclaration | undefined)?.type;
     // A VAR_IN_OUT is bound to the caller's storage: it leaves the constant
@@ -1336,6 +2536,7 @@ function walkConstantPath(
       declared?.referenceKind === "pointer_to" ||
       declared?.referenceKind === "reference_to" ||
       inOut;
+    walkedType = declared;
     at = containerOf(declared);
     ownInstance = false;
   }
@@ -1349,8 +2550,9 @@ export function constantMemberPath(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
+  ast?: CompilationUnit,
 ): string | undefined {
-  return constantMemberAt(expr, scope, tables, ownFb, internals)?.path;
+  return constantMemberAt(expr, scope, tables, ownFb, internals, ast)?.path;
 }
 
 /** The constant a write to `expr` would change, root or member; undefined where a dereference, VAR_IN_OUT or REFERENCE TO leaves it. */
@@ -1360,6 +2562,7 @@ export function constantWriteTarget(
   tables: SymbolTables,
   ownFb: string | undefined,
   internals = false,
+  ast?: CompilationUnit,
 ): { path: string; root: boolean } | undefined {
   const walked = walkConstantPath(
     expr,
@@ -1370,6 +2573,7 @@ export function constantWriteTarget(
     false,
     {
       followPublic: true,
+      ...(ast !== undefined ? { ast } : {}),
     },
   );
   const constant = walked?.constant;
@@ -1692,6 +2896,9 @@ export class SymbolTables {
 
   /** The resolved library archives, for a `--test` file's analysis. */
   resolvedLibraries: readonly StlibArchive[] = [];
+
+  /** The test file whose bodies the current analysis adds to getter points-to. */
+  getterTestFile: TestFile | undefined;
 
   /** Map of function names to their local scopes */
   private functionScopes: Map<string, Scope> = new Map();

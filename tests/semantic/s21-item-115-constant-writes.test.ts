@@ -1046,8 +1046,7 @@ END_PROGRAM`,
         features,
       ),
     ).toEqual([]);
-    // Without a points-to analysis a pointer a getter returns may point into
-    // the constant, so the call and the REF= are refused conservatively
+    // A getter pointer into an external object (points-to) may be used
     expect(
       errors(
         `TYPE S : STRUCT sub : B; END_STRUCT END_TYPE
@@ -1067,9 +1066,7 @@ END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([
-      "Cannot call the CONSTANT function block instance 'GP^.SUB': a call changes its inputs, outputs and state",
-    ]);
+    ).toEqual([]);
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -1091,9 +1088,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([
-      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
-    ]);
+    ).toEqual([]);
     // Another instance's VAR_INPUT CONSTANT is how its input is set
     expect(
       errors(
@@ -1189,7 +1184,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
-    // A reference member may point into the constant: refused conservatively
+    // A getter reference member bound to an external object is followed
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -1213,10 +1208,7 @@ PROGRAM Main VAR d : D; END_VAR d(); d.n(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.KH'",
-      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
-    ]);
+    ).toEqual([]);
   });
 
   it("follows a nested RETURN, a multi-valued property and a PUBLIC constant", () => {
@@ -1282,7 +1274,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.SUB.KF'"]);
-    // A pointer member may point into the constant: refused conservatively
+    // A getter pointer member initialised to an external pointer is followed
     expect(
       errors(
         `TYPE S : STRUCT z : INT; END_STRUCT END_TYPE
@@ -1302,7 +1294,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    ).toEqual([]);
     // A REFERENCE TO property bound to THIS^ returns the own instance
     expect(
       errors(
@@ -1440,14 +1432,15 @@ VAR CONSTANT k : B := (v := 7); END_VAR
 METHOD m THIS^.k.PB^.v := 3; END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`;
+    for (const getter of ["PB := gp;", "PB := THIS^.other.PK;"]) {
+      expect(errors(OUTSIDE(getter), [], features)).toEqual([]);
+    }
     for (const getter of [
-      "PB := gp;",
       "PB := THIS^.p;",
       "PB := THIS^.p^;",
       "PB := THIS^.s.p;",
       "PB := THIS^.pa[0];",
       "PB := THIS^.alias;",
-      "PB := THIS^.other.PK;",
     ]) {
       expect(errors(OUTSIDE(getter), [], features)).toEqual([
         "Cannot assign to CONSTANT variable 'THIS^.K'",

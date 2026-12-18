@@ -4352,6 +4352,7 @@ export class SemanticAnalyzer {
   private validateConstantAssignments(ast: CompilationUnit): void {
     this.constantCheckTypes = ast.types;
     this.constantCheckInternals = false;
+    this.constantAst = ast;
     this.forEachPouBody(ast, (body, scope, ctx) => {
       // The result of a METHOD or PROPERTY is no global of the same name
       const results = [ctx.methodName, ctx.propertyName].flatMap((n) =>
@@ -4371,6 +4372,8 @@ export class SemanticAnalyzer {
   private constantCheckTypes: readonly TypeDeclaration[] = [];
   /** The constant checks follow FB members from anywhere (a test file). */
   private constantCheckInternals = false;
+  /** The sources whose getter pointers the constant checks follow. */
+  private constantAst: CompilationUnit | undefined;
 
   /**
    * A call of a FUNCTION_BLOCK instance declared CONSTANT (`kfb(i := 4)`,
@@ -4393,6 +4396,7 @@ export class SemanticAnalyzer {
           this.symbolTables,
           fbName,
           this.constantCheckInternals,
+          this.constantAst,
         );
         if (instance !== undefined) {
           return instance.constant ? instance.path : undefined;
@@ -4576,6 +4580,7 @@ export class SemanticAnalyzer {
             this.symbolTables,
             fbName,
             this.constantCheckInternals,
+            this.constantAst,
           );
           if (info?.root === true) {
             if (constant(target.name)) report(target.name, stmt.sourceSpan);
@@ -4600,6 +4605,7 @@ export class SemanticAnalyzer {
           this.symbolTables,
           fbName,
           this.constantCheckInternals,
+          this.constantAst,
         );
         if (rebound !== undefined) {
           const span = stmt.sourceSpan;
@@ -10050,6 +10056,7 @@ export class SemanticAnalyzer {
         ? { file: testFile.fileName, text: testFile.source }
         : undefined;
     this.symbolTables = sourceSymbolTables;
+    sourceSymbolTables.getterTestFile = testFile;
     const resolvedLibraries =
       libraries ?? sourceSymbolTables.resolvedLibraries ?? [];
     const namespaceErrors = lowerTestFileLibraryNamespaces(
@@ -10161,6 +10168,7 @@ export class SemanticAnalyzer {
     }
 
     this.constantCheckTypes = sourceAst?.types ?? [];
+    this.constantAst = sourceAst;
     // A test file reaches an FB's internals
     this.constantCheckInternals = true;
     // Walk SETUP body
@@ -10398,6 +10406,7 @@ export class SemanticAnalyzer {
       seen.add(key);
       return true;
     });
+    sourceSymbolTables.getterTestFile = undefined;
     return {
       errors,
       warnings: [...this.warnings],
