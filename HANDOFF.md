@@ -16,18 +16,14 @@ This file is the summary; that file is the detail.
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
-  Last full coverage run was item 111 (795 files, 794 passed, 1 skipped, 11,289 tests passed, 1 skipped, exit 0).
-  Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
-  failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
-  updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
-  (user 2026-12-18: run it after item 142 is merged).
+  Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
+  1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
   Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.
-  Full coverage gate after item 142 (first run) found 3 failed files / 7 failed tests; all fixed on
-  `fix/full-gate-failures-142` (local commit `77226113`): nested `Array1D` `iec_fill`/`iec_head_value` init in
-  `src/runtime/include/iec_array.hpp` and stale expectations from items 121/126/127/131/142 plus the `iec_any.hpp`
-  bit comment. Targeted runs of all 13 affected files pass (including `s20-array-element-gaps-e2e` 10/10);
-  lint/format/typecheck/purity pass. The gate rerun was stopped per user 2026-12-18 at 365 files passed, 0 failed;
-  the next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
+  Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed on `fix/full-gate-failures-142`:
+  nested `Array1D` `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from
+  items 121/126/127/131/142, and the `iec_any.hpp` bit comment. Targeted runs of all 13 affected files pass (including
+  `s20-array-element-gaps-e2e` 10/10); lint/format/typecheck/purity and the full gate pass. The next full coverage gate
+  runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.**
