@@ -780,6 +780,36 @@ END_PROGRAM
       "2: Cannot assign REF_TO INT to POINTER TO INT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
       "2: Cannot assign REF_TO INT to POINTER TO INT: a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
     ]);
+    expect(
+      errorsOf(`PROGRAM Main
+VAR x : INT; arr : ARRAY[0..1] OF POINTER TO INT; p : POINTER TO INT; END_VAR
+p := -1;
+p := x + 1;
+p := INT_TO_DINT(x);
+arr := [-1, -1];
+arr := [x + 1, x + 1];
+arr := [INT_TO_DINT(x), INT_TO_DINT(x)];
+END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errorsOf(`PROGRAM Main
+VAR x : INT(0..10); p : POINTER TO INT; arr : ARRAY[0..1] OF POINTER TO INT; END_VAR
+p := x;
+arr := [x, x];
+END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; p, q : PA; arr : ARRAY[0..1] OF PA; END_VAR
+p := ADR(a);
+q := p;
+arr := [p, p];
+END_PROGRAM
+`),
+    ).toEqual([]);
   });
 
   it("refuses a non-reference function result as a REF_TO array element", () => {

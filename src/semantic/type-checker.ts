@@ -18945,21 +18945,22 @@ export class TypeChecker {
     const targetShape = this.referenceShapeFromIECType(elementType);
     if (targetShape?.chain[0] !== "pointer_to") return false;
     const inner = unparenthesized(value);
+    const integerBase = (name: string): boolean => {
+      const sub = this.subrangeThroughAliases(name.toUpperCase());
+      const raw = sub !== undefined ? this.subrangeBase(sub) : name;
+      const base = canonicalElementaryName(this.aliasBase(raw)).toUpperCase();
+      return (
+        INTEGER_STORAGE[base] !== undefined ||
+        XWORD_NAMES.includes(base) ||
+        base === "PVOID"
+      );
+    };
     const integerLike = (
       shape: ReferenceShape | undefined,
       expr: Expression,
     ): boolean => {
       if (shape !== undefined && shape.chain.length === 0) {
-        const base = canonicalElementaryName(
-          this.aliasBase(shape.base),
-        ).toUpperCase();
-        if (
-          INTEGER_STORAGE[base] !== undefined ||
-          XWORD_NAMES.includes(base) ||
-          base === "PVOID"
-        ) {
-          return true;
-        }
+        if (integerBase(shape.base)) return true;
       }
       if (
         isUntypedZero(expr) ||
@@ -18967,16 +18968,16 @@ export class TypeChecker {
       ) {
         return true;
       }
-      const type = expr.resolvedType;
+      if (
+        this.integerValueBase(expr, scope) !== undefined ||
+        this.isIntegerValue(expr, scope)
+      ) {
+        return true;
+      }
+      let type = expr.resolvedType;
+      if (type === undefined) type = this.resolveExprType(expr, scope);
       if (type?.typeKind === "elementary") {
-        const base = canonicalElementaryName(
-          this.aliasBase((type as ElementaryType).name),
-        ).toUpperCase();
-        return (
-          INTEGER_STORAGE[base] !== undefined ||
-          XWORD_NAMES.includes(base) ||
-          base === "PVOID"
-        );
+        return integerBase((type as ElementaryType).name);
       }
       return false;
     };
@@ -25282,7 +25283,8 @@ export class TypeChecker {
           ?.definition ?? this.libraryReferenceDefinition(upper);
       if (def?.kind !== "TypeReference") break;
       if (def.arrayDimensions !== undefined) {
-        const inline = this.inlineArrayReferenceShape(def);
+        const inline =
+          this.inlineArrayReferenceShape(def) ?? this.referenceArrayShape(def);
         if (inline === undefined) break;
         return {
           ...shape,
@@ -25614,7 +25616,7 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const t = declaredTarget;
-    if (t.arrayKey !== undefined) {
+    if (t.arrayKey !== undefined && t.chain[0] === "ref_to") {
       this.validateRefToArrayValue(t, value, scope);
       return;
     }
@@ -26067,6 +26069,29 @@ export class TypeChecker {
     if (element === undefined) return undefined;
     const bounds = shape.dims.map((d) => `${d.start}..${d.end}`).join(", ");
     return `ARRAY[${bounds}] OF ${element}`;
+  }
+
+  /**
+   * The reference shape of an inline `POINTER TO ARRAY[...]` /
+   * `REFERENCE TO ARRAY[...]` alias type, or undefined for any other type.
+   */
+  private referenceArrayShape(type: AccessType): ReferenceShape | undefined {
+    const kind = type.referenceKind ?? "none";
+    if (
+      kind === "none" ||
+      type.referenceChain !== undefined ||
+      type.arrayDimensions === undefined ||
+      type.elementTypeName === undefined
+    ) {
+      return undefined;
+    }
+    const display = this.arrayStorageKeyFromType(type);
+    if (display === undefined) return undefined;
+    return {
+      chain: [kind],
+      base: display,
+      arrayKey: this.arrayStorageIdentityFromType(type) ?? display,
+    };
   }
 
   /**
