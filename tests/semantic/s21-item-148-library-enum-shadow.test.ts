@@ -77,6 +77,30 @@ END_PROGRAM`),
     ).toEqual([]);
   });
 
+  it("uses the checker's resolved enumeration when another shares the member name", () => {
+    const library = compileStlib(
+      [
+        {
+          source: `TYPE EA : (LA, LB); END_TYPE
+TYPE EB : (LA, LC); END_TYPE`,
+          fileName: "enums.st",
+        },
+      ],
+      { name: "LBoth", version: "1.0.0", namespace: "lboth" },
+    ).archive;
+    const r = compile(
+      `VAR_GLOBAL EA : INT := 1; END_VAR
+PROGRAM Main
+VAR v : EB; END_VAR
+v := LA;
+END_PROGRAM`,
+      { headerFileName: "generated.hpp", libraries: [library] },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("EB::LA");
+    expect(r.cppCode).not.toContain("EA::LA");
+  });
+
   it("leaves a source variable over a library enumerator alone", () => {
     const r = compile(
       `PROGRAM Main

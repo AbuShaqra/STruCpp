@@ -568,9 +568,14 @@ function shakeLibraryChunks(
     string,
     Array<{ typeName: string; library: string }>
   >();
+  const enumTypeOwners = new Map<string, string>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
       if (t.kind !== "enum") continue;
+      const typeName = t.name.toUpperCase();
+      if (!enumTypeOwners.has(typeName)) {
+        enumTypeOwners.set(typeName, archive.manifest.name);
+      }
       for (const m of t.members ?? []) {
         const key = m.name.toUpperCase();
         const owners = enumOwners.get(key) ?? [];
@@ -581,6 +586,8 @@ function shakeLibraryChunks(
   }
   const sourceNames = sourceNamesOverLibraryEnums(ast);
   const bareEnumMembers = new Set<string>();
+  /** Bare reads the checker resolved to a library enumeration, by member name. */
+  const resolvedBareEnums = new Map<string, Set<string>>();
   /** The variables a program, function, block or interface declares (methods too). */
   const declaredVars = (pou: {
     varBlocks?: VarBlock[];
@@ -643,8 +650,12 @@ function shakeLibraryChunks(
           const resolved = ve.resolvedType;
           if (resolved?.typeKind === "enum") {
             // Its enumeration's C++ declaration is needed to qualify the value
-            typeNames.add((resolved as EnumType).name.toUpperCase());
-            bareEnumMembers.add(ve.name.toUpperCase());
+            const enumName = (resolved as EnumType).name.toUpperCase();
+            typeNames.add(enumName);
+            const member = ve.name.toUpperCase();
+            const names = resolvedBareEnums.get(member) ?? new Set<string>();
+            names.add(enumName);
+            resolvedBareEnums.set(member, names);
           } else if (
             resolved === undefined &&
             !localVars.has(ve.name.toUpperCase())
@@ -718,6 +729,21 @@ function shakeLibraryChunks(
       queue.push({ library: entry.library, chunk: entry.chunk });
     }
   };
+  for (const [member, enumNames] of resolvedBareEnums) {
+    if (sourceNames.has(member)) continue;
+    for (const enumName of enumNames) {
+      if (!shadowed.has(enumName)) continue;
+      const library = enumTypeOwners.get(enumName);
+      if (library !== undefined) {
+        conflicts.push({
+          name: enumName,
+          library,
+          needer: "",
+          directEnum: true,
+        });
+      }
+    }
+  }
   for (const member of bareEnumMembers) {
     if (sourceNames.has(member)) continue;
     for (const owner of enumOwners.get(member) ?? []) {
