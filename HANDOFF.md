@@ -9,9 +9,9 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-17)
+## State (2026-12-18)
 
-- **`development`:** last code change S21 item 128 (#494), before it item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 129 (#495), before it item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -20,7 +20,7 @@ This file is the summary; that file is the detail.
   Batch gate at `d784132a`: 801 files, 792 passed, 1 skipped, 11,288 tests passed, 1 skipped; 8 files / 14 tests
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since.
-  Item 129 is next.
+  Item 130 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -29,7 +29,23 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 129 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 130 is next.**
+  - **Item 129 merged (#495): PRIVATE methods in call arguments, property bodies and library arrays.** `analyzer.ts`
+    `validateAccessModifiers` now walks property getter/setter bodies; `walkStatementsForAccessViolations` walks every
+    statement expression (assignment/`REF=` targets and values, call arguments, CASE labels, DELETE, ASSERT,
+    ADVANCE_TIME); `walkExpressionForAccessViolations` is stack-safe across all expression kinds, including call
+    arguments/objects/instances, subscripts/access-chain indices and call-result selectors. `type-checker.ts`
+    `checkMemberChainCall` now recognizes library FUNCTION_BLOCK owners and `checkLibraryChainMethodAccess` traverses
+    source and library base chains to refuse PRIVATE/PROTECTED methods reached through member chains (`a[0].H()`,
+    `THIS/SUPER` chains, source FBs extending a library base) with the existing messages and PROTECTED
+    another-instance rule; `libraryChainMethod` is returned so `calledMethods`/result types resolve. Chained results
+    are covered too: `callResultType` resolves `ownMethod` for bare method calls, `dottedMethodAnywhere` resolves
+    THIS/SUPER names through library chains, and the simple method path records library `resultOf` in `calledMethods`.
+    Tests: 10 semantic in `tests/semantic/s21-item-129-private-method-args.test.ts`, 1 g++ e2e run in
+    `tests/integration/s21-item-129-private-method-args-e2e.test.ts`; reviewer CLEAN at `b256bb55`; related suites 27
+    files / 363 tests passed; lint/format/typecheck/build clean. Left (pre-existing): an unknown named argument on a
+    library member-chain call (`a[0].Take(zz := 1)`) and an unknown member on a library STRUCT call-result path are
+    not reported.
   - **Item 128 merged (#494): address and REF_TO forms that failed g++.** `pointeeOfWrapper` checks
     `dereferencedOperandType`: only a POINTER TO dereference yielding a raw value goes through
     `strucpp::iec_pointee_var`; REF_TO dereferences and pointer/REF_TO targets take the address they already have
