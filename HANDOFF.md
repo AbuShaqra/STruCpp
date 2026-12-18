@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 130 (#496), before it item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 133 (#499), before it item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -21,7 +21,7 @@ This file is the summary; that file is the detail.
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -30,7 +30,7 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -369,6 +369,20 @@ This file is the summary; that file is the detail.
     every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
     again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
     extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
+  - **Item 133 merged (#499): library lookups and archives.** Duplicate `.stlib` archives are deduplicated by library name
+    (`dedupeStlibArchives`, `library-base.ts`; `runPipeline`, CLI `discoverStlibsFromPaths`, library compile dependencies).
+    `libraryBaseLibraries` moved beside `LibraryBlockResolver`; library bases follow the archive-recorded base library in
+    `library-namespaces.ts` (`blockMemberNames`), `ambiguous-library-names.ts` (`pouMemberNames`), `clash-renames.ts`
+    (`memberNames`), `test-any-inputs.ts`, analyzer/member/method renaming, `libraryFieldType` (library FB EXTENDS chain),
+    and codegen member/hiding helpers (`memberInChain`, `fbChainEntries`, `addInheritedMangledNames`, `needsFieldMangling`,
+    `libraryBaseFieldType`). `library-compiler.ts` wraps LTIME leaves in TIME ARRAY defaults through aliases and nested
+    arrays, including dependency manifest aliases; `LibraryTypeEntry.arrayShape` records variable-length `ARRAY[*]` aliases,
+    the loader restores VLA `ArrayDefinition`s, and analyzer/type-checker refuse fixed ARRAYs of or storage of a library VLA
+    type. Tests 14 semantic in `tests/semantic/s21-item-133-library-lookups.test.ts`, 5 g++ e2e in
+    `tests/integration/s21-item-133-library-lookups-e2e.test.ts`; related 25 suites 479 tests pass; lint/format/typecheck/purity
+    clean; independent reviewer CLEAN after two rounds (cross-library TIME alias resolution, codegen hidden-helper shadow
+    lookup, reference-array VLA preservation, no options mutation fixed). Left: archives built before `arrayShape` cannot
+    expose a library ARRAY[*] alias (rebuild needed); codegen fallback without symbol tables remains name-keyed.
   - **Item 132 merged (#498): test-file declarations and names.** A `--test` file's ARRAY bounds and STRING lengths
     resolve in its SETUP/TEST scopes and the source globals (`test-file-bounds.ts`, called from `analyzeTestFile`
     and `generateTestMain`; source AST or symbol-table globals, supplied and library constants); `ARRAY[0..N]`,
@@ -1116,9 +1130,8 @@ TEST variables their type default and completes their lists. Its review found th
     (loaded first) also declares FB_K while lib_n3 was built against lib_n1; covers renamed bases (`ABS__L`),
     three-hop chains and TEST-local instances. Tests `tests/library/s20-library-base-load-order.test.ts` (11),
     g++ `tests/integration/s20-library-base-load-order-e2e.test.ts` (11), `debug-table-inheritance` (+1). Full run
-    763 files, 10,861 passed, 1 skipped, the two box-only g++ traps only (Traps). Left: member/method renaming,
-    `library-namespaces.ts`, `ambiguous-library-names.ts`, `clash-renames.ts` and `test-any-inputs.ts` still
-    resolve a library base by bare name; no cross-library tests for the accessor/vendor/array-bounds lowerers;
+    763 files, 10,861 passed, 1 skipped, the two box-only g++ traps only (Traps). Left: no cross-library tests for the
+    accessor/vendor/array-bounds lowerers;
     mixed legacy/modern in-out inheritance untested; a source FB extending a library FB binds no base inputs
     positionally; a recorded dependency that is not loaded falls back to a shadow; program-time clash renames can
     drop the chunk-dep preference; the FB_init flat fallback (no symbol tables) names blocks by C++ name in messages.
@@ -1132,8 +1145,8 @@ TEST variables their type default and completes their lists. Its review found th
     constant no longer becomes `({5, 6})`, and parameter array defaults stay omitted/required. Tests
     `tests/integration/s20-library-alias-default-e2e.test.ts` (2, g++). Full run 764 files, 10,863 passed, 1
     skipped, the two box-only g++ traps only. Left: an FB-local/bare or path member default drops; a library
-    STRUCT field of a global-reading alias still hits the type-before-global ordering (item 121 family); an alias
-    of an ARRAY of TIME and nested TIME arrays are not element-wrapped; folding uses the declared initial value, so
+    STRUCT field of a global-reading alias still hits the type-before-global ordering (item 121 family); folding
+    uses the declared initial value, so
     an FB_init/body write is not reflected; `libraryConstantText`'s raw fallback for an unresolved bare constant is
     pre-existing; CONFIGURATION globals are folded but not understood by `libraryConstantText`.
   - **Item 106 merged (#461, `272838ee`):** ARRAY mistakes that only g++ caught are reported: extra values in rows and
@@ -1194,7 +1207,7 @@ TEST variables their type default and completes their lists. Its review found th
     ref-compare-rest (188), reference-assignment (47) and array-of-arrays (43) re-run green. Its clean full run is item
     105's gate, which ran on top of it. Left: a
     library STRUCT/FB member declared as an inline `ARRAY[...]` gets no subscript-rank check (local inline fields are
-    the same); `libraryFieldType` does not walk a library FB `EXTENDS` chain; the archive cannot describe an ARRAY of
+    the same); the archive cannot describe an ARRAY of
     `REF_TO`, so `glrx[0]` reads as `REF_TO` and a legal store is refused (library-compiler metadata); `REF(SUPER.x)`
     is a parser gap (`refSource` accepts THIS only); a REF of a selection operand is not examined.
   - **Item 103 merged (#454, `e98e4b39`):** a named `ARRAY[*]` (`TYPE T : ARRAY[*] OF INT`) used as an ARRAY element
@@ -1204,8 +1217,8 @@ TEST variables their type default and completes their lists. Its review found th
     element stays accepted, a VLA parameter with a fixed element is unchanged, a VLA of a named VLA is refused,
     and a self-containing ARRAY no longer recurses. Tests `tests/semantic/s20-array-star-element.test.ts` (18),
     g++ `tests/integration/s20-array-star-element-e2e.test.ts` (3). Full run 764 files, 10,884 passed, 1 skipped,
-    the two box-only g++ traps only. Left: a library `ARRAY[*]` element remains invisible to the consumer (the
-    manifest cannot express VLA; item 104 covered named ARRAY TYPEs); a pointer/reference TO an ARRAY of a VLA
+    the two box-only g++ traps only. Left: archives built before item 133 cannot describe a library `ARRAY[*]`
+    alias (the manifest records `arrayShape` only now; rebuild needed); a pointer/reference TO an ARRAY of a VLA
     element is not examined (pointee storage).
   - **Item 99 merged (#446, `52e851c`):** library global emission order. (1) A library global read by an earlier
     block's body was emitted before its block's class ("incomplete type"): `lateLibraryChunkBlocks` (codegen.ts)

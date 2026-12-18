@@ -29,14 +29,12 @@ import type {
   ProgramDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
-import type {
-  LibraryFBEntry,
-  StlibArchive,
-} from "../library/library-manifest.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { clashRenameRefusal } from "../library/clash-renames.js";
+import { LibraryBlockResolver } from "../library/library-base.js";
 import {
   librarySpelling,
   withLibraryOverrides,
@@ -392,43 +390,45 @@ function pouMemberNames(
   }
   const seen = new Set<string>();
   let current: string | undefined = pou.name.toUpperCase();
-  /** The library whose block named `current` as its base: looked up there first. */
-  let within: StlibArchive | undefined;
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
-    // A base written `NS.FB` is that library's block only
-    const dot: number = current.indexOf(".");
-    const ns: string | undefined = dot > 0 ? current.slice(0, dot) : undefined;
-    const upper: string = dot > 0 ? current.slice(dot + 1) : current;
-    const own: FunctionBlockDeclaration | undefined =
-      ns === undefined
-        ? ast.functionBlocks.find((f) => f.name.toUpperCase() === upper)
-        : undefined;
-    if (own !== undefined) {
-      for (const n of varNames(own.varBlocks)) names.add(n);
-      for (const m of [...own.methods, ...own.properties, ...own.actions]) {
-        names.add(m.name.toUpperCase());
-      }
-      for (const n of ownActions(upper)) names.add(n);
-      current = own.extends?.toUpperCase();
-      within = undefined;
-      continue;
+    if (current.includes(".")) break;
+    const own = ast.functionBlocks.find(
+      (f) => f.name.toUpperCase() === current,
+    );
+    if (own === undefined) break;
+    for (const n of varNames(own.varBlocks)) names.add(n);
+    for (const m of [...own.methods, ...own.properties, ...own.actions]) {
+      names.add(m.name.toUpperCase());
     }
-    const candidates =
-      ns !== undefined
-        ? archives.filter((a) => libraryStNamespace(a).toUpperCase() === ns)
-        : [...(within !== undefined ? [within] : []), ...archives];
-    let lib: LibraryFBEntry | undefined;
-    for (const a of candidates) {
-      lib = a.manifest.functionBlocks.find(
-        (f) => f.name.toUpperCase() === upper,
-      );
-      if (lib !== undefined) {
-        within = a;
-        break;
-      }
-    }
-    if (lib === undefined) break;
+    for (const n of ownActions(current)) names.add(n);
+    current = own.extends?.toUpperCase();
+  }
+  if (current === undefined) return names;
+  const resolver = new LibraryBlockResolver(archives);
+  // A base written `NS.FB` is that library's block only; the rest of the
+  // chain is resolved in the library each archive records for its base
+  const dot = current.indexOf(".");
+  const ns = dot > 0 ? current.slice(0, dot) : undefined;
+  const upper = dot > 0 ? current.slice(dot + 1) : current;
+  const archive =
+    ns === undefined
+      ? undefined
+      : archives.find(
+          (a) => libraryStNamespace(a).toUpperCase() === ns.toUpperCase(),
+        );
+  let ref =
+    ns !== undefined
+      ? archive === undefined
+        ? undefined
+        : resolver.find(upper, archive.manifest.name)
+      : resolver.find(upper);
+  const seenBlocks = new Set<string>();
+  while (ref !== undefined) {
+    const key = `${ref.archive.manifest.name.toUpperCase()}\u0000${ref.fb.name.toUpperCase()}`;
+    if (seenBlocks.has(key)) break;
+    seenBlocks.add(key);
+    const lib = ref.fb;
     for (const m of [
       ...lib.inputs,
       ...lib.outputs,
@@ -439,7 +439,7 @@ function pouMemberNames(
     ]) {
       names.add(m.name.toUpperCase());
     }
-    current = lib.extends?.toUpperCase();
+    ref = resolver.base(ref);
   }
   return names;
 }

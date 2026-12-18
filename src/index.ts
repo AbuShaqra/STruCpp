@@ -123,6 +123,7 @@ import {
 } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import {
+  dedupeStlibArchives,
   libraryBaseLibraries,
   makeTypeRef,
   registerLibrarySymbols,
@@ -1589,6 +1590,9 @@ function runPipeline(
 ): PipelineResult {
   const mergedOptions = { ...defaultOptions, ...options };
   validateCompileOptions(mergedOptions);
+  if (mergedOptions.libraries !== undefined) {
+    mergedOptions.libraries = dedupeStlibArchives(mergedOptions.libraries);
+  }
   const errors: CompileError[] = [];
   const warnings: CompileError[] = [];
   let ast: CompilationUnit | undefined;
