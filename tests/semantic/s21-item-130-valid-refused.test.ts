@@ -705,6 +705,43 @@ END_PROGRAM
     ]);
   });
 
+  it("refuses non-reference variables and constants for REF_TO array elements", () => {
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+TYPE ARR : ARRAY[0..1] OF RA; END_TYPE
+PROGRAM Main
+VAR x : INT; arr : ARR; END_VAR
+arr := [x, x];
+END_PROGRAM
+`),
+    ).toEqual([
+      "5: An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+    ]);
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+TYPE ARR : ARRAY[0..1] OF RA; END_TYPE
+VAR_GLOBAL CONSTANT N : INT := 1; END_VAR
+PROGRAM Main
+VAR arr : ARR; END_VAR
+arr := [N, N];
+END_PROGRAM
+`),
+    ).toEqual([
+      "6: An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+    ]);
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+TYPE ARR : ARRAY[0..1] OF RA; END_TYPE
+PROGRAM Main
+VAR x : INT; arr : ARR := [x, x]; END_VAR
+END_PROGRAM
+`),
+    ).toEqual([
+      "4: An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+      "4: An integer is not a reference; a REF_TO takes REF(...), another reference or 0",
+    ]);
+  });
+
   it("refuses a misplaced REF_TO ARRAY as a result or an array element", () => {
     expect(
       errorsOf(`FUNCTION F : REF_TO ARRAY[0..1] OF INT
