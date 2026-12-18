@@ -931,10 +931,15 @@ export class SemanticAnalyzer {
       RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : name;
     const renaming = new MethodRenaming(
       locals,
-      (upper) => {
+      (upper, from) => {
         const itf = libraryInterfaces.get(upper);
         if (itf !== undefined) return itf;
-        const sym = this.symbolTables.lookupFunctionBlock(upper);
+        const fromLibrary =
+          from?.library === true ? from.baseLibrary : undefined;
+        const sym =
+          (fromLibrary !== undefined
+            ? this.symbolTables.lookupLibraryFunctionBlock(fromLibrary, upper)
+            : undefined) ?? this.symbolTables.lookupFunctionBlock(upper);
         if (sym?.libraryName === undefined) return undefined;
         const decl = sym.declaration;
         return {
@@ -945,6 +950,10 @@ export class SemanticAnalyzer {
             ...(decl.extends !== undefined ? [decl.extends] : []),
             ...(decl.implements ?? []),
           ],
+          libraryName: sym.libraryName,
+          ...(sym.libraryBaseLibrary !== undefined
+            ? { baseLibrary: sym.libraryBaseLibrary }
+            : {}),
         };
       },
       undefined,
@@ -992,8 +1001,14 @@ export class SemanticAnalyzer {
     const collisions = memberNameCollisions(
       ast,
       isUserDefinedType,
-      (upper) => {
-        const sym = this.symbolTables.lookupFunctionBlock(upper);
+      (upper, fromLibrary) => {
+        const sym =
+          (fromLibrary === undefined
+            ? undefined
+            : this.symbolTables.lookupLibraryFunctionBlock(
+                fromLibrary,
+                upper,
+              )) ?? this.symbolTables.lookupFunctionBlock(upper);
         if (sym?.libraryName === undefined) return undefined;
         return {
           members: [
@@ -1008,6 +1023,9 @@ export class SemanticAnalyzer {
             cppName: m.cppName,
           })),
           extends: sym.declaration.extends,
+          ...(sym.libraryBaseLibrary !== undefined
+            ? { baseLibrary: sym.libraryBaseLibrary }
+            : {}),
         };
       },
       renamedMethods,
@@ -3677,16 +3695,21 @@ export class SemanticAnalyzer {
       );
       return declared?.type.name;
     }
-    const fb = this.symbolTables.lookupFunctionBlock(typeName);
-    if (fb === undefined) return undefined;
-    const member = [
-      ...fb.inputs,
-      ...fb.outputs,
-      ...fb.inouts,
-      ...fb.locals,
-      ...(fb.temps ?? []),
-    ].find((m) => m.name.toUpperCase() === upper);
-    return member?.declaration?.type?.name;
+    let fb = this.symbolTables.lookupFunctionBlock(typeName);
+    const seen = new Set<FunctionBlockSymbol>();
+    while (fb !== undefined && !seen.has(fb)) {
+      seen.add(fb);
+      const member = [
+        ...fb.inputs,
+        ...fb.outputs,
+        ...fb.inouts,
+        ...fb.locals,
+        ...(fb.temps ?? []),
+      ].find((m) => m.name.toUpperCase() === upper);
+      if (member !== undefined) return member.declaration?.type?.name;
+      fb = this.symbolTables.lookupFunctionBlockBase(fb);
+    }
+    return undefined;
   }
 
   /**
@@ -7790,6 +7813,15 @@ export class SemanticAnalyzer {
    */
   private refuseVariableLengthStorage(ast: CompilationUnit): void {
     const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+    // A library ARRAY[*] TYPE (`TYPE T : ARRAY[*] OF INT`) is a variable-length
+    // type a consumer's declarations must refuse too
+    for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
+      if (sym.kind !== "type") continue;
+      const upper = sym.name.toUpperCase();
+      if (types.has(upper)) continue;
+      const declaration = sym.declaration as TypeDeclaration | undefined;
+      if (declaration !== undefined) types.set(upper, declaration);
+    }
     const isVariableLength = (type: TypeReference): boolean =>
       this.isVariableLengthType(type, types);
     const refuse = (decl: VarDeclaration, where: string): void => {
@@ -10275,6 +10307,7 @@ export class SemanticAnalyzer {
           testScope,
           sourceAst,
           this.testAnyWrapper(testScope, sourceAst, testFile),
+          this.symbolTables,
         ),
       );
     }
@@ -10284,6 +10317,7 @@ export class SemanticAnalyzer {
         setupScope,
         sourceAst,
         this.testAnyWrapper(setupScope, sourceAst, testFile),
+        this.symbolTables,
       ),
     );
     this.checkTestStatementOperands(

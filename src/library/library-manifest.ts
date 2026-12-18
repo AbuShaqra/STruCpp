@@ -385,6 +385,10 @@ export interface LibraryTypeEntry {
   /** The shape of an alias of an ARRAY (`TYPE A : ARRAY[1..3] OF INT`):
    *  constant bounds and element type; absent in older archives. */
   arrayDimensions?: Array<{ start: number; end: number }>;
+  /** The shape of an ARRAY[*] alias (`TYPE A : ARRAY[*, 0..1] OF INT`): one
+   *  entry per dimension, fixed bounds or `null` for `*`; absent for other
+   *  types and in older archives. */
+  arrayShape?: Array<{ start: number; end: number } | null>;
   /** Element type of an ARRAY alias (see `arrayDimensions`). */
   elementTypeName?: string;
   /** Reference levels of an ARRAY alias's POINTER TO / REF_TO / REFERENCE TO element. */

@@ -47,6 +47,7 @@ import {
 } from "../backend/pou-naming.js";
 import type { MemberManglingContext } from "../backend/member-mangling.js";
 import { methodRenamingOf } from "../semantic/method-mangling.js";
+import { dedupeStlibArchives } from "./library-base.js";
 import {
   mangledMemberName,
   collisionsIn,
@@ -435,6 +436,140 @@ function isLtimeDefault(expr: Expression, ast: CompilationUnit): boolean {
   }
 }
 
+/** The alias TYPE entry a dependency library declares under `name`, else undefined. */
+function dependencyTypeAlias(
+  name: string,
+  dependencies: readonly StlibArchive[],
+): LibraryTypeEntry | undefined {
+  const upper = name.toUpperCase();
+  for (const archive of dependencies) {
+    const t = archive.manifest.types.find(
+      (x) => x.name.toUpperCase() === upper,
+    );
+    if (t !== undefined) return t.kind === "alias" ? t : undefined;
+  }
+  return undefined;
+}
+
+/** The element type name of the array `name` aliases, own or from a dependency, else undefined. */
+function arrayElementOfType(
+  name: string,
+  ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
+  seen: Set<string> = new Set(),
+): string | undefined {
+  const upper = name.toUpperCase();
+  if (seen.has(upper)) return undefined;
+  seen.add(upper);
+  const own = ast.types.find((x) => x.name.toUpperCase() === upper);
+  if (own !== undefined) {
+    const def = own.definition;
+    if (def.kind === "ArrayDefinition") return def.elementType.name;
+    if (
+      def.kind === "TypeReference" &&
+      (def.referenceKind ?? "none") === "none" &&
+      def.arrayDimensions === undefined
+    ) {
+      return arrayElementOfType(def.name, ast, dependencies, seen);
+    }
+    return undefined;
+  }
+  const dep = dependencyTypeAlias(name, dependencies);
+  if (dep === undefined) return undefined;
+  if (
+    (Array.isArray(dep.arrayDimensions) || Array.isArray(dep.arrayShape)) &&
+    typeof dep.elementTypeName === "string"
+  ) {
+    return dep.elementTypeName;
+  }
+  if (typeof dep.baseType === "string") {
+    return arrayElementOfType(dep.baseType, ast, dependencies, seen);
+  }
+  return undefined;
+}
+
+/** Whether an array `name`'s leaf element type is TIME, through aliases and nested arrays. */
+function isTimeArrayType(
+  name: string,
+  ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
+  seen: Set<string> = new Set(),
+): boolean {
+  const element = arrayElementOfType(name, ast, dependencies, seen);
+  return (
+    element !== undefined &&
+    isTimeArrayElementType(element, ast, dependencies, new Set())
+  );
+}
+
+/** Whether an array element's type chain reaches TIME, nested arrays and aliases included. */
+function isTimeArrayElementType(
+  name: string,
+  ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
+  seen: Set<string> = new Set(),
+): boolean {
+  const upper = name.toUpperCase();
+  if (upper === "TIME") return true;
+  if (seen.has(upper)) return false;
+  seen.add(upper);
+  const own = ast.types.find((x) => x.name.toUpperCase() === upper);
+  if (own !== undefined) {
+    const def = own.definition;
+    if (def.kind === "TypeReference") {
+      if (
+        (def.referenceKind ?? "none") !== "none" ||
+        def.arrayDimensions !== undefined
+      ) {
+        return false;
+      }
+      return isTimeArrayElementType(def.name, ast, dependencies, seen);
+    }
+    if (def.kind === "ArrayDefinition") {
+      return isTimeArrayElementType(
+        def.elementType.name,
+        ast,
+        dependencies,
+        seen,
+      );
+    }
+    return false;
+  }
+  const dep = dependencyTypeAlias(name, dependencies);
+  if (dep === undefined) return false;
+  if (
+    (Array.isArray(dep.arrayDimensions) || Array.isArray(dep.arrayShape)) &&
+    typeof dep.elementTypeName === "string"
+  ) {
+    return isTimeArrayElementType(dep.elementTypeName, ast, dependencies, seen);
+  }
+  if (typeof dep.baseType === "string") {
+    return isTimeArrayElementType(dep.baseType, ast, dependencies, seen);
+  }
+  return false;
+}
+
+/** Serialize a TIME ARRAY default with each LTIME leaf wrapped as LTIME_TO_TIME. */
+function serializeTimeArrayValue(
+  expr: Expression,
+  constant: (name: string) => string | undefined,
+  ast: CompilationUnit,
+): string | undefined {
+  if (expr.kind === "ArrayLiteralExpression") {
+    if (expr.fill === true || expr.fillRest !== undefined) return undefined;
+    const parts = expr.elements.map((e) =>
+      serializeTimeArrayValue(e, constant, ast),
+    );
+    return parts.some((p) => p === undefined)
+      ? undefined
+      : `[${parts.join(", ")}]`;
+  }
+  const inner = serializeInitialValue(expr, constant);
+  return inner !== undefined && isLtimeDefault(expr, ast)
+    ? `LTIME_TO_TIME(${inner})`
+    : inner;
+}
+
 /**
  * Serialize a variable's type reference into the manifest format,
  * preserving array dimensions and reference qualifiers.
@@ -801,6 +936,7 @@ function arrayAliasShape(
 ): Pick<
   LibraryTypeEntry,
   | "arrayDimensions"
+  | "arrayShape"
   | "elementTypeName"
   | "elementReferenceChain"
   | "elementMaxLength"
@@ -812,19 +948,25 @@ function arrayAliasShape(
   const elementChain =
     def.elementType.referenceChain ??
     (elementKind !== "none" ? [elementKind] : undefined);
-  const dims: Array<{ start: number; end: number }> = [];
+  const shape: Array<{ start: number; end: number } | null> = [];
+  let variable = false;
   for (const d of def.dimensions) {
-    if (d.isVariableLength || d.start === undefined || d.end === undefined) {
-      return {};
+    if (d.isVariableLength) {
+      shape.push(null);
+      variable = true;
+      continue;
     }
-    const start = constantBound(d.start, ast);
-    const end = constantBound(d.end, ast);
+    const start =
+      d.start === undefined ? undefined : constantBound(d.start, ast);
+    const end = d.end === undefined ? undefined : constantBound(d.end, ast);
     if (start === undefined || end === undefined) return {};
-    dims.push({ start, end });
+    shape.push({ start, end });
   }
   const { maxLength } = writtenStringLengths(def.elementType);
   return {
-    arrayDimensions: dims,
+    ...(variable
+      ? { arrayShape: shape }
+      : { arrayDimensions: shape as Array<{ start: number; end: number }> }),
     elementTypeName: def.elementType.name,
     ...(elementChain !== undefined
       ? { elementReferenceChain: elementChain }
@@ -1326,6 +1468,7 @@ export function compileLibrary(
     strict?: boolean;
   } & LibraryDialectOptions,
 ): LibraryCompileResult {
+  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
   const catByName = buildCategoryByPouName(sources);
   const docByName = buildDocByPouName(sources);
 
@@ -1335,7 +1478,12 @@ export function compileLibrary(
   // consist entirely of native blocks and hand the compiler nothing.
   const { st: stSources, native: nativeSources } =
     partitionLibrarySources(sources);
-  const nativeEntries = compileNativeEntries(nativeSources, options);
+  const nativeEntries = compileNativeEntries(nativeSources, {
+    ...(options.dependencies !== undefined ? { dependencies } : {}),
+    ...(options.globalConstants !== undefined
+      ? { globalConstants: options.globalConstants }
+      : {}),
+  });
   if (nativeEntries.errors.length > 0) {
     return {
       success: false,
@@ -1411,8 +1559,8 @@ export function compileLibrary(
   if (options.features) compileOpts.features = options.features;
   if (options.dialectIO) compileOpts.dialectIO = options.dialectIO;
   if (options.pragmaDefines) compileOpts.pragmaDefines = options.pragmaDefines;
-  if (options.dependencies) {
-    compileOpts.libraries = options.dependencies;
+  if (options.dependencies !== undefined) {
+    compileOpts.libraries = dependencies;
   }
   if (options.globalConstants) {
     compileOpts.globalConstants = options.globalConstants;
@@ -1465,11 +1613,7 @@ export function compileLibrary(
 
   // Declarations that cannot keep their name in C++ are emitted under another:
   // their C++ comes from a second compile that renames them, the manifest from this one.
-  const renamed = runtimeCollidingNames(
-    ast,
-    result.cppCode,
-    options.dependencies ?? [],
-  );
+  const renamed = runtimeCollidingNames(ast, result.cppCode, dependencies);
   const emitted =
     renamed.size > 0
       ? compile(primarySource.source, {
@@ -1500,7 +1644,7 @@ export function compileLibrary(
   const headerFileName = `${options.name}.hpp`;
 
   // METHOD C++ names, as codegen gave them in the emitted compile
-  const methodNames = methodRenamingOf(emitted.ast, options.dependencies ?? []);
+  const methodNames = methodRenamingOf(emitted.ast, dependencies);
   const methodCppName = (owner: string, method: string): string =>
     methodNames.cppName(
       renamed.get(owner.toUpperCase()) ?? owner,
@@ -1535,7 +1679,7 @@ export function compileLibrary(
     "\n",
     emitted.ast,
     options.name,
-    options.dependencies ?? [],
+    dependencies,
     emitted.fbInitGlobals,
   );
 
@@ -1752,8 +1896,8 @@ export function compileLibrary(
           const effective = folded ?? written;
           let text: string | undefined;
           if (!global || folded !== undefined) {
-            // An LTIME element of a TIME ARRAY is converted, as the library's
-            // own variables are
+            // An LTIME leaf of a TIME ARRAY (nested or through an alias) is
+            // converted, as the library's own variables are
             const elementType =
               t.definition.kind === "ArrayDefinition"
                 ? t.definition.elementType.name
@@ -1761,17 +1905,9 @@ export function compileLibrary(
             if (
               effective.kind === "ArrayLiteralExpression" &&
               elementType !== undefined &&
-              aliasElementary(elementType, ast) === "TIME"
+              isTimeArrayElementType(elementType, ast, dependencies)
             ) {
-              const parts = effective.elements.map((e) => {
-                const inner = serializeInitialValue(e, constant);
-                return inner !== undefined && isLtimeDefault(e, ast)
-                  ? `LTIME_TO_TIME(${inner})`
-                  : inner;
-              });
-              text = parts.some((p) => p === undefined)
-                ? undefined
-                : `[${parts.join(", ")}]`;
+              text = serializeTimeArrayValue(effective, constant, ast);
             } else {
               text = serializeInitialValue(effective, constant);
             }
@@ -1814,11 +1950,21 @@ export function compileLibrary(
             text =
               enumText ?? inline ?? serializeInitialValue(written, constant);
           }
+          const effective = folded ?? written;
+          // An alias of a TIME ARRAY is wrapped at each LTIME leaf, as a
+          // direct ARRAY OF TIME is
+          if (
+            text !== undefined &&
+            effective.kind === "ArrayLiteralExpression" &&
+            isTimeArrayType(t.definition.name, ast, dependencies)
+          ) {
+            text = serializeTimeArrayValue(effective, constant, ast);
+          }
           // An LTIME default of a TIME alias is converted, as the library's own
           // variables are
           if (
             text !== undefined &&
-            isLtimeDefault(folded ?? written, ast) &&
+            isLtimeDefault(effective, ast) &&
             aliasElementary(t.definition.name, ast) === "TIME"
           ) {
             text = `LTIME_TO_TIME(${text})`;
@@ -2156,7 +2302,7 @@ export function compileStlib(
         : 1,
     manifest,
     chunks: libResult.chunks ?? [],
-    dependencies: (options.dependencies ?? []).map((d) => ({
+    dependencies: dedupeStlibArchives(options.dependencies ?? []).map((d) => ({
       name: d.manifest.name,
       version: d.manifest.version,
     })),

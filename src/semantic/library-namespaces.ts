@@ -27,11 +27,9 @@ import type {
   VariableExpression,
   VarBlock,
 } from "../frontend/ast.js";
-import type {
-  LibraryFBEntry,
-  StlibArchive,
-} from "../library/library-manifest.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import { LibraryBlockResolver } from "../library/library-base.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import {
@@ -646,26 +644,28 @@ function blockMemberNames(
     seen.add(current);
     const upper: string = current;
     const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
-    if (own !== undefined) {
-      for (const n of variableNames(own.varBlocks, own)) names.add(n);
-      for (const m of [...own.methods, ...own.properties, ...own.actions]) {
-        names.add(m.name.toUpperCase());
-      }
-      current = own.extends?.toUpperCase();
-      continue;
+    if (own === undefined) break;
+    for (const n of variableNames(own.varBlocks, own)) names.add(n);
+    for (const m of [...own.methods, ...own.properties, ...own.actions]) {
+      names.add(m.name.toUpperCase());
     }
-    let lib: LibraryFBEntry | undefined;
-    // A renamed block (`EXTENDS LB.FB_X`) is its library's
-    const from = renamed.get(upper);
-    for (const a of archives) {
-      if (from !== undefined && a.manifest.name !== from.library) continue;
-      const name = from?.upper ?? upper;
-      lib = a.manifest.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name,
-      );
-      if (lib !== undefined) break;
-    }
-    if (lib === undefined) break;
+    current = own.extends?.toUpperCase();
+  }
+  if (current === undefined) return names;
+  const resolver = new LibraryBlockResolver(archives);
+  // A renamed block (`EXTENDS LB.FB_X`) is its library's; each base is the
+  // library its extending archive records
+  const from = renamed.get(current);
+  let ref =
+    from !== undefined
+      ? resolver.find(from.upper, from.library)
+      : resolver.find(current);
+  const seenBlocks = new Set<string>();
+  while (ref !== undefined) {
+    const key = `${ref.archive.manifest.name.toUpperCase()}\u0000${ref.fb.name.toUpperCase()}`;
+    if (seenBlocks.has(key)) break;
+    seenBlocks.add(key);
+    const lib = ref.fb;
     for (const m of [
       ...lib.inputs,
       ...lib.outputs,
@@ -676,7 +676,7 @@ function blockMemberNames(
     ]) {
       names.add(m.name.toUpperCase());
     }
-    current = lib.extends?.toUpperCase();
+    ref = resolver.base(ref);
   }
   return names;
 }

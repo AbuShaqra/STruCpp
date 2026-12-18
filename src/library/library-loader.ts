@@ -44,6 +44,12 @@ import { ELEMENTARY_TYPES } from "../semantic/type-utils.js";
 import { ANY_TYPE_NAME } from "../semantic/any-inputs.js";
 import { lowerDefaultStringLength } from "../semantic/string-default-length.js";
 import { libraryMethodDeclarations } from "./library-methods.js";
+export {
+  dedupeStlibArchives,
+  libraryBaseLibraries,
+  LibraryBlockResolver,
+  type LibraryBlockRef,
+} from "./library-base.js";
 
 /**
  * Error thrown when a library manifest fails validation.
@@ -212,11 +218,19 @@ export function buildLibraryTypeDefinition(
   if (t.kind === "enum" && Array.isArray(t.members)) {
     return libraryEnumDefinition(t, t.members);
   }
+  const shape = Array.isArray(t.arrayShape)
+    ? t.arrayShape
+    : Array.isArray(t.arrayDimensions)
+      ? t.arrayDimensions.map((d) => ({ ...d }))
+      : undefined;
   if (
     t.kind === "alias" &&
-    Array.isArray(t.arrayDimensions) &&
+    shape !== undefined &&
     typeof t.elementTypeName === "string"
   ) {
+    const fixedDims = shape.filter(
+      (d): d is { start: number; end: number } => d !== null,
+    );
     const elementChain = Array.isArray(t.elementReferenceChain)
       ? t.elementReferenceChain.filter(isReferenceKind)
       : [];
@@ -236,13 +250,18 @@ export function buildLibraryTypeDefinition(
       ? t.referenceKind
       : "none";
     if (outerKind !== "none") {
+      const variable = shape.some((d) => d === null);
       return {
         kind: "TypeReference",
         sourceSpan: createDefaultSourceSpan(),
-        name: `__INLINE_ARRAY_${t.elementTypeName}`,
+        name: variable
+          ? `__VLA_${shape.length}D_${t.elementTypeName}`
+          : `__INLINE_ARRAY_${t.elementTypeName}`,
         isReference: true,
         referenceKind: outerKind,
-        arrayDimensions: t.arrayDimensions.map((d) => ({ ...d })),
+        ...(variable
+          ? {}
+          : { arrayDimensions: fixedDims.map((d) => ({ ...d })) }),
         elementTypeName: t.elementTypeName,
         ...(elementChain.length > 0
           ? { elementReferenceChain: elementChain }
@@ -255,13 +274,21 @@ export function buildLibraryTypeDefinition(
     const array: ArrayDefinition = {
       kind: "ArrayDefinition",
       sourceSpan: createDefaultSourceSpan(),
-      dimensions: t.arrayDimensions.map((d) => ({
-        kind: "ArrayDimension" as const,
-        sourceSpan: createDefaultSourceSpan(),
-        isVariableLength: false,
-        start: integerLiteral(d.start),
-        end: integerLiteral(d.end),
-      })),
+      dimensions: shape.map((d) =>
+        d === null
+          ? {
+              kind: "ArrayDimension" as const,
+              sourceSpan: createDefaultSourceSpan(),
+              isVariableLength: true,
+            }
+          : {
+              kind: "ArrayDimension" as const,
+              sourceSpan: createDefaultSourceSpan(),
+              isVariableLength: false,
+              start: integerLiteral(d.start),
+              end: integerLiteral(d.end),
+            },
+      ),
       elementType,
     };
     return array;
@@ -665,81 +692,6 @@ function structAliasOf<T>(
     entry = manifest.types.find((x) => x.name.toUpperCase() === upper);
   }
   return undefined;
-}
-
-/**
- * The library that declares each FUNCTION_BLOCK that `archive`'s blocks
- * extend, by upper-case block name. The base's chunk dependency names its
- * library; an archive without that records the load-order list in
- * `dependencies`, searched nearest first. A base none of them declares is left
- * out, so the global symbol of its name is used as before.
- */
-export function libraryBaseLibraries(
-  archive: StlibArchive,
-  archivesByName: ReadonlyMap<string, StlibArchive>,
-): Map<string, string> {
-  const byUpper = new Map<string, StlibArchive>();
-  for (const [name, other] of archivesByName) {
-    byUpper.set(name.toUpperCase(), other);
-  }
-  const declares = (candidate: StlibArchive, upper: string): boolean =>
-    candidate.manifest.functionBlocks.some(
-      (fb) =>
-        fb.name.toUpperCase() === upper || fb.cppName?.toUpperCase() === upper,
-    );
-  /** A breadth-first walk of `archive`'s dependencies, nearest first. */
-  const dependencies = (): StlibArchive[] => {
-    const found: StlibArchive[] = [];
-    const seen = new Set<string>([archive.manifest.name.toUpperCase()]);
-    const queue = [...(archive.dependencies ?? [])];
-    while (queue.length > 0) {
-      const dep = queue.shift()!;
-      const key = dep.name.toUpperCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const candidate = byUpper.get(key);
-      if (candidate === undefined) continue;
-      found.push(candidate);
-      queue.push(...(candidate.dependencies ?? []));
-    }
-    return found;
-  };
-  const owners = new Map<string, string>();
-  const dependencyArchives = dependencies();
-  for (const fb of archive.manifest.functionBlocks) {
-    // A chain step names the block as the archive records it, the C++ name
-    // when the block was renamed.
-    const recordOwner = (library: string): void => {
-      owners.set(fb.name.toUpperCase(), library);
-      if (fb.cppName !== undefined) {
-        owners.set(fb.cppName.toUpperCase(), library);
-      }
-    };
-    const base = fb.extends?.toUpperCase();
-    if (base === undefined) continue;
-    if (declares(archive, base)) {
-      recordOwner(archive.manifest.name);
-      continue;
-    }
-    let owner: StlibArchive | undefined;
-    const emittedName = (fb.cppName ?? fb.name).toUpperCase();
-    const chunk = archive.chunks.find(
-      (c) => c.kind === "functionBlock" && c.name.toUpperCase() === emittedName,
-    );
-    for (const dep of chunk?.deps ?? []) {
-      if (dep.name.toUpperCase() !== base) continue;
-      const candidate = byUpper.get(dep.library.toUpperCase());
-      if (candidate !== undefined && declares(candidate, base)) {
-        owner = candidate;
-        break;
-      }
-    }
-    owner ??= dependencyArchives.find((candidate) => declares(candidate, base));
-    if (owner !== undefined) {
-      recordOwner(owner.manifest.name);
-    }
-  }
-  return owners;
 }
 
 /**

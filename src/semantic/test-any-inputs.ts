@@ -29,6 +29,7 @@ import type {
   FunctionBlockSymbol,
   ProgramSymbol,
   Scope,
+  SymbolTables,
 } from "./symbol-table.js";
 import { walkAST } from "../ast-utils.js";
 import { ANY_TYPE_NAME } from "./any-inputs.js";
@@ -105,6 +106,7 @@ export function testAnyInputErrors(
   scope: Scope,
   ast: CompilationUnit | undefined,
   wrap?: TestAnyWrapper,
+  tables?: SymbolTables,
 ): CompileError[] {
   const errors: CompileError[] = [];
   const upper = (s: string): string => s.toUpperCase();
@@ -147,6 +149,16 @@ export function testAnyInputErrors(
       ? sym
       : undefined;
   };
+  /** The base of a block, resolved in the library its archive records. */
+  const baseBlockOf = (
+    sym: FunctionBlockSymbol,
+  ): FunctionBlockSymbol | undefined => {
+    if (tables !== undefined) return tables.lookupFunctionBlockBase(sym);
+    const base = sym.declaration.extends;
+    if (base === undefined) return undefined;
+    const hit = pouOf(base);
+    return hit?.kind === "functionBlock" ? hit : undefined;
+  };
   // A member's name and declared type, of a block or a STRUCT
   const memberOf = (
     typeName: string,
@@ -164,13 +176,8 @@ export function testAnyInputErrors(
       }
       return undefined;
     }
-    for (
-      let t: string | undefined = typeName, d = 0;
-      t !== undefined && d < 32;
-      d++
-    ) {
-      const sym = blockOf(t);
-      if (sym === undefined) return undefined;
+    let sym = blockOf(typeName);
+    for (let d = 0; sym !== undefined && d < 32; d++) {
       const vars =
         sym.kind === "functionBlock"
           ? [...sym.inputs, ...sym.outputs, ...sym.inouts, ...sym.locals]
@@ -185,7 +192,7 @@ export function testAnyInputErrors(
         const name = dc.names.find((n) => upper(n) === upper(member));
         if (name !== undefined) return { name, type: dc.type };
       }
-      t = sym.kind === "functionBlock" ? sym.declaration.extends : undefined;
+      sym = sym.kind === "functionBlock" ? baseBlockOf(sym) : undefined;
     }
     return undefined;
   };
@@ -212,44 +219,34 @@ export function testAnyInputErrors(
       }
       return undefined;
     }
-    for (
-      let t: string | undefined = typeName, d = 0;
-      t !== undefined && d < 32;
-      d++
-    ) {
-      const sym = blockOf(t);
-      if (sym === undefined) return undefined;
+    let sym = blockOf(typeName);
+    for (let d = 0; sym !== undefined && d < 32; d++) {
       const methods =
         sym.kind === "functionBlock"
           ? [...sym.declaration.methods, ...(sym.libraryMethods?.() ?? [])]
           : sym.declaration.methods;
       const hit = methods.find((m) => upper(m.name) === upper(method));
       if (hit !== undefined) return hit;
-      t = sym.kind === "functionBlock" ? sym.declaration.extends : undefined;
+      sym = sym.kind === "functionBlock" ? baseBlockOf(sym) : undefined;
     }
     return undefined;
   };
   // The inputs of an FB type, its inherited ones first
   const blockInputs = (typeName: string): Input[] | undefined => {
-    const chain: string[] = [];
-    for (
-      let t: string | undefined = resolveType(typeName), d = 0;
-      t !== undefined && d < 32;
-      d++
-    ) {
-      const sym = pouOf(t);
-      if (sym?.kind !== "functionBlock") break;
-      chain.unshift(t);
-      t = sym.declaration.extends;
+    const chain: FunctionBlockSymbol[] = [];
+    const first = pouOf(resolveType(typeName));
+    let sym: FunctionBlockSymbol | undefined =
+      first?.kind === "functionBlock" ? first : undefined;
+    for (let d = 0; sym !== undefined && d < 32; d++) {
+      chain.unshift(sym);
+      sym = baseBlockOf(sym);
     }
     if (chain.length === 0) return undefined;
-    return chain.flatMap((t) => {
-      const sym = pouOf(t);
-      if (sym?.kind !== "functionBlock") return [];
-      const own = parametersOf(sym.declaration.varBlocks, false);
+    return chain.flatMap((block) => {
+      const own = parametersOf(block.declaration.varBlocks, false);
       return own.length > 0
         ? own
-        : [...sym.inputs, ...sym.inouts].flatMap((v) =>
+        : [...block.inputs, ...block.inouts].flatMap((v) =>
             v.declaration !== undefined
               ? [inputOf(v.name, v.declaration.type)]
               : [],
