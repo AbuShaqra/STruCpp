@@ -11,14 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change gate fixes (#502), before it S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 145 (#503), before it gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
   1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is next.
   Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed in #502: nested `Array1D`
   `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from items
   121/126/127/131/142, and the `iec_any.hpp` bit comment. Independent review CLEAN; targeted runs of all 13 affected
@@ -26,7 +26,19 @@ This file is the summary; that file is the detail.
   The next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is next.**
+  - **Item 145 merged (#503): per-reference shared global locking.** Replaced unit-wide `unitBindsSharedGlobals` with
+    `src/backend/shared-references.ts`: reference paths per callable scope (program/FB/function/method/property
+    parents, local/`VAR_EXTERNAL` shadowing, GLOBAL fallback), resolving member/array/pointer/call-result/interface/FB
+    receivers and propagated through call arguments (including parenthesized and struct member suffixes),
+    `VAR_IN_OUT` reference inputs, `FB_init` arguments, declaration initializers and nested `REF(...)` struct/FB
+    initializers. `codegen.ts` uses path-specific locks/warnings and `iec_bind_shared` for nested reference
+    initializers; program FB_init emission restores externals and reference arguments unwrap `REF(...)`; discarded
+    reference-input pre-generation and serialized shared `REF` initializers suppress spurious `REF of` warnings;
+    library metadata resolves library-base inherited members. Tests: 21 semantic in
+    `tests/semantic/s21-item-145-ref-scope.test.ts`, 1 g++ e2e in `tests/integration/s21-item-145-ref-scope-e2e.test.ts`;
+    reviewer CLEAN after 5 rounds; 27 related suites / 457 tests passed; lint/format/typecheck/purity clean. Full
+    coverage gate deferred until all S21 follow-up items are completed (user 2026-12-18).
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -568,7 +580,7 @@ TEST variables their type default and completes their lists. Its review found th
     FUNCTION in a program are fixed).
   - **New S21 items 145+ (follow-ups of items 108, 109, 110 and 115; user 2026-12-17; to copy into the toolkit's
     docs/fork-followups.md after 144):**
-    145. **A REFERENCE TO warning is unit-wide (follow-up of item 109).** `unitBindsSharedGlobals` is per unit, so a
+    145. **Done (#503).** **A REFERENCE TO warning is unit-wide (follow-up of item 109).** `unitBindsSharedGlobals` is per unit, so a
          local reference bound only to a local variable is warned when another reference of the unit binds a shared
          global; track which references can actually bind a shared global.
     146. **ANY and member checks refuse alias reference types (follow-up of item 109).** `FW(rg)` with `rg` of a
