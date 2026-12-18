@@ -847,7 +847,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
     ).toContain(
       "REF= cannot rebind 'THIS^.KR': the reference is part of a constant",
     );
-    // An unassigned accessor local is not the caller's member of its name
+    // The declared pointee still answers when the getter local is unassigned
     expect(
       errors(
         `TYPE S : STRUCT z : B; END_STRUCT END_TYPE
@@ -870,7 +870,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual([]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PP^^.Z.KF'"]);
   });
 
   it("reaches a constant of an unrelated block and inside an outer one", () => {
