@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * A `--test` file's calls are not wrapped as a POU's are (any-inputs.ts):
- * an argument bound to an ANY / ANY_<type> input of a FUNCTION, a
- * FUNCTION_BLOCK (a test variable or one reached through members) or a
- * METHOD, and a store into such an input, is refused with one message
- * instead of failing the C++ build. The callee is resolved through the
- * symbol tables (and the sources' INTERFACEs); one not resolved is left.
- * Type aliases are followed to the block, STRUCT or element they name.
+ * A `--test` file's ANY / ANY_<type> inputs (any-inputs.ts): each argument
+ * bound to one, at a call of a FUNCTION, FUNCTION_BLOCK or METHOD or at a
+ * store into an FB input, is wrapped as a POU's is by the callback (the type
+ * checker classifies it). The callee is resolved through the symbol tables
+ * and source INTERFACEs; type aliases are followed to the block, STRUCT or
+ * element they name.
  */
 
 import type {
@@ -15,6 +14,7 @@ import type {
   ASTNode,
   AssignmentStatement,
   CompilationUnit,
+  Expression,
   FunctionCallExpression,
   MethodCallExpression,
   MethodDeclaration,
@@ -37,16 +37,29 @@ import { ANY_TYPE_NAME } from "./any-inputs.js";
 interface Input {
   name: string;
   generic: boolean;
+  /** The generic type name when `generic` (ANY / ANY_<type>). */
+  constraint?: string;
   /** The declared type, for an explicit descriptor input (direct, no reference or array). */
   typeName: string;
   direct: boolean;
 }
+
+/** Wraps a test file's value for a generic input; returns the wrapped value and errors. */
+export type TestAnyWrapper = (
+  value: Expression,
+  constraint: string,
+  input: string,
+  callee: string,
+) => { value: Expression; errors: CompileError[] };
 
 /** `name` typed `type`, generic when lowered from ANY / ANY_<type>. */
 function inputOf(name: string, type: TypeReference): Input {
   return {
     name,
     generic: type.anyConstraint !== undefined,
+    ...(type.anyConstraint !== undefined
+      ? { constraint: type.anyConstraint }
+      : {}),
     typeName: type.name,
     direct:
       type.anyConstraint === undefined &&
@@ -91,6 +104,7 @@ export function testAnyInputErrors(
   roots: readonly ASTNode[],
   scope: Scope,
   ast: CompilationUnit | undefined,
+  wrap?: TestAnyWrapper,
 ): CompileError[] {
   const errors: CompileError[] = [];
   const upper = (s: string): string => s.toUpperCase();
@@ -297,6 +311,7 @@ export function testAnyInputErrors(
   const checkArguments = (
     args: readonly Argument[],
     inputs: readonly Input[] | undefined,
+    argumentsOwner: string,
   ): void => {
     if (
       inputs === undefined ||
@@ -315,7 +330,18 @@ export function testAnyInputErrors(
       if (argName === undefined) position++;
       if (arg.isOutput || input === undefined) continue;
       if (input.generic) {
-        refuse(input.name, arg.value);
+        if (wrap === undefined || input.constraint === undefined) {
+          refuse(input.name, arg.value);
+          continue;
+        }
+        const wrapped = wrap(
+          arg.value,
+          input.constraint,
+          input.name,
+          argumentsOwner,
+        );
+        errors.push(...wrapped.errors);
+        if (wrapped.errors.length === 0) arg.value = wrapped.value;
         continue;
       }
       if (isDescriptorInput(input)) {
@@ -350,13 +376,15 @@ export function testAnyInputErrors(
           call.instance?.kind === "VariableExpression"
             ? pathOf(call.instance)
             : call.functionName.split(".");
-        checkArguments(call.arguments, calleeInputs(path));
+        checkArguments(call.arguments, calleeInputs(path), path.join("."));
       } else if (node.kind === "MethodCallExpression") {
         const call = node as MethodCallExpression;
         if (call.object.kind !== "VariableExpression") return;
+        const methodPath = [...pathOf(call.object), call.methodName];
         checkArguments(
           call.arguments,
-          calleeInputs([...pathOf(call.object), call.methodName]),
+          calleeInputs(methodPath),
+          methodPath.join("."),
         );
       } else if (node.kind === "AssignmentStatement") {
         const target = (node as AssignmentStatement).target;
@@ -369,7 +397,21 @@ export function testAnyInputErrors(
             ? memberOf(owner, path[path.length - 1]!)
             : undefined;
         if (member?.type.anyConstraint !== undefined) {
-          refuse(member.name, target);
+          const constraint = member.type.anyConstraint;
+          if (wrap === undefined) {
+            refuse(member.name, target);
+          } else {
+            const wrapped = wrap(
+              (node as AssignmentStatement).value,
+              constraint,
+              member.name,
+              path.slice(0, -1).join("."),
+            );
+            errors.push(...wrapped.errors);
+            if (wrapped.errors.length === 0) {
+              (node as AssignmentStatement).value = wrapped.value;
+            }
+          }
         }
       }
     });

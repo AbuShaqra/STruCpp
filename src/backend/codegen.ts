@@ -16875,6 +16875,163 @@ export class CodeGenerator {
     );
   }
 
+  /** `operand` without its trailing field step, with that field's name. */
+  private stripAnyLastField(
+    operand: VariableExpression,
+  ): { base: VariableExpression; field: string } | undefined {
+    const chain = operand.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      const last = chain[chain.length - 1]!;
+      if (last.kind !== "field") return undefined;
+      const base: VariableExpression = {
+        ...operand,
+        fieldAccess: operand.fieldAccess.slice(0, -1),
+      };
+      const rest = chain.slice(0, -1);
+      if (rest.length > 0) base.accessChain = rest;
+      else delete base.accessChain;
+      delete base.namedBitIndex;
+      delete base.resolvedType;
+      return { base, field: last.name };
+    }
+    const last = operand.fieldAccess[operand.fieldAccess.length - 1];
+    if (last === undefined || operand.isDereference) return undefined;
+    const base: VariableExpression = {
+      ...operand,
+      fieldAccess: operand.fieldAccess.slice(0, -1),
+    };
+    delete base.namedBitIndex;
+    delete base.resolvedType;
+    return { base, field: last };
+  }
+
+  /** The declared type name at the end of a codegen access path (through programs and inherited members too). */
+  private anyOwnerTypeName(expr: VariableExpression): string | undefined {
+    const direct = this.declaredStoreType(expr)?.name;
+    if (direct !== undefined) return direct;
+    const upper = expr.name.toUpperCase();
+    let root: AccessType | undefined;
+    if (upper === "THIS" && this.currentFBName !== undefined) {
+      root = { name: this.currentFBName, referenceKind: "none" };
+    } else if (upper === "SUPER" && this.currentFBExtends !== undefined) {
+      root = { name: this.currentFBExtends, referenceKind: "none" };
+    } else {
+      const inherited = this.inheritedMemberTypeName(upper);
+      const program =
+        this.reachedProgramNamed(expr.name) ??
+        (this.knownProgramTypes.has(upper)
+          ? (this.ast?.programs.find((p) => p.name.toUpperCase() === upper)
+              ?.name ?? upper)
+          : undefined);
+      root =
+        this.currentScopeVarTypeRefs.get(upper) ??
+        this.globalVarTypeRef(upper) ??
+        this.namespaceGlobalTypeRef(upper) ??
+        (inherited !== undefined
+          ? { name: inherited, referenceKind: "none" }
+          : undefined) ??
+        (program !== undefined
+          ? { name: program, referenceKind: "none" }
+          : undefined);
+    }
+    if (root === undefined) return undefined;
+    if (
+      expr.fieldAccess.length === 0 &&
+      expr.subscripts.length === 0 &&
+      !expr.isDereference &&
+      (expr.accessChain?.length ?? 0) === 0
+    ) {
+      return root.name;
+    }
+    return resolveAccessType(root, expr, this.accessLookup)?.name;
+  }
+
+  /** The descriptor of a BIT, a BIT member, an ARRAY[*] view or a REF_TO variable. */
+  private generateAnySpecialDescriptor(
+    operand: VariableExpression,
+    any: AnyArgument,
+    expr: FunctionCallExpression,
+  ): string | undefined {
+    if (any.descriptor === "bit") {
+      const stripped = this.stripAnyLastField(operand);
+      const field = stripped?.field;
+      const bit =
+        field === undefined
+          ? undefined
+          : this.bitIndexCode(
+              field,
+              operand.namedBitIndex === true || !/^\d+$/.test(field),
+            );
+      if (stripped === undefined || bit === undefined) {
+        throw new Error(
+          `Internal error: argument '${any.input}' of '${any.callee}' is not a bit access`,
+        );
+      }
+      const storage = this.addressedOperand(
+        stripped.base,
+        `The address passed to ANY input '${any.input}'`,
+        expr,
+      );
+      return `strucpp::iec_any_bit(${storage}, ${bit})`;
+    }
+    if (any.descriptor === "bitMember") {
+      const stripped = this.stripAnyLastField(operand);
+      const ownerType =
+        stripped === undefined
+          ? undefined
+          : this.anyOwnerTypeName(stripped.base);
+      const member =
+        stripped === undefined || ownerType === undefined
+          ? undefined
+          : this.bitMemberPath(ownerType, stripped.field);
+      if (stripped === undefined || member === undefined) {
+        const generated = this.generateExpression(operand);
+        const match = /^(.*\.bits_\d+_)\.[A-Za-z_][A-Za-z0-9_]*$/.exec(
+          generated,
+        );
+        if (match === null) {
+          throw new Error(
+            `Internal error: argument '${any.input}' of '${any.callee}' has no BIT member path`,
+          );
+        }
+        return `strucpp::iec_any_bit(${match[1]}, 0)`;
+      }
+      const dot = member.lastIndexOf(".");
+      const run = dot < 0 ? member : member.slice(0, dot);
+      const storage = this.addressedOperand(
+        stripped.base,
+        `The address passed to ANY input '${any.input}'`,
+        expr,
+      );
+      return `strucpp::iec_any_bit((${storage}).${run}, 0)`;
+    }
+    if (any.descriptor === "arrayView") {
+      return `strucpp::iec_any_view(${this.generateExpression(operand)})`;
+    }
+    if (any.descriptor === "refTo") {
+      const deref: VariableExpression = {
+        ...operand,
+        accessChain: [
+          ...this.accessSteps(operand),
+          { kind: "dereference" as const },
+        ],
+      };
+      delete deref.resolvedType;
+      const target = this.addressedOperand(
+        deref,
+        `The address passed to ANY input '${any.input}'`,
+        expr,
+      );
+      if (any.typeClass === undefined) {
+        throw new Error(
+          `Internal error: argument '${any.input}' of '${any.callee}' has no type class`,
+        );
+      }
+      return `strucpp::iec_any(${TYPE_CLASS_NAME}::${any.typeClass}, ${target})`;
+    }
+    return undefined;
+  }
+
   /**
    * The `__SYSTEM.AnyType` descriptor of a variable bound to an ANY input
    * (any-inputs.ts): its type class, address and size (iec_any.hpp). A
@@ -16886,6 +17043,14 @@ export class CodeGenerator {
     any: AnyArgument,
   ): string {
     const operand = expr.arguments[0]!.value;
+    let inner = operand;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    if (inner.kind === "VariableExpression" && any.descriptor !== undefined) {
+      const special = this.generateAnySpecialDescriptor(inner, any, expr);
+      if (special !== undefined) return special;
+    }
     // The variable is described at its storage, as ADR takes it, not a copy
     // (a shared global's `g->value`, a REFERENCE TO's referent)
     const shared =

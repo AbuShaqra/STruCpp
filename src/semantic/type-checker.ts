@@ -104,6 +104,8 @@ import {
   REFERABLE_ALIAS_BASES,
   getBitAccessWidth,
   resolveAccessType,
+  dereferenced,
+  elementOf,
   resolveArrayElementAccessType,
   resolveFieldDeclaration,
   undeclaredFbAncestor,
@@ -216,14 +218,27 @@ export interface FollowUpCause {
   line: number;
 }
 
-/** How an argument an ANY input does not take is named, by its type kind. */
-const ANY_ARGUMENT_KINDS: Readonly<Record<string, string>> = {
-  array: "an ARRAY",
-  struct: "a STRUCT",
-  enum: "an enumeration",
-  reference: "a pointer or reference",
-  functionBlock: "a function block instance",
-};
+/** The kind of a value passed to an ANY input, for constraint matching. */
+type AnyMatch =
+  | { kind: "elementary"; base: string }
+  | { kind: "bit" }
+  | { kind: "enum" }
+  | { kind: "struct" }
+  | { kind: "union" }
+  | { kind: "functionBlock" }
+  | { kind: "interface" }
+  | { kind: "array" }
+  | { kind: "arrayView" }
+  | { kind: "pointer" };
+
+/** The descriptor classification of a declared storage type. */
+interface AnyValueClass {
+  typeClass: string;
+  match: AnyMatch;
+  label: string;
+  noTypeClass?: string;
+  descriptor?: "bit" | "bitMember" | "arrayView" | "refTo";
+}
 
 /** The long form of an instant or duration type (DT → LDT); itself when long. */
 const LONG_FORM: Record<string, string> = {
@@ -9668,6 +9683,511 @@ export class TypeChecker {
   }
 
   /**
+   * The declared storage shape of a variable expression, member, element or
+   * dereference; the FUNCTION or METHOD result variable's declared type too.
+   */
+  private anyAccessOf(
+    expr: VariableExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const upper = expr.name.toUpperCase();
+    if (upper === "THIS" || upper === "SUPER") {
+      const plain = this.plainValueType(expr, scope);
+      if (plain !== undefined) return plain;
+      const fb =
+        upper === "THIS"
+          ? this.currentFBName
+          : this.ast?.functionBlocks.find(
+              (f) =>
+                f.name.toUpperCase() ===
+                (this.currentFBName ?? "").toUpperCase(),
+            )?.extends;
+      if (fb !== undefined && this.hasMemberAccess(expr)) {
+        const direct = this.resolveAnyAccess(
+          { name: fb, referenceKind: "none" },
+          expr,
+        );
+        if (direct !== undefined) return direct;
+        return this.resolveAnyAccess(
+          { name: fb, referenceKind: "pointer_to" },
+          expr,
+        );
+      }
+    }
+    const sym = scope.lookup(expr.name);
+    if (sym?.kind === "program") {
+      return this.hasMemberAccess(expr)
+        ? this.resolveAnyAccess({ name: sym.name, referenceKind: "none" }, expr)
+        : undefined;
+    }
+    if (sym?.kind === "variable") {
+      const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+      const root: AccessType | undefined =
+        declared ??
+        (sym.type !== undefined
+          ? this.accessTypeFromIECType(sym.type)
+          : undefined);
+      if (root !== undefined) {
+        return this.hasMemberAccess(expr)
+          ? this.resolveAnyAccess(root, expr)
+          : root;
+      }
+    }
+    const result = this.resultVariableType(expr.name);
+    if (result !== undefined) {
+      return this.hasMemberAccess(expr)
+        ? this.resolveAnyAccess(result, expr)
+        : result;
+    }
+    return this.plainValueType(expr, scope);
+  }
+
+  /** Resolve an access path through TYPE aliases, references, arrays and fields. */
+  private resolveAnyAccess(
+    root: AccessType,
+    expr: VariableExpression,
+  ): AccessType | undefined {
+    const steps: AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+    let current: AccessType | undefined = root;
+    for (const step of steps) {
+      if (current === undefined) return undefined;
+      current = this.bitAliasTarget(current);
+      if (step.kind === "dereference") {
+        const outer = current.referenceChain?.[0] ?? current.referenceKind;
+        if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
+        current = dereferenced(current);
+        continue;
+      }
+      if (current.referenceKind === "reference_to") {
+        current = this.bitAliasTarget(dereferenced(current));
+      }
+      if (
+        current.referenceKind !== undefined &&
+        current.referenceKind !== "none"
+      ) {
+        return undefined;
+      }
+      if (step.kind === "subscript") {
+        current = elementOf(current, this.accessLookup);
+      } else {
+        current = this.accessLookup.field(current.name, step.name)?.type;
+      }
+    }
+    return current;
+  }
+
+  /** Whether `name` is a constant or variable usable as a named bit index (`w.K`). */
+  private isAnyNamedBitIndexName(name: string, scope: Scope): boolean {
+    const sym = scope.lookup(name);
+    if (sym?.kind === "constant" || sym?.kind === "variable") return true;
+    const global = this.symbolTables.globalScope.lookup(name);
+    return global?.kind === "constant" || global?.kind === "variable";
+  }
+
+  /** The base of a numeric or named-constant bit access (`w.3`, `w.K`), when bit-accessible. */
+  private anyBitAccessBase(
+    inner: Expression,
+    scope: Scope,
+  ): VariableExpression | undefined {
+    if (inner.kind !== "VariableExpression" || inner.typedLiteral === true) {
+      return undefined;
+    }
+    const stripped = this.stripAnyLastField(inner);
+    if (stripped === undefined) return undefined;
+    const field = stripped.field;
+    const numeric = /^\d+$/.test(field);
+    if (
+      !numeric &&
+      inner.namedBitIndex !== true &&
+      !this.isAnyNamedBitIndexName(field, scope)
+    ) {
+      return undefined;
+    }
+    const access = this.anyAccessOf(stripped.base, scope);
+    if (access === undefined) return undefined;
+    const cls = this.anyValueClassOf(access);
+    if (
+      cls?.match.kind !== "elementary" ||
+      getBitAccessWidth(cls.match.base) === undefined
+    ) {
+      return undefined;
+    }
+    // A REF_TO is not implicitly dereferenced by a bit access (use rw^.3)
+    if (cls.descriptor === "refTo") return undefined;
+    return stripped.base;
+  }
+
+  /** Whether `expr` ends at a BIT member of a STRUCT. */
+  private anyIsBitMember(
+    expr: VariableExpression,
+    scope: Scope,
+    access: AccessType,
+  ): boolean {
+    if ((access as AccessType & { bit?: true }).bit === true) return true;
+    if (!this.hasMemberAccess(expr)) return false;
+    let base: AccessType | undefined;
+    if (this.isSelfMember(expr)) {
+      base = { name: this.currentFBName!, referenceKind: "none" };
+    } else {
+      const sym = scope.lookup(expr.name);
+      base =
+        sym?.kind === "variable"
+          ? (sym.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      base ??= this.resultVariableType(expr.name);
+    }
+    if (base === undefined) return false;
+    const type = resolveAccessType(
+      this.bitAliasTarget(base),
+      expr,
+      this.bitAccessLookup,
+    );
+    return (type as (AccessType & { bit?: true }) | undefined)?.bit === true;
+  }
+
+  /** `expr` without its trailing field step. */
+  private stripAnyLastField(
+    expr: VariableExpression,
+  ): { base: VariableExpression; field: string } | undefined {
+    const chain = expr.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      const last = chain[chain.length - 1]!;
+      if (last.kind !== "field") return undefined;
+      const base: VariableExpression = {
+        ...expr,
+        fieldAccess: expr.fieldAccess.slice(0, -1),
+      };
+      const rest = chain.slice(0, -1);
+      if (rest.length > 0) base.accessChain = rest;
+      else delete base.accessChain;
+      delete base.namedBitIndex;
+      delete base.resolvedType;
+      return { base, field: last.name };
+    }
+    if (expr.isDereference || expr.fieldAccess.length === 0) return undefined;
+    const base: VariableExpression = {
+      ...expr,
+      fieldAccess: expr.fieldAccess.slice(0, -1),
+    };
+    delete base.namedBitIndex;
+    delete base.resolvedType;
+    return {
+      base,
+      field: expr.fieldAccess[expr.fieldAccess.length - 1]!,
+    };
+  }
+
+  /** Whether `expr` is a VAR_IN_OUT parameter, or a VAR_IN_OUT member, of an FB. */
+  private anyIsInOutMember(expr: VariableExpression, scope: Scope): boolean {
+    if (!this.hasMemberAccess(expr)) return false;
+    const stripped = this.stripAnyLastField(expr);
+    if (stripped === undefined) return false;
+    if (expr.name.toUpperCase() === "THIS") {
+      return (
+        this.currentFBName !== undefined &&
+        this.isInOutMemberOf(this.currentFBName, stripped.field)
+      );
+    }
+    if (expr.name.toUpperCase() === "SUPER") {
+      const base = this.ast?.functionBlocks.find(
+        (f) =>
+          f.name.toUpperCase() === (this.currentFBName ?? "").toUpperCase(),
+      )?.extends;
+      return base !== undefined && this.isInOutMemberOf(base, stripped.field);
+    }
+    const owner = this.plainValueType(stripped.base, scope);
+    return (
+      owner !== undefined && this.isInOutMemberOf(owner.name, stripped.field)
+    );
+  }
+
+  /** `expr` without its trailing access step (field, subscript or dereference). */
+  private stripAnyLastStep(
+    expr: VariableExpression,
+  ): { base: VariableExpression; step: AccessStep } | undefined {
+    const steps: AccessStep[] = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+    const last = steps[steps.length - 1];
+    if (last === undefined) return undefined;
+    const base: VariableExpression = {
+      ...expr,
+      accessChain: steps.slice(0, -1),
+    };
+    delete base.namedBitIndex;
+    delete base.resolvedType;
+    return { base, step: last };
+  }
+
+  /** Report the first unknown member on `target`'s field chain (through references), at `at`. */
+  private reportAnyUnknownMember(
+    target: VariableExpression,
+    at: VariableExpression,
+    scope: Scope,
+  ): boolean {
+    const stripped = this.stripAnyLastStep(target);
+    if (stripped === undefined) return false;
+    if (stripped.step.kind !== "field") {
+      return this.reportAnyUnknownMember(stripped.base, at, scope);
+    }
+    const owner = this.anyAccessOf(stripped.base, scope);
+    if (owner === undefined) {
+      return stripped.base.kind === "VariableExpression"
+        ? this.reportAnyUnknownMember(stripped.base, at, scope)
+        : false;
+    }
+    const expanded = this.bitAliasTarget(owner);
+    const ownerType =
+      expanded.referenceKind === "reference_to" ||
+      expanded.referenceKind === "ref_to"
+        ? this.bitAliasTarget(dereferenced(expanded))
+        : expanded;
+    if (
+      ownerType.referenceKind !== undefined &&
+      ownerType.referenceKind !== "none"
+    ) {
+      return false;
+    }
+    const before = this.errors.length;
+    this.reportUnknownMember(ownerType.name, stripped.step.name, at, scope);
+    return this.errors.length > before;
+  }
+
+  /** How a value passed to an ANY input is classified for its descriptor. */
+  private anyValueClassOf(access: AccessType): AnyValueClass | undefined {
+    let current: AccessType = { ...access };
+    for (let depth = 0; depth < 32; depth++) {
+      const levels =
+        current.referenceChain ??
+        (current.referenceKind !== undefined && current.referenceKind !== "none"
+          ? [current.referenceKind]
+          : []);
+      if (levels.length > 0) {
+        const outer = levels[0]!;
+        const rest = levels.slice(1);
+        if (outer === "pointer_to") {
+          return {
+            typeClass: "TYPE_POINTER",
+            match: { kind: "pointer" },
+            label: `POINTER TO ${current.name.toUpperCase()}`,
+          };
+        }
+        const targetAccess: AccessType = {
+          ...current,
+          referenceKind: rest[0] ?? "none",
+        };
+        if (rest.length > 1) targetAccess.referenceChain = rest;
+        else delete targetAccess.referenceChain;
+        const target = this.anyValueClassOf(targetAccess);
+        if (target === undefined) return undefined;
+        return {
+          typeClass: "TYPE_REFERENCE",
+          match: target.match,
+          label: `${outer === "ref_to" ? "REF_TO" : "REFERENCE TO"} ${current.name.toUpperCase()}`,
+          ...(target.noTypeClass !== undefined
+            ? { noTypeClass: target.noTypeClass }
+            : {}),
+          ...(outer === "ref_to" ? { descriptor: "refTo" as const } : {}),
+        };
+      }
+      if (current.arrayDimensions !== undefined) {
+        return {
+          typeClass: "TYPE_ARRAY",
+          match: { kind: "array" },
+          label: "an ARRAY",
+        };
+      }
+      const upper = current.name.toUpperCase();
+      if (/^__VLA_\d+D_/.test(upper)) {
+        return {
+          typeClass: "TYPE_POINTER",
+          match: { kind: "arrayView" },
+          descriptor: "arrayView",
+          label: "an ARRAY[*]",
+        };
+      }
+      const local = this.ast?.types.find(
+        (td) => td.name.toUpperCase() === upper,
+      )?.definition;
+      const def =
+        local ?? this.symbolTables.lookupType(upper)?.declaration?.definition;
+      if (def !== undefined) {
+        if (def.kind === "TypeReference") {
+          current = { ...def };
+          continue;
+        }
+        if (def.kind === "EnumDefinition") {
+          return {
+            typeClass: "TYPE_ENUM",
+            match: { kind: "enum" },
+            label: upper,
+          };
+        }
+        if (def.kind === "SubrangeDefinition") {
+          const base = this.subrangeBase(this.aliasBase(upper));
+          return {
+            typeClass: "TYPE_SUBRANGE",
+            match: { kind: "elementary", base },
+            label: base,
+          };
+        }
+        if (def.kind === "StructDefinition") {
+          return {
+            typeClass: "TYPE_USERDEF",
+            match: { kind: def.isUnion === true ? "union" : "struct" },
+            label: upper,
+          };
+        }
+        if (def.kind === "ArrayDefinition") {
+          if (def.dimensions.some((d) => d.isVariableLength)) {
+            return {
+              typeClass: "TYPE_POINTER",
+              match: { kind: "arrayView" },
+              descriptor: "arrayView",
+              label: "an ARRAY[*]",
+            };
+          }
+          return {
+            typeClass: "TYPE_ARRAY",
+            match: { kind: "array" },
+            label: "an ARRAY",
+          };
+        }
+      }
+      if (this.subrangeThroughAliases(upper) !== undefined) {
+        const base = this.subrangeBase(this.aliasBase(upper));
+        return {
+          typeClass: "TYPE_SUBRANGE",
+          match: { kind: "elementary", base },
+          label: base,
+        };
+      }
+      if (
+        this.isEnumerationTypeName(upper) ||
+        this.symbolTables.lookupType(upper)?.resolvedType?.typeKind === "enum"
+      ) {
+        return {
+          typeClass: "TYPE_ENUM",
+          match: { kind: "enum" },
+          label: upper,
+        };
+      }
+      if (
+        this.symbolTables.lookupFunctionBlock(upper) !== undefined ||
+        this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===
+          true
+      ) {
+        return {
+          typeClass: "TYPE_USERDEF",
+          match: { kind: "functionBlock" },
+          label: upper,
+        };
+      }
+      if (this.interfaceNamed(upper) !== undefined) {
+        return {
+          typeClass: "TYPE_USERDEF",
+          match: { kind: "interface" },
+          label: upper,
+        };
+      }
+      if (
+        this.resolveNamedType(upper).typeKind === "struct" &&
+        this.symbolTables.globalScope.definedByLibrary(upper) &&
+        upper !== ANY_TYPE_NAME
+      ) {
+        return {
+          typeClass: "TYPE_USERDEF",
+          match: { kind: "struct" },
+          label: upper,
+        };
+      }
+      const base = this.subrangeBase(this.aliasBase(upper));
+      const baseUpper = base.toUpperCase();
+      if (
+        ELEMENTARY_TYPES[baseUpper] !== undefined ||
+        baseUpper === "PVOID" ||
+        baseUpper === "__XWORD"
+      ) {
+        const name = baseUpper === "PVOID" ? "__XWORD" : baseUpper;
+        const typeClass = typeClassOf(name);
+        if (typeClass === undefined) {
+          if (name === "CHAR" || name === "WCHAR") {
+            return {
+              typeClass: "",
+              match: { kind: "elementary", base: name },
+              label: baseUpper,
+              noTypeClass: name,
+            };
+          }
+          return undefined;
+        }
+        const category =
+          name === "TOD"
+            ? "TIME_OF_DAY"
+            : name === "DT"
+              ? "DATE_AND_TIME"
+              : name;
+        return {
+          typeClass,
+          match: { kind: "elementary", base: category },
+          label: baseUpper,
+        };
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
+  /** Whether the generic input `constraint` takes a value classified as `match`. */
+  private anyConstraintAccepts(match: AnyMatch, constraint: string): boolean {
+    const wants = constraint.toUpperCase();
+    switch (match.kind) {
+      case "elementary": {
+        const base = match.base.toUpperCase();
+        if (
+          ["BYTE", "WORD", "DWORD", "LWORD", "__XWORD", "PVOID"].includes(base)
+        ) {
+          return [
+            "ANY",
+            "ANY_ELEMENTARY",
+            "ANY_BIT",
+            "ANY_INT",
+            "ANY_NUM",
+            "ANY_MAGNITUDE",
+          ].includes(wants);
+        }
+        if (base === "BOOL") {
+          return ["ANY", "ANY_ELEMENTARY", "ANY_BIT"].includes(wants);
+        }
+        return matchesConstraint(base, wants as TypeConstraint);
+      }
+      case "bit":
+        return [
+          "ANY",
+          "ANY_ELEMENTARY",
+          "ANY_BIT",
+          "ANY_INT",
+          "ANY_NUM",
+          "ANY_MAGNITUDE",
+        ].includes(wants);
+      case "enum":
+        return ["ANY", "ANY_INT", "ANY_NUM", "ANY_MAGNITUDE"].includes(wants);
+      default:
+        return wants === "ANY";
+    }
+  }
+
+  /**
    * The argument of an ANY / ANY_<type> input (any-inputs.ts): typed as the
    * descriptor `__SYSTEM_ANYTYPE`, its value checked against the generic type
    * and given its type class. Only a variable is passed, as in TwinCAT: a
@@ -9682,15 +10202,33 @@ export class TypeChecker {
     const value = expr.arguments[0]!.value;
     const descriptor = this.resolveNamedType(ANY_TYPE_NAME);
     expr.resolvedType = descriptor;
-    const valueType = this.resolveExprType(value, scope);
+    this.resolveExprType(value, scope);
     const what = `Argument '${any.input}' of '${any.callee}'`;
     const { startLine, startCol, file } = value.sourceSpan;
     const inner = unparenthesized(value);
+    const bitAccess =
+      inner.kind === "VariableExpression"
+        ? this.anyBitAccessBase(inner, scope)
+        : undefined;
+    let lastField = "";
+    if (inner.kind === "VariableExpression") {
+      const lastStep = inner.accessChain?.[inner.accessChain.length - 1];
+      lastField =
+        lastStep !== undefined && lastStep.kind === "field"
+          ? lastStep.name
+          : (inner.fieldAccess[inner.fieldAccess.length - 1] ?? "");
+    }
+    const bitLike =
+      /^\d+$/.test(lastField) ||
+      (inner.kind === "VariableExpression" && inner.namedBitIndex === true);
+    const unresolvedRoot =
+      inner.kind === "VariableExpression" &&
+      scope.lookup(inner.name) === undefined &&
+      this.resultVariableType(inner.name) === undefined;
     const variable =
       inner.kind === "VariableExpression" &&
       inner.typedLiteral !== true &&
-      inner.namedBitIndex !== true &&
-      !/^\d+$/.test(inner.fieldAccess[inner.fieldAccess.length - 1] ?? "");
+      (bitLike ? bitAccess !== undefined || unresolvedRoot : true);
     const fail = (message: string): IECType => {
       this.addError(message, startLine, startCol, file);
       return descriptor;
@@ -9708,35 +10246,29 @@ export class TypeChecker {
         `${what} is ${constant}: an ${any.constraint} input passes the address of a variable, through which the callee can write; a constant is refused`,
       );
     }
-    const notElementary = (kind: string): IECType =>
-      fail(
-        `${what} is ${kind}: an ${any.constraint} input takes an elementary value here`,
-      );
-    let argumentType = valueType;
-    // The FUNCTION or METHOD result itself (`F_S.a`, `F_P^`), by its declared type
-    const result =
-      argumentType === undefined &&
-      scope.lookup(inner.name)?.kind !== "variable"
-        ? this.resultVariableType(inner.name)
-        : undefined;
-    const access =
-      result !== undefined
-        ? resolveAccessType(result, inner, this.accessLookup)
-        : undefined;
-    if (access !== undefined) {
-      const levels =
-        access.referenceChain ??
-        ((access.referenceKind ?? "none") === "none"
-          ? []
-          : [access.referenceKind]);
-      const chain = levels[0] === "reference_to" ? levels.slice(1) : levels;
-      if (chain.length > 0) return notElementary(ANY_ARGUMENT_KINDS.reference!);
-      if (access.arrayDimensions !== undefined) {
-        return notElementary(ANY_ARGUMENT_KINDS.array!);
+    if (bitAccess !== undefined) {
+      if (!this.anyConstraintAccepts({ kind: "bit" }, any.constraint)) {
+        this.addError(
+          `${what} expects ${any.constraint}, got BIT`,
+          startLine,
+          startCol,
+          file,
+        );
+        return descriptor;
       }
-      argumentType = this.resolveNamedType(access.name);
+      any.typeClass = "TYPE_BIT";
+      any.descriptor = "bit";
+      return descriptor;
     }
-    if (argumentType === undefined) {
+    const access = this.anyAccessOf(inner, scope);
+    if (access === undefined) {
+      if (
+        inner.kind === "VariableExpression" &&
+        this.hasMemberAccess(inner) &&
+        this.reportAnyUnknownMember(inner, inner, scope)
+      ) {
+        return descriptor;
+      }
       // Dropped beside the error refusing the name or its declared type
       this.addFollowUpError(
         `${what}: the type of '${inner.name}' is not known here, so its __SYSTEM.TYPE_CLASS cannot be given`,
@@ -9745,7 +10277,10 @@ export class TypeChecker {
       );
       return descriptor;
     }
-    if (typeNameUtil(argumentType).toUpperCase() === ANY_TYPE_NAME) {
+    if (
+      access.name.toUpperCase() === ANY_TYPE_NAME ||
+      this.aliasBase(access.name).toUpperCase() === ANY_TYPE_NAME
+    ) {
       if (any.constraint === "ANY") {
         any.forward = true;
       } else {
@@ -9758,21 +10293,23 @@ export class TypeChecker {
       }
       return descriptor;
     }
-    if (argumentType.typeKind !== "elementary") {
-      return notElementary(
-        ANY_ARGUMENT_KINDS[argumentType.typeKind] ?? argumentType.typeKind,
-      );
-    }
-    const base = this.subrangeBase(
-      this.aliasBase((argumentType as ElementaryType).name),
-    );
-    const typeClass = typeClassOf(base);
-    if (typeClass === undefined) {
-      if (["CHAR", "WCHAR"].includes(base.toUpperCase())) {
-        return fail(
-          `${what} is a ${base}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`,
+    if (this.anyIsBitMember(inner, scope, access)) {
+      if (!this.anyConstraintAccepts({ kind: "bit" }, any.constraint)) {
+        this.addError(
+          `${what} expects ${any.constraint}, got BIT`,
+          startLine,
+          startCol,
+          file,
         );
+        return descriptor;
       }
+      any.typeClass = "TYPE_BIT";
+      any.descriptor = "bitMember";
+      return descriptor;
+    }
+    let cls = this.anyValueClassOf(access);
+    if (cls === undefined) {
+      const base = this.subrangeBase(this.aliasBase(access.name));
       // Dropped beside the `Undefined type` of its declaration (`x : NoSuch`)
       this.addFollowUpError(
         `${what} is of type ${base}: an ${any.constraint} input takes an elementary value here`,
@@ -9781,17 +10318,93 @@ export class TypeChecker {
       );
       return descriptor;
     }
-    if (!matchesConstraint(base, any.constraint as TypeConstraint)) {
+    const sym = scope.lookup(inner.name);
+    const bareInOut =
+      inner.kind === "VariableExpression" &&
+      !this.hasMemberAccess(inner) &&
+      sym?.kind === "variable" &&
+      sym.isInOut;
+    const memberInOut =
+      inner.kind === "VariableExpression" &&
+      !bareInOut &&
+      this.anyIsInOutMember(inner, scope);
+    if ((bareInOut || memberInOut) && cls.match.kind !== "arrayView") {
+      cls = {
+        typeClass: "TYPE_REFERENCE",
+        match: cls.match,
+        label: `VAR_IN_OUT ${cls.label}`,
+        ...(cls.noTypeClass !== undefined
+          ? { noTypeClass: cls.noTypeClass }
+          : {}),
+        ...(cls.descriptor === "refTo" ? { descriptor: "refTo" as const } : {}),
+      };
+    }
+    if (cls.noTypeClass !== undefined) {
+      return fail(
+        `${what} is a ${cls.noTypeClass}, which has no __SYSTEM.TYPE_CLASS: an ${any.constraint} input does not take it`,
+      );
+    }
+    if (!this.anyConstraintAccepts(cls.match, any.constraint)) {
       this.addError(
-        `${what} expects ${any.constraint}, got ${base}`,
+        `${what} expects ${any.constraint}, got ${cls.label}`,
         startLine,
         startCol,
         file,
       );
       return descriptor;
     }
-    any.typeClass = typeClass;
+    any.typeClass = cls.typeClass;
+    if (cls.descriptor !== undefined) any.descriptor = cls.descriptor;
     return descriptor;
+  }
+
+  /**
+   * Wrap a test file's value for a generic input, as a POU's is wrapped
+   * (any-inputs.ts). Returns the wrapped value and the errors; the value is
+   * unchanged when refused.
+   */
+  lowerTestAnyArgument(
+    value: Expression,
+    constraint: string,
+    input: string,
+    callee: string,
+    scope: Scope,
+    ast: CompilationUnit | undefined,
+    existingErrors: readonly CompileError[] = [],
+  ): { value: Expression; errors: CompileError[] } {
+    const savedAst = this.ast;
+    const savedErrors = this.errors;
+    const savedFollowUps = new Map(this.followUpErrors);
+    this.ast = ast;
+    this.errors = [];
+    const wrapper = anyArgumentOf(value, constraint, input, callee);
+    this.resolveExprType(wrapper, scope);
+    const rawErrors = this.errors;
+    const alreadyReported = (e: CompileError): boolean =>
+      existingErrors.some(
+        (o) =>
+          o.line === e.line &&
+          o.column === e.column &&
+          (o.file ?? "") === (e.file ?? "") &&
+          o.message === e.message,
+      );
+    const errors = rawErrors.filter((e) => {
+      if (alreadyReported(e)) return false;
+      const m = /^Argument '.*': the type of '([^']+)' is not known here/.exec(
+        e.message,
+      );
+      return !(
+        m !== null &&
+        scope.lookup(m[1]!) === undefined &&
+        this.resultVariableType(m[1]!) === undefined
+      );
+    });
+    this.errors = savedErrors;
+    this.followUpErrors.clear();
+    for (const [e, cause] of savedFollowUps) this.followUpErrors.set(e, cause);
+    this.ast = savedAst;
+    if (rawErrors.length > 0) return { value, errors };
+    return { value: wrapper, errors: [] };
   }
 
   /**

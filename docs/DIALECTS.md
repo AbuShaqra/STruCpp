@@ -1104,10 +1104,11 @@ END_IF;
 END_FUNCTION
 ```
 
-- In the body the input is the descriptor `__SYSTEM.AnyType`: `typeclass : __SYSTEM.TYPE_CLASS`, `pvalue :
-  POINTER TO BYTE` (the argument's address) and `diSize : DINT` (its size in bytes, as `SIZEOF` gives it:
-  `n + 1` for a `STRING(n)`). `pvalue` may be stored into a `POINTER TO` of any type (`ps := v.pvalue` with
-  `ps : POINTER TO STRING`). A write through it changes the argument.
+- In the body the input is the descriptor `__SYSTEM.AnyType`: `pvalue : POINTER TO BYTE` (the argument's
+  address), `diSize : DINT` (its size in bytes, as `SIZEOF` gives it: `n + 1` for a `STRING(n)`) and
+  `typeclass : __SYSTEM.TYPE_CLASS` (the argument's type, as TwinCAT exports the fields). `pvalue` may be
+  stored into a `POINTER TO` of any type (`ps := v.pvalue` with `ps : POINTER TO STRING`). A write through
+  it changes the argument.
 - `__SYSTEM.TYPE_CLASS` is a DWORD enumeration, written qualified (`__SYSTEM.TYPE_CLASS.TYPE_INT`) only: a
   bare `TYPE_INT` is not its value, so a value or variable of the sources of that name keeps it. A `--test`
   file writes the type and its values the same way (`__SYSTEM.TYPE_CLASS.TYPE_INT`, `__SYSTEM.TYPE_CLASS#TYPE_INT`)
@@ -1116,33 +1117,43 @@ END_FUNCTION
   5, `TYPE_SINT` 6, `TYPE_INT` 7, `TYPE_DINT` 8, `TYPE_LINT` 9, `TYPE_USINT` 10, `TYPE_UINT` 11,
   `TYPE_UDINT` 12, `TYPE_ULINT` 13, `TYPE_REAL` 14, `TYPE_LREAL` 15, `TYPE_STRING` 16, `TYPE_WSTRING` 17,
   `TYPE_TIME` 18, `TYPE_DATE` 19, `TYPE_DATEANDTIME` 20, `TYPE_TIMEOFDAY` 21, then `TYPE_POINTER` 22 to
-  `TYPE_BITCONST` 38 in CODESYS's order (`TYPE_LTIME` is 37), and `TYPE_UXINT` 39, `TYPE_XWORD` 40,
-  `TYPE_XINT` 41, `TYPE_LDATE` 46, `TYPE_LDATEANDTIME` 47, `TYPE_LTIMEOFDAY` 48. An `__XWORD` (`XWORD`,
-  `PVOID`) is `TYPE_XWORD`; the other platform types are their 64-bit types.
-- A call passes the argument's descriptor. The argument must be in the input's class (`Argument 'r' of
-  'F_Gen' expects ANY_REAL, got INT`) and an elementary value: an enumeration, a STRUCT, an ARRAY, a
-  function block, a pointer and a CHAR or WCHAR are refused. TwinCAT also passes a pointer, a STRUCT, an
-  ARRAY or a function block to an `ANY` input (`TYPE_POINTER`, `TYPE_USERDEF`, ...); this compiler accepts
-  only an elementary variable. A descriptor (an ANY input of the caller) is passed on as it is to an `ANY`
-  input, and refused for a narrower one.
-- Only a variable is passed (a local, an input, a global, a member, an element, a dereference), as in TwinCAT
-  and CODESYS. A `REFERENCE TO` is passed at its referent, as `ADR(r)` takes it. A CONFIGURATION global is
+  `TYPE_BITCONST` 38 in CODESYS's order (`TYPE_LTIME` is 37), `TYPE_UXINT` 39, `TYPE_XWORD` 40,
+  `TYPE_XINT` 41, `TYPE_XSTRING` 42, `TYPE_VARLENARRAY` 43, `TYPE_ANYSTRING` 44, `TYPE_VECTOR` 45,
+  `TYPE_LDATE` 46, `TYPE_LDATEANDTIME` 47, `TYPE_LTIMEOFDAY` 48. An `__XWORD` (`XWORD`, `PVOID`) is
+  `TYPE_LWORD`; the other platform types are their 64-bit types.
+- A call passes the argument's descriptor, classified from the variable as TwinCAT does: an alias resolves
+  to its base, an enumeration is `TYPE_ENUM` (its base size), a subrange `TYPE_SUBRANGE`, a `REFERENCE TO`,
+  `REF_TO` or `VAR_IN_OUT` `TYPE_REFERENCE` (the target's size and address), `POINTER TO` `TYPE_POINTER`
+  (size 8), a STRUCT, UNION, function block or interface variable `TYPE_USERDEF` (`SIZEOF`), an ARRAY
+  `TYPE_ARRAY` (`SIZEOF`), a BIT (`w.3`, a STRUCT's BIT field) `TYPE_BIT` (size 1, `pvalue` at the containing
+  byte), and an `ARRAY[*]` `VAR_IN_OUT` view `TYPE_POINTER` (size 8). An element, a member, `p^` and `THIS^`
+  have the type of what they reach. An `ANY` input takes any writable variable, also an enumeration, a
+  STRUCT, a UNION, an ARRAY, a function block, an interface, a pointer, a reference, a subrange, a BIT,
+  `VAR_IN_OUT`, `ARRAY[*]` and `THIS^`. `ANY_INT` and `ANY_NUM` (and so `ANY_MAGNITUDE`) also take an enumeration, a bit string
+  (`BYTE`, `WORD`, `DWORD`, `LWORD`, `__XWORD`, `PVOID`) and a BIT, not `BOOL` or a pointer; `ANY_BIT` takes
+  a BIT too. The argument must be in the input's class (`Argument 'r' of 'F_Gen' expects ANY_REAL, got INT`);
+  a `CHAR` or `WCHAR` has no type class and is refused, directly and through a reference or `VAR_IN_OUT`. A descriptor (an ANY input of the caller) is passed
+  on as it is to an `ANY` input, and refused for a narrower one. A `--test` file passes values to generic
+  inputs as the sources do.
+- Only a variable is passed (a local, an input, a global, a member, an element, a dereference, a bit access),
+  as in TwinCAT and CODESYS. A `REFERENCE TO` is described as `TYPE_REFERENCE` at its referent, as `ADR(r)`
+  takes it. A CONFIGURATION global is
   passed at its storage, as `ADR(n)` takes it: a write through
   `pvalue` reaches it, and with tasks that may race it warns as `ADR` does (`The address passed to ANY input
   'v' of the shared global 'n': in a build with STRUCPP_THREADED, accesses through the result are not
-  serialized by the global's lock, ...`). A constant, an expression, a call result or a bit (`F(42)`, `F(i + 1)`, `F('abc')`,
-  `F(ABS(i))`, `F(w.3)`) is an error in every mode (user 2026-12-08): `Argument 'v' of 'F_Any' is no
-  variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused,
-  as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO` or a pointer, of a FUNCTION's result,
-  of a library FB, and one a block inherits from a library FB named bare, which inside the block hides a global
-  of its name), read through its getter, is no variable either.
+  serialized by the global's lock, ...`). A constant, an expression, a call result, `ADR(x)` or `NULL`
+  (`F(42)`, `F(i + 1)`, `F('abc')`, `F(ABS(i))`, `F(ADR(i))`) is an error in every mode (user 2026-12-08):
+  `Argument 'v' of 'F_Any' is no variable: an ANY input takes a variable, whose address it passes; a
+  constant or an expression is refused, as in TwinCAT`. A PROPERTY (`F(fb.P)`, also through a `REFERENCE TO`
+  or a pointer, of a FUNCTION's result, of a library FB, and one a block inherits from a library FB named
+  bare, which inside the block hides a global of its name), read through its getter, is no variable either.
 - A named constant is refused in every mode, since the callee can write through `pvalue`: a `VAR CONSTANT`,
   a `VAR_GLOBAL CONSTANT` (also through a `VAR_EXTERNAL CONSTANT`; one without CONSTANT is refused itself), a library's constant
   and an enumeration value (`Argument 'v' of 'F_Any' is the constant 'kc': an ANY input passes the address of a variable,
   through which the callee can write; a constant is refused`).
 - The FUNCTION's or METHOD's own result variable is passed with its declared type (`F(F_Self)` inside
   `FUNCTION F_Self : REAL` is `TYPE_REAL`), also through a member, an element or a dereference (`F(F_S.a)`,
-  `F(F_P^)`); a pointer or ARRAY result itself is refused as such. An argument whose type is not known is an
+  `F(F_P^)`); a pointer result itself is `TYPE_POINTER` and an ARRAY result `TYPE_ARRAY`. An argument whose type is not known is an
   error, never a descriptor of no class. It is left out only beside another error at the same place
   (`Undeclared variable 'x'`) or the `Undefined type` error of the declaration its variable's type comes from
   (`x : NoSuch`, `q : POINTER TO NoSuch`).
@@ -1171,7 +1182,6 @@ END_FUNCTION
   program calls it as it calls one of the sources, under `iec-3` too (as a standard function's generic
   input), and a block of the program may extend the library's block. The two `__SYSTEM` types are declared by the runtime
   (`iec_any.hpp`), not by the program or the library.
-- Not supported: a call from a `--test` file to such a FUNCTION.
 - Not checked: whether a FUNCTION_BLOCK's descriptor outlives the variable it points at.
 
 ## Platform types
