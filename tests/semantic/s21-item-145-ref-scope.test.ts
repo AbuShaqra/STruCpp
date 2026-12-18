@@ -609,4 +609,90 @@ END_CONFIGURATION`;
     ).toBe(true);
     expect(r.cppCode).toContain("iec_ref_read(R,");
   });
+
+  it("follows FB_init instance arguments", () => {
+    const src = `FUNCTION_BLOCK FB
+VAR_OUTPUT o : DINT; q : ULINT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; r : REFERENCE TO DINT; END_VAR
+q := ADR(r);
+o := r;
+FB_init := TRUE;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR f : FB(r := REF(g)); END_VAR
+f();
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, {
+      headerFileName: "generated.hpp",
+      features: ["+fb_init"],
+    });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("keeps a configuration-global reference member shared in programs", () => {
+    const src = `TYPE SR : STRUCT r : REFERENCE TO DINT; x : DINT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR_EXTERNAL gs : SR; g : DINT; END_VAR
+VAR q : ULINT; xv : DINT; END_VAR
+q := ADR(gs.r);
+gs.r := gs.r + 1;
+xv := gs.r;
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT := 1; gs : SR := (r := REF(g), x := 0); END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) =>
+        w.message.includes("ADR of the shared global 'gs'"),
+      ),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(__grb_");
+    expect(r.cppCode).toContain("iec_ref_store(__grb_");
+  });
+
+  it("maps interface method inputs to implementation parameter names", () => {
+    const src = `INTERFACE I
+METHOD M : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS I
+METHOD M : DINT
+VAR_INPUT x : REFERENCE TO DINT; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(x);
+M := x;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR i : I; f : FB; n : DINT; END_VAR
+i := f;
+n := i.M(g);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'x'")),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(X,");
+  });
 });

@@ -1245,6 +1245,7 @@ export class CodeGenerator {
     paths: new Map(),
     parents: new Map(),
     locals: new Map(),
+    externals: new Map(),
     selfScopes: new Map(),
   };
 
@@ -3582,6 +3583,7 @@ export class CodeGenerator {
             paths: new Map(),
             parents: new Map(),
             locals: new Map(),
+            externals: new Map(),
             selfScopes: new Map(),
           }
         : analyzeSharedReferences(ast, this.sharedReferenceLibraryInfo());

@@ -48,6 +48,8 @@ export interface SharedReferenceAnalysis {
   parents: ReadonlyMap<string, readonly string[]>;
   /** Scope key -> names declared in that callable (shadows enclosing ones). */
   locals: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Scope key -> names declared VAR_EXTERNAL in that callable. */
+  externals: ReadonlyMap<string, ReadonlySet<string>>;
   /** Method/property scope key -> the POU scope its `THIS` names. */
   selfScopes: ReadonlyMap<string, string>;
 }
@@ -445,9 +447,31 @@ interface ScopeOwner {
   functionName?: string;
 }
 
+interface CallableTarget {
+  scope: string;
+  inputNames: string[];
+  inputRefs: boolean[];
+}
+
 interface CallableInfo {
-  targetScopes: string[];
   inputs: Array<{ name: string; isRef: boolean }>;
+  targets: CallableTarget[];
+}
+
+function singleTargetCallable(
+  scope: string,
+  inputs: Array<{ name: string; isRef: boolean }>,
+): CallableInfo {
+  return {
+    inputs,
+    targets: [
+      {
+        scope,
+        inputNames: inputs.map((i) => i.name),
+        inputRefs: inputs.map((i) => i.isRef),
+      },
+    ],
+  };
 }
 
 function aliasReferenceKind(
@@ -754,29 +778,33 @@ function callableForMethodType(
   if (receiver?.kind === "fb") {
     const found = findMethod(ast, receiver.name, methodName, library);
     if (found === undefined) return undefined;
-    return {
-      targetScopes: [fbMethodReferenceScope(found.owner, found.method.name)],
-      inputs: inputDecls(ast, found.method.varBlocks),
-    };
+    return singleTargetCallable(
+      fbMethodReferenceScope(found.owner, found.method.name),
+      inputDecls(ast, found.method.varBlocks),
+    );
   }
   if (receiver?.kind === "interface") {
     const method = interfaceMethod(ast, receiver.name, methodName);
     if (method === undefined) return undefined;
-    const targetScopes = new Set<string>();
+    const interfaceInputs = inputDecls(ast, method.varBlocks);
+    const targets: CallableTarget[] = [];
     for (const fb of ast.functionBlocks) {
       if (!fbImplementsInterface(ast, fb.name, receiver.name)) continue;
       const found = findMethod(ast, fb.name, methodName);
-      if (found !== undefined) {
-        targetScopes.add(
-          fbMethodReferenceScope(found.owner, found.method.name),
-        );
-      }
+      if (found === undefined) continue;
+      const concreteInputs = inputDecls(ast, found.method.varBlocks);
+      targets.push({
+        scope: fbMethodReferenceScope(found.owner, found.method.name),
+        inputNames: interfaceInputs.map(
+          (input, i) => concreteInputs[i]?.name ?? input.name,
+        ),
+        inputRefs: interfaceInputs.map(
+          (input, i) => concreteInputs[i]?.isRef ?? input.isRef,
+        ),
+      });
     }
-    if (targetScopes.size === 0) return undefined;
-    return {
-      targetScopes: [...targetScopes],
-      inputs: inputDecls(ast, method.varBlocks),
-    };
+    if (targets.length === 0) return undefined;
+    return { inputs: interfaceInputs, targets };
   }
   if (receiver?.kind === "program") {
     const program = ast.programs.find(
@@ -786,10 +814,10 @@ function callableForMethodType(
       (m) => m.name.toUpperCase() === methodName.toUpperCase(),
     );
     if (program === undefined || method === undefined) return undefined;
-    return {
-      targetScopes: [programMethodReferenceScope(program.name, method.name)],
-      inputs: inputDecls(ast, method.varBlocks),
-    };
+    return singleTargetCallable(
+      programMethodReferenceScope(program.name, method.name),
+      inputDecls(ast, method.varBlocks),
+    );
   }
   return undefined;
 }
@@ -812,10 +840,7 @@ function callableForFunctionCall(
     );
     const fb = unwrapAuto(instanceType);
     return fb?.kind === "fb"
-      ? {
-          targetScopes: [fbReferenceScope(fb.name)],
-          inputs: fbInputs(ast, fb.name),
-        }
+      ? singleTargetCallable(fbReferenceScope(fb.name), fbInputs(ast, fb.name))
       : undefined;
   }
   if (name.includes(".")) {
@@ -845,36 +870,33 @@ function callableForFunctionCall(
     );
     const fb = unwrapAuto(instanceType);
     return fb?.kind === "fb"
-      ? {
-          targetScopes: [fbReferenceScope(fb.name)],
-          inputs: fbInputs(ast, fb.name),
-        }
+      ? singleTargetCallable(fbReferenceScope(fb.name), fbInputs(ast, fb.name))
       : undefined;
   }
   const upper = name.toUpperCase();
   const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
   if (fn !== undefined) {
-    return {
-      targetScopes: [functionReferenceScope(fn.name)],
-      inputs: inputDecls(ast, fn.varBlocks),
-    };
+    return singleTargetCallable(
+      functionReferenceScope(fn.name),
+      inputDecls(ast, fn.varBlocks),
+    );
   }
   const varType = resolveVarScope(ast, scopes, scopeKey, upper, library)?.type;
   const fbVar = unwrapAuto(varType);
   if (fbVar?.kind === "fb") {
-    return {
-      targetScopes: [fbReferenceScope(fbVar.name)],
-      inputs: fbInputs(ast, fbVar.name),
-    };
+    return singleTargetCallable(
+      fbReferenceScope(fbVar.name),
+      fbInputs(ast, fbVar.name),
+    );
   }
   const owner = scopes.get(scopeKey)?.owner;
   if (owner?.fbName !== undefined) {
     const found = findMethod(ast, owner.fbName, upper, library);
     if (found !== undefined) {
-      return {
-        targetScopes: [fbMethodReferenceScope(found.owner, found.method.name)],
-        inputs: inputDecls(ast, found.method.varBlocks),
-      };
+      return singleTargetCallable(
+        fbMethodReferenceScope(found.owner, found.method.name),
+        inputDecls(ast, found.method.varBlocks),
+      );
     }
   }
   if (owner?.programName !== undefined) {
@@ -883,10 +905,10 @@ function callableForFunctionCall(
     );
     const method = program?.methods.find((m) => m.name.toUpperCase() === upper);
     if (program !== undefined && method !== undefined) {
-      return {
-        targetScopes: [programMethodReferenceScope(program.name, method.name)],
-        inputs: inputDecls(ast, method.varBlocks),
-      };
+      return singleTargetCallable(
+        programMethodReferenceScope(program.name, method.name),
+        inputDecls(ast, method.varBlocks),
+      );
     }
   }
   return undefined;
@@ -1040,13 +1062,25 @@ function sourceMayBindShared(
   scopes: ReadonlyMap<string, ScopeState>,
   configNames: ReadonlySet<string>,
 ): boolean {
+  if (expr.kind === "RefExpression") {
+    return sourceMayBindShared(expr.operand, scopeKey, scopes, configNames);
+  }
+  if (expr.kind === "ParenthesizedExpression") {
+    return sourceMayBindShared(expr.expression, scopeKey, scopes, configNames);
+  }
   if (expr.kind !== "VariableExpression") return false;
   const v = expr;
   if (v.isDereference) return false;
   const root = v.name.toUpperCase();
   if (root !== "THIS" && root !== "SUPER" && configNames.has(root)) {
     const decl = declarationScope(scopes, scopeKey, root);
-    if (decl === undefined || decl.externals.has(root)) return true;
+    if (
+      decl === undefined ||
+      decl.key === GLOBAL_REFERENCE_SCOPE ||
+      decl.externals.has(root)
+    ) {
+      return true;
+    }
   }
   const path = sharedReferencePath(v);
   if (path === undefined) return false;
@@ -1058,6 +1092,32 @@ function sourceMayBindShared(
   );
 }
 
+function visibleScopeKeys(
+  scopes: ReadonlyMap<string, ScopeState>,
+  scopeKey: string,
+  root: string,
+  selfFlag: boolean,
+): string[] {
+  let key: string | undefined = scopeKey;
+  if (selfFlag) {
+    key = scopes.get(key)?.selfKey ?? key;
+  }
+  const chain: string[] = [];
+  const visited = new Set<string>();
+  while (key !== undefined && !visited.has(key)) {
+    visited.add(key);
+    chain.push(key);
+    const scope = scopes.get(key);
+    if (scope === undefined) break;
+    if (scope.locals.has(root) && !scope.externals.has(root)) return chain;
+    key = scope.parentKeys[0];
+  }
+  if (!chain.includes(GLOBAL_REFERENCE_SCOPE)) {
+    chain.push(GLOBAL_REFERENCE_SCOPE);
+  }
+  return chain;
+}
+
 function scopePathsMayBind(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
@@ -1065,23 +1125,10 @@ function scopePathsMayBind(
   selfFlag: boolean,
 ): boolean {
   const root = path.split(".")[0]!;
-  let start = scopeKey;
-  if (selfFlag) {
-    start = scopes.get(scopeKey)?.selfKey ?? scopeKey;
-  }
-  const visited = new Set<string>();
-  const visit = (key: string): boolean => {
-    if (visited.has(key)) return false;
-    visited.add(key);
+  return visibleScopeKeys(scopes, scopeKey, root, selfFlag).some((key) => {
     const scope = scopes.get(key);
-    if (scope === undefined) return false;
-    if (scope.locals.has(root)) {
-      return sharedPathsContain(scope.paths, path);
-    }
-    if (sharedPathsContain(scope.paths, path)) return true;
-    return scope.parentKeys.some(visit);
-  };
-  return visit(start);
+    return scope !== undefined && sharedPathsContain(scope.paths, path);
+  });
 }
 
 function visiblePathsForRoot(
@@ -1090,19 +1137,11 @@ function visiblePathsForRoot(
   root: string,
   selfFlag: boolean,
 ): ReadonlySet<string> {
-  let key: string | undefined = scopeKey;
-  if (selfFlag) {
-    key = scopes.get(key)?.selfKey ?? key;
-  }
   const collected = new Set<string>();
-  const visited = new Set<string>();
-  while (key !== undefined && !visited.has(key)) {
-    visited.add(key);
+  for (const key of visibleScopeKeys(scopes, scopeKey, root, selfFlag)) {
     const scope = scopes.get(key);
-    if (scope === undefined) break;
+    if (scope === undefined) continue;
     for (const path of scope.paths) collected.add(path);
-    if (scope.locals.has(root)) return collected;
-    key = scope.parentKeys[0];
   }
   return collected;
 }
@@ -1341,33 +1380,74 @@ export function analyzeSharedReferences(
     for (const [key, scope] of scopes) {
       for (const block of scope.blocks) {
         for (const decl of block.declarations) {
-          if (decl.initialValue === undefined) continue;
           const rootType = resolveTypeRef(ast, decl.type, new Set(), library);
-          for (const name of decl.names) {
-            collectInitRefs(
-              ast,
-              scopes,
-              key,
-              name.toUpperCase(),
-              rootType,
-              decl.initialValue,
-              [],
-              configNames,
-              changed,
-              library,
+          if (decl.initialValue !== undefined) {
+            for (const name of decl.names) {
+              collectInitRefs(
+                ast,
+                scopes,
+                key,
+                name.toUpperCase(),
+                rootType,
+                decl.initialValue,
+                [],
+                configNames,
+                changed,
+                library,
+              );
+            }
+            walkCalls(decl.initialValue, (node) =>
+              processCallNode(
+                ast,
+                scopes,
+                key,
+                configNames,
+                node,
+                changed,
+                library,
+              ),
             );
           }
-          walkCalls(decl.initialValue, (node) =>
-            processCallNode(
+          if (decl.fbInitArguments === undefined) continue;
+          let initType = unwrapAuto(rootType);
+          while (initType?.kind === "array") initType = initType.element;
+          if (initType?.kind === "fb") {
+            const initMethod = findMethod(
               ast,
-              scopes,
-              key,
-              configNames,
-              node,
-              changed,
+              initType.name,
+              "FB_init",
               library,
-            ),
-          );
+            );
+            if (initMethod !== undefined) {
+              propagateCallArguments(
+                scopes,
+                key,
+                configNames,
+                singleTargetCallable(
+                  fbMethodReferenceScope(
+                    initMethod.owner,
+                    initMethod.method.name,
+                  ),
+                  inputDecls(ast, initMethod.method.varBlocks),
+                ),
+                decl.fbInitArguments,
+                changed,
+              );
+            }
+          }
+          for (const arg of decl.fbInitArguments) {
+            walkCalls(arg.value, (node) =>
+              processCallNode(
+                ast,
+                scopes,
+                key,
+                configNames,
+                node,
+                changed,
+                library,
+              ),
+            );
+          }
         }
       }
       for (const body of scope.bodies) {
@@ -1405,14 +1485,16 @@ export function analyzeSharedReferences(
   const paths = new Map<string, ReadonlySet<string>>();
   const parents = new Map<string, readonly string[]>();
   const locals = new Map<string, ReadonlySet<string>>();
+  const externals = new Map<string, ReadonlySet<string>>();
   const selfScopes = new Map<string, string>();
   for (const [key, scope] of scopes) {
     paths.set(key, scope.paths);
     parents.set(key, scope.parentKeys);
     locals.set(key, scope.locals);
+    externals.set(key, scope.externals);
     selfScopes.set(key, scope.selfKey);
   }
-  return { all: false, paths, parents, locals, selfScopes };
+  return { all: false, paths, parents, locals, externals, selfScopes };
 }
 
 function propagateCallArguments(
@@ -1424,13 +1506,12 @@ function propagateCallArguments(
   changed: { value: boolean },
 ): void {
   for (const { input, value } of bindArguments(info, args)) {
-    for (const targetScope of info.targetScopes) {
-      if (
-        input.isRef &&
-        sourceMayBindShared(value, scopeKey, scopes, configNames)
-      ) {
-        addPath(scopes, targetScope, input.name, changed);
-      }
+    const index = info.inputs.indexOf(input);
+    const shared = sourceMayBindShared(value, scopeKey, scopes, configNames);
+    for (const target of info.targets) {
+      const name = target.inputNames[index] ?? input.name;
+      const isRef = target.inputRefs[index] ?? input.isRef;
+      if (isRef && shared) addPath(scopes, target.scope, name, changed);
     }
     if (value.kind !== "VariableExpression") continue;
     const argPath = sharedReferencePath(value);
@@ -1441,8 +1522,9 @@ function propagateCallArguments(
       value.name.toUpperCase() === "SUPER";
     const visible = visiblePathsForRoot(scopes, scopeKey, root, selfFlag);
     for (const suffix of memberSuffixes(visible, argPath)) {
-      for (const targetScope of info.targetScopes) {
-        addPath(scopes, targetScope, `${input.name}.${suffix}`, changed);
+      for (const target of info.targets) {
+        const name = target.inputNames[index] ?? input.name;
+        addPath(scopes, target.scope, `${name}.${suffix}`, changed);
       }
     }
   }
@@ -1555,6 +1637,30 @@ function makeFbScopes(
   }
 }
 
+function analysisVisibleChain(
+  analysis: SharedReferenceAnalysis,
+  start: string,
+  root: string,
+): string[] {
+  const chain: string[] = [];
+  const visited = new Set<string>();
+  let key: string | undefined = start;
+  while (key !== undefined && !visited.has(key)) {
+    visited.add(key);
+    chain.push(key);
+    const locals = analysis.locals.get(key);
+    const externals = analysis.externals.get(key);
+    if (locals?.has(root) === true && externals?.has(root) !== true) {
+      return chain;
+    }
+    key = analysis.parents.get(key)?.[0];
+  }
+  if (!chain.includes(GLOBAL_REFERENCE_SCOPE)) {
+    chain.push(GLOBAL_REFERENCE_SCOPE);
+  }
+  return chain;
+}
+
 /** Whether any scope path under a POU key may bind a shared global. */
 export function sharedReferenceScopeHasPaths(
   analysis: SharedReferenceAnalysis,
@@ -1567,7 +1673,8 @@ export function sharedReferenceScopeHasPaths(
     if ((analysis.paths.get(key)?.size ?? 0) > 0) return true;
     return (analysis.parents.get(key) ?? []).some((p) => visit(p, seen));
   };
-  return visit(scopeKey, new Set());
+  if (visit(scopeKey, new Set())) return true;
+  return (analysis.paths.get(GLOBAL_REFERENCE_SCOPE)?.size ?? 0) > 0;
 }
 
 /** Whether `path` in `scopeKey` may bind a shared global. */
@@ -1582,19 +1689,10 @@ export function sharedReferencePathMayBind(
   const start = selfFlag
     ? (analysis.selfScopes.get(scopeKey) ?? scopeKey)
     : scopeKey;
-  const visited = new Set<string>();
-  const visit = (key: string): boolean => {
-    if (visited.has(key)) return false;
-    visited.add(key);
+  return analysisVisibleChain(analysis, start, root).some((key) => {
     const paths = analysis.paths.get(key);
-    const locals = analysis.locals.get(key);
-    if (locals?.has(root) === true) {
-      return paths !== undefined && sharedPathsContain(paths, path);
-    }
-    if (paths !== undefined && sharedPathsContain(paths, path)) return true;
-    return (analysis.parents.get(key) ?? []).some(visit);
-  };
-  return visit(start);
+    return paths !== undefined && sharedPathsContain(paths, path);
+  });
 }
 
 /** Whether a longer shared path starts with `prefix` in `scopeKey`. */
@@ -1605,20 +1703,16 @@ export function sharedReferencePathMayLeadTo(
   selfFlag = false,
 ): boolean {
   if (analysis.all) return true;
+  const root = prefix.split(".")[0]!;
   const start = selfFlag
     ? (analysis.selfScopes.get(scopeKey) ?? scopeKey)
     : scopeKey;
-  const visited = new Set<string>();
-  const visit = (key: string): boolean => {
-    if (visited.has(key)) return false;
-    visited.add(key);
+  for (const key of analysisVisibleChain(analysis, start, root)) {
     const paths = analysis.paths.get(key);
-    if (paths !== undefined) {
-      for (const path of paths) {
-        if (path !== prefix && sharedPathCovers(prefix, path)) return true;
-      }
+    if (paths === undefined) continue;
+    for (const path of paths) {
+      if (path !== prefix && sharedPathCovers(prefix, path)) return true;
     }
-    return (analysis.parents.get(key) ?? []).some(visit);
-  };
-  return visit(start);
+  }
+  return false;
 }
