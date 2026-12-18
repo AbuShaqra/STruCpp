@@ -4856,7 +4856,7 @@ export class TypeChecker {
         return enumType;
       }
     }
-    const symbol = scope.lookup(expr.name);
+    let symbol = scope.lookup(expr.name);
     // `E#Z` / `E.Z` naming no value of the enumeration E (fails g++ otherwise)
     if (
       expr.fieldAccess.length === 1 &&
@@ -4866,10 +4866,16 @@ export class TypeChecker {
     ) {
       this.refuseUnknownEnumValue(expr);
     }
+    let selfAccess = false;
     if (symbol === undefined) {
       this.refuseSelfMember(expr);
-      // Don't report error here — Pass 3 undeclared-variable check handles this
-      return this.selfMemberType(expr);
+      const selfSymbol = this.selfAccessSymbol(expr);
+      if (selfSymbol === undefined) {
+        // Don't report error here — Pass 3 undeclared-variable check handles this
+        return this.selfMemberType(expr);
+      }
+      selfAccess = true;
+      symbol = selfSymbol;
     }
 
     // A value its context settled as an enumeration's (`u : UE := LK` beside
@@ -4898,15 +4904,15 @@ export class TypeChecker {
     if (enumValueType) return enumValueType;
 
     // `PRG_A.x`: a member of the program's one instance (feature program_methods)
-    const programMember =
-      symbol.kind === "program" &&
-      this.features.has("program_methods") &&
-      (expr.accessChain?.[0]?.kind === "field" ||
-        (expr.accessChain === undefined && expr.fieldAccess.length > 0));
     if (
       symbol.kind !== "variable" &&
       symbol.kind !== "constant" &&
-      !programMember
+      !(
+        symbol.kind === "program" &&
+        this.features.has("program_methods") &&
+        (expr.accessChain?.[0]?.kind === "field" ||
+          (expr.accessChain === undefined && expr.fieldAccess.length > 0))
+      )
     ) {
       return undefined;
     }
@@ -4927,6 +4933,7 @@ export class TypeChecker {
 
     // Whether the storage reached so far lies in a UNION (reset by a dereference).
     let inUnion = false;
+    let annotatedSelfAccess = false;
 
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
@@ -5012,27 +5019,72 @@ export class TypeChecker {
             }
           }
         } else if (step.kind === "subscript") {
-          this.refuseStringIndexCount(
-            currentTypeName,
-            step.indices.length,
-            expr,
-          );
-          // Resolve array element type
-          const arrayElem =
-            resolveArrayElementType(currentTypeName, this.ast) ??
-            this.libraryArrayElementType(currentTypeName)?.name;
-          const stringElem =
-            arrayElem === undefined
-              ? this.stringElementType(currentTypeName, step.indices.length)
-              : undefined;
-          if (stringElem !== undefined) expr.stringElement = true;
-          const elemType = arrayElem ?? stringElem;
-          if (elemType) {
-            currentTypeName = elemType;
-            currentType = this.resolveNamedType(elemType);
+          const pointerBefore = this.accessTypeBeforeStep(expr, index, symbol);
+          if (pointerBefore?.referenceKind === "pointer_to") {
+            // `p[i]`: the target of the pointer, as `p^`
+            const target = dereferenced(pointerBefore);
+            step.pointerElement = true;
+            if (selfAccess) annotatedSelfAccess = true;
+            const targetUpper = target.name.toUpperCase();
+            const base = this.aliasBase(target.name);
+            const elementary = ELEMENTARY_TYPES[base] !== undefined;
+            const alias = base !== targetUpper;
+            const targetKind = target.referenceKind ?? "none";
+            const wrapped =
+              targetKind === "none" &&
+              target.arrayDimensions === undefined &&
+              ((elementary && !alias) ||
+                this.resolveNamedType(target.name).typeKind === "enum");
+            if (wrapped) step.pointerWrapped = true;
+            if (targetKind !== "none") {
+              currentTypeName = target.name;
+              currentType = this.resolveNamedType(target.name);
+            } else if (target.arrayDimensions !== undefined) {
+              currentTypeName = `__INLINE_ARRAY_${target.elementTypeName ?? target.name}`;
+              currentType = {
+                typeKind: "elementary",
+                name: currentTypeName,
+                sizeBits: 0,
+              } as ElementaryType;
+            } else {
+              currentTypeName = elementary ? base : target.name;
+              currentType = this.resolveNamedType(currentTypeName);
+            }
+            if (elementary) {
+              step.pointerTarget = base;
+            } else {
+              step.pointerTarget = currentTypeName;
+            }
           } else {
-            currentType = undefined;
-            currentTypeName = undefined;
+            this.refuseStringIndexCount(
+              currentTypeName,
+              step.indices.length,
+              expr,
+            );
+            // Resolve array element type
+            const arrayElem =
+              resolveArrayElementType(currentTypeName, this.ast) ??
+              this.libraryArrayElementType(currentTypeName)?.name;
+            const stringElem =
+              arrayElem === undefined
+                ? this.stringElementType(currentTypeName, step.indices.length)
+                : undefined;
+            if (stringElem !== undefined) {
+              expr.stringElement = true;
+              step.stringElement = true;
+              if (selfAccess) annotatedSelfAccess = true;
+              if (this.rawStringBaseAt(expr, index, symbol)) {
+                step.rawStringBase = true;
+              }
+            }
+            const elemType = arrayElem ?? stringElem;
+            if (elemType) {
+              currentTypeName = elemType;
+              currentType = this.resolveNamedType(elemType);
+            } else {
+              currentType = undefined;
+              currentTypeName = undefined;
+            }
           }
           // Also resolve the index expressions
           for (const idx of step.indices) {
@@ -5087,18 +5139,15 @@ export class TypeChecker {
               ?.type;
             // An alias of a POINTER TO an inline ARRAY is read as that pointer
             const expanded = this.expandReferenceAliases(declared);
-            const reachedType =
-              expanded !== undefined &&
-              expanded !== declared &&
-              expanded.arrayDimensions !== undefined
-                ? expanded
-                : declared;
+            const reachedType = expanded ?? declared;
             // The declaration's full shape after this step: the whole ARRAY,
             // a nested REFERENCE TO (`rr^^`) or a further pointer level
             const nextStep = expr.accessChain[index + 1];
             const reached =
               !this.untypedDereferences &&
-              (last || nextStep?.kind === "dereference") &&
+              (last ||
+                nextStep?.kind === "dereference" ||
+                nextStep?.kind === "subscript") &&
               reachedType !== undefined
                 ? resolveAccessType(
                     reachedType,
@@ -5264,6 +5313,12 @@ export class TypeChecker {
           this.typedPointee(symbol.declaration);
         if (target !== undefined) currentType = this.resolveNamedType(target);
       }
+    }
+
+    // Keep self-member typing as before unless the chain annotated a pointer
+    // element or a string character.
+    if (selfAccess && !annotatedSelfAccess) {
+      return this.selfMemberType(expr);
     }
 
     if (inUnion) expr.unionMember = true;
@@ -6992,8 +7047,10 @@ export class TypeChecker {
     }
     if (expr.kind !== "VariableExpression") return undefined;
     const sym = scope.lookup(expr.name);
-    if (sym?.kind !== "variable" && sym?.kind !== "constant") return undefined;
-    const declared = sym.declaration as VarDeclaration | undefined;
+    const declared =
+      sym?.kind === "variable" || sym?.kind === "constant"
+        ? (sym.declaration as VarDeclaration | undefined)
+        : this.selfAccessDeclaration(expr);
     if (!declared) return undefined;
     const type = resolveAccessType(
       this.bitAliasTarget(declared.type),
@@ -7027,6 +7084,7 @@ export class TypeChecker {
       );
       return element && this.bitAliasTarget(element);
     },
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
 
   /** MOD operators and calls already refused for a REAL operand. */
@@ -9757,7 +9815,7 @@ export class TypeChecker {
     let current: AccessType | undefined = root;
     for (const step of steps) {
       if (current === undefined) return undefined;
-      current = this.bitAliasTarget(current);
+      current = this.expandAccessAlias(this.bitAliasTarget(current));
       if (step.kind === "dereference") {
         const outer = current.referenceChain?.[0] ?? current.referenceKind;
         if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
@@ -9767,17 +9825,33 @@ export class TypeChecker {
       if (current.referenceKind === "reference_to") {
         current = this.bitAliasTarget(dereferenced(current));
       }
+      if (step.kind === "subscript") {
+        if (current.referenceKind === "pointer_to") {
+          current = dereferenced(current);
+          continue;
+        }
+        if (
+          current.referenceKind !== undefined &&
+          current.referenceKind !== "none"
+        ) {
+          return undefined;
+        }
+        const upper = current.name.toUpperCase();
+        current =
+          upper === "STRING"
+            ? { name: "CHAR", referenceKind: "none" }
+            : upper === "WSTRING"
+              ? { name: "WCHAR", referenceKind: "none" }
+              : elementOf(current, this.accessLookup);
+        continue;
+      }
       if (
         current.referenceKind !== undefined &&
         current.referenceKind !== "none"
       ) {
         return undefined;
       }
-      if (step.kind === "subscript") {
-        current = elementOf(current, this.accessLookup);
-      } else {
-        current = this.accessLookup.field(current.name, step.name)?.type;
-      }
+      current = this.accessLookup.field(current.name, step.name)?.type;
     }
     return current;
   }
@@ -12593,6 +12667,64 @@ export class TypeChecker {
     );
   }
 
+  /** A synthetic variable symbol for a bare, THIS or SUPER member access's base type. */
+  private selfAccessSymbol(expr: VariableExpression): AnySymbol | undefined {
+    const declaration = this.selfAccessDeclaration(expr);
+    if (declaration === undefined) return undefined;
+    return {
+      name: expr.name,
+      kind: "variable",
+      declaration,
+      type: this.resolveNamedType(declaration.type.name),
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: false,
+      isRetain: false,
+    };
+  }
+
+  /** A declaration standing for a bare, THIS or SUPER member access's base type. */
+  private selfAccessDeclaration(
+    expr: VariableExpression,
+  ): VarDeclaration | undefined {
+    const base = this.selfAccessBaseType(expr);
+    return base === undefined
+      ? undefined
+      : {
+          kind: "VarDeclaration",
+          sourceSpan: expr.sourceSpan,
+          names: [expr.name],
+          type: base,
+        };
+  }
+
+  /** The declared type a bare, THIS or SUPER member access of the enclosing FB starts from. */
+  private selfAccessBaseType(
+    expr: VariableExpression,
+  ): TypeReference | undefined {
+    const fbName = this.currentFBName;
+    if (fbName === undefined) return undefined;
+    const root = expr.name.toUpperCase();
+    if (root === "THIS" || root === "SUPER") {
+      const owner = root === "THIS" ? fbName : this.fbExtends(fbName);
+      return owner === undefined
+        ? undefined
+        : {
+            kind: "TypeReference",
+            sourceSpan: expr.sourceSpan,
+            name: owner,
+            isReference: false,
+            referenceKind: "none",
+          };
+    }
+    return (
+      this.inheritedMemberType(expr.name) ??
+      this.fbPropertyType(fbName, expr.name)
+    );
+  }
+
   /**
    * `THIS^.x`, `SUPER^.x` and a member or PROPERTY of the enclosing FB reached
    * by its bare name from a base: the declared type, set on the expression
@@ -12702,6 +12834,7 @@ export class TypeChecker {
       return type === undefined ? undefined : { type };
     },
     arrayElement: (typeName) => this.accessLookup.arrayElement(typeName),
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
 
   /** The declared type of a member the enclosing FB inherits from a base. */
@@ -21597,8 +21730,10 @@ export class TypeChecker {
       return;
     }
     const upper = value.name.toUpperCase();
-    if (upper === "THIS" || upper === "SUPER") return;
-    const sym = scope.lookup(value.name);
+    const sym =
+      upper === "THIS" || upper === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : scope.lookup(value.name);
     if (!sym) {
       if (value.resolvedType?.typeKind === "enum") fail("an enumeration value");
       return;
@@ -22318,6 +22453,7 @@ export class TypeChecker {
       );
       return element && this.bitAliasTarget(element);
     },
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
 
   /**
@@ -23938,7 +24074,25 @@ export class TypeChecker {
         : this.resolveNamedType(boundName);
     // An ARRAY[*] output is a view: it binds whatever array the access reaches
     if (indirect && !param.name.startsWith("__VLA_")) arg.inOutCopy = true;
+    // A character element is a raw char lvalue: copy through a CHAR temporary
+    if (value.stringElement === true) arg.inOutCopy = true;
     if (boundType === undefined) return;
+    const temporalParam =
+      paramType?.typeKind === "elementary"
+        ? this.elementaryAliasName((paramType as ElementaryType).name)
+        : undefined;
+    const temporalBound =
+      boundType.typeKind === "elementary"
+        ? this.elementaryAliasName((boundType as ElementaryType).name)
+        : undefined;
+    if (
+      temporalParam !== undefined &&
+      temporalBound !== undefined &&
+      (LONG_TEMPORAL_OF[temporalParam] === temporalBound ||
+        LONG_TEMPORAL_OF[temporalBound] === temporalParam)
+    ) {
+      arg.inOutCopy = true;
+    }
     delete arg.ltimeIntoTime;
     const output: VariableExpression = {
       kind: "VariableExpression",
@@ -25936,6 +26090,96 @@ export class TypeChecker {
     return current;
   }
 
+  /** `type` with plain TYPE aliases followed to the type they name. */
+  private expandAccessAlias(type: AccessType): AccessType {
+    let current = type;
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32; depth++) {
+      if (
+        (current.referenceKind ?? "none") !== "none" ||
+        current.arrayDimensions !== undefined
+      ) {
+        return current;
+      }
+      const upper = current.name.toUpperCase();
+      if (seen.has(upper)) return current;
+      const def = this.typeAliasDefinition(current.name);
+      if (def === undefined) return current;
+      seen.add(upper);
+      current = { ...def };
+    }
+    return current;
+  }
+
+  /** Whether the string a subscript at `index` indexes is held raw (a string alias or pointer target). */
+  private rawStringBaseAt(
+    expr: VariableExpression,
+    index: number,
+    symbol: AnySymbol,
+  ): boolean {
+    const chain = expr.accessChain;
+    if (chain === undefined) return false;
+    if (index === 0) {
+      const declared =
+        symbol.kind === "variable"
+          ? (symbol.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      if (declared === undefined) return false;
+      const upper = declared.name.toUpperCase();
+      const base = this.aliasBase(upper);
+      return (base === "STRING" || base === "WSTRING") && upper !== base;
+    }
+    const prev = chain[index - 1];
+    if (prev?.kind === "dereference") {
+      const before = this.accessTypeBeforeStep(expr, index - 1, symbol);
+      const kind =
+        before?.referenceKind ??
+        (before === undefined
+          ? undefined
+          : this.pointerAliasDefinition(before.name)?.referenceKind);
+      return kind === "pointer_to";
+    }
+    if (prev?.kind === "subscript" && prev.pointerElement === true) {
+      return prev.pointerWrapped !== true;
+    }
+    const before = this.accessTypeBeforeStep(expr, index, symbol);
+    const name = before?.name;
+    if (name === undefined) return false;
+    const upper = name.toUpperCase();
+    const base = this.aliasBase(upper);
+    return (base === "STRING" || base === "WSTRING") && upper !== base;
+  }
+
+  /** The declared type of `expr` up to step `index` (just before it), pointers expanded. */
+  private accessTypeBeforeStep(
+    expr: VariableExpression,
+    index: number,
+    symbol: AnySymbol,
+  ): AccessType | undefined {
+    const declared =
+      symbol.kind === "variable"
+        ? (symbol.declaration as VarDeclaration | undefined)?.type
+        : undefined;
+    if (declared === undefined || expr.accessChain === undefined) {
+      return undefined;
+    }
+    const expanded = this.expandReferenceAliases(declared) ?? declared;
+    if (index === 0) return expanded;
+    const reached = resolveAccessType(
+      expanded,
+      { ...expr, accessChain: expr.accessChain.slice(0, index) },
+      this.accessLookup,
+    );
+    if (
+      reached !== undefined &&
+      (reached.referenceKind ?? "none") === "none" &&
+      reached.arrayDimensions === undefined
+    ) {
+      return this.pointerAliasDefinition(reached.name) ?? reached;
+    }
+    return reached;
+  }
+
   /** declaredPointee, counted for the statement being checked (softenTypedDereferences). */
   private typedPointee(declaration: unknown): string | undefined {
     if (this.untypedDereferences) return undefined;
@@ -26014,6 +26258,18 @@ export class TypeChecker {
       base !== "WCHAR"
       ? base
       : undefined;
+  }
+
+  /** A local or library TYPE alias's TypeReference definition; undefined otherwise. */
+  private typeAliasDefinition(name: string): TypeReference | undefined {
+    const upper = name.toUpperCase();
+    const local = this.ast?.types.find((t) => t.name.toUpperCase() === upper);
+    if (local !== undefined) {
+      return local.definition.kind === "TypeReference"
+        ? local.definition
+        : undefined;
+    }
+    return this.libraryReferenceDefinition(name);
   }
 
   /** A library type's definition when it records a reference level; undefined otherwise. */
@@ -28096,6 +28352,7 @@ export class TypeChecker {
         : undefined;
       return local ?? this.libraryArrayElementType(typeName);
     },
+    typeAlias: (name) => this.typeAliasDefinition(name),
   };
 
   private readonly lookupMember = (

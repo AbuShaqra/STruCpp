@@ -1108,7 +1108,20 @@ export interface Argument extends ASTNode {
  */
 export type AccessStep =
   | { kind: "field"; name: string }
-  | { kind: "subscript"; indices: Expression[] }
+  | {
+      kind: "subscript";
+      indices: Expression[];
+      /** Set by the type checker: pointer arithmetic on a POINTER TO value. */
+      pointerElement?: true;
+      /** The ST type of the element a pointer subscript reaches. */
+      pointerTarget?: string;
+      /** The raw pointer target is an ST variable wrapper (IECVar, enum or string var). */
+      pointerWrapped?: true;
+      /** Set by the type checker: a character of a STRING or WSTRING. */
+      stringElement?: true;
+      /** The string base is raw storage (a string alias or a pointer target). */
+      rawStringBase?: true;
+    }
   | { kind: "dereference" };
 
 /**
