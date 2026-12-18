@@ -11,14 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 145 (#503), before it gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 146 (#504), before it S21 item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
   1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is next.
   Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed in #502: nested `Array1D`
   `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from items
   121/126/127/131/142, and the `iec_any.hpp` bit comment. Independent review CLEAN; targeted runs of all 13 affected
@@ -26,7 +26,14 @@ This file is the summary; that file is the detail.
   The next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is next.**
+  - **Item 146 merged (#504): alias reference ANY and member checks.** The two item-146 failures were already fixed
+    by item 140/145 alias following (`expandAccessAlias`, `AccessLookup.typeAlias`): `FW(rg)` with an alias
+    `REFERENCE TO` builds with a `TYPE_REFERENCE` descriptor and `FW(s.r.x)` through an alias reference member
+    resolves the target field (`TYPE_DINT`), including alias chains, function/FB/method inputs, `THIS` members and
+    array alias references. Tests: 3 semantic in `tests/semantic/s21-item-146-alias-ref-any.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-146-alias-ref-any-e2e.test.ts`; reviewer CLEAN; lint/format/typecheck pass. No
+    production code change; full coverage gate still deferred until all S21 follow-up items are complete.
   - **Item 145 merged (#503): per-reference shared global locking.** Replaced unit-wide `unitBindsSharedGlobals` with
     `src/backend/shared-references.ts`: reference paths per callable scope (program/FB/function/method/property
     parents, local/`VAR_EXTERNAL` shadowing, GLOBAL fallback), resolving member/array/pointer/call-result/interface/FB
@@ -234,13 +241,10 @@ This file is the summary; that file is the detail.
     fields through reference members of alias types (`s.r.x`, through TYPE aliases of structs and arrays) and root
     variables of alias reference types (`r : RR`, `VAR_EXTERNAL gr : RR2`, inherited members) lock and mangle (`XX_`),
     and `REF=`, `REF`, `REF_LINK` and a REFERENCE TO input of a raw-held elementary/string alias global wrap it in
-    `iec_var_at` (ADR and ANY stay raw). Tests: 13 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. Left:
-    `unitBindsSharedGlobals` is unit-wide, so a local reference bound only to a local variable is warned when another
-    reference of the unit binds a shared global (the "may be bound" wording is conservative); `FW(rg)` with `rg` of a
-    TYPE alias of REFERENCE TO is refused by the checker ("an ANY input takes an elementary value here"), pre-existing
-    (`type-checker.ts:9209`), and `FW(s.r.x)` through an alias reference member fails with "the type of 's' is not
-    known here" (checker); property access through a reference to a target TYPE alias resolves no property
-    (`resolvePropertyName` does not follow aliases, pre-existing).
+    `iec_var_at` (ADR and ANY stay raw). Tests: 13 in `tests/semantic/s21-item-109-shared-ref-race.test.ts`. The
+    unit-wide warning was fixed in #503 and alias reference ANY/member checks in #504; left: property access through
+    a reference to a target TYPE alias resolves no property (`resolvePropertyName` does not follow aliases,
+    pre-existing, item 147).
   - **Item 108 merged (#478, `cf64bf6c`): a bare library enum value fails g++.** A library
     enumeration's value used bare (`IF X1 = X1`, `b := LA = LB`) in a program that never names the enumeration's type
     emitted the qualified `EA::X1`/`EA::LA`, but the tree-shake did not mark the enumeration's chunk reachable, so
@@ -583,7 +587,7 @@ TEST variables their type default and completes their lists. Its review found th
     145. **Done (#503).** **A REFERENCE TO warning is unit-wide (follow-up of item 109).** `unitBindsSharedGlobals` is per unit, so a
          local reference bound only to a local variable is warned when another reference of the unit binds a shared
          global; track which references can actually bind a shared global.
-    146. **ANY and member checks refuse alias reference types (follow-up of item 109).** `FW(rg)` with `rg` of a
+    146. **Done (#504).** **ANY and member checks refuse alias reference types (follow-up of item 109).** `FW(rg)` with `rg` of a
          TYPE alias of REFERENCE TO is refused ("an ANY input takes an elementary value here",
          `type-checker.ts:9209`) and `FW(s.r.x)` through an alias reference member fails with "the type of 's' is
          not known here"; resolve aliases in the checker.
