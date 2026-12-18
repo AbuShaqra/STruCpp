@@ -11016,15 +11016,12 @@ export class TypeChecker {
         owner,
       );
       if (method) this.calledMethods.set(expr, method);
-      const chainInputs = this.methodInputsOf(owner?.name, expr.methodName);
-      this.wrapMethodAnyArguments(
-        expr,
-        chainInputs ??
-          (owner?.name !== undefined
-            ? this.libraryMethodInputs(owner.name, expr.methodName)
-            : undefined),
-        scope,
-      );
+      const chainInputs =
+        this.methodInputsOf(owner?.name, expr.methodName) ??
+        (owner?.name !== undefined
+          ? this.libraryMethodInputs(owner.name, expr.methodName)
+          : undefined);
+      this.wrapMethodAnyArguments(expr, chainInputs, scope);
       if (owner?.name !== undefined) {
         this.checkMethodCallShapes(owner.name, expr, scope);
       }
@@ -28218,7 +28215,7 @@ export class TypeChecker {
     typeName: string,
     methodName: string,
   ): CallInput[] | undefined {
-    const found = this.libraryMethodOf(typeName, methodName);
+    const found = this.libraryMethodOf(this.aliasBase(typeName), methodName);
     return found === undefined
       ? undefined
       : callInputsOfBlocks(found.method.varBlocks).map((input) => ({
@@ -32441,7 +32438,10 @@ export class TypeChecker {
     if (!this.ast) return undefined;
     const inputsOf = (method: MethodDeclaration): CallInput[] =>
       callInputsOfBlocks(method.varBlocks);
-    let current = fbTypeName?.toUpperCase();
+    let current =
+      fbTypeName === undefined
+        ? undefined
+        : this.aliasBase(fbTypeName).toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const name: string = current;
       const fb = this.ast.functionBlocks.find(
@@ -32454,9 +32454,10 @@ export class TypeChecker {
         );
         if (prog === undefined) {
           // An interface's (`GetI().M(...)`, `arr[1].M(...)`), or an extended one's
-          return depth === 0
-            ? this.interfaceMethodInputs(name, methodName)
-            : undefined;
+          return (
+            this.interfaceMethodInputs(name, methodName) ??
+            this.libraryMethodInputs(name, methodName)
+          );
         }
         const own = prog.methods.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
@@ -32551,9 +32552,9 @@ export class TypeChecker {
         : callParametersOfBlocks(method.varBlocks);
     }
     const found = this.libraryMethodOf(upper, methodName);
-    return found?.recorded === true
-      ? callParametersOfBlocks(found.method.varBlocks)
-      : undefined;
+    return found === undefined
+      ? undefined
+      : callParametersOfBlocks(found.method.varBlocks);
   }
 
   /**
