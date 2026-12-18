@@ -14978,7 +14978,12 @@ export class CodeGenerator {
       root = { name: owner, referenceKind: "none" };
     }
     const type = resolveAccessType(root, expr, this.storeLookup);
-    return type?.referenceKind === "reference_to";
+    if (type === undefined) return false;
+    if (type.referenceKind === "reference_to") return true;
+    return (
+      (type.referenceKind ?? "none") === "none" &&
+      this.isReferenceToAliasName(type.name)
+    );
   }
 
   /** The declared type of a top-level or CONFIGURATION global of this name. */
@@ -15142,9 +15147,23 @@ export class CodeGenerator {
     owner: string | undefined,
     upper: string,
   ): ReferenceKind | undefined {
-    let current = owner?.toUpperCase();
+    let current = this.resolvedTypeName(owner)?.toUpperCase();
+    const seen = new Set<string>();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
+      if (seen.has(owner)) return undefined;
+      seen.add(owner);
+      const fields = this.structFieldsOf(owner);
+      if (fields !== undefined) {
+        const decl = fields.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (decl === undefined) return undefined;
+        return decl.type.referenceKind === "reference_to" ||
+          this.isReferenceToAliasName(decl.type.name)
+          ? "reference_to"
+          : decl.type.referenceKind;
+      }
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === owner,
       );
@@ -15152,7 +15171,8 @@ export class CodeGenerator {
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
         if (shape !== undefined) return shape.referenceKind;
         if (this.libraryFBFieldTypes.has(`${owner}.${upper}`)) return undefined;
-        current = this.libraryFBExtends.get(owner);
+        const base = this.libraryFBExtends.get(owner);
+        current = this.resolvedTypeName(base)?.toUpperCase();
         continue;
       }
       for (const block of fb.varBlocks) {
@@ -15166,7 +15186,7 @@ export class CodeGenerator {
             : decl.type.referenceKind;
         }
       }
-      current = fb.extends?.toUpperCase();
+      current = this.resolvedTypeName(fb.extends)?.toUpperCase();
     }
     return undefined;
   }
@@ -15433,10 +15453,19 @@ export class CodeGenerator {
     let bitOwner = currentType ?? this.bitRootType(baseNameUpper);
     // The written path, for a fault naming a REFERENCE TO member
     let path = baseNameUpper;
+    let pendingReference = false;
 
     for (let i = 0; i < chain.length; i++) {
       const step = chain[i]!;
       const isLast = i === chain.length - 1;
+      if (
+        pendingReference &&
+        step.kind !== "dereference" &&
+        site !== undefined
+      ) {
+        result = this.refTarget(result, path, site);
+        pendingReference = false;
+      }
 
       switch (step.kind) {
         case "field": {
@@ -15565,6 +15594,17 @@ export class CodeGenerator {
               if (element !== undefined) currentType = element;
             }
           }
+          pendingReference =
+            site !== undefined &&
+            this.accessEndsInReference({
+              kind: "VariableExpression",
+              sourceSpan: site.sourceSpan,
+              name: baseNameUpper,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+              accessChain: chain.slice(0, i + 1),
+            });
           break;
         }
         case "dereference": {
@@ -19899,7 +19939,9 @@ export class CodeGenerator {
       const fb: CompilationUnit["functionBlocks"][number] | undefined =
         this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === owner);
       if (!fb && this.libraryFBExtends.has(owner)) {
-        current = this.libraryFBExtends.get(owner);
+        current = this.resolvedTypeName(
+          this.libraryFBExtends.get(owner),
+        )?.toUpperCase();
         continue;
       }
       if (
@@ -19912,7 +19954,7 @@ export class CodeGenerator {
       ) {
         return undefined;
       }
-      current = fb.extends?.toUpperCase();
+      current = this.resolvedTypeName(fb.extends)?.toUpperCase();
     }
     return undefined;
   }

@@ -81,10 +81,38 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toMatch(/set_P\(4\)/);
-    expect(r.cppCode).toMatch(/set_P\(5\)/);
-    expect(r.cppCode).toMatch(/get_P\(\)/);
+    expect(r.cppCode).toMatch(/iec_ref\(RR, "rr",[^)]*\)\.set_P\(4\)/);
+    expect(r.cppCode).toMatch(/iec_ref\(this->W\.R, "r",[^)]*\)\.set_P\(5\)/);
+    expect(r.cppCode).not.toContain("this->W.R.set_P");
+    expect(r.cppCode).not.toContain("this->W.R.get_P");
     expect(r.cppCode).not.toMatch(/get_P\(\)\s*=/);
+  });
+
+  it("wraps alias reference members and arrays, and follows an alias base", () => {
+    const r = compile(
+      `${TYPES}FUNCTION_BLOCK Child EXTENDS FBXA
+END_FUNCTION_BLOCK
+TYPE RCH : REFERENCE TO Child; END_TYPE
+TYPE ARR : ARRAY[0..1] OF RCH; END_TYPE
+PROGRAM Main
+VAR f : FBX; w : Wrap; a : ARR; c : Child; rc : RCH; n : DINT; END_VAR
+w.r REF= f;
+w.r.P := 5;
+a[0] REF= c;
+a[0].BP := 3;
+rc REF= c;
+rc.BP := 7;
+n := w.r.P + a[0].BP + rc.BP + c.BP;
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain('iec_ref(W.R, "w.r",');
+    expect(r.cppCode).toContain("iec_ref(strucpp::iec_at(A,");
+    expect(r.cppCode).toContain('iec_ref(RC, "rc",');
+    expect(r.cppCode).toContain("set_BP(7)");
+    expect(r.cppCode).toContain("C.get_BP()");
+    expect(r.cppCode).not.toMatch(/get_[BP]\(\)\s*=/);
   });
 
   it("resolves a library FB's property through an alias reference", () => {
