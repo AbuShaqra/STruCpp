@@ -382,7 +382,7 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << (int)p.R.get(); }`,
     120_000,
   );
 
-  it("warns in a library about a default only the call can evaluate", () => {
+  it("evaluates a library default that reads its block or another input", () => {
     const lib = compileStlib(
       [
         {
@@ -397,16 +397,11 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << (int)p.R.get(); }`,
       { name: "LA", version: "1.0.0", namespace: "LA" },
     );
     expect(lib.errors).toEqual([]);
-    expect(lib.warnings?.map((w) => w.message)).toEqual([
-      "The default of input 'a' of FUNCTION 'F' reads another input: " +
-        "a program that uses the library must give 'a' in each call",
-      "The default of input 'a' of METHOD 'K.M' reads the block itself or another input: " +
-        "a program that uses the library must give 'a' in each call",
-    ]);
+    expect(lib.warnings ?? []).toEqual([]);
     const result = compile(program("", "r := F();"), {
       libraries: [lib.archive],
     });
-    expect(result.errors[0]?.message).toContain("missing required input");
+    expect(result.errors).toEqual([]);
   });
 
   it("names the block, not the default's FUNCTION, when a declaration hides what it needs", () => {

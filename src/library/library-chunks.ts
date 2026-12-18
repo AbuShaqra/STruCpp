@@ -329,7 +329,14 @@ function collectReferencedNames(
           const named = operand.name.toUpperCase();
           if (!locals.reads.has(named)) out.addresses.add(named);
         }
-        if (!locals.instances.has(upper)) out.names.add(upper);
+        if (upper.includes(".")) {
+          const root = upper.split(".")[0]!;
+          if (!locals.reads.has(root) && !locals.instances.has(root)) {
+            out.variables.add(root);
+          }
+        } else if (!locals.instances.has(upper)) {
+          out.names.add(upper);
+        }
         break;
       }
       case "MethodCallExpression": {

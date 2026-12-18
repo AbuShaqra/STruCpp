@@ -285,6 +285,16 @@ interface InOutCopyArg {
   sharedElement?: true;
 }
 
+/** The receiver and owner for evaluating a call's instance-dependent defaults. */
+interface CallDefaultContext {
+  ownerType?: string;
+  receiver?: string;
+  /** The receiver expression's value is in a call temporary. */
+  receiverTemp?: true;
+  /** The outermost call's temp declarations (the lambda body). */
+  temps?: string[];
+}
+
 /** The parts of a type reference that decide its C++ type. */
 interface TypeShape {
   name: string;
@@ -1356,6 +1366,22 @@ export class CodeGenerator {
   private pointeeBinding = new Set<VariableExpression>();
   /** Aliased in-out references being rendered (see renderAliasedReference). */
   private aliasedReferenceBinding = new Set<VariableExpression>();
+  /** Other inputs' values and the receiver while generating a call's input default. */
+  private defaultEvalContext:
+    | {
+        values: Map<string, string>;
+        valueTypes?: ReadonlyMap<string, string>;
+        receiver?: {
+          code: string;
+          ownerType: string;
+          call?: CallDefaultContext;
+        };
+      }
+    | undefined;
+  /** Temp declarations a call expression must run before itself. */
+  private pendingCallTemps: string[] | undefined;
+  /** Nesting of call expressions whose temporaries go inside a lambda. */
+  private callLambdaDepth = 0;
 
   /** Store AST for looking up program bodies when using project model */
   protected ast?: CompilationUnit;
@@ -2925,7 +2951,8 @@ export class CodeGenerator {
     }
     // An interface-typed variable holds a nullable reference to the instance.
     if (!typeRef.arrayDimensions && this.isInterfaceType(typeRef.name)) {
-      return `IEC_ITF<${baseType}>`;
+      const target = this.interfaceTargetName(typeRef.name);
+      return `IEC_ITF<${target ?? baseType}>`;
     }
     // For STRING(CONSTANT_NAME), emit template with the constant name
     if (typeof typeRef.maxLength === "string") {
@@ -5116,8 +5143,9 @@ export class CodeGenerator {
             (f) => f.name === value.functionName,
           );
           if (made === undefined) continue;
+          const params = this.generateFunctionParams(made);
           this.emitHeader(
-            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}();`,
+            `${this.mapTypeRefToCpp(made.returnType)} ${made.name}(${params.join(", ")});`,
           );
         }
       }
@@ -12052,8 +12080,16 @@ export class CodeGenerator {
       }
       case "UnaryExpression":
         return pastDintConstantCpp(expr) ?? this.generateUnaryExpression(expr);
-      case "ParenthesizedExpression":
+      case "ParenthesizedExpression": {
+        let inner = expr.expression;
+        while (inner.kind === "ParenthesizedExpression") {
+          inner = inner.expression;
+        }
+        if (inner.kind === "ArrayLiteralExpression") {
+          return this.generateExpression(inner);
+        }
         return parenthesizedCpp(expr, this.generateExpression(expr.expression));
+      }
       case "FunctionCallExpression":
         return this.sequenceCallArguments(expr, () =>
           this.wrapGlobalInOutCall(expr, () =>
@@ -12226,7 +12262,448 @@ export class CodeGenerator {
   /**
    * Generate C++ for a variable expression.
    */
+  /** Run a call's code generation; its recorded temps wrap the call in a lambda. */
+  private withCallTemps(render: () => string): string {
+    const saved = this.pendingCallTemps;
+    this.pendingCallTemps = [];
+    const capture =
+      this.atNamespaceScope && this.callLambdaDepth === 0 ? "[]" : "[&]";
+    this.callLambdaDepth++;
+    try {
+      const code = render();
+      const temps = this.pendingCallTemps;
+      return temps.length === 0
+        ? code
+        : `${capture}() -> decltype(auto) { ${temps.join(" ")} return ${code}; }()`;
+    } finally {
+      this.callLambdaDepth--;
+      this.pendingCallTemps = saved;
+    }
+  }
+
+  /** A named temporary in a call's temp frame, when one is active. */
+  private callTempIn(
+    frame: string[] | undefined,
+    qualifier: string,
+    code: string,
+  ): string | undefined {
+    if (frame === undefined) return undefined;
+    const name = `__carg_${this.tempVarCounter++}`;
+    frame.push(`${qualifier} ${name} = ${code};`);
+    return name;
+  }
+
+  /** A named temporary inside the current call's lambda, when one is active. */
+  private callTemp(qualifier: string, code: string): string | undefined {
+    return this.callTempIn(this.pendingCallTemps, qualifier, code);
+  }
+
+  /** A method receiver type with plain TYPE aliases resolved (interfaces to their canonical interface). */
+  private methodOwnerTypeName(name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    let current = name;
+    for (let depth = 0; depth < 32; depth++) {
+      if (this.isInterfaceType(current)) {
+        return this.interfaceTargetName(current) ?? current;
+      }
+      if (
+        this.isFBType(current) ||
+        this.knownProgramTypes.has(current.toUpperCase())
+      ) {
+        return current;
+      }
+      const def = this.typeAliasDefinition(current);
+      if (
+        def === undefined ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return current;
+      }
+      if (def.name.toUpperCase() === current.toUpperCase()) return current;
+      current = def.name;
+    }
+    return current;
+  }
+
+  /** Context for a method call's instance-dependent defaults. */
+  private defaultCallContext(
+    ownerType: string | undefined,
+    receiver: string,
+    frame: string[] | undefined = this.pendingCallTemps,
+  ): CallDefaultContext | undefined {
+    const resolved = this.methodOwnerTypeName(ownerType);
+    if (resolved === undefined || this.isInterfaceType(resolved)) {
+      return undefined;
+    }
+    return {
+      ownerType: resolved,
+      receiver,
+      ...(frame !== undefined ? { temps: frame } : {}),
+    };
+  }
+
+  private isBareVariableExpression(expr: VariableExpression): boolean {
+    return (
+      !expr.isDereference &&
+      expr.fieldAccess.length === 0 &&
+      expr.subscripts.length === 0 &&
+      (expr.accessChain?.length ?? 0) === 0
+    );
+  }
+
+  /** The receiver code for a default, evaluating a side-effecting receiver once. */
+  private defaultReceiverCode(receiver: {
+    code: string;
+    call?: CallDefaultContext;
+  }): string {
+    const call = receiver.call;
+    if (call !== undefined) {
+      if (call.receiverTemp === true && call.receiver !== undefined) {
+        return call.receiver;
+      }
+      if (call.receiver !== undefined) {
+        const frame = call.temps ?? this.pendingCallTemps;
+        const temp = this.callTempIn(frame, "auto&&", `(${call.receiver})`);
+        if (temp !== undefined) {
+          call.receiver = temp;
+          call.receiverTemp = true;
+          receiver.code = temp;
+          return temp;
+        }
+      }
+    }
+    return `(${receiver.code})`;
+  }
+
+  /** Wrap a default member/property read that is a REFERENCE TO in its target value. */
+  private wrapDefaultReferenceRead(
+    expr: VariableExpression,
+    code: string,
+    ownerType: string | undefined,
+  ): string {
+    if (ownerType === undefined || this.ast === undefined) return code;
+    const steps =
+      expr.accessChain && expr.accessChain.length > 0
+        ? expr.accessChain
+        : [
+            ...expr.fieldAccess.map((name) => ({
+              kind: "field" as const,
+              name,
+            })),
+            ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+          ];
+    const last = steps[steps.length - 1];
+    if (last?.kind !== "field") return code;
+    let current: string | undefined = ownerType;
+    let refName: string | undefined;
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      if (step.kind !== "field" || current === undefined) {
+        refName = undefined;
+        break;
+      }
+      const prop = this.resolvePropertyName(current, step.name);
+      const isLast = i === steps.length - 1;
+      if (prop !== undefined) {
+        if (isLast && this.isReferenceProperty(current, prop)) {
+          refName = prop;
+        }
+        current = this.propertyTypeName(current, prop);
+      } else {
+        if (isLast && this.isReferenceMember(current, step.name)) {
+          refName = step.name;
+        }
+        current = this.resolveMemberType(current, step.name);
+      }
+    }
+    return refName === undefined ? code : this.refTarget(code, refName, expr);
+  }
+
+  private defaultMemberAccess(
+    expr: VariableExpression,
+    receiver: {
+      code: string;
+      ownerType: string;
+      call?: CallDefaultContext;
+    },
+  ): string | undefined {
+    const prop = this.resolvePropertyName(receiver.ownerType, expr.name);
+    if (
+      prop === undefined &&
+      this.resolveMemberType(receiver.ownerType, expr.name) === undefined
+    ) {
+      return undefined;
+    }
+    const synthetic: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: expr.sourceSpan,
+      name: "THIS",
+      subscripts: [],
+      fieldAccess: [expr.name],
+      isDereference: false,
+      accessChain: [{ kind: "field", name: expr.name }],
+    };
+    const base = this.defaultReceiverCode(receiver);
+    const code = this.renderAccessTail(
+      base,
+      synthetic,
+      "THIS",
+      receiver.ownerType,
+    );
+    return this.wrapDefaultReferenceRead(synthetic, code, receiver.ownerType);
+  }
+
+  /** Generate an omitted input's default with other inputs and receiver members available. */
+  private generateDefaultExpression(
+    decl: VarDeclaration,
+    type: TypeReference,
+    values: Map<string, string>,
+    excludeName: string | undefined,
+    defaultCall?: CallDefaultContext,
+    valueTypes?: ReadonlyMap<string, string>,
+  ): string {
+    if (decl.initialValue === undefined) return this.typeDefaultArgument(type);
+    const substitutions = new Map(values);
+    if (excludeName !== undefined)
+      substitutions.delete(excludeName.toUpperCase());
+    const saved = this.defaultEvalContext;
+    this.defaultEvalContext = {
+      values: substitutions,
+      ...(valueTypes !== undefined ? { valueTypes } : {}),
+      ...(defaultCall?.receiver !== undefined &&
+      defaultCall.ownerType !== undefined
+        ? {
+            receiver: {
+              code: defaultCall.receiver,
+              ownerType: defaultCall.ownerType,
+              call: defaultCall,
+            },
+          }
+        : {}),
+    };
+    try {
+      return this.generateInitializer(
+        decl.initialValue,
+        this.mapTypeRefToCpp(type),
+        type.name,
+      );
+    } finally {
+      this.defaultEvalContext = saved;
+    }
+  }
+
+  /** The value of a supplied argument for a parameter, adapted for an interface target. */
+  private generateCallArgumentForParam(
+    value: Expression,
+    paramType: TypeReference | undefined,
+    generated: string,
+  ): string {
+    if (
+      paramType === undefined ||
+      !this.isInterfaceType(paramType.name) ||
+      (paramType.referenceKind ?? "none") !== "none" ||
+      paramType.arrayDimensions !== undefined
+    ) {
+      return generated;
+    }
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    if (this.pointerToBlockArgument(inner) !== undefined) {
+      return `(*strucpp::iec_deref(${generated}, ${this.faultSite(inner)}))`;
+    }
+    const target = this.referencePropertyTarget(inner, generated);
+    if (target !== generated) return target;
+    if (inner.kind === "LiteralExpression") return generated;
+    if (
+      inner.kind === "VariableExpression" &&
+      !this.isPropertyValueRead(inner)
+    ) {
+      return generated;
+    }
+    return this.callTemp("auto&&", generated) ?? generated;
+  }
+
+  /** Whether `expr` reads a PROPERTY whose getter returns the value by copy. */
+  private isPropertyValueRead(expr: VariableExpression): boolean {
+    if (expr.isDereference) return false;
+    let fieldName: string | undefined;
+    let base: VariableExpression;
+    const chain = expr.accessChain;
+    if (chain !== undefined && chain.length > 0) {
+      const last = chain[chain.length - 1];
+      if (last?.kind !== "field") return false;
+      fieldName = last.name;
+      const rest = chain.slice(0, -1);
+      base = { ...expr, fieldAccess: expr.fieldAccess.slice(0, -1) };
+      if (rest.length > 0) base.accessChain = rest;
+      else delete base.accessChain;
+    } else if (expr.fieldAccess.length > 0) {
+      fieldName = expr.fieldAccess[expr.fieldAccess.length - 1]!;
+      base = { ...expr, fieldAccess: expr.fieldAccess.slice(0, -1) };
+    } else {
+      const owner = this.currentFBName ?? this.currentProgramName;
+      if (owner === undefined) return false;
+      const prop = this.resolvePropertyName(owner, expr.name);
+      return prop !== undefined && !this.isReferenceProperty(owner, prop);
+    }
+    const baseUpper = base.name.toUpperCase();
+    const owner =
+      baseUpper === "THIS"
+        ? this.currentFBName
+        : baseUpper === "SUPER"
+          ? this.currentFBExtends
+          : (this.methodCallOwnerType(base) ?? this.inferExprType(base));
+    if (owner === undefined) return false;
+    const prop = this.resolvePropertyName(owner, fieldName);
+    return prop !== undefined && !this.isReferenceProperty(owner, prop);
+  }
+
+  /** The block a POINTER TO / REF_TO block argument expression points at, else undefined. */
+  private pointerToBlockArgument(value: Expression): string | undefined {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    if (inner.kind !== "VariableExpression") return undefined;
+    const shape = this.declaredStoreType(inner);
+    if (shape === undefined) return undefined;
+    let name = shape.name;
+    let target: string | undefined;
+    const shapeKind = shape.referenceKind ?? "none";
+    if (
+      (shapeKind === "pointer_to" || shapeKind === "ref_to") &&
+      shape.arrayDimensions === undefined
+    ) {
+      target = name;
+    }
+    for (let depth = 0; depth < 32 && target === undefined; depth++) {
+      const def = this.typeAliasDefinition(name);
+      if (def === undefined || def.arrayDimensions !== undefined) break;
+      const kind = def.referenceKind ?? "none";
+      if (kind === "pointer_to" || kind === "ref_to") {
+        target = def.name;
+        break;
+      }
+      if (kind !== "none") break;
+      name = def.name;
+    }
+    if (target === undefined) return undefined;
+    return this.isFBType(this.fbAliasTarget(target)) ||
+      this.isInterfaceType(target)
+      ? target
+      : undefined;
+  }
+
+  /** Whether an interface-input argument needs a temporary variable. */
+  private interfaceArgumentNeedsTemp(value: Expression): boolean {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    if (this.pointerToBlockArgument(inner) !== undefined) return false;
+    if (this.referencePropertyTarget(inner, "__tmp__") !== "__tmp__") {
+      return false;
+    }
+    if (inner.kind === "LiteralExpression") return false;
+    if (
+      inner.kind === "VariableExpression" &&
+      !this.isPropertyValueRead(inner)
+    ) {
+      return false;
+    }
+    return true;
+  }
+
+  /** Input names a call's default expression reads and that must come from the call. */
+  private defaultInputReferences(expr: Expression): Set<string> {
+    const names = new Set<string>();
+    walkAST(expr, (n) => {
+      if (n.kind === "VariableExpression") {
+        const ve = n as VariableExpression;
+        if (this.isBareVariableExpression(ve)) {
+          names.add(ve.name.toUpperCase());
+        }
+      } else if (n.kind === "FunctionCallExpression") {
+        const call = n as FunctionCallExpression;
+        if (call.functionName.includes(".")) {
+          names.add(call.functionName.split(".")[0]!.toUpperCase());
+        }
+      }
+      return true;
+    });
+    return names;
+  }
+
+  /** Whether a supplied argument can be repeated for a default without re-running effects. */
+  private isReusableDefaultSubstitution(
+    value: Expression | undefined,
+  ): boolean {
+    if (value === undefined || this.isConstantExpression(value)) return true;
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    return (
+      inner.kind === "VariableExpression" &&
+      this.isBareVariableExpression(inner)
+    );
+  }
+
   private generateVariableExpression(expr: VariableExpression): string {
+    const defaultEval = this.defaultEvalContext;
+    if (defaultEval !== undefined) {
+      const defaultName = expr.name.toUpperCase();
+      if (
+        defaultEval.receiver !== undefined &&
+        (defaultName === "THIS" || defaultName === "SUPER")
+      ) {
+        const base = this.defaultReceiverCode(defaultEval.receiver);
+        if (this.isBareVariableExpression(expr)) return base;
+        const code = this.renderAccessTail(
+          base,
+          expr,
+          defaultName,
+          defaultEval.receiver.ownerType,
+        );
+        return this.wrapDefaultReferenceRead(
+          expr,
+          code,
+          defaultEval.receiver.ownerType,
+        );
+      }
+      if (this.isBareVariableExpression(expr)) {
+        const substituted = defaultEval.values.get(defaultName);
+        if (substituted !== undefined) return substituted;
+        if (defaultEval.receiver !== undefined) {
+          const member = this.defaultMemberAccess(expr, defaultEval.receiver);
+          if (member !== undefined) return member;
+        }
+      } else {
+        const substituted = defaultEval.values.get(defaultName);
+        if (substituted !== undefined) {
+          return this.renderAccessTail(
+            substituted,
+            expr,
+            defaultName,
+            defaultEval.valueTypes?.get(defaultName),
+          );
+        }
+        if (defaultEval.receiver !== undefined) {
+          const owner = defaultEval.receiver.ownerType;
+          if (
+            this.resolvePropertyName(owner, defaultName) !== undefined ||
+            this.resolveMemberType(owner, defaultName) !== undefined
+          ) {
+            const base = this.defaultReceiverCode(defaultEval.receiver);
+            const code = this.renderAccessTail(base, expr, "THIS", owner);
+            return this.wrapDefaultReferenceRead(expr, code, owner);
+          }
+        }
+      }
+    }
     if (expr.keepsReference === true && !this.keepReferenceWrapper) {
       this.keepReferenceWrapper = true;
       try {
@@ -15929,12 +16406,20 @@ export class CodeGenerator {
    * e.g., fb.method1(args).method2(args) → fb.method1(args).method2(args)
    */
   private generateMethodCallExpression(expr: MethodCallExpression): string {
+    return this.withCallTemps(() =>
+      this.generateMethodCallExpressionCore(expr),
+    );
+  }
+
+  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
     const obj = this.referencePropertyTarget(
       expr.object,
       this.generateExpression(expr.object),
     );
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
-    const ownerType = this.methodCallOwnerType(expr.object);
+    const ownerType = this.methodOwnerTypeName(
+      this.methodCallOwnerType(expr.object),
+    );
     const resolvedName = this.methodCppName(
       ownerType,
       expr.methodName,
@@ -15942,17 +16427,20 @@ export class CodeGenerator {
         ? this.resolveMethodName(ownerType, expr.methodName)
         : this.resolveMethodNameGlobal(expr.methodName),
     );
-    const args = this.generateMethodCallArgs(
-      ownerType,
-      expr.methodName,
-      expr.arguments,
-      expr.sourceSpan,
-    ).join(", ");
     // Through an interface, the call goes to the instance it refers to.
     const receiver =
       ownerType !== undefined && this.isInterfaceType(ownerType)
         ? `itf_ref(${obj})`
         : obj;
+    const defaultCall = this.defaultCallContext(ownerType, receiver);
+    const args = this.generateMethodCallArgs(
+      ownerType,
+      expr.methodName,
+      expr.arguments,
+      expr.sourceSpan,
+      defaultCall,
+    ).join(", ");
+    const callReceiver = defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
     const hiddenOwner =
       ownerType === undefined
@@ -15961,8 +16449,8 @@ export class CodeGenerator {
           ? this.hiddenInterfaceMethodOwner(ownerType, expr.methodName)
           : this.hiddenMethodOwner(ownerType, expr.methodName);
     return hiddenOwner !== undefined
-      ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedName}(${args})`
-      : `${receiver}.${resolvedName}(${args})`;
+      ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedName}(${args})`
+      : `${callReceiver}.${resolvedName}(${args})`;
   }
 
   /**
@@ -16992,10 +17480,101 @@ export class CodeGenerator {
     if (expr.anyArgument !== undefined) {
       return this.generateAnyArgument(expr, expr.anyArgument);
     }
-    return this.qualifyHiddenFunctionCall(
-      expr,
-      this.generateFunctionCallExpressionUnqualified(expr),
+    const defaultRootCall = this.defaultInputRootMethodCall(expr);
+    if (defaultRootCall !== undefined) return defaultRootCall;
+    const defaultMethod = this.defaultReceiverMethodCall(expr);
+    if (defaultMethod !== undefined) return defaultMethod;
+    return this.withCallTemps(() =>
+      this.qualifyHiddenFunctionCall(
+        expr,
+        this.generateFunctionCallExpressionUnqualified(expr),
+      ),
     );
+  }
+
+  /** A method call like `sub.Get()` on an input root inside a call-site default. */
+  private defaultInputRootMethodCall(
+    expr: FunctionCallExpression,
+  ): string | undefined {
+    const def = this.defaultEvalContext;
+    if (
+      def === undefined ||
+      expr.instance !== undefined ||
+      !expr.functionName.includes(".")
+    ) {
+      return undefined;
+    }
+    const dot = expr.functionName.indexOf(".");
+    const root = expr.functionName.slice(0, dot).toUpperCase();
+    const code = def.values.get(root);
+    const ownerType = this.methodOwnerTypeName(def.valueTypes?.get(root));
+    if (code === undefined || ownerType === undefined) return undefined;
+    const methodName = expr.functionName.slice(dot + 1);
+    const method = this.findMethodDeclaration(ownerType, methodName);
+    if (method === undefined) return undefined;
+    const receiver = this.isInterfaceType(ownerType)
+      ? `itf_ref((${code}))`
+      : `(${code})`;
+    const cppName = this.methodCppName(
+      ownerType,
+      method.name,
+      this.resolveMethodName(ownerType, methodName),
+    );
+    const args = this.generateMethodCallArgs(
+      ownerType,
+      methodName,
+      expr.arguments,
+      expr.sourceSpan,
+      this.defaultCallContext(
+        ownerType,
+        code,
+        def.receiver?.call?.temps ?? this.pendingCallTemps,
+      ),
+    );
+    return `${receiver}.${cppName}(${args.join(", ")})`;
+  }
+
+  /** A METHOD of the receiver called from inside a call-site default. */
+  private defaultReceiverMethodCall(
+    expr: FunctionCallExpression,
+  ): string | undefined {
+    const def = this.defaultEvalContext;
+    if (def?.receiver === undefined || expr.instance !== undefined) {
+      return undefined;
+    }
+    let methodName: string;
+    if (expr.functionName.includes(".")) {
+      const dot = expr.functionName.indexOf(".");
+      const prefix = expr.functionName.slice(0, dot).toUpperCase();
+      if (prefix !== "THIS" && prefix !== "SUPER") return undefined;
+      methodName = expr.functionName.slice(dot + 1);
+    } else {
+      methodName = expr.functionName;
+    }
+    const ownerType = def.receiver.ownerType;
+    const method = this.findMethodDeclaration(ownerType, methodName);
+    if (method === undefined) return undefined;
+    const receiver = this.defaultReceiverCode(def.receiver);
+    const cppName = this.methodCppName(
+      ownerType,
+      method.name,
+      this.resolveMethodName(ownerType, methodName),
+    );
+    const args = this.generateMethodCallArgs(
+      ownerType,
+      methodName,
+      expr.arguments,
+      expr.sourceSpan,
+      this.defaultCallContext(
+        ownerType,
+        receiver,
+        def.receiver.call?.temps ?? this.pendingCallTemps,
+      ),
+    );
+    const hidden = this.hiddenMethodOwner(ownerType, methodName);
+    return hidden !== undefined
+      ? `static_cast<${hidden}&>(${receiver}).${cppName}(${args.join(", ")})`
+      : `${receiver}.${cppName}(${args.join(", ")})`;
   }
 
   /** `operand` without its trailing field step, with that field's name. */
@@ -17248,12 +17827,8 @@ export class CodeGenerator {
 
       // Resolve method name case from declaration
       const varType = this.currentScopeVarTypes.get(prefix.toUpperCase());
-      const ownerType = this.dottedCallOwnerType(prefix);
-      const args = this.generateMethodCallArgs(
-        ownerType,
-        methodName,
-        expr.arguments,
-        expr.sourceSpan,
+      const ownerType = this.methodOwnerTypeName(
+        this.dottedCallOwnerType(prefix),
       );
       const reachedProgram = this.reachedProgramNamed(prefix);
       const prefixUpper = prefix.toUpperCase();
@@ -17277,6 +17852,17 @@ export class CodeGenerator {
       ) {
         // THIS.M(), or MAIN.M() inside MAIN (the only place the analyzer
         // lets a program's method be called from)
+        const owner =
+          ownerType ?? this.currentFBName ?? this.currentProgramName;
+        const args = this.generateMethodCallArgs(
+          ownerType,
+          methodName,
+          expr.arguments,
+          expr.sourceSpan,
+          owner !== undefined
+            ? this.defaultCallContext(owner, "(*this)")
+            : undefined,
+        );
         const hiddenOwner = this.hiddenMethodOwner(
           this.currentFBName,
           methodName,
@@ -17289,6 +17875,13 @@ export class CodeGenerator {
         const owner = this.methodDeclaringClass(
           this.currentFBExtends,
           methodName,
+        );
+        const args = this.generateMethodCallArgs(
+          ownerType,
+          methodName,
+          expr.arguments,
+          expr.sourceSpan,
+          this.defaultCallContext(ownerType, "(*this)"),
         );
         return `${owner}::${resolvedMethod}(${args.join(", ")})`;
       } else {
@@ -17336,6 +17929,15 @@ export class CodeGenerator {
                     : this.isBlockInOutInstance(prefix)
                       ? instance()
                       : this.resolveVariableBaseName(prefix);
+        const defaultCall = this.defaultCallContext(ownerType, receiver);
+        const args = this.generateMethodCallArgs(
+          ownerType,
+          methodName,
+          expr.arguments,
+          expr.sourceSpan,
+          defaultCall,
+        );
+        const callReceiver = defaultCall?.receiver ?? receiver;
         const hiddenOwner =
           ownerType === undefined
             ? undefined
@@ -17343,8 +17945,8 @@ export class CodeGenerator {
               ? this.hiddenInterfaceMethodOwner(ownerType, methodName)
               : this.hiddenMethodOwner(ownerType, methodName);
         return hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}&>(${receiver}).${resolvedMethod}(${args.join(", ")})`
-          : `${receiver}.${resolvedMethod}(${args.join(", ")})`;
+          ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedMethod}(${args.join(", ")})`
+          : `${callReceiver}.${resolvedMethod}(${args.join(", ")})`;
       }
     }
 
@@ -17368,11 +17970,15 @@ export class CodeGenerator {
     // A method of the enclosing block wins, as the C++ member does.
     const ownMethod = this.ownMethodCalled(expr);
     if (ownMethod) {
+      const owner = this.currentFBName ?? this.currentProgramName;
       const bound = this.generateMethodCallArgs(
-        this.currentFBName ?? this.currentProgramName,
+        owner,
         ownMethod.name,
         expr.arguments,
         expr.sourceSpan,
+        owner !== undefined
+          ? this.defaultCallContext(owner, "(*this)")
+          : undefined,
       );
       const hiddenOwner = this.hiddenMethodOwner(
         this.currentFBName,
@@ -17754,11 +18360,15 @@ export class CodeGenerator {
         nameUpper,
       );
       if (method) {
+        const owner = this.currentFBName ?? this.currentProgramName;
         const bound = this.generateMethodCallArgs(
-          this.currentFBName ?? this.currentProgramName,
+          owner,
           nameUpper,
           expr.arguments,
           expr.sourceSpan,
+          owner !== undefined
+            ? this.defaultCallContext(owner, "(*this)")
+            : undefined,
         );
         return `${expr.functionName}(${bound.join(", ")})`;
       }
@@ -17792,7 +18402,8 @@ export class CodeGenerator {
       )?.varBlocks;
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
-    if (calleeBlocks) this.padOmittedArguments(args, calleeBlocks);
+    if (calleeBlocks)
+      this.padOmittedArguments(args, calleeBlocks, expr.arguments);
 
     // Apply implicit widening casts for user-defined function args
     const paramTypes = this.getParamTypes(nameUpper);
@@ -18045,6 +18656,7 @@ export class CodeGenerator {
     methodName: string,
     callArgs: Argument[],
     callSpan: SourceSpan,
+    defaultCall?: CallDefaultContext,
   ): string[] {
     const method = this.findMethodDeclaration(ownerType, methodName);
     if (method && callArgs.some((a) => a.name !== undefined)) {
@@ -18053,13 +18665,14 @@ export class CodeGenerator {
         callArgs,
         `method '${method.name}'`,
         callSpan,
+        defaultCall,
       );
     }
     const args = callArgs.map((a) => this.generateExpression(a.value));
     if (method) {
       this.ltimeIntoTimeInputs(args, callArgs, method.varBlocks);
       this.bindPositionalReferenceInputs(args, method.varBlocks, callArgs);
-      this.padOmittedArguments(args, method.varBlocks);
+      this.padOmittedArguments(args, method.varBlocks, callArgs, defaultCall);
     }
     return args;
   }
@@ -18167,16 +18780,18 @@ export class CodeGenerator {
     callArgs: Argument[],
     calleeLabel: string,
     callSpan: SourceSpan,
+    defaultCall?: CallDefaultContext,
   ): string[] {
-    // Build parameter info from VAR_INPUT, VAR_IN_OUT, VAR_OUTPUT blocks
-    const params: Array<{
+    type Param = {
       name: string;
       typeName: string;
       type: TypeReference;
       blockType: string;
-      defaultExpr?: string;
+      defaultDecl?: VarDeclaration;
       refInput?: TypeReference;
-    }> = [];
+    };
+    // Build parameter info from VAR_INPUT, VAR_IN_OUT, VAR_OUTPUT blocks
+    const params: Param[] = [];
     for (const block of varBlocks) {
       if (
         block.blockType === "VAR_INPUT" ||
@@ -18185,27 +18800,14 @@ export class CodeGenerator {
       ) {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            const entry: {
-              name: string;
-              typeName: string;
-              type: TypeReference;
-              blockType: string;
-              defaultExpr?: string;
-              refInput?: TypeReference;
-            } = {
+            const entry: Param = {
               name: name.toUpperCase(),
               typeName: decl.type.name,
               type: decl.type,
               blockType: block.blockType,
             };
             if (this.isReferenceInput(block, decl)) entry.refInput = decl.type;
-            if (decl.initialValue) {
-              entry.defaultExpr = this.generateInitializer(
-                decl.initialValue,
-                this.mapTypeRefToCpp(decl.type),
-                decl.type.name,
-              );
-            }
+            if (decl.initialValue !== undefined) entry.defaultDecl = decl;
             params.push(entry);
           }
         }
@@ -18225,11 +18827,16 @@ export class CodeGenerator {
         if (upperName === "EN" || upperName === "ENO") continue;
         const param = params.find((p) => p.name === upperName);
         const generated = this.generateExpression(arg.value);
+        const adapted = this.generateCallArgumentForParam(
+          arg.value,
+          param?.type,
+          generated,
+        );
         namedArgs.set(upperName, {
           expr:
             param?.blockType === "VAR_INPUT" && !arg.isOutput
-              ? this.ltimeIntoTimeInput(param.type, arg.value, generated)
-              : generated,
+              ? this.ltimeIntoTimeInput(param.type, arg.value, adapted)
+              : adapted,
           isOutput: arg.isOutput,
           value: arg.value,
         });
@@ -18274,9 +18881,14 @@ export class CodeGenerator {
     // Collect positional args (preserving source order)
     const positionalArgs: string[] = [];
     const positionalValues: Expression[] = [];
+    const positionalParams = params.filter((p) => !claimedSlots.has(p.name));
     for (const arg of callArgs) {
       if (arg.name === undefined) {
-        positionalArgs.push(this.generateExpression(arg.value));
+        const param = positionalParams[positionalArgs.length];
+        const generated = this.generateExpression(arg.value);
+        positionalArgs.push(
+          this.generateCallArgumentForParam(arg.value, param?.type, generated),
+        );
         positionalValues.push(arg.value);
       }
     }
@@ -18323,24 +18935,150 @@ export class CodeGenerator {
           this.mapTypeRefToCpp(refType),
           this.referenceTargetName(refType),
         );
-      } else if (params[i]!.defaultExpr === undefined) {
+      } else if (params[i]!.defaultDecl === undefined) {
         result[i] = `${this.mapTypeRefToCpp(refType)}()`;
       }
     }
 
-    // Fill any remaining unfilled slots with defaults (or temp vars for output params)
+    // Inputs whose values a default can read: supplied ones first, then
+    // omitted defaults in declaration order.
+    const inputValues = new Map<string, string>();
+    const inputTypes = new Map<string, string>();
+    const omittedInputs: Array<{ index: number; param: Param }> = [];
     for (let i = 0; i < params.length; i++) {
-      if (result[i] === undefined) {
+      const param = params[i]!;
+      if (param.blockType !== "VAR_INPUT") continue;
+      if (result[i] !== undefined) {
+        inputValues.set(param.name, result[i]!);
+        inputTypes.set(param.name, param.type.name);
+      } else if (param.defaultDecl !== undefined) {
+        omittedInputs.push({ index: i, param });
+      }
+    }
+    const omittedNonConstant = omittedInputs.filter(
+      ({ param }) =>
+        !this.isConstantExpression(param.defaultDecl!.initialValue!),
+    ).length;
+    const suppliedNonConstant: number[] = [];
+    for (let i = 0; i < params.length; i++) {
+      const param = params[i]!;
+      if (
+        param.blockType === "VAR_INPUT" &&
+        result[i] !== undefined &&
+        param.refInput === undefined &&
+        (param.type.referenceKind ?? "none") === "none" &&
+        values[i] !== undefined &&
+        !this.isConstantExpression(values[i]!)
+      ) {
+        suppliedNonConstant.push(i);
+      }
+    }
+    const orderedDefaults =
+      this.pendingCallTemps !== undefined &&
+      omittedNonConstant > 0 &&
+      (omittedNonConstant >= 2 || suppliedNonConstant.length > 0);
+    if (orderedDefaults) {
+      for (const i of suppliedNonConstant) {
         const param = params[i]!;
-        if (
-          param.blockType === "VAR_OUTPUT" ||
-          param.blockType === "VAR_IN_OUT"
-        ) {
-          result[i] = this.emitOutputTempVar(param.type);
-        } else {
-          result[i] = param.defaultExpr ?? this.typeDefaultArgument(param.type);
+        const qualifier = this.isInterfaceType(param.type.name)
+          ? "auto&&"
+          : "auto";
+        const temp = this.callTemp(qualifier, result[i]!);
+        if (temp !== undefined) {
+          result[i] = temp;
+          inputValues.set(param.name, temp);
         }
       }
+    } else {
+      const referenced = new Set<string>();
+      for (const { param } of omittedInputs) {
+        for (const name of this.defaultInputReferences(
+          param.defaultDecl!.initialValue!,
+        )) {
+          referenced.add(name);
+        }
+      }
+      for (let i = 0; i < params.length; i++) {
+        const param = params[i]!;
+        if (
+          param.blockType !== "VAR_INPUT" ||
+          result[i] === undefined ||
+          !referenced.has(param.name) ||
+          this.pendingCallTemps === undefined ||
+          param.refInput !== undefined ||
+          (param.type.referenceKind ?? "none") !== "none" ||
+          this.isReusableDefaultSubstitution(values[i])
+        ) {
+          continue;
+        }
+        const temp = this.callTemp("const auto", result[i]!);
+        if (temp !== undefined) {
+          result[i] = temp;
+          inputValues.set(param.name, temp);
+        }
+      }
+    }
+
+    const filling = new Set<number>();
+    const fillDefault = (i: number): string => {
+      if (result[i] !== undefined) return result[i];
+      const param = params[i]!;
+      if (
+        param.blockType === "VAR_OUTPUT" ||
+        param.blockType === "VAR_IN_OUT"
+      ) {
+        const code = this.emitOutputTempVar(param.type);
+        result[i] = code;
+        return code;
+      }
+      if (param.defaultDecl === undefined) {
+        const code = this.typeDefaultArgument(param.type);
+        result[i] = code;
+        inputValues.set(param.name, code);
+        inputTypes.set(param.name, param.type.name);
+        return code;
+      }
+      if (!filling.has(i)) {
+        filling.add(i);
+        for (const name of this.defaultInputReferences(
+          param.defaultDecl.initialValue!,
+        )) {
+          if (name === param.name || inputValues.has(name)) continue;
+          const j = params.findIndex(
+            (p) => p.blockType === "VAR_INPUT" && p.name === name,
+          );
+          if (j >= 0 && result[j] === undefined && !filling.has(j)) {
+            fillDefault(j);
+          }
+        }
+      }
+      let code: string;
+      try {
+        code = this.generateDefaultExpression(
+          param.defaultDecl,
+          param.type,
+          inputValues,
+          param.name,
+          defaultCall,
+          inputTypes,
+        );
+      } finally {
+        filling.delete(i);
+      }
+      if (
+        orderedDefaults &&
+        !this.isConstantExpression(param.defaultDecl.initialValue!)
+      ) {
+        const temp = this.callTemp("const auto", code);
+        if (temp !== undefined) code = temp;
+      }
+      result[i] = code;
+      inputValues.set(param.name, code);
+      inputTypes.set(param.name, param.type.name);
+      return code;
+    };
+    for (let i = 0; i < params.length; i++) {
+      if (result[i] === undefined) fillDefault(i);
     }
 
     return result.map((v, i) => {
@@ -18352,7 +19090,16 @@ export class CodeGenerator {
       ) {
         return this.emitOutputTempVar(param.type);
       }
-      return param.defaultExpr ?? this.typeDefaultArgument(param.type);
+      return param.defaultDecl !== undefined
+        ? this.generateDefaultExpression(
+            param.defaultDecl,
+            param.type,
+            inputValues,
+            param.name,
+            defaultCall,
+            inputTypes,
+          )
+        : this.typeDefaultArgument(param.type);
     });
   }
 
@@ -18373,8 +19120,19 @@ export class CodeGenerator {
    * initial value, else its type's default. `varBlocks` is the callee's
    * declaration (its C++ parameter order).
    */
-  private padOmittedArguments(args: string[], varBlocks: VarBlock[]): void {
-    let index = 0;
+  private padOmittedArguments(
+    args: string[],
+    varBlocks: VarBlock[],
+    callArgs?: readonly Argument[],
+    defaultCall?: CallDefaultContext,
+  ): void {
+    type PadParam = {
+      name: string;
+      type: TypeReference;
+      blockType: string;
+      decl: VarDeclaration;
+    };
+    const params: PadParam[] = [];
     for (const block of varBlocks) {
       if (
         block.blockType !== "VAR_INPUT" &&
@@ -18384,23 +19142,130 @@ export class CodeGenerator {
         continue;
       }
       for (const decl of block.declarations) {
-        for (let n = 0; n < decl.names.length; n++, index++) {
-          if (index < args.length) continue;
-          if (block.blockType !== "VAR_INPUT") {
-            args.push(this.emitOutputTempVar(decl.type));
-          } else if (decl.initialValue) {
-            args.push(
-              this.generateInitializer(
-                decl.initialValue,
-                this.mapTypeRefToCpp(decl.type),
-                decl.type.name,
-              ),
-            );
-          } else {
-            args.push(this.typeDefaultArgument(decl.type));
-          }
+        for (const name of decl.names) {
+          params.push({
+            name: name.toUpperCase(),
+            type: decl.type,
+            blockType: block.blockType,
+            decl,
+          });
         }
       }
+    }
+    const supplied = Math.min(args.length, params.length);
+    for (let i = 0; i < supplied; i++) {
+      const param = params[i]!;
+      const value = callArgs?.[i];
+      if (param.blockType === "VAR_INPUT" && value !== undefined) {
+        args[i] = this.generateCallArgumentForParam(
+          value.value,
+          param.type,
+          args[i]!,
+        );
+      }
+    }
+    const inputValues = new Map<string, string>();
+    const inputTypes = new Map<string, string>();
+    const omittedDefaults: Array<{ index: number; param: PadParam }> = [];
+    for (let i = 0; i < params.length; i++) {
+      const param = params[i]!;
+      if (param.blockType !== "VAR_INPUT") continue;
+      if (i < supplied) {
+        inputValues.set(param.name, args[i]!);
+        inputTypes.set(param.name, param.type.name);
+      } else if (param.decl.initialValue !== undefined) {
+        omittedDefaults.push({ index: i, param });
+      }
+    }
+    const omittedNonConstant = omittedDefaults.filter(
+      ({ param }) => !this.isConstantExpression(param.decl.initialValue!),
+    ).length;
+    const suppliedNonConstant: number[] = [];
+    for (let i = 0; i < supplied; i++) {
+      const param = params[i]!;
+      const value = callArgs?.[i]?.value;
+      if (
+        param.blockType === "VAR_INPUT" &&
+        (param.type.referenceKind ?? "none") === "none" &&
+        value !== undefined &&
+        !this.isConstantExpression(value)
+      ) {
+        suppliedNonConstant.push(i);
+      }
+    }
+    const orderedDefaults =
+      this.pendingCallTemps !== undefined &&
+      omittedNonConstant > 0 &&
+      (omittedNonConstant >= 2 || suppliedNonConstant.length > 0);
+    if (orderedDefaults) {
+      for (const i of suppliedNonConstant) {
+        const param = params[i]!;
+        const qualifier = this.isInterfaceType(param.type.name)
+          ? "auto&&"
+          : "auto";
+        const temp = this.callTemp(qualifier, args[i]!);
+        if (temp !== undefined) {
+          args[i] = temp;
+          inputValues.set(param.name, temp);
+        }
+      }
+    } else {
+      const referenced = new Set<string>();
+      for (const { param } of omittedDefaults) {
+        for (const name of this.defaultInputReferences(
+          param.decl.initialValue!,
+        )) {
+          referenced.add(name);
+        }
+      }
+      for (let i = 0; i < supplied; i++) {
+        const param = params[i]!;
+        if (
+          param.blockType !== "VAR_INPUT" ||
+          !referenced.has(param.name) ||
+          this.pendingCallTemps === undefined ||
+          (param.type.referenceKind ?? "none") !== "none" ||
+          this.isReusableDefaultSubstitution(callArgs?.[i]?.value)
+        ) {
+          continue;
+        }
+        const temp = this.callTemp("const auto", args[i]!);
+        if (temp !== undefined) {
+          args[i] = temp;
+          inputValues.set(param.name, temp);
+        }
+      }
+    }
+    for (let i = supplied; i < params.length; i++) {
+      const param = params[i]!;
+      if (param.blockType !== "VAR_INPUT") {
+        args.push(this.emitOutputTempVar(param.type));
+        continue;
+      }
+      if (param.decl.initialValue === undefined) {
+        const code = this.typeDefaultArgument(param.type);
+        args.push(code);
+        inputValues.set(param.name, code);
+        inputTypes.set(param.name, param.type.name);
+        continue;
+      }
+      const value = param.decl.initialValue;
+      const code = this.generateDefaultExpression(
+        param.decl,
+        param.type,
+        inputValues,
+        param.name,
+        defaultCall,
+        inputTypes,
+      );
+      let result = code;
+      if (orderedDefaults && !this.isConstantExpression(value)) {
+        const temp = this.callTemp("const auto", code);
+        if (temp !== undefined) result = temp;
+      }
+      args.push(result);
+      inputValues.set(param.name, result);
+      inputTypes.set(param.name, param.type.name);
     }
   }
 
@@ -20135,8 +21000,23 @@ export class CodeGenerator {
       this.fbViewOfStrings(fbTypeName, b.param) &&
       b.arg.value.kind === "VariableExpression" &&
       this.isFixedArrayArgument(b.arg.value);
+    const interfaceHeld = (b: { arg: Argument; param: string }): boolean => {
+      const kind = kindOf(b.param);
+      if (kind === "ref" || kind === "view" || kind === "legacy") return false;
+      if (fbTypeName === undefined) return false;
+      const field = this.accessLookup.field(fbTypeName, b.param);
+      if (
+        field === undefined ||
+        !this.isInterfaceType(field.type.name) ||
+        (field.type.referenceKind ?? "none") !== "none" ||
+        field.type.arrayDimensions !== undefined
+      ) {
+        return false;
+      }
+      return this.interfaceArgumentNeedsTemp(b.arg.value);
+    };
     const outerIndent = indent;
-    if (bindings.some((b) => byCopy(b) || viewHeld(b))) {
+    if (bindings.some((b) => byCopy(b) || viewHeld(b) || interfaceHeld(b))) {
       this.emit(`${indent}{`);
       indent = indent + this.options.indent;
     }
@@ -20258,7 +21138,7 @@ export class CodeGenerator {
         if (this.isStackRooted(arg.value)) unbinds.push(`${member}.unbind();`);
       } else {
         this.emit(
-          `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value, member)};`,
+          `${indent}${member} = ${this.fbInputArgument(fbTypeName, param, arg.value, member, indent)};`,
         );
       }
     }
@@ -20711,6 +21591,7 @@ export class CodeGenerator {
     paramName: string,
     value: Expression,
     member: string,
+    indent = "",
   ): string {
     let generated = this.generateExpression(value);
     if (fbTypeName === undefined) return generated;
@@ -20720,19 +21601,57 @@ export class CodeGenerator {
     if (field !== undefined) {
       generated = this.ltimeIntoTimeInput(field.type, value, generated);
     }
-    return field?.type.referenceKind === "reference_to" ||
+    if (
+      field?.type.referenceKind === "reference_to" ||
       (field !== undefined &&
         (field.type.referenceKind ?? "none") === "none" &&
         this.aliasReferenceKind(field.type.name) === "reference_to")
-      ? this.referenceInputArgument(
-          value,
-          generated,
-          `decltype(${member})`,
-          field?.type.referenceKind === "reference_to"
-            ? field.type.name
-            : undefined,
-        )
-      : generated;
+    ) {
+      return this.referenceInputArgument(
+        value,
+        generated,
+        `decltype(${member})`,
+        field?.type.referenceKind === "reference_to"
+          ? field.type.name
+          : undefined,
+      );
+    }
+    if (
+      field !== undefined &&
+      this.isInterfaceType(field.type.name) &&
+      (field.type.referenceKind ?? "none") === "none" &&
+      field.type.arrayDimensions === undefined
+    ) {
+      return this.fbInterfaceArgument(value, generated, indent);
+    }
+    return generated;
+  }
+
+  /** A value assigned to an FB's interface input, with temporaries kept alive. */
+  private fbInterfaceArgument(
+    value: Expression,
+    generated: string,
+    indent: string,
+  ): string {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") {
+      inner = inner.expression;
+    }
+    if (this.pointerToBlockArgument(inner) !== undefined) {
+      return `(*strucpp::iec_deref(${generated}, ${this.faultSite(inner)}))`;
+    }
+    const target = this.referencePropertyTarget(inner, generated);
+    if (target !== generated) return target;
+    if (inner.kind === "LiteralExpression") return generated;
+    if (
+      inner.kind === "VariableExpression" &&
+      !this.isPropertyValueRead(inner)
+    ) {
+      return generated;
+    }
+    const name = `__carg_${this.tempVarCounter++}`;
+    this.emit(`${indent}auto&& ${name} = ${generated};`);
+    return name;
   }
 
   /**

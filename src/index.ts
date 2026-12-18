@@ -599,6 +599,22 @@ function shakeLibraryChunks(
       case "FunctionCallExpression": {
         const fc = node as FunctionCallExpression;
         referencedNames.add(fc.functionName.toUpperCase());
+        // ADR(name) of a library FUNCTION: a callback operand is a function,
+        // not a variable read of that name.
+        if (fc.functionName.toUpperCase() === "ADR") {
+          for (const arg of fc.arguments) {
+            let operand = arg.value;
+            while (operand.kind === "ParenthesizedExpression") {
+              operand = operand.expression;
+            }
+            if (operand.kind !== "VariableExpression") continue;
+            const upper = operand.name.toUpperCase();
+            if (localVars.has(upper)) continue;
+            if (symbolIndex.get(upper)?.kind === "function") {
+              referencedNames.add(upper);
+            }
+          }
+        }
         break;
       }
       case "VariableExpression": {
