@@ -191,11 +191,7 @@ export function buildLibraryTypeDefinition(
   t: LibraryTypeEntry,
   stringDefaultLength?: number,
 ): StructDefinition | EnumDefinition | ArrayDefinition | TypeReference {
-  if (
-    (t.kind === "struct" || t.kind === "union") &&
-    t.fields &&
-    t.fields.length > 0
-  ) {
+  if ((t.kind === "struct" || t.kind === "union") && t.fields !== undefined) {
     return {
       kind: "StructDefinition",
       ...(t.kind === "union" ? { isUnion: true as const } : {}),
@@ -221,17 +217,41 @@ export function buildLibraryTypeDefinition(
     Array.isArray(t.arrayDimensions) &&
     typeof t.elementTypeName === "string"
   ) {
+    const elementChain = Array.isArray(t.elementReferenceChain)
+      ? t.elementReferenceChain.filter(isReferenceKind)
+      : [];
     const elementType: TypeReference = {
       kind: "TypeReference",
       sourceSpan: createDefaultSourceSpan(),
       name: t.elementTypeName,
-      isReference: false,
-      referenceKind: "none",
+      isReference: elementChain.length > 0,
+      referenceKind: elementChain[0] ?? "none",
     };
+    if (elementChain.length > 1) elementType.referenceChain = elementChain;
     if (isStringLength(t.elementMaxLength)) {
       elementType.maxLength = t.elementMaxLength;
     }
     applyStringDefaultLength(elementType, stringDefaultLength);
+    const outerKind = isReferenceKind(t.referenceKind)
+      ? t.referenceKind
+      : "none";
+    if (outerKind !== "none") {
+      return {
+        kind: "TypeReference",
+        sourceSpan: createDefaultSourceSpan(),
+        name: `__INLINE_ARRAY_${t.elementTypeName}`,
+        isReference: true,
+        referenceKind: outerKind,
+        arrayDimensions: t.arrayDimensions.map((d) => ({ ...d })),
+        elementTypeName: t.elementTypeName,
+        ...(elementChain.length > 0
+          ? { elementReferenceChain: elementChain }
+          : {}),
+        ...(isStringLength(t.elementMaxLength)
+          ? { elementMaxLength: t.elementMaxLength }
+          : {}),
+      };
+    }
     const array: ArrayDefinition = {
       kind: "ArrayDefinition",
       sourceSpan: createDefaultSourceSpan(),

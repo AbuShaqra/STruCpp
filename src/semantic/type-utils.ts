@@ -54,6 +54,8 @@ export function canonicalElementaryName(name: string): string {
  */
 export const REFERABLE_ALIAS_BASES: ReadonlySet<string> = new Set([
   "BOOL",
+  "CHAR",
+  "WCHAR",
   "BYTE",
   "WORD",
   "DWORD",

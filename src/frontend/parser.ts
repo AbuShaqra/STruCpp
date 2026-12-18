@@ -642,12 +642,27 @@ export class STParser extends CstParser {
       this.CONSUME(tokens.POINTER);
       this.CONSUME2(tokens.TO);
     });
-    // `REFERENCE TO ARRAY[...] OF T` (any other REFERENCE TO is read by dataType)
+    // `REFERENCE TO ARRAY[...] OF T` and `REF_TO ARRAY[...] OF T` (any other
+    // REFERENCE TO / REF_TO is read by dataType)
     this.OPTION8({
       GATE: () =>
-        this.LA(1).tokenType === tokens.REFERENCE_TO &&
+        (this.LA(1).tokenType === tokens.REFERENCE_TO ||
+          this.LA(1).tokenType === tokens.REF_TO) &&
         this.LA(2).tokenType === tokens.ARRAY,
-      DEF: () => this.CONSUME(tokens.REFERENCE_TO),
+      DEF: (): void => {
+        this.OR5([
+          {
+            ALT: (): void => {
+              this.CONSUME(tokens.REFERENCE_TO);
+            },
+          },
+          {
+            ALT: (): void => {
+              this.CONSUME(tokens.REF_TO);
+            },
+          },
+        ]);
+      },
     });
     this.OR([
       {
@@ -854,6 +869,15 @@ export class STParser extends CstParser {
             this.LA(1).tokenType === tokens.POINTER &&
             this.LA(2).tokenType === tokens.TO &&
             this.LA(3).tokenType === tokens.ARRAY,
+        },
+        {
+          ALT: (): void => {
+            this.CONSUME(tokens.REF_TO);
+            this.SUBRULE3(this.arrayType);
+          },
+          GATE: (): boolean =>
+            this.LA(1).tokenType === tokens.REF_TO &&
+            this.LA(2).tokenType === tokens.ARRAY,
         },
         {
           ALT: () => this.SUBRULE(this.arrayType),
@@ -1102,7 +1126,18 @@ export class STParser extends CstParser {
     let referenceArray = false;
     this.MANY(() => {
       this.OR([
-        { ALT: () => this.CONSUME(tokens.REF_TO) },
+        {
+          ALT: (): void => {
+            this.CONSUME(tokens.REF_TO);
+            this.OPTION4({
+              GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+              DEF: (): void => {
+                this.SUBRULE2(this.arrayType);
+                if (!this.RECORDING_PHASE) referenceArray = true;
+              },
+            });
+          },
+        },
         {
           ALT: (): void => {
             this.CONSUME(tokens.REFERENCE_TO);
@@ -2879,6 +2914,11 @@ export class STParser extends CstParser {
       {
         GATE: (): boolean => this.LA(1).tokenType === tokens.THIS,
         ALT: (): CstNode => this.SUBRULE(this.thisAccess),
+      },
+      // `REF(SUPER^.x)`: a base member
+      {
+        GATE: (): boolean => this.LA(1).tokenType === tokens.SUPER,
+        ALT: (): CstNode => this.SUBRULE(this.superAccess),
       },
       { ALT: () => this.SUBRULE(this.variable) },
     ]);
