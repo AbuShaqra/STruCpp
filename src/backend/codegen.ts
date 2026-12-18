@@ -17,7 +17,6 @@ import type {
   Expression,
   AssignmentStatement,
   RefAssignStatement,
-  RefExpression,
   IfStatement,
   CaseStatement,
   ForStatement,
@@ -110,6 +109,17 @@ import {
   orderAllGlobals,
 } from "../semantic/global-order.js";
 import { wrapReferenceChain } from "./reference-types.js";
+import {
+  analyzeSharedReferences,
+  fbReferenceScope,
+  functionReferenceScope,
+  GLOBAL_REFERENCE_SCOPE,
+  programReferenceScope,
+  sharedPathCovers,
+  sharedPathsContain,
+  sharedReferencePath,
+  type SharedReferenceAnalysis,
+} from "./shared-references.js";
 import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
@@ -866,76 +876,6 @@ const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
   LWORD: [0n, 18446744073709551615n],
 };
 
-/**
- * Whether a REF= or REF() in `ast` names a CONFIGURATION global, or one is an
- * argument that may land on a REFERENCE TO input: only then can a REFERENCE
- * TO hold a shared global's lock, and a local, member or VAR_IN_OUT one is
- * reached through it (iec_ref_lock).
- */
-function bindsSharedGlobals(ast: CompilationUnit): boolean {
-  const names = new Set(
-    ast.configurations.flatMap((c) =>
-      c.varBlocks.flatMap((b) =>
-        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
-      ),
-    ),
-  );
-  if (names.size === 0) return false;
-  const refTypes = new Set(
-    ast.types
-      .filter(
-        (t) =>
-          t.definition.kind === "TypeReference" &&
-          t.definition.referenceKind === "reference_to",
-      )
-      .map((t) => t.name.toUpperCase()),
-  );
-  // VAR_INPUT names declared REFERENCE TO (or a TYPE naming one) in the unit
-  const refInputs = new Set<string>();
-  walkAST(ast, (node) => {
-    if (
-      node.kind !== "VarBlock" ||
-      (node as VarBlock).blockType !== "VAR_INPUT"
-    ) {
-      return undefined;
-    }
-    for (const d of (node as VarBlock).declarations) {
-      if (
-        d.type.referenceKind === "reference_to" ||
-        refTypes.has(d.type.name.toUpperCase())
-      ) {
-        for (const n of d.names) refInputs.add(n.toUpperCase());
-      }
-    }
-    return false;
-  });
-  let found = false;
-  walkAST(ast, (node) => {
-    if (found) return false;
-    const arg = node.kind === "Argument" ? (node as Argument) : undefined;
-    const operand =
-      node.kind === "RefAssignStatement"
-        ? (node as RefAssignStatement).source
-        : node.kind === "RefExpression"
-          ? (node as RefExpression).operand
-          : arg !== undefined &&
-              !arg.isOutput &&
-              refInputs.size > 0 &&
-              (arg.name === undefined || refInputs.has(arg.name.toUpperCase()))
-            ? arg.value
-            : undefined;
-    if (
-      operand?.kind === "VariableExpression" &&
-      names.has(operand.name.toUpperCase())
-    ) {
-      found = true;
-    }
-    return undefined;
-  });
-  return found;
-}
-
-/** Argument expressions that are computed values, not variables. */
 /** `v` reads the target of a pointer: its last access step is a `^`. */
 function endsWithDereference(v: VariableExpression): boolean {
   const chain = v.accessChain;
@@ -1291,11 +1231,14 @@ export class CodeGenerator {
   private configGlobalInitNames: Set<string> = new Set();
 
   /**
-   * Whether a REF= or REF() of the unit names a CONFIGURATION global (see
-   * bindsSharedGlobals), or the unit is a library (emitChunkMarkers): a
-   * library's references may be bound by any program, so are always lock-capable.
+   * The references that may bind a shared CONFIGURATION global, or all
+   * references for a library (emitChunkMarkers): its references may be bound
+   * by any program, so are always lock-capable.
    */
-  private unitBindsSharedGlobals = false;
+  private sharedReferences: SharedReferenceAnalysis = {
+    all: false,
+    paths: new Map(),
+  };
 
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
   private calleeGlobalsCache = new Map<
@@ -3611,8 +3554,10 @@ export class CodeGenerator {
     this.libraryGlobalFbInitLines = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
-    this.unitBindsSharedGlobals =
-      this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
+    this.sharedReferences =
+      this.options.emitChunkMarkers === true
+        ? { all: true, paths: new Map() }
+        : analyzeSharedReferences(ast);
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
@@ -13540,12 +13485,75 @@ export class CodeGenerator {
     return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
   }
 
+  /** The scope key of the callable being generated (see analyzeSharedReferences). */
+  private referenceScopeKey(): string {
+    if (this.currentProgramName !== undefined) {
+      return programReferenceScope(this.currentProgramName);
+    }
+    if (this.currentFBName !== undefined) {
+      return fbReferenceScope(this.currentFBName);
+    }
+    if (this.currentFunctionName !== undefined) {
+      return functionReferenceScope(this.currentFunctionName);
+    }
+    return GLOBAL_REFERENCE_SCOPE;
+  }
+
+  private referencePathMayBindShared(
+    path: string,
+    scopeKey: string = this.referenceScopeKey(),
+  ): boolean {
+    if (this.sharedReferences.all) return true;
+    const paths = this.sharedReferences.paths.get(scopeKey);
+    return paths !== undefined && sharedPathsContain(paths, path);
+  }
+
+  private scopeMayHaveSharedReferences(
+    scopeKey: string = this.referenceScopeKey(),
+  ): boolean {
+    return (
+      this.sharedReferences.all ||
+      (this.sharedReferences.paths.get(scopeKey)?.size ?? 0) > 0
+    );
+  }
+
+  private referencePathMayLeadToShared(
+    prefix: string,
+    scopeKey: string = this.referenceScopeKey(),
+  ): boolean {
+    if (this.sharedReferences.all) return true;
+    const paths = this.sharedReferences.paths.get(scopeKey);
+    if (paths === undefined) return false;
+    for (const path of paths) {
+      if (path !== prefix && sharedPathCovers(prefix, path)) return true;
+    }
+    return false;
+  }
+
+  private splitMayBindShared(split: MemberReferenceSplit): boolean {
+    if (this.sharedReferences.all) return true;
+    for (
+      let level: MemberReferenceSplit | undefined = split;
+      level !== undefined;
+      level = level.outer
+    ) {
+      if (this.programExternals.has(level.prefix.name.toUpperCase())) {
+        return true;
+      }
+      const path = sharedReferencePath(level.prefix);
+      if (path !== undefined && this.referencePathMayBindShared(path)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Whether `upper` is a `REFERENCE TO` whose target may live in a shared
    * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
    * holds): each access through it takes that global's lock. A VAR_EXTERNAL
-   * one always; a local, member or VAR_IN_OUT one when the unit binds a
-   * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
+   * one always; a local, member or VAR_IN_OUT one when that reference can bind
+   * a CONFIGURATION global (analyzeSharedReferences) or in a library.
    */
   private isLockedSharedReference(upper: string): boolean {
     const aliased = this.isReferenceToAliasName(
@@ -13553,7 +13561,8 @@ export class CodeGenerator {
     );
     if (
       (this.scopeRefKind(upper) !== "reference_to" && !aliased) ||
-      (!this.programExternals.has(upper) && !this.unitBindsSharedGlobals)
+      (!this.programExternals.has(upper) &&
+        !this.referencePathMayBindShared(upper))
     ) {
       return false;
     }
@@ -13705,10 +13714,12 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      !this.unitBindsSharedGlobals ||
+      !this.scopeMayHaveSharedReferences() ||
       expr.isDereference ||
       this.isCurrentFunctionResult(upper) ||
-      (viaReference && !this.isLockedSharedReference(upper))
+      (viaReference &&
+        !this.isLockedSharedReference(upper) &&
+        !this.referencePathMayLeadToShared(upper))
     ) {
       return undefined;
     }
@@ -13817,7 +13828,8 @@ export class CodeGenerator {
     }
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
-    return { ...split, rest: steps.slice(last + 1) };
+    const result = { ...split, rest: steps.slice(last + 1) };
+    return this.splitMayBindShared(result) ? result : undefined;
   }
 
   /** `split` and each split its binding is read through, outermost first. */
@@ -14587,6 +14599,14 @@ export class CodeGenerator {
     if (pou === undefined) return result;
     const fileScope = this.fileScopeGlobalNames();
     const owner = key.startsWith("F:") ? undefined : key;
+    const scopeKey = key.startsWith("F:")
+      ? functionReferenceScope(key.slice(2))
+      : key.startsWith("B:")
+        ? fbReferenceScope(key.slice(2))
+        : key.startsWith("P:")
+          ? programReferenceScope(key.slice(2))
+          : GLOBAL_REFERENCE_SCOPE;
+    const scopeShared = this.scopeMayHaveSharedReferences(scopeKey);
     for (const { blocks, body } of pou.bodies) {
       const types = new Map<string, string>();
       for (const block of [...pou.varBlocks, ...blocks]) {
@@ -14599,10 +14619,7 @@ export class CodeGenerator {
             const upper = name.toUpperCase();
             types.set(upper, decl.type.name);
             // `ls.r`, `gs.ri.a`: a reference member reached under its target's lock
-            const holdsRef =
-              this.unitBindsSharedGlobals &&
-              !lockedRef &&
-              this.holdsLockedReference(decl.type);
+            const holdsRef = !lockedRef && this.holdsLockedReference(decl.type);
             if (block.blockType === "VAR_EXTERNAL") {
               if (fileScope.has(upper)) continue;
               result.globals.add(
@@ -14610,8 +14627,11 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-              if (holdsRef) result.globals.add("*");
-            } else if ((lockedRef && this.unitBindsSharedGlobals) || holdsRef) {
+              if (holdsRef && scopeShared) result.globals.add("*");
+            } else if (
+              (lockedRef && this.referencePathMayBindShared(upper, scopeKey)) ||
+              (holdsRef && scopeShared)
+            ) {
               result.globals.add("*");
             }
           }
