@@ -626,11 +626,7 @@ class StandardParameterNames {
       if (to !== undefined) part.name = to;
       const key = part.name.toUpperCase();
       const before = given.get(key);
-      // Only when one of the two is TwinCAT's name
-      if (
-        before !== undefined &&
-        (to !== undefined || before.toUpperCase() !== key)
-      ) {
+      if (before !== undefined) {
         const span = part.sourceSpan;
         this.errors.push({
           message:
@@ -645,6 +641,31 @@ class StandardParameterNames {
         });
       }
       if (before === undefined) given.set(key, written);
+    }
+  }
+
+  /** A named argument given more than once where no type renames its parameters. */
+  private reportDuplicates(
+    parts: ReadonlyArray<{ name?: string; sourceSpan: SourceSpan }>,
+    callee: string,
+  ): void {
+    const given = new Set<string>();
+    for (const part of parts) {
+      if (part.name === undefined) continue;
+      const key = part.name.toUpperCase();
+      if (key === "EN" || key === "ENO") continue;
+      if (given.has(key)) {
+        const span = part.sourceSpan;
+        this.errors.push({
+          message: `Parameter '${key}' of '${callee}' is given more than once`,
+          line: span.startLine,
+          column: span.startCol,
+          severity: "error",
+          ...(span.file !== undefined ? { file: span.file } : {}),
+        });
+        continue;
+      }
+      given.add(key);
     }
   }
 
@@ -858,7 +879,10 @@ class StandardParameterNames {
       this.renameAll(callee, call.arguments);
       return;
     }
-    if (call.instance !== undefined) return;
+    if (call.instance !== undefined) {
+      this.reportDuplicates(call.arguments, call.functionName);
+      return;
+    }
     const upper = call.functionName.toUpperCase();
     const names = FUNCTION_NAMES.get(upper);
     const owner = ctx.block ?? ctx.program;
@@ -867,6 +891,7 @@ class StandardParameterNames {
       this.declaredFunctions.has(upper) ||
       (owner !== undefined && this.hasMethod(owner, upper))
     ) {
+      this.reportDuplicates(call.arguments, call.functionName);
       return;
     }
     for (const arg of call.arguments) this.functionArgument(upper, names, arg);
@@ -1020,12 +1045,22 @@ class StandardParameterNames {
 
   private methodArguments(call: MethodCallExpression, ctx: Context): void {
     const object = this.typeOf(call.object, ctx);
-    if (object === undefined) return;
+    if (object === undefined) {
+      this.reportDuplicates(call.arguments, call.methodName);
+      return;
+    }
     const value = this.value(object);
-    if (value.referenceKind !== "none") return;
+    if (value.referenceKind !== "none") {
+      this.reportDuplicates(call.arguments, call.methodName);
+      return;
+    }
     // `a.b.ctu(…)`: the "method" is an instance
     const instance = this.member(value.name, call.methodName);
-    if (instance !== undefined) this.renameAll(instance, call.arguments);
+    if (instance !== undefined) {
+      this.renameAll(instance, call.arguments);
+    } else if (call.arguments.some((a) => a.name !== undefined)) {
+      this.reportDuplicates(call.arguments, call.methodName);
+    }
   }
 
   private property(prop: PropertyDeclaration, ctx: Context): void {

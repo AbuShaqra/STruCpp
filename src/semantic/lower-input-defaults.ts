@@ -84,6 +84,28 @@ interface Copied {
   decl: VarDeclaration;
 }
 
+/** An instance or another-input root passed to the generated FUNCTION. */
+interface InstanceParam {
+  name: string;
+  argName: string;
+  type: TypeReference;
+}
+
+/** What the generated FUNCTION of a default carries. */
+interface LoweredDefault {
+  copies: Copied[];
+  params: InstanceParam[];
+}
+
+/** What an instance use names in the POU, its block or its bases. */
+interface InstanceRootInfo {
+  type?: TypeReference;
+  level: number;
+  blockType?: VarBlockType;
+  method?: true;
+  property?: true;
+}
+
 /** Whether `expr` means the same at every call: literals and standard functions of them. */
 function isSelfContained(expr: Expression): boolean {
   switch (expr.kind) {
@@ -189,7 +211,36 @@ class InputDefaults {
         ) {
           continue;
         }
-        const locals = this.localsOf(value, decl, pou, owner);
+        let locals = this.localsOf(value, decl, pou, owner);
+        if (locals === undefined) {
+          const params: InstanceParam[] = [];
+          locals = this.localsOf(value, decl, pou, owner, params);
+          if (
+            locals === undefined &&
+            (owner?.kind === "FunctionBlockDeclaration" ||
+              owner?.kind === "ProgramDeclaration")
+          ) {
+            const methodParams: InstanceParam[] = [];
+            const methodLocals = this.localsOf(
+              value,
+              decl,
+              pou,
+              owner,
+              methodParams,
+              true,
+            );
+            if (methodLocals !== undefined) {
+              decl.initialValue = this.hoistMethod(
+                decl,
+                value,
+                methodLocals,
+                pou,
+                owner,
+              );
+              continue;
+            }
+          }
+        }
         if (locals === undefined) {
           // Only a call inside the block reaches a METHOD that is not PUBLIC
           if (
@@ -224,7 +275,9 @@ class InputDefaults {
     input: VarDeclaration,
     pou: FunctionDeclaration | MethodDeclaration,
     owner: Owner | undefined,
-  ): Copied[] | undefined {
+    instanceParams?: InstanceParam[],
+    methodMode = false,
+  ): LoweredDefault | undefined {
     const levels = this.levelsOf(pou, owner);
     /** By declaration and name: a copy declares the one name used. */
     const known = new Map<VarDeclaration, Map<string, Copied>>();
@@ -232,6 +285,9 @@ class InputDefaults {
     /** What each name means where it is used: a constant, or undefined for a global. */
     const meanings = new Map<string, Set<Copied | undefined>>();
     const bound: Array<{ use: Use; copy: Copied }> = [];
+    const instanceByName = new Map<string, InstanceParam>();
+    const instanceBound: Array<{ apply: () => void }> = [];
+    let freshInstance = 0;
     const visit = (
       expr: Expression,
       from: number,
@@ -239,9 +295,53 @@ class InputDefaults {
     ): boolean => {
       for (const use of usesIn(expr)) {
         const name = usedName(use);
-        if (name === "THIS" || name === "SUPER") return false;
+        if (name === "THIS" || name === "SUPER") {
+          if (methodMode) continue;
+          return false;
+        }
         const local = this.localNamed(use, levels, from, self);
-        if (local === "instance") return false;
+        if (local === "instance") {
+          if (instanceParams === undefined) return false;
+          const info = this.instanceRootInfo(use, levels, from, self);
+          if (info === undefined) return false;
+          if (use.kind === "FunctionCallExpression") {
+            if (
+              methodMode &&
+              (info.method === true || info.property === true || info.level > 0)
+            ) {
+              continue;
+            }
+            return false;
+          }
+          if (methodMode) {
+            if (info.method === true) continue;
+            if (info.property === true) continue;
+            if (info.level > 0) continue;
+            if (info.blockType !== "VAR_INPUT") return false;
+          }
+          if (info.type === undefined || use.kind !== "VariableExpression") {
+            return false;
+          }
+          const key = name;
+          let param = instanceByName.get(key);
+          if (param === undefined) {
+            param = {
+              name: `__I_${freshInstance++}_${name}`,
+              argName: name,
+              type: structuredClone(info.type),
+            };
+            instanceByName.set(key, param);
+            instanceParams.push(param);
+          }
+          const paramName = param.name;
+          const target = use;
+          instanceBound.push({
+            apply: () => {
+              target.name = paramName;
+            },
+          });
+          continue;
+        }
         const byName =
           local === undefined
             ? undefined
@@ -273,6 +373,7 @@ class InputDefaults {
       return true;
     };
     if (!visit(value, 0, input)) return undefined;
+    for (const { apply } of instanceBound) apply();
     // One name with two meanings: each constant of it takes a name of its own
     let fresh = 0;
     for (const [name, meaning] of meanings) {
@@ -288,7 +389,50 @@ class InputDefaults {
         use.name = name;
       }
     }
-    return copies;
+    return { copies, params: instanceParams ?? [] };
+  }
+
+  /** What an instance variable/property/method root `use` names in the POU or block. */
+  private instanceRootInfo(
+    use: Use,
+    levels: readonly Level[],
+    from: number,
+    self: VarDeclaration,
+  ): InstanceRootInfo | undefined {
+    const name = usedName(use);
+    for (let level = from; level < levels.length; level++) {
+      const pou = levels[level]!;
+      const found = declaredIn(pou.varBlocks, name);
+      if (found !== undefined && found.decl !== self) {
+        const { blockType, isConstant } = found.block;
+        if (
+          blockType === "VAR_EXTERNAL" ||
+          (isConstant && blockType !== "VAR_INPUT")
+        ) {
+          return undefined;
+        }
+        return { type: found.decl.type, level, blockType };
+      }
+      if (pou.kind === "FunctionDeclaration") continue;
+      if (pou.kind === "MethodDeclaration") {
+        if (pou.name.toUpperCase() === name) return { level, method: true };
+        continue;
+      }
+      if (pou.kind === "FunctionBlockDeclaration") {
+        const prop = pou.properties.find((p) => p.name.toUpperCase() === name);
+        if (prop !== undefined) {
+          return { type: prop.type, level, property: true };
+        }
+        if (pou.methods.some((m) => m.name.toUpperCase() === name)) {
+          return { level, method: true };
+        }
+        continue;
+      }
+      if (pou.methods.some((m) => m.name.toUpperCase() === name)) {
+        return { level, method: true };
+      }
+    }
+    return undefined;
   }
 
   /** The POU, then its block or PROGRAM and each base block in this compile. */
@@ -396,7 +540,7 @@ class InputDefaults {
   private hoist(
     decl: VarDeclaration,
     value: Expression,
-    locals: readonly Copied[],
+    locals: LoweredDefault,
     pou: FunctionDeclaration | MethodDeclaration,
     owner: Owner | undefined,
   ): FunctionCallExpression {
@@ -422,9 +566,24 @@ class InputDefaults {
     });
     // A reference is bound, every other value is assigned
     const bound = this.isReferenceTo(decl.type);
-    const blocks = locals.map((l) =>
+    const blocks = locals.copies.map((l) =>
       varBlock(l.blockType, l.isConstant, l.decl, span),
     );
+    for (const param of locals.params) {
+      blocks.push(
+        varBlock(
+          "VAR_INPUT",
+          false,
+          {
+            kind: "VarDeclaration",
+            sourceSpan: span,
+            names: [param.name],
+            type: structuredClone(param.type),
+          },
+          span,
+        ),
+      );
+    }
     blocks.push(varBlock("VAR", false, { ...decl, names: [VALUE] }, span));
     const result: Statement = bound
       ? {
@@ -452,7 +611,114 @@ class InputDefaults {
       kind: "FunctionCallExpression",
       sourceSpan: span,
       functionName: name,
-      arguments: [],
+      arguments: locals.params.map((param) => ({
+        kind: "Argument" as const,
+        sourceSpan: span,
+        isOutput: false,
+        value: {
+          kind: "VariableExpression" as const,
+          sourceSpan: span,
+          name: param.argName,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+        },
+      })),
+      ...(value.resolvedType !== undefined
+        ? { resolvedType: value.resolvedType }
+        : {}),
+    };
+  }
+
+  /** Add a generated METHOD on `owner` for an instance default; returns its call. */
+  private hoistMethod(
+    decl: VarDeclaration,
+    value: Expression,
+    locals: LoweredDefault,
+    pou: FunctionDeclaration | MethodDeclaration,
+    owner: FunctionBlockDeclaration | ProgramDeclaration,
+  ): FunctionCallExpression {
+    const span = value.sourceSpan;
+    const name = this.freeName([
+      ...(this.library !== undefined ? [this.library] : []),
+      owner.name,
+      pou.name,
+      decl.names[0] ?? "",
+    ]);
+    const read = (n: string): VariableExpression => ({
+      kind: "VariableExpression",
+      sourceSpan: span,
+      name: n,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+      ...(value.resolvedType !== undefined
+        ? { resolvedType: value.resolvedType }
+        : {}),
+    });
+    const bound = this.isReferenceTo(decl.type);
+    const blocks = locals.copies.map((l) =>
+      varBlock(l.blockType, l.isConstant, l.decl, span),
+    );
+    for (const param of locals.params) {
+      blocks.push(
+        varBlock(
+          "VAR_INPUT",
+          false,
+          {
+            kind: "VarDeclaration",
+            sourceSpan: span,
+            names: [param.name],
+            type: structuredClone(param.type),
+          },
+          span,
+        ),
+      );
+    }
+    blocks.push(varBlock("VAR", false, { ...decl, names: [VALUE] }, span));
+    const result: Statement = bound
+      ? {
+          kind: "RefAssignStatement",
+          sourceSpan: span,
+          target: read(name),
+          source: read(VALUE),
+        }
+      : {
+          kind: "AssignmentStatement",
+          sourceSpan: span,
+          target: read(name),
+          value: read(VALUE),
+        };
+    owner.methods.push({
+      kind: "MethodDeclaration",
+      sourceSpan: span,
+      name,
+      visibility: "PUBLIC",
+      isAbstract: false,
+      isFinal: false,
+      isOverride: false,
+      returnType: structuredClone(decl.type),
+      varBlocks: blocks,
+      body: [result],
+    });
+    this.pous.set(name, `${owner.name}.${pou.name}`);
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: span,
+      functionName: name,
+      arguments: locals.params.map((param) => ({
+        kind: "Argument" as const,
+        sourceSpan: span,
+        isOutput: false,
+        value: {
+          kind: "VariableExpression" as const,
+          sourceSpan: span,
+          name: param.argName,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+        },
+      })),
       ...(value.resolvedType !== undefined
         ? { resolvedType: value.resolvedType }
         : {}),
