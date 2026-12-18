@@ -14462,6 +14462,19 @@ export class TypeChecker {
             );
             continue;
           }
+          if (
+            aliasShape.chain[0] === "pointer_to" &&
+            aliasShape.arrayKey !== undefined &&
+            !isAddressOf(decl.initialValue)
+          ) {
+            this.addError(
+              `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+              decl.initialValue.sourceSpan.startLine,
+              decl.initialValue.sourceSpan.startCol,
+              decl.initialValue.sourceSpan.file,
+            );
+            continue;
+          }
         }
         if (
           (outerKind === "ref_to" || outerKind === "pointer_to") &&
@@ -24506,7 +24519,12 @@ export class TypeChecker {
             ? inputs[i]
             : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
-      const level = this.referenceShapeOfType(input.type)?.chain[0];
+      const inputShape = this.referenceShapeOfType(input.type);
+      const expanded =
+        inputShape !== undefined && inputShape.chain.length === 0
+          ? this.aliasExpandedShape(inputShape)
+          : inputShape;
+      const level = expanded?.chain[0];
       if (
         level !== "pointer_to" &&
         level !== "ref_to" &&
@@ -24879,12 +24897,45 @@ export class TypeChecker {
         .map((a) => this.selectionPointerSignature(a.value, scope))
         .find((x) => x?.startsWith("REF_TO ") === true);
     }
+    if (inner.kind === "RefExpression") {
+      const operand = unparenthesized(inner.operand);
+      if (operand.kind === "VariableExpression") {
+        const type = this.accessedStorageType(operand, scope);
+        if (type !== undefined) {
+          const keys = this.arrayStorageKeys(type);
+          if (keys !== undefined) {
+            const levels = this.referenceLevelsOfType(type);
+            const through =
+              levels[0] === "reference_to" ? levels.slice(1) : levels;
+            return describeReferenceShape({
+              chain: ["ref_to", ...through],
+              base: keys.display,
+            });
+          }
+        }
+      }
+    }
     const declared = this.declaredReferenceShape(inner, scope);
-    const shape =
+    let shape =
       declared !== undefined && declared.chain.length === 0
         ? this.aliasExpandedShape(declared)
         : declared;
-    return shape?.chain[0] === "ref_to"
+    if (shape === undefined || shape.chain.length === 0) {
+      const type = this.accessedStorageType(inner, scope);
+      if (type !== undefined) {
+        const levels = this.referenceLevelsOfType(type);
+        if (levels[0] === "ref_to" || levels[0] === "reference_to") {
+          const keys = this.arrayStorageKeys(type);
+          shape = {
+            chain: levels,
+            base: keys?.display ?? type.name.toUpperCase(),
+            ...(keys !== undefined ? { arrayKey: keys.identity } : {}),
+          };
+        }
+      }
+    }
+    return shape?.chain[0] === "ref_to" ||
+      (shape?.chain[0] === "reference_to" && shape.arrayKey !== undefined)
       ? describeReferenceShape(shape)
       : undefined;
   }
