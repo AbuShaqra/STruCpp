@@ -7239,6 +7239,8 @@ export class SemanticAnalyzer {
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
       message = `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE${where}`;
+    } else if (typeRef.misplacedRefToArray === true) {
+      message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     } else if (typeRef.referenceKind === "reference_to") {
       if (typeRef.name.toUpperCase().startsWith("__VLA_")) {
         message = `REFERENCE TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
@@ -7263,7 +7265,7 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]`: the in-out is the reference already, so it is refused. */
+  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]`: the in-out is the reference already, so it is refused. */
   private refuseInOutReferenceArray(
     block: VarBlock,
     typeRef: TypeReference,
@@ -7271,14 +7273,20 @@ export class SemanticAnalyzer {
   ): void {
     if (
       block.blockType !== "VAR_IN_OUT" ||
-      typeRef.referenceKind !== "reference_to" ||
       typeRef.arrayDimensions === undefined ||
       typeRef.misplacedReferenceArray === true
     ) {
       return;
     }
+    const kind =
+      typeRef.referenceKind === "reference_to"
+        ? "REFERENCE TO ARRAY"
+        : typeRef.referenceKind === "ref_to"
+          ? "REF_TO ARRAY"
+          : undefined;
+    if (kind === undefined) return;
     this.addError(
-      `A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
+      `A VAR_IN_OUT cannot be a ${kind} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
       typeRef.sourceSpan.startLine,
       typeRef.sourceSpan.startCol,
       typeRef.sourceSpan.file,

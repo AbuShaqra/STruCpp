@@ -1126,7 +1126,18 @@ export class STParser extends CstParser {
     let referenceArray = false;
     this.MANY(() => {
       this.OR([
-        { ALT: () => this.CONSUME(tokens.REF_TO) },
+        {
+          ALT: (): void => {
+            this.CONSUME(tokens.REF_TO);
+            this.OPTION4({
+              GATE: (): boolean => this.LA(1).tokenType === tokens.ARRAY,
+              DEF: (): void => {
+                this.SUBRULE2(this.arrayType);
+                if (!this.RECORDING_PHASE) referenceArray = true;
+              },
+            });
+          },
+        },
         {
           ALT: (): void => {
             this.CONSUME(tokens.REFERENCE_TO);

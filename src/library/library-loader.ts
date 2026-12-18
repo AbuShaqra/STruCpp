@@ -191,11 +191,7 @@ export function buildLibraryTypeDefinition(
   t: LibraryTypeEntry,
   stringDefaultLength?: number,
 ): StructDefinition | EnumDefinition | ArrayDefinition | TypeReference {
-  if (
-    (t.kind === "struct" || t.kind === "union") &&
-    t.fields &&
-    t.fields.length > 0
-  ) {
+  if ((t.kind === "struct" || t.kind === "union") && t.fields !== undefined) {
     return {
       kind: "StructDefinition",
       ...(t.kind === "union" ? { isUnion: true as const } : {}),
@@ -236,6 +232,26 @@ export function buildLibraryTypeDefinition(
       elementType.maxLength = t.elementMaxLength;
     }
     applyStringDefaultLength(elementType, stringDefaultLength);
+    const outerKind = isReferenceKind(t.referenceKind)
+      ? t.referenceKind
+      : "none";
+    if (outerKind !== "none") {
+      return {
+        kind: "TypeReference",
+        sourceSpan: createDefaultSourceSpan(),
+        name: `__INLINE_ARRAY_${t.elementTypeName}`,
+        isReference: true,
+        referenceKind: outerKind,
+        arrayDimensions: t.arrayDimensions.map((d) => ({ ...d })),
+        elementTypeName: t.elementTypeName,
+        ...(elementChain.length > 0
+          ? { elementReferenceChain: elementChain }
+          : {}),
+        ...(isStringLength(t.elementMaxLength)
+          ? { elementMaxLength: t.elementMaxLength }
+          : {}),
+      };
+    }
     const array: ArrayDefinition = {
       kind: "ArrayDefinition",
       sourceSpan: createDefaultSourceSpan(),

@@ -4166,6 +4166,19 @@ export class TypeChecker {
         return inner;
       }
       case "RefExpression": {
+        const inner = unparenthesized(expr.operand);
+        if (
+          inner.kind === "FunctionCallExpression" ||
+          inner.kind === "MethodCallExpression"
+        ) {
+          this.addError(
+            "A call result cannot be bound to a reference: it is a temporary value; assign the result to a variable first",
+            inner.sourceSpan.startLine,
+            inner.sourceSpan.startCol,
+            inner.sourceSpan.file,
+          );
+          return undefined;
+        }
         const operandType = this.resolveExprType(expr.operand, scope);
         if (this.refuseStringElement(expr.operand, "REF() cannot take")) {
           return undefined;
@@ -18261,6 +18274,9 @@ export class TypeChecker {
     }
     const valueExpr = unparenthesized(value);
     const synthetic = this.syntheticOutputs.has(value);
+    if (valueExpr.kind === "RefExpression" && shape.arrayKey !== undefined) {
+      return false;
+    }
     if (valueExpr.kind === "RefExpression") {
       const operand = unparenthesized(valueExpr.operand);
       if (operand.kind === "VariableExpression") {
@@ -18426,7 +18442,7 @@ export class TypeChecker {
   ): boolean {
     const what = this.plainValueText(unparenthesized(value), scope);
     if (what === undefined) return false;
-    const shape = referenceShapeOf(input.type);
+    const shape = this.referenceShapeOfType(input.type);
     if (shape === undefined) return false;
     this.addError(
       `Cannot pass ${what} to the ${describeReferenceShape(shape)} input '${input.name}': a REF_TO takes REF(...), another reference or 0`,
@@ -22719,18 +22735,41 @@ export class TypeChecker {
     ) {
       return;
     }
-    // An enumeration alias's variable is the enumeration's IEC_ENUM_Var, which a reference to either binds
+    // An enumeration, STRUCT or UNION alias's variable is its base's C++ type
     const base = this.aliasBase(alias);
     if (
       target.chain.length === 1 &&
       this.aliasBase(target.base) === base &&
-      (this.isEnumerationTypeName(base) ||
-        this.isStructType(base) ||
-        this.isLibraryStructType(base))
+      this.isAliasCompositeBase(base)
     ) {
       return;
     }
     value.aliasReferenceBinding = `binding a ${describeReferenceShape(target)} to a variable of alias type '${alias}' is not supported yet`;
+  }
+
+  /**
+   * A base type an alias variable shares the C++ type of and a REFERENCE TO
+   * binds directly: an enumeration, a local STRUCT or UNION, or a library
+   * STRUCT or UNION (an opaque library type included).
+   */
+  private isAliasCompositeBase(name: string): boolean {
+    if (
+      this.isEnumerationTypeName(name) ||
+      this.isStructType(name) ||
+      this.isLibraryStructType(name)
+    ) {
+      return true;
+    }
+    const upper = name.toUpperCase();
+    if (!this.symbolTables.globalScope.definedByLibrary(upper)) return false;
+    const def = this.symbolTables.lookupType(upper)?.declaration?.definition;
+    if (def?.kind === "StructDefinition") return true;
+    return (
+      def?.kind === "TypeReference" &&
+      def.name.toUpperCase() === upper &&
+      (def.referenceKind ?? "none") === "none" &&
+      def.arrayDimensions === undefined
+    );
   }
 
   /**
@@ -23707,7 +23746,7 @@ export class TypeChecker {
             ? inputs[i]
             : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
-      const level = referenceShapeOf(input.type)?.chain[0];
+      const level = this.referenceShapeOfType(input.type)?.chain[0];
       if (
         level !== "pointer_to" &&
         level !== "ref_to" &&
@@ -23785,7 +23824,10 @@ export class TypeChecker {
         ? selection.functionName.toUpperCase()
         : "SEL";
     const target = this.aliasExpandedShape(
-      referenceShapeOf(input.type) ?? { chain: [], base: input.type.name },
+      this.referenceShapeOfType(input.type) ?? {
+        chain: [],
+        base: input.type.name,
+      },
     );
     const level = target.chain[0];
     if (level !== "pointer_to" && level !== "ref_to") return;
@@ -24479,8 +24521,18 @@ export class TypeChecker {
       const def =
         this.ast?.types.find((td) => td.name.toUpperCase() === upper)
           ?.definition ?? this.libraryReferenceDefinition(upper);
-      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
-        break;
+      if (def?.kind !== "TypeReference") break;
+      if (def.arrayDimensions !== undefined) {
+        const inline = this.inlineArrayReferenceShape(def);
+        if (inline === undefined) break;
+        return {
+          ...shape,
+          chain: [...chain, ...inline.chain],
+          base: inline.base,
+          ...(inline.arrayKey !== undefined
+            ? { arrayKey: inline.arrayKey }
+            : {}),
+        };
       }
       const levels =
         def.referenceChain ??
@@ -24715,6 +24767,39 @@ export class TypeChecker {
   }
 
   /**
+   * The reference shape of an inline `REF_TO ARRAY[...] OF T`: chain ref_to
+   * and an ARRAY key, or undefined for any other type.
+   */
+  private inlineArrayReferenceShape(
+    type: AccessType,
+  ): ReferenceShape | undefined {
+    if (
+      (type.referenceKind ?? "none") !== "ref_to" ||
+      type.referenceChain !== undefined ||
+      type.arrayDimensions === undefined ||
+      type.elementTypeName === undefined ||
+      type.elementReferenceChain !== undefined
+    ) {
+      return undefined;
+    }
+    const element = this.arrayElementKey(
+      type.elementTypeName,
+      type.elementMaxLength,
+    );
+    if (element === undefined) return undefined;
+    const bounds = type.arrayDimensions
+      .map((d) => `${d.start}..${d.end}`)
+      .join(", ");
+    const key = `ARRAY[${bounds}] OF ${element}`;
+    return { chain: ["ref_to"], base: key, arrayKey: key };
+  }
+
+  /** A declared type's reference shape, inline REF_TO ARRAY included. */
+  private referenceShapeOfType(type: AccessType): ReferenceShape | undefined {
+    return referenceShapeOf(type) ?? this.inlineArrayReferenceShape(type);
+  }
+
+  /**
    * The declared reference levels and target type of a plain variable, or of
    * `REF(variable)`, which adds a REF_TO level. Undefined for anything else.
    */
@@ -24744,6 +24829,7 @@ export class TypeChecker {
     }
     if (expr.kind !== "VariableExpression") return undefined;
     if (expr.name.toUpperCase() === "THIS") return this.selfShape(expr);
+    if (expr.name.toUpperCase() === "SUPER") return this.superShape(expr);
     // The METHOD / FUNCTION result or PROPERTY value itself, by its declared type
     if (!this.hasMemberAccess(expr) && !expr.isDereference) {
       const result = this.resultVariableType(expr.name);
@@ -24760,7 +24846,7 @@ export class TypeChecker {
     const type = this.hasMemberAccess(expr)
       ? resolveAccessType(declared.type, expr, this.accessLookup)
       : declared.type;
-    const shape = type ? referenceShapeOf(type) : undefined;
+    const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;
     // one reached through any other path may not carry it.
     if (
@@ -24796,7 +24882,43 @@ export class TypeChecker {
       expr,
       this.accessLookup,
     );
-    return type ? referenceShapeOf(type) : undefined;
+    return type ? this.referenceShapeOfType(type) : undefined;
+  }
+
+  /** The name of the FUNCTION_BLOCK the current one EXTENDS, when it has one. */
+  private currentSuperName(): string | undefined {
+    const current = this.currentFBName;
+    if (current === undefined) return undefined;
+    return (
+      this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current.toUpperCase(),
+      )?.extends ??
+      this.symbolTables.lookupFunctionBlock(current)?.declaration.extends
+    );
+  }
+
+  /**
+   * The shape of a SUPER operand inside a FUNCTION_BLOCK: the base block
+   * itself (`SUPER^`) or one of its members as declared.
+   */
+  private superShape(expr: VariableExpression): ReferenceShape | undefined {
+    const base = this.currentSuperName();
+    if (base === undefined) return undefined;
+    if (
+      expr.fieldAccess.length === 0 &&
+      (expr.accessChain ?? []).length === 0
+    ) {
+      if (expr.subscripts.length > 0) return undefined;
+      return expr.isDereference || !this.features.has("pointer_to")
+        ? { chain: [], base }
+        : { chain: ["pointer_to"], base };
+    }
+    const type = resolveAccessType(
+      { name: base, referenceKind: "none" },
+      expr,
+      this.accessLookup,
+    );
+    return type ? this.referenceShapeOfType(type) : undefined;
   }
 
   /**
@@ -25799,7 +25921,7 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input) return;
-      const shape = referenceShapeOf(input.type);
+      const shape = this.referenceShapeOfType(input.type);
       if (!shape) return;
       // A manifest's REF_TO STRING carries no length: compare the base only.
       const unrecorded =

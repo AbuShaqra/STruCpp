@@ -1678,6 +1678,28 @@ export function compileLibrary(
         if (t.definition.kind === "ArrayDefinition") {
           Object.assign(entry, arrayAliasShape(t.definition, ast));
         }
+        if (
+          t.definition.kind === "TypeReference" &&
+          t.definition.arrayDimensions !== undefined &&
+          t.definition.elementTypeName !== undefined
+        ) {
+          entry.arrayDimensions = t.definition.arrayDimensions;
+          entry.elementTypeName = t.definition.elementTypeName;
+          if (t.definition.elementReferenceChain !== undefined) {
+            entry.elementReferenceChain = [
+              ...t.definition.elementReferenceChain,
+            ];
+          }
+          if (t.definition.elementMaxLength !== undefined) {
+            entry.elementMaxLength = t.definition.elementMaxLength;
+          }
+          if (
+            t.definition.referenceKind !== undefined &&
+            t.definition.referenceKind !== "none"
+          ) {
+            entry.referenceKind = t.definition.referenceKind;
+          }
+        }
         Object.assign(entry, aliasBase(t.definition));
         if (t.definition.kind === "SubrangeDefinition") {
           // Its base, so a consumer resolves the subrange to an elementary type

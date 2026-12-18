@@ -11,11 +11,12 @@ import { compile, compileStlib } from "../../src/index.js";
 import { loadStlibArchive } from "../../src/library/library-loader.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 
-const archive = (source: string): StlibArchive => {
+const archive = (source: string, features?: string[]): StlibArchive => {
   const r = compileStlib([{ source, fileName: "lib.st" }], {
     name: "L130",
     version: "1.0.0",
     namespace: "L130",
+    ...(features !== undefined ? { features } : {}),
   });
   expect(r.errors).toEqual([]);
   return loadStlibArchive(JSON.parse(JSON.stringify(r.archive)));
@@ -72,6 +73,64 @@ END_PROGRAM
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("R.bind(LSA_);");
   });
+
+  it("binds a library UNION and an empty library STRUCT alias", () => {
+    const lib = archive(
+      `TYPE LU : UNION a : INT; b : DINT; END_UNION END_TYPE
+TYPE LUA : LU; END_TYPE
+TYPE ES : STRUCT END_STRUCT END_TYPE
+TYPE ESA : ES; END_TYPE`,
+      ["+union"],
+    );
+    const r = compile(
+      `PROGRAM Main
+VAR lua : LUA; esa : ESA; ru : REFERENCE TO LU; re : REFERENCE TO ES; END_VAR
+ru REF= lua;
+re REF= esa;
+ru.a := 1;
+END_PROGRAM
+`,
+      {
+        headerFileName: "generated.hpp",
+        libraries: [lib],
+        features: ["+union"],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("RU.bind(LUA_);");
+    expect(r.cppCode).toContain("RE.bind(ESA_);");
+  });
+
+  it("binds SUPER^.member of an alias type and checks its reference shape", () => {
+    const source = `TYPE MC : CHAR; END_TYPE
+FUNCTION_BLOCK B
+VAR x : INT; c : MC; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR p : REF_TO CHAR; q : REF_TO DINT; r : REFERENCE TO CHAR := REF(SUPER^.c); y : CHAR; END_VAR
+p := REF(SUPER^.c);
+p^ := 'Q';
+y := SUPER^.c;
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR d(); END_PROGRAM
+`;
+    const r = compile(source, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("P = REF(strucpp::iec_var_at(B::C));");
+    expect(r.cppCode).toContain(
+      "R(IEC_REFERENCE_TO<CHAR_t>(strucpp::iec_var_at(B::C)))",
+    );
+    expect(
+      errorsOf(
+        source.replace(
+          "p := REF(SUPER^.c);",
+          "q := REF(SUPER^.x);\np := REF(SUPER^.c);",
+        ),
+      ),
+    ).toEqual([
+      "7: Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+  });
 });
 
 describe("S21 item 130: REF(SUPER^.x)", () => {
@@ -90,6 +149,25 @@ PROGRAM Main VAR d : D; END_VAR d(); END_PROGRAM
     const r = compile(source, { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain("P = REF(B::X);");
+  });
+
+  it("refuses REF of a SUPER member call", () => {
+    expect(
+      errorsOf(`FUNCTION_BLOCK B
+VAR x : INT; END_VAR
+METHOD M : INT
+M := x;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK D EXTENDS B
+VAR p : REF_TO INT; END_VAR
+p := REF(SUPER^.M());
+END_FUNCTION_BLOCK
+PROGRAM Main VAR d : D; END_VAR d(); END_PROGRAM
+`),
+    ).toEqual([
+      "9: A call result cannot be bound to a reference: it is a temporary value; assign the result to a variable first",
+    ]);
   });
 });
 
@@ -132,11 +210,96 @@ END_PROGRAM
       "2: REF_TO ARRAY[*] is not supported in PROGRAM 'Main'; declare a VAR_IN_OUT ARRAY[*] instead",
     ]);
   });
+
+  it("checks the array bounds and element of a REF_TO ARRAY reference", () => {
+    expect(
+      errorsOf(`PROGRAM Main
+VAR a : ARRAY[0..2] OF INT; d : ARRAY[0..1] OF DINT; r : REF_TO ARRAY[0..1] OF INT; END_VAR
+r := REF(a);
+r := REF(d);
+END_PROGRAM
+`),
+    ).toEqual([
+      "3: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "4: Cannot assign REF_TO ARRAY[0..1] OF DINT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+    ]);
+    expect(
+      errorsOf(`TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; g : REF_TO ARRAY[0..1] OF DINT; r : RA; END_VAR
+r := REF(a);
+r := g;
+END_PROGRAM
+`),
+    ).toEqual([
+      "5: Cannot assign REF_TO ARRAY[0..1] OF DINT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only hold a reference to its declared type",
+    ]);
+  });
+
+  it("checks REF_TO ARRAY inputs and refuses it as a VAR_IN_OUT", () => {
+    expect(
+      errorsOf(`FUNCTION F : INT
+VAR_INPUT p : REF_TO ARRAY[0..1] OF INT; END_VAR
+F := p^[0];
+END_FUNCTION
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; b : ARRAY[0..2] OF INT; x : INT; END_VAR
+x := F(REF(a));
+x := F(REF(b));
+x := F(a);
+END_PROGRAM
+`),
+    ).toEqual([
+      "8: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
+      "9: Cannot pass an ARRAY to the REF_TO ARRAY[0..1] OF INT input 'p': a REF_TO takes REF(...), another reference or 0",
+    ]);
+    expect(
+      errorsOf(`FUNCTION_BLOCK FB
+VAR_IN_OUT r : REF_TO ARRAY[0..1] OF INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main VAR a : ARRAY[0..1] OF INT; fb : FB; END_VAR
+fb(r := a);
+END_PROGRAM
+`),
+    ).toEqual([
+      "2: A VAR_IN_OUT cannot be a REF_TO ARRAY in FUNCTION_BLOCK 'FB'; declare it VAR_IN_OUT ARRAY[..] OF its element type",
+    ]);
+  });
+
+  it("refuses a misplaced REF_TO ARRAY as a result or an array element", () => {
+    expect(
+      errorsOf(`FUNCTION F : REF_TO ARRAY[0..1] OF INT
+VAR a : ARRAY[0..1] OF INT; END_VAR
+F := REF(a);
+END_FUNCTION
+PROGRAM Main VAR p : REF_TO ARRAY[0..1] OF INT; END_VAR p := F(); END_PROGRAM
+`),
+    ).toEqual([
+      "1: REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element in FUNCTION 'F' return type",
+    ]);
+    expect(
+      errorsOf(`TYPE AA : ARRAY[0..1] OF REF_TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main VAR a : AA; END_VAR END_PROGRAM
+`),
+    ).toEqual([
+      "1: REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element in ARRAY type 'AA'",
+    ]);
+  });
 });
 
 describe("S21 item 130: an element of a library's ARRAY OF REF_TO alias", () => {
   const lib = archive(`TYPE RFARR : ARRAY[0..1] OF REF_TO INT; END_TYPE
-VAR_GLOBAL glrx : RFARR; END_VAR`);
+VAR_GLOBAL glrx : RFARR; END_VAR
+TYPE LC : CHAR; END_TYPE
+TYPE RFLC : ARRAY[0..1] OF REF_TO LC; END_TYPE
+VAR_GLOBAL glrc : RFLC; END_VAR
+TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
+TYPE RRS : ARRAY[0..1] OF REFERENCE TO S; END_TYPE
+VAR_GLOBAL grrs : RRS; END_VAR
+TYPE LI : INT; END_TYPE
+TYPE PRS : ARRAY[0..1] OF POINTER TO LI; END_TYPE
+VAR_GLOBAL gprs : PRS; END_VAR
+TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE`);
 
   it("stores and reads the element as a REF_TO INT, as it does locally", () => {
     const source = `PROGRAM Main
@@ -158,6 +321,44 @@ END_PROGRAM
 `;
     expect(errorsOf(source, { libraries: [lib] })).toEqual([
       "3: Cannot assign REF_TO INT to REF_TO DINT: a REF_TO can only hold a reference to its declared type",
+    ]);
+  });
+
+  it("describes REF_TO, REFERENCE TO and POINTER TO elements of library array aliases", () => {
+    const source = `PROGRAM Main
+VAR c : LC; sc : S; li : LI; pc : REF_TO REF_TO LC; ps : REF_TO S; pp : REF_TO POINTER TO LI; END_VAR
+c := 'A';
+glrc[0] := REF(c);
+pc := REF(glrc[0]);
+grrs[0] REF= sc;
+ps := REF(grrs[0]);
+gprs[0] := ADR(li);
+pp := REF(gprs[0]);
+END_PROGRAM
+`;
+    expect(errorsOf(source, { libraries: [lib] })).toEqual([]);
+  });
+
+  it("describes a library REF_TO ARRAY alias and checks its array shape", () => {
+    const source = `PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; ra : RA; x : INT; END_VAR
+ra := REF(a);
+ra^[0] := 3;
+x := ra^[0];
+END_PROGRAM
+`;
+    expect(errorsOf(source, { libraries: [lib] })).toEqual([]);
+    expect(
+      errorsOf(
+        `PROGRAM Main
+VAR b : ARRAY[0..2] OF INT; ra : RA; END_VAR
+ra := REF(b);
+END_PROGRAM
+`,
+        { libraries: [lib] },
+      ),
+    ).toEqual([
+      "3: Cannot assign REF_TO ARRAY[0..2] OF INT to REF_TO ARRAY[0..1] OF INT: a REF_TO can only be given REF(...), ADR(...) or a REF_TO of its declared type",
     ]);
   });
 });

@@ -3013,6 +3013,9 @@ export class CodeGenerator {
       subrangeLow?: string;
       arrayDimensions?: unknown;
       elementTypeName?: string;
+      elementReferenceChain?: ReferenceKind[];
+      elementMaxLength?: number | string;
+      referenceKind?: ReferenceKind;
     }>,
     chunks: readonly LibraryChunk[] = [],
   ): void {
@@ -3046,11 +3049,17 @@ export class CodeGenerator {
       if (
         t.kind === "alias" &&
         t.arrayDimensions !== undefined &&
-        t.elementTypeName !== undefined
+        t.elementTypeName !== undefined &&
+        (t.referenceKind === undefined || t.referenceKind === "none")
       ) {
+        const elementChain = t.elementReferenceChain ?? [];
         this.libraryArrayElements.set(nameUpper, {
           name: t.elementTypeName,
-          referenceKind: "none",
+          referenceKind: elementChain[0] ?? "none",
+          ...(elementChain.length > 1 ? { referenceChain: elementChain } : {}),
+          ...(t.elementMaxLength !== undefined
+            ? { maxLength: t.elementMaxLength }
+            : {}),
         });
       }
       if (bounds?.low !== undefined && bounds.high !== undefined) {
@@ -8030,7 +8039,14 @@ export class CodeGenerator {
       target.isDereference ||
       (target.accessChain !== undefined && target.accessChain.length > 0);
     // A local or member, else the result of the FUNCTION or METHOD (or a field of it), else a global
+    const selfType =
+      upper === "THIS" && this.currentFBName !== undefined
+        ? { name: this.currentFBName, referenceKind: "none" as const }
+        : upper === "SUPER" && this.currentFBExtends !== undefined
+          ? { name: this.currentFBExtends, referenceKind: "none" as const }
+          : undefined;
     const root =
+      selfType ??
       this.currentScopeVarTypeRefs.get(upper) ??
       (this.currentFunctionName?.toUpperCase() === upper &&
       this.currentFunctionResultType !== undefined
@@ -10850,7 +10866,8 @@ export class CodeGenerator {
       (value.accessChain !== undefined && value.accessChain.length > 0);
     const root =
       this.currentScopeVarTypeRefs.get(value.name.toUpperCase()) ??
-      this.namespaceGlobalTypeRef(value.name.toUpperCase());
+      this.namespaceGlobalTypeRef(value.name.toUpperCase()) ??
+      this.libraryGlobalTypes.get(value.name.toUpperCase());
     return root !== undefined && hasAccess
       ? resolveAccessType(root, value, this.accessLookup)
       : root;
@@ -11258,9 +11275,11 @@ export class CodeGenerator {
       target.isDereference ||
       (target.accessChain !== undefined && target.accessChain.length > 0);
     const base =
-      nameUpper === "THIS" && this.currentFBName
+      nameUpper === "THIS" && this.currentFBName !== undefined
         ? { name: this.currentFBName, referenceKind: "none" as const }
-        : this.currentScopeVarTypeRefs.get(nameUpper);
+        : nameUpper === "SUPER" && this.currentFBExtends !== undefined
+          ? { name: this.currentFBExtends, referenceKind: "none" as const }
+          : this.currentScopeVarTypeRefs.get(nameUpper);
     const reached = !hasAccess
       ? base
       : base === undefined
@@ -14212,7 +14231,10 @@ export class CodeGenerator {
     if (!hasAccess) return false;
     const upper = expr.name.toUpperCase();
     let root =
-      this.currentScopeVarTypeRefs.get(upper) ?? this.globalDeclType(upper);
+      this.currentScopeVarTypeRefs.get(upper) ??
+      this.globalDeclType(upper) ??
+      this.libraryGlobalTypes.get(upper) ??
+      this.namespaceGlobalTypeRef(upper);
     if (root === undefined) {
       const owner =
         upper === "THIS"
@@ -14221,13 +14243,7 @@ export class CodeGenerator {
             ? this.currentFBExtends
             : undefined;
       if (owner === undefined) return false;
-      root = {
-        kind: "TypeReference",
-        sourceSpan: expr.sourceSpan,
-        name: owner,
-        isReference: false,
-        referenceKind: "none",
-      };
+      root = { name: owner, referenceKind: "none" };
     }
     const type = resolveAccessType(root, expr, this.storeLookup);
     return type?.referenceKind === "reference_to";
