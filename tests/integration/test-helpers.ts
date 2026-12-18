@@ -421,6 +421,8 @@ export function runE2ETestPipeline(
       opts.testFeatures !== undefined
         ? resolveDialect({ features: opts.testFeatures })
         : undefined,
+      undefined,
+      result.symbolTables?.resolvedLibraries ?? result.resolvedLibraries,
     );
     if (analysisResult.errors.length > 0) {
       throw new Error(

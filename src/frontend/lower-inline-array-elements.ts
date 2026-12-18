@@ -26,7 +26,13 @@ import type {
   TestFile,
   TypeDeclaration,
   TypeReference,
+  VarBlock,
 } from "./ast.js";
+import {
+  testCaseContainer,
+  testSetupContainer,
+  testFileTag,
+} from "./lower-inline-types.js";
 import { INLINE_ARRAY_ELEMENT_PLACEHOLDER } from "./ast-builder.js";
 import type { CompileError } from "../types.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "../semantic/string-default-length.js";
@@ -431,47 +437,54 @@ export function lowerInlineArrayElements(
 }
 
 /**
- * Refuse each array of arrays a test file's SETUP or TEST blocks declare: its
- * element is no TYPE the test file's analysis knows. One error per array.
+ * Lower the inline ARRAY element of each array of arrays a test file's SETUP
+ * or TEST blocks declare to a TYPE in `testFile.inlineTypes`, as the sources'
+ * `lowerInlineArrayElements` does. Under iec-3 the Ed. 3 rule refuses it.
  */
-export function refuseTestInlineArrayElements(
+export function lowerTestInlineArrayElements(
   testFile: TestFile,
+  iec3 = false,
 ): CompileError[] {
-  const errors: CompileError[] = [];
-  const seen = new WeakSet<object>();
-  const walk = (node: unknown): void => {
-    if (typeof node !== "object" || node === null || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) walk(item);
-      return;
-    }
-    const record = node as Record<string, unknown>;
-    const element = (record as { elementArray?: InlineArrayElement })
-      .elementArray;
-    if (
-      (record["kind"] === "TypeReference" ||
-        record["kind"] === "ArrayDefinition") &&
-      element !== undefined
-    ) {
-      errors.push({
-        ...error(
-          `An ARRAY whose element is ${element.written} cannot be declared in ` +
-            `a test file: declare ${element.written} as a TYPE in the sources ` +
-            `and use its name`,
-          element.definition.sourceSpan,
-        ),
-        file: testFile.fileName,
-      });
-      return;
-    }
-    for (const [key, value] of Object.entries(record)) {
-      if (key === "body" || key === "sourceSpan") continue;
-      walk(value);
-    }
+  const walk: Walk = {
+    hoisted: [],
+    byKey: new Map(),
+    declared: new Set(
+      (testFile.inlineTypes ?? []).map((t) => t.name.toUpperCase()),
+    ),
+    owner: testFileTag(testFile.fileName),
+    errors: [],
+    iec3,
+    seen: new WeakSet(),
+    literal: new Set(),
+    scope: undefined,
+    spelled: new Set(),
   };
-  walk(testFile);
-  return errors;
+  const containers: Array<{ name: string; blocks: readonly VarBlock[] }> = [];
+  if (testFile.setup) {
+    containers.push({
+      name: testSetupContainer(testFile.fileName),
+      blocks: testFile.setup.varBlocks,
+    });
+  }
+  testFile.testCases.forEach((tc, i) => {
+    containers.push({
+      name: testCaseContainer(testFile.fileName, i),
+      blocks: tc.varBlocks,
+    });
+  });
+  for (const { name, blocks } of containers) {
+    walk.scope = { pou: name };
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        lowerReference(decl.type, walk);
+      }
+    }
+    walk.scope = undefined;
+  }
+  if (walk.hoisted.length > 0) {
+    testFile.inlineTypes = [...(testFile.inlineTypes ?? []), ...walk.hoisted];
+  }
+  return walk.errors;
 }
 
 /**

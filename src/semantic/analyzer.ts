@@ -64,6 +64,9 @@ import {
 } from "./any-inputs.js";
 import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
+import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
+import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
 import {
@@ -7435,6 +7438,8 @@ export class SemanticAnalyzer {
     // A generic type refused where it is written (any-inputs.ts)
     if (typeRef.anyRefused === true) return;
     if (!this.isKnownType(nameToCheck)) {
+      // A library-qualified name the lowering refused already reported
+      if (typeRef.libraryQualified !== undefined) return;
       // A POU the parser left unnamed is not named in the message.
       const where = context.includes("''") ? "" : context;
       this.undefinedTypes.add(nameToCheck.toUpperCase());
@@ -9225,7 +9230,11 @@ export class SemanticAnalyzer {
     switch (expr.kind) {
       case "VariableExpression":
         if (expr.enumType !== undefined) break;
-        if (!this.listRefused.has(expr) && !this.qualifiesUndefinedType(expr)) {
+        if (
+          expr.libraryQualified === undefined &&
+          !this.listRefused.has(expr) &&
+          !this.qualifiesUndefinedType(expr)
+        ) {
           this.checkNameDeclared(expr.name, scope, ctx, expr.sourceSpan);
         }
         // Reject member access on a type-level symbol (FB / program / type).
@@ -9256,7 +9265,9 @@ export class SemanticAnalyzer {
         break;
       case "FunctionCallExpression":
         // For dotted names (fb.method), check only the object part
-        if (this.listRefused.has(expr)) {
+        if (expr.namespaceLibrary !== undefined) {
+          // A library-namespace name, lowered or refused by that lowering
+        } else if (this.listRefused.has(expr)) {
           // A global-list error reported the callee already
         } else if (expr.functionName.includes(".")) {
           const objName = expr.functionName.substring(
@@ -9272,6 +9283,7 @@ export class SemanticAnalyzer {
           this.checkExpressionForUndeclaredVars(expr.instance, scope, ctx);
         }
         if (
+          expr.namespaceLibrary === undefined &&
           !this.listRefused.has(expr) &&
           !expr.functionName.includes(".") &&
           !expr.instance
@@ -9962,9 +9974,31 @@ export class SemanticAnalyzer {
     testFile: TestFile,
     sourceSymbolTables: SymbolTables,
     sourceAst?: CompilationUnit,
+    libraries?: readonly StlibArchive[],
   ): { errors: CompileError[]; warnings: CompileError[] } {
     this.errors = [];
     this.warnings = [];
+    this.testInternalAccess = true;
+    this.testFileDialect = testFile.dialect;
+    this.testFileSource =
+      testFile.source !== undefined
+        ? { file: testFile.fileName, text: testFile.source }
+        : undefined;
+    this.symbolTables = sourceSymbolTables;
+    const resolvedLibraries =
+      libraries ?? sourceSymbolTables.resolvedLibraries ?? [];
+    const namespaceErrors = lowerTestFileLibraryNamespaces(
+      testFile,
+      sourceAst,
+      resolvedLibraries,
+      {
+        enabled: this.features.has("library_namespaces"),
+        featureMessage: (construct) =>
+          this.featureMessage("library_namespaces", construct),
+        lowerWhenDisabled: true,
+      },
+    );
+    this.errors.push(...namespaceErrors);
     const systemNameErrors = lowerTestFileSystemNames(
       testFile,
       sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
@@ -9973,13 +10007,6 @@ export class SemanticAnalyzer {
       testFile,
       sourceAst,
     );
-    this.testInternalAccess = true;
-    this.testFileDialect = testFile.dialect;
-    this.testFileSource =
-      testFile.source !== undefined
-        ? { file: testFile.fileName, text: testFile.source }
-        : undefined;
-    this.symbolTables = sourceSymbolTables;
 
     // Build enum member map from source symbol tables for bare enum resolution
     const enumDescriptors: Array<{ name: string; members: string[] }> = [];
@@ -10052,6 +10079,20 @@ export class SemanticAnalyzer {
     // `LIST.var` in SETUP, TEARDOWN and TEST bodies, as in a POU body
     if (sourceAst !== undefined) {
       this.resolveTestGlobalListAccess(testFile, sourceAst, setupScope);
+    }
+    for (const diagnostic of resolveTestFileArrayBounds(
+      testFile,
+      sourceAst,
+      resolvedLibraries,
+      {
+        iec3: this.iec3Rules,
+        strict: this.options.strict === true,
+        globalConstants: sourceSymbolTables.globalConstants,
+        symbolTables: sourceSymbolTables,
+      },
+    )) {
+      if (diagnostic.severity === "warning") this.warnings.push(diagnostic);
+      else this.errors.push(diagnostic);
     }
 
     this.constantCheckTypes = sourceAst?.types ?? [];
@@ -10233,7 +10274,7 @@ export class SemanticAnalyzer {
           tc.body,
           testScope,
           sourceAst,
-          this.testAnyWrapper(testScope, sourceAst),
+          this.testAnyWrapper(testScope, sourceAst, testFile),
         ),
       );
     }
@@ -10242,7 +10283,7 @@ export class SemanticAnalyzer {
         [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
         setupScope,
         sourceAst,
-        this.testAnyWrapper(setupScope, sourceAst),
+        this.testAnyWrapper(setupScope, sourceAst, testFile),
       ),
     );
     this.checkTestStatementOperands(
@@ -10516,12 +10557,20 @@ export class SemanticAnalyzer {
   private testAnyWrapper(
     scope: Scope,
     sourceAst: CompilationUnit | undefined,
+    testFile?: TestFile,
   ): (
     value: Expression,
     constraint: string,
     input: string,
     callee: string,
   ) => { value: Expression; errors: CompileError[] } {
+    const ast =
+      sourceAst !== undefined && (testFile?.inlineTypes?.length ?? 0) > 0
+        ? {
+            ...sourceAst,
+            types: [...sourceAst.types, ...testFile!.inlineTypes!],
+          }
+        : sourceAst;
     const checker = new TypeChecker(
       this.symbolTables,
       this.stdRegistry,
@@ -10535,7 +10584,7 @@ export class SemanticAnalyzer {
         input,
         callee,
         scope,
-        sourceAst,
+        ast,
         this.errors,
       );
   }
@@ -11291,6 +11340,8 @@ export function analyzeTestFile(
   dialect?: ResolvedDialect,
   /** The run is --strict: the test file's strict checks apply. */
   strict?: boolean,
+  /** The resolved libraries, for library namespaces and constant bounds. */
+  libraries?: readonly StlibArchive[],
 ): { errors: CompileError[]; warnings: CompileError[] } {
   const effective = dialect ?? testFile.dialect;
   const analyzer = new SemanticAnalyzer({
@@ -11301,6 +11352,7 @@ export function analyzeTestFile(
     testFile,
     sourceSymbolTables,
     sourceAst,
+    libraries,
   );
   const spellings = testFileSpellings(
     testFile,

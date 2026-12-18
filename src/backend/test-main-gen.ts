@@ -51,6 +51,9 @@ import { applyTestTypeDefaults } from "../frontend/type-defaults.js";
 import { declaredPouNames } from "./pou-naming.js";
 import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
+import { lowerTestFileLibraryNamespaces } from "../semantic/library-namespaces.js";
+import { resolveTestFileArrayBounds } from "../semantic/test-file-bounds.js";
+import { IEC_PROFILE, profilesWithFeature } from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 
@@ -215,6 +218,51 @@ function emitTestMain(
   options: TestMainGenOptions,
 ): string {
   const lines: string[] = [];
+  // A test file generated without analysis still lowers its library names
+  // and array bounds, as a POU's are.
+  {
+    const boundErrors: CompileError[] = [];
+    for (const tf of testFiles) {
+      if (tf.libraryNamespacesLowered !== true) {
+        const dialect = tf.dialect;
+        const errors = lowerTestFileLibraryNamespaces(
+          tf,
+          options.ast,
+          options.libraryArchives ?? [],
+          {
+            enabled: dialect?.features.has("library_namespaces") ?? false,
+            lowerWhenDisabled: true,
+            featureMessage: (construct) => {
+              const message = `${construct} needs the feature library_namespaces`;
+              const profiles = dialect
+                ? profilesWithFeature(dialect, "library_namespaces")
+                : [];
+              return profiles.length > 0
+                ? `${message} (profiles: ${profiles.join(", ")})`
+                : message;
+            },
+          },
+        );
+        boundErrors.push(...errors);
+      }
+      if (tf.boundsResolved !== true) {
+        const diagnostics = resolveTestFileArrayBounds(
+          tf,
+          options.ast,
+          options.libraryArchives ?? [],
+          {
+            iec3: tf.dialect?.id === IEC_PROFILE.id,
+            globalConstants: options.symbolTables?.globalConstants,
+            symbolTables: options.symbolTables,
+          },
+        );
+        boundErrors.push(
+          ...diagnostics.filter((d) => d.severity !== "warning"),
+        );
+      }
+    }
+    if (boundErrors.length > 0) throw new TestMainCodegenError(boundErrors);
+  }
   // Test code names POUs as the program declares them in ST.
   if (options.ast) {
     // Before the POU renames: the defaults are keyed by the program's own names
@@ -292,7 +340,9 @@ function emitTestMain(
 
   if (inlineTypes.length > 0) {
     lines.push("namespace strucpp {");
-    lines.push(new TypeCodeGenerator().generateTypes(inlineTypes));
+    const typeCodegen = new TypeCodeGenerator();
+    typeCodegen.useTypeScope([...(options.ast?.types ?? []), ...inlineTypes]);
+    lines.push(typeCodegen.emitTypeDeclarations(inlineTypes));
     lines.push("} // namespace strucpp");
     lines.push("");
   }
