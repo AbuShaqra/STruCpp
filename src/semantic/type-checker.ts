@@ -10408,10 +10408,10 @@ export class TypeChecker {
     const method = this.methodsOfType(objTypeName)?.find(
       (m) => m.name.toUpperCase() === expr.methodName.toUpperCase(),
     );
-    if (method) this.calledMethods.set(expr, method);
     // A library block's method (or a base's): its declared result type too
     const resultOf =
       method ?? this.libraryMethodOf(objTypeName, expr.methodName)?.method;
+    if (resultOf) this.calledMethods.set(expr, resultOf);
     const retType = resultOf ? this.methodReturnType(resultOf) : undefined;
     if (retType) expr.resolvedType = retType;
     return retType;
@@ -10435,10 +10435,16 @@ export class TypeChecker {
     switch (call.kind) {
       case "FunctionCallExpression":
         if (call.instance !== undefined) return undefined;
-        return call.functionName.includes(".")
-          ? this.dottedMethodAnywhere(call.functionName, scope)?.returnType
-          : this.symbolTables.lookupFunction(call.functionName)?.declaration
-              .returnType;
+        if (call.functionName.includes(".")) {
+          return this.dottedMethodAnywhere(call.functionName, scope)
+            ?.returnType;
+        }
+        return (
+          this.ownMethod(call.functionName)?.returnType ??
+          this.symbolTables.lookupFunction(call.functionName)?.declaration
+            .returnType ??
+          this.findUserFunction(call.functionName)?.returnType
+        );
       case "MethodCallExpression":
         return this.calledMethods.get(call)?.returnType;
       case "CallResultAccessExpression": {
@@ -10465,6 +10471,24 @@ export class TypeChecker {
     if (local !== undefined) return local;
     const parts = functionName.split(".");
     if (parts.length !== 2) return undefined;
+    const head = parts[0]!.toUpperCase();
+    if (head === "THIS" || head === "SUPER") {
+      const current = this.currentFBName;
+      if (current === undefined) return undefined;
+      const owner =
+        head === "THIS"
+          ? current
+          : (this.ast?.functionBlocks.find(
+              (f) => f.name.toUpperCase() === current.toUpperCase(),
+            )?.extends ??
+            this.symbolTables.lookupFunctionBlock(current)?.declaration
+              .extends);
+      if (owner === undefined) return undefined;
+      return (
+        this.libraryChainMethod(owner, parts[1]!) ??
+        this.libraryMethodOf(owner, parts[1]!)?.method
+      );
+    }
     const sym = scope.lookup(parts[0]!);
     if (sym?.kind !== "variable") return undefined;
     const typeName = (sym.declaration as VarDeclaration | undefined)?.type.name;
@@ -11166,7 +11190,7 @@ export class TypeChecker {
         expr.sourceSpan,
         error,
       );
-      return undefined;
+      return this.libraryChainMethod(upper, expr.methodName);
     }
     if (found === "action") return undefined;
     this.checkChainMethodAccess(found, expr.sourceSpan, error);

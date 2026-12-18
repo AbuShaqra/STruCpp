@@ -33,6 +33,9 @@ describe.skipIf(!hasGpp)(
 METHOD PUBLIC P : INT
 P := 40;
 END_METHOD
+METHOD PUBLIC Self : LF
+Self := THIS;
+END_METHOD
 END_FUNCTION_BLOCK`,
             fileName: "lib.st",
           },
@@ -59,7 +62,7 @@ PROPERTY P : INT
 SET
 x := H();
 e1(i := H());
-y := e1.o + a[0].P();
+y := e1.o + a[0].Self().P();
 END_SET
 END_PROPERTY
 END_FUNCTION_BLOCK
