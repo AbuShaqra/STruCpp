@@ -11,7 +11,7 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 140 (#500), before it item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 142 (#501), before it item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
@@ -21,7 +21,7 @@ This file is the summary; that file is the detail.
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -31,7 +31,7 @@ This file is the summary; that file is the detail.
   one test expects the old unlocked `this->R = ...` while current code emits `iec_ref(...)` (also at `f514c8c6`).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -339,6 +339,23 @@ This file is the summary; that file is the detail.
     g++ runs). Left: `rr^.x` after a nested reference is still untyped and emits C++ that does not compile (`IEC_REF_TO<S>`
     has no member X); a `TYPE PA : POINTER TO ARRAY[...]` STRUCT member (`t.pa^`) is not expanded; the exactness rule
     covers member, subscript and by-value input forms of a dereferenced ARRAY.
+  - **Item 142 merged (#501): block calls through pointers, defaults and interface arguments.** `standard-parameter-names.ts`
+    rejects duplicate named inputs on FB/method/function calls alongside standard blocks/functions. Named block calls resolve
+    through pointer aliases, `p[0].c`/`THIS^.k` members and pointer elements; `THIS.CU.foo` is refused by item 140's self
+    typing. Input defaults: `lower-input-defaults.ts` lowers defaults reading block members, other inputs, globals/constants,
+    reference members/properties or block/program methods into generated FUNCTIONs/METHODs with parameters (deferred rewrites
+    with rollback, Program methods, FB/interface aliases, dotted input-root calls); codegen evaluates them with receiver/input
+    substitutions and types, evaluates side-effecting receivers once, orders supplied arguments before omitted non-constant
+    defaults, unwraps reference defaults, and supports `Helper()`/`THIS.Helper()`/`SUPER.Helper()`/private helpers with state
+    persisting across defaults. Interface inputs resolve aliases, reference properties, block results, pointer fields/arrays/
+    `REF_TO` and value properties for FUNCTION/METHOD/FB inputs with CASE-safe temporaries. Parenthesized and 2-D/3-D array
+    literals work; library chunks include dotted method-call roots (`gk.M()`, `gi.M()`); `ADR(X)` of a library FUNCTION seeds
+    its chunk; global `POINTER TO` initializers may read a property getter (`global-initial-order-e2e` fixed). Tests 5 semantic
+    in `tests/semantic/s21-item-142-pointer-calls.test.ts`, 16 g++ e2e in
+    `tests/integration/s21-item-142-pointer-calls-e2e.test.ts`; related 37-file suite 277 tests passed; lint/format/typecheck/
+    purity/build clean; independent reviewer CLEAN after six rounds. Left (pre-existing/unrelated): duplicate `EN` named inputs,
+    `[z,z]` blocks into ARRAY OF interface literals, method calls on alias-interface array elements, false instance match for
+    library METHOD `Calc` default `Calc(4)`.
   - **Item 140 merged (#500): pointer elements, string characters and temporal outputs.** `AccessStep` subscripts carry
     type-checker annotations (`pointerElement`, `pointerTarget`, `pointerWrapped`, `stringElement`, `rawStringBase`).
     `resolveAccessType`/`AccessLookup.typeAlias` follow plain TYPE aliases (pointer and string aliases included), pointer
@@ -546,16 +563,14 @@ TEST variables their type default and completes their lists. Its review found th
     each looked up where it is declared, renamed when one name has two meanings. Defaults run after the arguments given where the two
     meet (`argumentsMeetDefaults`, `codegen.ts`); `walkBodyEffects` now counts a local's initial value. Its prototype is emitted next to the POU
     (`emitInputDefaultPrototypes`, `codegen.ts`), for globals' initial values. Archives need a rebuild to pass their defaults on.
-    Left: a default that reads the instance or another input is still evaluated at the call (a library compile warns; a library
-    FUNCTION's is then required), and two omitted defaults that both change a global run in g++'s order. Tests
+    Item 142 later lowered instance/input-reading defaults with parameters, evaluates them in declaration scope, orders two
+    omitted non-constant defaults in declaration order, and removes the library warning for lowered defaults. Tests
     `tests/integration/input-default-scope-e2e.test.ts` (40). The completion change in `vscode-extension/` is not tested (no
     `node_modules` there).
   - **Toolkit records (user, 2026-12-13): the toolkit repo is with another session; this one does not change it.** Its
-    fork-followups and roadmap stop at item 143. To be copied there: item 144 done; and for item 142, all older: a METHOD default that
-    reads its block or another input, left out by a program (g++, or the caller's variable of that name); two omitted defaults that
-    both change a global (g++'s order); a library global whose initial value calls a METHOD of another global of that library
-    ("'GK' was not declared"); an input typed with an alias of an INTERFACE, a REFERENCE TO property or a block result given to an INTERFACE input, and
-    2-D ARRAY literals as arguments (g++).
+    fork-followups and roadmap stop at item 143. To be copied there: item 144 and item 142 done (item 142's older defaults,
+    library-global method initializer, interface alias/reference/block-result inputs, 2-D array literals and ADR of a library
+    FUNCTION in a program are fixed).
   - **New S21 items 145+ (follow-ups of items 108, 109, 110 and 115; user 2026-12-17; to copy into the toolkit's
     docs/fork-followups.md after 144):**
     145. **A REFERENCE TO warning is unit-wide (follow-up of item 109).** `unitBindsSharedGlobals` is per unit, so a
@@ -638,7 +653,6 @@ TEST variables their type default and completes their lists. Its review found th
     (`library-chunks.ts`) now ranks its dependencies that way once, after `withYieldedFunctions` (the bundled date FUNCTIONs give
     way to any library). A name read as a variable never gets a FUNCTION as owner (`SymbolOwnership.variables`, as `seed` does
     for a program): its address became a number. The operand of ADR may be one (callbacks);
-    in a program `ADR(X)` of a library FUNCTION still fails g++ (`seed`, which cannot tell a local of that name; item 142).
     `libraryGlobalTypes`, `libraryGlobalCppNames` and `standard-parameter-names.ts` take the first library's global too. A field inherited from another library's STRUCT takes that
     library's recorded dependencies (`collectInheritedReferences`); without the ranking that made things worse. Affected
     archives need a rebuild. Tests `tests/integration/library-name-owner-e2e.test.ts` (17).
