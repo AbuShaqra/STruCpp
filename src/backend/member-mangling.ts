@@ -284,6 +284,8 @@ export interface LibraryMemberNames {
   /** Its own METHODs, likewise. */
   methods: ReadonlyArray<{ name: string; cppName?: string | undefined }>;
   extends?: string | undefined;
+  /** The library declaring the block its EXTENDS names, when its archive records it. */
+  baseLibrary?: string | undefined;
 }
 
 /**
@@ -330,7 +332,10 @@ export function collisionsIn(
 export function memberNameCollisions(
   ast: CompilationUnit,
   isUserDefinedType: (typeName: string) => boolean,
-  libraryBlock: (upper: string) => LibraryMemberNames | undefined,
+  libraryBlock: (
+    upper: string,
+    fromLibrary?: string,
+  ) => LibraryMemberNames | undefined,
   renamedMethods?: Map<string, Set<string>>,
 ): Map<string, Set<string>> {
   const collisions = new Map<string, Set<string>>();
@@ -439,9 +444,12 @@ export function memberNameCollisions(
     const out: Entry[] = [];
     const seen = new Set<string>();
     let current: string | undefined = name;
-    while (current !== undefined && !seen.has(current.toUpperCase())) {
+    let fromLibrary: string | undefined;
+    while (current !== undefined) {
       const upper = current.toUpperCase();
-      seen.add(upper);
+      const key = `${fromLibrary?.toUpperCase() ?? ""}|${upper}`;
+      if (seen.has(key)) break;
+      seen.add(key);
       const user = blocks.get(upper);
       if (user !== undefined) {
         out.push(
@@ -458,9 +466,10 @@ export function memberNameCollisions(
           ...externals(user.varBlocks),
         );
         current = user.extends;
+        fromLibrary = undefined;
         continue;
       }
-      const library = libraryBlock(upper);
+      const library = libraryBlock(upper, fromLibrary);
       if (library === undefined) break;
       for (const m of [...library.members, ...library.methods]) {
         out.push({
@@ -469,6 +478,7 @@ export function memberNameCollisions(
         });
       }
       current = library.extends;
+      fromLibrary = library.baseLibrary;
     }
     return out;
   };

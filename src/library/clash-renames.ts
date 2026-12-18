@@ -23,6 +23,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import { LibraryBlockResolver } from "./library-base.js";
 
 /** Each library's upper-cased declaration names to rename. */
 export type ClashRenames = Map<string, Set<string>>;
@@ -251,7 +252,7 @@ function renamedManifest(
  * and of each base its blocks inherit from another archive of `archives`.
  */
 function memberNames(
-  manifest: LibraryManifest,
+  archive: StlibArchive,
   archives: readonly StlibArchive[],
 ): Set<string> {
   const names = new Set<string>();
@@ -267,29 +268,22 @@ function memberNames(
       names.add(m.name.toUpperCase());
     }
   };
-  const blockNamed = (
-    upper: string,
-  ): LibraryManifest["functionBlocks"][number] | undefined => {
-    for (const a of [manifest, ...archives.map((x) => x.manifest)]) {
-      const fb = a.functionBlocks.find((f) => f.name.toUpperCase() === upper);
-      if (fb !== undefined) return fb;
-    }
-    return undefined;
-  };
-  for (const fb of manifest.functionBlocks) {
+  const resolver = new LibraryBlockResolver(archives);
+  for (const fb of archive.manifest.functionBlocks) {
     addBlock(fb);
-    // Inherited members, a base of another library's included
+    // Inherited members, a base of another library's included, resolved in
+    // the library its extending archive records
     const seen = new Set<string>();
-    let base = fb.extends?.toUpperCase();
-    while (base !== undefined && !seen.has(base)) {
-      seen.add(base);
-      const entry = blockNamed(base);
-      if (entry === undefined) break;
-      addBlock(entry);
-      base = entry.extends?.toUpperCase();
+    let ref = resolver.base({ archive, fb });
+    while (ref !== undefined) {
+      const key = `${ref.archive.manifest.name.toUpperCase()}\u0000${ref.fb.name.toUpperCase()}`;
+      if (seen.has(key)) break;
+      seen.add(key);
+      addBlock(ref.fb);
+      ref = resolver.base(ref);
     }
   }
-  for (const t of manifest.types) {
+  for (const t of archive.manifest.types) {
     for (const m of [...(t.fields ?? []), ...(t.members ?? [])]) {
       names.add(m.name.toUpperCase());
     }
@@ -380,7 +374,7 @@ export function renameClashingDeclarations(
         }
       }
     }
-    const members = memberNames(archive.manifest, archives);
+    const members = memberNames(archive, archives);
     for (const [upper, renamed] of names) {
       const owner = archives.find((a) => a.manifest.name === from.get(upper));
       const spelled =

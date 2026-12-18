@@ -69,7 +69,11 @@ import {
   buildSourceMap,
   type DiagnosticSource,
 } from "../diagnostic-formatter.js";
-import { discoverStlibs, loadStlibFromFile } from "./library-loader.js";
+import {
+  discoverStlibs,
+  discoverStlibsFromPaths,
+  loadStlibFromFile,
+} from "./library-loader.js";
 import { discoverSTFiles } from "./library-utils.js";
 import { generateReplMain } from "../backend/repl-main-gen.js";
 import { parseTestFile } from "../testing/test-parser.js";
@@ -1072,9 +1076,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     compileOptions.additionalSources = additionalSources;
   }
   if (effectiveLibPaths.length > 0) {
-    compileOptions.libraries = effectiveLibPaths.flatMap((p) =>
-      discoverStlibs(p),
-    );
+    compileOptions.libraries = discoverStlibsFromPaths(effectiveLibPaths);
   }
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
@@ -1844,7 +1846,7 @@ function checkMode(options: CLIOptions): never {
     }
     const libPaths = getEffectiveLibraryPaths(options);
     if (libPaths.length > 0) {
-      analyzeOptions.libraries = libPaths.flatMap((p) => discoverStlibs(p));
+      analyzeOptions.libraries = discoverStlibsFromPaths(libPaths);
     }
     if (Object.keys(options.defines).length > 0) {
       analyzeOptions.globalConstants = options.defines;
@@ -1995,9 +1997,7 @@ async function main(): Promise<void> {
     compileOptions.additionalSources = additionalSources;
   }
   if (effectiveLibPaths.length > 0) {
-    compileOptions.libraries = effectiveLibPaths.flatMap((p) =>
-      discoverStlibs(p),
-    );
+    compileOptions.libraries = discoverStlibsFromPaths(effectiveLibPaths);
   }
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;

@@ -359,6 +359,7 @@ function overrideMismatch(
           t.refTarget?.toUpperCase(),
           t.referenceTarget?.toUpperCase(),
           t.arrayDimensions,
+          t.arrayShape ?? null,
           t.elementTypeName?.toUpperCase(),
           t.elementMaxLength,
           t.maxLength,

@@ -18789,6 +18789,22 @@ export class CodeGenerator {
     member: string,
   ): string | undefined {
     const field = member.toUpperCase();
+    const tables = this._symbolTables;
+    const sym = tables?.lookupFunctionBlock(typeName);
+    if (tables !== undefined && sym !== undefined) {
+      for (const block of tables.libraryFunctionBlockChain(sym)) {
+        if (block.libraryName === undefined) continue;
+        const hit = [
+          ...block.inputs,
+          ...block.outputs,
+          ...block.inouts,
+          ...block.locals,
+          ...(block.temps ?? []),
+        ].find((v) => v.name.toUpperCase() === field);
+        if (hit !== undefined) return hit.declaration?.type?.name;
+      }
+      return undefined;
+    }
     const seen = new Set<string>();
     let current: string | undefined = typeName.toUpperCase();
     while (current !== undefined && !seen.has(current)) {
@@ -20643,7 +20659,6 @@ export class CodeGenerator {
     if (this.currentFBName === undefined || !this.ast) return;
     const own = this.currentFBName.toUpperCase();
     const found: Array<[string, string]> = [];
-    const seen = new Set<string>([own]);
     // METHODs of the classes walked so far, which hide a base member of their name
     const methodsBelow = new Set<string>();
     const ownFb = this.ast.functionBlocks.find(
@@ -20651,13 +20666,12 @@ export class CodeGenerator {
     );
     for (const m of ownFb?.methods ?? [])
       methodsBelow.add(m.name.toUpperCase());
-    let current = this.baseOfFB(own);
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      const base: string = current;
-      const fb = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+    /** The members a base declares, as their C++ names. */
+    const baseMembers = (
+      fb: CompilationUnit["functionBlocks"][0] | undefined,
+      block: FunctionBlockSymbol | undefined,
+      base: string,
+    ): Array<[string, string]> | undefined => {
       const members: Array<[string, string]> = [];
       if (fb !== undefined) {
         const ctx = {
@@ -20666,27 +20680,48 @@ export class CodeGenerator {
           memberFunctions: this.memberFunctionNamesOf(fb.name),
           collisions: collisionsIn(this.ast, fb.name),
         };
-        for (const block of fb.varBlocks) {
+        for (const b of fb.varBlocks) {
           if (
-            block.blockType !== "VAR" &&
-            block.blockType !== "VAR_INPUT" &&
-            block.blockType !== "VAR_OUTPUT" &&
-            block.blockType !== "VAR_IN_OUT"
+            b.blockType !== "VAR" &&
+            b.blockType !== "VAR_INPUT" &&
+            b.blockType !== "VAR_OUTPUT" &&
+            b.blockType !== "VAR_IN_OUT"
           ) {
             continue;
           }
-          for (const decl of block.declarations) {
+          for (const decl of b.declarations) {
             for (const n of decl.names) {
               members.push([n, mangledMemberName(n, decl.type.name, ctx)]);
             }
           }
         }
-      } else {
-        const library = this.libraryMemberCppNames.get(base);
-        if (library === undefined) break;
-        for (const [n, cpp] of library) members.push([n, cpp ?? n]);
+        return members;
       }
-      const className = this.fbDisplayName(base);
+      if (block !== undefined) {
+        for (const v of [
+          ...block.inputs,
+          ...block.outputs,
+          ...block.inouts,
+          ...block.locals,
+          ...(block.temps ?? []),
+        ]) {
+          members.push([v.name, v.cppName ?? v.name]);
+        }
+        return members;
+      }
+      const library = this.libraryMemberCppNames.get(base);
+      if (library === undefined) return undefined;
+      for (const [n, cpp] of library) members.push([n, cpp ?? n]);
+      return members;
+    };
+    const addBase = (
+      base: string,
+      fb: CompilationUnit["functionBlocks"][0] | undefined,
+      block: FunctionBlockSymbol | undefined,
+    ): boolean => {
+      const members = baseMembers(fb, block, base);
+      if (members === undefined) return false;
+      const className = fb?.name ?? block?.cppName ?? block?.name ?? base;
       for (const [n, cpp] of members) {
         const upper = n.toUpperCase();
         // A METHOD of a derived class of the same name hides it: qualified
@@ -20696,10 +20731,43 @@ export class CodeGenerator {
           found.push([upper, cpp]);
         }
       }
-      for (const m of fb?.methods ?? this.libraryMethods.get(base) ?? []) {
+      for (const m of fb?.methods ??
+        block?.libraryMethods?.() ??
+        this.libraryMethods.get(base) ??
+        []) {
         methodsBelow.add(m.name.toUpperCase());
       }
-      current = this.baseOfFB(base);
+      return true;
+    };
+    const ownSym = this._symbolTables?.lookupFunctionBlock(own);
+    if (this._symbolTables !== undefined && ownSym !== undefined) {
+      const seen = new Set<string>([
+        `${ownSym.libraryName?.toUpperCase() ?? ""}|${own}`,
+      ]);
+      for (const block of this._symbolTables
+        .libraryFunctionBlockChain(ownSym)
+        .slice(1)) {
+        const key = `${block.libraryName?.toUpperCase() ?? ""}|${block.name.toUpperCase()}`;
+        if (seen.has(key)) break;
+        seen.add(key);
+        const base = block.name.toUpperCase();
+        const fb = this.ast.functionBlocks.find(
+          (f) => f.name.toUpperCase() === base,
+        );
+        if (!addBase(base, fb, block)) break;
+      }
+    } else {
+      const seen = new Set<string>([own]);
+      let current = this.baseOfFB(own);
+      while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        const base: string = current;
+        const fb = this.ast.functionBlocks.find(
+          (f) => f.name.toUpperCase() === base,
+        );
+        if (!addBase(base, fb, undefined)) break;
+        current = this.baseOfFB(base);
+      }
     }
     // The nearest base's declaration wins.
     for (const [upper, cpp] of found.reverse()) {
@@ -20978,10 +21046,19 @@ export class CodeGenerator {
     fieldTypeName: string | undefined,
     parentTypeName?: string,
   ): boolean {
-    const owner =
+    // A library member on the chain: the C++ name its archive records, if any
+    const chainMember =
       parentTypeName !== undefined
-        ? (this.declaringFBOf(parentTypeName, fieldName) ?? parentTypeName)
+        ? this.memberInChain(parentTypeName, fieldName)
         : undefined;
+    if (chainMember?.library === true && chainMember.cppName !== undefined) {
+      return chainMember.cppName !== fieldName;
+    }
+    const owner =
+      chainMember?.block ??
+      (parentTypeName !== undefined
+        ? (this.declaringFBOf(parentTypeName, fieldName) ?? parentTypeName)
+        : undefined);
     // A library block's member: the C++ name its archive records, if any
     const libraryMembers = this.libraryMemberCppNames.get(
       owner?.toUpperCase() ?? "",
@@ -20994,6 +21071,7 @@ export class CodeGenerator {
     if (field !== undefined) return field !== fieldName;
     // A library's member or STRUCT field: this unit's scopes do not rename it
     const ofLibrary =
+      chainMember?.library === true ||
       libraryMembers?.has(fieldName.toUpperCase()) === true ||
       (parentTypeName !== undefined &&
         this.libraryTypeNames.has(parentTypeName.toUpperCase()) &&
@@ -21034,35 +21112,114 @@ export class CodeGenerator {
     if (declaring === undefined) return "";
     const upper = field.toUpperCase();
     let hidden = false;
-    const seen = new Set<string>();
-    let current: string | undefined = ownerType.toUpperCase();
-    while (
-      current !== undefined &&
-      current !== declaring &&
-      !seen.has(current)
-    ) {
-      seen.add(current);
-      if (this.declaresMethod(current, upper)) hidden = true;
-      current = this.baseOfFB(current);
+    let reached = false;
+    for (const entry of this.fbChainEntries(ownerType)) {
+      if (entry.name.toUpperCase() === declaring) {
+        reached = true;
+        break;
+      }
+      if (this.entryDeclaresMethod(entry, upper)) hidden = true;
     }
-    if (!hidden || current !== declaring) return "";
-    if (this.isRenamedMember(declaring, field)) return "";
+    if (!hidden || !reached) return "";
+    if (this.isRenamedMember(declaring, field, ownerType)) return "";
     return `${this.fbDisplayName(declaring)}::`;
   }
 
-  /** A METHOD (or lowered action) `upper` of the user or library FB `fbUpper` itself. */
-  private declaresMethod(fbUpper: string, upper: string): boolean {
-    const fb = this.ast?.functionBlocks.find(
-      (f) => f.name.toUpperCase() === fbUpper,
-    );
-    if (fb !== undefined) {
-      return fb.methods.some((m) => m.name.toUpperCase() === upper);
+  /** One block on an EXTENDS chain: a user declaration or a library symbol. */
+  private fbChainEntries(fbName: string): Array<{
+    name: string;
+    fb?: CompilationUnit["functionBlocks"][0];
+    block?: FunctionBlockSymbol;
+  }> {
+    const out: Array<{
+      name: string;
+      fb?: CompilationUnit["functionBlocks"][0];
+      block?: FunctionBlockSymbol;
+    }> = [];
+    const seen = new Set<string>();
+    let current: string | undefined = fbName;
+    while (current !== undefined) {
+      const upper: string = current.toUpperCase();
+      const localKey = `local|${upper}`;
+      if (seen.has(localKey)) break;
+      seen.add(localKey);
+      const fb: CompilationUnit["functionBlocks"][0] | undefined =
+        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      if (fb !== undefined) {
+        out.push({ name: fb.name, fb });
+        current = fb.extends;
+        continue;
+      }
+      const tables = this._symbolTables;
+      const sym = tables?.lookupFunctionBlock(upper);
+      if (tables === undefined || sym === undefined) break;
+      for (const block of tables.libraryFunctionBlockChain(sym)) {
+        const key = `${block.libraryName?.toUpperCase() ?? ""}|${block.name.toUpperCase()}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const blockFb = this.ast?.functionBlocks.find(
+          (f) => f.name.toUpperCase() === block.name.toUpperCase(),
+        );
+        out.push({
+          name: blockFb?.name ?? block.name,
+          ...(blockFb !== undefined ? { fb: blockFb } : {}),
+          block,
+        });
+      }
+      break;
     }
-    return (
-      this.libraryMethods
-        .get(fbUpper)
-        ?.some((m) => m.name.toUpperCase() === upper) === true
-    );
+    return out;
+  }
+
+  /** Whether `entry`, one block on a chain, declares METHOD `upper`. */
+  private entryDeclaresMethod(
+    entry: {
+      name: string;
+      fb?: CompilationUnit["functionBlocks"][0];
+      block?: FunctionBlockSymbol;
+    },
+    upper: string,
+  ): boolean {
+    if (entry.fb !== undefined) {
+      return entry.fb.methods.some((m) => m.name.toUpperCase() === upper);
+    }
+    const block = entry.block;
+    if (block === undefined) return false;
+    if (block.libraryName === undefined) {
+      return block.declaration.methods.some(
+        (m) => m.name.toUpperCase() === upper,
+      );
+    }
+    const methods =
+      block.libraryMethods?.() ??
+      this.libraryMethods.get(block.name.toUpperCase()) ??
+      [];
+    return methods.some((m) => m.name.toUpperCase() === upper);
+  }
+
+  /** Whether `entry`, one block on a chain, declares member `upper`. */
+  private entryDeclaresMember(
+    entry: {
+      name: string;
+      fb?: CompilationUnit["functionBlocks"][0];
+      block?: FunctionBlockSymbol;
+    },
+    upper: string,
+  ): boolean {
+    if (entry.fb !== undefined)
+      return declaresMember(entry.fb.varBlocks, upper);
+    const block = entry.block;
+    if (block === undefined) return false;
+    if (block.libraryName === undefined) {
+      return declaresMember(block.declaration.varBlocks, upper);
+    }
+    return [
+      ...block.inputs,
+      ...block.outputs,
+      ...block.inouts,
+      ...block.locals,
+      ...(block.temps ?? []),
+    ].some((v) => v.name.toUpperCase() === upper);
   }
 
   /** The upper-cased base of a user or library FB. */
@@ -21084,7 +21241,17 @@ export class CodeGenerator {
   }
 
   /** Whether the FB declaring `field` renamed it in C++ (member-mangling.ts). */
-  private isRenamedMember(declaringUpper: string, field: string): boolean {
+  private isRenamedMember(
+    declaringUpper: string,
+    field: string,
+    fromType?: string,
+  ): boolean {
+    if (fromType !== undefined) {
+      const member = this.memberInChain(fromType, field);
+      if (member?.library === true) {
+        return member.cppName !== undefined && member.cppName !== field;
+      }
+    }
     const library = this.libraryMemberCppNames.get(declaringUpper);
     if (library !== undefined) {
       const cpp = library.get(field.toUpperCase());
@@ -21106,25 +21273,18 @@ export class CodeGenerator {
     if (ownerType === undefined) return undefined;
     const upper = method.toUpperCase();
     let hiddenBy = false;
-    const seen = new Set<string>();
-    let current: string | undefined = ownerType.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      if (this.declaresMethod(current, upper)) {
-        return hiddenBy ? this.fbDisplayName(current) : undefined;
+    for (const entry of this.fbChainEntries(ownerType)) {
+      if (this.entryDeclaresMethod(entry, upper)) {
+        return hiddenBy
+          ? this.fbDisplayName(entry.name.toUpperCase())
+          : undefined;
       }
-      const fb = this.ast?.functionBlocks.find(
-        (f) => f.name.toUpperCase() === current,
-      );
       if (
-        current === upper ||
-        (fb !== undefined
-          ? declaresMember(fb.varBlocks, upper)
-          : this.libraryMemberCppNames.get(current)?.has(upper) === true)
+        entry.name.toUpperCase() === upper ||
+        this.entryDeclaresMember(entry, upper)
       ) {
         hiddenBy = true;
       }
-      current = this.baseOfFB(current);
     }
     return undefined;
   }
@@ -21170,18 +21330,21 @@ export class CodeGenerator {
   /** The class, `start` or a base, declaring METHOD `method`; `start` if none does. */
   private methodDeclaringClass(start: string, method: string): string {
     const upper = method.toUpperCase();
-    const seen = new Set<string>();
-    let current: string | undefined = start.toUpperCase();
-    while (current !== undefined && !seen.has(current)) {
-      seen.add(current);
-      if (this.declaresMethod(current, upper))
-        return this.fbDisplayName(current);
-      current = this.baseOfFB(current);
+    for (const entry of this.fbChainEntries(start)) {
+      if (this.entryDeclaresMethod(entry, upper)) {
+        return this.fbDisplayName(entry.name.toUpperCase());
+      }
     }
     return start;
   }
 
   private declaringFBOf(fbName: string, member: string): string | undefined {
+    if (
+      this._symbolTables !== undefined &&
+      this._symbolTables.lookupFunctionBlock(fbName) !== undefined
+    ) {
+      return this.memberInChain(fbName, member)?.block;
+    }
     const upper = member.toUpperCase();
     const seen = new Set<string>();
     let current: string | undefined = fbName.toUpperCase();
@@ -21200,6 +21363,47 @@ export class CodeGenerator {
       }
       if (declaresMember(fb.varBlocks, upper)) return fb.name;
       current = fb.extends?.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /**
+   * The block declaring `member` in the EXTENDS chain of `fbName`, resolved
+   * through the symbol tables: a library base in the library its archive
+   * records. Undefined when unknown or no block declares it.
+   */
+  private memberInChain(
+    fbName: string,
+    member: string,
+  ): { block: string; library: boolean; cppName?: string } | undefined {
+    const tables = this._symbolTables;
+    const sym = tables?.lookupFunctionBlock(fbName);
+    if (tables === undefined || sym === undefined) return undefined;
+    const upper = member.toUpperCase();
+    for (const block of tables.libraryFunctionBlockChain(sym)) {
+      if (block.libraryName === undefined) {
+        const fb = this.ast?.functionBlocks.find(
+          (f) => f.name.toUpperCase() === block.name.toUpperCase(),
+        );
+        if (fb !== undefined && declaresMember(fb.varBlocks, upper)) {
+          return { block: fb.name, library: false };
+        }
+        continue;
+      }
+      const hit = [
+        ...block.inputs,
+        ...block.outputs,
+        ...block.inouts,
+        ...block.locals,
+        ...(block.temps ?? []),
+      ].find((v) => v.name.toUpperCase() === upper);
+      if (hit !== undefined) {
+        return {
+          block: block.name,
+          library: true,
+          ...(hit.cppName !== undefined ? { cppName: hit.cppName } : {}),
+        };
+      }
     }
     return undefined;
   }

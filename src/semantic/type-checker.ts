@@ -13301,16 +13301,31 @@ export class TypeChecker {
     return false;
   }
 
-  /** An inline `ARRAY[*]` or a TYPE of one. */
+  /** An inline `ARRAY[*]` or a TYPE of one, a library TYPE's included. */
   private isVariableLengthType(type: Pick<TypeReference, "name">): boolean {
-    if (type.name.toUpperCase().startsWith("__VLA_")) return true;
-    const def = this.ast?.types.find(
-      (t) => t.name.toUpperCase() === type.name.toUpperCase(),
-    )?.definition;
-    return (
-      def?.kind === "ArrayDefinition" &&
-      def.dimensions.some((d) => d.isVariableLength)
-    );
+    const seen = new Set<string>();
+    let name = type.name.toUpperCase();
+    for (;;) {
+      if (name.startsWith("__VLA_")) return true;
+      if (seen.has(name)) return false;
+      seen.add(name);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === name)
+          ?.definition ??
+        this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def === undefined) return false;
+      if (def.kind === "ArrayDefinition") {
+        return def.dimensions.some((d) => d.isVariableLength);
+      }
+      if (
+        def.kind !== "TypeReference" ||
+        def.arrayDimensions !== undefined ||
+        (def.referenceKind ?? "none") !== "none"
+      ) {
+        return false;
+      }
+      name = def.name.toUpperCase();
+    }
   }
 
   /**

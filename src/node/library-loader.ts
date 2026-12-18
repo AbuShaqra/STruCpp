@@ -23,6 +23,7 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { dedupeStlibArchives } from "../library/library-base.js";
 
 /**
  * Load a library manifest from a `.stlib.json` file on disk.
@@ -108,4 +109,14 @@ export function discoverStlibs(dirPath: string): StlibArchive[] {
     }
   }
   return archives;
+}
+
+/**
+ * Discover `.stlib` archives in `dirPaths` in order, a library name already
+ * found earlier left out, so a library present in two folders loads once.
+ */
+export function discoverStlibsFromPaths(
+  dirPaths: readonly string[],
+): StlibArchive[] {
+  return dedupeStlibArchives(dirPaths.flatMap((dir) => discoverStlibs(dir)));
 }
