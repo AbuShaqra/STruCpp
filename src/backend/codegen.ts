@@ -111,13 +111,17 @@ import {
 import { wrapReferenceChain } from "./reference-types.js";
 import {
   analyzeSharedReferences,
+  fbMethodReferenceScope,
   fbReferenceScope,
   functionReferenceScope,
   GLOBAL_REFERENCE_SCOPE,
+  programMethodReferenceScope,
   programReferenceScope,
-  sharedPathCovers,
-  sharedPathsContain,
+  propertyReferenceScope,
   sharedReferencePath,
+  sharedReferencePathMayBind,
+  sharedReferencePathMayLeadTo,
+  sharedReferenceScopeHasPaths,
   type SharedReferenceAnalysis,
 } from "./shared-references.js";
 import {
@@ -1238,7 +1242,23 @@ export class CodeGenerator {
   private sharedReferences: SharedReferenceAnalysis = {
     all: false,
     paths: new Map(),
+    parents: new Map(),
+    locals: new Map(),
+    selfScopes: new Map(),
   };
+
+  /** The callable scope key currently generated (see analyzeSharedReferences). */
+  private currentReferenceScope: string | undefined;
+
+  private withReferenceScope<T>(scope: string, fn: () => T): T {
+    const saved = this.currentReferenceScope;
+    this.currentReferenceScope = scope;
+    try {
+      return fn();
+    } finally {
+      this.currentReferenceScope = saved;
+    }
+  }
 
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
   private calleeGlobalsCache = new Map<
@@ -3556,7 +3576,13 @@ export class CodeGenerator {
     this.ast = ast; // Store AST for looking up program bodies
     this.sharedReferences =
       this.options.emitChunkMarkers === true
-        ? { all: true, paths: new Map() }
+        ? {
+            all: true,
+            paths: new Map(),
+            parents: new Map(),
+            locals: new Map(),
+            selfScopes: new Map(),
+          }
         : analyzeSharedReferences(ast);
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
@@ -5736,6 +5762,13 @@ export class CodeGenerator {
     className: string,
   ): void {
     const type = this.mapTypeRefToCpp(prop.type);
+    const classScope =
+      this.currentReferenceScope ??
+      (this.currentFBName !== undefined
+        ? fbReferenceScope(this.currentFBName)
+        : this.currentProgramName !== undefined
+          ? programReferenceScope(this.currentProgramName)
+          : className);
 
     // Getter
     if (prop.getter) {
@@ -5754,7 +5787,10 @@ export class CodeGenerator {
           `    const_cast<${className}*>(this)->${this.methodCppName(this.currentFBName, prop.getterMethod)}(${prop.name}_result);`,
         );
       }
-      this.generateStatements(prop.getter);
+      this.withReferenceScope(
+        propertyReferenceScope(classScope, prop.name, "GET"),
+        () => this.generateStatements(prop.getter ?? []),
+      );
       this.emit(`    return ${prop.name}_result;`);
       this.currentFunctionName = undefined;
       this.emit("}");
@@ -5776,7 +5812,10 @@ export class CodeGenerator {
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
         );
       }
-      this.generateStatements(prop.setter);
+      this.withReferenceScope(
+        propertyReferenceScope(classScope, prop.name, "SET"),
+        () => this.generateStatements(prop.setter ?? []),
+      );
       this.currentSetterProperty = undefined;
       this.emit("}");
       this.emitLineReset();
@@ -5799,54 +5838,60 @@ export class CodeGenerator {
   private generateProgramImplementationBody(
     prog: CompilationUnit["programs"][0],
   ): void {
-    // Constructor
-    this.emit(`Program_${prog.name}::Program_${prog.name}() {`);
-    this.emit("    // Initialize variables");
-    for (const block of prog.varBlocks) {
-      for (const decl of block.declarations) {
-        if (decl.initialValue !== undefined) {
-          const initExpr = this.generateInitializer(
-            decl.initialValue,
-            this.mapTypeRefToCpp(decl.type),
-            decl.type.name,
-          );
-          for (const name of decl.names) {
-            this.emit(`    ${name} = ${initExpr};`);
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = programReferenceScope(prog.name);
+    try {
+      // Constructor
+      this.emit(`Program_${prog.name}::Program_${prog.name}() {`);
+      this.emit("    // Initialize variables");
+      for (const block of prog.varBlocks) {
+        for (const decl of block.declarations) {
+          if (decl.initialValue !== undefined) {
+            const initExpr = this.generateInitializer(
+              decl.initialValue,
+              this.mapTypeRefToCpp(decl.type),
+              decl.type.name,
+            );
+            for (const name of decl.names) {
+              this.emit(`    ${name} = ${initExpr};`);
+            }
           }
         }
       }
+
+      // Initialize located variable pointers
+      this.generateLocatedVarPointerInit(prog.name);
+
+      this.emit("}");
+      this.emit("");
+      // PROGRAM line now maps to header class declaration, not constructor
+
+      // Run method
+      this.emit(`void Program_${prog.name}::run() {`);
+      this.emitForceScope();
+      this.currentProgramName = prog.name;
+      this.enterScope(prog.varBlocks);
+      this.emitTempResets(prog.varBlocks);
+      if (prog.body.length > 0) {
+        // Generate statements (Phase 2.8: only ExternalCodePragma; Phase 3+: all statements)
+        this.generateStatements(prog.body);
+      } else if (this.options.sourceComments) {
+        this.emit("    // Empty program body");
+      }
+      this.exitScope();
+      this.currentProgramName = undefined;
+      this.emitLineDirective(prog.sourceSpan.endLine);
+      const closingBraceLine = this.currentLine;
+      this.emit("}");
+      this.emitLineReset();
+      this.emit("");
+      this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
+
+      // This path rewrites no VAR_EXTERNAL in run(), so neither in the methods.
+      this.generateProgramMethodImplementations(prog, []);
+    } finally {
+      this.currentReferenceScope = savedReferenceScope;
     }
-
-    // Initialize located variable pointers
-    this.generateLocatedVarPointerInit(prog.name);
-
-    this.emit("}");
-    this.emit("");
-    // PROGRAM line now maps to header class declaration, not constructor
-
-    // Run method
-    this.emit(`void Program_${prog.name}::run() {`);
-    this.emitForceScope();
-    this.currentProgramName = prog.name;
-    this.enterScope(prog.varBlocks);
-    this.emitTempResets(prog.varBlocks);
-    if (prog.body.length > 0) {
-      // Generate statements (Phase 2.8: only ExternalCodePragma; Phase 3+: all statements)
-      this.generateStatements(prog.body);
-    } else if (this.options.sourceComments) {
-      this.emit("    // Empty program body");
-    }
-    this.exitScope();
-    this.currentProgramName = undefined;
-    this.emitLineDirective(prog.sourceSpan.endLine);
-    const closingBraceLine = this.currentLine;
-    this.emit("}");
-    this.emitLineReset();
-    this.emit("");
-    this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
-
-    // This path rewrites no VAR_EXTERNAL in run(), so neither in the methods.
-    this.generateProgramMethodImplementations(prog, []);
   }
 
   /**
@@ -5889,7 +5934,10 @@ export class CodeGenerator {
     );
 
     for (const method of prog.methods) {
-      this.generateMethodImplementation(method, `Program_${prog.name}`);
+      this.withReferenceScope(
+        programMethodReferenceScope(prog.name, method.name),
+        () => this.generateMethodImplementation(method, `Program_${prog.name}`),
+      );
     }
 
     this.currentFBName = undefined;
@@ -5918,6 +5966,8 @@ export class CodeGenerator {
   private generateFBImplementationBody(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = fbReferenceScope(fb.name);
     this.currentFBName = fb.name;
     this.memberScope = fb.name;
     this.currentFBExtends = fb.extends;
@@ -6033,7 +6083,10 @@ export class CodeGenerator {
     // Method implementations
     for (const method of fb.methods) {
       if (!method.isAbstract) {
-        this.generateMethodImplementation(method, fb.name, fb.name);
+        this.withReferenceScope(
+          fbMethodReferenceScope(fb.name, method.name),
+          () => this.generateMethodImplementation(method, fb.name, fb.name),
+        );
       }
     }
 
@@ -6080,6 +6133,7 @@ export class CodeGenerator {
     this.currentFBImplementedMethods = new Set();
     this.programExternals = new Set();
     this.compositeExternals = new Set();
+    this.currentReferenceScope = savedReferenceScope;
   }
 
   /** The var blocks of an FB and of each base it extends, base first. */
@@ -6193,63 +6247,69 @@ export class CodeGenerator {
 
     // Helper to emit local variable declarations (VAR/VAR_TEMP) and body
     const emitFunctionBody = (funcName: string) => {
-      this.emit(
-        `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
-      );
-      this.currentFunctionName = func.name;
-      this.currentFunctionResultType = func.returnType.name;
-      this.enterScope(func.varBlocks, func.varBlocks, func.name);
+      const savedReferenceScope = this.currentReferenceScope;
+      this.currentReferenceScope = functionReferenceScope(func.name);
+      try {
+        this.emit(
+          `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
+        );
+        this.currentFunctionName = func.name;
+        this.currentFunctionResultType = func.returnType.name;
+        this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
-      // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
-      const externalDecls = this.collectFBExternals(func);
-      if (externalDecls.length > 0) {
-        const ns = this.projectModel
-          ? getProjectNamespace(this.projectModel)
-          : "strucpp";
-        for (const e of externalDecls) {
-          this.emit(
-            `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
-          );
+        // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
+        const externalDecls = this.collectFBExternals(func);
+        if (externalDecls.length > 0) {
+          const ns = this.projectModel
+            ? getProjectNamespace(this.projectModel)
+            : "strucpp";
+          for (const e of externalDecls) {
+            this.emit(
+              `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
+            );
+          }
         }
-      }
-      this.programExternals = new Set(
-        externalDecls.map((e) => e.name.toUpperCase()),
-      );
-      this.compositeExternals = new Set(
-        externalDecls
-          .filter((e) => !isElementaryType(e.typeName))
-          .map((e) => e.name.toUpperCase()),
-      );
+        this.programExternals = new Set(
+          externalDecls.map((e) => e.name.toUpperCase()),
+        );
+        this.compositeExternals = new Set(
+          externalDecls
+            .filter((e) => !isElementaryType(e.typeName))
+            .map((e) => e.name.toUpperCase()),
+        );
 
-      // Declare local variables (VAR, VAR_TEMP) — same pattern as method locals
-      for (const block of func.varBlocks) {
-        if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
-          for (const decl of block.declarations) {
-            for (const name of decl.names) {
-              const cppType = this.mapTypeRefToCpp(decl.type);
-              const initValue = decl.initialValue
-                ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
-                : this.scalarTypeInit(decl.type);
-              this.emit(
-                `    ${cppType} ${this.localCppName(name)}${initValue};`,
-              );
+        // Declare local variables (VAR, VAR_TEMP) — same pattern as method locals
+        for (const block of func.varBlocks) {
+          if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
+            for (const decl of block.declarations) {
+              for (const name of decl.names) {
+                const cppType = this.mapTypeRefToCpp(decl.type);
+                const initValue = decl.initialValue
+                  ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
+                  : this.scalarTypeInit(decl.type);
+                this.emit(
+                  `    ${cppType} ${this.localCppName(name)}${initValue};`,
+                );
+              }
             }
           }
         }
-      }
 
-      this.emitSubrangeInputChecks(func.varBlocks);
+        this.emitSubrangeInputChecks(func.varBlocks);
 
-      if (func.body.length > 0) {
-        this.generateStatements(func.body);
-      } else if (this.options.sourceComments) {
-        this.emit("    // Empty function body");
+        if (func.body.length > 0) {
+          this.generateStatements(func.body);
+        } else if (this.options.sourceComments) {
+          this.emit("    // Empty function body");
+        }
+        this.exitScope();
+        this.programExternals = new Set();
+        this.compositeExternals = new Set();
+        this.currentFunctionName = undefined;
+        this.emit(`    return ${funcName}_result;`);
+      } finally {
+        this.currentReferenceScope = savedReferenceScope;
       }
-      this.exitScope();
-      this.programExternals = new Set();
-      this.compositeExternals = new Set();
-      this.currentFunctionName = undefined;
-      this.emit(`    return ${funcName}_result;`);
     };
 
     if (this.options.isTestBuild) {
@@ -6568,6 +6628,8 @@ export class CodeGenerator {
   }
 
   private generateProgramImplementationFromModelBody(prog: ProgramDecl): void {
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = programReferenceScope(prog.name);
     this.memberScope = prog.name;
     // Look up AST program for source span
     const astProg = this.ast?.programs.find(
@@ -6705,6 +6767,7 @@ export class CodeGenerator {
       this.recordLineMapping(astProg.sourceSpan.endLine, closingBraceLine);
       this.generateProgramMethodImplementations(astProg, prog.varExternal);
     }
+    this.currentReferenceScope = savedReferenceScope;
   }
 
   /** The FB_init plan of `ast`, which follows the chains of the library FUNCTION_BLOCKs too. */
@@ -13487,6 +13550,9 @@ export class CodeGenerator {
 
   /** The scope key of the callable being generated (see analyzeSharedReferences). */
   private referenceScopeKey(): string {
+    if (this.currentReferenceScope !== undefined) {
+      return this.currentReferenceScope;
+    }
     if (this.currentProgramName !== undefined) {
       return programReferenceScope(this.currentProgramName);
     }
@@ -13502,32 +13568,33 @@ export class CodeGenerator {
   private referencePathMayBindShared(
     path: string,
     scopeKey: string = this.referenceScopeKey(),
+    selfFlag = false,
   ): boolean {
-    if (this.sharedReferences.all) return true;
-    const paths = this.sharedReferences.paths.get(scopeKey);
-    return paths !== undefined && sharedPathsContain(paths, path);
+    return sharedReferencePathMayBind(
+      this.sharedReferences,
+      path,
+      scopeKey,
+      selfFlag,
+    );
   }
 
   private scopeMayHaveSharedReferences(
     scopeKey: string = this.referenceScopeKey(),
   ): boolean {
-    return (
-      this.sharedReferences.all ||
-      (this.sharedReferences.paths.get(scopeKey)?.size ?? 0) > 0
-    );
+    return sharedReferenceScopeHasPaths(this.sharedReferences, scopeKey);
   }
 
   private referencePathMayLeadToShared(
     prefix: string,
     scopeKey: string = this.referenceScopeKey(),
+    selfFlag = false,
   ): boolean {
-    if (this.sharedReferences.all) return true;
-    const paths = this.sharedReferences.paths.get(scopeKey);
-    if (paths === undefined) return false;
-    for (const path of paths) {
-      if (path !== prefix && sharedPathCovers(prefix, path)) return true;
-    }
-    return false;
+    return sharedReferencePathMayLeadTo(
+      this.sharedReferences,
+      prefix,
+      scopeKey,
+      selfFlag,
+    );
   }
 
   private splitMayBindShared(split: MemberReferenceSplit): boolean {
@@ -13537,11 +13604,17 @@ export class CodeGenerator {
       level !== undefined;
       level = level.outer
     ) {
-      if (this.programExternals.has(level.prefix.name.toUpperCase())) {
-        return true;
-      }
+      const upper = level.prefix.name.toUpperCase();
+      if (this.programExternals.has(upper)) return true;
       const path = sharedReferencePath(level.prefix);
-      if (path !== undefined && this.referencePathMayBindShared(path)) {
+      if (
+        path !== undefined &&
+        this.referencePathMayBindShared(
+          path,
+          this.referenceScopeKey(),
+          upper === "THIS" || upper === "SUPER",
+        )
+      ) {
         return true;
       }
     }
@@ -22985,6 +23058,17 @@ export class CodeGenerator {
           : this.heldAsElementaryAlias(operand)
             ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
             : this.generateExpression(operand),
+      bindSharedReference: (
+        member: string,
+        operand: Expression,
+        _ownerTypeName: string | undefined,
+        _fieldName: string,
+      ): string | undefined => {
+        const shared = this.sharedRootOf(operand);
+        if (shared === undefined) return undefined;
+        const target = `static_cast<typename decltype(${member})::target_type&>((${shared}).value)`;
+        return `strucpp::iec_bind_shared(${member}, ${target}, ${shared});`;
+      },
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,

@@ -52,6 +52,13 @@ export interface StructInitEmitter {
   typeCppName?(typeName: string): string | undefined;
   /** The variable `REF(x)` binds a reference to (`REF(p^)`: what p points to); absent, emitValue. */
   emitBindTarget?(operand: Expression): string;
+  /** A binding of a shared global, when `REF(x)` names one; undefined keeps the plain bind. */
+  bindSharedReference?(
+    member: string,
+    operand: Expression,
+    ownerTypeName: string | undefined,
+    fieldName: string,
+  ): string | undefined;
   /** True when `fieldName` of `ownerTypeName` is a REFERENCE TO; absent, none is. */
   fieldIsReference?(
     fieldName: string,
@@ -252,6 +259,13 @@ function generateStructInitializer(
       const value = element.value;
       // The exact target type: never a converted temporary or a constant
       if (value.kind === "RefExpression") {
+        const shared = emitter.bindSharedReference?.(
+          member,
+          value.operand,
+          stTypeName,
+          element.name,
+        );
+        if (shared !== undefined) return shared;
         const target =
           emitter.emitBindTarget?.(value.operand) ??
           emitter.emitValue(value.operand);
