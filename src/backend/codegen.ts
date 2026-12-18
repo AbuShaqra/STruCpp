@@ -17,7 +17,6 @@ import type {
   Expression,
   AssignmentStatement,
   RefAssignStatement,
-  RefExpression,
   IfStatement,
   CaseStatement,
   ForStatement,
@@ -110,6 +109,22 @@ import {
   orderAllGlobals,
 } from "../semantic/global-order.js";
 import { wrapReferenceChain } from "./reference-types.js";
+import {
+  analyzeSharedReferences,
+  fbMethodReferenceScope,
+  fbReferenceScope,
+  functionReferenceScope,
+  GLOBAL_REFERENCE_SCOPE,
+  programMethodReferenceScope,
+  programReferenceScope,
+  propertyReferenceScope,
+  sharedReferencePath,
+  sharedReferencePathMayBind,
+  sharedReferencePathMayLeadTo,
+  sharedReferenceScopeHasPaths,
+  type SharedReferenceAnalysis,
+  type SharedReferenceLibrary,
+} from "./shared-references.js";
 import {
   libraryFunctionDeclaration,
   libraryMethodDeclarations,
@@ -866,76 +881,6 @@ const INTEGER_RANGES: Readonly<Record<string, readonly [bigint, bigint]>> = {
   LWORD: [0n, 18446744073709551615n],
 };
 
-/**
- * Whether a REF= or REF() in `ast` names a CONFIGURATION global, or one is an
- * argument that may land on a REFERENCE TO input: only then can a REFERENCE
- * TO hold a shared global's lock, and a local, member or VAR_IN_OUT one is
- * reached through it (iec_ref_lock).
- */
-function bindsSharedGlobals(ast: CompilationUnit): boolean {
-  const names = new Set(
-    ast.configurations.flatMap((c) =>
-      c.varBlocks.flatMap((b) =>
-        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
-      ),
-    ),
-  );
-  if (names.size === 0) return false;
-  const refTypes = new Set(
-    ast.types
-      .filter(
-        (t) =>
-          t.definition.kind === "TypeReference" &&
-          t.definition.referenceKind === "reference_to",
-      )
-      .map((t) => t.name.toUpperCase()),
-  );
-  // VAR_INPUT names declared REFERENCE TO (or a TYPE naming one) in the unit
-  const refInputs = new Set<string>();
-  walkAST(ast, (node) => {
-    if (
-      node.kind !== "VarBlock" ||
-      (node as VarBlock).blockType !== "VAR_INPUT"
-    ) {
-      return undefined;
-    }
-    for (const d of (node as VarBlock).declarations) {
-      if (
-        d.type.referenceKind === "reference_to" ||
-        refTypes.has(d.type.name.toUpperCase())
-      ) {
-        for (const n of d.names) refInputs.add(n.toUpperCase());
-      }
-    }
-    return false;
-  });
-  let found = false;
-  walkAST(ast, (node) => {
-    if (found) return false;
-    const arg = node.kind === "Argument" ? (node as Argument) : undefined;
-    const operand =
-      node.kind === "RefAssignStatement"
-        ? (node as RefAssignStatement).source
-        : node.kind === "RefExpression"
-          ? (node as RefExpression).operand
-          : arg !== undefined &&
-              !arg.isOutput &&
-              refInputs.size > 0 &&
-              (arg.name === undefined || refInputs.has(arg.name.toUpperCase()))
-            ? arg.value
-            : undefined;
-    if (
-      operand?.kind === "VariableExpression" &&
-      names.has(operand.name.toUpperCase())
-    ) {
-      found = true;
-    }
-    return undefined;
-  });
-  return found;
-}
-
-/** Argument expressions that are computed values, not variables. */
 /** `v` reads the target of a pointer: its last access step is a `^`. */
 function endsWithDereference(v: VariableExpression): boolean {
   const chain = v.accessChain;
@@ -1291,11 +1236,31 @@ export class CodeGenerator {
   private configGlobalInitNames: Set<string> = new Set();
 
   /**
-   * Whether a REF= or REF() of the unit names a CONFIGURATION global (see
-   * bindsSharedGlobals), or the unit is a library (emitChunkMarkers): a
-   * library's references may be bound by any program, so are always lock-capable.
+   * The references that may bind a shared CONFIGURATION global, or all
+   * references for a library (emitChunkMarkers): its references may be bound
+   * by any program, so are always lock-capable.
    */
-  private unitBindsSharedGlobals = false;
+  private sharedReferences: SharedReferenceAnalysis = {
+    all: false,
+    paths: new Map(),
+    parents: new Map(),
+    locals: new Map(),
+    externals: new Map(),
+    selfScopes: new Map(),
+  };
+
+  /** The callable scope key currently generated (see analyzeSharedReferences). */
+  private currentReferenceScope: string | undefined;
+
+  private withReferenceScope<T>(scope: string, fn: () => T): T {
+    const saved = this.currentReferenceScope;
+    this.currentReferenceScope = scope;
+    try {
+      return fn();
+    } finally {
+      this.currentReferenceScope = saved;
+    }
+  }
 
   /** Per callable of the unit, the shared globals its body names and the callables it calls (see calleeGlobals). */
   private calleeGlobalsCache = new Map<
@@ -3611,8 +3576,17 @@ export class CodeGenerator {
     this.libraryGlobalFbInitLines = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
-    this.unitBindsSharedGlobals =
-      this.options.emitChunkMarkers === true || bindsSharedGlobals(ast);
+    this.sharedReferences =
+      this.options.emitChunkMarkers === true
+        ? {
+            all: true,
+            paths: new Map(),
+            parents: new Map(),
+            locals: new Map(),
+            externals: new Map(),
+            selfScopes: new Map(),
+          }
+        : analyzeSharedReferences(ast, this.sharedReferenceLibraryInfo());
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
@@ -5791,6 +5765,13 @@ export class CodeGenerator {
     className: string,
   ): void {
     const type = this.mapTypeRefToCpp(prop.type);
+    const classScope =
+      this.currentReferenceScope ??
+      (this.currentFBName !== undefined
+        ? fbReferenceScope(this.currentFBName)
+        : this.currentProgramName !== undefined
+          ? programReferenceScope(this.currentProgramName)
+          : className);
 
     // Getter
     if (prop.getter) {
@@ -5809,7 +5790,10 @@ export class CodeGenerator {
           `    const_cast<${className}*>(this)->${this.methodCppName(this.currentFBName, prop.getterMethod)}(${prop.name}_result);`,
         );
       }
-      this.generateStatements(prop.getter);
+      this.withReferenceScope(
+        propertyReferenceScope(classScope, prop.name, "GET"),
+        () => this.generateStatements(prop.getter ?? []),
+      );
       this.emit(`    return ${prop.name}_result;`);
       this.currentFunctionName = undefined;
       this.emit("}");
@@ -5831,7 +5815,10 @@ export class CodeGenerator {
           `    ${this.methodCppName(this.currentFBName, prop.setterMethod)}(${prop.name});`,
         );
       }
-      this.generateStatements(prop.setter);
+      this.withReferenceScope(
+        propertyReferenceScope(classScope, prop.name, "SET"),
+        () => this.generateStatements(prop.setter ?? []),
+      );
       this.currentSetterProperty = undefined;
       this.emit("}");
       this.emitLineReset();
@@ -5854,54 +5841,60 @@ export class CodeGenerator {
   private generateProgramImplementationBody(
     prog: CompilationUnit["programs"][0],
   ): void {
-    // Constructor
-    this.emit(`Program_${prog.name}::Program_${prog.name}() {`);
-    this.emit("    // Initialize variables");
-    for (const block of prog.varBlocks) {
-      for (const decl of block.declarations) {
-        if (decl.initialValue !== undefined) {
-          const initExpr = this.generateInitializer(
-            decl.initialValue,
-            this.mapTypeRefToCpp(decl.type),
-            decl.type.name,
-          );
-          for (const name of decl.names) {
-            this.emit(`    ${name} = ${initExpr};`);
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = programReferenceScope(prog.name);
+    try {
+      // Constructor
+      this.emit(`Program_${prog.name}::Program_${prog.name}() {`);
+      this.emit("    // Initialize variables");
+      for (const block of prog.varBlocks) {
+        for (const decl of block.declarations) {
+          if (decl.initialValue !== undefined) {
+            const initExpr = this.generateInitializer(
+              decl.initialValue,
+              this.mapTypeRefToCpp(decl.type),
+              decl.type.name,
+            );
+            for (const name of decl.names) {
+              this.emit(`    ${name} = ${initExpr};`);
+            }
           }
         }
       }
+
+      // Initialize located variable pointers
+      this.generateLocatedVarPointerInit(prog.name);
+
+      this.emit("}");
+      this.emit("");
+      // PROGRAM line now maps to header class declaration, not constructor
+
+      // Run method
+      this.emit(`void Program_${prog.name}::run() {`);
+      this.emitForceScope();
+      this.currentProgramName = prog.name;
+      this.enterScope(prog.varBlocks);
+      this.emitTempResets(prog.varBlocks);
+      if (prog.body.length > 0) {
+        // Generate statements (Phase 2.8: only ExternalCodePragma; Phase 3+: all statements)
+        this.generateStatements(prog.body);
+      } else if (this.options.sourceComments) {
+        this.emit("    // Empty program body");
+      }
+      this.exitScope();
+      this.currentProgramName = undefined;
+      this.emitLineDirective(prog.sourceSpan.endLine);
+      const closingBraceLine = this.currentLine;
+      this.emit("}");
+      this.emitLineReset();
+      this.emit("");
+      this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
+
+      // This path rewrites no VAR_EXTERNAL in run(), so neither in the methods.
+      this.generateProgramMethodImplementations(prog, []);
+    } finally {
+      this.currentReferenceScope = savedReferenceScope;
     }
-
-    // Initialize located variable pointers
-    this.generateLocatedVarPointerInit(prog.name);
-
-    this.emit("}");
-    this.emit("");
-    // PROGRAM line now maps to header class declaration, not constructor
-
-    // Run method
-    this.emit(`void Program_${prog.name}::run() {`);
-    this.emitForceScope();
-    this.currentProgramName = prog.name;
-    this.enterScope(prog.varBlocks);
-    this.emitTempResets(prog.varBlocks);
-    if (prog.body.length > 0) {
-      // Generate statements (Phase 2.8: only ExternalCodePragma; Phase 3+: all statements)
-      this.generateStatements(prog.body);
-    } else if (this.options.sourceComments) {
-      this.emit("    // Empty program body");
-    }
-    this.exitScope();
-    this.currentProgramName = undefined;
-    this.emitLineDirective(prog.sourceSpan.endLine);
-    const closingBraceLine = this.currentLine;
-    this.emit("}");
-    this.emitLineReset();
-    this.emit("");
-    this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
-
-    // This path rewrites no VAR_EXTERNAL in run(), so neither in the methods.
-    this.generateProgramMethodImplementations(prog, []);
   }
 
   /**
@@ -5944,7 +5937,10 @@ export class CodeGenerator {
     );
 
     for (const method of prog.methods) {
-      this.generateMethodImplementation(method, `Program_${prog.name}`);
+      this.withReferenceScope(
+        programMethodReferenceScope(prog.name, method.name),
+        () => this.generateMethodImplementation(method, `Program_${prog.name}`),
+      );
     }
 
     this.currentFBName = undefined;
@@ -5973,6 +5969,8 @@ export class CodeGenerator {
   private generateFBImplementationBody(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = fbReferenceScope(fb.name);
     this.currentFBName = fb.name;
     this.memberScope = fb.name;
     this.currentFBExtends = fb.extends;
@@ -6088,7 +6086,10 @@ export class CodeGenerator {
     // Method implementations
     for (const method of fb.methods) {
       if (!method.isAbstract) {
-        this.generateMethodImplementation(method, fb.name, fb.name);
+        this.withReferenceScope(
+          fbMethodReferenceScope(fb.name, method.name),
+          () => this.generateMethodImplementation(method, fb.name, fb.name),
+        );
       }
     }
 
@@ -6135,6 +6136,7 @@ export class CodeGenerator {
     this.currentFBImplementedMethods = new Set();
     this.programExternals = new Set();
     this.compositeExternals = new Set();
+    this.currentReferenceScope = savedReferenceScope;
   }
 
   /** The var blocks of an FB and of each base it extends, base first. */
@@ -6248,63 +6250,69 @@ export class CodeGenerator {
 
     // Helper to emit local variable declarations (VAR/VAR_TEMP) and body
     const emitFunctionBody = (funcName: string) => {
-      this.emit(
-        `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
-      );
-      this.currentFunctionName = func.name;
-      this.currentFunctionResultType = func.returnType.name;
-      this.enterScope(func.varBlocks, func.varBlocks, func.name);
+      const savedReferenceScope = this.currentReferenceScope;
+      this.currentReferenceScope = functionReferenceScope(func.name);
+      try {
+        this.emit(
+          `    ${retType} ${funcName}_result${this.resultInit(func.returnType, retType, func.resultDefault)};`,
+        );
+        this.currentFunctionName = func.name;
+        this.currentFunctionResultType = func.returnType.name;
+        this.enterScope(func.varBlocks, func.varBlocks, func.name);
 
-      // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
-      const externalDecls = this.collectFBExternals(func);
-      if (externalDecls.length > 0) {
-        const ns = this.projectModel
-          ? getProjectNamespace(this.projectModel)
-          : "strucpp";
-        for (const e of externalDecls) {
-          this.emit(
-            `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
-          );
+        // A VAR_EXTERNAL of a CONFIGURATION global: a local pointer to its GlobalVar, accessed like a PROGRAM's.
+        const externalDecls = this.collectFBExternals(func);
+        if (externalDecls.length > 0) {
+          const ns = this.projectModel
+            ? getProjectNamespace(this.projectModel)
+            : "strucpp";
+          for (const e of externalDecls) {
+            this.emit(
+              `    GlobalVar<${e.cppType}>* const ${e.name} = &${ns}::${globalCppName(e.name)};`,
+            );
+          }
         }
-      }
-      this.programExternals = new Set(
-        externalDecls.map((e) => e.name.toUpperCase()),
-      );
-      this.compositeExternals = new Set(
-        externalDecls
-          .filter((e) => !isElementaryType(e.typeName))
-          .map((e) => e.name.toUpperCase()),
-      );
+        this.programExternals = new Set(
+          externalDecls.map((e) => e.name.toUpperCase()),
+        );
+        this.compositeExternals = new Set(
+          externalDecls
+            .filter((e) => !isElementaryType(e.typeName))
+            .map((e) => e.name.toUpperCase()),
+        );
 
-      // Declare local variables (VAR, VAR_TEMP) — same pattern as method locals
-      for (const block of func.varBlocks) {
-        if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
-          for (const decl of block.declarations) {
-            for (const name of decl.names) {
-              const cppType = this.mapTypeRefToCpp(decl.type);
-              const initValue = decl.initialValue
-                ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
-                : this.scalarTypeInit(decl.type);
-              this.emit(
-                `    ${cppType} ${this.localCppName(name)}${initValue};`,
-              );
+        // Declare local variables (VAR, VAR_TEMP) — same pattern as method locals
+        for (const block of func.varBlocks) {
+          if (block.blockType === "VAR" || block.blockType === "VAR_TEMP") {
+            for (const decl of block.declarations) {
+              for (const name of decl.names) {
+                const cppType = this.mapTypeRefToCpp(decl.type);
+                const initValue = decl.initialValue
+                  ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
+                  : this.scalarTypeInit(decl.type);
+                this.emit(
+                  `    ${cppType} ${this.localCppName(name)}${initValue};`,
+                );
+              }
             }
           }
         }
-      }
 
-      this.emitSubrangeInputChecks(func.varBlocks);
+        this.emitSubrangeInputChecks(func.varBlocks);
 
-      if (func.body.length > 0) {
-        this.generateStatements(func.body);
-      } else if (this.options.sourceComments) {
-        this.emit("    // Empty function body");
+        if (func.body.length > 0) {
+          this.generateStatements(func.body);
+        } else if (this.options.sourceComments) {
+          this.emit("    // Empty function body");
+        }
+        this.exitScope();
+        this.programExternals = new Set();
+        this.compositeExternals = new Set();
+        this.currentFunctionName = undefined;
+        this.emit(`    return ${funcName}_result;`);
+      } finally {
+        this.currentReferenceScope = savedReferenceScope;
       }
-      this.exitScope();
-      this.programExternals = new Set();
-      this.compositeExternals = new Set();
-      this.currentFunctionName = undefined;
-      this.emit(`    return ${funcName}_result;`);
     };
 
     if (this.options.isTestBuild) {
@@ -6623,6 +6631,8 @@ export class CodeGenerator {
   }
 
   private generateProgramImplementationFromModelBody(prog: ProgramDecl): void {
+    const savedReferenceScope = this.currentReferenceScope;
+    this.currentReferenceScope = programReferenceScope(prog.name);
     this.memberScope = prog.name;
     // Look up AST program for source span
     const astProg = this.ast?.programs.find(
@@ -6760,6 +6770,7 @@ export class CodeGenerator {
       this.recordLineMapping(astProg.sourceSpan.endLine, closingBraceLine);
       this.generateProgramMethodImplementations(astProg, prog.varExternal);
     }
+    this.currentReferenceScope = savedReferenceScope;
   }
 
   /** The FB_init plan of `ast`, which follows the chains of the library FUNCTION_BLOCKs too. */
@@ -7141,22 +7152,37 @@ export class CodeGenerator {
   ): void {
     if (!this.fbInitPlan) return;
     if (!astProg) return;
+    const savedExternals = this.programExternals;
+    const savedComposite = this.compositeExternals;
+    this.programExternals = new Set(
+      prog.varExternal.map((ext) => ext.name.toUpperCase()),
+    );
+    this.compositeExternals = new Set(
+      prog.varExternal
+        .filter((ext) => !isElementaryType(ext.typeName))
+        .map((ext) => ext.name.toUpperCase()),
+    );
     this.currentProgramName = prog.name;
     this.memberScope = prog.name;
     this.enterScope(astProg.varBlocks);
-    for (const block of astProg.varBlocks) {
-      if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
-      for (const decl of block.declarations) {
-        for (const name of decl.names) {
-          const member = this.mangleMemberIfNeeded(name, decl.type.name);
-          for (const line of this.fbInitInstanceLines(decl, member)) {
-            this.emit(`    ${line}`);
+    try {
+      for (const block of astProg.varBlocks) {
+        if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            const member = this.mangleMemberIfNeeded(name, decl.type.name);
+            for (const line of this.fbInitInstanceLines(decl, member)) {
+              this.emit(`    ${line}`);
+            }
           }
         }
       }
+    } finally {
+      this.exitScope();
+      this.programExternals = savedExternals;
+      this.compositeExternals = savedComposite;
+      this.currentProgramName = undefined;
     }
-    this.exitScope();
-    this.currentProgramName = undefined;
   }
 
   /**
@@ -13540,12 +13566,133 @@ export class CodeGenerator {
     return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
   }
 
+  private sharedReferenceLibraryInfo(): SharedReferenceLibrary {
+    return {
+      fieldType: (fbName, fieldName) => {
+        let current = fbName.toUpperCase();
+        const field = fieldName.toUpperCase();
+        for (let depth = 0; depth < 32; depth++) {
+          const key = `${current}.${field}`;
+          const type = this.libraryFBFieldTypes.get(key);
+          if (type !== undefined) {
+            const shape = this.libraryFBFieldTypeRefs.get(key);
+            return {
+              type,
+              ...(shape?.referenceKind !== undefined
+                ? { referenceKind: shape.referenceKind }
+                : {}),
+              ...(shape?.arrayDimensions !== undefined
+                ? { arrayDimensions: shape.arrayDimensions }
+                : {}),
+              ...(shape?.elementTypeName !== undefined
+                ? { elementTypeName: shape.elementTypeName }
+                : {}),
+            };
+          }
+          const source = this.ast?.functionBlocks.find(
+            (fb) => fb.name.toUpperCase() === current,
+          );
+          const base =
+            source?.extends?.toUpperCase() ??
+            this.libraryFBExtends.get(current);
+          if (base === undefined) break;
+          current = base;
+        }
+        return undefined;
+      },
+      methodsOf: (fbName) => this.libraryMethods.get(fbName.toUpperCase()),
+      extendsOf: (fbName) => {
+        const upper = fbName.toUpperCase();
+        const source = this.ast?.functionBlocks.find(
+          (fb) => fb.name.toUpperCase() === upper,
+        );
+        return (
+          source?.extends?.toUpperCase() ?? this.libraryFBExtends.get(upper)
+        );
+      },
+      isFB: (name) => this.knownFBTypes.has(name.toUpperCase()),
+    };
+  }
+
+  /** The scope key of the callable being generated (see analyzeSharedReferences). */
+  private referenceScopeKey(): string {
+    if (this.currentReferenceScope !== undefined) {
+      return this.currentReferenceScope;
+    }
+    if (this.currentProgramName !== undefined) {
+      return programReferenceScope(this.currentProgramName);
+    }
+    if (this.currentFBName !== undefined) {
+      return fbReferenceScope(this.currentFBName);
+    }
+    if (this.currentFunctionName !== undefined) {
+      return functionReferenceScope(this.currentFunctionName);
+    }
+    return GLOBAL_REFERENCE_SCOPE;
+  }
+
+  private referencePathMayBindShared(
+    path: string,
+    scopeKey: string = this.referenceScopeKey(),
+    selfFlag = false,
+  ): boolean {
+    return sharedReferencePathMayBind(
+      this.sharedReferences,
+      path,
+      scopeKey,
+      selfFlag,
+    );
+  }
+
+  private scopeMayHaveSharedReferences(
+    scopeKey: string = this.referenceScopeKey(),
+  ): boolean {
+    return sharedReferenceScopeHasPaths(this.sharedReferences, scopeKey);
+  }
+
+  private referencePathMayLeadToShared(
+    prefix: string,
+    scopeKey: string = this.referenceScopeKey(),
+    selfFlag = false,
+  ): boolean {
+    return sharedReferencePathMayLeadTo(
+      this.sharedReferences,
+      prefix,
+      scopeKey,
+      selfFlag,
+    );
+  }
+
+  private splitMayBindShared(split: MemberReferenceSplit): boolean {
+    if (this.sharedReferences.all) return true;
+    for (
+      let level: MemberReferenceSplit | undefined = split;
+      level !== undefined;
+      level = level.outer
+    ) {
+      const upper = level.prefix.name.toUpperCase();
+      if (this.programExternals.has(upper)) return true;
+      const path = sharedReferencePath(level.prefix);
+      if (
+        path !== undefined &&
+        this.referencePathMayBindShared(
+          path,
+          this.referenceScopeKey(),
+          upper === "THIS" || upper === "SUPER",
+        )
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Whether `upper` is a `REFERENCE TO` whose target may live in a shared
    * global (not a FUNCTION_BLOCK or INTERFACE, which no CONFIGURATION global
    * holds): each access through it takes that global's lock. A VAR_EXTERNAL
-   * one always; a local, member or VAR_IN_OUT one when the unit binds a
-   * reference into a CONFIGURATION global (bindsSharedGlobals) or is a library.
+   * one always; a local, member or VAR_IN_OUT one when that reference can bind
+   * a CONFIGURATION global (analyzeSharedReferences) or in a library.
    */
   private isLockedSharedReference(upper: string): boolean {
     const aliased = this.isReferenceToAliasName(
@@ -13553,7 +13700,8 @@ export class CodeGenerator {
     );
     if (
       (this.scopeRefKind(upper) !== "reference_to" && !aliased) ||
-      (!this.programExternals.has(upper) && !this.unitBindsSharedGlobals)
+      (!this.programExternals.has(upper) &&
+        !this.referencePathMayBindShared(upper))
     ) {
       return false;
     }
@@ -13705,10 +13853,12 @@ export class CodeGenerator {
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
-      !this.unitBindsSharedGlobals ||
+      !this.scopeMayHaveSharedReferences() ||
       expr.isDereference ||
       this.isCurrentFunctionResult(upper) ||
-      (viaReference && !this.isLockedSharedReference(upper))
+      (viaReference &&
+        !this.isLockedSharedReference(upper) &&
+        !this.referencePathMayLeadToShared(upper))
     ) {
       return undefined;
     }
@@ -13817,7 +13967,8 @@ export class CodeGenerator {
     }
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
-    return { ...split, rest: steps.slice(last + 1) };
+    const result = { ...split, rest: steps.slice(last + 1) };
+    return this.splitMayBindShared(result) ? result : undefined;
   }
 
   /** `split` and each split its binding is read through, outermost first. */
@@ -14587,6 +14738,14 @@ export class CodeGenerator {
     if (pou === undefined) return result;
     const fileScope = this.fileScopeGlobalNames();
     const owner = key.startsWith("F:") ? undefined : key;
+    const scopeKey = key.startsWith("F:")
+      ? functionReferenceScope(key.slice(2))
+      : key.startsWith("B:")
+        ? fbReferenceScope(key.slice(2))
+        : key.startsWith("P:")
+          ? programReferenceScope(key.slice(2))
+          : GLOBAL_REFERENCE_SCOPE;
+    const scopeShared = this.scopeMayHaveSharedReferences(scopeKey);
     for (const { blocks, body } of pou.bodies) {
       const types = new Map<string, string>();
       for (const block of [...pou.varBlocks, ...blocks]) {
@@ -14599,10 +14758,7 @@ export class CodeGenerator {
             const upper = name.toUpperCase();
             types.set(upper, decl.type.name);
             // `ls.r`, `gs.ri.a`: a reference member reached under its target's lock
-            const holdsRef =
-              this.unitBindsSharedGlobals &&
-              !lockedRef &&
-              this.holdsLockedReference(decl.type);
+            const holdsRef = !lockedRef && this.holdsLockedReference(decl.type);
             if (block.blockType === "VAR_EXTERNAL") {
               if (fileScope.has(upper)) continue;
               result.globals.add(
@@ -14610,8 +14766,11 @@ export class CodeGenerator {
                   ? upper
                   : `~${upper}`,
               );
-              if (holdsRef) result.globals.add("*");
-            } else if ((lockedRef && this.unitBindsSharedGlobals) || holdsRef) {
+              if (holdsRef && scopeShared) result.globals.add("*");
+            } else if (
+              (lockedRef && this.referencePathMayBindShared(upper, scopeKey)) ||
+              (holdsRef && scopeShared)
+            ) {
               result.globals.add("*");
             }
           }
@@ -18821,12 +18980,24 @@ export class CodeGenerator {
       { expr: string; isOutput: boolean; value: Expression }
     >();
     const claimedSlots = new Set<string>();
+    const generateParamValue = (
+      arg: Argument,
+      param: Param | undefined,
+    ): string => {
+      if (param?.refInput === undefined || arg.isOutput) {
+        return this.generateExpression(arg.value);
+      }
+      const mark = this.codegenWarnings.length;
+      const generated = this.generateExpression(arg.value);
+      this.codegenWarnings.length = mark;
+      return generated;
+    };
     for (const arg of callArgs) {
       if (arg.name !== undefined) {
         const upperName = arg.name.toUpperCase();
         if (upperName === "EN" || upperName === "ENO") continue;
         const param = params.find((p) => p.name === upperName);
-        const generated = this.generateExpression(arg.value);
+        const generated = generateParamValue(arg, param);
         const adapted = this.generateCallArgumentForParam(
           arg.value,
           param?.type,
@@ -18885,7 +19056,7 @@ export class CodeGenerator {
     for (const arg of callArgs) {
       if (arg.name === undefined) {
         const param = positionalParams[positionalArgs.length];
-        const generated = this.generateExpression(arg.value);
+        const generated = generateParamValue(arg, param);
         positionalArgs.push(
           this.generateCallArgumentForParam(arg.value, param?.type, generated),
         );
@@ -21538,6 +21709,17 @@ export class CodeGenerator {
     refCpp: string,
     target: string | undefined,
   ): string {
+    while (value?.kind === "ParenthesizedExpression") {
+      value = value.expression;
+    }
+    if (value?.kind === "RefExpression") {
+      return this.referenceInputArgument(
+        value.operand,
+        this.generateExpression(value.operand),
+        refCpp,
+        target,
+      );
+    }
     if (
       value?.kind === "VariableExpression" &&
       !value.isDereference &&
@@ -22744,10 +22926,17 @@ export class CodeGenerator {
       cppType.startsWith("IEC_REFERENCE_TO<") ||
       this.isReferenceToAliasName(stTypeName);
     if (referenceTo && value.kind === "RefExpression") {
-      const operand = this.addressedOperand(value.operand, "REF", value);
       const shared = this.sharedRootOf(value.operand);
+      const sharedBinding =
+        shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<");
+      const operand = this.addressedOperand(
+        value.operand,
+        "REF",
+        value,
+        sharedBinding,
+      );
       // Into a shared global: the reference keeps that global's lock
-      return shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<")
+      return sharedBinding
         ? `strucpp::iec_shared_ref<${cppType}>(${operand}, ${shared})`
         : `${cppType}(${operand})`;
     }
@@ -22965,6 +23154,17 @@ export class CodeGenerator {
           : this.heldAsElementaryAlias(operand)
             ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
             : this.generateExpression(operand),
+      bindSharedReference: (
+        member: string,
+        operand: Expression,
+        _ownerTypeName: string | undefined,
+        _fieldName: string,
+      ): string | undefined => {
+        const shared = this.sharedRootOf(operand);
+        if (shared === undefined) return undefined;
+        const target = `static_cast<typename decltype(${member})::target_type&>((${shared}).value)`;
+        return `strucpp::iec_bind_shared(${member}, ${target}, ${shared});`;
+      },
       fieldIsReference: (
         fieldName: string,
         ownerTypeName: string | undefined,
