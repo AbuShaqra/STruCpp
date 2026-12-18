@@ -387,8 +387,12 @@ export interface LibraryTypeEntry {
   arrayDimensions?: Array<{ start: number; end: number }>;
   /** Element type of an ARRAY alias (see `arrayDimensions`). */
   elementTypeName?: string;
+  /** Reference levels of an ARRAY alias's POINTER TO / REF_TO / REFERENCE TO element. */
+  elementReferenceChain?: ReferenceKind[];
   /** Length of an ARRAY alias's STRING(n) / WSTRING(n) element. */
   elementMaxLength?: number | string;
+  /** Outermost reference level of an alias of a POINTER TO / REF_TO ARRAY. */
+  referenceKind?: ReferenceKind;
   /** The values of an enumeration in declaration order, each with its
    *  explicit integer value when written; absent in older archives. */
   members?: Array<{ name: string; value?: number }>;

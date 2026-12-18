@@ -602,6 +602,8 @@ export interface TypeReference extends ASTNode {
   platformElementTypeName?: string;
   /** Set when a `REFERENCE TO ARRAY[..]` is written (or held as an element) where no variable, input or member is declared. */
   misplacedReferenceArray?: true;
+  /** Set when a `REF_TO ARRAY[..]` is written where no variable, input, STRUCT member or TYPE is declared. */
+  misplacedRefToArray?: true;
   /** A STRUCT member written `BIT` (feature bit_type): `name` is BOOL, stored as one packed bit. */
   bit?: true;
   /** STRING / WSTRING length of an inline array's element (`ARRAY[0..1] OF STRING(10)`). */

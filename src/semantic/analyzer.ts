@@ -7239,6 +7239,8 @@ export class SemanticAnalyzer {
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
       message = `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE${where}`;
+    } else if (typeRef.misplacedRefToArray === true) {
+      message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     } else if (typeRef.referenceKind === "reference_to") {
       if (typeRef.name.toUpperCase().startsWith("__VLA_")) {
         message = `REFERENCE TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
@@ -7248,6 +7250,11 @@ export class SemanticAnalyzer {
       ) {
         message = `REFERENCE TO cannot be combined with other reference levels${where}`;
       }
+    } else if (
+      typeRef.referenceKind === "ref_to" &&
+      typeRef.name.toUpperCase().startsWith("__VLA_")
+    ) {
+      message = `REF_TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
     }
     if (message === undefined) return;
     this.addError(
@@ -7258,22 +7265,52 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]`: the in-out is the reference already, so it is refused. */
+  /** A VAR_IN_OUT `REFERENCE TO ARRAY[..]` or `REF_TO ARRAY[..]` (or a TYPE alias of one): the in-out is the reference already, so it is refused. */
   private refuseInOutReferenceArray(
     block: VarBlock,
     typeRef: TypeReference,
     context: string,
   ): void {
+    if (block.blockType !== "VAR_IN_OUT") return;
     if (
-      block.blockType !== "VAR_IN_OUT" ||
-      typeRef.referenceKind !== "reference_to" ||
-      typeRef.arrayDimensions === undefined ||
+      (typeRef.arrayDimensions !== undefined ||
+        (typeRef.referenceKind ?? "none") !== "none") &&
       typeRef.misplacedReferenceArray === true
     ) {
       return;
     }
+    const arrayRefKind = (
+      t: TypeReference,
+    ): "reference_to" | "ref_to" | undefined =>
+      t.referenceKind === "reference_to" && t.arrayDimensions !== undefined
+        ? "reference_to"
+        : t.referenceKind === "ref_to" && t.arrayDimensions !== undefined
+          ? "ref_to"
+          : undefined;
+    let kind = arrayRefKind(typeRef);
+    if (kind === undefined && (typeRef.referenceKind ?? "none") === "none") {
+      let upper = typeRef.name.toUpperCase();
+      const seen = new Set<string>();
+      for (let depth = 0; depth < 32; depth++) {
+        if (seen.has(upper)) break;
+        seen.add(upper);
+        const def =
+          this.symbolTables.lookupType(upper)?.declaration?.definition;
+        if (def?.kind !== "TypeReference") break;
+        const resolved = arrayRefKind(def);
+        if (resolved !== undefined) {
+          kind = resolved;
+          break;
+        }
+        if ((def.referenceKind ?? "none") !== "none") break;
+        upper = def.name.toUpperCase();
+      }
+    }
+    if (kind === undefined) return;
+    const text =
+      kind === "reference_to" ? "REFERENCE TO ARRAY" : "REF_TO ARRAY";
     this.addError(
-      `A VAR_IN_OUT cannot be a REFERENCE TO ARRAY in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
+      `A VAR_IN_OUT cannot be a ${text} in ${context}; declare it VAR_IN_OUT ARRAY[..] OF its element type`,
       typeRef.sourceSpan.startLine,
       typeRef.sourceSpan.startCol,
       typeRef.sourceSpan.file,

@@ -1131,6 +1131,14 @@ export class ASTBuilder {
         );
         return pointerType;
       }
+      const refToToken = getFirstToken(children.REF_TO);
+      if (refToToken) {
+        const refType = this.buildInlineArrayTypeReference(arrayNode);
+        refType.referenceKind = "ref_to";
+        refType.isReference = true;
+        refType.sourceSpan = spanStartingAt(refToToken, refType.sourceSpan);
+        return refType;
+      }
       return this.buildArrayDefinition(arrayNode);
     }
 
@@ -1806,10 +1814,13 @@ export class ASTBuilder {
       }
     }
 
-    // `REFERENCE TO ARRAY[...] OF T`: the array is what the reference refers to.
-    const referenceToken = getFirstToken(children.REFERENCE_TO);
+    // `REFERENCE TO ARRAY[...] OF T` / `REF_TO ARRAY[...] OF T`: the array is
+    // what the reference refers to.
+    const referenceToToken = getFirstToken(children.REFERENCE_TO);
+    const refToToken = getFirstToken(children.REF_TO);
+    const referenceToken = referenceToToken ?? refToToken;
     if (referenceToken) {
-      type.referenceKind = "reference_to";
+      type.referenceKind = referenceToToken ? "reference_to" : "ref_to";
       type.isReference = true;
       type.sourceSpan = spanStartingAt(referenceToken, type.sourceSpan);
     }
@@ -1953,9 +1964,13 @@ export class ASTBuilder {
     const arrayNode = getFirstNode(children.arrayType);
     if (arrayNode) {
       const type = this.buildInlineArrayTypeReference(arrayNode);
-      type.referenceKind = "reference_to";
+      const refTo =
+        getFirstToken(children.REF_TO) !== undefined &&
+        getFirstToken(children.REFERENCE_TO) === undefined;
+      type.referenceKind = refTo ? "ref_to" : "reference_to";
       type.isReference = true;
-      type.misplacedReferenceArray = true;
+      if (refTo) type.misplacedRefToArray = true;
+      else type.misplacedReferenceArray = true;
       type.sourceSpan = nodeToSourceSpan(node);
       return type;
     }
@@ -2117,12 +2132,20 @@ export class ASTBuilder {
       result.elementTypeName = elementTypeName;
     }
     if (elementArray) result.elementArray = elementArray;
-    // `ARRAY[..] OF REFERENCE TO ARRAY[..]`: refused by the analyzer
+    // `ARRAY[..] OF REFERENCE TO ARRAY[..]` / `OF REF_TO ARRAY[..]`: refused by the analyzer
     if (
       elementTypeNode !== undefined &&
       getFirstNode((elementTypeNode.children as CstChildren).arrayType)
     ) {
-      result.misplacedReferenceArray = true;
+      const elemChildren = elementTypeNode.children as CstChildren;
+      if (
+        getFirstToken(elemChildren.REF_TO) !== undefined &&
+        getFirstToken(elemChildren.REFERENCE_TO) === undefined
+      ) {
+        result.misplacedRefToArray = true;
+      } else {
+        result.misplacedReferenceArray = true;
+      }
     }
     // Also on an ARRAY[*], whose element type is otherwise only in its name.
     const elementChain = this.elementReferenceChain(elementTypeNode);
@@ -3222,9 +3245,11 @@ export class ASTBuilder {
     // `REF(F().a)`: built like a primary expression, for the type checker to refuse.
     const primaryNode = getFirstNode(children.callResultTarget);
     const thisNode = getFirstNode(children.thisAccess);
+    const superNode = getFirstNode(children.superAccess);
     const operand =
       (primaryNode ? this.buildPrimaryExpression(primaryNode) : undefined) ??
       (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
+      (superNode ? this.buildSuperAccessExpression(superNode) : undefined) ??
       (variableNode
         ? this.buildVariableExpression(variableNode)
         : this.createDummyVariable(node));
