@@ -3143,22 +3143,20 @@ export class TypeChecker {
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
       const targetShape = this.referenceShapeOfType(type);
-      const kind = targetShape?.chain[0];
+      const iecType = this.accessTypeToIECType(type);
+      const kind =
+        this.referenceKindOfIECType(iecType) ?? targetShape?.chain[0];
       if (
         nested &&
         (kind === "ref_to" || kind === "reference_to") &&
-        this.refuseReferenceElement(
-          this.accessTypeToIECType(type),
-          value,
-          scope,
-        )
+        this.refuseReferenceElement(iecType, value, scope)
       ) {
         return;
       }
       if (
         nested &&
         kind === "pointer_to" &&
-        this.refusePointerElement(this.accessTypeToIECType(type), value, scope)
+        this.refusePointerElement(iecType, value, scope)
       ) {
         return;
       }
@@ -3285,10 +3283,16 @@ export class TypeChecker {
   /** The element type of an ARRAY type; undefined for pointers and references, and for any other type. */
   private initializerElementType(type: AccessType): AccessType | undefined {
     if (type.arrayDimensions !== undefined) {
-      return type.elementTypeName !== undefined &&
-        type.elementReferenceChain === undefined
-        ? { name: type.elementTypeName, referenceKind: "none" }
-        : undefined;
+      if (type.elementTypeName === undefined) return undefined;
+      const chain = type.elementReferenceChain ?? [];
+      return {
+        name: type.elementTypeName,
+        referenceKind: chain[0] ?? "none",
+        ...(chain.length > 1 ? { referenceChain: [...chain] } : {}),
+        ...(type.elementMaxLength !== undefined
+          ? { maxLength: type.elementMaxLength }
+          : {}),
+      };
     }
     return (
       (this.ast && resolveArrayElementAccessType(type.name, this.ast)) ??
@@ -18917,10 +18921,22 @@ export class TypeChecker {
   ): ReferenceShape | undefined {
     if (type === undefined) return undefined;
     const access = this.accessTypeFromIECType(type);
-    return this.referenceShapeOfType(access);
+    const direct = this.referenceShapeOfType(access);
+    if (direct !== undefined) return direct;
+    const kind = access.referenceKind ?? "none";
+    if (kind === "none" || access.arrayDimensions === undefined) {
+      return undefined;
+    }
+    const display = this.arrayStorageKeyFromType(access);
+    if (display === undefined) return undefined;
+    return {
+      chain: this.referenceLevelsOfType(access),
+      base: display,
+      arrayKey: this.arrayStorageIdentityFromType(access) ?? display,
+    };
   }
 
-  /** An element of a pointer array literal must be a pointer or address. */
+  /** An element of a pointer array literal must be a pointer or an address. */
   private refusePointerElement(
     elementType: IECType | undefined,
     value: Expression,
@@ -18929,40 +18945,109 @@ export class TypeChecker {
     const targetShape = this.referenceShapeFromIECType(elementType);
     if (targetShape?.chain[0] !== "pointer_to") return false;
     const inner = unparenthesized(value);
-    if (inner.kind === "LiteralExpression") {
-      const span = inner.sourceSpan;
-      if (
-        inner.literalType === "NULL" ||
-        isUntypedZero(inner) ||
-        this.foldIntegerConstant(inner, scope, 0) === 0n
-      ) {
-        return false;
+    const integerLike = (
+      shape: ReferenceShape | undefined,
+      expr: Expression,
+    ): boolean => {
+      if (shape !== undefined && shape.chain.length === 0) {
+        const base = canonicalElementaryName(
+          this.aliasBase(shape.base),
+        ).toUpperCase();
+        if (
+          INTEGER_STORAGE[base] !== undefined ||
+          XWORD_NAMES.includes(base) ||
+          base === "PVOID"
+        ) {
+          return true;
+        }
       }
+      if (
+        isUntypedZero(expr) ||
+        this.foldIntegerConstant(expr, scope, 0) === 0n
+      ) {
+        return true;
+      }
+      const type = expr.resolvedType;
+      if (type?.typeKind === "elementary") {
+        const base = canonicalElementaryName(
+          this.aliasBase((type as ElementaryType).name),
+        ).toUpperCase();
+        return (
+          INTEGER_STORAGE[base] !== undefined ||
+          XWORD_NAMES.includes(base) ||
+          base === "PVOID"
+        );
+      }
+      return false;
+    };
+    const notRefMessage = (sourceText: string): boolean => {
       this.addError(
-        `Cannot assign a literal to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
-        span.startLine,
-        span.startCol,
-        span.file,
+        `Cannot assign ${sourceText} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer, not a REF_TO`,
+        inner.sourceSpan.startLine,
+        inner.sourceSpan.startCol,
+        inner.sourceSpan.file,
       );
       return true;
+    };
+    const pointerMessage = (sourceText: string): boolean => {
+      this.addError(
+        `Cannot assign ${sourceText} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
+        inner.sourceSpan.startLine,
+        inner.sourceSpan.startCol,
+        inner.sourceSpan.file,
+      );
+      return true;
+    };
+    const referenceText = (operand: Expression | undefined): string => {
+      const shape =
+        operand === undefined
+          ? undefined
+          : this.declaredReferenceShape(operand, scope);
+      return shape === undefined
+        ? "a REF_TO"
+        : describeReferenceShape({
+            chain: ["ref_to"],
+            base: shape.base,
+            ...(shape.arrayKey !== undefined
+              ? { arrayKey: shape.arrayKey }
+              : {}),
+          });
+    };
+    if (inner.kind === "LiteralExpression") {
+      if (inner.literalType === "NULL" || inner.literalType === "INT") {
+        return false;
+      }
+      return pointerMessage("a literal");
+    }
+    if (inner.kind === "RefExpression") {
+      return notRefMessage(referenceText(inner.operand));
     }
     if (inner.kind === "FunctionCallExpression") {
       const fn = inner.functionName.toUpperCase();
       if (fn === "ADR" && this.findUserFunction("ADR") === undefined) {
         return false;
       }
+      if (
+        (fn === "REF" || fn === "REF_LINK") &&
+        this.findUserFunction(fn) === undefined
+      ) {
+        const operand = stripEnEno(inner.arguments)[0]?.value;
+        return notRefMessage(referenceText(operand));
+      }
       let shape = this.declaredReferenceShape(inner, scope);
       if (shape !== undefined && shape.chain.length === 0) {
         shape = this.aliasExpandedShape(shape);
       }
       if (shape?.chain[0] === "pointer_to") return false;
-      this.addError(
-        `Cannot assign ${shape !== undefined && shape.chain.length > 0 ? describeReferenceShape(shape) : "a value"} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
-        inner.sourceSpan.startLine,
-        inner.sourceSpan.startCol,
-        inner.sourceSpan.file,
+      if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
+        return notRefMessage(describeReferenceShape(shape));
+      }
+      if (integerLike(shape, inner)) return false;
+      return pointerMessage(
+        shape !== undefined && shape.chain.length > 0
+          ? describeReferenceShape(shape)
+          : "a value",
       );
-      return true;
     }
     if (inner.kind === "VariableExpression") {
       let shape = this.declaredReferenceShape(inner, scope);
@@ -18971,27 +19056,16 @@ export class TypeChecker {
       }
       if (shape?.chain[0] === "pointer_to") return false;
       if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
-        this.addError(
-          `Cannot assign ${describeReferenceShape(shape)} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer, not a REF_TO`,
-          inner.sourceSpan.startLine,
-          inner.sourceSpan.startCol,
-          inner.sourceSpan.file,
-        );
-        return true;
+        return notRefMessage(describeReferenceShape(shape));
       }
-      if (
-        isUntypedZero(inner) ||
-        this.foldIntegerConstant(inner, scope, 0) === 0n
-      ) {
-        return false;
-      }
-      this.addError(
-        `Cannot assign ${shape !== undefined ? describeReferenceShape(shape) : "a value"} to ${describeReferenceShape(targetShape)}: a POINTER TO takes ADR(...) or a pointer`,
-        inner.sourceSpan.startLine,
-        inner.sourceSpan.startCol,
-        inner.sourceSpan.file,
+      if (integerLike(shape, inner)) return false;
+      return pointerMessage(
+        shape !== undefined ? describeReferenceShape(shape) : "a value",
       );
-      return true;
+    }
+    if (inner.kind === "UnaryExpression" || inner.kind === "BinaryExpression") {
+      if (integerLike(undefined, inner)) return false;
+      return pointerMessage("a value");
     }
     return false;
   }
