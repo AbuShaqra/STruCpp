@@ -11016,15 +11016,12 @@ export class TypeChecker {
         owner,
       );
       if (method) this.calledMethods.set(expr, method);
-      const chainInputs = this.methodInputsOf(owner?.name, expr.methodName);
-      this.wrapMethodAnyArguments(
-        expr,
-        chainInputs ??
-          (owner?.name !== undefined
-            ? this.libraryMethodInputs(owner.name, expr.methodName)
-            : undefined),
-        scope,
-      );
+      const chainInputs =
+        this.methodInputsOf(owner?.name, expr.methodName) ??
+        (owner?.name !== undefined
+          ? this.libraryMethodInputs(owner.name, expr.methodName)
+          : undefined);
+      this.wrapMethodAnyArguments(expr, chainInputs, scope);
       if (owner?.name !== undefined) {
         this.checkMethodCallShapes(owner.name, expr, scope);
       }
@@ -11036,23 +11033,43 @@ export class TypeChecker {
         );
       }
       this.checkMemberFbOutputBindings(expr, owner?.name, scope);
-      this.adaptCharArguments(chainInputs, expr.arguments);
-      this.validateInterfaceArguments(chainInputs, expr.arguments);
-      this.validateStructArguments(chainInputs, expr.arguments);
-      this.validateEnumArguments(chainInputs, expr.arguments);
-      this.validateReferenceToArguments(chainInputs, expr.arguments, scope);
+      const chainParams =
+        owner?.name !== undefined
+          ? this.methodCallArgumentsOf(owner.name, expr.methodName)
+          : undefined;
+      const chainBinding =
+        chainParams === undefined
+          ? undefined
+          : bindCallArguments(chainParams, stripEnEno([...expr.arguments]));
+      this.adaptCharArguments(chainInputs, expr.arguments, chainBinding);
+      this.validateInterfaceArguments(
+        chainInputs,
+        expr.arguments,
+        chainBinding,
+      );
+      this.validateStructArguments(chainInputs, expr.arguments, chainBinding);
+      this.validateEnumArguments(chainInputs, expr.arguments, chainBinding);
+      this.validateReferenceToArguments(
+        chainInputs,
+        expr.arguments,
+        scope,
+        chainBinding,
+      );
       this.validateInOutArguments(
         chainInputs,
         expr.arguments,
         scope,
         false,
         expr,
+        chainBinding,
       );
       {
         this.checkStrictArguments(
           this.methodInputsOf(owner?.name, expr.methodName),
           expr.arguments,
           scope,
+          false,
+          chainBinding,
         );
       }
       this.validateReferenceMethodArguments(
@@ -11062,6 +11079,7 @@ export class TypeChecker {
             : undefined),
         expr.arguments,
         scope,
+        chainBinding,
       );
       const chainRet = method ? this.methodReturnType(method) : undefined;
       if (chainRet) expr.resolvedType = chainRet;
@@ -11095,6 +11113,15 @@ export class TypeChecker {
         scope,
       );
     }
+    const methodOwner = this.methodCallOwnerTypeName(objType, expr, scope);
+    const methodParams =
+      methodOwner !== undefined
+        ? this.methodCallArgumentsOf(methodOwner, expr.methodName)
+        : undefined;
+    const methodBinding =
+      methodParams === undefined
+        ? undefined
+        : bindCallArguments(methodParams, stripEnEno([...expr.arguments]));
     this.adaptCharArguments(
       methodInputs ??
         (objType?.typeKind === "elementary"
@@ -11104,11 +11131,21 @@ export class TypeChecker {
             )
           : undefined),
       expr.arguments,
+      methodBinding,
     );
-    this.validateInterfaceArguments(methodInputs, expr.arguments);
-    this.validateStructArguments(methodInputs, expr.arguments);
-    this.validateEnumArguments(methodInputs, expr.arguments);
-    this.validateReferenceToArguments(methodInputs, expr.arguments, scope);
+    this.validateInterfaceArguments(
+      methodInputs,
+      expr.arguments,
+      methodBinding,
+    );
+    this.validateStructArguments(methodInputs, expr.arguments, methodBinding);
+    this.validateEnumArguments(methodInputs, expr.arguments, methodBinding);
+    this.validateReferenceToArguments(
+      methodInputs,
+      expr.arguments,
+      scope,
+      methodBinding,
+    );
     this.validateInOutArguments(
       methodInputs ??
         (objType?.typeKind === "elementary"
@@ -11129,18 +11166,22 @@ export class TypeChecker {
       scope,
       false,
       expr,
+      methodBinding,
     );
     {
       this.checkStrictArguments(
         this.methodInputs(objType, expr, scope),
         expr.arguments,
         scope,
+        false,
+        methodBinding,
       );
     }
     this.validateReferenceMethodArguments(
       this.methodReferenceInputs(objType, expr, scope),
       expr.arguments,
       scope,
+      methodBinding,
     );
 
     if (!objType || !this.ast) return undefined;
@@ -27410,6 +27451,8 @@ export class TypeChecker {
   ): CallParameter[] | undefined {
     const ownMethod = this.ownMethod(expr.functionName);
     if (ownMethod) return callParametersOfBlocks(ownMethod.varBlocks);
+    const dotted = this.dottedCallParameters(expr.functionName, scope);
+    if (dotted !== undefined) return dotted;
     const instance = this.calledInstance(expr.functionName, scope)
       ? undefined
       : this.findUserFunction(expr.functionName);
@@ -28172,7 +28215,7 @@ export class TypeChecker {
     typeName: string,
     methodName: string,
   ): CallInput[] | undefined {
-    const found = this.libraryMethodOf(typeName, methodName);
+    const found = this.libraryMethodOf(this.aliasBase(typeName), methodName);
     return found === undefined
       ? undefined
       : callInputsOfBlocks(found.method.varBlocks).map((input) => ({
@@ -28290,11 +28333,12 @@ export class TypeChecker {
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
     scope: Scope,
+    binding?: Map<Argument, CallParameter>,
   ): void {
     if (!inputs) return;
     stripEnEno([...args]).forEach((arg, i) => {
       if (arg.isOutput) return;
-      const input = boundInput(inputs, arg, i);
+      const input = boundArgumentInput(inputs, arg, i, binding);
       if (input === undefined) return;
       const shape = this.referenceShapeOfType(input.type);
       if (shape === undefined) return;
@@ -32394,7 +32438,10 @@ export class TypeChecker {
     if (!this.ast) return undefined;
     const inputsOf = (method: MethodDeclaration): CallInput[] =>
       callInputsOfBlocks(method.varBlocks);
-    let current = fbTypeName?.toUpperCase();
+    let current =
+      fbTypeName === undefined
+        ? undefined
+        : this.aliasBase(fbTypeName).toUpperCase();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const name: string = current;
       const fb = this.ast.functionBlocks.find(
@@ -32407,9 +32454,10 @@ export class TypeChecker {
         );
         if (prog === undefined) {
           // An interface's (`GetI().M(...)`, `arr[1].M(...)`), or an extended one's
-          return depth === 0
-            ? this.interfaceMethodInputs(name, methodName)
-            : undefined;
+          return (
+            this.interfaceMethodInputs(name, methodName) ??
+            this.libraryMethodInputs(name, methodName)
+          );
         }
         const own = prog.methods.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
@@ -32423,6 +32471,90 @@ export class TypeChecker {
       current = fb.extends?.toUpperCase();
     }
     return undefined;
+  }
+
+  /** The type name a METHOD call's receiver is declared as, for parameter lookup. */
+  private methodCallOwnerTypeName(
+    objType: IECType | undefined,
+    expr: MethodCallExpression,
+    scope: Scope,
+  ): string | undefined {
+    if (objType?.typeKind === "elementary") {
+      return (objType as ElementaryType).name;
+    }
+    if (expr.object.kind === "VariableExpression") {
+      const sym = scope.lookup(expr.object.name);
+      if (sym?.kind === "variable") {
+        return (sym.declaration as VarDeclaration | undefined)?.type?.name;
+      }
+      if (sym?.kind === "program" && this.features.has("program_methods")) {
+        return sym.name;
+      }
+    }
+    if (
+      objType?.typeKind === "functionBlock" ||
+      objType?.typeKind === "interface"
+    ) {
+      return typeNameUtil(objType);
+    }
+    return undefined;
+  }
+
+  /** The parameters of a dotted method call (`f.M`, `THIS.M`, `PRG.M`, `SUPER.M`). */
+  private dottedCallParameters(
+    functionName: string,
+    scope: Scope,
+  ): CallParameter[] | undefined {
+    const parts = functionName.split(".");
+    if (parts.length !== 2) return undefined;
+    const head = parts[0]!.toUpperCase();
+    const method = parts[1]!;
+    if (head === "THIS" && this.currentFBName !== undefined) {
+      return this.methodCallArgumentsOf(this.currentFBName, method);
+    }
+    if (head === "SUPER") {
+      const owner = this.currentSuperName();
+      return owner === undefined
+        ? undefined
+        : this.methodCallArgumentsOf(owner, method);
+    }
+    if (head === "THIS" || head === "SUPER") return undefined;
+    const sym = scope.lookup(parts[0]!);
+    if (sym?.kind === "program" && this.features.has("program_methods")) {
+      return this.methodCallArgumentsOf(sym.name, method);
+    }
+    if (sym?.kind !== "variable") return undefined;
+    const typeName = (sym.declaration as VarDeclaration | undefined)?.type
+      ?.name;
+    return typeName === undefined
+      ? undefined
+      : this.methodCallArgumentsOf(typeName, method);
+  }
+
+  /** All parameters of a method on `fbType`, for the positional argument binding. */
+  private methodCallArgumentsOf(
+    fbType: string,
+    methodName: string,
+  ): CallParameter[] | undefined {
+    if (!this.ast) return undefined;
+    const upper = this.aliasBase(fbType).toUpperCase();
+    const local = this.lookupChainMethod(upper, methodName);
+    if (typeof local === "object") {
+      return callParametersOfBlocks(local.varBlocks);
+    }
+    const prog = this.ast.programs.find((p) => p.name.toUpperCase() === upper);
+    if (prog !== undefined) {
+      const method = prog.methods.find(
+        (m) => m.name.toUpperCase() === methodName.toUpperCase(),
+      );
+      return method === undefined
+        ? undefined
+        : callParametersOfBlocks(method.varBlocks);
+    }
+    const found = this.libraryMethodOf(upper, methodName);
+    return found === undefined
+      ? undefined
+      : callParametersOfBlocks(found.method.varBlocks);
   }
 
   /**
