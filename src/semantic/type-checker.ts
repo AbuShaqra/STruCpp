@@ -14998,7 +14998,29 @@ export class TypeChecker {
             }
             bad = kind !== "pointer_to";
           } else if (value.kind === "MethodCallExpression") {
-            bad = false;
+            const object = unparenthesized(value.object);
+            const owner =
+              object.kind === "VariableExpression"
+                ? this.memberChainOwner(object, scope)?.name
+                : undefined;
+            let kind: string | undefined;
+            if (owner !== undefined) {
+              const found = this.lookupChainMethod(owner, value.methodName);
+              const method =
+                typeof found === "object"
+                  ? found
+                  : found === undefined
+                    ? this.libraryChainMethod(owner, value.methodName)
+                    : undefined;
+              if (method?.returnType !== undefined) {
+                let shape = this.referenceShapeOfType(method.returnType);
+                if (shape !== undefined && shape.chain.length === 0) {
+                  shape = this.aliasExpandedShape(shape);
+                }
+                kind = shape?.chain[0];
+              }
+            }
+            bad = kind !== "pointer_to";
           }
           if (bad) {
             this.addError(

@@ -936,6 +936,33 @@ VAR_GLOBAL f : FB; p : PA := f.M(); END_VAR
 PROGRAM Main END_PROGRAM
 `),
     ).toEqual([]);
+    expect(
+      errorsOf(`FUNCTION_BLOCK FB
+METHOD M : REF_TO INT
+VAR x : INT; END_VAR
+M := REF(x);
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE Holder : STRUCT f : FB; END_STRUCT END_TYPE
+VAR_GLOBAL st : Holder; p : POINTER TO INT := st.f.M(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "8: POINTER TO initializers are not supported; assign 'p' in the body instead",
+    ]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+METHOD M : PA
+VAR a : ARRAY[0..1] OF INT; END_VAR
+M := ADR(a);
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE Holder : STRUCT f : FB; END_STRUCT END_TYPE
+VAR_GLOBAL st : Holder; p : PA := st.f.M(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([]);
   });
 
   it("reports one diagnostic for a REF_TO ARRAY variable at a POINTER TO array input", () => {
