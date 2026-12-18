@@ -70,7 +70,7 @@ END_TEST
     expect(main).toContain('iec_ref(RA, "RA",');
     expect(main).toContain("IEC_Ptr<FB> P;");
     expect(main).toContain("P = &(F);");
-    expect(main).toContain("IEC_ITF<IA> IA_;");
+    expect(main).toContain("IEC_ITF<I> IA_;");
     expect(main).not.toContain("IA IA_;");
   });
 
@@ -148,7 +148,7 @@ END_PROGRAM
       { libraries: [lib.archive], headerFileName: "generated.hpp" },
     );
     expect(libUser.errors).toEqual([]);
-    expect(libUser.headerCode).toContain("IEC_ITF<IA> IA_");
+    expect(libUser.headerCode).toContain("IEC_ITF<I_BASE> IA_");
     expect(libUser.cppCode).toContain("A.V = 3;");
   });
 });
