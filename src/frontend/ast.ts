@@ -631,6 +631,8 @@ export interface TypeReference extends ASTNode {
   anyConstraint?: string;
   /** A generic type (`ANY`, `ANY_<type>`) refused where it is written: not reported again as undefined. */
   anyRefused?: true;
+  /** Set by library namespace lowering: the library a bare qualified type name came from. */
+  libraryQualified?: string;
 }
 
 // =============================================================================
@@ -1325,6 +1327,10 @@ export interface TestFile {
   literalUnderscoreErrors?: CompileError[];
   /** Set by its analysis: list-qualified names of globals a test variable hides, declared by test_main.cpp. */
   globalListAliases?: Array<{ name: string; alias: string }>;
+  /** Set once resolveTestFileArrayBounds has resolved its bounds. */
+  boundsResolved?: true;
+  /** Set once lowerTestFileLibraryNamespaces has lowered its qualified names. */
+  libraryNamespacesLowered?: true;
 }
 
 /**

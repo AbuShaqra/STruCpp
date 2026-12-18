@@ -17,7 +17,13 @@ import type {
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  FunctionDeclaration,
+  InterfaceDeclaration,
+  ProgramDeclaration,
+  Statement,
+  TestFile,
   TypeReference,
+  VarDeclaration,
   VariableExpression,
   VarBlock,
 } from "../frontend/ast.js";
@@ -69,6 +75,8 @@ export interface LibraryNamespaceOptions {
   enabled: boolean;
   /** The message for a qualified name written without the feature. */
   featureMessage: (construct: string) => string;
+  /** A test file: lower a known name even after reporting the missing feature, so no follow-ups follow. */
+  lowerWhenDisabled?: boolean;
   /**
    * Filled with each library declaration a qualified name reaches past the
    * one its bare name resolves to: it is lowered to its renamed name
@@ -184,6 +192,14 @@ export function lowerLibraryNamespaces(
         ),
         span,
       );
+      if (
+        options.lowerWhenDisabled === true &&
+        info.names.has(upper) &&
+        !declared.has(upper) &&
+        !locals.has(upper)
+      ) {
+        return name;
+      }
       return undefined;
     }
     if (!info.names.has(upper)) {
@@ -289,11 +305,24 @@ export function lowerLibraryNamespaces(
             const info = namespaces.get(ns.toUpperCase())!;
             // A refused call stays qualified: no check of it follows
             if (!info.functions.has(written.toUpperCase())) {
-              reportTypeCall(info, ns, written, call.sourceSpan);
+              if (options.enabled) {
+                reportTypeCall(info, ns, written, call.sourceSpan);
+              }
+              call.namespaceLibrary = info.library;
               break;
             }
             call.functionName = bare;
             call.namespaceLibrary = info.library;
+          } else {
+            const nsUpper = ns.toUpperCase();
+            const info = namespaces.get(nsUpper);
+            if (
+              info !== undefined &&
+              !locals.has(nsUpper) &&
+              !taken.has(nsUpper)
+            ) {
+              call.namespaceLibrary = info.library;
+            }
           }
           break;
         }
@@ -321,7 +350,18 @@ export function lowerLibraryNamespaces(
           if (bare === undefined && bound && errors.length > reported) {
             bare = locals.has(upper) ? first : undefined;
           }
-          if (bare === undefined) break;
+          if (bare === undefined) {
+            const nsUpper = v.name.toUpperCase();
+            const info = namespaces.get(nsUpper);
+            if (
+              info !== undefined &&
+              !locals.has(nsUpper) &&
+              !taken.has(nsUpper)
+            ) {
+              v.libraryQualified = info.library;
+            }
+            break;
+          }
           v.name = bare;
           const library =
             renamedDeclarations.get(bare)?.library ?? owner.get(upper);
@@ -345,7 +385,21 @@ export function lowerLibraryNamespaces(
             );
             if (m === null) continue;
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none);
-            if (bare !== undefined) t[key] = `${m[1] ?? ""}${bare}`;
+            if (bare !== undefined) {
+              t[key] = `${m[1] ?? ""}${bare}`;
+              const info = namespaces.get(m[2]!.toUpperCase());
+              const library =
+                renamedDeclarations.get(bare)?.library ??
+                info?.library ??
+                owner.get(m[3]!.toUpperCase());
+              if (library !== undefined) t.libraryQualified = library;
+            } else {
+              const nsUpper = m[2]!.toUpperCase();
+              const info = namespaces.get(nsUpper);
+              if (info !== undefined && !taken.has(nsUpper)) {
+                t.libraryQualified = info.library;
+              }
+            }
           }
           // An inline ARRAY's bounds the AST builder left unresolved
           for (const dim of t.unresolvedArray?.dimensions ?? []) {
@@ -415,6 +469,162 @@ export function lowerLibraryNamespaces(
   for (const t of ast.types) lowerNode(t, none);
   for (const b of ast.globalVarBlocks) lowerNode(b, none);
   for (const c of ast.configurations) lowerNode(c, none);
+  return errors;
+}
+
+/**
+ * Lower the library-namespace-qualified names of a test file (`NS.X`) as
+ * `lowerLibraryNamespaces` lowers the sources'. Its SETUP, TEARDOWN and TEST
+ * bodies and variables are lowerable roots of their own.
+ */
+export function lowerTestFileLibraryNamespaces(
+  testFile: TestFile,
+  sourceAst: CompilationUnit | undefined,
+  archives: readonly StlibArchive[],
+  options: LibraryNamespaceOptions,
+): CompileError[] {
+  if (archives.length === 0) {
+    testFile.libraryNamespacesLowered = true;
+    return [];
+  }
+  const at: SourceSpan = testFile.setup?.sourceSpan ??
+    testFile.testCases[0]?.sourceSpan ?? {
+      file: testFile.fileName,
+      startLine: 1,
+      startCol: 1,
+      endLine: 1,
+      endCol: 1,
+    };
+  const intType = (span: SourceSpan): TypeReference => ({
+    kind: "TypeReference",
+    sourceSpan: span,
+    name: "INT",
+    isReference: false,
+    referenceKind: "none",
+  });
+  const testPrograms: ProgramDeclaration[] = [];
+  const program = (
+    name: string,
+    varBlocks: VarBlock[],
+    body: readonly Statement[],
+    span: SourceSpan,
+  ): ProgramDeclaration => ({
+    kind: "ProgramDeclaration",
+    name,
+    varBlocks,
+    methods: [],
+    actions: [],
+    body: body as Statement[],
+    sourceSpan: span,
+  });
+  // Only the SETUP program lowers the SETUP declarations: other roots get
+  // name-only placeholders so their locals include the setup variables.
+  const setupNameBlocks = (): VarBlock[] =>
+    (testFile.setup?.varBlocks ?? []).map((block) => ({
+      ...block,
+      declarations: block.declarations.map((decl) => {
+        const nameOnly: VarDeclaration = {
+          ...decl,
+          names: [...decl.names],
+          type: intType(decl.sourceSpan),
+        };
+        delete nameOnly.initialValue;
+        delete nameOnly.fbInitArguments;
+        return nameOnly;
+      }),
+    }));
+  if (testFile.setup) {
+    testPrograms.push(
+      program(
+        "__TESTFILE_SETUP",
+        testFile.setup.varBlocks,
+        testFile.setup.body as unknown as Statement[],
+        testFile.setup.sourceSpan,
+      ),
+    );
+  }
+  if (testFile.teardown) {
+    testPrograms.push(
+      program(
+        "__TESTFILE_TEARDOWN",
+        setupNameBlocks(),
+        testFile.teardown.body as unknown as Statement[],
+        testFile.teardown.sourceSpan,
+      ),
+    );
+  }
+  testFile.testCases.forEach((tc, i) => {
+    testPrograms.push(
+      program(
+        `__TESTFILE_TEST_${i + 1}`,
+        [...setupNameBlocks(), ...tc.varBlocks],
+        tc.body as unknown as Statement[],
+        tc.sourceSpan,
+      ),
+    );
+  });
+  const sourcePrograms: ProgramDeclaration[] = (sourceAst?.programs ?? []).map(
+    (p) => ({
+      kind: "ProgramDeclaration",
+      name: p.name,
+      varBlocks: [],
+      methods: [],
+      actions: [],
+      body: [],
+      sourceSpan: p.sourceSpan,
+    }),
+  );
+  const sourceFunctions: FunctionDeclaration[] = (
+    sourceAst?.functions ?? []
+  ).map((f) => ({
+    kind: "FunctionDeclaration",
+    name: f.name,
+    returnType: intType(f.sourceSpan),
+    varBlocks: [],
+    body: [],
+    sourceSpan: f.sourceSpan,
+  }));
+  const sourceFbs: FunctionBlockDeclaration[] = (
+    sourceAst?.functionBlocks ?? []
+  ).map((f) => ({
+    kind: "FunctionBlockDeclaration",
+    name: f.name,
+    isAbstract: false,
+    isFinal: false,
+    varBlocks: [],
+    methods: [],
+    properties: [],
+    actions: [],
+    body: [],
+    sourceSpan: f.sourceSpan,
+  }));
+  const sourceInterfaces: InterfaceDeclaration[] = (
+    sourceAst?.interfaces ?? []
+  ).map((i) => ({
+    kind: "InterfaceDeclaration",
+    name: i.name,
+    varBlocks: [],
+    methods: [],
+    properties: [],
+    sourceSpan: i.sourceSpan,
+  }));
+  const synthetic: CompilationUnit = {
+    kind: "CompilationUnit",
+    sourceSpan: at,
+    programs: [...sourcePrograms, ...testPrograms],
+    functions: sourceFunctions,
+    functionBlocks: sourceFbs,
+    interfaces: sourceInterfaces,
+    types: [...(sourceAst?.types ?? []), ...(testFile.inlineTypes ?? [])],
+    configurations: sourceAst?.configurations ?? [],
+    globalVarBlocks: sourceAst?.globalVarBlocks ?? [],
+    actions: [],
+  };
+  const errors = lowerLibraryNamespaces(synthetic, archives, {
+    ...options,
+    ...(options.clashRenames === undefined ? { clashRenames: new Map() } : {}),
+  });
+  testFile.libraryNamespacesLowered = true;
   return errors;
 }
 

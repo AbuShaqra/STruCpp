@@ -4,7 +4,7 @@
  * An array of arrays (`ARRAY[0..2] OF ARRAY[0..1] OF INT`): accepted with no
  * dialect flag and under a profile that extends iec-3, refused under the
  * built-in iec-3. Messages name the element as written; a variable-length
- * element and a test file's declaration are refused in every dialect.
+ * element is refused in every dialect. Test-file declarations lower too.
  */
 import { describe, it, expect } from "vitest";
 import { compile, type CompileOptions } from "../../src/index.js";
@@ -131,7 +131,7 @@ END_FUNCTION`;
     }
   });
 
-  it("refuses an array of arrays a test file declares", () => {
+  it("lowers an array of arrays a test file declares", () => {
     const r = parseTestFile(
       `TEST 't'
 VAR x : ARRAY[0..1] OF ARRAY[0..1] OF INT; END_VAR
@@ -139,8 +139,9 @@ ASSERT_EQ(x[1][1], 0);
 END_TEST`,
       "t.st",
     );
-    expect(r.errors.map((e) => `${e.line}:${e.column}: ${e.message}`)).toEqual([
-      "2:24: An ARRAY whose element is ARRAY[0..1] OF INT cannot be declared in a test file: declare ARRAY[0..1] OF INT as a TYPE in the sources and use its name",
+    expect(r.errors).toEqual([]);
+    expect(r.testFile?.inlineTypes?.map((t) => t.definition.kind)).toEqual([
+      "ArrayDefinition",
     ]);
   });
 });

@@ -237,6 +237,7 @@ class UseCollector {
       switch (n.kind) {
         case "FunctionCallExpression": {
           const call = n as FunctionCallExpression;
+          if (call.namespaceLibrary !== undefined) break;
           const parts = call.functionName.split(".");
           if (this.qualifies(parts[0]!, parts[1])) break;
           this.use(scope, parts[0]!, call.sourceSpan, locals);
@@ -244,12 +245,14 @@ class UseCollector {
         }
         case "VariableExpression": {
           const v = n as VariableExpression;
+          if (v.libraryQualified !== undefined) break;
           if (this.qualifies(v.name, v.fieldAccess[0])) break;
           this.use(scope, v.name, v.sourceSpan, locals);
           break;
         }
         case "TypeReference": {
           const t = n as TypeReference;
+          if (t.libraryQualified !== undefined) break;
           for (const text of [t.name, t.elementTypeName]) {
             if (text === undefined) continue;
             const bare = text.replace(/^(__INLINE_ARRAY_|__VLA_\d+D_)/, "");

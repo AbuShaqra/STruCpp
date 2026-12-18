@@ -1173,6 +1173,10 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
         result.ast,
         testDialect,
         options.strict,
+        result.symbolTables?.resolvedLibraries ??
+          compileOptions.libraries ??
+          result.resolvedLibraries ??
+          [],
       );
       testErrors.push(...analysisResult.errors);
       printDiagnostics(

@@ -606,9 +606,19 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
 }
 
 /** `T_COUNTER` for `t_counter.st`: the file part of a TEST container name. */
-function testFileTag(fileName: string): string {
+export function testFileTag(fileName: string): string {
   const base = fileName.replace(/^.*[\\/]/, "").replace(/\.[^.]*$/, "");
   return base.replace(/[^A-Za-z0-9]/g, "_").toUpperCase() || "TEST";
+}
+
+/** The SETUP container name of a test file, for hoisted inline types. */
+export function testSetupContainer(fileName: string): string {
+  return `${testFileTag(fileName)}_SETUP`;
+}
+
+/** The TEST case container name of a test file, for hoisted inline types. */
+export function testCaseContainer(fileName: string, index: number): string {
+  return `${testFileTag(fileName)}_T${index + 1}`;
 }
 
 /**
@@ -616,9 +626,9 @@ function testFileTag(fileName: string): string {
  * TEST blocks into `testFile.inlineTypes`, and qualify their bare members.
  */
 export function lowerTestInlineTypes(testFile: TestFile): CompileError[] {
-  const tag = testFileTag(testFile.fileName);
-  const setupContainer = `${tag}_SETUP`;
-  const testContainer = (i: number): string => `${tag}_T${i + 1}`;
+  const setupContainer = testSetupContainer(testFile.fileName);
+  const testContainer = (i: number): string =>
+    testCaseContainer(testFile.fileName, i);
   const setupBlocks = testFile.setup?.varBlocks ?? [];
   const hoisted: TypeDeclaration[] = [];
   lowerBlocks(setupBlocks, setupContainer, setupContainer, hoisted);
@@ -629,6 +639,11 @@ export function lowerTestInlineTypes(testFile: TestFile): CompileError[] {
 
   const errors: CompileError[] = [];
   const kept = rejectNameCollisions(hoisted, [], errors);
+  for (const type of kept) {
+    if (type.inline !== undefined && type.inlineScope === undefined) {
+      type.inlineScope = { pou: type.inline.container };
+    }
+  }
   testFile.inlineTypes = kept;
 
   const byContainer = (container: string): LocalEnumMembers =>

@@ -25,6 +25,7 @@ import type {
   IECType,
 } from "../frontend/ast.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
+import type { StlibArchive } from "../library/library-manifest.js";
 
 // =============================================================================
 // Symbol Types
@@ -1688,6 +1689,9 @@ export class SymbolTables {
 
   /** The compilation's supplied global constants, which a `STRING(NAME)` length may name. */
   public globalConstants: Readonly<Record<string, number>> = {};
+
+  /** The resolved library archives, for a `--test` file's analysis. */
+  resolvedLibraries: readonly StlibArchive[] = [];
 
   /** Map of function names to their local scopes */
   private functionScopes: Map<string, Scope> = new Map();
