@@ -18862,25 +18862,36 @@ export class TypeChecker {
         ) {
           const call = node as FunctionCallExpression | MethodCallExpression;
           const callee = this.forCalleeOf(call, scope);
-          const params = callee ? callInputsOfBlocks(callee.varBlocks) : [];
-          stripEnEno(call.arguments).forEach((arg, i) => {
+          const args = stripEnEno(call.arguments);
+          const claimed = new Set(
+            args.flatMap((a) =>
+              a.name === undefined ? [] : [a.name.toUpperCase()],
+            ),
+          );
+          const free = callee
+            ? callee.params.filter((p) => !claimed.has(p.name.toUpperCase()))
+            : [];
+          let position = 0;
+          for (const arg of args) {
             const name = bare(arg.value);
-            if (!watched(name)) return;
             if (arg.isOutput) {
-              report(name, arg.value);
-              return;
+              if (watched(name)) report(name, arg.value);
+              continue;
             }
-            if (callee === undefined) return;
             const param =
               arg.name === undefined
-                ? params.find((p) => p.position === i)
-                : params.find(
+                ? free[position++]
+                : callee?.params.find(
                     (p) => p.name.toUpperCase() === arg.name!.toUpperCase(),
                   );
-            if (param?.inOut === true && assignsName(callee.body, param.name)) {
+            if (callee === undefined || !watched(name)) continue;
+            if (
+              param?.input?.inOut === true &&
+              assignsName(callee.body, param.name)
+            ) {
               report(name, arg.value);
             }
-          });
+          }
         }
       });
     }
@@ -18893,9 +18904,7 @@ export class TypeChecker {
   private forCalleeOf(
     call: FunctionCallExpression | MethodCallExpression,
     scope: Scope,
-  ):
-    | { varBlocks: readonly VarBlock[]; body: readonly Statement[] }
-    | undefined {
+  ): { params: CallParameter[]; body: readonly Statement[] } | undefined {
     if (!this.ast) return undefined;
     const fbNamed = (
       name: string | undefined,
@@ -18931,7 +18940,13 @@ export class TypeChecker {
       }
       const upper = o.name.toUpperCase();
       const owner = upper === "THIS" ? this.currentFBName : typeOfVar(o.name);
-      return methodOf(owner, call.methodName);
+      const method = methodOf(owner, call.methodName);
+      return method === undefined
+        ? undefined
+        : {
+            params: callParametersOfBlocks(method.varBlocks),
+            body: method.body,
+          };
     }
     if (call.instance !== undefined) return undefined;
     const name = call.functionName;
@@ -18940,16 +18955,28 @@ export class TypeChecker {
       if (head === undefined || method === undefined) return undefined;
       const owner =
         head.toUpperCase() === "THIS" ? this.currentFBName : typeOfVar(head);
-      return methodOf(owner, method);
+      const found = methodOf(owner, method);
+      return found === undefined
+        ? undefined
+        : {
+            params: callParametersOfBlocks(found.varBlocks),
+            body: found.body,
+          };
     }
     const instanceType = typeOfVar(name);
     if (instanceType !== undefined) {
       const fb = fbNamed(instanceType);
-      return fb === undefined
-        ? undefined
-        : { varBlocks: fb.varBlocks, body: fb.body };
+      if (fb === undefined) return undefined;
+      const params = this.fbPositionalParameters(instanceType);
+      return params === undefined ? undefined : { params, body: fb.body };
     }
-    return this.ownMethod(name) ?? this.findUserFunction(name);
+    const own = this.ownMethod(name) ?? this.findUserFunction(name);
+    return own === undefined
+      ? undefined
+      : {
+          params: callParametersOfBlocks(own.varBlocks),
+          body: own.body,
+        };
   }
 
   /** The scope of the POU whose initial values are being checked. */
@@ -27564,9 +27591,10 @@ export class TypeChecker {
     fbTypeName: string | undefined,
   ): CallParameter[] | undefined {
     if (fbTypeName === undefined) return undefined;
+    const typeName = this.aliasBase(fbTypeName).toUpperCase();
     // The source FBs of the extends chain, base first (as codegen walks the AST)
     const chain: FunctionBlockDeclaration[] = [];
-    let current: string | undefined = fbTypeName.toUpperCase();
+    let current: string | undefined = typeName;
     while (current !== undefined && chain.length < 32) {
       const owner: string = current;
       const fb = this.ast?.functionBlocks.find(
@@ -27578,6 +27606,49 @@ export class TypeChecker {
     }
     let position = 0;
     const params: CallParameter[] = [];
+    const addLibrary = (libraryName: string | undefined): void => {
+      const first =
+        libraryName === undefined
+          ? undefined
+          : this.symbolTables.lookupFunctionBlock(libraryName);
+      if (first === undefined || first.libraryName === undefined) return;
+      const bases: FunctionBlockSymbol[] = [];
+      for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
+        if (fb.libraryName === undefined) break;
+        bases.unshift(fb);
+      }
+      for (const base of bases) {
+        for (const [members, inOut] of [
+          [base.inputs, false],
+          [base.inouts, true],
+        ] as const) {
+          for (const member of members) {
+            const type = (member.declaration as VarDeclaration | undefined)
+              ?.type;
+            if (type === undefined) continue;
+            params.push({
+              name: member.name,
+              position: position++,
+              output: false,
+              input: {
+                name: member.name,
+                type,
+                inOut,
+                position: position - 1,
+                fromLibrary:
+                  base.stringLengthsRecorded !== true &&
+                  base.inOutLengthsRecovered !== true,
+              },
+            });
+          }
+        }
+      }
+    };
+    if (chain.length === 0) {
+      addLibrary(typeName);
+      return params.length > 0 ? params : undefined;
+    }
+    addLibrary(current);
     for (const fb of chain) {
       for (const block of fb.varBlocks) {
         if (
@@ -27603,39 +27674,6 @@ export class TypeChecker {
         }
       }
     }
-    if (chain.length > 0) return params.length > 0 ? params : undefined;
-    // A library FB: its archive lists inputs, then in-outs, its bases first
-    const first = this.symbolTables.lookupFunctionBlock(fbTypeName);
-    if (first === undefined) return undefined;
-    const bases: FunctionBlockSymbol[] = [];
-    for (const fb of this.symbolTables.libraryFunctionBlockChain(first)) {
-      bases.unshift(fb);
-    }
-    for (const base of bases) {
-      for (const [members, inOut] of [
-        [base.inputs, false],
-        [base.inouts, true],
-      ] as const) {
-        for (const member of members) {
-          const type = (member.declaration as VarDeclaration | undefined)?.type;
-          if (type === undefined) continue;
-          params.push({
-            name: member.name,
-            position: position++,
-            output: false,
-            input: {
-              name: member.name,
-              type,
-              inOut,
-              position: position - 1,
-              fromLibrary:
-                base.stringLengthsRecorded !== true &&
-                base.inOutLengthsRecovered !== true,
-            },
-          });
-        }
-      }
-    }
     return params.length > 0 ? params : undefined;
   }
 
@@ -27653,17 +27691,21 @@ export class TypeChecker {
       this.calledFbType(expr, scope),
     );
     if (fbParams !== undefined) {
+      const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+      const named = new Set(
+        args.flatMap((a) =>
+          a.name === undefined ? [] : [a.name.toUpperCase()],
+        ),
+      );
+      const free = fbParams.filter((p) => !named.has(p.name.toUpperCase()));
       const binding = new Map<Argument, CallParameter>();
       let k = 0;
-      for (const arg of stripEnEno([...expr.arguments])) {
-        if (arg.isOutput) continue;
+      for (const arg of args) {
         const name = arg.name?.toUpperCase();
-        if (name !== undefined) {
-          const param = fbParams.find((p) => p.name.toUpperCase() === name);
-          if (param !== undefined) binding.set(arg, param);
-          continue;
-        }
-        const param = fbParams[k++];
+        const param =
+          name === undefined
+            ? free[k++]
+            : fbParams.find((p) => p.name.toUpperCase() === name);
         if (param !== undefined) binding.set(arg, param);
       }
       return binding;
@@ -27846,14 +27888,18 @@ export class TypeChecker {
       }
     }
     if (inputs.length === 0) return;
+    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+    const named = new Set(
+      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
+    );
+    const free = inputs.filter((i) => !named.has(i.name.toUpperCase()));
     const receiver = this.callReceiverText(expr);
     let positional = 0;
-    for (const arg of stripEnEno([...expr.arguments])) {
-      if (arg.isOutput) continue;
+    for (const arg of args) {
       const input =
         arg.name !== undefined
           ? inputs.find((i) => i.name.toUpperCase() === arg.name!.toUpperCase())
-          : inputs[positional++];
+          : free[positional++];
       if (input?.constant !== true) continue;
       const span = expr.sourceSpan;
       this.addError(

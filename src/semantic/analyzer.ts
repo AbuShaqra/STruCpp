@@ -2074,12 +2074,29 @@ export class SemanticAnalyzer {
               })),
             ),
           );
+        const claimed = new Set(
+          reach.arguments.flatMap((arg) => {
+            const name = arg.name?.toUpperCase();
+            if (
+              name === undefined ||
+              name === "EN" ||
+              name === "ENO" ||
+              arg.isOutput
+            ) {
+              return [];
+            }
+            return [name];
+          }),
+        );
+        const free = inputs.filter(
+          (input) => !claimed.has(input.name.toUpperCase()),
+        );
         let positional = 0;
         for (const arg of reach.arguments) {
           const name = arg.name?.toUpperCase();
           if (name === "EN" || name === "ENO") continue;
           if (name === undefined) {
-            const input = inputs[positional++];
+            const input = free[positional++];
             if (!arg.isOutput && input?.constant === true) {
               error(
                 `Cannot assign to CONSTANT variable '${P}.${input.name}'`,
@@ -2104,7 +2121,7 @@ export class SemanticAnalyzer {
             );
           }
         }
-        if (positional > inputs.length) {
+        if (positional > free.length) {
           error(`too many arguments in the call of PROGRAM ${P}`, reach.span);
         }
       }
@@ -3376,16 +3393,27 @@ export class SemanticAnalyzer {
         inputs: ReturnType<typeof inputsOf> | undefined,
       ): void => {
         if (inputs === undefined) return;
-        stripEnEno(args).forEach((arg, i) => {
-          if (arg.isOutput) return;
+        const userArgs = stripEnEno(args);
+        const claimed = new Set(
+          userArgs.flatMap((a) =>
+            a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
+          ),
+        );
+        const free =
+          inputs.positional === false
+            ? []
+            : inputs.filter((_, i) => !claimed.has(inputs.names![i]!));
+        let position = 0;
+        for (const arg of userArgs) {
+          if (arg.isOutput) continue;
           const type =
             arg.name === undefined
               ? inputs.positional === false
                 ? undefined
-                : inputs[i]
+                : free[position++]
               : inputs[inputs.names!.indexOf(arg.name.toUpperCase())];
           check(arg.value, type);
-        });
+        }
       };
       for (const stmt of body) {
         walkAST(stmt as ASTNode, (node) => {
