@@ -531,8 +531,8 @@ describe("Test Main Generator", () => {
           {
             kind: "TypeDeclaration" as const,
             name: "MyStruct",
-            baseType: {
-              kind: "StructType" as const,
+            definition: {
+              kind: "StructDefinition" as const,
               fields: [],
               sourceSpan: span,
             },

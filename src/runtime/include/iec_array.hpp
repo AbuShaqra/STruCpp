@@ -100,6 +100,16 @@ struct iec_is_nested_array : std::false_type {};
 template<typename T, typename Bounds>
 struct iec_is_nested_array<IEC_ARRAY_1D<T, Bounds>> : std::true_type {};
 
+/** True when an initializer item assigns directly to T (also through a fill or head wrapper). */
+template<typename T, typename U>
+struct iec_init_direct : std::is_assignable<T&, const U&> {};
+
+template<typename T, typename V>
+struct iec_init_direct<T, iec_fill_value<V>> : std::is_assignable<T&, const V&> {};
+
+template<typename T, typename E, size_t N>
+struct iec_init_direct<T, iec_head_value<E, N>> : std::is_assignable<T&, const E&> {};
+
 /** The innermost element type of a nested Array1D chain. */
 template<typename T>
 struct iec_array_leaf { using type = T; };
@@ -202,7 +212,7 @@ public:
     template<typename U>
     IEC_ARRAY_1D(std::initializer_list<U> init) noexcept : data_{} {
         init_list(init, std::integral_constant<bool,
-            !iec_is_nested_array<T>::value || std::is_assignable<T&, const U&>::value>{});
+            !iec_is_nested_array<T>::value || iec_init_direct<T, U>::value>{});
     }
 
     // Element-typed initializer list, for an array whose element is itself a

@@ -22,13 +22,12 @@ This file is the summary; that file is the detail.
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
   Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.
-  Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
-  127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
-  `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
-  three tests build library STRUCT defaults reading global FB instances, now refused by item 121. The reviewer saw
-  the same item 126 output failure in `tests/integration/evaluation-order-e2e.test.ts` and
-  `silent-wrong-values-e2e.test.ts`. These need test updates. Also pre-existing: `tests/integration/s20-ref-member-locks-rest-e2e.test.ts`
-  one test expects the old unlocked `this->R = ...` while current code emits `iec_ref(...)` (also at `f514c8c6`).
+  Full coverage gate after item 142 (first run) found 3 failed files / 7 failed tests; all fixed on
+  `fix/full-gate-failures-142` (local commit `77226113`): nested `Array1D` `iec_fill`/`iec_head_value` init in
+  `src/runtime/include/iec_array.hpp` and stale expectations from items 121/126/127/131/142 plus the `iec_any.hpp`
+  bit comment. Targeted runs of all 13 affected files pass (including `s20-array-element-gaps-e2e` 10/10);
+  lint/format/typecheck/purity pass. The gate rerun was stopped per user 2026-12-18 at 365 files passed, 0 failed;
+  the next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is next.**

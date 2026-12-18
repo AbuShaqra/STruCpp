@@ -109,7 +109,7 @@ inline __SYSTEM_ANYTYPE iec_any(__SYSTEM_TYPE_CLASS tc, const T& v) noexcept {
     return any;
 }
 
-/** The descriptor of a BIT (`byVar.3`): the byte containing it and size 1. */
+/** The descriptor of a bit access (`byVar.3`): the byte containing it and size 1. */
 template<typename T>
 inline __SYSTEM_ANYTYPE iec_any_bit(const T& v, std::uint64_t bit) noexcept {
     __SYSTEM_ANYTYPE any;

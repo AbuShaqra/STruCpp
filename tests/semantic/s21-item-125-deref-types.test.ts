@@ -204,11 +204,9 @@ END_PROGRAM`;
     );
   });
 
-  it("passes the whole ARRAY on, and refuses it as ANY", () => {
+  it("passes the whole ARRAY on, including to an ANY input", () => {
     expect(alias("x := F(pa^);")).toEqual([]);
-    expect(alias("x := G(pa^);").join()).toContain(
-      "is of type ARRAY OF INT: an ANY input takes an elementary value here",
-    );
+    expect(alias("x := G(pa^);")).toEqual([]);
   });
 });
 
