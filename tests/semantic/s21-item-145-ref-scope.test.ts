@@ -5,7 +5,7 @@
  * references that can actually bind a shared global, not the whole unit.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 
 const TWO_TASKS = `RESOURCE Res0 ON PLC
 TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
@@ -13,7 +13,10 @@ TASK t2(INTERVAL := T#50ms, PRIORITY := 2);
 PROGRAM p1 WITH t1 : Main;
 END_RESOURCE`;
 
-const raceWarnings = (src: string, mainName = "PROGRAM p1 WITH t1 : Main;"): string[] => {
+const raceWarnings = (
+  src: string,
+  mainName = "PROGRAM p1 WITH t1 : Main;",
+): string[] => {
   const r = compile(src.replace("PROGRAM p1 WITH t1 : Main;", mainName), {
     headerFileName: "generated.hpp",
   });
@@ -136,7 +139,9 @@ END_CONFIGURATION`;
   });
 
   it("follows a struct input that carries a shared member reference", () => {
-    const source = (target: string): string => `TYPE TG : STRUCT x : DINT; END_STRUCT END_TYPE
+    const source = (
+      target: string,
+    ): string => `TYPE TG : STRUCT x : DINT; END_STRUCT END_TYPE
 TYPE TS : STRUCT ri : REFERENCE TO TG; END_STRUCT END_TYPE
 FUNCTION F : DINT
 VAR_INPUT s : TS; END_VAR
@@ -325,9 +330,7 @@ END_CONFIGURATION`;
     const r = compile(src, { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
     expect(
-      r.warnings.some((w) =>
-        w.message.includes("ADR of the reference 'r'"),
-      ),
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
     ).toBe(true);
     expect(r.cppCode).toContain("iec_ref_read(R,");
   });
@@ -411,5 +414,199 @@ END_CONFIGURATION`,
     ).toBe(true);
     expect(fbInit.cppCode).toContain("iec_bind_shared(v0.R,");
     expect(fbInit.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("does not treat a local shadowing a configuration global as shared", () => {
+    const src = `PROGRAM Main
+VAR g : DINT; r : REFERENCE TO DINT; q : ULINT; END_VAR
+r REF= g;
+q := ADR(r);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(raceWarnings(src)).toEqual([]);
+    expect(r.cppCode).toContain("R.bind(G)");
+    expect(r.cppCode).not.toContain("iec_ref_read(R,");
+
+    const param = compile(
+      `FUNCTION F : DINT
+VAR_INPUT g : DINT; END_VAR
+VAR r : REFERENCE TO DINT; q : ULINT; END_VAR
+r REF= g;
+q := ADR(r);
+F := r;
+END_FUNCTION
+PROGRAM Main
+VAR x : DINT; END_VAR
+x := F(1);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(param.errors).toEqual([]);
+    expect(
+      param.warnings.filter((w) => w.message.includes("STRUCPP_THREADED")),
+    ).toEqual([]);
+  });
+
+  it("keeps positional binding past a non-reference VAR_IN_OUT", () => {
+    const fn = compile(
+      `FUNCTION F : DINT
+VAR_IN_OUT plain : DINT; END_VAR
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(r);
+F := r + plain;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR x : DINT; n : DINT; END_VAR
+n := F(x, g);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(fn.errors).toEqual([]);
+    expect(
+      fn.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(fn.cppCode).toContain("iec_ref_read(R,");
+
+    const fb = compile(
+      `FUNCTION_BLOCK FB
+VAR_IN_OUT plain : DINT; END_VAR
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+VAR_OUTPUT o : DINT; q : ULINT; END_VAR
+q := ADR(r);
+o := r + plain;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR x : DINT; f : FB; END_VAR
+f(x, g);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(fb.errors).toEqual([]);
+    expect(
+      fb.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(fb.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("follows calls in variable initializers", () => {
+    const src = `FUNCTION F : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(r);
+F := r;
+END_FUNCTION
+PROGRAM Main
+METHOD M : DINT
+VAR n : DINT := F(g); END_VAR
+M := n;
+END_METHOD
+VAR_EXTERNAL g : DINT; END_VAR
+VAR x : DINT; END_VAR
+x := M();
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, {
+      headerFileName: "generated.hpp",
+      features: ["+program_methods"],
+    });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("propagates reference inputs through an interface method call", () => {
+    const src = `INTERFACE I
+METHOD M : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS I
+METHOD M : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(r);
+M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR i : I; f : FB; n : DINT; END_VAR
+i := f;
+n := i.M(g);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("resolves inherited members of a library base block", () => {
+    const lib = compileStlib(
+      [
+        {
+          source: `FUNCTION_BLOCK LibBase
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+END_FUNCTION_BLOCK`,
+          fileName: "lib.st",
+        },
+      ],
+      { name: "LBase", version: "1.0.0", namespace: "lbase" },
+    );
+    expect(lib.errors).toEqual([]);
+    const src = `FUNCTION_BLOCK Derived EXTENDS LibBase
+VAR_EXTERNAL g : DINT; END_VAR
+VAR_OUTPUT x : DINT; u : ULINT; END_VAR
+r REF= g;
+u := ADR(r);
+x := r;
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : Derived; END_VAR
+d();
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, {
+      headerFileName: "generated.hpp",
+      libraries: [lib.archive],
+    });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => /ADR of the reference '[rR]'/.test(w.message)),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(R,");
   });
 });

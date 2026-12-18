@@ -13,6 +13,7 @@ import type {
   FunctionBlockDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
+  ReferenceKind,
   RefAssignStatement,
   Statement,
   TypeReference,
@@ -20,6 +21,23 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
+
+export interface SharedReferenceLibraryField {
+  type: string;
+  referenceKind?: ReferenceKind;
+  arrayDimensions?: readonly unknown[];
+  elementTypeName?: string;
+}
+
+export interface SharedReferenceLibrary {
+  fieldType?(
+    fbName: string,
+    fieldName: string,
+  ): SharedReferenceLibraryField | undefined;
+  methodsOf?(fbName: string): readonly MethodDeclaration[] | undefined;
+  extendsOf?(fbName: string): string | undefined;
+  isFB?(name: string): boolean;
+}
 
 export interface SharedReferenceAnalysis {
   /** Every reference is lock-capable (a library's chunks). */
@@ -147,6 +165,7 @@ export function sharedPathsContain(
 
 type ResolvedType =
   | { kind: "fb"; name: string }
+  | { kind: "interface"; name: string }
   | { kind: "struct"; name: string }
   | { kind: "program"; name: string }
   | { kind: "array"; element: ResolvedType }
@@ -157,6 +176,7 @@ function resolveTypeRef(
   ast: CompilationUnit,
   type: TypeReference,
   seen: Set<string> = new Set(),
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   const kind = type.referenceKind ?? "none";
   if (kind === "pointer_to" || kind === "ref_to" || kind === "reference_to") {
@@ -165,7 +185,7 @@ function resolveTypeRef(
       referenceKind: "none",
       isReference: false,
     };
-    const target = resolveTypeRef(ast, targetRef, seen);
+    const target = resolveTypeRef(ast, targetRef, seen, library);
     return target === undefined
       ? undefined
       : { kind: "pointer", target, autoDeref: kind !== "pointer_to" };
@@ -174,16 +194,17 @@ function resolveTypeRef(
     type.arrayDimensions !== undefined &&
     type.elementTypeName !== undefined
   ) {
-    const element = resolveTypeByName(ast, type.elementTypeName, seen);
+    const element = resolveTypeByName(ast, type.elementTypeName, seen, library);
     return element === undefined ? undefined : { kind: "array", element };
   }
-  return resolveTypeByName(ast, type.name, seen);
+  return resolveTypeByName(ast, type.name, seen, library);
 }
 
 function resolveTypeByName(
   ast: CompilationUnit,
   name: string,
   seen: Set<string>,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   const upper = name.toUpperCase();
   if (seen.has(upper)) return undefined;
@@ -191,13 +212,18 @@ function resolveTypeByName(
   const td = ast.types.find((t) => t.name.toUpperCase() === upper);
   if (td !== undefined) {
     if (td.definition.kind === "TypeReference") {
-      return resolveTypeRef(ast, td.definition, seen);
+      return resolveTypeRef(ast, td.definition, seen, library);
     }
     if (td.definition.kind === "StructDefinition") {
       return { kind: "struct", name: upper };
     }
     if (td.definition.kind === "ArrayDefinition") {
-      const element = resolveTypeRef(ast, td.definition.elementType, seen);
+      const element = resolveTypeRef(
+        ast,
+        td.definition.elementType,
+        seen,
+        library,
+      );
       return element === undefined ? undefined : { kind: "array", element };
     }
     return { kind: "other", name: upper };
@@ -205,10 +231,44 @@ function resolveTypeByName(
   if (ast.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
     return { kind: "fb", name: upper };
   }
+  if (ast.interfaces.some((i) => i.name.toUpperCase() === upper)) {
+    return { kind: "interface", name: upper };
+  }
   if (ast.programs.some((p) => p.name.toUpperCase() === upper)) {
     return { kind: "program", name: upper };
   }
+  if (library?.isFB?.(upper) === true) return { kind: "fb", name: upper };
   return { kind: "other", name: upper };
+}
+
+function resolveLibraryField(
+  ast: CompilationUnit,
+  field: SharedReferenceLibraryField,
+  library?: SharedReferenceLibrary,
+): ResolvedType | undefined {
+  const baseRef: TypeReference = {
+    kind: "TypeReference",
+    name: field.type,
+    isReference:
+      field.referenceKind !== undefined && field.referenceKind !== "none",
+    referenceKind: field.referenceKind ?? "none",
+    sourceSpan: {
+      file: "",
+      startLine: 0,
+      startCol: 0,
+      endLine: 0,
+      endCol: 0,
+    },
+  };
+  if (field.arrayDimensions !== undefined) {
+    baseRef.arrayDimensions = field.arrayDimensions as NonNullable<
+      TypeReference["arrayDimensions"]
+    >;
+  }
+  if (field.elementTypeName !== undefined) {
+    baseRef.elementTypeName = field.elementTypeName;
+  }
+  return resolveTypeRef(ast, baseRef, new Set(), library);
 }
 
 function unwrapAuto(type: ResolvedType | undefined): ResolvedType | undefined {
@@ -240,6 +300,7 @@ function findMethod(
   ast: CompilationUnit,
   fbName: string,
   methodName: string,
+  library?: SharedReferenceLibrary,
 ): { method: MethodDeclaration; owner: string } | undefined {
   const upper = methodName.toUpperCase();
   for (const fb of fbChain(ast, fbName)) {
@@ -247,6 +308,16 @@ function findMethod(
     if (method !== undefined) {
       return { method, owner: fb.name.toUpperCase() };
     }
+  }
+  let current: string | undefined = fbName.toUpperCase();
+  const seen = new Set<string>();
+  while (current !== undefined && !seen.has(current)) {
+    seen.add(current);
+    const method = library
+      ?.methodsOf?.(current)
+      ?.find((m) => m.name.toUpperCase() === upper);
+    if (method !== undefined) return { method, owner: current };
+    current = library?.extendsOf?.(current)?.toUpperCase();
   }
   return undefined;
 }
@@ -256,6 +327,7 @@ function structFieldType(
   structName: string,
   fieldUpper: string,
   seen: Set<string> = new Set(),
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   if (seen.has(structName)) return undefined;
   seen.add(structName);
@@ -265,13 +337,13 @@ function structFieldType(
   }
   for (const field of td.definition.fields) {
     if (field.names.some((n) => n.toUpperCase() === fieldUpper)) {
-      return resolveTypeRef(ast, field.type);
+      return resolveTypeRef(ast, field.type, new Set(), library);
     }
   }
   if (td.extends !== undefined) {
-    const base = resolveTypeByName(ast, td.extends.name, new Set());
+    const base = resolveTypeByName(ast, td.extends.name, new Set(), library);
     if (base?.kind === "struct") {
-      return structFieldType(ast, base.name, fieldUpper, seen);
+      return structFieldType(ast, base.name, fieldUpper, seen, library);
     }
   }
   return undefined;
@@ -281,23 +353,28 @@ function fbMemberType(
   ast: CompilationUnit,
   fbName: string,
   fieldUpper: string,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   for (const fb of fbChain(ast, fbName)) {
     for (const block of fb.varBlocks) {
       for (const decl of block.declarations) {
         if (decl.names.some((n) => n.toUpperCase() === fieldUpper)) {
-          return resolveTypeRef(ast, decl.type);
+          return resolveTypeRef(ast, decl.type, new Set(), library);
         }
       }
     }
   }
-  return undefined;
+  const field = library?.fieldType?.(fbName, fieldUpper);
+  return field === undefined
+    ? undefined
+    : resolveLibraryField(ast, field, library);
 }
 
 function programMemberType(
   ast: CompilationUnit,
   programName: string,
   fieldUpper: string,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   const program = ast.programs.find(
     (p) => p.name.toUpperCase() === programName,
@@ -306,7 +383,7 @@ function programMemberType(
   for (const block of program.varBlocks) {
     for (const decl of block.declarations) {
       if (decl.names.some((n) => n.toUpperCase() === fieldUpper)) {
-        return resolveTypeRef(ast, decl.type);
+        return resolveTypeRef(ast, decl.type, new Set(), library);
       }
     }
   }
@@ -317,20 +394,21 @@ function memberType(
   ast: CompilationUnit,
   current: ResolvedType,
   fieldUpper: string,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   if (current.kind === "pointer") {
     return current.autoDeref
-      ? memberType(ast, current.target, fieldUpper)
+      ? memberType(ast, current.target, fieldUpper, library)
       : undefined;
   }
   if (current.kind === "fb") {
-    return fbMemberType(ast, current.name, fieldUpper);
+    return fbMemberType(ast, current.name, fieldUpper, library);
   }
   if (current.kind === "struct") {
-    return structFieldType(ast, current.name, fieldUpper);
+    return structFieldType(ast, current.name, fieldUpper, new Set(), library);
   }
   if (current.kind === "program") {
-    return programMemberType(ast, current.name, fieldUpper);
+    return programMemberType(ast, current.name, fieldUpper, library);
   }
   return undefined;
 }
@@ -353,6 +431,7 @@ interface ScopeState {
   paths: Set<string>;
   varTypes: Map<string, TypeReference>;
   locals: Set<string>;
+  externals: Set<string>;
   bodies: Statement[];
   blocks: VarBlock[];
   parentKeys: string[];
@@ -367,7 +446,7 @@ interface ScopeOwner {
 }
 
 interface CallableInfo {
-  targetScope: string;
+  targetScopes: string[];
   inputs: Array<{ name: string; isRef: boolean }>;
 }
 
@@ -409,7 +488,6 @@ function inputDecls(
     }
     for (const decl of block.declarations) {
       const isRef = isReferenceTo(ast, decl.type);
-      if (block.blockType === "VAR_IN_OUT" && !isRef) continue;
       for (const name of decl.names) {
         inputs.push({ name: name.toUpperCase(), isRef });
       }
@@ -441,9 +519,27 @@ function addVarTypes(scope: ScopeState, blocks: readonly VarBlock[]): void {
         const upper = name.toUpperCase();
         scope.varTypes.set(upper, decl.type);
         scope.locals.add(upper);
+        if (block.blockType === "VAR_EXTERNAL") scope.externals.add(upper);
       }
     }
   }
+}
+
+function declarationScope(
+  scopes: ReadonlyMap<string, ScopeState>,
+  scopeKey: string,
+  nameUpper: string,
+): ScopeState | undefined {
+  const visited = new Set<string>();
+  let key: string | undefined = scopeKey;
+  while (key !== undefined && !visited.has(key)) {
+    visited.add(key);
+    const scope = scopes.get(key);
+    if (scope === undefined) return undefined;
+    if (scope.locals.has(nameUpper)) return scope;
+    key = scope.parentKeys[0];
+  }
+  return undefined;
 }
 
 function resolveVarScope(
@@ -451,16 +547,28 @@ function resolveVarScope(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
   nameUpper: string,
+  library?: SharedReferenceLibrary,
 ): { key: string; type: ResolvedType } | undefined {
   const visited = new Set<string>();
   let key: string | undefined = scopeKey;
+  let classKey: string | undefined;
   while (key !== undefined && !visited.has(key)) {
     visited.add(key);
     const scope = scopes.get(key);
     if (scope !== undefined) {
+      if (
+        classKey === undefined &&
+        key.startsWith("FB:") &&
+        !key.includes(".")
+      ) {
+        classKey = key;
+      }
       if (scope.locals.has(nameUpper)) {
         const ref = scope.varTypes.get(nameUpper);
-        const type = ref === undefined ? undefined : resolveTypeRef(ast, ref);
+        const type =
+          ref === undefined
+            ? undefined
+            : resolveTypeRef(ast, ref, new Set(), library);
         return type === undefined ? undefined : { key, type };
       }
       const parents = scope.parentKeys;
@@ -469,10 +577,17 @@ function resolveVarScope(
       key = undefined;
     }
   }
+  if (classKey !== undefined && library?.fieldType !== undefined) {
+    const field = library.fieldType(classKey.slice("FB:".length), nameUpper);
+    if (field !== undefined) {
+      const type = resolveLibraryField(ast, field, library);
+      if (type !== undefined) return { key: classKey, type };
+    }
+  }
   const global = scopes.get(GLOBAL_REFERENCE_SCOPE);
   const ref = global?.varTypes.get(nameUpper);
   if (global !== undefined && ref !== undefined) {
-    const type = resolveTypeRef(ast, ref);
+    const type = resolveTypeRef(ast, ref, new Set(), library);
     return type === undefined
       ? undefined
       : { key: GLOBAL_REFERENCE_SCOPE, type };
@@ -485,6 +600,7 @@ function resolveSelfType(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
   superFlag: boolean,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   const scope = scopes.get(scopeKey);
   const owner = scope?.owner;
@@ -495,7 +611,7 @@ function resolveSelfType(
       if (fb?.extends === undefined) return undefined;
       name = fb.extends.toUpperCase();
     }
-    const resolved = resolveTypeByName(ast, name, new Set());
+    const resolved = resolveTypeByName(ast, name, new Set(), library);
     return resolved ?? { kind: "fb", name };
   }
   if (owner?.programName !== undefined) {
@@ -509,17 +625,24 @@ function resolveExprType(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
   expr: Expression,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   if (expr.kind !== "VariableExpression") return undefined;
   const v = expr;
   const upper = v.name.toUpperCase();
   let current: ResolvedType | undefined;
   if (upper === "THIS" || upper === "SUPER") {
-    current = resolveSelfType(ast, scopes, scopeKey, upper === "SUPER");
+    current = resolveSelfType(
+      ast,
+      scopes,
+      scopeKey,
+      upper === "SUPER",
+      library,
+    );
   } else {
-    current = resolveVarScope(ast, scopes, scopeKey, upper)?.type;
+    current = resolveVarScope(ast, scopes, scopeKey, upper, library)?.type;
     if (current === undefined) {
-      current = resolveTypeByName(ast, upper, new Set());
+      current = resolveTypeByName(ast, upper, new Set(), library);
       if (current?.kind !== "program") current = undefined;
     }
   }
@@ -531,7 +654,7 @@ function resolveExprType(
       current = subscribeType(current);
     } else {
       if (/^\d+$/.test(token.name)) return undefined;
-      current = memberType(ast, current, token.name);
+      current = memberType(ast, current, token.name, library);
     }
     if (current === undefined) return undefined;
   }
@@ -543,39 +666,116 @@ function resolveDottedType(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
   path: string,
+  library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
   const parts = path.split(".").filter((p) => p !== "");
   if (parts.length === 0) return undefined;
   const root = parts[0]!.toUpperCase();
   let current: ResolvedType | undefined;
   if (root === "THIS" || root === "SUPER") {
-    current = resolveSelfType(ast, scopes, scopeKey, root === "SUPER");
+    current = resolveSelfType(ast, scopes, scopeKey, root === "SUPER", library);
   } else {
-    current = resolveVarScope(ast, scopes, scopeKey, root)?.type;
+    current = resolveVarScope(ast, scopes, scopeKey, root, library)?.type;
     if (current === undefined) {
-      const named = resolveTypeByName(ast, root, new Set());
+      const named = resolveTypeByName(ast, root, new Set(), library);
       if (named?.kind === "program") current = named;
     }
   }
   for (const part of parts.slice(1)) {
     if (current === undefined) return undefined;
-    current = memberType(ast, current, part.toUpperCase());
+    current = memberType(ast, current, part.toUpperCase(), library);
   }
   return current;
+}
+
+function interfaceMethod(
+  ast: CompilationUnit,
+  ifaceName: string,
+  methodName: string,
+  seen: Set<string> = new Set(),
+): MethodDeclaration | undefined {
+  const upper = ifaceName.toUpperCase();
+  if (seen.has(upper)) return undefined;
+  seen.add(upper);
+  const iface = ast.interfaces.find((i) => i.name.toUpperCase() === upper);
+  if (iface === undefined) return undefined;
+  const method = iface.methods.find(
+    (m) => m.name.toUpperCase() === methodName.toUpperCase(),
+  );
+  if (method !== undefined) return method;
+  for (const base of iface.extends ?? []) {
+    const inherited = interfaceMethod(ast, base, methodName, seen);
+    if (inherited !== undefined) return inherited;
+  }
+  return undefined;
+}
+
+function interfaceExtends(
+  ast: CompilationUnit,
+  child: string,
+  target: string,
+  seen: Set<string> = new Set(),
+): boolean {
+  const upper = child.toUpperCase();
+  if (upper === target.toUpperCase()) return true;
+  if (seen.has(upper)) return false;
+  seen.add(upper);
+  const iface = ast.interfaces.find((i) => i.name.toUpperCase() === upper);
+  if (iface === undefined) return false;
+  return (iface.extends ?? []).some((base) =>
+    interfaceExtends(ast, base, target, seen),
+  );
+}
+
+function fbImplementsInterface(
+  ast: CompilationUnit,
+  fbName: string,
+  ifaceName: string,
+): boolean {
+  for (const fb of fbChain(ast, fbName)) {
+    if (
+      (fb.implements ?? []).some((name) =>
+        interfaceExtends(ast, name, ifaceName),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function callableForMethodType(
   ast: CompilationUnit,
   type: ResolvedType | undefined,
   methodName: string,
+  library?: SharedReferenceLibrary,
 ): CallableInfo | undefined {
   const receiver = unwrapAuto(type);
   if (receiver?.kind === "fb") {
-    const found = findMethod(ast, receiver.name, methodName);
+    const found = findMethod(ast, receiver.name, methodName, library);
     if (found === undefined) return undefined;
     return {
-      targetScope: fbMethodReferenceScope(found.owner, found.method.name),
+      targetScopes: [fbMethodReferenceScope(found.owner, found.method.name)],
       inputs: inputDecls(ast, found.method.varBlocks),
+    };
+  }
+  if (receiver?.kind === "interface") {
+    const method = interfaceMethod(ast, receiver.name, methodName);
+    if (method === undefined) return undefined;
+    const targetScopes = new Set<string>();
+    for (const fb of ast.functionBlocks) {
+      if (!fbImplementsInterface(ast, fb.name, receiver.name)) continue;
+      const found = findMethod(ast, fb.name, methodName);
+      if (found !== undefined) {
+        targetScopes.add(
+          fbMethodReferenceScope(found.owner, found.method.name),
+        );
+      }
+    }
+    if (targetScopes.size === 0) return undefined;
+    return {
+      targetScopes: [...targetScopes],
+      inputs: inputDecls(ast, method.varBlocks),
     };
   }
   if (receiver?.kind === "program") {
@@ -587,7 +787,7 @@ function callableForMethodType(
     );
     if (program === undefined || method === undefined) return undefined;
     return {
-      targetScope: programMethodReferenceScope(program.name, method.name),
+      targetScopes: [programMethodReferenceScope(program.name, method.name)],
       inputs: inputDecls(ast, method.varBlocks),
     };
   }
@@ -599,14 +799,21 @@ function callableForFunctionCall(
   scopes: ReadonlyMap<string, ScopeState>,
   scopeKey: string,
   call: Extract<Expression, { kind: "FunctionCallExpression" }>,
+  library?: SharedReferenceLibrary,
 ): CallableInfo | undefined {
   const name = call.functionName;
   if (call.instance !== undefined) {
-    const instanceType = resolveExprType(ast, scopes, scopeKey, call.instance);
+    const instanceType = resolveExprType(
+      ast,
+      scopes,
+      scopeKey,
+      call.instance,
+      library,
+    );
     const fb = unwrapAuto(instanceType);
     return fb?.kind === "fb"
       ? {
-          targetScope: fbReferenceScope(fb.name),
+          targetScopes: [fbReferenceScope(fb.name)],
           inputs: fbInputs(ast, fb.name),
         }
       : undefined;
@@ -615,14 +822,31 @@ function callableForFunctionCall(
     const dot = name.lastIndexOf(".");
     const receiverPath = name.slice(0, dot);
     const methodName = name.slice(dot + 1);
-    const receiverType = resolveDottedType(ast, scopes, scopeKey, receiverPath);
-    const method = callableForMethodType(ast, receiverType, methodName);
+    const receiverType = resolveDottedType(
+      ast,
+      scopes,
+      scopeKey,
+      receiverPath,
+      library,
+    );
+    const method = callableForMethodType(
+      ast,
+      receiverType,
+      methodName,
+      library,
+    );
     if (method !== undefined) return method;
-    const instanceType = resolveDottedType(ast, scopes, scopeKey, name);
+    const instanceType = resolveDottedType(
+      ast,
+      scopes,
+      scopeKey,
+      name,
+      library,
+    );
     const fb = unwrapAuto(instanceType);
     return fb?.kind === "fb"
       ? {
-          targetScope: fbReferenceScope(fb.name),
+          targetScopes: [fbReferenceScope(fb.name)],
           inputs: fbInputs(ast, fb.name),
         }
       : undefined;
@@ -631,24 +855,24 @@ function callableForFunctionCall(
   const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
   if (fn !== undefined) {
     return {
-      targetScope: functionReferenceScope(fn.name),
+      targetScopes: [functionReferenceScope(fn.name)],
       inputs: inputDecls(ast, fn.varBlocks),
     };
   }
-  const varType = resolveVarScope(ast, scopes, scopeKey, upper)?.type;
+  const varType = resolveVarScope(ast, scopes, scopeKey, upper, library)?.type;
   const fbVar = unwrapAuto(varType);
   if (fbVar?.kind === "fb") {
     return {
-      targetScope: fbReferenceScope(fbVar.name),
+      targetScopes: [fbReferenceScope(fbVar.name)],
       inputs: fbInputs(ast, fbVar.name),
     };
   }
   const owner = scopes.get(scopeKey)?.owner;
   if (owner?.fbName !== undefined) {
-    const found = findMethod(ast, owner.fbName, upper);
+    const found = findMethod(ast, owner.fbName, upper, library);
     if (found !== undefined) {
       return {
-        targetScope: fbMethodReferenceScope(found.owner, found.method.name),
+        targetScopes: [fbMethodReferenceScope(found.owner, found.method.name)],
         inputs: inputDecls(ast, found.method.varBlocks),
       };
     }
@@ -660,7 +884,7 @@ function callableForFunctionCall(
     const method = program?.methods.find((m) => m.name.toUpperCase() === upper);
     if (program !== undefined && method !== undefined) {
       return {
-        targetScope: programMethodReferenceScope(program.name, method.name),
+        targetScopes: [programMethodReferenceScope(program.name, method.name)],
         inputs: inputDecls(ast, method.varBlocks),
       };
     }
@@ -730,6 +954,7 @@ function addFbSuffixes(
   startType: ResolvedType | undefined,
   tokens: readonly PathToken[],
   changed: { value: boolean },
+  library?: SharedReferenceLibrary,
 ): void {
   let current = startType;
   for (let i = 0; i < tokens.length; i++) {
@@ -757,7 +982,7 @@ function addFbSuffixes(
       current =
         current === undefined
           ? undefined
-          : memberType(ast, current, token.name);
+          : memberType(ast, current, token.name, library);
     }
   }
 }
@@ -768,19 +993,26 @@ function addBoundTarget(
   scopeKey: string,
   target: Expression,
   changed: { value: boolean },
+  library?: SharedReferenceLibrary,
 ): void {
   if (target.kind !== "VariableExpression") return;
   const tokens = accessTokens(target);
   const upper = target.name.toUpperCase();
   if (upper === "THIS" || upper === "SUPER") {
     const selfKey = scopes.get(scopeKey)?.selfKey ?? scopeKey;
-    const selfType = resolveSelfType(ast, scopes, scopeKey, upper === "SUPER");
+    const selfType = resolveSelfType(
+      ast,
+      scopes,
+      scopeKey,
+      upper === "SUPER",
+      library,
+    );
     const path = tokenPath(tokens);
     if (path !== undefined) addPath(scopes, selfKey, path, changed);
-    addFbSuffixes(ast, scopes, selfType, tokens, changed);
+    addFbSuffixes(ast, scopes, selfType, tokens, changed, library);
     return;
   }
-  const resolved = resolveVarScope(ast, scopes, scopeKey, upper);
+  const resolved = resolveVarScope(ast, scopes, scopeKey, upper, library);
   if (resolved === undefined) return;
   const rootPath = tokenPath(tokens);
   const fullPath = rootPath === undefined ? upper : `${upper}.${rootPath}`;
@@ -799,7 +1031,7 @@ function addBoundTarget(
       changed,
     );
   }
-  addFbSuffixes(ast, scopes, resolved.type, tokens, changed);
+  addFbSuffixes(ast, scopes, resolved.type, tokens, changed, library);
 }
 
 function sourceMayBindShared(
@@ -813,7 +1045,8 @@ function sourceMayBindShared(
   if (v.isDereference) return false;
   const root = v.name.toUpperCase();
   if (root !== "THIS" && root !== "SUPER" && configNames.has(root)) {
-    return true;
+    const decl = declarationScope(scopes, scopeKey, root);
+    if (decl === undefined || decl.externals.has(root)) return true;
   }
   const path = sharedReferencePath(v);
   if (path === undefined) return false;
@@ -895,6 +1128,7 @@ function collectInitRefs(
   tokens: PathToken[],
   configNames: ReadonlySet<string>,
   changed: { value: boolean },
+  library?: SharedReferenceLibrary,
 ): void {
   if (value.kind === "RefExpression") {
     if (!sourceMayBindShared(value.operand, scopeKey, scopes, configNames)) {
@@ -903,7 +1137,7 @@ function collectInitRefs(
     const suffix = tokenPath(tokens);
     const fullPath = suffix === undefined ? rootName : `${rootName}.${suffix}`;
     addPath(scopes, scopeKey, fullPath, changed);
-    addFbSuffixes(ast, scopes, rootType, tokens, changed);
+    addFbSuffixes(ast, scopes, rootType, tokens, changed, library);
     return;
   }
   if (value.kind === "StructInitializerExpression") {
@@ -918,6 +1152,7 @@ function collectInitRefs(
         [...tokens, { kind: "field", name: element.name.toUpperCase() }],
         configNames,
         changed,
+        library,
       );
     }
     return;
@@ -934,6 +1169,7 @@ function collectInitRefs(
         [...tokens, { kind: "subscript" }],
         configNames,
         changed,
+        library,
       );
     }
   }
@@ -953,12 +1189,73 @@ function callNodes(stmt: Statement, visit: (node: ASTNode) => void): void {
   });
 }
 
+function walkCalls(node: ASTNode, visit: (node: ASTNode) => void): void {
+  walkAST(node, (child) => {
+    if (
+      child.kind === "FunctionCallExpression" ||
+      child.kind === "MethodCallExpression"
+    ) {
+      visit(child);
+    }
+    return undefined;
+  });
+}
+
+function processCallNode(
+  ast: CompilationUnit,
+  scopes: Map<string, ScopeState>,
+  scopeKey: string,
+  configNames: ReadonlySet<string>,
+  node: ASTNode,
+  changed: { value: boolean },
+  library?: SharedReferenceLibrary,
+): void {
+  if (node.kind === "FunctionCallExpression") {
+    const call = node as Extract<
+      Expression,
+      { kind: "FunctionCallExpression" }
+    >;
+    const info = callableForFunctionCall(ast, scopes, scopeKey, call, library);
+    if (info === undefined) return;
+    propagateCallArguments(
+      scopes,
+      scopeKey,
+      configNames,
+      info,
+      call.arguments,
+      changed,
+    );
+    return;
+  }
+  if (node.kind === "MethodCallExpression") {
+    const call = node as Extract<Expression, { kind: "MethodCallExpression" }>;
+    const receiver = resolveExprType(
+      ast,
+      scopes,
+      scopeKey,
+      call.object,
+      library,
+    );
+    const info = callableForMethodType(ast, receiver, call.methodName, library);
+    if (info === undefined) return;
+    propagateCallArguments(
+      scopes,
+      scopeKey,
+      configNames,
+      info,
+      call.arguments,
+      changed,
+    );
+  }
+}
+
 /**
  * Analyze the unit: which reference paths can bind a shared CONFIGURATION
  * global, directly, from another shared reference, or through a call input.
  */
 export function analyzeSharedReferences(
   ast: CompilationUnit,
+  library?: SharedReferenceLibrary,
 ): SharedReferenceAnalysis {
   const configNames = new Set<string>();
   for (const config of ast.configurations) {
@@ -985,6 +1282,7 @@ export function analyzeSharedReferences(
         paths: new Set<string>(),
         varTypes: new Map<string, TypeReference>(),
         locals: new Set<string>(),
+        externals: new Set<string>(),
         bodies: [],
         blocks: [],
         parentKeys,
@@ -1044,7 +1342,7 @@ export function analyzeSharedReferences(
       for (const block of scope.blocks) {
         for (const decl of block.declarations) {
           if (decl.initialValue === undefined) continue;
-          const rootType = resolveTypeRef(ast, decl.type);
+          const rootType = resolveTypeRef(ast, decl.type, new Set(), library);
           for (const name of decl.names) {
             collectInitRefs(
               ast,
@@ -1056,8 +1354,20 @@ export function analyzeSharedReferences(
               [],
               configNames,
               changed,
+              library,
             );
           }
+          walkCalls(decl.initialValue, (node) =>
+            processCallNode(
+              ast,
+              scopes,
+              key,
+              configNames,
+              node,
+              changed,
+              library,
+            ),
+          );
         }
       }
       for (const body of scope.bodies) {
@@ -1065,7 +1375,7 @@ export function analyzeSharedReferences(
           if (node.kind === "RefAssignStatement") {
             const stmt = node as RefAssignStatement;
             if (sourceMayBindShared(stmt.source, key, scopes, configNames)) {
-              addBoundTarget(ast, scopes, key, stmt.target, changed);
+              addBoundTarget(ast, scopes, key, stmt.target, changed, library);
             }
             return;
           }
@@ -1075,44 +1385,19 @@ export function analyzeSharedReferences(
             if (
               sourceMayBindShared(stmt.value.operand, key, scopes, configNames)
             ) {
-              addBoundTarget(ast, scopes, key, stmt.target, changed);
+              addBoundTarget(ast, scopes, key, stmt.target, changed, library);
             }
             return;
           }
-          if (node.kind === "FunctionCallExpression") {
-            const call = node as Extract<
-              Expression,
-              { kind: "FunctionCallExpression" }
-            >;
-            const info = callableForFunctionCall(ast, scopes, key, call);
-            if (info === undefined) return;
-            propagateCallArguments(
-              scopes,
-              key,
-              configNames,
-              info,
-              call.arguments,
-              changed,
-            );
-            return;
-          }
-          if (node.kind === "MethodCallExpression") {
-            const call = node as Extract<
-              Expression,
-              { kind: "MethodCallExpression" }
-            >;
-            const receiver = resolveExprType(ast, scopes, key, call.object);
-            const info = callableForMethodType(ast, receiver, call.methodName);
-            if (info === undefined) return;
-            propagateCallArguments(
-              scopes,
-              key,
-              configNames,
-              info,
-              call.arguments,
-              changed,
-            );
-          }
+          processCallNode(
+            ast,
+            scopes,
+            key,
+            configNames,
+            node,
+            changed,
+            library,
+          );
         });
       }
     }
@@ -1139,11 +1424,13 @@ function propagateCallArguments(
   changed: { value: boolean },
 ): void {
   for (const { input, value } of bindArguments(info, args)) {
-    if (
-      input.isRef &&
-      sourceMayBindShared(value, scopeKey, scopes, configNames)
-    ) {
-      addPath(scopes, info.targetScope, input.name, changed);
+    for (const targetScope of info.targetScopes) {
+      if (
+        input.isRef &&
+        sourceMayBindShared(value, scopeKey, scopes, configNames)
+      ) {
+        addPath(scopes, targetScope, input.name, changed);
+      }
     }
     if (value.kind !== "VariableExpression") continue;
     const argPath = sharedReferencePath(value);
@@ -1154,7 +1441,9 @@ function propagateCallArguments(
       value.name.toUpperCase() === "SUPER";
     const visible = visiblePathsForRoot(scopes, scopeKey, root, selfFlag);
     for (const suffix of memberSuffixes(visible, argPath)) {
-      addPath(scopes, info.targetScope, `${input.name}.${suffix}`, changed);
+      for (const targetScope of info.targetScopes) {
+        addPath(scopes, targetScope, `${input.name}.${suffix}`, changed);
+      }
     }
   }
 }

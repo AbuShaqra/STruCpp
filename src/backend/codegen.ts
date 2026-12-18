@@ -123,6 +123,7 @@ import {
   sharedReferencePathMayLeadTo,
   sharedReferenceScopeHasPaths,
   type SharedReferenceAnalysis,
+  type SharedReferenceLibrary,
 } from "./shared-references.js";
 import {
   libraryFunctionDeclaration,
@@ -3583,7 +3584,7 @@ export class CodeGenerator {
             locals: new Map(),
             selfScopes: new Map(),
           }
-        : analyzeSharedReferences(ast);
+        : analyzeSharedReferences(ast, this.sharedReferenceLibraryInfo());
     this.calleeGlobalsCache = new Map();
     this.methodRenaming = undefined;
     this.fbInitPlan =
@@ -13546,6 +13547,54 @@ export class CodeGenerator {
       .join(".");
     const shown = list === undefined ? spelled : `${list}.${spelled}`;
     return `strucpp::iec_ref(${base}, "${shown}", ${this.faultSite(node)})`;
+  }
+
+  private sharedReferenceLibraryInfo(): SharedReferenceLibrary {
+    return {
+      fieldType: (fbName, fieldName) => {
+        let current = fbName.toUpperCase();
+        const field = fieldName.toUpperCase();
+        for (let depth = 0; depth < 32; depth++) {
+          const key = `${current}.${field}`;
+          const type = this.libraryFBFieldTypes.get(key);
+          if (type !== undefined) {
+            const shape = this.libraryFBFieldTypeRefs.get(key);
+            return {
+              type,
+              ...(shape?.referenceKind !== undefined
+                ? { referenceKind: shape.referenceKind }
+                : {}),
+              ...(shape?.arrayDimensions !== undefined
+                ? { arrayDimensions: shape.arrayDimensions }
+                : {}),
+              ...(shape?.elementTypeName !== undefined
+                ? { elementTypeName: shape.elementTypeName }
+                : {}),
+            };
+          }
+          const source = this.ast?.functionBlocks.find(
+            (fb) => fb.name.toUpperCase() === current,
+          );
+          const base =
+            source?.extends?.toUpperCase() ??
+            this.libraryFBExtends.get(current);
+          if (base === undefined) break;
+          current = base;
+        }
+        return undefined;
+      },
+      methodsOf: (fbName) => this.libraryMethods.get(fbName.toUpperCase()),
+      extendsOf: (fbName) => {
+        const upper = fbName.toUpperCase();
+        const source = this.ast?.functionBlocks.find(
+          (fb) => fb.name.toUpperCase() === upper,
+        );
+        return (
+          source?.extends?.toUpperCase() ?? this.libraryFBExtends.get(upper)
+        );
+      },
+      isFB: (name) => this.knownFBTypes.has(name.toUpperCase()),
+    };
   }
 
   /** The scope key of the callable being generated (see analyzeSharedReferences). */
