@@ -21,7 +21,7 @@ This file is the summary; that file is the detail.
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
-  Item 131 is in review (fixes applied; PR pending); item 132 is next.
+  Item 131 is merged (#497); item 132 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -30,7 +30,7 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is in review; item 132 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -369,7 +369,7 @@ This file is the summary; that file is the detail.
     every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
     again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
     extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
-  - **Item 131 (in review): ANY inputs accept every writable variable TwinCAT accepts.** `ANY` accepts STRUCT,
+  - **Item 131 merged (#497): ANY inputs accept every writable variable TwinCAT accepts.** `ANY` accepts STRUCT,
     UNION, ARRAY, enum, FB, interface, pointer, REFERENCE TO/REF_TO, subrange, alias, BIT (`w.3` and a STRUCT BIT
     member), `VAR_IN_OUT`, `ARRAY[*]` views and `THIS^`; `ANY_INT`/`ANY_NUM` (and so `ANY_MAGNITUDE`) take enums,
     bit strings and BITs (not BOOL or pointers); `ANY_BIT` takes BITs. The descriptor follows the 2026-12-12/13
