@@ -427,6 +427,7 @@ function pointerOperandOf(
   value: Expression | undefined,
 ): Expression | undefined {
   const call = withoutParens(value);
+  if (call?.kind === "RefExpression") return withoutParens(call.operand);
   return call?.kind === "FunctionCallExpression" &&
     call.arguments.length === 1 &&
     ["ADR", "REF", "REF_LINK"].includes(call.functionName.toUpperCase())
@@ -536,11 +537,23 @@ function getterValue(
       : owner.declaration.methods.find(
           (m) => m.name.toUpperCase() === property.getterMethod!.toUpperCase(),
         );
+  const localBlocks = [
+    ...(property.getterVarBlocks ?? []),
+    ...(accessor?.varBlocks ?? []),
+  ];
   const locals = new Set(
-    [...(property.getterVarBlocks ?? []), ...(accessor?.varBlocks ?? [])]
+    localBlocks
       .flatMap((b) => b.declarations)
       .flatMap((d) => d.names.map((n) => n.toUpperCase())),
   );
+  const referenceLocals = new Set<string>();
+  for (const block of localBlocks) {
+    for (const decl of block.declarations) {
+      const kind = referenceKindOf(decl.type, tables);
+      if (kind !== "reference_to" && kind !== "ref_to") continue;
+      for (const name of decl.names) referenceLocals.add(name.toUpperCase());
+    }
+  }
   /** The value an accessor local is declared with, before any assignment. */
   const initializers = new Map<string, Expression>();
   for (const block of [
@@ -560,6 +573,59 @@ function getterValue(
     for (let depth = 0; depth < 32; depth++) {
       while (current.kind === "ParenthesizedExpression") {
         current = current.expression;
+      }
+      const referenceLocalTargets = (
+        operand: Expression | undefined,
+      ): Expression[] | undefined => {
+        if (
+          operand?.kind !== "VariableExpression" ||
+          operand.fieldAccess.length > 0 ||
+          operand.subscripts.length > 0 ||
+          operand.isDereference ||
+          (operand.accessChain?.length ?? 0) > 0
+        ) {
+          return undefined;
+        }
+        const localName = operand.name.toUpperCase();
+        if (!referenceLocals.has(localName)) return undefined;
+        if (guard.has(localName)) return [];
+        let held = assigned.get(localName);
+        if (held === undefined && locals.has(localName)) {
+          const initial = initializers.get(localName);
+          if (initial !== undefined) {
+            const copy = new Set(guard);
+            copy.add(localName);
+            held = deref(initial, copy);
+          }
+        }
+        if (held === undefined) return undefined;
+        return held.map((target) =>
+          target.kind === "RefExpression" ? target.operand : target,
+        );
+      };
+      if (current.kind === "FunctionCallExpression") {
+        const callName = current.functionName.toUpperCase();
+        const arg = current.arguments[0];
+        if (
+          (callName === "ADR" ||
+            callName === "REF" ||
+            callName === "REF_LINK") &&
+          arg !== undefined &&
+          current.arguments.length === 1
+        ) {
+          const held = referenceLocalTargets(withoutParens(arg.value));
+          if (held !== undefined) {
+            return held.map((target) => ({
+              ...current,
+              arguments: [{ ...arg, value: target }],
+            }));
+          }
+        }
+      } else if (current.kind === "RefExpression") {
+        const held = referenceLocalTargets(withoutParens(current.operand));
+        if (held !== undefined) {
+          return held.map((target) => ({ ...current, operand: target }));
+        }
       }
       if (
         current.kind !== "VariableExpression" ||
@@ -1993,6 +2059,8 @@ function walkConstantPath(
       objectInit = { known: true };
     } else if (sym?.kind === "variable" || sym?.kind === "constant") {
       const declared = (sym.declaration as VarDeclaration | undefined)?.type;
+      const rootKind =
+        declared === undefined ? "none" : referenceKindOf(declared, tables);
       at = containerOf(declared);
       walkedType = declared;
       path = spelledName(sym, e.name);
@@ -2003,12 +2071,11 @@ function walkConstantPath(
       );
       // A constant REFERENCE TO is the reference: what it refers to is not
       reference =
-        declared?.referenceKind === "reference_to" && !e.isDereference;
+        !e.isDereference &&
+        (rootKind === "reference_to" ||
+          (rebind && steps.length === 0 && rootKind === "ref_to"));
       const bound = rebind && steps.length === 0 && reference;
-      if (
-        isConstantSymbol(sym) &&
-        (declared?.referenceKind !== "reference_to" || bound)
-      ) {
+      if (isConstantSymbol(sym) && (rootKind !== "reference_to" || bound)) {
         constant = { path, member: sym, root: true };
       }
       if (e.isDereference && e.accessChain === undefined) {
@@ -2041,6 +2108,17 @@ function walkConstantPath(
     }
     if (step.kind === "subscript") {
       const elementType = at.element;
+      const elementKind =
+        elementType === undefined
+          ? "none"
+          : referenceKindOf(elementType, tables);
+      if (
+        rebind &&
+        last &&
+        (elementKind === "ref_to" || elementKind === "reference_to")
+      ) {
+        reference = true;
+      }
       const elementInit = initElementOf(objectInit, step.indices, walkedType);
       at = elementType === undefined ? {} : containerOf(elementType);
       walkedType = elementType;
@@ -2065,14 +2143,16 @@ function walkConstantPath(
           : objectInitOf(field.initialValue, undefined, parentInside);
       path += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
       // A REFERENCE TO field leaves the constant, as a dereference does
-      if (field.type.referenceKind === "reference_to") {
+      const fieldKind = referenceKindOf(field.type, tables);
+      if (
+        fieldKind === "reference_to" ||
+        (rebind && last && fieldKind === "ref_to")
+      ) {
         reference = last;
         if (!(rebind && last)) constant = undefined;
       }
       // A pointer or reference member reaches another object
-      viaPointer =
-        field.type.referenceKind === "pointer_to" ||
-        field.type.referenceKind === "reference_to";
+      viaPointer = fieldKind === "pointer_to" || fieldKind === "reference_to";
       walkedType = field.type;
       at = containerOf(field.type);
       ownInstance = false;
@@ -2178,13 +2258,13 @@ function walkConstantPath(
         // resolve statically, whichever instance the GET returns
         const declared = containerOf(found.property.type);
         const pointee =
-          kind === "pointer_to" || isReferenceKind(kind)
+          kind === "pointer_to" || kind === "ref_to"
             ? declared.pointee !== undefined
               ? containerOf(declared.pointee)
-              : declared.scope !== undefined
-                ? declared
-                : undefined
-            : undefined;
+              : undefined
+            : isReferenceKind(kind)
+              ? declared
+              : undefined;
         const declaredOwner =
           pointee?.scope === undefined
             ? undefined
@@ -2201,10 +2281,146 @@ function walkConstantPath(
           );
           return values.length === 0 || values.some(isInstanceValue);
         });
+        /** Follow the property's declared type through its remaining steps. */
+        const staticDeclaredWalk = (): WalkedPath | undefined => {
+          if (pointee === undefined) return undefined;
+          let at: PathContainer = pointee;
+          let declaredPath = "THIS^";
+          let constantHit: WalkedPath["constant"];
+          let referenceHit = false;
+          for (const [index, step] of rest.entries()) {
+            const last = index === rest.length - 1;
+            if (step.kind === "dereference") {
+              constantHit = undefined;
+              referenceHit = false;
+              if (at.pointee === undefined) {
+                return { path: declaredPath, end: {}, constant: undefined };
+              }
+              at = containerOf(at.pointee);
+              declaredPath += "^";
+              continue;
+            }
+            if (step.kind === "subscript") {
+              const element = at.element;
+              const elementKind =
+                element === undefined
+                  ? "none"
+                  : referenceKindOf(element, tables);
+              referenceHit =
+                rebind &&
+                last &&
+                (elementKind === "ref_to" || elementKind === "reference_to");
+              at = element === undefined ? {} : containerOf(element);
+              declaredPath += "[..]";
+              continue;
+            }
+            if (at.fields !== undefined) {
+              const upperField = step.name.toUpperCase();
+              const field = at.fields.find((f) =>
+                f.names.some((n) => n.toUpperCase() === upperField),
+              );
+              if (field === undefined) {
+                return {
+                  path: declaredPath,
+                  end: {},
+                  constant: constantHit,
+                };
+              }
+              declaredPath += `.${field.names.find((n) => n.toUpperCase() === upperField)!}`;
+              const fieldKind = referenceKindOf(field.type, tables);
+              if (
+                fieldKind === "reference_to" ||
+                (rebind && last && fieldKind === "ref_to")
+              ) {
+                referenceHit = last;
+                if (!(rebind && last)) constantHit = undefined;
+              }
+              at = containerOf(field.type);
+              continue;
+            }
+            const container = at.scope;
+            if (container === undefined) {
+              return {
+                path: declaredPath,
+                end: {},
+                constant: constantHit,
+              };
+            }
+            const member = container.lookupMember(step.name);
+            if (member === undefined) {
+              return {
+                path: declaredPath,
+                end: {},
+                constant: constantHit,
+              };
+            }
+            declaredPath += `.${spelledName(member, step.name)}`;
+            const declaredType = (
+              member.declaration as VarDeclaration | undefined
+            )?.type;
+            const input =
+              member.kind === "constant" &&
+              member.isInput === true &&
+              !returnsSelf &&
+              tables.isFBScope(container);
+            const declaredKind =
+              declaredType === undefined
+                ? "none"
+                : referenceKindOf(declaredType, tables);
+            if (declaredKind === "reference_to") {
+              referenceHit = last;
+              if (rebind && last) {
+                if (
+                  constantHit === undefined &&
+                  isConstantSymbol(member) &&
+                  !input
+                ) {
+                  constantHit = {
+                    path: declaredPath,
+                    member,
+                    root: false,
+                  };
+                }
+              } else {
+                constantHit = undefined;
+              }
+            } else if (rebind && last && declaredKind === "ref_to") {
+              referenceHit = true;
+              if (
+                constantHit === undefined &&
+                isConstantSymbol(member) &&
+                !input
+              ) {
+                constantHit = {
+                  path: declaredPath,
+                  member,
+                  root: false,
+                };
+              }
+            } else if (
+              constantHit === undefined &&
+              isConstantSymbol(member) &&
+              !input
+            ) {
+              constantHit = {
+                path: declaredPath,
+                member,
+                root: false,
+              };
+            }
+            at = containerOf(declaredType);
+          }
+          return {
+            path: declaredPath,
+            end: at,
+            constant: constantHit,
+            ...(referenceHit ? { reference: true } : {}),
+          };
+        };
+        const staticDeclared = declaredOwner === undefined;
         const declaredWalk =
-          declaredOwner === undefined
-            ? undefined
-            : walkOn(
+          declaredOwner !== undefined
+            ? walkOn(
                 {
                   ...e,
                   name: "THIS",
@@ -2216,7 +2432,8 @@ function walkConstantPath(
                 declaredOwner,
                 // The pointee's members are read as the declared type's
                 { byType: true, ownInstance: returnsSelf },
-              );
+              )
+            : staticDeclaredWalk();
         /** The getter's own target walk, when it reaches the constant `name`. */
         const tracedHit = (
           name?: string,
@@ -2410,14 +2627,28 @@ function walkConstantPath(
             ? undefined
             : { ...constant, root: false };
         if (declaredWalk !== undefined) {
+          const written = `${path}.${step.name}${explicit ? "^" : ""}`;
           if (declaredWalk.constant === undefined) {
+            if (staticDeclared) {
+              const hit = tracedHit(undefined, true);
+              if (hit !== undefined) {
+                return {
+                  path: hit.path.replace(/^THIS\^/, path),
+                  end: hit.end,
+                  constant: hit.constant ?? receiverConstant,
+                  ...(hit.reference === true ? { reference: true } : {}),
+                };
+              }
+            }
             // The declared type has no such constant: the static view
             // decides, and the walk ends where the property value does
             return {
               path:
                 declaredWalk.reference === true
                   ? declaredWalk.path.replace(/^THIS\^/, path)
-                  : path,
+                  : staticDeclared
+                    ? `${written}${declaredWalk.path.replace(/^THIS\^/, "")}`
+                    : path,
               end: declaredWalk.end,
               constant: receiverConstant,
               ...(declaredWalk.reference === true ? { reference: true } : {}),
@@ -2433,7 +2664,6 @@ function walkConstantPath(
             };
           }
           // The name the write reaches is the property it read
-          const written = `${path}.${step.name}${explicit ? "^" : ""}`;
           const reached = declaredWalk.constant.path.replace(
             /^THIS\^/,
             written,
@@ -2485,15 +2715,63 @@ function walkConstantPath(
       }
       return false;
     };
+    const publicMember = (): boolean => {
+      if (member === undefined) return false;
+      const upper = step.name.toUpperCase();
+      let owner = tables.fbSymbolOfScope(container!);
+      for (let depth = 0; owner !== undefined && depth < 32; depth++) {
+        const block = owner.declaration.varBlocks.find(
+          (b) =>
+            b.access?.[0] === "PUBLIC" &&
+            b.declarations.some((d) =>
+              d.names.some((n) => n.toUpperCase() === upper),
+            ),
+        );
+        if (block !== undefined) return true;
+        owner = tables.lookupFunctionBlockBase(owner);
+      }
+      return false;
+    };
     const visible =
       (member?.kind === "variable" &&
-        (member.isInput || member.isOutput || member.isInOut)) ||
+        (member.isInput ||
+          member.isOutput ||
+          member.isInOut ||
+          publicMember())) ||
       (member?.kind === "constant" && member.isInput === true) ||
       publicConstant();
+    if (member === undefined) {
+      return { path, end: {}, constant };
+    }
+    const declaredEarly = (member.declaration as VarDeclaration | undefined)
+      ?.type;
+    const earlyKind =
+      declaredEarly === undefined
+        ? "none"
+        : referenceKindOf(declaredEarly, tables);
     if (
-      member === undefined ||
-      !(visible || reachable(container!) || context.byType === true)
+      rebind &&
+      last &&
+      (earlyKind === "reference_to" || earlyKind === "ref_to")
     ) {
+      const spelledEarly = spelledName(member, step.name);
+      path += `.${spelledEarly}`;
+      const inputEarly =
+        member.kind === "constant" &&
+        member.isInput === true &&
+        !ownInstance &&
+        tables.isFBScope(container!);
+      if (constant === undefined && isConstantSymbol(member) && !inputEarly) {
+        constant = { path, member, root: false };
+      }
+      return {
+        path,
+        end: containerOf(declaredEarly),
+        constant,
+        reference: true,
+      };
+    }
+    if (!(visible || reachable(container!) || context.byType === true)) {
       return { path, end: {}, constant };
     }
     const spelled = spelledName(member, step.name);
@@ -2517,10 +2795,12 @@ function walkConstantPath(
           );
     path += `.${spelled}`;
     const declared = (member.declaration as VarDeclaration | undefined)?.type;
+    const memberKind =
+      declared === undefined ? "none" : referenceKindOf(declared, tables);
     // A VAR_IN_OUT is bound to the caller's storage: it leaves the constant
     // as a REFERENCE TO member does, reaching what the call bound it to
     const inOut = member.kind === "variable" && member.isInOut === true;
-    if (declared?.referenceKind === "reference_to" || inOut) {
+    if (memberKind === "reference_to" || inOut) {
       reference = last;
       if (rebind && last) {
         if (constant === undefined && isConstantSymbol(member) && !input) {
@@ -2529,13 +2809,16 @@ function walkConstantPath(
       } else {
         constant = undefined;
       }
+    } else if (rebind && last && memberKind === "ref_to") {
+      reference = true;
+      if (constant === undefined && isConstantSymbol(member) && !input) {
+        constant = { path, member, root: false };
+      }
     } else if (constant === undefined && isConstantSymbol(member) && !input) {
       constant = { path, member, root: false };
     }
     viaPointer =
-      declared?.referenceKind === "pointer_to" ||
-      declared?.referenceKind === "reference_to" ||
-      inOut;
+      memberKind === "pointer_to" || memberKind === "reference_to" || inOut;
     walkedType = declared;
     at = containerOf(declared);
     ownInstance = false;

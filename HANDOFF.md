@@ -11,14 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 152 (#510), before it S21 item 151 (#509), item 150 (#508), item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 153 (#511), before it S21 item 152 (#510), item 151 (#509), item 150 (#508), item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
   1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is next.
   Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed in #502: nested `Array1D`
   `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from items
   121/126/127/131/142, and the `iec_any.hpp` bit comment. Independent review CLEAN; targeted runs of all 13 affected
@@ -26,7 +26,18 @@ This file is the summary; that file is the detail.
   The next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is next.**
+  - **Item 153 merged (#511): constant pointee and reference rebind gaps.** Property declared pointees now follow
+    aliases, further pointer levels, ARRAY and STRUCT containers through remaining steps even when the GET value is
+    untraced, preserving constant members through struct fields and subscripts; getter values resolve
+    `ADR`/`REF`/`REF_LINK`/`RefExpression` of accessor REFERENCE TO/REF_TO locals bound by `REF=`/initializers;
+    REF_TO/REFERENCE TO (including TYPE aliases and array elements) on constant roots, PUBLIC members, struct fields
+    and property pointees report `REF= cannot rebind ...`; PUBLIC members are followed by constant path walks.
+    Tests: 10 semantic in `tests/semantic/s21-item-153-constant-pointee-gaps.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-153-constant-pointee-gaps-e2e.test.ts`; one item 115 expectation updated (untraced
+    pointer-to-pointer struct getter local now resolves its declared constant member); reviewer CLEAN after fixes;
+    12 related suites / 194 tests pass; lint/typecheck/format/purity/build clean. Full coverage gate deferred until
+    all S21 follow-up items are complete.
   - **Item 152 merged (#510): getter return-value points-to.** Property GET pointer/reference values now follow
     global/member/struct-field/local/test-file initializers and assignments, nested properties, constant array elements
     and `REF=`; external pointers allow writes, `ADR`, calls and `REF=` through properties while internal, unknown and
@@ -366,16 +377,10 @@ This file is the summary; that file is the detail.
     for a call of a CONSTANT instance reached through a PUBLIC property from outside (`kc.PK^.m()`) and for a `REF=`
     that rebinds a constant reference behind one; a getter expansion that re-reads the same property ends. The write
     and `REF=` checks follow a PUBLIC property on a block outside the walk (`f.PK^.kf := 3`, `kh.PK^.rc REF= y`). A
-    getter value is treated as possibly inside the constant: without a points-to analysis a pointer it returns may point
-    at the constant, so a write, `ADR`, call or `REF=` through a property that actually returns an external pointer is
-    refused conservatively (the user chose this trade-off on 2026-12-16; a points-to analysis is a follow-up). The
-    same holds for a write, `ADR`, call or `REF=` through a property on a CONSTANT instance root (`gcb.RG^.v`,
-    `gcb.RG^.mm()`, `ADR(gb.PK^)`). Left: a
-    property whose declared pointee is an alias, a further pointer level, an ARRAY or a STRUCT is followed through the
-    GET's own value only (no declared-type answer when that value cannot be traced); a getter value that is an ADR of
-    an accessor reference local is not resolved (`t REF= s; PK := ADR(t)`) — narrow, pre-existing; a `REF=` that
-    rebinds a constant instance's `REF_TO` member (`gb.m REF= gi`) is not reported (constantReboundAt accepts only a
-    source REFERENCE TO), pre-existing; a call through a reference member behind a property (`gb.PK^.r.m()`) is
+    getter value is handled by the points-to analysis of item 152 (external pointers accepted; internal/unknown
+    refused), and item 153 follows declared pointees through aliases, further pointer levels, ARRAY and STRUCT types,
+    getter ADR of accessor REFERENCE TO locals, and constant REF_TO/REFERENCE TO rebinds. Left: a call through a
+    reference member behind a property (`gb.PK^.r.m()`) is
     refused conservatively (the generated C++ also lacks the reference deref there, `.M()` on
     `IEC_REFERENCE_TO`, so accepting it needs a codegen change first); a property returning a POINTER TO
     a library FB is not followed, nor is a direct `p^.lk` on a `POINTER TO LB` (a library FB has no scope to walk: the
@@ -657,10 +662,9 @@ TEST variables their type default and completes their lists. Its review found th
          their library base inputs base-first.
     152. **Done (#510).** **A points-to analysis for getter return values (follow-up of item 115).** Getter pointer
          values are now followed so external pointers allow writes, `ADR`, calls and `REF=`.
-    153. **Constant members behind properties: declared-pointee and getter gaps (follow-up of item 115).** A
-         property whose declared pointee is an alias, a further pointer level, ARRAY or STRUCT is followed through
-         the GET's value only; a getter value `t REF= s; PK := ADR(t)` is unresolved; a `gb.m REF= gi` rebinding a
-         constant instance's REF_TO member is not reported (`constantReboundAt` accepts only a source REFERENCE TO).
+    153. **Done (#511).** **Constant members behind properties: declared-pointee and getter gaps (follow-up of item
+         115).** Declared pointees now follow aliases, further pointer levels, ARRAY and STRUCT; getter reference
+         locals and constant REF_TO/REFERENCE TO rebinds are resolved.
     154. **Library blocks and interfaces in constant paths (follow-up of item 115).** A property returning a
          POINTER TO a library FB, a direct `p^.lk` on a POINTER TO LB (no scope to walk), and an interface property
          prototype through an interface variable are not followed (pre-existing).
