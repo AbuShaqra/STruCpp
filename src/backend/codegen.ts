@@ -12976,14 +12976,27 @@ export class CodeGenerator {
         expr.fieldAccess.some((f) => /^\d+$/.test(f)) ||
         expr.namedBitIndex === true)
     ) {
-      return nameUpper === "THIS"
-        ? this.renderAccessTail("(*this)", expr, nameUpper, this.currentFBName)
-        : this.renderAccessTail(
-            `static_cast<${this.currentFBExtends}&>(*this)`,
+      const rendered =
+        nameUpper === "THIS"
+          ? this.renderAccessTail(
+              "(*this)",
+              expr,
+              nameUpper,
+              this.currentFBName,
+            )
+          : this.renderAccessTail(
+              `static_cast<${this.currentFBExtends}&>(*this)`,
+              expr,
+              nameUpper,
+              this.currentFBExtends,
+            );
+      return !this.keepReferenceWrapper && this.accessEndsInReference(expr)
+        ? this.refTarget(
+            rendered,
+            [expr.name, ...expr.fieldAccess].join("."),
             expr,
-            nameUpper,
-            this.currentFBExtends,
-          );
+          )
+        : rendered;
     }
 
     // Handle THIS reference
@@ -14978,7 +14991,12 @@ export class CodeGenerator {
       root = { name: owner, referenceKind: "none" };
     }
     const type = resolveAccessType(root, expr, this.storeLookup);
-    return type?.referenceKind === "reference_to";
+    if (type === undefined) return false;
+    if (type.referenceKind === "reference_to") return true;
+    return (
+      (type.referenceKind ?? "none") === "none" &&
+      this.isReferenceToAliasName(type.name)
+    );
   }
 
   /** The declared type of a top-level or CONFIGURATION global of this name. */
@@ -15142,9 +15160,23 @@ export class CodeGenerator {
     owner: string | undefined,
     upper: string,
   ): ReferenceKind | undefined {
-    let current = owner?.toUpperCase();
+    let current = this.resolvedTypeName(owner)?.toUpperCase();
+    const seen = new Set<string>();
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
+      if (seen.has(owner)) return undefined;
+      seen.add(owner);
+      const fields = this.structFieldsOf(owner);
+      if (fields !== undefined) {
+        const decl = fields.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (decl === undefined) return undefined;
+        return decl.type.referenceKind === "reference_to" ||
+          this.isReferenceToAliasName(decl.type.name)
+          ? "reference_to"
+          : decl.type.referenceKind;
+      }
       const fb = this.ast?.functionBlocks.find(
         (f) => f.name.toUpperCase() === owner,
       );
@@ -15152,7 +15184,8 @@ export class CodeGenerator {
         const shape = this.libraryFBFieldTypeRefs.get(`${owner}.${upper}`);
         if (shape !== undefined) return shape.referenceKind;
         if (this.libraryFBFieldTypes.has(`${owner}.${upper}`)) return undefined;
-        current = this.libraryFBExtends.get(owner);
+        const base = this.libraryFBExtends.get(owner);
+        current = this.resolvedTypeName(base)?.toUpperCase();
         continue;
       }
       for (const block of fb.varBlocks) {
@@ -15166,7 +15199,7 @@ export class CodeGenerator {
             : decl.type.referenceKind;
         }
       }
-      current = fb.extends?.toUpperCase();
+      current = this.resolvedTypeName(fb.extends)?.toUpperCase();
     }
     return undefined;
   }
@@ -15433,10 +15466,19 @@ export class CodeGenerator {
     let bitOwner = currentType ?? this.bitRootType(baseNameUpper);
     // The written path, for a fault naming a REFERENCE TO member
     let path = baseNameUpper;
+    let pendingReference = false;
 
     for (let i = 0; i < chain.length; i++) {
       const step = chain[i]!;
       const isLast = i === chain.length - 1;
+      if (
+        pendingReference &&
+        step.kind !== "dereference" &&
+        site !== undefined
+      ) {
+        result = this.refTarget(result, path, site);
+        pendingReference = false;
+      }
 
       switch (step.kind) {
         case "field": {
@@ -15565,6 +15607,17 @@ export class CodeGenerator {
               if (element !== undefined) currentType = element;
             }
           }
+          pendingReference =
+            site !== undefined &&
+            this.accessEndsInReference({
+              kind: "VariableExpression",
+              sourceSpan: site.sourceSpan,
+              name: baseNameUpper,
+              subscripts: [],
+              fieldAccess: [],
+              isDereference: false,
+              accessChain: chain.slice(0, i + 1),
+            });
           break;
         }
         case "dereference": {
@@ -19888,7 +19941,9 @@ export class CodeGenerator {
     // FB declares a variable of that name.
     const field = fieldName.toUpperCase();
     const seen = new Set<string>();
-    let current: string | undefined = typeName.toUpperCase();
+    let current: string | undefined = (
+      this.resolvedTypeName(typeName) ?? typeName
+    ).toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const own = this.propertyNameMap.get(`${current}.${field}`);
@@ -19897,7 +19952,9 @@ export class CodeGenerator {
       const fb: CompilationUnit["functionBlocks"][number] | undefined =
         this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === owner);
       if (!fb && this.libraryFBExtends.has(owner)) {
-        current = this.libraryFBExtends.get(owner);
+        current = this.resolvedTypeName(
+          this.libraryFBExtends.get(owner),
+        )?.toUpperCase();
         continue;
       }
       if (
@@ -19910,7 +19967,7 @@ export class CodeGenerator {
       ) {
         return undefined;
       }
-      current = fb.extends?.toUpperCase();
+      current = this.resolvedTypeName(fb.extends)?.toUpperCase();
     }
     return undefined;
   }
@@ -20017,13 +20074,11 @@ export class CodeGenerator {
       if (!currentType) break;
       currentType = this.resolveMemberType(currentType, expr.fieldAccess[i]!);
     }
-    // `arr[i].P`, `s.a[2].P`: the owner through the subscripts
-    if (
-      nameUpper !== "THIS" &&
-      nameUpper !== "SUPER" &&
-      expr.accessChain?.some((st) => st.kind === "subscript") === true
-    ) {
-      const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain);
+    // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
+    const hasSubscript =
+      expr.accessChain?.some((st) => st.kind === "subscript") === true;
+    if (hasSubscript) {
+      const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain ?? []);
       currentType =
         trimmed === undefined
           ? undefined
@@ -20040,7 +20095,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS") {
+    if (nameUpper === "THIS" && !hasSubscript) {
       objectCode = "this->";
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -20054,7 +20109,11 @@ export class CodeGenerator {
             : member) + ".";
         ct = ft;
       }
-    } else if (nameUpper === "SUPER" && this.currentFBExtends) {
+    } else if (
+      nameUpper === "SUPER" &&
+      this.currentFBExtends &&
+      !hasSubscript
+    ) {
       objectCode = this.currentFBExtends + "::";
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
