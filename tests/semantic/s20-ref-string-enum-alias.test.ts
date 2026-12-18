@@ -107,10 +107,10 @@ describe.each(MODES)("S20 item 81 (%s)", (_mode, options) => {
     expect(errorsOf(body, options)).toEqual([message]);
   });
 
-  it("still refuses a CHAR or STRUCT alias as not supported yet", () => {
-    expect(errorsOf("rc REF= mc; rp REF= pa;", options)).toEqual([
-      "binding a REFERENCE TO CHAR to a variable of alias type 'MC' is not supported yet",
-      "binding a REFERENCE TO PT to a variable of alias type 'PA' is not supported yet",
-    ]);
+  it("binds a CHAR or STRUCT alias through iec_var_at, the struct as it is", () => {
+    const result = compileBody("rc REF= mc; rp REF= pa;", options);
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("RC.bind(strucpp::iec_var_at(MC_));");
+    expect(result.cppCode).toContain("RP.bind(PA_);");
   });
 });

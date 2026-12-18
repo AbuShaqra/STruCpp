@@ -800,15 +800,18 @@ function arrayAliasShape(
   ast: CompilationUnit,
 ): Pick<
   LibraryTypeEntry,
-  "arrayDimensions" | "elementTypeName" | "elementMaxLength"
+  | "arrayDimensions"
+  | "elementTypeName"
+  | "elementReferenceChain"
+  | "elementMaxLength"
 > {
-  if (
-    (def.elementType.referenceKind ?? "none") !== "none" ||
-    def.elementType.referenceChain !== undefined ||
-    def.elementType.arrayDimensions !== undefined
-  ) {
+  if (def.elementType.arrayDimensions !== undefined) {
     return {};
   }
+  const elementKind = def.elementType.referenceKind ?? "none";
+  const elementChain =
+    def.elementType.referenceChain ??
+    (elementKind !== "none" ? [elementKind] : undefined);
   const dims: Array<{ start: number; end: number }> = [];
   for (const d of def.dimensions) {
     if (d.isVariableLength || d.start === undefined || d.end === undefined) {
@@ -823,6 +826,9 @@ function arrayAliasShape(
   return {
     arrayDimensions: dims,
     elementTypeName: def.elementType.name,
+    ...(elementChain !== undefined
+      ? { elementReferenceChain: elementChain }
+      : {}),
     ...(maxLength !== undefined ? { elementMaxLength: maxLength } : {}),
   };
 }

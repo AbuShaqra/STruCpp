@@ -22724,7 +22724,9 @@ export class TypeChecker {
     if (
       target.chain.length === 1 &&
       this.aliasBase(target.base) === base &&
-      this.isEnumerationTypeName(base)
+      (this.isEnumerationTypeName(base) ||
+        this.isStructType(base) ||
+        this.isLibraryStructType(base))
     ) {
       return;
     }

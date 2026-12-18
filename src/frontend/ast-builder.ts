@@ -1131,6 +1131,14 @@ export class ASTBuilder {
         );
         return pointerType;
       }
+      const refToToken = getFirstToken(children.REF_TO);
+      if (refToToken) {
+        const refType = this.buildInlineArrayTypeReference(arrayNode);
+        refType.referenceKind = "ref_to";
+        refType.isReference = true;
+        refType.sourceSpan = spanStartingAt(refToToken, refType.sourceSpan);
+        return refType;
+      }
       return this.buildArrayDefinition(arrayNode);
     }
 
@@ -1806,10 +1814,13 @@ export class ASTBuilder {
       }
     }
 
-    // `REFERENCE TO ARRAY[...] OF T`: the array is what the reference refers to.
-    const referenceToken = getFirstToken(children.REFERENCE_TO);
+    // `REFERENCE TO ARRAY[...] OF T` / `REF_TO ARRAY[...] OF T`: the array is
+    // what the reference refers to.
+    const referenceToToken = getFirstToken(children.REFERENCE_TO);
+    const refToToken = getFirstToken(children.REF_TO);
+    const referenceToken = referenceToToken ?? refToToken;
     if (referenceToken) {
-      type.referenceKind = "reference_to";
+      type.referenceKind = referenceToToken ? "reference_to" : "ref_to";
       type.isReference = true;
       type.sourceSpan = spanStartingAt(referenceToken, type.sourceSpan);
     }
@@ -3222,9 +3233,11 @@ export class ASTBuilder {
     // `REF(F().a)`: built like a primary expression, for the type checker to refuse.
     const primaryNode = getFirstNode(children.callResultTarget);
     const thisNode = getFirstNode(children.thisAccess);
+    const superNode = getFirstNode(children.superAccess);
     const operand =
       (primaryNode ? this.buildPrimaryExpression(primaryNode) : undefined) ??
       (thisNode ? this.buildThisAccessExpression(thisNode) : undefined) ??
+      (superNode ? this.buildSuperAccessExpression(superNode) : undefined) ??
       (variableNode
         ? this.buildVariableExpression(variableNode)
         : this.createDummyVariable(node));

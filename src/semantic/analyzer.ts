@@ -7248,6 +7248,11 @@ export class SemanticAnalyzer {
       ) {
         message = `REFERENCE TO cannot be combined with other reference levels${where}`;
       }
+    } else if (
+      typeRef.referenceKind === "ref_to" &&
+      typeRef.name.toUpperCase().startsWith("__VLA_")
+    ) {
+      message = `REF_TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
     }
     if (message === undefined) return;
     this.addError(
