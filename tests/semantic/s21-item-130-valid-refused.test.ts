@@ -889,6 +889,55 @@ PROGRAM Main END_PROGRAM
     ]);
   });
 
+  it("classifies global pointer initializers from function and method returns", () => {
+    expect(
+      errorsOf(`FUNCTION FRT : REF_TO INT
+VAR x : INT; END_VAR
+FRT := REF(x);
+END_FUNCTION
+VAR_GLOBAL p : POINTER TO INT := FRT(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "5: POINTER TO initializers are not supported; assign 'p' in the body instead",
+    ]);
+    expect(
+      errorsOf(`FUNCTION_BLOCK FB
+METHOD M : REF_TO INT
+VAR x : INT; END_VAR
+M := REF(x);
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL f : FB; p : POINTER TO INT := f.M(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "7: POINTER TO initializers are not supported; assign 'p' in the body instead",
+    ]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION FPA : PA
+VAR a : ARRAY[0..1] OF INT; END_VAR
+FPA := ADR(a);
+END_FUNCTION
+VAR_GLOBAL p : PA := FPA(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+METHOD M : PA
+VAR a : ARRAY[0..1] OF INT; END_VAR
+M := ADR(a);
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL f : FB; p : PA := f.M(); END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([]);
+  });
+
   it("reports one diagnostic for a REF_TO ARRAY variable at a POINTER TO array input", () => {
     expect(
       errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE

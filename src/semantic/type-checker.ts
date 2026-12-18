@@ -14968,18 +14968,35 @@ export class TypeChecker {
           ) {
             bad = !this.isAddressArgument(value, scope);
           } else if (value.kind === "FunctionCallExpression") {
-            const method = value.functionName.includes(".")
-              ? this.dottedMethodAnywhere(value.functionName, scope)
-              : undefined;
-            const methodKind =
-              method?.returnType === undefined
-                ? undefined
-                : this.referenceShapeOfType(method.returnType)?.chain[0];
-            const pointerCall =
-              this.isAddressArgument(value, scope) ||
-              methodKind === "pointer_to" ||
-              methodKind === "ref_to";
-            bad = !pointerCall;
+            const shapeKindOf = (
+              ret: TypeReference | undefined,
+            ): string | undefined => {
+              if (ret === undefined) return undefined;
+              let shape = this.referenceShapeOfType(ret);
+              if (shape !== undefined && shape.chain.length === 0) {
+                shape = this.aliasExpandedShape(shape);
+              }
+              return shape?.chain[0];
+            };
+            let kind: string | undefined;
+            if (value.functionName.includes(".")) {
+              kind = shapeKindOf(
+                this.dottedMethodAnywhere(value.functionName, scope)
+                  ?.returnType,
+              );
+            } else if (
+              value.functionName.toUpperCase() === "ADR" &&
+              this.findUserFunction("ADR") === undefined
+            ) {
+              kind = "pointer_to";
+            } else {
+              kind = shapeKindOf(
+                this.findUserFunction(value.functionName)?.returnType ??
+                  this.symbolTables.lookupFunction(value.functionName)
+                    ?.declaration.returnType,
+              );
+            }
+            bad = kind !== "pointer_to";
           } else if (value.kind === "MethodCallExpression") {
             bad = false;
           }
