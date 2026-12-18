@@ -876,6 +876,17 @@ VAR_GLOBAL a : ARRAY[0..1] OF INT; p : PA := ADR(a); q : PA := 0; END_VAR
 PROGRAM Main END_PROGRAM
 `),
     ).toEqual([]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+VAR_GLOBAL x : INT; p : PA := x + 1; q : PA := -1; r : PA := INT_TO_DINT(x); s : POINTER TO INT := x + 1; END_VAR
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "2: POINTER TO initializers are not supported; assign 'p' in the body instead",
+      "2: POINTER TO initializers are not supported; assign 'q' in the body instead",
+      "2: POINTER TO initializers are not supported; assign 'r' in the body instead",
+      "2: POINTER TO initializers are not supported; assign 's' in the body instead",
+    ]);
   });
 
   it("reports one diagnostic for a REF_TO ARRAY variable at a POINTER TO array input", () => {
@@ -894,6 +905,17 @@ END_PROGRAM
 `),
     ).toEqual([
       "10: Cannot pass REF_TO ARRAY[0..1] OF INT to the POINTER TO input 'p': a POINTER TO takes ADR(...) or a pointer, not a REF_TO",
+    ]);
+    expect(
+      errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+TYPE RA : REF_TO ARRAY[0..1] OF INT; END_TYPE
+PROGRAM Main
+VAR a : ARRAY[0..1] OF INT; r : RA; p : PA := r; END_VAR
+r := REF(a);
+END_PROGRAM
+`),
+    ).toEqual([
+      "4: POINTER TO initializers are not supported; assign 'p' in the body instead",
     ]);
   });
 

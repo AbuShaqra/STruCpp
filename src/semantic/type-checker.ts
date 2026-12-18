@@ -3163,6 +3163,7 @@ export class TypeChecker {
       if (
         kind !== "ref_to" &&
         kind !== "reference_to" &&
+        kind !== "pointer_to" &&
         this.refuseRefToArrayValueUse(
           value,
           false,
@@ -14961,6 +14962,26 @@ export class TypeChecker {
               levels.length === 0 ||
               levels[0] === "ref_to" ||
               levels[0] === "reference_to";
+          } else if (
+            value.kind === "UnaryExpression" ||
+            value.kind === "BinaryExpression"
+          ) {
+            bad = !this.isAddressArgument(value, scope);
+          } else if (value.kind === "FunctionCallExpression") {
+            const method = value.functionName.includes(".")
+              ? this.dottedMethodAnywhere(value.functionName, scope)
+              : undefined;
+            const methodKind =
+              method?.returnType === undefined
+                ? undefined
+                : this.referenceShapeOfType(method.returnType)?.chain[0];
+            const pointerCall =
+              this.isAddressArgument(value, scope) ||
+              methodKind === "pointer_to" ||
+              methodKind === "ref_to";
+            bad = !pointerCall;
+          } else if (value.kind === "MethodCallExpression") {
+            bad = false;
           }
           if (bad) {
             this.addError(
