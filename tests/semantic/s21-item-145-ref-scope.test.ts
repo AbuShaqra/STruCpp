@@ -695,4 +695,74 @@ END_CONFIGURATION`;
     ).toBe(true);
     expect(r.cppCode).toContain("iec_ref_read(X,");
   });
+
+  it("resolves call-result receivers for interface and member method calls", () => {
+    const src = `INTERFACE I
+METHOD M : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS I
+METHOD M : DINT
+VAR_INPUT r : REFERENCE TO DINT; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(r);
+M := r;
+END_METHOD
+END_FUNCTION_BLOCK
+TYPE SF : STRUCT f : FB; END_STRUCT END_TYPE
+FUNCTION GetI : I
+VAR f : FB; END_VAR
+GetI := f;
+END_FUNCTION
+FUNCTION GetS : SF
+VAR s : SF; END_VAR
+GetS := s;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : DINT; END_VAR
+VAR n : DINT; END_VAR
+n := GetI().M(g) + GetS().f.M(g);
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : DINT; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, {
+      headerFileName: "generated.hpp",
+      features: ["+call_result_access"],
+    });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_read(R,");
+  });
+
+  it("keeps shared member suffix propagation through parentheses", () => {
+    const src = `TYPE TG : STRUCT x : DINT; END_STRUCT END_TYPE
+TYPE TS : STRUCT ri : REFERENCE TO TG; END_STRUCT END_TYPE
+FUNCTION FF : DINT
+VAR_INPUT s : TS; END_VAR
+VAR q : ULINT; END_VAR
+q := ADR(s.ri.x);
+FF := s.ri.x;
+END_FUNCTION
+PROGRAM Main
+VAR_EXTERNAL g : TG; END_VAR
+VAR h : TS; n : DINT; END_VAR
+h.ri REF= g;
+n := FF((h));
+END_PROGRAM
+CONFIGURATION Config0
+VAR_GLOBAL g : TG; END_VAR
+${TWO_TASKS}
+END_CONFIGURATION`;
+    const r = compile(src, { headerFileName: "generated.hpp" });
+    expect(r.errors).toEqual([]);
+    expect(
+      r.warnings.some((w) => /ADR of the reference 's\.[rR]i'/.test(w.message)),
+    ).toBe(true);
+    expect(r.cppCode).toContain("iec_ref_lock(S.RI,");
+  });
 });

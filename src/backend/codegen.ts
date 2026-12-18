@@ -7152,22 +7152,37 @@ export class CodeGenerator {
   ): void {
     if (!this.fbInitPlan) return;
     if (!astProg) return;
+    const savedExternals = this.programExternals;
+    const savedComposite = this.compositeExternals;
+    this.programExternals = new Set(
+      prog.varExternal.map((ext) => ext.name.toUpperCase()),
+    );
+    this.compositeExternals = new Set(
+      prog.varExternal
+        .filter((ext) => !isElementaryType(ext.typeName))
+        .map((ext) => ext.name.toUpperCase()),
+    );
     this.currentProgramName = prog.name;
     this.memberScope = prog.name;
     this.enterScope(astProg.varBlocks);
-    for (const block of astProg.varBlocks) {
-      if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
-      for (const decl of block.declarations) {
-        for (const name of decl.names) {
-          const member = this.mangleMemberIfNeeded(name, decl.type.name);
-          for (const line of this.fbInitInstanceLines(decl, member)) {
-            this.emit(`    ${line}`);
+    try {
+      for (const block of astProg.varBlocks) {
+        if (!INSTANCE_BLOCKS.has(block.blockType)) continue;
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            const member = this.mangleMemberIfNeeded(name, decl.type.name);
+            for (const line of this.fbInitInstanceLines(decl, member)) {
+              this.emit(`    ${line}`);
+            }
           }
         }
       }
+    } finally {
+      this.exitScope();
+      this.programExternals = savedExternals;
+      this.compositeExternals = savedComposite;
+      this.currentProgramName = undefined;
     }
-    this.exitScope();
-    this.currentProgramName = undefined;
   }
 
   /**
@@ -21682,6 +21697,17 @@ export class CodeGenerator {
     refCpp: string,
     target: string | undefined,
   ): string {
+    while (value?.kind === "ParenthesizedExpression") {
+      value = value.expression;
+    }
+    if (value?.kind === "RefExpression") {
+      return this.referenceInputArgument(
+        value.operand,
+        this.generateExpression(value.operand),
+        refCpp,
+        target,
+      );
+    }
     if (
       value?.kind === "VariableExpression" &&
       !value.isDereference &&

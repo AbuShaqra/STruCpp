@@ -19,10 +19,19 @@ VAR_OUTPUT o : DINT; END_VAR
 r := r + 3;
 o := r;
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK FBi
+VAR_OUTPUT seen : DINT; END_VAR
+METHOD FB_init : BOOL
+VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; r : REFERENCE TO DINT; END_VAR
+seen := r;
+FB_init := TRUE;
+END_METHOD
+END_FUNCTION_BLOCK
 PROGRAM Main
 VAR_EXTERNAL g : DINT; END_VAR
 VAR x : DINT := 4; rl : REFERENCE TO DINT;
   s : SR := (r := REF(g), x := 0); f : FB := (r := REF(g));
+  fi : FBi(r := REF(g));
   o : DINT; n : DINT; END_VAR
 rl REF= x;
 rl := rl + 1;
@@ -45,9 +54,9 @@ const MAIN = `#include "generated.hpp"
 strucpp::Configuration_CFG g_config;
 int main() {
     g_config.P.run();
-    std::printf("%d %d %d %d\\n", (int)g_config.P.X.get(),
+    std::printf("%d %d %d %d %d\\n", (int)g_config.P.X.get(),
                 (int)g_config.P.G->read().get(), (int)g_config.P.O.get(),
-                (int)g_config.P.N.get());
+                (int)g_config.P.N.get(), (int)g_config.P.FI.SEEN.get());
     return 0;
 }
 `;
@@ -60,7 +69,10 @@ describe.skipIf(!hasGpp)("S21 item 145: reference scope — g++ e2e", () => {
   afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
   it("runs local and shared references with nested REF initializers", () => {
-    const r = compile(SOURCE, { headerFileName: "generated.hpp" });
+    const r = compile(SOURCE, {
+      headerFileName: "generated.hpp",
+      features: ["+fb_init"],
+    });
     expect(r.errors).toEqual([]);
     const out = path.join(dir, "run");
     fs.mkdirSync(out, { recursive: true });
@@ -74,6 +86,6 @@ describe.skipIf(!hasGpp)("S21 item 145: reference scope — g++ e2e", () => {
         `"${path.join(out, "main.cpp")}" -o "${exe}" -pthread 2>&1`,
       { encoding: "utf-8" },
     );
-    expect(runProgram(exe, { timeout: 240000 }).trim()).toBe("5 20 20 45");
+    expect(runProgram(exe, { timeout: 240000 }).trim()).toBe("5 20 20 45 10");
   });
 });

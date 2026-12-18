@@ -644,6 +644,39 @@ function resolveSelfType(
   return undefined;
 }
 
+function methodReturnType(
+  ast: CompilationUnit,
+  receiver: ResolvedType | undefined,
+  methodName: string,
+  library?: SharedReferenceLibrary,
+): ResolvedType | undefined {
+  const type = unwrapAuto(receiver);
+  if (type?.kind === "fb") {
+    const found = findMethod(ast, type.name, methodName, library);
+    return found?.method.returnType === undefined
+      ? undefined
+      : resolveTypeRef(ast, found.method.returnType, new Set(), library);
+  }
+  if (type?.kind === "interface") {
+    const method = interfaceMethod(ast, type.name, methodName);
+    return method?.returnType === undefined
+      ? undefined
+      : resolveTypeRef(ast, method.returnType, new Set(), library);
+  }
+  if (type?.kind === "program") {
+    const program = ast.programs.find(
+      (p) => p.name.toUpperCase() === type.name,
+    );
+    const method = program?.methods.find(
+      (m) => m.name.toUpperCase() === methodName.toUpperCase(),
+    );
+    return method?.returnType === undefined
+      ? undefined
+      : resolveTypeRef(ast, method.returnType, new Set(), library);
+  }
+  return undefined;
+}
+
 function resolveExprType(
   ast: CompilationUnit,
   scopes: ReadonlyMap<string, ScopeState>,
@@ -651,6 +684,71 @@ function resolveExprType(
   expr: Expression,
   library?: SharedReferenceLibrary,
 ): ResolvedType | undefined {
+  if (expr.kind === "ParenthesizedExpression") {
+    return resolveExprType(ast, scopes, scopeKey, expr.expression, library);
+  }
+  if (expr.kind === "CallResultAccessExpression") {
+    let current = resolveExprType(ast, scopes, scopeKey, expr.call, library);
+    for (const step of expr.accessChain) {
+      if (current === undefined) return undefined;
+      if (step.kind === "field") {
+        current = memberType(ast, current, step.name.toUpperCase(), library);
+      } else if (step.kind === "subscript") {
+        current = subscribeType(current);
+      } else {
+        return undefined;
+      }
+    }
+    return current;
+  }
+  if (expr.kind === "FunctionCallExpression") {
+    const name = expr.functionName;
+    if (name.includes(".")) {
+      const dot = name.lastIndexOf(".");
+      const receiver = resolveDottedType(
+        ast,
+        scopes,
+        scopeKey,
+        name.slice(0, dot),
+        library,
+      );
+      return methodReturnType(ast, receiver, name.slice(dot + 1), library);
+    }
+    const upper = name.toUpperCase();
+    const fn = ast.functions.find((f) => f.name.toUpperCase() === upper);
+    if (fn !== undefined) {
+      return resolveTypeRef(ast, fn.returnType, new Set(), library);
+    }
+    const owner = scopes.get(scopeKey)?.owner;
+    if (owner?.fbName !== undefined) {
+      const found = findMethod(ast, owner.fbName, upper, library);
+      return found?.method.returnType === undefined
+        ? undefined
+        : resolveTypeRef(ast, found.method.returnType, new Set(), library);
+    }
+    if (owner?.programName !== undefined) {
+      const program = ast.programs.find(
+        (p) => p.name.toUpperCase() === owner.programName!.toUpperCase(),
+      );
+      const method = program?.methods.find(
+        (m) => m.name.toUpperCase() === upper,
+      );
+      return method?.returnType === undefined
+        ? undefined
+        : resolveTypeRef(ast, method.returnType, new Set(), library);
+    }
+    return undefined;
+  }
+  if (expr.kind === "MethodCallExpression") {
+    const receiver = resolveExprType(
+      ast,
+      scopes,
+      scopeKey,
+      expr.object,
+      library,
+    );
+    return methodReturnType(ast, receiver, expr.methodName, library);
+  }
   if (expr.kind !== "VariableExpression") return undefined;
   const v = expr;
   const upper = v.name.toUpperCase();
@@ -1513,13 +1611,16 @@ function propagateCallArguments(
       const isRef = target.inputRefs[index] ?? input.isRef;
       if (isRef && shared) addPath(scopes, target.scope, name, changed);
     }
-    if (value.kind !== "VariableExpression") continue;
-    const argPath = sharedReferencePath(value);
+    let base = value;
+    while (base.kind === "ParenthesizedExpression") {
+      base = base.expression;
+    }
+    if (base.kind !== "VariableExpression") continue;
+    const argPath = sharedReferencePath(base);
     if (argPath === undefined) continue;
     const root = argPath.split(".")[0]!;
     const selfFlag =
-      value.name.toUpperCase() === "THIS" ||
-      value.name.toUpperCase() === "SUPER";
+      base.name.toUpperCase() === "THIS" || base.name.toUpperCase() === "SUPER";
     const visible = visiblePathsForRoot(scopes, scopeKey, root, selfFlag);
     for (const suffix of memberSuffixes(visible, argPath)) {
       for (const target of info.targets) {
