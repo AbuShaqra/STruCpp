@@ -18980,12 +18980,24 @@ export class CodeGenerator {
       { expr: string; isOutput: boolean; value: Expression }
     >();
     const claimedSlots = new Set<string>();
+    const generateParamValue = (
+      arg: Argument,
+      param: Param | undefined,
+    ): string => {
+      if (param?.refInput === undefined || arg.isOutput) {
+        return this.generateExpression(arg.value);
+      }
+      const mark = this.codegenWarnings.length;
+      const generated = this.generateExpression(arg.value);
+      this.codegenWarnings.length = mark;
+      return generated;
+    };
     for (const arg of callArgs) {
       if (arg.name !== undefined) {
         const upperName = arg.name.toUpperCase();
         if (upperName === "EN" || upperName === "ENO") continue;
         const param = params.find((p) => p.name === upperName);
-        const generated = this.generateExpression(arg.value);
+        const generated = generateParamValue(arg, param);
         const adapted = this.generateCallArgumentForParam(
           arg.value,
           param?.type,
@@ -19044,7 +19056,7 @@ export class CodeGenerator {
     for (const arg of callArgs) {
       if (arg.name === undefined) {
         const param = positionalParams[positionalArgs.length];
-        const generated = this.generateExpression(arg.value);
+        const generated = generateParamValue(arg, param);
         positionalArgs.push(
           this.generateCallArgumentForParam(arg.value, param?.type, generated),
         );
@@ -22914,10 +22926,17 @@ export class CodeGenerator {
       cppType.startsWith("IEC_REFERENCE_TO<") ||
       this.isReferenceToAliasName(stTypeName);
     if (referenceTo && value.kind === "RefExpression") {
-      const operand = this.addressedOperand(value.operand, "REF", value);
       const shared = this.sharedRootOf(value.operand);
+      const sharedBinding =
+        shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<");
+      const operand = this.addressedOperand(
+        value.operand,
+        "REF",
+        value,
+        sharedBinding,
+      );
       // Into a shared global: the reference keeps that global's lock
-      return shared !== undefined && cppType.startsWith("IEC_REFERENCE_TO<")
+      return sharedBinding
         ? `strucpp::iec_shared_ref<${cppType}>(${operand}, ${shared})`
         : `${cppType}(${operand})`;
     }

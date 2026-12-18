@@ -197,6 +197,9 @@ END_CONFIGURATION`;
     expect(refs).toContain("rs");
     expect(refs).not.toContain("rl");
     expect(refs).toContain("r");
+    expect(race.some((m) => m.startsWith("REF of the shared global 'g'"))).toBe(
+      false,
+    );
   });
 
   it("follows VAR_IN_OUT reference inputs and program methods", () => {
@@ -634,9 +637,13 @@ END_CONFIGURATION`;
       features: ["+fb_init"],
     });
     expect(r.errors).toEqual([]);
-    expect(
-      r.warnings.some((w) => w.message.includes("ADR of the reference 'r'")),
-    ).toBe(true);
+    const race = r.warnings
+      .map((w) => w.message)
+      .filter((m) => m.includes("STRUCPP_THREADED"));
+    expect(race.some((m) => m.includes("ADR of the reference 'r'"))).toBe(true);
+    expect(race.some((m) => m.startsWith("REF of the shared global 'g'"))).toBe(
+      false,
+    );
     expect(r.cppCode).toContain("iec_ref_read(R,");
   });
 
