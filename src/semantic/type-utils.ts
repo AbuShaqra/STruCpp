@@ -675,6 +675,8 @@ export interface AccessLookup {
   field(typeName: string, fieldName: string): MemberDeclaration | undefined;
   /** The element type of a named ARRAY type. */
   arrayElement(typeName: string): AccessType | undefined;
+  /** The TypeReference a plain TYPE alias names, when aliases are followed. */
+  typeAlias?(typeName: string): AccessType | undefined;
 }
 
 function referenceLevels(type: AccessType): ReferenceKind[] {
@@ -743,24 +745,54 @@ export function resolveAccessType(
   let current: AccessType | undefined = base;
   for (const step of steps) {
     if (current === undefined) return undefined;
+    let cur: AccessType = current;
+    // A plain TYPE alias naming another type is followed first.
+    const seenAlias = new Set<string>();
+    for (let depth = 0; depth < 32; depth++) {
+      if (
+        (cur.referenceKind ?? "none") !== "none" ||
+        cur.arrayDimensions !== undefined
+      ) {
+        break;
+      }
+      const upper: string = cur.name.toUpperCase();
+      if (seenAlias.has(upper)) break;
+      const alias = lookup.typeAlias?.(cur.name);
+      if (alias === undefined) break;
+      seenAlias.add(upper);
+      cur = { ...alias };
+    }
     // A REFERENCE TO is used as its target.
-    if (
-      step.kind !== "dereference" &&
-      current.referenceKind === "reference_to"
-    ) {
-      current = dereferenced(current);
+    if (step.kind !== "dereference" && cur.referenceKind === "reference_to") {
+      cur = dereferenced(cur);
     }
     if (step.kind === "dereference") {
-      const outer = referenceLevels(current)[0];
+      const outer = referenceLevels(cur)[0];
       if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
-      current = dereferenced(current);
-    } else if (current.referenceKind !== "none") {
+      cur = dereferenced(cur);
+    } else if (cur.referenceKind === "pointer_to") {
+      // `p[i]`: pointer arithmetic reaches the pointer's target type.
+      if (step.kind !== "subscript") return undefined;
+      cur = dereferenced(cur);
+    } else if (cur.referenceKind !== "none") {
       return undefined;
     } else if (step.kind === "subscript") {
-      current = elementOf(current, lookup);
+      const upper: string = cur.name.toUpperCase();
+      if (upper === "STRING") {
+        cur = { name: "CHAR", referenceKind: "none" };
+      } else if (upper === "WSTRING") {
+        cur = { name: "WCHAR", referenceKind: "none" };
+      } else {
+        const element = elementOf(cur, lookup);
+        if (element === undefined) return undefined;
+        cur = element;
+      }
     } else {
-      current = lookup.field(current.name, step.name)?.type;
+      const field = lookup.field(cur.name, step.name);
+      if (field === undefined) return undefined;
+      cur = field.type;
     }
+    current = cur;
   }
   return current;
 }
@@ -808,6 +840,13 @@ export function astAccessLookup(ast: CompilationUnit): AccessLookup {
     field: (typeName, fieldName) =>
       resolveFieldDeclaration(typeName, fieldName, ast),
     arrayElement: (typeName) => resolveArrayElementAccessType(typeName, ast),
+    typeAlias: (typeName) => {
+      const upper = typeName.toUpperCase();
+      const def = ast.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      return def?.kind === "TypeReference" ? def : undefined;
+    },
   };
 }
 
