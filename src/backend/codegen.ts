@@ -19888,7 +19888,9 @@ export class CodeGenerator {
     // FB declares a variable of that name.
     const field = fieldName.toUpperCase();
     const seen = new Set<string>();
-    let current: string | undefined = typeName.toUpperCase();
+    let current: string | undefined = (
+      this.resolvedTypeName(typeName) ?? typeName
+    ).toUpperCase();
     while (current !== undefined && !seen.has(current)) {
       seen.add(current);
       const own = this.propertyNameMap.get(`${current}.${field}`);
