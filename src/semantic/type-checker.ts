@@ -11134,12 +11134,14 @@ export class TypeChecker {
     const isInterface = this.ast.interfaces.some(
       (i) => i.name.toUpperCase() === upper,
     );
+    const libraryFb = this.symbolTables.lookupFunctionBlock(upper);
+    const isLibraryFb = libraryFb?.libraryName !== undefined;
     const isPlainValue =
       owner.referenceKind !== "none" ||
       owner.arrayDimensions !== undefined ||
       ELEMENTARY_TYPES[upper] !== undefined ||
       this.ast.types.some((t) => t.name.toUpperCase() === upper);
-    if ((!isFb && !isInterface) || isPlainValue) {
+    if ((!isFb && !isInterface && !isLibraryFb) || isPlainValue) {
       if (isPlainValue) {
         error(
           `Cannot call method '${expr.methodName}' on '${object.text}': it is not a function block instance`,
@@ -11157,7 +11159,16 @@ export class TypeChecker {
       );
       return undefined;
     }
-    if (found === undefined || found === "action") return undefined;
+    if (found === undefined) {
+      this.checkLibraryChainMethodAccess(
+        upper,
+        expr.methodName,
+        expr.sourceSpan,
+        error,
+      );
+      return undefined;
+    }
+    if (found === "action") return undefined;
     this.checkChainMethodAccess(found, expr.sourceSpan, error);
 
     const params = found.varBlocks
@@ -11218,6 +11229,68 @@ export class TypeChecker {
           : `Cannot call PROTECTED method '${method.name}' of '${declaring.name}' from '${this.currentFBName ?? "PROGRAM"}'.`,
       span,
     );
+  }
+
+  /**
+   * A PRIVATE or PROTECTED method of a library block on the chain of
+   * `typeName`, reached through a member chain: refused as the source block's
+   * own method is (`checkChainMethodAccess`).
+   */
+  private checkLibraryChainMethodAccess(
+    typeName: string,
+    methodName: string,
+    span: SourceSpan,
+    error: (message: string, span: SourceSpan) => void,
+  ): void {
+    const methodUpper = methodName.toUpperCase();
+    const seenNames = new Set<string>();
+    const seenLibraries = new Set<FunctionBlockSymbol>();
+    let current: string | undefined = typeName.toUpperCase();
+    let librarySymbol: FunctionBlockSymbol | undefined;
+    for (;;) {
+      if (librarySymbol !== undefined) {
+        if (seenLibraries.has(librarySymbol)) return;
+        seenLibraries.add(librarySymbol);
+        if (librarySymbol.libraryName === undefined) return;
+        const library = librarySymbol;
+        const method = library
+          .libraryMethods?.()
+          ?.find((m) => m.name.toUpperCase() === methodUpper);
+        if (method !== undefined) {
+          if (method.visibility === "PUBLIC") return;
+          const owner = library.name;
+          const ownerUpper = owner.toUpperCase();
+          if (this.currentFBName?.toUpperCase() === ownerUpper) return;
+          // A derived block may call it on itself, not on another instance
+          const derived =
+            this.currentFBName !== undefined &&
+            this.fbLineage(this.currentFBName).has(ownerUpper);
+          error(
+            method.visibility === "PRIVATE"
+              ? `Cannot call PRIVATE method '${method.name}' of '${owner}' from outside '${owner}'.`
+              : derived
+                ? `Cannot call PROTECTED method '${method.name}' of '${owner}' on another instance from '${this.currentFBName!}'; a derived block calls it on itself only`
+                : `Cannot call PROTECTED method '${method.name}' of '${owner}' from '${this.currentFBName ?? "PROGRAM"}'.`,
+            span,
+          );
+          return;
+        }
+        librarySymbol = this.symbolTables.lookupFunctionBlockBase(library);
+        continue;
+      }
+      if (current === undefined || seenNames.has(current)) return;
+      seenNames.add(current);
+      const name: string = current;
+      const local: FunctionBlockDeclaration | undefined =
+        this.ast?.functionBlocks.find((f) => f.name.toUpperCase() === name);
+      if (local !== undefined) {
+        current = local.extends?.toUpperCase();
+        continue;
+      }
+      const sym = this.symbolTables.lookupFunctionBlock(current);
+      if (sym?.libraryName === undefined) return;
+      librarySymbol = sym;
+    }
   }
 
   /**
