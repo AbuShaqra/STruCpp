@@ -440,6 +440,8 @@ interface ShadowConflict {
   name: string;
   library: string;
   needer: string;
+  /** The sources read a value of the library enumeration `name` directly. */
+  directEnum?: true;
 }
 
 /**
@@ -562,14 +564,17 @@ function shakeLibraryChunks(
   // A bare read of a library enumeration's value needs the chunk declaring
   // that enumeration, so the value can be qualified (`EA::LA`). Names the
   // sources declare take precedence over a library enumerator.
-  const enumOwners = new Map<string, Array<{ typeName: string }>>();
+  const enumOwners = new Map<
+    string,
+    Array<{ typeName: string; library: string }>
+  >();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
       if (t.kind !== "enum") continue;
       for (const m of t.members ?? []) {
         const key = m.name.toUpperCase();
         const owners = enumOwners.get(key) ?? [];
-        owners.push({ typeName: t.name });
+        owners.push({ typeName: t.name, library: archive.manifest.name });
         enumOwners.set(key, owners);
       }
     }
@@ -639,6 +644,7 @@ function shakeLibraryChunks(
           if (resolved?.typeKind === "enum") {
             // Its enumeration's C++ declaration is needed to qualify the value
             typeNames.add((resolved as EnumType).name.toUpperCase());
+            bareEnumMembers.add(ve.name.toUpperCase());
           } else if (
             resolved === undefined &&
             !localVars.has(ve.name.toUpperCase())
@@ -716,7 +722,16 @@ function shakeLibraryChunks(
     if (sourceNames.has(member)) continue;
     for (const owner of enumOwners.get(member) ?? []) {
       const typeName = owner.typeName.toUpperCase();
-      if (!shadowed.has(typeName)) typeNames.add(typeName);
+      if (shadowed.has(typeName)) {
+        conflicts.push({
+          name: typeName,
+          library: owner.library,
+          needer: "",
+          directEnum: true,
+        });
+      } else {
+        typeNames.add(typeName);
+      }
     }
   }
   for (const name of typeNames) {
@@ -1122,9 +1137,12 @@ function libraryShadowErrorsOnly(
     const needer = defaultOwner(archives, c.needer);
     errors.push({
       message:
-        `'${c.name}' is declared here and also by library '${c.library}', ` +
-        `where '${needer}', which this program uses, depends on it. ` +
-        `Rename the declaration.`,
+        c.directEnum === true
+          ? `'${c.name}' is declared here and also by library '${c.library}', ` +
+            `whose enumeration this program uses. Rename the declaration.`
+          : `'${c.name}' is declared here and also by library '${c.library}', ` +
+            `where '${needer}', which this program uses, depends on it. ` +
+            `Rename the declaration.`,
       line: decl?.startLine ?? 0,
       column: decl?.startCol ?? 0,
       severity: "error",
