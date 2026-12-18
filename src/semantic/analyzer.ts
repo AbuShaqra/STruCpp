@@ -10228,13 +10228,21 @@ export class SemanticAnalyzer {
         sourceAst,
       );
       this.checkTestStatementOperands(tc.body, testScope, sourceAst);
-      this.errors.push(...testAnyInputErrors(tc.body, testScope, sourceAst));
+      this.errors.push(
+        ...testAnyInputErrors(
+          tc.body,
+          testScope,
+          sourceAst,
+          this.testAnyWrapper(testScope, sourceAst),
+        ),
+      );
     }
     this.errors.push(
       ...testAnyInputErrors(
         [...(testFile.setup?.body ?? []), ...(testFile.teardown?.body ?? [])],
         setupScope,
         sourceAst,
+        this.testAnyWrapper(setupScope, sourceAst),
       ),
     );
     this.checkTestStatementOperands(
@@ -10502,6 +10510,34 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /** A wrapper that classifies and wraps test-file ANY values in `scope`. */
+  private testAnyWrapper(
+    scope: Scope,
+    sourceAst: CompilationUnit | undefined,
+  ): (
+    value: Expression,
+    constraint: string,
+    input: string,
+    callee: string,
+  ) => { value: Expression; errors: CompileError[] } {
+    const checker = new TypeChecker(
+      this.symbolTables,
+      this.stdRegistry,
+      false,
+      this.features,
+    );
+    return (value, constraint, input, callee) =>
+      checker.lowerTestAnyArgument(
+        value,
+        constraint,
+        input,
+        callee,
+        scope,
+        sourceAst,
+        this.errors,
+      );
   }
 
   /**

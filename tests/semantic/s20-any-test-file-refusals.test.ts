@@ -124,42 +124,39 @@ const errorsOf = (body: string, libraries: StlibArchive[] = []): string[] => {
   ).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
 };
 
-const refused = (input: string): string =>
-  `Passing a value to the generic (ANY) input '${input}' is not supported in a test file yet`;
-
 describe("S20 item 95 review 4: ANY inputs in a test file", () => {
   it.each([
-    ["a local FB, by name", "f(v := i);", "3:8", "v"],
-    ["a local FB, by position", "f(i, 2);", "3:3", "v"],
-    ["an FB reached through members", "m.f(v := m.i);", "3:10", "v"],
-    ["a METHOD", "z := f.M(i);", "3:10", "a"],
-    ["a METHOD of a variable named as its type", "z := h.M(i);", "3:10", "v"],
-    ["a METHOD in an ASSERT", "ASSERT_EQ(h.M(i), 2);", "3:15", "v"],
-    ["a METHOD reached through members", "z := m.f.M(a := i);", "3:17", "a"],
-    ["a METHOD of an INTERFACE", "z := itf.M(i);", "3:12", "a"],
-    ["a FUNCTION", "z := FN(i);", "3:9", "v"],
-    ["a store into an FB's input", "f.v := i;", "3:1", "v"],
-    ["a store reached through members", "m.f.v := i;", "3:1", "v"],
-    ["an FB with an output first, by position", "f2(i);", "3:4", "v"],
-    ["an FB in a STRUCT field", "sf.fb(v := i);", "3:12", "v"],
-    ["a store into an FB in a STRUCT field", "sf.fb.v := i;", "3:1", "v"],
-    ["an FB in a member's STRUCT field", "m.sf.fb(v := i);", "3:14", "v"],
-    ["a METHOD of an extended INTERFACE", "z := i2.M(i);", "3:11", "a"],
-    ["an FB in a STRUCT's ARRAY field", "sf.fbs[1](v := i);", "3:16", "v"],
-    ["a store into it", "sf.fbs[2].v := i;", "3:1", "v"],
-    ["an FB in a STRUCT reached by an alias", "sa.fb(v := i);", "3:12", "v"],
-    ["a store into it", "sa.fb.v := i;", "3:1", "v"],
-    ["an FB reached by an alias", "fl(v := i);", "3:9", "v"],
-  ])("refuses a value for %s with one message", (_what, body, at, input) => {
-    expect(errorsOf(body, [library()])).toEqual([`${at} ${refused(input)}`]);
+    ["a local FB, by name", "f(v := i);"],
+    ["a local FB, by position", "f(i, 2);"],
+    ["an FB reached through members", "m.f(v := m.i);"],
+    ["a METHOD", "z := f.M(i);"],
+    ["a METHOD of a variable named as its type", "z := h.M(i);"],
+    ["a METHOD in an ASSERT", "ASSERT_EQ(h.M(i), 2);"],
+    ["a METHOD reached through members", "z := m.f.M(a := i);"],
+    ["a METHOD of an INTERFACE", "z := itf.M(i);"],
+    ["a FUNCTION", "z := FN(i);"],
+    ["a store into an FB's input", "f.v := i;"],
+    ["a store reached through members", "m.f.v := i;"],
+    ["an FB with an output first, by position", "f2(i);"],
+    ["an FB in a STRUCT field", "sf.fb(v := i);"],
+    ["a store into an FB in a STRUCT field", "sf.fb.v := i;"],
+    ["an FB in a member's STRUCT field", "m.sf.fb(v := i);"],
+    ["a METHOD of an extended INTERFACE", "z := i2.M(i);"],
+    ["an FB in a STRUCT's ARRAY field", "sf.fbs[1](v := i);"],
+    ["a store into it", "sf.fbs[2].v := i;"],
+    ["an FB in a STRUCT reached by an alias", "sa.fb(v := i);"],
+    ["a store into it", "sa.fb.v := i;"],
+    ["an FB reached by an alias", "fl(v := i);"],
+  ])("accepts a value for %s", (_what, body) => {
+    expect(errorsOf(body, [library()])).toEqual([]);
   });
 
   it.each([
-    ["a library FUNCTION, by position", "z := LF(i);", "3:9", "v"],
-    ["a library FUNCTION, by name", "z := LF(v := i);", "3:14", "v"],
-    ["a library FB", "lf(v := i);", "3:9", "v"],
-  ])("refuses a value for %s", (_what, body, at, input) => {
-    expect(errorsOf(body, [library()])).toEqual([`${at} ${refused(input)}`]);
+    ["a library FUNCTION, by position", "z := LF(i);"],
+    ["a library FUNCTION, by name", "z := LF(v := i);"],
+    ["a library FB", "lf(v := i);"],
+  ])("accepts a value for %s", (_what, body) => {
+    expect(errorsOf(body, [library()])).toEqual([]);
   });
 
   it.each([
@@ -184,9 +181,9 @@ describe("S20 item 95 review 4: ANY inputs in a test file", () => {
       "Cannot assign STRING to INT",
     ],
     [
-      "a STRING beside a refused ANY value",
+      "a STRING beside an accepted ANY value",
       "f(v := i, n := 'abc');",
-      `${refused("v")}|Cannot assign STRING to INT`,
+      "Cannot assign STRING to INT",
     ],
   ])(
     "still checks the other arguments of a call to an FB with an ANY input: %s",

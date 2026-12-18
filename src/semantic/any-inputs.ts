@@ -5,9 +5,9 @@
  * `VAR_INPUT v : ANY_NUM;` (TwinCAT, CODESYS). The callee receives a
  * descriptor, `__SYSTEM.AnyType`:
  *
- *   typeclass : __SYSTEM.TYPE_CLASS   (the argument's type)
  *   pvalue    : POINTER TO BYTE       (its address)
  *   diSize    : DINT                  (its size, as SIZEOF gives it)
+ *   typeclass : __SYSTEM.TYPE_CLASS   (the argument's type)
  *
  * Before semantic analysis each such input is retyped to the STRUCT
  * `__SYSTEM_ANYTYPE` (its generic name kept in `anyConstraint`), and every
@@ -119,6 +119,10 @@ export const TYPE_CLASS_MEMBERS: ReadonlyArray<readonly [string, number]> = [
   ["TYPE_UXINT", 39],
   ["TYPE_XWORD", 40],
   ["TYPE_XINT", 41],
+  ["TYPE_XSTRING", 42],
+  ["TYPE_VARLENARRAY", 43],
+  ["TYPE_ANYSTRING", 44],
+  ["TYPE_VECTOR", 45],
   ["TYPE_LDATE", 46],
   ["TYPE_LDATEANDTIME", 47],
   ["TYPE_LTIMEOFDAY", 48],
@@ -131,7 +135,8 @@ const ELEMENTARY_TYPE_CLASS: Readonly<Record<string, string>> = {
   WORD: "TYPE_WORD",
   DWORD: "TYPE_DWORD",
   LWORD: "TYPE_LWORD",
-  __XWORD: "TYPE_XWORD",
+  __XWORD: "TYPE_LWORD",
+  PVOID: "TYPE_LWORD",
   SINT: "TYPE_SINT",
   INT: "TYPE_INT",
   DINT: "TYPE_DINT",
@@ -213,9 +218,9 @@ function systemTypesSource(): string {
   return [
     `TYPE ${TYPE_CLASS_NAME} : DWORD (${members}); END_TYPE`,
     `TYPE ${ANY_TYPE_NAME} : STRUCT`,
-    `  typeclass : ${TYPE_CLASS_NAME};`,
     "  pvalue : POINTER TO BYTE;",
     "  diSize : DINT;",
+    `  typeclass : ${TYPE_CLASS_NAME};`,
     "END_STRUCT END_TYPE",
   ].join("\n");
 }

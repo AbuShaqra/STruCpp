@@ -1017,6 +1017,8 @@ export interface AnyArgument {
   typeClass?: string;
   /** Set by the type checker: the value is itself a descriptor, passed on as it is. */
   forward?: true;
+  /** Set by the type checker: how codegen builds the descriptor (bit, BIT member, ARRAY[*] view, REF_TO). */
+  descriptor?: "bit" | "bitMember" | "arrayView" | "refTo";
 }
 
 /** Built-in operators beyond IEC 61131-3, each enabled by a dialect feature. */
