@@ -6759,6 +6759,18 @@ export class SemanticAnalyzer {
           getAncestors,
         );
       }
+      for (const property of fb.properties) {
+        for (const body of [property.getter, property.setter]) {
+          if (body === undefined) continue;
+          this.walkStatementsForAccessViolations(
+            body,
+            varTypeMap,
+            methodVisibility,
+            fb.name.toUpperCase(),
+            getAncestors,
+          );
+        }
+      }
     }
   }
 
@@ -6772,63 +6784,39 @@ export class SemanticAnalyzer {
     callerFB: string | null, // uppercase name of the FB we're inside, or null
     getAncestors: (fbName: string) => Set<string>,
   ): void {
-    for (const stmt of stmts) {
-      // Check method calls in FunctionCallStatement
-      if (stmt.kind === "FunctionCallStatement") {
-        const fcStmt = stmt as unknown as {
-          call: {
-            kind: string;
-            functionName?: string;
-            object?: Expression;
-            methodName?: string;
-            arguments: Array<{ value: Expression }>;
-            sourceSpan: { startLine: number; startCol: number; file?: string };
-          };
-        };
-        // m.Method() → functionName = "m.Method"; a bare M() in an FB
-        if (
-          fcStmt.call.kind === "FunctionCallExpression" &&
-          fcStmt.call.functionName !== undefined
-        ) {
-          this.checkDottedFunctionCallAccess(
-            fcStmt.call.functionName,
-            fcStmt.call.sourceSpan,
-            varTypeMap,
-            methodVisibility,
-            callerFB,
-            getAncestors,
-          );
-        }
-        // Handle MethodCallExpression: chained calls
-        if (fcStmt.call.kind === "MethodCallExpression") {
-          this.checkMethodCallAccess(
-            fcStmt.call as {
-              object: Expression;
-              methodName: string;
-              sourceSpan: {
-                startLine: number;
-                startCol: number;
-                file?: string;
-              };
-            },
-            varTypeMap,
-            methodVisibility,
-            callerFB,
-            getAncestors,
-          );
-        }
-      }
-
-      // Check assignment RHS for method calls
-      if (stmt.kind === "AssignmentStatement") {
-        const value = (stmt as { value: Expression }).value;
+    const walk = (expression: Expression | undefined): void => {
+      if (expression !== undefined) {
         this.walkExpressionForAccessViolations(
-          value,
+          expression,
           varTypeMap,
           methodVisibility,
           callerFB,
           getAncestors,
         );
+      }
+    };
+    for (const stmt of stmts) {
+      if (stmt.kind === "FunctionCallStatement") {
+        walk(stmt.call);
+      } else if (stmt.kind === "AssignmentStatement") {
+        walk(stmt.target);
+        walk(stmt.value);
+      } else if (stmt.kind === "RefAssignStatement") {
+        walk(stmt.target);
+        walk(stmt.source);
+      } else if (stmt.kind === "DeleteStatement") {
+        walk(stmt.pointer);
+      } else if (stmt.kind === "AdvanceTimeStatement") {
+        walk(stmt.duration);
+      } else if (stmt.kind === "AssertCall") {
+        for (const arg of stmt.args) walk(arg);
+      } else if (stmt.kind === "CaseStatement") {
+        for (const element of stmt.cases) {
+          for (const label of element.labels) {
+            walk(label.start);
+            walk(label.end);
+          }
+        }
       }
 
       // Recurse into control flow
@@ -6853,44 +6841,87 @@ export class SemanticAnalyzer {
     getAncestors: (fbName: string) => Set<string>,
   ): void {
     const stack: Expression[] = [root];
+    const seen = new Set<Expression>();
+    const push = (expression: Expression | undefined): void => {
+      if (expression !== undefined && !seen.has(expression)) {
+        seen.add(expression);
+        stack.push(expression);
+      }
+    };
     while (stack.length > 0) {
       const expr = stack.pop()!;
-      if (expr.kind === "MethodCallExpression") {
-        this.checkMethodCallAccess(
-          expr as {
-            object: Expression;
-            methodName: string;
-            sourceSpan: { startLine: number; startCol: number; file?: string };
-          },
-          varTypeMap,
-          methodVisibility,
-          callerFB,
-          getAncestors,
-        );
-        for (let i = expr.arguments.length - 1; i >= 0; i--) {
-          stack.push(expr.arguments[i]!.value);
-        }
-      } else if (expr.kind === "FunctionCallExpression") {
-        const call = expr;
-        if (call.instance === undefined) {
-          this.checkDottedFunctionCallAccess(
-            call.functionName,
-            call.sourceSpan,
+      switch (expr.kind) {
+        case "MethodCallExpression":
+          this.checkMethodCallAccess(
+            expr,
             varTypeMap,
             methodVisibility,
             callerFB,
             getAncestors,
           );
-        }
-        for (let i = call.arguments.length - 1; i >= 0; i--) {
-          stack.push(call.arguments[i]!.value);
-        }
-      } else if (expr.kind === "BinaryExpression") {
-        stack.push(expr.right, expr.left);
-      } else if (expr.kind === "UnaryExpression") {
-        stack.push(expr.operand);
-      } else if (expr.kind === "ParenthesizedExpression") {
-        stack.push(expr.expression);
+          for (let i = expr.arguments.length - 1; i >= 0; i--) {
+            push(expr.arguments[i]!.value);
+          }
+          push(expr.object);
+          break;
+        case "FunctionCallExpression":
+          if (expr.instance === undefined) {
+            this.checkDottedFunctionCallAccess(
+              expr.functionName,
+              expr.sourceSpan,
+              varTypeMap,
+              methodVisibility,
+              callerFB,
+              getAncestors,
+            );
+          }
+          for (let i = expr.arguments.length - 1; i >= 0; i--) {
+            push(expr.arguments[i]!.value);
+          }
+          push(expr.instance);
+          break;
+        case "VariableExpression":
+          for (const index of expr.subscripts) push(index);
+          for (const step of expr.accessChain ?? []) {
+            if (step.kind === "subscript") {
+              for (const index of step.indices) push(index);
+            }
+          }
+          break;
+        case "BinaryExpression":
+          push(expr.left);
+          push(expr.right);
+          break;
+        case "UnaryExpression":
+          push(expr.operand);
+          break;
+        case "ParenthesizedExpression":
+          push(expr.expression);
+          break;
+        case "RefExpression":
+        case "DrefExpression":
+          push(expr.operand);
+          break;
+        case "NewExpression":
+          push(expr.arraySize);
+          break;
+        case "ArrayLiteralExpression":
+          for (const element of expr.elements) push(element);
+          push(expr.fillRest);
+          break;
+        case "StructInitializerExpression":
+          for (const element of expr.elements) push(element.value);
+          break;
+        case "CallResultAccessExpression":
+          push(expr.call);
+          for (const step of expr.accessChain) {
+            if (step.kind === "subscript") {
+              for (const index of step.indices) push(index);
+            }
+          }
+          break;
+        default:
+          break;
       }
     }
   }
