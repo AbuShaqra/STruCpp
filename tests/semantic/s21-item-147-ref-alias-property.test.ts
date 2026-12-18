@@ -150,4 +150,50 @@ END_PROGRAM`,
     expect(r.cppCode).toContain(".set_P(8)");
     expect(r.cppCode).toContain(".get_P()");
   });
+
+  it("writes THIS and SUPER array element alias reference properties", () => {
+    const r = compile(
+      `FUNCTION_BLOCK FBX
+VAR n : DINT; END_VAR
+PROPERTY P : DINT
+GET
+P := n;
+END_GET
+SET
+n := P;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+TYPE FBXX : FBX; END_TYPE
+TYPE RFB : REFERENCE TO FBXX; END_TYPE
+TYPE ARRF : ARRAY[0..1] OF RFB; END_TYPE
+FUNCTION_BLOCK Base
+VAR arr : ARRF; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Holder EXTENDS Base
+VAR target : FBX; out : DINT; END_VAR
+METHOD M : DINT
+arr[0] REF= target;
+THIS.arr[0].P := 6;
+SUPER.arr[0].P := 7;
+out := THIS.arr[0].P + SUPER.arr[0].P;
+M := out;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR h : Holder; n : DINT; END_VAR
+h();
+n := h.M();
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    expect(r.cppCode).toContain("iec_ref(strucpp::iec_at((*this).ARR,");
+    expect(r.cppCode).toContain(".set_P(6)");
+    expect(r.cppCode).toContain(
+      "iec_ref(strucpp::iec_at(static_cast<BASE&>(*this).ARR,",
+    );
+    expect(r.cppCode).toContain(".set_P(7)");
+    expect(r.cppCode).not.toMatch(/get_P\(\)\s*=/);
+  });
 });

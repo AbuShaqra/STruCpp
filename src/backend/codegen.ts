@@ -12976,14 +12976,27 @@ export class CodeGenerator {
         expr.fieldAccess.some((f) => /^\d+$/.test(f)) ||
         expr.namedBitIndex === true)
     ) {
-      return nameUpper === "THIS"
-        ? this.renderAccessTail("(*this)", expr, nameUpper, this.currentFBName)
-        : this.renderAccessTail(
-            `static_cast<${this.currentFBExtends}&>(*this)`,
+      const rendered =
+        nameUpper === "THIS"
+          ? this.renderAccessTail(
+              "(*this)",
+              expr,
+              nameUpper,
+              this.currentFBName,
+            )
+          : this.renderAccessTail(
+              `static_cast<${this.currentFBExtends}&>(*this)`,
+              expr,
+              nameUpper,
+              this.currentFBExtends,
+            );
+      return !this.keepReferenceWrapper && this.accessEndsInReference(expr)
+        ? this.refTarget(
+            rendered,
+            [expr.name, ...expr.fieldAccess].join("."),
             expr,
-            nameUpper,
-            this.currentFBExtends,
-          );
+          )
+        : rendered;
     }
 
     // Handle THIS reference
@@ -20061,13 +20074,11 @@ export class CodeGenerator {
       if (!currentType) break;
       currentType = this.resolveMemberType(currentType, expr.fieldAccess[i]!);
     }
-    // `arr[i].P`, `s.a[2].P`: the owner through the subscripts
-    if (
-      nameUpper !== "THIS" &&
-      nameUpper !== "SUPER" &&
-      expr.accessChain?.some((st) => st.kind === "subscript") === true
-    ) {
-      const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain);
+    // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
+    const hasSubscript =
+      expr.accessChain?.some((st) => st.kind === "subscript") === true;
+    if (hasSubscript) {
+      const trimmed = this.trimLastFieldFromAccessChain(expr.accessChain ?? []);
       currentType =
         trimmed === undefined
           ? undefined
@@ -20084,7 +20095,7 @@ export class CodeGenerator {
 
     // Build the object code (everything except the last field)
     let objectCode: string;
-    if (nameUpper === "THIS") {
+    if (nameUpper === "THIS" && !hasSubscript) {
       objectCode = "this->";
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
@@ -20098,7 +20109,11 @@ export class CodeGenerator {
             : member) + ".";
         ct = ft;
       }
-    } else if (nameUpper === "SUPER" && this.currentFBExtends) {
+    } else if (
+      nameUpper === "SUPER" &&
+      this.currentFBExtends &&
+      !hasSubscript
+    ) {
       objectCode = this.currentFBExtends + "::";
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {

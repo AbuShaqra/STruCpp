@@ -75,6 +75,40 @@ hout := h.M();
 END_PROGRAM
 `;
 
+const ARRAY_SOURCE = `FUNCTION_BLOCK FBX
+VAR n : DINT; END_VAR
+PROPERTY P : DINT
+GET
+P := n;
+END_GET
+SET
+n := P;
+END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+TYPE FBXX : FBX; END_TYPE
+TYPE RFB : REFERENCE TO FBXX; END_TYPE
+TYPE ARRF : ARRAY[0..1] OF RFB; END_TYPE
+FUNCTION_BLOCK Base
+VAR arr : ARRF; END_VAR
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Holder EXTENDS Base
+VAR target : FBX; out : DINT; END_VAR
+METHOD M : DINT
+arr[0] REF= target;
+THIS.arr[0].P := 6;
+SUPER.arr[0].P := 7;
+out := THIS.arr[0].P + SUPER.arr[0].P;
+M := out;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR h : Holder; n : DINT; END_VAR
+h();
+n := h.M();
+END_PROGRAM
+`;
+
 describe.skipIf(!hasGpp)(
   "S21 item 147: alias reference property — g++ e2e",
   () => {
@@ -107,6 +141,27 @@ int main() {
 `,
       });
       expect(stdout).toBe("10 25 7 32 15 7 14 5");
+    });
+
+    it("runs THIS and SUPER array element reference properties", () => {
+      const r = compile(ARRAY_SOURCE, { headerFileName: "generated.hpp" });
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        testName: "alias_ref_property_array",
+        mainCode: `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.N.get() << std::endl;
+    return 0;
+}
+`,
+      });
+      expect(stdout).toBe("14");
     });
   },
 );
