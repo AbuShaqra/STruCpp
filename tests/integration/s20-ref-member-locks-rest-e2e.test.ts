@@ -252,7 +252,7 @@ END_FUNCTION_BLOCK
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).toContain(
-      "this->R = strucpp::iec_add<DINT_t>({this->R, 1});",
+      'strucpp::iec_ref(this->R, "r", strucpp::iec_site{"FBX", 3}) = strucpp::iec_add<DINT_t>({strucpp::iec_ref(this->R, "r", strucpp::iec_site{"FBX", 3}), 1});',
     );
   });
 

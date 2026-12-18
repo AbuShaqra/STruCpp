@@ -324,11 +324,16 @@ PROGRAM Main VAR x : INT; END_VAR x := pg; END_PROGRAM`;
     const message = (g: string): string =>
       `The initial value of global '${g}' reads 'LG' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`;
     const r = compile(src, { libraries: [L1], features: ["+fb_init"] });
-    expect(r.errors.map((e) => e.message)).toEqual(
-      ["pg", "ps", "pa", "px", "cg", "rg"].map(message),
-    );
-    // Without the feature no FB_init runs: nothing is read before it
-    expect(compile(src, { libraries: [L1] }).errors).toEqual([]);
+    const structDefault =
+      "The default of STRUCT field 'ST.a' must be a constant expression: 'LG' is a global variable, not a constant";
+    expect(r.errors.map((e) => e.message)).toEqual([
+      structDefault,
+      ...["pg", "ps", "pa", "px", "cg", "rg"].map(message),
+    ]);
+    // Without the feature no FB_init runs: only the STRUCT default is refused
+    expect(
+      compile(src, { libraries: [L1] }).errors.map((e) => e.message),
+    ).toEqual([structDefault]);
   });
 
   it("refuses only a real read of a library global before its FB_init", () => {
@@ -389,7 +394,7 @@ METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_W VAR_OUTPUT v : INT := lg.q; END_VAR END_FUNCTION_BLOCK
 FUNCTION_BLOCK FB_PTR VAR p : POINTER TO FB_W; r : REFERENCE TO FB_W; a : ARRAY[0..1] OF POINTER TO FB_W; END_VAR END_FUNCTION_BLOCK
-TYPE ST_A : STRUCT v : INT := lg.q; END_STRUCT; END_TYPE`,
+TYPE ST_A : STRUCT w : FB_W; END_STRUCT; END_TYPE`,
     );
     const lb = fbInitLibrary(
       "LQ",
@@ -451,7 +456,8 @@ VAR_GLOBAL g : POINTER TO PW; END_VAR`,
 FUNCTION_BLOCK FB_Q7 VAR_OUTPUT q : INT; END_VAR
 METHOD FB_init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR q := 500; END_METHOD
 END_FUNCTION_BLOCK
-TYPE ST_A : STRUCT v : INT := lg.q; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB_W VAR_OUTPUT v : INT := lg.q; END_VAR END_FUNCTION_BLOCK
+TYPE ST_A : STRUCT w : FB_W; END_STRUCT; END_TYPE
 TYPE LAS : ST_A; END_TYPE
 TYPE LPA : POINTER TO ST_A; END_TYPE
 FUNCTION_BLOCK FB_LAS VAR p : LAS; END_VAR END_FUNCTION_BLOCK`,
@@ -468,7 +474,10 @@ FUNCTION_BLOCK FB_LAS VAR p : LAS; END_VAR END_FUNCTION_BLOCK`,
       LAS: ["LG"],
       LPA: undefined,
     });
-    expect(la.manifest.functionBlocks[1]?.fbInitReads).toEqual(["LG"]);
+    expect(
+      la.manifest.functionBlocks.find((fb) => fb.name === "FB_LAS")
+        ?.fbInitReads,
+    ).toEqual(["LG"]);
     expect(typeReads(lb)).toEqual({ ST_BE: ["LG"] });
     const errors = (src: string): string[] =>
       compile(`${src}\nPROGRAM Main VAR x : INT; END_VAR x := 1; END_PROGRAM`, {

@@ -587,15 +587,15 @@ describe('Error Handling Tests', () => {
     it('locks element access on an array-of-scalar and array-of-struct global', () => {
       const source = `
         TYPE Item : STRUCT v : INT; END_STRUCT END_TYPE
-        TYPE Bag : STRUCT nums : ARRAY[1..4] OF INT; items : ARRAY[1..3] OF Item; END_STRUCT END_TYPE
+        TYPE BagT : STRUCT nums : ARRAY[1..4] OF INT; items : ARRAY[1..3] OF Item; END_STRUCT END_TYPE
         PROGRAM Main
-          VAR_EXTERNAL bag : Bag; END_VAR
+          VAR_EXTERNAL bag : BagT; END_VAR
           VAR i : INT; v : INT; END_VAR
           bag.nums[i] := v;
           v := bag.items[i].v;
         END_PROGRAM
         CONFIGURATION Config0
-          VAR_GLOBAL bag : Bag; END_VAR
+          VAR_GLOBAL bag : BagT; END_VAR
           RESOURCE Res0 ON PLC
             TASK t(INTERVAL := T#20ms, PRIORITY := 1);
             PROGRAM p WITH t : Main;

@@ -37,14 +37,14 @@ FUNCTION F : UDINT
 F := SIZEOF(ST_Status);
 END_FUNCTION
 PROGRAM Main
-VAR n, nv, m, k, a, l, fn, i1, i2, ab, cy, sn, st : UDINT; x : ULINT; s : ST_Status; d : FB_D; sd : ST_S; END_VAR
+VAR n, nv, m, k, a, l, fn, i1, i2, ab, cy, sn, st : UDINT; x : ULINT; s : ST_Status; d : FB_D; sd : ST_S; T_Y : INT; END_VAR
 d(); i1 := d.r1; i2 := d.r2; ab := SIZEOF(FB_Abs); cy := SIZEOF(T_Y); sn := sd.n; st := sd.t;
 n := SIZEOF(ST_Status); nv := SIZEOF(s); m := SIZEOF(INT); k := SIZEOF(MYI); a := SIZEOF(AR);
 l := SIZEOF(LREAL); fn := F();
 ${xsizeof ? "x := XSIZEOF(ST_Status);" : "x := 4;"}
 END_PROGRAM
 CONFIGURATION C
-VAR_GLOBAL T_Y : INT; END_VAR
+VAR_GLOBAL g_y : INT; END_VAR
 RESOURCE R ON PLC
 TASK t(INTERVAL := T#10ms, PRIORITY := 1);
 PROGRAM inst WITH t : Main;
