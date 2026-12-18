@@ -192,7 +192,9 @@ blocks, its types, its global variables and, through an enumeration's name, the 
 `NS.G.M()` on a global function block, the base of `FUNCTION_BLOCK FB_B EXTENDS NS.FB_A`, each interface
 of `IMPLEMENTS NS.I_A, I_B` and each base of `INTERFACE I_C EXTENDS NS.I_A`. A
 qualified name is the library's declaration of that name: it is checked and generated as the bare name
-is, which stays valid as well. The namespace is compared in any letter case.
+is, which stays valid as well. The namespace is compared in any letter case. A `--test` file's SETUP and TEST
+VAR blocks and the SETUP, TEST and TEARDOWN bodies lower the same qualified names under the run's feature;
+without it each is refused with the feature message.
 
 A qualified call names the library's FUNCTION. Qualifying a standard function's name works where the
 library's FUNCTION has a C++ name of its own (manifest `cppName`, given when its declaration could not
@@ -331,10 +333,10 @@ profile that extends `iec-3`, a generic input of a FUNCTION, FUNCTION_BLOCK or M
 ([Generic inputs](#generic-inputs)). A library FUNCTION_BLOCK's or METHOD's is called there too.
 
 **Arrays of arrays.** An inline ARRAY as an array's element type (`ARRAY[0..2] OF ARRAY[0..1] OF INT`,
-TwinCAT and CODESYS) is an error under `--dialect iec-3`, where an element type is a type name, once per
-declaration at its first inline element: `ARRAY[0..1] OF INT as the element type of an ARRAY is not IEC
-61131-3 Ed. 3: an element type is a type name; declare it as a TYPE`. With no dialect flag and under a
-profile that extends `iec-3` it is accepted, as an ARRAY OF a named ARRAY type ([IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)).
+TwinCAT and CODESYS, a `--test` file's VAR blocks included) is an error under `--dialect iec-3`, where an
+element type is a type name, once per declaration at its first inline element: `ARRAY[0..1] OF INT as the
+element type of an ARRAY is not IEC 61131-3 Ed. 3: an element type is a type name; declare it as a TYPE`.
+With no dialect flag and under a profile that extends `iec-3` it is accepted, as an ARRAY OF a named ARRAY type ([IEC_COMPLIANCE.md](IEC_COMPLIANCE.md)).
 A named inner ARRAY type is accepted everywhere.
 
 **Addresses and argument types.** Under `--dialect iec-3`, and under `--strict` in any dialect, a few stores

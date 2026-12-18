@@ -1595,6 +1595,7 @@ function runPipeline(
   let projectModel: import("./project-model.js").ProjectModel | undefined;
   let symbolTables: SymbolTables | undefined;
   const allArchives: StlibArchive[] = [];
+  let namespaceLibraries: StlibArchive[] = [];
   /** Library declarations renamed past another library's of their name. */
   const clashRenames: ClashRenames = new Map();
 
@@ -1957,6 +1958,7 @@ function runPipeline(
       ),
     );
     // First: a qualified library name is its bare name for every pass after.
+    namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const namespaceErrors = lowerLibraryNamespaces(
       ast,
       mergedOptions.libraries ?? [],
@@ -2357,6 +2359,10 @@ function runPipeline(
           // Ignore duplicate
         }
       }
+    }
+    if (tables !== undefined) {
+      tables.resolvedLibraries =
+        namespaceLibraries.length > 0 ? namespaceLibraries : allArchives;
     }
     return tables;
   };

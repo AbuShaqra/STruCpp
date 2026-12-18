@@ -21,7 +21,7 @@ This file is the summary; that file is the detail.
   failed only on old enum-to-base expectations superseded by item 157's default-flavour relaxation. Those tests are
   updated in the test-only PR (#485): the 8 files (181 tests) pass; the full gate has not been rerun since
   (user 2026-12-18: run it after item 142 is merged).
-  Item 131 is merged (#497); item 132 is next.
+  Item 131 is merged (#497); item 132 is in review; item 133 is next.
   Known pre-existing failures on `development` (found in a semantic+backend run at `60a32b25`, not fixed by item
   127): `tests/backend/codegen-structure-initialization.test.ts` one test expects the older
   `typename Array1D<...>::element_type` output changed by item 126; `tests/semantic/s20-library-fb-init.test.ts`
@@ -30,7 +30,7 @@ This file is the summary; that file is the detail.
   `silent-wrong-values-e2e.test.ts`. These need test updates.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is in review; item 133 is next.**
   - **Item 130 merged (#496): valid references and REF_TO ARRAY forms accepted.** `REFERENCE TO` CHAR/WCHAR/STRUCT
     binds a variable of an alias of it (CHAR/WCHAR added to `REFERABLE_ALIAS_BASES`; local/union/library/empty/opaque
     STRUCT aliases via `isAliasCompositeBase`). Parser accepts `REF(SUPER^.x)`/`REF(SUPER.x)` (refused for method-call
@@ -369,6 +369,25 @@ This file is the summary; that file is the detail.
     every tree too; a mixed named-then-positional FB call (`fa(x := 1, gv)`) binds the positional to the first parameter
     again, leaving a VAR_IN_OUT unbound (runtime null-reference fault, no diagnostic), and positional arguments to a local FB
     extending a library FB ignore the base's parameters (the checker binds them base first, `fbPositionalParams` does not).
+  - **Item 132 (in review): test-file declarations and names.** A `--test` file's ARRAY bounds and STRING lengths
+    resolve in its SETUP/TEST scopes and the source globals (`test-file-bounds.ts`, called from `analyzeTestFile`
+    and `generateTestMain`; source AST or symbol-table globals, supplied and library constants); `ARRAY[0..N]`,
+    constant expressions and `STRING(N)` build. `lowerTestInlineArrayElements` lowers an array of arrays in SETUP
+    and TEST VAR blocks to `testFile.inlineTypes` (no longer refused; `iec-3` refuses with the source-style
+    message) with its bounds resolved against source/test constants. `lowerTestFileLibraryNamespaces` lowers
+    `NS.X` qualified calls, types (also inside hoisted inline types), globals, FBs and enum values in test files under `library_namespaces`
+    (feature-off reports the feature once per use and lowers known names so no follow-ups follow); compile keeps
+    the pre-clash-rename archives on `SymbolTables.resolvedLibraries` for it. `generateTestMain` runs both passes
+    when called without analysis, and gives test inline types the source enums in codegen; ambiguous-name
+    warnings skip lowered namespace references. Tests: 13 semantic in
+    `tests/semantic/s21-item-132-test-file-declarations.test.ts`, 2 g++ e2e in
+    `tests/integration/s21-item-132-test-file-declarations-e2e.test.ts`; updated `tests/semantic/s20-array-of-arrays.test.ts`;
+    docs `DIALECTS.md`/`IEC_COMPLIANCE.md`. Two review rounds found 6 issues (qualified names inside hoisted inline
+    array types, duplicated SETUP namespace errors, cascading errors on refused qualified calls, TEARDOWN wording,
+    reference-feature checks on lowered library types, a corrupted docs reflow), all fixed; related 12 suites
+    218 tests pass; lint/typecheck/format/build clean.
+    Left: a test file that alone triggers a clash rename (the source program never names the renamed library
+    declaration) still reports it undeclared; source compile does not know the test file then.
   - **Item 131 merged (#497): ANY inputs accept every writable variable TwinCAT accepts.** `ANY` accepts STRUCT,
     UNION, ARRAY, enum, FB, interface, pointer, REFERENCE TO/REF_TO, subrange, alias, BIT (`w.3` and a STRUCT BIT
     member), `VAR_IN_OUT`, `ARRAY[*]` views and `THIS^`; `ANY_INT`/`ANY_NUM` (and so `ANY_MAGNITUDE`) take enums,
@@ -1155,7 +1174,7 @@ TEST variables their type default and completes their lists. Its review found th
     `tests/integration/s20-array-bound-scope-e2e.test.ts` (2). Full run 770 files, 10,931 passed, 1 skipped, the two
     box-only g++ traps only. Left (all predate it): `ARRAY[0..N - M]` with constants past 2^53 is computed in doubles
     (subranges are exact, item 89); `STRING(EB)` of an enumeration member and of an undeclared name fails g++; a
-    library base's `VAR_INPUT CONSTANT` counts as a variable; a named bound in a `--test` file's VAR block fails g++;
+    library base's `VAR_INPUT CONSTANT` counts as a variable; a named bound in a `--test` file's VAR block failed g++ (fixed in item 132);
     `TYPE P : POINTER TO ARRAY[..] OF NS.T` keeps only `NS`; a `-D` constant STRING length is not compared with a
     literal one; `localInteger` takes exponential time on long constant chains. Wording: an enumeration value naming a
     valueless library constant says only "is not a constant", and a POINTER TO ARRAY external's mismatch omits
@@ -1370,8 +1389,8 @@ TEST variables their type default and completes their lists. Its review found th
     `s16-library-features.test.ts` (two libraries' constant `N`: the bare-name checks run with the feature on, plus
     the new error without it).
     Left: a manifest keeps names upper-cased, so a library built `--no-source` is named upper-cased in the
-    messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file does not
-    lower `NS.X`, so with namespaces on a test reaches only the kept declaration by its bare name.
+    messages; `--compile-lib` does not add the bundled `libs/` (a mock pack needs `-L libs/`); a test file did not
+    lower `NS.X` (fixed in item 132), so with namespaces on a test reached only the kept declaration by its bare name.
   - **Item 92 merged (#432, `4be11a7`):** two libraries declaring one
     FUNCTION, FUNCTION_BLOCK or TYPE name, each needed (`LA.FB_X` beside `LB.FB_X`; `LA.F_X(1)` beside `LB.G_B(1)`
     calling LB's own `F_X`), was refused ("a name two libraries declare cannot be qualified" / "they cannot share
@@ -1408,7 +1427,8 @@ TEST variables their type default and completes their lists. Its review found th
     distinct values per library, in-process and `.stlib` files, a user FB `EXTENDS LB.FB_X`, a member's FB_init); three tests that
     expected the refusal now build (`library-duplicate-names.test.ts`, `s20-library-duplicate-e2e.test.ts`,
     `library-namespaces-e2e.test.ts`). A third review found the fixes hold; its e2e found that a program never runs a library block's members' FB_init (`fb-init.ts:503`, predates this; toolkit follow-up item 97). Left: an unqualified `X` declared by two libraries is the first `-L` path's, and now warns
-    (item 98, below); a library compile using a non-first library's `X`; a test file still does not lower `NS.X`; globals
+    (item 98, below); a library compile using a non-first library's `X`; a test file still did not lower `NS.X`
+    (fixed in item 132); globals
     and interfaces as above; a user declaration named like `X__NS` is not checked; the C++ member test is lexical
     (a member reached without `.`/`->`/`T::` on its line, other than inherited, is not seen); a refusal from
     the lowering names `NS.X` upper-cased (as every lowering message does).
@@ -1446,7 +1466,7 @@ TEST variables their type default and completes their lists. Its review found th
     (upper-cased for a `--no-source` archive); the walk is syntactic, so a use the semantic pass resolves another
     way is not seen (a library enumeration value used unqualified, `GREEN`, is not a declared name); a
     `VAR_EXTERNAL` of a library global is refused on its own ("has no matching VAR_GLOBAL declaration", predates
-    this). Found, predates this (also on `93fca9c`): a `--test` file does not lower `NS.X` (`lib_a.F_S(1)` there
+    this). Found, predates this (also on `93fca9c`; fixed in item 132): a `--test` file did not lower `NS.X` (`lib_a.F_S(1)` there
     is "Undeclared variable 'lib_a'"); a program calling LC's bare `G_S` beside `EXTENDS LD.FB_Q_d`, whose
     input is named `G_S`, is refused ("Library 'lib_d' has a member named 'G_S', like the 'G_S' of library
     'lib_d' that is renamed beside another library's: not supported") though LD's `G_S` is never used. Trap: the shared machine's disk filled up (~1350 leftover `/tmp/strucpp-*` dirs of ~47 MB from test
@@ -1876,7 +1896,7 @@ TEST variables their type default and completes their lists. Its review found th
     inputs, no feature id): accepted with no flag, `--strict` and a profile extending iec-3; iec-3 errors once per
     declaration. Refused in every mode: an element `ARRAY[*]` (a named `TYPE T : ARRAY[*]` element lowers to `IEC_INT`
     and fails g++ on `development`), and an array of arrays declared in a `--test` file VAR block (its type scope
-    types hoisted non-enum TYPEs as opaque elementary). Pre-existing named-path bugs fixed on the way (all failed
+    types hoisted non-enum TYPEs as opaque elementary; item 132 lowered these). Pre-existing named-path bugs fixed on the way (all failed
     g++ before): a STRUCT field `ARRAY OF T` with T declared later was emitted before T (`getTypesInDependencyOrder`);
     `fbs[i][j](…)` emitted `FBS(3)` (`getFBInvocationType`); a whole store of arrays whose element arrays differ is
     an error ("…; the element arrays differ"), and in-out/output binding accepts two element-array TYPEs of one shape
