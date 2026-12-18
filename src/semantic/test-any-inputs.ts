@@ -316,6 +316,14 @@ export function testAnyInputErrors(
     ) {
       return;
     }
+    const claimed = new Set(
+      args.flatMap((a) => {
+        if (a.name === undefined) return [];
+        const name = a.name.toUpperCase();
+        return name === "EN" || name === "ENO" ? [] : [name];
+      }),
+    );
+    const free = inputs.filter((i) => !claimed.has(upper(i.name)));
     let position = 0;
     for (const arg of args) {
       const argName = arg.name?.toUpperCase();
@@ -323,7 +331,7 @@ export function testAnyInputErrors(
       const input =
         argName !== undefined
           ? inputs.find((i) => upper(i.name) === argName)
-          : inputs[position];
+          : free[position];
       if (argName === undefined) position++;
       if (arg.isOutput || input === undefined) continue;
       if (input.generic) {

@@ -11,14 +11,14 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-18)
 
-- **`development`:** last code change S21 item 150 (#508), before it S21 item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 151 (#509), before it S21 item 150 (#508), item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
   1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is next.
   Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed in #502: nested `Array1D`
   `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from items
   121/126/127/131/142, and the `iec_any.hpp` bit comment. Independent review CLEAN; targeted runs of all 13 affected
@@ -26,7 +26,16 @@ This file is the summary; that file is the detail.
   The next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is next.**
+  - **Item 151 merged (#509): FB positional arguments skip named claims.** FB invocations, `callWrittenArgs`,
+    test-file ANY wrapping, string-literal length checks, FOR alteration checks, pointer-flow in-out analysis and
+    program-call constant/arity checks now fill the unclaimed slots in declaration order; named output captures claim
+    their slots where callee parameters include outputs. Local FBs extending a library FB include the library base's
+    inputs/in-outs base-first, so `b(1)` reports an inherited ANY input instead of omitting it. Tests: 14 semantic in
+    `tests/semantic/s21-item-151-fb-positional-claim.test.ts`, 1 g++ e2e in
+    `tests/integration/s21-item-151-fb-positional-claim-e2e.test.ts`; reviewer CLEAN after fixes; 20 related suites /
+    369 tests and 9 final suites / 212 tests pass; lint/typecheck/format/purity/build clean. Full coverage gate
+    deferred until all S21 follow-up items are complete.
   - **Item 150 merged (#508): named assignments to VAR_OUTPUTs refused.** `F(o := 5)`, `b(o := 5)`,
     `b.M(o := 5)`, interface and library calls, inherited library outputs, program instances/array elements/members and
     TEST/SETUP/TEARDOWN method receivers now report `'o' is a VAR_OUTPUT: capture it with '=>'` (direct PROGRAM body
@@ -632,10 +641,9 @@ TEST variables their type default and completes their lists. Its review found th
          `f.M(q := TRUE, s)` is bound by name in codegen while the checker still uses the positional index.
     150. **Done (#508).** **A store into a VAR_OUTPUT is accepted (follow-up of item 110).** `o := 5` on a VAR_OUTPUT
          passed analysis and emitted invalid C++; named `:=` bindings to VAR_OUTPUTs are now refused.
-    151. **FB positional arguments ignore a named argument's claim (follow-up of item 110).** An FB invocation's
-         positional arguments use the raw positional index and do not skip a slot a named argument claimed
-         (`codegen.ts:19040`, checker `fbPositionalParameters`): `b(a := 1, x)` assigns `a` twice and leaves an ANY
-         input unbound; `b(1)` silently omits the ANY input.
+    151. **Done (#509).** **FB positional arguments ignore a named argument's claim (follow-up of item 110).** An FB
+         invocation's positional arguments now skip named-claimed slots in codegen and checker, and local FBs include
+         their library base inputs base-first.
     152. **A points-to analysis for getter return values (follow-up of item 115).** Item 115 treats a getter value as
          possibly inside the constant, so writes, `ADR`, calls and `REF=` through a property returning an external
          pointer are refused conservatively (user decision 2026-12-16); add points-to to accept those.
