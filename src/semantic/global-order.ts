@@ -19,7 +19,9 @@ import type {
   ASTNode,
   CompilationUnit,
   ConfigurationDeclaration,
+  Expression,
   FunctionCallExpression,
+  MethodCallExpression,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -97,12 +99,21 @@ function namedGlobals(
       node.kind === "FunctionCallExpression"
         ? (node as FunctionCallExpression).functionName.split(".")
         : [];
+    let methodObject: Expression | undefined;
+    if (node.kind === "MethodCallExpression") {
+      methodObject = (node as MethodCallExpression).object;
+      while (methodObject.kind === "ParenthesizedExpression") {
+        methodObject = methodObject.expression;
+      }
+    }
     const name =
       node.kind === "VariableExpression"
         ? (node as VariableExpression).name
         : callee.length > 1
           ? callee[0]!
-          : undefined;
+          : methodObject?.kind === "VariableExpression"
+            ? methodObject.name
+            : undefined;
     if (name === undefined) return;
     // A name settled as an enumerator names no global
     if (

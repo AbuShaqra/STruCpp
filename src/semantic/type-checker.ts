@@ -15714,7 +15714,11 @@ export class TypeChecker {
               value.literalType !== "NULL" &&
               !(value.literalType === "INT" && isUntypedZero(value));
           } else if (value.kind === "VariableExpression") {
-            const valueType = this.accessedStorageType(value, scope);
+            const valueType = this.accessedStorageType(
+              value,
+              scope,
+              this.memberOrPropertyLookup,
+            );
             const levels =
               valueType === undefined
                 ? []
@@ -16509,6 +16513,7 @@ export class TypeChecker {
   private accessedType(
     target: Expression,
     scope: Scope,
+    lookup: AccessLookup = this.accessLookup,
   ): AccessType | undefined {
     if (target.kind !== "VariableExpression") return undefined;
     const sym = scope.lookup(target.name);
@@ -16517,7 +16522,7 @@ export class TypeChecker {
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : undefined;
     if (declared === undefined) return undefined;
-    return resolveAccessType(declared, target, this.accessLookup);
+    return resolveAccessType(declared, target, lookup);
   }
 
   /**
@@ -20655,8 +20660,12 @@ export class TypeChecker {
   /** The interface name when `type` is a plain interface type (not a reference or array). */
   private interfaceTypeOf(type: IECType | undefined): string | undefined {
     if (type?.typeKind !== "elementary") return undefined;
-    const name = (type as ElementaryType).name;
-    return this.interfaceNamed(name) ? name : undefined;
+    return this.interfaceNameOf((type as ElementaryType).name);
+  }
+
+  /** The declared interface a type name or TYPE alias names, else undefined. */
+  private interfaceNameOf(name: string): string | undefined {
+    return this.interfaceNamed(this.aliasBase(name))?.name;
   }
 
   /** A declared type that is a plain interface: the variable refers to an instance. */
@@ -20828,23 +20837,25 @@ export class TypeChecker {
     target: string,
     source: string,
   ): string | undefined {
-    const upper = source.toUpperCase();
-    if (this.interfaceNamed(source)) {
-      return this.interfaceExtends(source, target) === false
+    const targetName = this.aliasBase(target);
+    const sourceName = this.aliasBase(source);
+    const upper = sourceName.toUpperCase();
+    if (this.interfaceNamed(sourceName)) {
+      return this.interfaceExtends(sourceName, targetName) === false
         ? `: ${source} does not extend ${target}`
         : undefined;
     }
     if (this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
-      return this.fbImplements(source, target) === false
+      return this.fbImplements(sourceName, targetName) === false
         ? `: ${source} does not implement ${target}`
         : undefined;
     }
     // A library block implements only the interfaces its archive records
     if (
-      this.interfaceNamed(target) &&
-      this.symbolTables.lookupFunctionBlock(source) !== undefined
+      this.interfaceNamed(targetName) &&
+      this.symbolTables.lookupFunctionBlock(sourceName) !== undefined
     ) {
-      return this.libraryFbImplements(source, target)
+      return this.libraryFbImplements(sourceName, targetName)
         ? undefined
         : `: ${source} does not implement ${target}`;
     }
@@ -20855,7 +20866,8 @@ export class TypeChecker {
           t.definition.kind === "StructDefinition",
       ) ??
         false) ||
-      this.symbolTables.lookupType(source)?.resolvedType?.typeKind === "struct";
+      this.symbolTables.lookupType(sourceName)?.resolvedType?.typeKind ===
+        "struct";
     return ELEMENTARY_TYPES[upper] !== undefined || isStruct ? "" : undefined;
   }
 
@@ -24489,7 +24501,7 @@ export class TypeChecker {
         return;
       }
       this.checkInterfaceValue(
-        input.type.name,
+        this.interfaceNameOf(input.type.name) ?? input.type.name,
         arg.value.resolvedType,
         arg.value,
       );
@@ -26441,6 +26453,7 @@ export class TypeChecker {
   private accessedStorageType(
     target: Expression,
     scope: Scope,
+    lookup: AccessLookup = this.accessLookup,
   ): AccessType | undefined {
     const expr = unparenthesized(target);
     if (expr.kind !== "VariableExpression") return undefined;
@@ -26455,10 +26468,10 @@ export class TypeChecker {
       return resolveAccessType(
         { name: owner, referenceKind: "none" },
         expr,
-        this.accessLookup,
+        lookup,
       );
     }
-    return this.accessedType(expr, scope);
+    return this.accessedType(expr, scope, lookup);
   }
 
   /** The reference levels of a declared type, aliases included. */
