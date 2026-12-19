@@ -4542,7 +4542,7 @@ export class CodeGenerator {
         `${constQualifier}inline ${cppType} ${cppName} = ${initExpr};`,
       );
     } else {
-      this.emitHeader(`inline ${cppType} ${cppName}{};`);
+      this.emitHeader(`${constQualifier}inline ${cppType} ${cppName}{};`);
     }
     // List-qualified names of this global (named_global_lists), as references.
     for (const a of decl.listAliases ?? []) {

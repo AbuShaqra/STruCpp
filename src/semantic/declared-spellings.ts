@@ -364,7 +364,7 @@ const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
   /^Cannot call the CONSTANT function block instance '([^']+)'/,
   /^REF= cannot rebind '([^']+)': the reference is part of a constant/,
   / the constant '([^']+)'/,
-  /^CONSTANT variable '([^']+)' must have an initializer/,
+  /^CONSTANT variable '([^']+)' has no initializer/,
   /^The CONSTANT instance '([^']+)'/,
 ];
 
@@ -925,9 +925,9 @@ export function respellDiagnostics(
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;
-    if (/^CONSTANT variable '[^']+' must have an initializer/.test(d.message)) {
+    if (/^CONSTANT variable '[^']+' has no initializer/.test(d.message)) {
       d.message = d.message.replace(
-        /^(CONSTANT variable ')([^']+)(' must have an initializer)/,
+        /^(CONSTANT variable ')([^']+)(' has no initializer)/,
         (_whole: string, before: string, list: string, after: string) => {
           let searchLine = d.line;
           let cursor = d.column - 1;

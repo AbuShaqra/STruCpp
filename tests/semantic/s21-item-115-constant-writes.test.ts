@@ -1656,7 +1656,6 @@ END_PROGRAM`;
   it("is checked through the index and the method name", () => {
     expect(errors(CALL(" CONSTANT"), [], { features: ["self_caret"] })).toEqual(
       [
-        "CONSTANT variable 'gs' must have an initializer",
         "Cannot call the CONSTANT function block instance 'THIS^.gs[..]': a call changes its inputs, outputs and state",
       ],
     );

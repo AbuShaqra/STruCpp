@@ -5,12 +5,12 @@
  * Based on Phase 2.6 documentation requirements.
  */
 
-import { describe, it, expect } from 'vitest';
-import { compile, parse } from '../../src/index.js';
+import { describe, it, expect } from "vitest";
+import { compile, parse } from "../../src/index.js";
 
-describe('Phase 2.6 - Variable Modifiers', () => {
-  describe('Parser: CONSTANT modifier', () => {
-    it('should parse VAR CONSTANT block', () => {
+describe("Phase 2.6 - Variable Modifiers", () => {
+  describe("Parser: CONSTANT modifier", () => {
+    it("should parse VAR CONSTANT block", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -23,7 +23,7 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       expect(result.ast?.programs[0].varBlocks[0].isConstant).toBe(true);
     });
 
-    it('should parse multiple CONSTANT variables', () => {
+    it("should parse multiple CONSTANT variables", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -39,8 +39,8 @@ describe('Phase 2.6 - Variable Modifiers', () => {
     });
   });
 
-  describe('Parser: RETAIN modifier', () => {
-    it('should parse VAR RETAIN block', () => {
+  describe("Parser: RETAIN modifier", () => {
+    it("should parse VAR RETAIN block", () => {
       const source = `
         PROGRAM Main
           VAR RETAIN
@@ -53,7 +53,7 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       expect(result.ast?.programs[0].varBlocks[0].isRetain).toBe(true);
     });
 
-    it('should parse multiple RETAIN variables', () => {
+    it("should parse multiple RETAIN variables", () => {
       const source = `
         PROGRAM Main
           VAR RETAIN
@@ -69,8 +69,8 @@ describe('Phase 2.6 - Variable Modifiers', () => {
     });
   });
 
-  describe('Semantic: CONSTANT validation', () => {
-    it('should error when CONSTANT variable has no initializer', () => {
+  describe("Semantic: CONSTANT validation", () => {
+    it("should warn when CONSTANT variable has no initializer", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -79,13 +79,17 @@ describe('Phase 2.6 - Variable Modifiers', () => {
         END_PROGRAM
       `;
       const result = compile(source);
-      expect(result.success).toBe(false);
-      expect(result.errors.some(e =>
-        e.message.includes('CONSTANT') && e.message.includes('initializer')
-      )).toBe(true);
+      expect(result.success).toBe(true);
+      expect(
+        result.warnings.some(
+          (e) =>
+            e.message.includes("CONSTANT") &&
+            e.message.includes("has no initializer"),
+        ),
+      ).toBe(true);
     });
 
-    it('should allow CONSTANT with initializer', () => {
+    it("should allow CONSTANT with initializer", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -97,7 +101,7 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       expect(result.success).toBe(true);
     });
 
-    it('should error when VAR_OUTPUT is CONSTANT', () => {
+    it("should error when VAR_OUTPUT is CONSTANT", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_OUTPUT CONSTANT
@@ -107,12 +111,15 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(result.errors.some(e =>
-        e.message.includes('VAR_OUTPUT') && e.message.includes('CONSTANT')
-      )).toBe(true);
+      expect(
+        result.errors.some(
+          (e) =>
+            e.message.includes("VAR_OUTPUT") && e.message.includes("CONSTANT"),
+        ),
+      ).toBe(true);
     });
 
-    it('should error when VAR_IN_OUT is CONSTANT', () => {
+    it("should error when VAR_IN_OUT is CONSTANT", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_IN_OUT CONSTANT
@@ -122,12 +129,15 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(result.errors.some(e =>
-        e.message.includes('VAR_IN_OUT') && e.message.includes('CONSTANT')
-      )).toBe(true);
+      expect(
+        result.errors.some(
+          (e) =>
+            e.message.includes("VAR_IN_OUT") && e.message.includes("CONSTANT"),
+        ),
+      ).toBe(true);
     });
 
-    it('should allow VAR_INPUT CONSTANT', () => {
+    it("should allow VAR_INPUT CONSTANT", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_INPUT CONSTANT
@@ -140,8 +150,8 @@ describe('Phase 2.6 - Variable Modifiers', () => {
     });
   });
 
-  describe('Semantic: RETAIN validation', () => {
-    it('should error when RETAIN and CONSTANT are combined (parser level)', () => {
+  describe("Semantic: RETAIN validation", () => {
+    it("should error when RETAIN and CONSTANT are combined (parser level)", () => {
       // Note: The parser grammar treats RETAIN and CONSTANT as mutually exclusive
       // (OR rule in the grammar), so this is a parse error, not a semantic error.
       // This is acceptable because RETAIN + CONSTANT is semantically nonsensical:
@@ -163,7 +173,7 @@ describe('Phase 2.6 - Variable Modifiers', () => {
     // and CODESYS accepts all four — the old rule rejected function blocks that
     // are valid everywhere else. Kept as a test so the restriction cannot
     // quietly return.
-    it('should ACCEPT RETAIN on VAR_INPUT, as IEC 61131-3 does', () => {
+    it("should ACCEPT RETAIN on VAR_INPUT, as IEC 61131-3 does", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_INPUT RETAIN
@@ -172,12 +182,12 @@ describe('Phase 2.6 - Variable Modifiers', () => {
         END_FUNCTION_BLOCK
       `;
       const result = compile(source);
-      expect(
-        result.errors.filter((e) => e.message.includes('RETAIN')),
-      ).toEqual([]);
+      expect(result.errors.filter((e) => e.message.includes("RETAIN"))).toEqual(
+        [],
+      );
     });
 
-    it('should ACCEPT RETAIN on VAR_OUTPUT, as IEC 61131-3 does', () => {
+    it("should ACCEPT RETAIN on VAR_OUTPUT, as IEC 61131-3 does", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_OUTPUT RETAIN
@@ -186,12 +196,12 @@ describe('Phase 2.6 - Variable Modifiers', () => {
         END_FUNCTION_BLOCK
       `;
       const result = compile(source);
-      expect(
-        result.errors.filter((e) => e.message.includes('RETAIN')),
-      ).toEqual([]);
+      expect(result.errors.filter((e) => e.message.includes("RETAIN"))).toEqual(
+        [],
+      );
     });
 
-    it('should error when VAR_IN_OUT is RETAIN', () => {
+    it("should error when VAR_IN_OUT is RETAIN", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_IN_OUT RETAIN
@@ -201,12 +211,15 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(result.errors.some(e =>
-        e.message.includes('VAR_IN_OUT') && e.message.includes('RETAIN')
-      )).toBe(true);
+      expect(
+        result.errors.some(
+          (e) =>
+            e.message.includes("VAR_IN_OUT") && e.message.includes("RETAIN"),
+        ),
+      ).toBe(true);
     });
 
-    it('should error when VAR_TEMP is RETAIN', () => {
+    it("should error when VAR_TEMP is RETAIN", () => {
       const source = `
         PROGRAM Main
           VAR_TEMP RETAIN
@@ -216,12 +229,14 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(result.errors.some(e =>
-        e.message.includes('VAR_TEMP') && e.message.includes('RETAIN')
-      )).toBe(true);
+      expect(
+        result.errors.some(
+          (e) => e.message.includes("VAR_TEMP") && e.message.includes("RETAIN"),
+        ),
+      ).toBe(true);
     });
 
-    it('should allow VAR RETAIN', () => {
+    it("should allow VAR RETAIN", () => {
       const source = `
         PROGRAM Main
           VAR RETAIN
@@ -234,8 +249,8 @@ describe('Phase 2.6 - Variable Modifiers', () => {
     });
   });
 
-  describe('Code Generation: CONSTANT', () => {
-    it('should generate const qualifier for CONSTANT variables', () => {
+  describe("Code Generation: CONSTANT", () => {
+    it("should generate const qualifier for CONSTANT variables", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -245,10 +260,10 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      expect(result.headerCode).toContain('const IEC_REAL PI');
+      expect(result.headerCode).toContain("const IEC_REAL PI");
     });
 
-    it('should generate const qualifier for multiple CONSTANT variables', () => {
+    it("should generate const qualifier for multiple CONSTANT variables", () => {
       const source = `
         PROGRAM Main
           VAR CONSTANT
@@ -259,13 +274,13 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      expect(result.headerCode).toContain('const IEC_INT MAX_SIZE');
-      expect(result.headerCode).toContain('const IEC_INT MIN_SIZE');
+      expect(result.headerCode).toContain("const IEC_INT MAX_SIZE");
+      expect(result.headerCode).toContain("const IEC_INT MIN_SIZE");
     });
   });
 
-  describe('Code Generation: RETAIN', () => {
-    it('should generate retain variable table for RETAIN variables', () => {
+  describe("Code Generation: RETAIN", () => {
+    it("should generate retain variable table for RETAIN variables", () => {
       const source = `
         PROGRAM Main
           VAR RETAIN
@@ -290,16 +305,18 @@ describe('Phase 2.6 - Variable Modifiers', () => {
       // The source gained a CONFIGURATION because retained storage exists in an
       // INSTANCE: the leaf walk goes configurations -> resources -> tasks ->
       // instances, so an uninstantiated program has nothing to retain.
-      const result = compile(source, { headerFileName: 'generated.hpp' });
+      const result = compile(source, { headerFileName: "generated.hpp" });
       expect(result.success).toBe(true);
-      expect(result.debugTableCpp).toContain('const uint16_t retain_var_count = 1;');
-      expect(result.debugTableCpp).toContain('INSTANCE0.COUNTER');
-      expect(result.debugTableCpp).toContain('retain_layout_hash');
-      expect(result.headerCode).not.toContain('__retain_vars');
-      expect(result.debugTableCpp).not.toContain('offsetof');
+      expect(result.debugTableCpp).toContain(
+        "const uint16_t retain_var_count = 1;",
+      );
+      expect(result.debugTableCpp).toContain("INSTANCE0.COUNTER");
+      expect(result.debugTableCpp).toContain("retain_layout_hash");
+      expect(result.headerCode).not.toContain("__retain_vars");
+      expect(result.debugTableCpp).not.toContain("offsetof");
     });
 
-    it('should generate retain table with multiple variables', () => {
+    it("should generate retain table with multiple variables", () => {
       const source = `
         PROGRAM Main
           VAR RETAIN
@@ -315,14 +332,16 @@ describe('Phase 2.6 - Variable Modifiers', () => {
           END_RESOURCE
         END_CONFIGURATION
       `;
-      const result = compile(source, { headerFileName: 'generated.hpp' });
+      const result = compile(source, { headerFileName: "generated.hpp" });
       expect(result.success).toBe(true);
-      expect(result.debugTableCpp).toContain('const uint16_t retain_var_count = 2;');
-      expect(result.debugTableCpp).toContain('INSTANCE0.TOTAL_COUNT');
-      expect(result.debugTableCpp).toContain('INSTANCE0.LAST_STATE');
+      expect(result.debugTableCpp).toContain(
+        "const uint16_t retain_var_count = 2;",
+      );
+      expect(result.debugTableCpp).toContain("INSTANCE0.TOTAL_COUNT");
+      expect(result.debugTableCpp).toContain("INSTANCE0.LAST_STATE");
     });
 
-    it('should not generate retain table when no RETAIN variables', () => {
+    it("should not generate retain table when no RETAIN variables", () => {
       const source = `
         PROGRAM Main
           VAR
@@ -330,12 +349,14 @@ describe('Phase 2.6 - Variable Modifiers', () => {
           END_VAR
         END_PROGRAM
       `;
-      const result = compile(source, { headerFileName: 'generated.hpp' });
+      const result = compile(source, { headerFileName: "generated.hpp" });
       expect(result.success).toBe(true);
       // The table is still emitted (with a placeholder) so the runtime links
       // unconditionally; the COUNT is what says nothing is retained.
-      expect(result.debugTableCpp).toContain('const uint16_t retain_var_count = 0;');
-      expect(result.headerCode).not.toContain('__retain_vars');
+      expect(result.debugTableCpp).toContain(
+        "const uint16_t retain_var_count = 0;",
+      );
+      expect(result.headerCode).not.toContain("__retain_vars");
     });
   });
 });
@@ -352,7 +373,7 @@ describe('Phase 2.6 - Variable Modifiers', () => {
  * and CODESYS accepts, and silently ACCEPTED inside a FUNCTION, where there is
  * no instance and nothing to retain.
  */
-describe('RETAIN / NON_RETAIN / PERSISTENT', () => {
+describe("RETAIN / NON_RETAIN / PERSISTENT", () => {
   const CFG = `
 CONFIGURATION Config0
   RESOURCE Res0 ON PLC
@@ -364,8 +385,8 @@ END_CONFIGURATION`;
   const errorsFor = (source: string): string[] =>
     compile(source).errors.map((e) => e.message);
 
-  describe('accepted forms', () => {
-    it('lexes NON_RETAIN as a qualifier, not as a variable name', () => {
+  describe("accepted forms", () => {
+    it("lexes NON_RETAIN as a qualifier, not as a variable name", () => {
       const result = parse(`
         PROGRAM Main
           VAR NON_RETAIN
@@ -379,10 +400,10 @@ END_CONFIGURATION`;
       expect(block?.isRetain).toBe(false);
       // One declaration named SCRATCH — not a variable called NON_RETAIN.
       expect(block?.declarations).toHaveLength(1);
-      expect(block?.declarations[0].names).toEqual(['SCRATCH']);
+      expect(block?.declarations[0].names).toEqual(["SCRATCH"]);
     });
 
-    it('treats PERSISTENT as RETAIN', () => {
+    it("treats PERSISTENT as RETAIN", () => {
       const block = parse(`
         PROGRAM Main
           VAR PERSISTENT
@@ -393,7 +414,7 @@ END_CONFIGURATION`;
       expect(block?.isRetain).toBe(true);
     });
 
-    it('accepts the RETAIN PERSISTENT combination CODESYS writes', () => {
+    it("accepts the RETAIN PERSISTENT combination CODESYS writes", () => {
       const result = parse(`
         PROGRAM Main
           VAR RETAIN PERSISTENT
@@ -405,8 +426,8 @@ END_CONFIGURATION`;
       expect(result.ast?.programs[0].varBlocks[0].isRetain).toBe(true);
     });
 
-    it.each(['VAR_INPUT', 'VAR_OUTPUT'])(
-      'allows RETAIN on %s, as IEC 61131-3 does',
+    it.each(["VAR_INPUT", "VAR_OUTPUT"])(
+      "allows RETAIN on %s, as IEC 61131-3 does",
       (blockType) => {
         const source = `
 FUNCTION_BLOCK Motor
@@ -422,7 +443,7 @@ END_PROGRAM${CFG}`;
       },
     );
 
-    it('allows NON_RETAIN on VAR_TEMP — redundant, but true', () => {
+    it("allows NON_RETAIN on VAR_TEMP — redundant, but true", () => {
       const source = `
 FUNCTION_BLOCK FB
   VAR_TEMP NON_RETAIN tmp : DINT; END_VAR
@@ -436,18 +457,22 @@ END_PROGRAM${CFG}`;
     });
   });
 
-  describe('rejected forms', () => {
-    it('rejects RETAIN inside a FUNCTION — no instance, nothing to retain', () => {
+  describe("rejected forms", () => {
+    it("rejects RETAIN inside a FUNCTION — no instance, nothing to retain", () => {
       const errors = errorsFor(`
 FUNCTION AddOne : DINT
   VAR_INPUT a : DINT; END_VAR
   VAR RETAIN bad : DINT; END_VAR
   AddOne := a + 1;
 END_FUNCTION`);
-      expect(errors.some((m) => /RETAIN is not allowed in a FUNCTION or METHOD/.test(m))).toBe(true);
+      expect(
+        errors.some((m) =>
+          /RETAIN is not allowed in a FUNCTION or METHOD/.test(m),
+        ),
+      ).toBe(true);
     });
 
-    it('rejects RETAIN inside a METHOD, whose locals are stack slots', () => {
+    it("rejects RETAIN inside a METHOD, whose locals are stack slots", () => {
       const errors = errorsFor(`
 FUNCTION_BLOCK FB
   VAR x : DINT; END_VAR
@@ -467,8 +492,8 @@ END_PROGRAM${CFG}`);
       expect(message).not.toContain("'FB'");
     });
 
-    it.each(['VAR_IN_OUT', 'VAR_TEMP'])(
-      'rejects RETAIN on %s — no storage of its own to retain',
+    it.each(["VAR_IN_OUT", "VAR_TEMP"])(
+      "rejects RETAIN on %s — no storage of its own to retain",
       (blockType) => {
         const errors = errorsFor(`
 FUNCTION_BLOCK FB
@@ -480,11 +505,13 @@ PROGRAM Main
   VAR f : FB; END_VAR
   f();
 END_PROGRAM${CFG}`);
-        expect(errors.some((m) => m.includes(`${blockType} cannot be RETAIN`))).toBe(true);
+        expect(
+          errors.some((m) => m.includes(`${blockType} cannot be RETAIN`)),
+        ).toBe(true);
       },
     );
 
-    it('rejects RETAIN on VAR_EXTERNAL — the VAR_GLOBAL owns the retention', () => {
+    it("rejects RETAIN on VAR_EXTERNAL — the VAR_GLOBAL owns the retention", () => {
       // Program scope on purpose. The POU var-block AST builder does not map
       // VAR_EXTERNAL, so a function block's external arrives as blockType
       // "VAR" and slips past this rule — pre-existing (the previous rule
@@ -502,13 +529,15 @@ CONFIGURATION Config0
     PROGRAM instance0 WITH task0 : Main;
   END_RESOURCE
 END_CONFIGURATION`);
-      expect(errors.some((m) => m.includes('VAR_EXTERNAL cannot be RETAIN'))).toBe(true);
+      expect(
+        errors.some((m) => m.includes("VAR_EXTERNAL cannot be RETAIN")),
+      ).toBe(true);
     });
 
     it.each([
-      ['RETAIN NON_RETAIN', 'both RETAIN and NON_RETAIN'],
-      ['RETAIN CONSTANT', 'both RETAIN and CONSTANT'],
-      ['CONSTANT NON_RETAIN', 'both CONSTANT and NON_RETAIN'],
+      ["RETAIN NON_RETAIN", "both RETAIN and NON_RETAIN"],
+      ["RETAIN CONSTANT", "both RETAIN and CONSTANT"],
+      ["CONSTANT NON_RETAIN", "both CONSTANT and NON_RETAIN"],
     ])('rejects the contradiction "%s"', (qualifiers, expected) => {
       const errors = errorsFor(`
 PROGRAM Main
