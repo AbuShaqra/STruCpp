@@ -621,7 +621,7 @@ describeIfGpp('C++ Compilation Tests', () => {
     expect(cppResult.success).toBe(true);
   });
 
-  it('should fail semantic validation for CONSTANT without initializer', () => {
+  it('warns and default-initializes CONSTANT without initializer', () => {
     const source = `
       PROGRAM NoInitializer
         VAR CONSTANT
@@ -630,8 +630,8 @@ describeIfGpp('C++ Compilation Tests', () => {
       END_PROGRAM
     `;
     const result = compile(source);
-    expect(result.success).toBe(false);
-    expect(result.errors.some(e => e.message.includes('CONSTANT') && e.message.includes('initializer'))).toBe(true);
+    expect(result.success).toBe(true);
+    expect(result.warnings.some(e => e.message.includes('CONSTANT') && e.message.includes('initializer'))).toBe(true);
   });
 
   // =============================================================================

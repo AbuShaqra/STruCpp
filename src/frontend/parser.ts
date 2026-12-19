@@ -1430,6 +1430,12 @@ export class STParser extends CstParser {
           ALT: () => this.SUBRULE(this.instanceCallStatement),
           GATE: () => this.isInstanceCallAhead(),
         },
+        // TwinCAT `a S= b` / `a R= b`, before assignmentStatement, which would
+        // otherwise consume `a` and demand `:=`.
+        {
+          ALT: () => this.SUBRULE(this.setResetAssignmentStatement),
+          GATE: () => this.isSetResetAssignmentAhead(),
+        },
         // assignmentStatement and functionCallStatement both start with Identifier;
         // Chevrotain resolves by trying assignmentStatement first (it has := after the LHS)
         { ALT: () => this.SUBRULE(this.assignmentStatement) },
@@ -2311,20 +2317,26 @@ export class STParser extends CstParser {
     }
   }
 
-  /** Whether the next tokens are TwinCAT's adjacent `S=` or `R=` assignment. */
-  private isSetResetOperatorAhead(): boolean {
-    const op = this.LA(1);
-    const eq = this.LA(2);
-    if (op.tokenType !== tokens.Identifier || eq.tokenType !== tokens.Equal) {
-      return false;
+  /** Whether this statement has TwinCAT's adjacent `S=` or `R=` assignment operator. */
+  private isSetResetAssignmentAhead(): boolean {
+    for (let i = 1; ; i++) {
+      const token = this.LA(i);
+      if (token.tokenType === EOF || token.tokenType === tokens.Semicolon) {
+        return false;
+      }
+      if (token.tokenType !== tokens.Identifier) continue;
+      const image = token.image.toUpperCase();
+      if (image !== "S" && image !== "R") continue;
+      const eq = this.LA(i + 1);
+      if (
+        eq.tokenType === tokens.Equal &&
+        token.endOffset !== undefined &&
+        eq.startOffset !== undefined &&
+        token.endOffset + 1 === eq.startOffset
+      ) {
+        return true;
+      }
     }
-    const image = op.image.toUpperCase();
-    if (image !== "S" && image !== "R") return false;
-    return (
-      op.endOffset !== undefined &&
-      eq.startOffset !== undefined &&
-      op.endOffset + 1 === eq.startOffset
-    );
   }
 
   private isRefAssignAhead(): boolean {
@@ -2516,16 +2528,7 @@ export class STParser extends CstParser {
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
     this.SUBRULE(this.variable);
-    this.OR({
-      DEF: [
-        {
-          GATE: (): boolean => this.isSetResetOperatorAhead(),
-          ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator),
-        },
-        { ALT: (): IToken => this.CONSUME(tokens.Assign) },
-      ],
-      IGNORE_AMBIGUITIES: true,
-    });
+    this.CONSUME(tokens.Assign);
     this.MANY({
       GATE: this.BACKTRACK(this.assignTargetTail),
       DEF: () => this.SUBRULE(this.assignTargetTail),
@@ -2533,6 +2536,17 @@ export class STParser extends CstParser {
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
   });
+
+  /** TwinCAT `target S= value;` or `target R= value;`. */
+  public setResetAssignmentStatement = this.RULE(
+    "setResetAssignmentStatement",
+    () => {
+      this.SUBRULE(this.variable);
+      this.SUBRULE(this.setResetAssignOperator);
+      this.SUBRULE(this.expression);
+      this.CONSUME(tokens.Semicolon);
+    },
+  );
 
   /** TwinCAT `S=` (set) or `R=` (reset) assignment operator after a target. */
   public setResetAssignOperator = this.RULE("setResetAssignOperator", () => {
