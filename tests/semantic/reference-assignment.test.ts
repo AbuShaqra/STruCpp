@@ -88,7 +88,7 @@ END_PROGRAM
 
   it("rejects REF= on a value field, naming the field", () => {
     expect(errors("s.v REF= x;")).toEqual([
-      "REF= requires a REF_TO or REFERENCE TO target; 'S.v' is not a reference",
+      "REF= requires a REF_TO or REFERENCE TO target; 's.v' is not a reference",
     ]);
   });
 });

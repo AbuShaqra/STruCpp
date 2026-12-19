@@ -196,7 +196,7 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp", libraries: [lib.archive!] },
     );
     expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot access PROTECTED property 'PVAL' of 'FB' from 'PROGRAM'.",
+      "Cannot access PROTECTED property 'PVal' of 'FB' from 'PROGRAM'.",
       "Cannot call PROTECTED method 'M' of 'FB' from 'PROGRAM'.",
     ]);
   });

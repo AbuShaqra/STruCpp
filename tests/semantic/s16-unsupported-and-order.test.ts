@@ -141,7 +141,10 @@ END_PROGRAM
       // An ACTION has no value either (S20 item 42): the C++ build failed
       [
         "ACTION CONCAT:\nm := 9;\nEND_ACTION",
-        ["ACTION 'CONCAT' returns no value: call it as a statement"],
+        [
+          "ACTION 'CONCAT' of 'FB_A' takes 0 arguments, got 2",
+          "ACTION 'CONCAT' returns no value: call it as a statement",
+        ],
       ],
     ] as const) {
       const source = FB("s := CONCAT('a', 'b');").replace(

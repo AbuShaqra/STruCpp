@@ -10957,7 +10957,20 @@ export class TypeChecker {
       expr,
       binding,
     );
-    if (inputs === undefined) this.refuseLibraryArrayInOuts(expr, scope);
+    if (inputs === undefined) {
+      this.refuseLibraryArrayInOuts(expr, scope);
+    } else {
+      const method = this.libraryMethodParameters(expr, scope);
+      if (method !== undefined) {
+        this.refuseLibraryArrayArguments(
+          method,
+          expr.arguments,
+          scope,
+          true,
+          false,
+        );
+      }
+    }
     {
       if (this.isFBInstanceCall(expr, scope)) {
         this.checkEnArgument(expr.arguments, scope);
@@ -13656,7 +13669,9 @@ export class TypeChecker {
             if (!wholeProperty) return;
             copyProperty = target.name;
             inCopy = true;
-          } else {
+          } else if (
+            !steps.every((st) => st.kind === "field" && /^\d+$/.test(st.name))
+          ) {
             copyProperty = target.name;
             inCopy = true;
           }
@@ -13720,7 +13735,10 @@ export class TypeChecker {
         const shape = refShape(prop);
         const kind = shape?.chain[0] ?? "none";
         if (kind === "none") {
-          if (!last || wholeProperty) {
+          const onlyBits = steps
+            .slice(index + 1)
+            .every((st) => st.kind === "field" && /^\d+$/.test(st.name));
+          if ((!last && !onlyBits) || wholeProperty) {
             copyProperty = step.name;
             inCopy = true;
           }
@@ -24056,6 +24074,7 @@ export class TypeChecker {
     callArgs: readonly Argument[],
     scope: Scope,
     outputs: boolean,
+    inOuts = true,
   ): void {
     const args = stripEnEno([...callArgs]);
     const claimed = new Set(
@@ -24070,7 +24089,7 @@ export class TypeChecker {
           ? free[index++]
           : params.find((p) => p.name.toUpperCase() === argName);
       if (param === undefined) continue;
-      if (param.inOut && !arg.isOutput) {
+      if (inOuts && param.inOut && !arg.isOutput) {
         this.refuseArrayBinding(
           `VAR_IN_OUT '${param.name}'`,
           param.type,

@@ -218,7 +218,7 @@ END_PROGRAM`,
         [built.archive],
       ),
     ).toEqual([
-      "Initializer for 's.F' has 3 values but the array holds 2. The extra values would be discarded.",
+      "Initializer for 's.f' has 3 values but the array holds 2. The extra values would be discarded.",
     ]);
     expect(errors).toHaveLength(2);
     expect(errors[0]).toMatch(/An ARRAY has no member 'x'/i);

@@ -263,7 +263,7 @@ TEST 'b' ASSERT_TRUE(TRUE); END_TEST
     [
       true,
       "z := mylib.LT();",
-      "'MYLIB.LT' calls 'LT' of library mylib, which is not a FUNCTION",
+      "'mylib.LT' calls 'LT' of library mylib, which is not a FUNCTION",
     ],
     [
       false,
@@ -323,7 +323,7 @@ END_TEST
       "Qualifying 'LT' by the namespace of library mylib needs the feature library_namespaces",
       "Qualifying 'LFB' by the namespace of library mylib needs the feature library_namespaces",
       "Qualifying 'LF' by the namespace of library mylib needs the feature library_namespaces",
-      "Qualifying 'LG' by the namespace of library mylib needs the feature library_namespaces",
+      "Qualifying 'lg' by the namespace of library mylib needs the feature library_namespaces",
     ]);
   });
 });
