@@ -17293,7 +17293,7 @@ export class CodeGenerator {
     depth = 0,
   ): TypeReference | undefined {
     if (!this.ast || depth > 32) return undefined;
-    const upper = typeName.toUpperCase();
+    const upper = (this.resolvedTypeName(typeName) ?? typeName).toUpperCase();
     const owner =
       this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
       this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
@@ -17325,6 +17325,49 @@ export class CodeGenerator {
       sym = this._symbolTables?.lookupFunctionBlockBase(sym);
     }
     return undefined;
+  }
+
+  /** Whether PROPERTY `prop` of FB or interface `typeName` or a base has a SET accessor. */
+  private propertyHasSetter(
+    typeName: string | undefined,
+    prop: string,
+    depth = 0,
+  ): boolean {
+    if (!this.ast || depth > 32) return false;
+    const upper = (
+      this.resolvedTypeName(typeName ?? "") ??
+      typeName ??
+      ""
+    ).toUpperCase();
+    const owner =
+      this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper) ??
+      this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
+    if (owner !== undefined) {
+      const found = owner.properties.find(
+        (p) => p.name.toUpperCase() === prop.toUpperCase(),
+      );
+      if (found !== undefined) return found.setter !== undefined;
+      const bases =
+        owner.kind === "InterfaceDeclaration"
+          ? (owner.extends ?? [])
+          : owner.extends !== undefined
+            ? [owner.extends]
+            : [];
+      for (const base of bases) {
+        if (this.propertyHasSetter(base, prop, depth + 1)) return true;
+      }
+    }
+    const seen = new Set<string>();
+    let sym = this._symbolTables?.lookupFunctionBlock(upper);
+    while (sym !== undefined && !seen.has(sym.name.toUpperCase())) {
+      seen.add(sym.name.toUpperCase());
+      const found = sym.declaration.properties.find(
+        (p) => p.name.toUpperCase() === prop.toUpperCase(),
+      );
+      if (found !== undefined) return found.setter !== undefined;
+      sym = this._symbolTables?.lookupFunctionBlockBase(sym);
+    }
+    return false;
   }
 
   /** The type a method returns by value, as the owner of a call on its result; undefined otherwise. */
@@ -20697,9 +20740,28 @@ export class CodeGenerator {
     else if (nameUpper === "SUPER") currentType = this.currentFBExtends;
     else currentType = this.rootVariableType(nameUpper);
 
+    const memberType = (
+      owner: string | undefined,
+      field: string,
+    ): string | undefined => {
+      if (owner === undefined) return undefined;
+      const propType = this.propertyDeclType(owner, field);
+      return propType === undefined
+        ? this.resolveMemberType(owner, field)
+        : (this.resolvedTypeName(propType.name) ?? propType.name);
+    };
+    let trailingReference = false;
     for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
       if (!currentType) break;
-      currentType = this.resolveMemberType(currentType, expr.fieldAccess[i]!);
+      const owner = currentType;
+      const field = expr.fieldAccess[i]!;
+      const prop = this.resolvePropertyName(owner, field);
+      trailingReference =
+        prop !== undefined
+          ? this.isReferenceProperty(owner, prop)
+          : this.memberReferenceKind(owner, field.toUpperCase()) ===
+            "reference_to";
+      currentType = memberType(owner, field);
     }
     // `arr[i].P`, `s.a[2].P`, `THIS.arr[i].P`: the owner through the subscripts
     const hasSubscript =
@@ -20719,41 +20781,84 @@ export class CodeGenerator {
     if (!currentType) return undefined;
     const propName = this.resolvePropertyName(currentType, lastField);
     if (!propName) return undefined;
+    // A GET-only REFERENCE TO property is an lvalue through its getter.
+    if (
+      !this.propertyHasSetter(currentType, propName) &&
+      this.isReferenceProperty(currentType, propName)
+    ) {
+      return undefined;
+    }
 
     // Build the object code (everything except the last field)
     let objectCode: string;
     if (nameUpper === "THIS" && !hasSubscript) {
-      objectCode = "this->";
+      let object: string | undefined;
       let ct: string | undefined = this.currentFBName;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
         const f = expr.fieldAccess[i]!;
-        const ft = this.resolveMemberType(ct, f);
-        const member = `${objectCode}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
-        // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
-        objectCode =
-          (this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
-            ? this.refTarget(member, f, expr)
-            : member) + ".";
+        const ft = memberType(ct, f);
+        const propName =
+          ct === undefined ? undefined : this.resolvePropertyName(ct, f);
+        if (propName !== undefined) {
+          const read =
+            object === undefined
+              ? this.propertyRead("(*this)", ct, propName)
+              : this.propertyRead(object, ct, propName);
+          object =
+            ct !== undefined && this.isReferenceProperty(ct, propName)
+              ? this.refTarget(read, f, expr)
+              : read;
+        } else {
+          const name = `${this.hiddenMemberQualifier(ct, f)}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+          object = object === undefined ? `this->${name}` : `${object}.${name}`;
+          // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
+          if (
+            ct !== undefined &&
+            this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
+          ) {
+            object = this.refTarget(object, f, expr);
+          }
+        }
         ct = ft;
       }
+      objectCode = object === undefined ? "this->" : `${object}.`;
     } else if (
       nameUpper === "SUPER" &&
       this.currentFBExtends &&
       !hasSubscript
     ) {
-      objectCode = this.currentFBExtends + "::";
+      let object: string | undefined;
       let ct: string | undefined = this.currentFBExtends;
       for (let i = 0; i < expr.fieldAccess.length - 1; i++) {
         const f = expr.fieldAccess[i]!;
-        const ft = this.resolveMemberType(ct, f);
-        const member = `${objectCode}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
-        // `THIS.rf.P`: a REFERENCE TO member reaches the object it is bound to
-        objectCode =
-          (this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
-            ? this.refTarget(member, f, expr)
-            : member) + ".";
+        const ft = memberType(ct, f);
+        const propName =
+          ct === undefined ? undefined : this.resolvePropertyName(ct, f);
+        if (propName !== undefined) {
+          const read =
+            object === undefined
+              ? `this->${ct}::get_${propName}()`
+              : this.propertyRead(object, ct, propName);
+          object =
+            ct !== undefined && this.isReferenceProperty(ct, propName)
+              ? this.refTarget(read, f, expr)
+              : read;
+        } else {
+          const name = `${this.hiddenMemberQualifier(ct, f)}${this.needsFieldMangling(f, ft, ct) ? `${f}_` : f}`;
+          object =
+            object === undefined ? `this->${ct}::${name}` : `${object}.${name}`;
+          // `SUPER.rf.P`: a REFERENCE TO member reaches the object it is bound to
+          if (
+            ct !== undefined &&
+            this.memberReferenceKind(ct, f.toUpperCase()) === "reference_to"
+          ) {
+            object = this.refTarget(object, f, expr);
+          }
+        }
         ct = ft;
       }
+      objectCode =
+        object === undefined ? `${this.currentFBExtends}::` : `${object}.`;
     } else {
       // Generate a VariableExpression with fieldAccess trimmed to all-but-last
       // Also trim the accessChain if present
@@ -20770,10 +20875,15 @@ export class CodeGenerator {
         }
       }
       const generated = this.generateVariableExpression(baseExpr);
-      // A global or inherited REFERENCE TO: the object it is bound to
-      const base =
-        this.isPlainGlobalReference(baseExpr) ||
-        this.isPlainInheritedReference(baseExpr)
+      // A trailing or root REFERENCE TO: the object it is bound to
+      const base = trailingReference
+        ? this.refTarget(
+            generated,
+            [baseExpr.name, ...baseExpr.fieldAccess].join("."),
+            expr,
+          )
+        : this.isPlainGlobalReference(baseExpr) ||
+            this.isPlainInheritedReference(baseExpr)
           ? this.refTarget(generated, baseExpr.name, expr)
           : generated;
       // Through an interface, on the instance it refers to
