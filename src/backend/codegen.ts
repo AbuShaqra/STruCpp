@@ -10014,6 +10014,7 @@ export class CodeGenerator {
     }
     if (this.stdRegistry.resolveConversion(upper)) return none;
     if (this.stdRegistry.lookup(upper)) {
+      if (upper === "MEMCMP") return { reads: true, writes: false };
       return upper === "MEMCPY" || upper === "MEMSET" || upper === "MEMMOVE"
         ? any
         : none;

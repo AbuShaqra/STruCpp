@@ -4424,27 +4424,214 @@ export class TypeChecker {
     return type;
   }
 
+  /** The arguments of a memory builtin bound to its parameter names. */
+  private memoryBuiltinBindings(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): { fn: string; bound: Map<string, Argument> } | undefined {
+    const fn = expr.functionName.toUpperCase();
+    const params =
+      fn === "MEMCPY"
+        ? ["DEST", "SRC", "N"]
+        : fn === "MEMSET"
+          ? ["DESTADDR", "FILLBYTE", "N"]
+          : fn === "MEMMOVE"
+            ? ["DESTADDR", "SRCADDR", "N"]
+            : fn === "MEMCMP"
+              ? ["PBUF1", "PBUF2", "N"]
+              : undefined;
+    if (params === undefined || !this.isStandardFunctionCall(expr, scope)) {
+      return undefined;
+    }
+    const args = stripEnEno([...expr.arguments]);
+    const claimed = new Set(
+      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
+    );
+    const free = params.filter((p) => !claimed.has(p));
+    const bound = new Map<string, Argument>();
+    let next = 0;
+    for (const arg of args) {
+      if (arg.isOutput) continue;
+      let param: string | undefined;
+      if (arg.name !== undefined) {
+        const upper = arg.name.toUpperCase();
+        param = params.includes(upper) ? upper : undefined;
+      } else {
+        param = free[next++];
+      }
+      if (param !== undefined) bound.set(param, arg);
+    }
+    return { fn, bound };
+  }
+
   /**
-   * MEMCPY into the address of a FUNCTION_BLOCK instance, or of a value
-   * holding one (an ARRAY of one, a STRUCT field at any depth), from anything
-   * but a value of the same shape: the bytes there start with the instance's
-   * hidden dispatch data, not its first member, so the copy breaks the
-   * instance (a fault later). Reading an instance's bytes breaks nothing. A
-   * warning, an error under --strict and iec-3.
+   * Memory builtins take addresses and byte counts: refuse a REFERENCE TO
+   * value (it passes the referent's value, not its address) and non-address
+   * values, and check the byte size and fill byte conversions.
+   */
+  private validateMemoryBuiltinArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    const builtin = this.memoryBuiltinBindings(expr, scope);
+    if (builtin === undefined) return;
+    const { fn, bound } = builtin;
+    const addressParams =
+      fn === "MEMCPY"
+        ? ["DEST", "SRC"]
+        : fn === "MEMSET"
+          ? ["DESTADDR"]
+          : fn === "MEMMOVE"
+            ? ["DESTADDR", "SRCADDR"]
+            : ["PBUF1", "PBUF2"];
+    for (const param of addressParams) {
+      const arg = bound.get(param);
+      if (arg === undefined) continue;
+      const value = arg.value;
+      const inner = unparenthesized(value);
+      if (inner.kind === "LiteralExpression" && inner.literalType === "NULL") {
+        continue;
+      }
+      const declared = this.declaredReferenceShape(value, scope);
+      const shape =
+        declared !== undefined && declared.chain.length === 0
+          ? this.aliasExpandedShape(declared)
+          : declared;
+      if (shape?.chain[0] === "reference_to") {
+        this.addError(
+          `Argument '${param}' of '${fn}' is a REFERENCE TO: it passes the referenced value, not its address; use ADR(${value.kind === "VariableExpression" ? value.name : "the reference"})`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+        continue;
+      }
+      if (shape?.chain[0] === "pointer_to" || shape?.chain[0] === "ref_to") {
+        continue;
+      }
+      if (this.isAddressValue(value, scope)) continue;
+      const valueType =
+        value.resolvedType ?? this.resolveExprType(value, scope);
+      if (
+        valueType?.typeKind === "elementary" &&
+        this.integerOrBitBase(valueType) !== undefined
+      ) {
+        continue;
+      }
+      if (valueType?.typeKind === "elementary") {
+        const nameUpper = this.aliasBase(
+          (valueType as ElementaryType).name,
+        ).toUpperCase();
+        if (
+          nameUpper === "__XWORD" ||
+          nameUpper === "PVOID" ||
+          nameUpper === "XWORD"
+        ) {
+          continue;
+        }
+      }
+      this.addError(
+        `Argument '${param}' of '${fn}' expects an address, got ${valueType === undefined ? "an expression" : typeNameUtil(valueType)}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+    }
+    const numericParams: Array<[string, string]> =
+      fn === "MEMSET"
+        ? [
+            ["FILLBYTE", "USINT"],
+            ["N", "UDINT"],
+          ]
+        : fn === "MEMMOVE" || fn === "MEMCMP"
+          ? [["N", "UDINT"]]
+          : [];
+    for (const [param, targetName] of numericParams) {
+      const arg = bound.get(param);
+      if (arg === undefined) continue;
+      const targetType = ELEMENTARY_TYPES[targetName];
+      if (targetType === undefined) continue;
+      const value = arg.value;
+      if (this.untypedConstantKind(value) === "INT") {
+        const v = this.constantIntegerValue(value);
+        const range = integerTypeRange(targetName);
+        if (v === undefined || range === undefined) continue;
+        if (v >= range.min && v <= range.max) continue;
+        if (this.strict || this.inOutErrors) {
+          this.addError(
+            `Cannot assign INT to ${targetName}`,
+            value.sourceSpan.startLine,
+            value.sourceSpan.startCol,
+            value.sourceSpan.file,
+          );
+        } else {
+          this.warnConstantOverflow(targetType, value);
+        }
+        continue;
+      }
+      const argType = value.resolvedType ?? this.resolveExprType(value, scope);
+      if (argType?.typeKind !== "elementary") continue;
+      const argName = this.subrangeBase(
+        this.aliasBase((argType as ElementaryType).name),
+      );
+      if (argName.toUpperCase() === targetName) continue;
+      if (_isAssignable(targetType, argType)) continue;
+      const { startLine, startCol, file } = value.sourceSpan;
+      if (isNarrowingConversion(targetName, argName)) {
+        if (this.strict || this.inOutErrors) {
+          this.addError(
+            `Implicit conversion from ${argName} to ${targetName} is not allowed; use ${argName}_TO_${targetName}`,
+            startLine,
+            startCol,
+            file,
+          );
+        } else {
+          this.addWarning(
+            `Implicit narrowing conversion from ${argName} to ${targetName}`,
+            startLine,
+            startCol,
+            file,
+          );
+        }
+      } else if (this.strict || this.inOutErrors) {
+        this.addError(
+          `Implicit conversion from ${argName} to ${targetName} is not allowed; use ${argName}_TO_${targetName}`,
+          startLine,
+          startCol,
+          file,
+        );
+      } else {
+        this.addWarning(
+          `Cannot pass ${argName} to an input of type ${targetName} without a conversion; use ${argName}_TO_${targetName}`,
+          startLine,
+          startCol,
+          file,
+        );
+      }
+    }
+  }
+
+  /**
+   * MEMCPY, MEMSET or MEMMOVE into the address of a FUNCTION_BLOCK instance,
+   * or of a value holding one (an ARRAY of one, a STRUCT field at any depth),
+   * from anything but a value of the same shape: the bytes there start with
+   * the instance's hidden dispatch data, not its first member, so the write
+   * breaks the instance (a fault later). Reading an instance's bytes breaks
+   * nothing. A warning, an error under --strict and iec-3.
    */
   private warnMemcpyOfFunctionBlock(
     expr: FunctionCallExpression,
     scope: Scope,
   ): void {
-    if (expr.functionName.toUpperCase() !== "MEMCPY") return;
-    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
-    const pick = (name: string, index: number): Expression | undefined =>
-      (
-        args.find((a) => a.name?.toUpperCase() === name) ??
-        (args.every((a) => a.name === undefined) ? args[index] : undefined)
-      )?.value;
-    const dest = pick("DEST", 0);
-    const src = pick("SRC", 1);
+    const builtin = this.memoryBuiltinBindings(expr, scope);
+    if (builtin === undefined) return;
+    const { fn, bound } = builtin;
+    if (fn !== "MEMCPY" && fn !== "MEMSET" && fn !== "MEMMOVE") return;
+    const dest = bound.get(fn === "MEMCPY" ? "DEST" : "DESTADDR")?.value;
+    const src =
+      fn === "MEMSET"
+        ? undefined
+        : bound.get(fn === "MEMCPY" ? "SRC" : "SRCADDR")?.value;
     const held =
       dest === undefined ? undefined : this.addressedFbHolder(dest, scope);
     if (held === undefined) return;
@@ -4454,9 +4641,9 @@ export class TypeChecker {
     if (from?.fb === held.fb && from.struct === held.struct) return;
     const message =
       held.struct === undefined
-        ? `MEMCPY into an instance of FUNCTION_BLOCK '${held.fb}' overwrites its hidden ` +
+        ? `${fn} into an instance of FUNCTION_BLOCK '${held.fb}' overwrites its hidden ` +
           `dispatch data as if it were its members and breaks the instance; copy its members instead`
-        : `MEMCPY into STRUCT '${held.struct}', which holds an instance of FUNCTION_BLOCK '${held.fb}', ` +
+        : `${fn} into STRUCT '${held.struct}', which holds an instance of FUNCTION_BLOCK '${held.fb}', ` +
           `overwrites the instance's hidden dispatch data as if it were its members and breaks it; copy the members instead`;
     const span = dest!.sourceSpan;
     if (this.strict || this.inOutErrors) {
@@ -10961,6 +11148,7 @@ export class TypeChecker {
     this.warnUnboundOutputView(expr);
     this.refuseBitMemberArguments(expr, scope);
     this.refuseConstantAddressArgument(expr, scope);
+    this.validateMemoryBuiltinArguments(expr, scope);
     this.warnMemcpyOfFunctionBlock(expr, scope);
     // `MAX(2 ** 40 / 3, 1.0)`: a REAL compared value makes the others real
     const compared = this.realPowerOperands(expr);
