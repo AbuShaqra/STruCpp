@@ -16047,6 +16047,17 @@ export class CodeGenerator {
     const ldate = this.dateArithmetic(expr, left, right);
     if (ldate !== undefined) return ldate;
 
+    // A CHAR compared with an integer compares the Windows-1252 code by value.
+    if (expr.charIntegerCompare !== undefined) {
+      const charFirst = expr.charIntegerCompare === "left";
+      const charCode = `static_cast<uint8_t>(iec_unwrap(${charFirst ? left : right}))`;
+      const other = `iec_unwrap(${charFirst ? right : left})`;
+      const fn = BY_VALUE_COMPARE[expr.operator]!;
+      return charFirst
+        ? `strucpp::${fn}(${charCode}, ${other})`
+        : `strucpp::${fn}(${other}, ${charCode})`;
+    }
+
     // CHAR ordering compares Windows-1252 codes, not signed C++ chars.
     if (["<", ">", "<=", ">="].includes(expr.operator)) {
       if (this.isCharExpr(expr.left) || this.isCharExpr(expr.right)) {
