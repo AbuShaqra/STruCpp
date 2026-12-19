@@ -90,9 +90,9 @@ END_PROGRAM
     expect(s!.type.maxLength).toBe(10);
   });
 
-  it("an empty list is a parse error", () => {
-    expect(
-      parse(`PROGRAM P VAR f : FB_A(); END_VAR END_PROGRAM`).errors,
-    ).not.toEqual([]);
+  it("an empty list parses as no init arguments", () => {
+    const source = `PROGRAM P VAR f : FB_A(); END_VAR END_PROGRAM`;
+    expect(parse(source).errors).toEqual([]);
+    expect(decls(build(source))[0]).not.toHaveProperty("fbInitArguments");
   });
 });
