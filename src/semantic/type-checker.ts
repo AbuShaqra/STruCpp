@@ -1145,7 +1145,9 @@ const ARRAY_REFUSING_OPERATORS: ReadonlySet<string> = new Set([
   "MOD",
   "**",
   "AND",
+  "AND_THEN",
   "OR",
+  "OR_ELSE",
   "XOR",
 ]);
 
@@ -2263,6 +2265,15 @@ export class TypeChecker {
             const r = operandType(expr.right);
             if (l !== undefined && r !== undefined) {
               this.refuseLogicalOperandKinds(expr, l, r);
+            }
+          } else if (
+            expr.operator === "AND_THEN" ||
+            expr.operator === "OR_ELSE"
+          ) {
+            const l = operandType(expr.left);
+            const r = operandType(expr.right);
+            if (l !== undefined && r !== undefined) {
+              this.refuseShortCircuitOperands(expr, l, r);
             }
           }
         });
@@ -5898,7 +5909,7 @@ export class TypeChecker {
       expr.addressArithmetic = true;
     }
 
-    if (["AND", "OR", "XOR"].includes(expr.operator)) {
+    if (["AND", "OR", "XOR", "AND_THEN", "OR_ELSE"].includes(expr.operator)) {
       for (const side of [expr.left, expr.right]) {
         const inner = unparenthesized(side);
         const info = this.pointerOperandInfo(inner, scope);
@@ -6133,6 +6144,11 @@ export class TypeChecker {
           expr.sourceSpan.file,
         );
       }
+    } else if (expr.operator === "AND_THEN" || expr.operator === "OR_ELSE") {
+      if (this.refuseShortCircuitOperands(expr, leftType, rightType)) {
+        return undefined;
+      }
+      type = ELEMENTARY_TYPES["BOOL"];
     }
     // IEC 61131-3 table 30 date/time arithmetic (int64_t in C++):
     //   DT/DATE/TOD - DT/DATE/TOD = TIME
@@ -6605,6 +6621,31 @@ export class TypeChecker {
     this.refusedLogicalOperands.add(expr);
     this.addError(
       `Operator '${expr.operator}' does not apply to ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}; AND, OR and XOR take no date or time operand`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** Binary expressions refused for AND_THEN/OR_ELSE non-BOOL operands. */
+  private refusedShortCircuitOperands = new WeakSet<BinaryExpression>();
+
+  /** AND_THEN and OR_ELSE take BOOL operands only and give a BOOL. */
+  private refuseShortCircuitOperands(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): boolean {
+    if (this.refusedShortCircuitOperands.has(expr)) return true;
+    const isBool = (t: IECType): boolean =>
+      t.typeKind === "elementary" &&
+      canonicalElementaryName(this.aliasBase((t as ElementaryType).name)) ===
+        "BOOL";
+    if (isBool(leftType) && isBool(rightType)) return false;
+    this.refusedShortCircuitOperands.add(expr);
+    this.addError(
+      `Operator '${expr.operator}' requires BOOL operands, got ${typeNameUtil(leftType)} and ${typeNameUtil(rightType)}`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
