@@ -2311,6 +2311,22 @@ export class STParser extends CstParser {
     }
   }
 
+  /** Whether the next tokens are TwinCAT's adjacent `S=` or `R=` assignment. */
+  private isSetResetOperatorAhead(): boolean {
+    const op = this.LA(1);
+    const eq = this.LA(2);
+    if (op.tokenType !== tokens.Identifier || eq.tokenType !== tokens.Equal) {
+      return false;
+    }
+    const image = op.image.toUpperCase();
+    if (image !== "S" && image !== "R") return false;
+    return (
+      op.endOffset !== undefined &&
+      eq.startOffset !== undefined &&
+      op.endOffset + 1 === eq.startOffset
+    );
+  }
+
   private isRefAssignAhead(): boolean {
     // Look ahead to see if there's a RefAssign token before Semicolon or Assign
     const MAX_LOOKAHEAD = 50;
@@ -2500,13 +2516,28 @@ export class STParser extends CstParser {
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
     this.SUBRULE(this.variable);
-    this.CONSUME(tokens.Assign);
+    this.OR({
+      DEF: [
+        {
+          GATE: (): boolean => this.isSetResetOperatorAhead(),
+          ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator),
+        },
+        { ALT: (): IToken => this.CONSUME(tokens.Assign) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
     this.MANY({
       GATE: this.BACKTRACK(this.assignTargetTail),
       DEF: () => this.SUBRULE(this.assignTargetTail),
     });
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /** TwinCAT `S=` (set) or `R=` (reset) assignment operator after a target. */
+  public setResetAssignOperator = this.RULE("setResetAssignOperator", () => {
+    this.CONSUME(tokens.Identifier);
+    this.CONSUME(tokens.Equal);
   });
 
   /** One extra `target :=` link in a chained assignment (`… := target := …`). */
