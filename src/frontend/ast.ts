@@ -1103,6 +1103,8 @@ export interface Argument extends ASTNode {
    * copy-out instead of by reference.
    */
   inOutCopy?: true;
+  /** Passed to a library VAR_IN_OUT as a temporary copy of this value (no copy-out). */
+  inOutTemp?: true;
   /**
    * With inOutCopy: a TYPE alias in-out given a variable of its base type;
    * codegen binds the variable's value by reference where it can.

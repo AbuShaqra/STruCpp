@@ -10779,6 +10779,7 @@ export class CodeGenerator {
           ? params.find((p) => p.name === arg.name!.toUpperCase())
           : free[positional++];
       if (!param) continue;
+      if (arg.inOutTemp === true) continue;
       const value = arg.value;
       if (value.kind !== "VariableExpression") continue;
       // A STRING of another length bound to a plain STRING (254) parameter
@@ -17046,7 +17047,13 @@ export class CodeGenerator {
       const member = `${recv}.${this.fbParamMemberName(upper, ownerType)}`;
       const kind = this.inOutKind(ownerType, upper);
       if (kind === "ref") {
-        if (
+        if (arg.inOutTemp === true) {
+          const tmp = `__io_${this.tempVarCounter++}`;
+          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
+          this.emit(`${inner}${tmp} = ${this.generateExpression(arg.value)};`);
+          this.emit(`${inner}${member}.bind(${tmp});`);
+          unbinds.push(`${inner}${member}.unbind();`);
+        } else if (
           arg.inOutCopy === true ||
           arg.inOutBindsTarget === true ||
           (arg.value.kind === "VariableExpression" &&
@@ -19163,19 +19170,6 @@ export class CodeGenerator {
     }
 
     // 4. Default: emit as-is (with output argument validation)
-    const args = expr.arguments.map((arg) => {
-      const generated = this.generateExpression(arg.value);
-      if (arg.isOutput && arg.value.kind !== "VariableExpression") {
-        this.codegenWarnings.push({
-          message: `Output argument '${arg.name ?? ""}' should be a variable, not an expression`,
-          line: arg.sourceSpan.startLine,
-          column: arg.sourceSpan.startCol,
-          file: arg.sourceSpan.file,
-        });
-      }
-      return generated;
-    });
-
     // The callee: a function, or a method of the enclosing block called bare.
     const funcDecl = this.ast?.functions.find(
       (f) => f.name.toUpperCase() === nameUpper,
@@ -19188,6 +19182,25 @@ export class CodeGenerator {
         this.currentFBName ?? this.currentProgramName,
         nameUpper,
       )?.varBlocks;
+    const calleeParams = calleeBlocks
+      ? this.callParameterDecls(calleeBlocks)
+      : undefined;
+    const args = expr.arguments.map((arg, idx) => {
+      const param = calleeParams?.[idx];
+      const generated =
+        arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT"
+          ? this.tempInOutArgument(arg.value, param.type)
+          : this.generateExpression(arg.value);
+      if (arg.isOutput && arg.value.kind !== "VariableExpression") {
+        this.codegenWarnings.push({
+          message: `Output argument '${arg.name ?? ""}' should be a variable, not an expression`,
+          line: arg.sourceSpan.startLine,
+          column: arg.sourceSpan.startCol,
+          file: arg.sourceSpan.file,
+        });
+      }
+      return generated;
+    });
     // Pad the parameters the call leaves out (outputs, defaulted inputs)
     const suppliedArgs = args.length;
     if (calleeBlocks)
@@ -19432,6 +19445,35 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The parameter declarations of a callable's blocks, in C++ parameter order. */
+  private callParameterDecls(
+    varBlocks: readonly VarBlock[],
+  ): Array<{ type: TypeReference; blockType: string }> {
+    const params: Array<{ type: TypeReference; blockType: string }> = [];
+    for (const block of varBlocks) {
+      if (
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_IN_OUT" &&
+        block.blockType !== "VAR_OUTPUT"
+      ) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (let i = 0; i < decl.names.length; i++) {
+          params.push({ type: decl.type, blockType: block.blockType });
+        }
+      }
+    }
+    return params;
+  }
+
+  /** A temporary copy of an expression passed to a library VAR_IN_OUT. */
+  private tempInOutArgument(value: Expression, type: TypeReference): string {
+    const code = this.generateExpression(value);
+    const cppType = this.inOutParamType(type);
+    return this.callTemp(cppType, code) ?? code;
+  }
+
   /**
    * Emit the arguments of a method call. Positional calls keep source order;
    * with a named argument they are bound to the method's parameters by name
@@ -19456,7 +19498,16 @@ export class CodeGenerator {
         defaultCall,
       );
     }
-    const args = callArgs.map((a) => this.generateExpression(a.value));
+    const paramDecls = method
+      ? this.callParameterDecls(method.varBlocks)
+      : undefined;
+    const args = callArgs.map((a, i) => {
+      const param = paramDecls?.[i];
+      if (a.inOutTemp === true && param?.blockType === "VAR_IN_OUT") {
+        return this.tempInOutArgument(a.value, param.type);
+      }
+      return this.generateExpression(a.value);
+    });
     if (method) {
       this.ltimeIntoTimeInputs(args, callArgs, method.varBlocks);
       this.bindPositionalReferenceInputs(args, method.varBlocks, callArgs);
@@ -19687,6 +19738,9 @@ export class CodeGenerator {
       arg: Argument,
       param: Param | undefined,
     ): string => {
+      if (arg.inOutTemp === true && param?.blockType === "VAR_IN_OUT") {
+        return this.tempInOutArgument(arg.value, param.type);
+      }
       if (param?.refInput === undefined || arg.isOutput) {
         return this.generateExpression(arg.value);
       }
@@ -22004,8 +22058,14 @@ export class CodeGenerator {
       }
       return this.interfaceArgumentNeedsTemp(b.arg.value);
     };
+    const tempHeld = (b: { arg: Argument }): boolean =>
+      b.arg.inOutTemp === true;
     const outerIndent = indent;
-    if (bindings.some((b) => byCopy(b) || viewHeld(b) || interfaceHeld(b))) {
+    if (
+      bindings.some(
+        (b) => tempHeld(b) || byCopy(b) || viewHeld(b) || interfaceHeld(b),
+      )
+    ) {
       this.emit(`${indent}{`);
       indent = indent + this.options.indent;
     }
@@ -22041,6 +22101,12 @@ export class CodeGenerator {
         if (this.isStackRooted(arg.value)) {
           unbinds.push(`${member} = decltype(${member})();`);
         }
+      } else if (kind === "ref" && arg.inOutTemp === true) {
+        const tmp = `__io_${this.tempVarCounter++}`;
+        this.emit(`${indent}decltype(${member})::value_type ${tmp};`);
+        this.emit(`${indent}${tmp} = ${this.generateExpression(arg.value)};`);
+        this.emit(`${indent}${member}.bind(${tmp});`);
+        unbinds.push(`${member}.unbind();`);
       } else if (
         kind === "ref" &&
         byCopy(binding) &&

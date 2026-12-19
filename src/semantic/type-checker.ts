@@ -147,7 +147,7 @@ import { DEFAULT_FEATURES, type FeatureId } from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import { libraryOverloadFor } from "./library-overload.js";
-import { charLiteralUnits } from "../literal-utils.js";
+import { charLiteralUnits, stringBodyBeforeNul } from "../literal-utils.js";
 import type { NameLocator } from "./iec3-rules.js";
 import {
   vendorOperatorArgumentError,
@@ -502,6 +502,8 @@ interface CallInput {
   lengthUnrecorded?: boolean;
   /** Declared by a library, whose archive may not record a STRING's length. */
   fromLibrary?: boolean;
+  /** Declared by a library archive (not a source POU). */
+  library?: boolean;
   /** A library's POINTER TO / REF_TO in-out left unchecked but for checkPointerInOut. */
   pointerInOutOnly?: boolean;
 }
@@ -3396,6 +3398,8 @@ export class TypeChecker {
   private checkedPadding = new WeakSet<Expression>();
   /** Initializer elements whose narrowing warning is already reported (a shared default). */
   private initializerNarrowWarned = new WeakSet<Expression>();
+  /** Library in-out string literals already warned as cut to the parameter length. */
+  private libraryInOutLengthWarned = new WeakSet<Expression>();
 
   /** The array levels of each value an ARRAY initializer gives for an element; absent when not known. */
   readonly initializerLevels = new WeakMap<Expression, number>();
@@ -22864,6 +22868,121 @@ export class TypeChecker {
     }
   }
 
+  /** The STRING or WSTRING kind and length of `type` (through aliases). */
+  private stringCapacity(
+    type: AccessType,
+  ): { kind: string; max: number } | undefined {
+    let current: AccessType | undefined = type;
+    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+      if (
+        current.arrayDimensions !== undefined ||
+        (current.referenceKind ?? "none") !== "none"
+      ) {
+        return undefined;
+      }
+      const name: string = current.name.toUpperCase();
+      if (name === "STRING" || name === "WSTRING") {
+        if (current.maxLength === undefined) return { kind: name, max: 254 };
+        return typeof current.maxLength === "number"
+          ? { kind: name, max: current.maxLength }
+          : undefined;
+      }
+      const declaration =
+        this.ast?.types.find((t) => t.name.toUpperCase() === name) ??
+        this.symbolTables.lookupType(name)?.declaration;
+      if (declaration?.definition.kind === "TypeReference") {
+        current = declaration.definition;
+        continue;
+      }
+      const libraryAlias = this.libraryAliasDefinition(name);
+      if (libraryAlias === undefined) return undefined;
+      current = libraryAlias;
+    }
+    return undefined;
+  }
+
+  /** Type-check a library in-out value passed through a temporary copy. */
+  private validateLibraryInOutTemp(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (
+      (input.type.referenceKind ?? "none") !== "none" ||
+      input.type.arrayDimensions !== undefined
+    ) {
+      return;
+    }
+    if (value.kind === "LiteralExpression") {
+      const wide = value.literalType === "WSTRING";
+      if (wide || value.literalType === "STRING") {
+        const capacity = this.stringCapacity(input.type);
+        if (capacity !== undefined && (capacity.kind === "WSTRING") === wide) {
+          const raw = value.rawValue;
+          const quoted = raw.slice(Math.max(0, raw.search(/['"]/)));
+          const quote = quoted[0] ?? "'";
+          const body = stringBodyBeforeNul(
+            quoted.slice(1, quoted.lastIndexOf(quote)),
+            wide,
+          ).body;
+          const length = charLiteralUnits(
+            `${wide ? "WSTRING" : "STRING"}#${quote}${body}${quote}`,
+          ).units.length;
+          if (
+            length > capacity.max &&
+            !this.libraryInOutLengthWarned.has(value)
+          ) {
+            this.libraryInOutLengthWarned.add(value);
+            const unit = wide
+              ? length === 1
+                ? "UTF-16 code unit"
+                : "UTF-16 code units"
+              : length === 1
+                ? "character"
+                : "characters";
+            this.addWarning(
+              `A ${capacity.kind} literal of ${length} ${unit} is longer than ${capacity.kind}(${capacity.max}): it is cut to ${capacity.max}`,
+              value.sourceSpan.startLine,
+              value.sourceSpan.startCol,
+              value.sourceSpan.file,
+            );
+          }
+        }
+      }
+    }
+    const valueType = value.resolvedType ?? this.resolveExprType(value, scope);
+    if (valueType === undefined || valueType.typeKind === "enum") return;
+    const targetType = this.resolveNamedType(input.type.name);
+    if (targetType === undefined) return;
+    const target: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: value.sourceSpan,
+      name: input.name,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+      resolvedType: targetType,
+    };
+    this.validateAssignment(targetType, valueType, target, value);
+  }
+
+  /** Whether a library in-out argument must be passed through a temporary copy. */
+  private libraryInOutNeedsTemp(value: Expression, scope: Scope): boolean {
+    if (value.kind !== "VariableExpression") return true;
+    const steps =
+      value.accessChain?.map((s) => (s.kind === "field" ? s.name : "")) ??
+      value.fieldAccess;
+    if (/^\d+$/.test(steps[steps.length - 1] ?? "")) return true;
+    if (this.hidesGlobalAsOwnProperty(value)) return false;
+    if (this.writeTargetInfo(value, scope) !== undefined) return true;
+    const upper = value.name.toUpperCase();
+    const sym =
+      upper === "THIS" || upper === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : scope.lookup(value.name);
+    return sym === undefined || sym.kind !== "variable";
+  }
+
   /** One argument bound to an in-out (see validateInOutArguments). */
   private validateInOutArgument(
     input: CallInput,
@@ -22889,6 +23008,17 @@ export class TypeChecker {
           value.inOutInterfaceHold = input.type.name;
         }
       }
+    }
+    if (
+      input.library === true &&
+      !this.strict &&
+      !this.inOutErrors &&
+      (input.type.referenceKind ?? "none") === "none" &&
+      this.libraryInOutNeedsTemp(value, scope)
+    ) {
+      arg.inOutTemp = true;
+      this.validateLibraryInOutTemp(input, value, scope);
+      return;
     }
     const fail = (what: string): void =>
       this.addError(
@@ -24335,6 +24465,24 @@ export class TypeChecker {
           : params.find((p) => p.name.toUpperCase() === argName);
       if (param === undefined) continue;
       if (inOuts && param.inOut && !arg.isOutput) {
+        if (
+          !this.strict &&
+          !this.inOutErrors &&
+          (param.type.referenceKind ?? "none") === "none" &&
+          this.libraryInOutNeedsTemp(arg.value, scope)
+        ) {
+          arg.inOutTemp = true;
+          this.validateLibraryInOutTemp(
+            {
+              name: param.name,
+              type: param.type,
+              inOut: true,
+              library: true,
+            },
+            arg.value,
+            scope,
+          );
+        }
         this.refuseArrayBinding(
           `VAR_IN_OUT '${param.name}'`,
           param.type,
@@ -28593,6 +28741,13 @@ export class TypeChecker {
     scope: Scope,
   ): CallInput[] | undefined {
     const fromBlocks = callInputsOfBlocks;
+    if (expr.instance !== undefined || expr.functionName.includes(".")) {
+      const fbType = this.calledFbType(expr, scope);
+      if (fbType !== undefined) {
+        const inputs = this.fbInputsOf(fbType);
+        if (inputs !== undefined) return inputs;
+      }
+    }
     const ownMethod = this.ownMethod(expr.functionName);
     if (ownMethod) {
       const owner = this.currentFBName ?? this.currentProgram?.name;
@@ -28670,6 +28825,7 @@ export class TypeChecker {
             inOut: p.isInOut === true,
             lengthUnrecorded: true,
             fromLibrary: fn.stringLengthsRecorded !== true,
+            library: true,
           };
         }
         return param;
@@ -28733,6 +28889,7 @@ export class TypeChecker {
                 fromLibrary:
                   base.stringLengthsRecorded !== true &&
                   base.inOutLengthsRecovered !== true,
+                library: true,
               },
             });
           }
@@ -29333,6 +29490,7 @@ export class TypeChecker {
         fromLibrary:
           libraryFb.stringLengthsRecorded !== true &&
           libraryFb.inOutLengthsRecovered !== true,
+        library: true,
       })),
     );
   }
@@ -29373,6 +29531,7 @@ export class TypeChecker {
               inOut: p.isInOut,
               lengthUnrecorded: true,
               fromLibrary: fn.stringLengthsRecorded !== true,
+              library: true,
             },
           ]
         : [];
@@ -29438,6 +29597,7 @@ export class TypeChecker {
                 inOut: p.isInOut,
                 lengthUnrecorded: true,
                 fromLibrary: fn.stringLengthsRecorded !== true,
+                library: true,
               },
             ]
           : [];
@@ -29499,11 +29659,13 @@ export class TypeChecker {
       return inputs?.map((input) => ({
         ...input,
         fromLibrary: !found.recorded,
+        library: true,
       }));
     }
     return callInputsOfBlocks(found.method.varBlocks).map((input) => ({
       ...input,
       fromLibrary: !found.recorded,
+      library: true,
     }));
   }
 
@@ -33911,7 +34073,13 @@ export class TypeChecker {
       return method === undefined ? undefined : actionParams(method);
     }
     const found = this.libraryMethodOf(upper, methodName);
-    return found === undefined ? undefined : actionParams(found.method);
+    if (found === undefined) return undefined;
+    const params = actionParams(found.method);
+    return params?.map((param) =>
+      param.input !== undefined
+        ? { ...param, input: { ...param.input, library: true } }
+        : param,
+    );
   }
 
   /** Inputs and outputs of an FB as the parameters an ACTION call binds by name. */
