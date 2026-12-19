@@ -1065,6 +1065,57 @@ export class StdFunctionRegistry {
       category: "system",
     });
 
+    // MEMSET(destAddr, fillByte, n) -> UDINT (TwinCAT/CODESYS memset)
+    this.register({
+      name: "MEMSET",
+      cppName: "MEMSET",
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: "UDINT",
+      params: [
+        { name: "DESTADDR", constraint: "ANY", isByRef: false },
+        { name: "FILLBYTE", constraint: "ANY_INT", isByRef: false },
+        { name: "N", constraint: "ANY_INT", isByRef: false },
+      ],
+      isVariadic: false,
+      isConversion: false,
+      category: "system",
+    });
+
+    // MEMMOVE(destAddr, srcAddr, n) -> UDINT (TwinCAT/CODESYS memmove)
+    this.register({
+      name: "MEMMOVE",
+      cppName: "MEMMOVE",
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: "UDINT",
+      params: [
+        { name: "DESTADDR", constraint: "ANY", isByRef: false },
+        { name: "SRCADDR", constraint: "ANY", isByRef: false },
+        { name: "N", constraint: "ANY_INT", isByRef: false },
+      ],
+      isVariadic: false,
+      isConversion: false,
+      category: "system",
+    });
+
+    // MEMCMP(pBuf1, pBuf2, n) -> DINT (TwinCAT/CODESYS memcmp)
+    this.register({
+      name: "MEMCMP",
+      cppName: "MEMCMP",
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: "DINT",
+      params: [
+        { name: "PBUF1", constraint: "ANY", isByRef: false },
+        { name: "PBUF2", constraint: "ANY", isByRef: false },
+        { name: "N", constraint: "ANY_INT", isByRef: false },
+      ],
+      isVariadic: false,
+      isConversion: false,
+      category: "system",
+    });
+
     // LOWER_BOUND(arr, dim) -> DINT (lower bound of array dimension)
     this.register({
       name: "LOWER_BOUND",
