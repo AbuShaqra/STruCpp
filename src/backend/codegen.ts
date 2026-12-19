@@ -2158,9 +2158,13 @@ export class CodeGenerator {
   private baseTypeName(expr: Expression): string | undefined {
     const t = expr.resolvedType;
     const name =
-      t?.typeKind === "elementary" && "name" in t
-        ? String(t.name)
-        : this.inferExprType(expr);
+      expr.enumResultBase !== undefined
+        ? expr.enumResultBase
+        : expr.enumBaseCast !== undefined
+          ? expr.enumBaseCast
+          : t?.typeKind === "elementary" && "name" in t
+            ? String(t.name)
+            : this.inferExprType(expr);
     if (name === undefined) return undefined;
     let upper = name.toUpperCase();
     for (let i = 0; i < 32; i++) {
@@ -12198,6 +12202,12 @@ export class CodeGenerator {
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
+    if (expr.enumResultCast !== undefined) {
+      if (expr.enumResultBase !== undefined) {
+        code = `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.enumResultBase)}>(${code})`;
+      }
+      code = `static_cast<${expr.enumResultCast}>(${code})`;
+    }
     if (expr.enumBaseCast !== undefined) {
       const base = this.typeCodeGen.mapTypeToCpp(expr.enumBaseCast);
       const inner =
@@ -16631,6 +16641,17 @@ export class CodeGenerator {
   ): string | undefined {
     // An untyped constant is typed from its use (untypedNotTarget), else logical
     if (isUntypedIntegerConstant(operand)) return undefined;
+    if (operand.enumBaseCast !== undefined) {
+      const base = this.elementaryAliasBase(operand.enumBaseCast.toUpperCase());
+      if (
+        base !== undefined &&
+        (INTEGER_RANGES[base] !== undefined ||
+          ["BYTE", "WORD", "DWORD", "LWORD"].includes(base))
+      ) {
+        const cpp = operandCpp ?? this.generateExpression(operand);
+        return `static_cast<${base}_t>(~static_cast<${base}_t>(${cpp}))`;
+      }
+    }
     // Without a checked type (a test body, a STRUCT default) only a plain
     // variable or a typed literal is typed reliably
     let bare = operand;
