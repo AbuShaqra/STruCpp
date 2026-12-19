@@ -11912,13 +11912,11 @@ export class TypeChecker {
   ): void {
     if (expr.instance || this.checkedMethodCallNames.has(expr)) return;
     this.checkedMethodCallNames.add(expr);
-    if (
-      !this.withOmittedArguments(expr.arguments, expr.omittedArguments).some(
-        (a) => a.name !== undefined,
-      )
-    ) {
-      return;
-    }
+    const allArgs = this.withOmittedArguments(
+      expr.arguments,
+      expr.omittedArguments,
+    );
+    if (allArgs.length === 0) return;
     const parts = expr.functionName.split(".");
     const enclosing = this.currentFBName ?? this.currentProgram?.name;
     let owner: string | undefined;
@@ -11989,10 +11987,80 @@ export class TypeChecker {
         ...(this.ast?.programs ?? []),
         ...(this.ast?.interfaces ?? []),
       ].find((d) => d.name.toUpperCase() === ownerUpper)?.name ?? owner;
-    for (const arg of this.unknownMethodArguments(
-      found,
-      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
-    )) {
+    const positional = allArgs.filter(
+      (a) => a.name === undefined && !a.isOutput,
+    );
+    if (found.fromAction === true) {
+      if (!this.strict && !this.inOutErrors) {
+        if (isProgram) {
+          this.checkProgramActionArguments(
+            owner,
+            expr.arguments,
+            expr.omittedArguments,
+            scope,
+          );
+        } else {
+          this.checkFbCallArgumentNames(
+            {
+              kind: "TypeReference",
+              sourceSpan: expr.sourceSpan,
+              name: owner,
+              isReference: false,
+              referenceKind: "none",
+            },
+            expr.arguments,
+            expr.omittedArguments,
+          );
+          this.checkFbOutputs(owner, expr.arguments, scope);
+        }
+        const inputNames = this.actionInputNames(owner);
+        if (inputNames !== undefined) {
+          const claimed = new Set(
+            allArgs
+              .filter((a) => a.name !== undefined && !a.isOutput)
+              .map((a) => a.name!.toUpperCase()),
+          );
+          const freeNames = inputNames.filter(
+            (name) => !claimed.has(name.toUpperCase()),
+          );
+          if (positional.length > freeNames.length) {
+            const extra = positional[freeNames.length]!;
+            this.addError(
+              `ACTION '${found.name}' of '${ownerName}' takes ${freeNames.length} argument${freeNames.length === 1 ? "" : "s"}, got ${positional.length}`,
+              extra.sourceSpan.startLine,
+              extra.sourceSpan.startCol,
+              extra.sourceSpan.file,
+            );
+          }
+          if (isProgram) {
+            const inouts = this.programInOutNames(owner);
+            positional.forEach((arg, i) => {
+              const target = freeNames[i];
+              if (target === undefined || !inouts.has(target.toUpperCase())) {
+                return;
+              }
+              this.addError(
+                `PROGRAM '${ownerName}' VAR_IN_OUT '${target}' cannot be bound by an ACTION call`,
+                arg.sourceSpan.startLine,
+                arg.sourceSpan.startCol,
+                arg.sourceSpan.file,
+              );
+            });
+          }
+        }
+        return;
+      }
+      if (positional.length > 0) {
+        const first = positional[0]!;
+        this.addError(
+          `ACTION '${found.name}' of '${ownerName}' takes 0 arguments, got ${positional.length}`,
+          first.sourceSpan.startLine,
+          first.sourceSpan.startCol,
+          first.sourceSpan.file,
+        );
+      }
+    }
+    for (const arg of this.unknownMethodArguments(found, allArgs)) {
       this.addError(
         `Method '${found.name}' of '${ownerName}' has no parameter named '${arg.name ?? ""}'`,
         arg.sourceSpan.startLine,
@@ -12000,6 +12068,82 @@ export class TypeChecker {
         arg.sourceSpan.file,
       );
     }
+  }
+
+  /** The positional inputs an ACTION call takes: its block's VAR_INPUT/VAR_IN_OUT. */
+  private actionInputNames(owner: string): string[] | undefined {
+    return this.fbInputsOf(owner)?.map((input) => input.name);
+  }
+
+  /** The upper-cased VAR_IN_OUT pins of PROGRAM `owner`. */
+  private programInOutNames(owner: string): Set<string> {
+    const names = new Set<string>();
+    const prog = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === owner.toUpperCase(),
+    );
+    for (const block of prog?.varBlocks ?? []) {
+      if (block.blockType !== "VAR_IN_OUT") continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) names.add(name.toUpperCase());
+      }
+    }
+    return names;
+  }
+
+  /** An ACTION call of a PROGRAM: named inputs/outputs must be program pins. */
+  private checkProgramActionArguments(
+    owner: string,
+    args: readonly Argument[],
+    omitted: readonly Argument[] | undefined,
+    scope: Scope,
+  ): void {
+    const prog = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === owner.toUpperCase(),
+    );
+    if (prog === undefined) return;
+    const allArgs = this.withOmittedArguments(args, omitted);
+    const names = new Set<string>();
+    const outputNames = new Set<string>();
+    const inOutNames = this.programInOutNames(owner);
+    for (const block of prog.varBlocks) {
+      if (
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_OUTPUT" &&
+        block.blockType !== "VAR_IN_OUT"
+      ) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          names.add(name.toUpperCase());
+          if (block.blockType === "VAR_OUTPUT") {
+            outputNames.add(name.toUpperCase());
+          }
+        }
+      }
+    }
+    this.refuseNamedOutputInputs(outputNames, allArgs);
+    for (const arg of allArgs) {
+      if (arg.name === undefined) continue;
+      const upper = arg.name.toUpperCase();
+      if (inOutNames.has(upper)) {
+        this.addError(
+          `PROGRAM '${prog.name}' VAR_IN_OUT '${arg.name}' cannot be bound by an ACTION call`,
+          arg.sourceSpan.startLine,
+          arg.sourceSpan.startCol,
+          arg.sourceSpan.file,
+        );
+        continue;
+      }
+      if (upper === "EN" || upper === "ENO" || names.has(upper)) continue;
+      this.addError(
+        `${prog.name} has no input or output named ${arg.name}`,
+        arg.sourceSpan.startLine,
+        arg.sourceSpan.startCol,
+        arg.sourceSpan.file,
+      );
+    }
+    this.checkFbOutputs(owner, args, scope);
   }
 
   /** Calls of a standard function's name resolved to a library FUNCTION of it. */
@@ -13274,10 +13418,31 @@ export class TypeChecker {
     return undefined;
   }
 
-  /** The declared return type of a method, or undefined when it has none. */
+  /** The first VAR_OUTPUT of a method, for the TwinCAT/CODESYS result rule. */
+  private methodFirstOutput(
+    method: MethodDeclaration,
+  ): { name: string; type: TypeReference } | undefined {
+    if (method.returnType !== undefined) return undefined;
+    for (const block of method.varBlocks) {
+      if (block.blockType !== "VAR_OUTPUT") continue;
+      for (const decl of block.declarations) {
+        const name = decl.names[0];
+        if (name !== undefined) return { name, type: decl.type };
+      }
+    }
+    return undefined;
+  }
+
+  /** The declared return type of a method, or its first VAR_OUTPUT in the default flavour. */
   private methodReturnType(method: MethodDeclaration): IECType | undefined {
-    if (!method.returnType) return undefined;
-    return this.resolveNamedType(method.returnType.name);
+    if (method.returnType) {
+      return this.resolveNamedType(method.returnType.name);
+    }
+    if (this.strict || this.inOutErrors) return undefined;
+    const output = this.methodFirstOutput(method);
+    return output === undefined
+      ? undefined
+      : this.resolveNamedType(output.type.name);
   }
 
   // ===========================================================================
@@ -28135,7 +28300,18 @@ export class TypeChecker {
   ): CallInput[] | undefined {
     const fromBlocks = callInputsOfBlocks;
     const ownMethod = this.ownMethod(expr.functionName);
-    if (ownMethod) return fromBlocks(ownMethod.varBlocks);
+    if (ownMethod) {
+      const owner = this.currentFBName ?? this.currentProgram?.name;
+      if (
+        ownMethod.fromAction === true &&
+        !this.strict &&
+        !this.inOutErrors &&
+        owner !== undefined
+      ) {
+        return this.fbInputsOf(owner);
+      }
+      return fromBlocks(ownMethod.varBlocks);
+    }
     const fn = this.calledInstance(expr.functionName, scope)
       ? undefined
       : this.findUserFunction(expr.functionName);
@@ -28159,7 +28335,18 @@ export class TypeChecker {
     scope: Scope,
   ): CallParameter[] | undefined {
     const ownMethod = this.ownMethod(expr.functionName);
-    if (ownMethod) return callParametersOfBlocks(ownMethod.varBlocks);
+    if (ownMethod) {
+      const owner = this.currentFBName ?? this.currentProgram?.name;
+      if (
+        ownMethod.fromAction === true &&
+        !this.strict &&
+        !this.inOutErrors &&
+        owner !== undefined
+      ) {
+        return this.actionCallParameters(owner);
+      }
+      return callParametersOfBlocks(ownMethod.varBlocks);
+    }
     const dotted = this.dottedCallParameters(expr.functionName, scope);
     if (dotted !== undefined) return dotted;
     const instance = this.calledInstance(expr.functionName, scope)
@@ -28715,6 +28902,26 @@ export class TypeChecker {
       referenceKind?: string;
       type: AccessType;
     }> = [];
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === upper,
+    );
+    if (program !== undefined) {
+      for (const b of program.varBlocks) {
+        if (b.blockType !== "VAR_OUTPUT") continue;
+        for (const d of b.declarations) {
+          for (const n of d.names) {
+            out.push({
+              name: n,
+              typeName: d.type.name,
+              arrayDimensions: d.type.arrayDimensions,
+              referenceKind: d.type.referenceKind,
+              type: d.type,
+            });
+          }
+        }
+      }
+      return out;
+    }
     let current: string | undefined = upper;
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const name: string = current;
@@ -28779,6 +28986,10 @@ export class TypeChecker {
           ),
         );
     const typeName = this.aliasBase(fbTypeName).toUpperCase();
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === typeName,
+    );
+    if (program !== undefined) return fromBlocks(program.varBlocks);
     const chain: FunctionBlockDeclaration[] = [];
     let current: string | undefined = typeName;
     while (current !== undefined && chain.length < 32) {
@@ -28988,12 +29199,18 @@ export class TypeChecker {
     methodName: string,
   ): CallInput[] | undefined {
     const found = this.libraryMethodOf(this.aliasBase(typeName), methodName);
-    return found === undefined
-      ? undefined
-      : callInputsOfBlocks(found.method.varBlocks).map((input) => ({
-          ...input,
-          fromLibrary: !found.recorded,
-        }));
+    if (found === undefined) return undefined;
+    if (found.method.fromAction === true && !this.strict && !this.inOutErrors) {
+      const inputs = this.fbInputsOf(typeName);
+      return inputs?.map((input) => ({
+        ...input,
+        fromLibrary: !found.recorded,
+      }));
+    }
+    return callInputsOfBlocks(found.method.varBlocks).map((input) => ({
+      ...input,
+      fromLibrary: !found.recorded,
+    }));
   }
 
   /** The parameters of `inst.M(...)` where `inst` is an instance of a library block. */
@@ -29347,6 +29564,13 @@ export class TypeChecker {
             : this.ownMethod(name);
     }
     if (method === undefined || method.returnType !== undefined) return;
+    if (
+      !this.strict &&
+      !this.inOutErrors &&
+      this.methodFirstOutput(method) !== undefined
+    ) {
+      return;
+    }
     this.addError(
       `${method.fromAction === true ? "ACTION" : "METHOD"} '${method.name}' returns no value: call it as a statement`,
       expr.sourceSpan.startLine,
@@ -33252,8 +33476,16 @@ export class TypeChecker {
     methodName: string,
   ): CallInput[] | undefined {
     if (!this.ast) return undefined;
-    const inputsOf = (method: MethodDeclaration): CallInput[] =>
-      callInputsOfBlocks(method.varBlocks);
+    const inputsOf = (
+      method: MethodDeclaration,
+      owner: string | undefined,
+    ): CallInput[] | undefined =>
+      method.fromAction === true &&
+      !this.strict &&
+      !this.inOutErrors &&
+      owner !== undefined
+        ? this.fbInputsOf(owner)
+        : callInputsOfBlocks(method.varBlocks);
     let current =
       fbTypeName === undefined
         ? undefined
@@ -33278,12 +33510,12 @@ export class TypeChecker {
         const own = prog.methods.find(
           (m) => m.name.toUpperCase() === methodName.toUpperCase(),
         );
-        return own ? inputsOf(own) : undefined;
+        return own ? inputsOf(own, fbTypeName) : undefined;
       }
       const method = fb.methods.find(
         (m) => m.name.toUpperCase() === methodName.toUpperCase(),
       );
-      if (method) return inputsOf(method);
+      if (method) return inputsOf(method, fbTypeName);
       current = fb.extends?.toUpperCase();
     }
     return undefined;
@@ -33354,23 +33586,89 @@ export class TypeChecker {
   ): CallParameter[] | undefined {
     if (!this.ast) return undefined;
     const upper = this.aliasBase(fbType).toUpperCase();
+    const actionParams = (
+      method: MethodDeclaration,
+    ): CallParameter[] | undefined =>
+      method.fromAction === true && !this.strict && !this.inOutErrors
+        ? this.actionCallParameters(upper)
+        : callParametersOfBlocks(method.varBlocks);
     const local = this.lookupChainMethod(upper, methodName);
     if (typeof local === "object") {
-      return callParametersOfBlocks(local.varBlocks);
+      return actionParams(local);
     }
     const prog = this.ast.programs.find((p) => p.name.toUpperCase() === upper);
     if (prog !== undefined) {
       const method = prog.methods.find(
         (m) => m.name.toUpperCase() === methodName.toUpperCase(),
       );
-      return method === undefined
-        ? undefined
-        : callParametersOfBlocks(method.varBlocks);
+      return method === undefined ? undefined : actionParams(method);
     }
     const found = this.libraryMethodOf(upper, methodName);
-    return found === undefined
-      ? undefined
-      : callParametersOfBlocks(found.method.varBlocks);
+    return found === undefined ? undefined : actionParams(found.method);
+  }
+
+  /** Inputs and outputs of an FB as the parameters an ACTION call binds by name. */
+  private actionCallParameters(owner: string): CallParameter[] | undefined {
+    const inputs = this.fbInputsOf(owner);
+    const outputs = this.fbOutputsOf(owner);
+    if (inputs === undefined && outputs.length === 0) {
+      const prog = this.ast?.programs.find(
+        (p) => p.name.toUpperCase() === owner.toUpperCase(),
+      );
+      if (prog === undefined) return undefined;
+      const params: CallParameter[] = [];
+      let position = 0;
+      for (const block of prog.varBlocks) {
+        const output = block.blockType === "VAR_OUTPUT";
+        if (
+          block.blockType !== "VAR_INPUT" &&
+          block.blockType !== "VAR_IN_OUT" &&
+          !output
+        ) {
+          continue;
+        }
+        for (const decl of block.declarations) {
+          for (const name of decl.names) {
+            const index = position++;
+            params.push({
+              name,
+              position: index,
+              output,
+              ...(output
+                ? {}
+                : {
+                    input: {
+                      name,
+                      type: decl.type,
+                      inOut: block.blockType === "VAR_IN_OUT",
+                      position: index,
+                    },
+                  }),
+            });
+          }
+        }
+      }
+      return params.length > 0 ? params : undefined;
+    }
+    const params: CallParameter[] = [];
+    let position = 0;
+    for (const input of inputs ?? []) {
+      const index = position++;
+      params.push({
+        name: input.name,
+        position: index,
+        output: false,
+        input: { ...input, position: index },
+      });
+    }
+    for (const output of outputs) {
+      params.push({
+        name: output.name,
+        position: position++,
+        output: true,
+      });
+    }
+    return params;
   }
 
   /**

@@ -1074,6 +1074,7 @@ function serializeMethod(
     ...(method.visibility !== "PUBLIC"
       ? { visibility: method.visibility }
       : {}),
+    ...(method.fromAction === true ? { fromAction: true as const } : {}),
   };
 }
 
