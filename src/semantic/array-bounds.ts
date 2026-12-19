@@ -262,11 +262,17 @@ class BoundResolver {
   private readonly suppliedNames = new Set<string>();
   /** Each constant's declaration, kept for `exact` (the tables above cache doubles). */
   private readonly globalDecls: Declared = new Map();
+  /** The POU whose declarations are being resolved (for its own METHOD names). */
+  private owner: string | undefined;
 
   constructor(
     private readonly ast: CompilationUnit,
     supplied: Readonly<Record<string, number>>,
     library: ReadonlyMap<string, LibraryConstant> = new Map(),
+    private readonly libraryFunctions: ReadonlyMap<
+      string,
+      ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
+    > = new Map(),
   ) {
     this.library = library;
     for (const [name, value] of Object.entries(supplied)) {
@@ -647,6 +653,14 @@ class BoundResolver {
             return undefined;
         }
       }
+      case "FunctionCallExpression": {
+        const conv = this.conversionCall(expr);
+        if (conv === undefined) return undefined;
+        const value = this.exact(conv.arg, depth + 1);
+        return value === undefined
+          ? undefined
+          : this.convertExact(value, conv.target);
+      }
       case "VariableExpression": {
         if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
         if (expr.libraryQualified !== undefined)
@@ -748,8 +762,140 @@ class BoundResolver {
     return value;
   }
 
+  /** Set the POU whose methods may shadow a standard conversion name. */
+  setOwner(name: string | undefined): void {
+    this.owner = name;
+  }
+
+  /** Whether `owner` (or a base) declares a METHOD or ACTION of `name`. */
+  private ownerHasMember(owner: string, name: string): boolean {
+    let current: string | undefined = owner.toUpperCase();
+    const seen = new Set<string>();
+    for (let depth = 0; current !== undefined && depth < 32; depth++) {
+      if (seen.has(current)) return false;
+      seen.add(current);
+      const ownerName: string = current;
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === ownerName,
+      );
+      const prog = this.ast.programs.find(
+        (p) => p.name.toUpperCase() === ownerName,
+      );
+      const pou = fb ?? prog;
+      if (pou === undefined) return false;
+      if (pou.methods.some((m) => m.name.toUpperCase() === name)) return true;
+      if (pou.actions?.some((a) => a.name.toUpperCase() === name) === true) {
+        return true;
+      }
+      current = fb?.extends?.toUpperCase();
+    }
+    return false;
+  }
+
+  /** Whether a library FUNCTION of `name` takes one integer-compatible input. */
+  private libraryShadowsConversion(name: string): boolean {
+    const overloads = this.libraryFunctions.get(name);
+    if (overloads === undefined) return false;
+    const integerAny = new Set([
+      "ANY",
+      "ANY_NUM",
+      "ANY_INT",
+      "ANY_BIT",
+      "ANY_ELEMENTARY",
+    ]);
+    return overloads.some((params) => {
+      if (params.length !== 1 || params[0]!.direction !== "input") {
+        return false;
+      }
+      const type = params[0]!.type.toUpperCase();
+      return INTEGER_CONVERSION_TYPES.has(type) || integerAny.has(type);
+    });
+  }
+
+  /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
+  private conversionCall(
+    expr: FunctionCallExpression,
+  ): { target: string; arg: Expression } | undefined {
+    if (expr.instance !== undefined || expr.libraryFunction !== undefined) {
+      return undefined;
+    }
+    const args = expr.arguments.filter((a) => !a.isOutput);
+    if (args.length !== 1) return undefined;
+    const name = expr.functionName.toUpperCase();
+    if (
+      this.libraryShadowsConversion(name) ||
+      this.ast.functions.some((f) => f.name.toUpperCase() === name) ||
+      (this.owner !== undefined && this.ownerHasMember(this.owner, name))
+    ) {
+      return undefined;
+    }
+    let target: string | undefined;
+    const sep = name.lastIndexOf("_TO_");
+    if (sep >= 0) {
+      const from = name.slice(0, sep);
+      const to = name.slice(sep + 4);
+      if (
+        INTEGER_CONVERSION_TYPES.has(from) &&
+        INTEGER_CONVERSION_TYPES.has(to)
+      ) {
+        target = to;
+      }
+    } else if (
+      name.startsWith("TO_") &&
+      INTEGER_CONVERSION_TYPES.has(name.slice(3))
+    ) {
+      target = name.slice(3);
+    }
+    return target === undefined ? undefined : { target, arg: args[0]!.value };
+  }
+
+  /** `value` converted to integer type `target`, truncating to its width. */
+  private convertExact(value: bigint, target: string): bigint | undefined {
+    const range = valueRange(baseTypeName(this.ast, target));
+    if (range === undefined) return undefined;
+    const span = range.max - range.min + 1n;
+    if (span <= 0n || (span & (span - 1n)) !== 0n) return undefined;
+    return ((((value - range.min) % span) + span) % span) + range.min;
+  }
+
+  /** `value` converted to integer type `target`, when it is a safe integer. */
+  private convertValue(value: number, target: string): number | undefined {
+    if (!Number.isSafeInteger(value)) return undefined;
+    const exact = this.convertExact(BigInt(value), target);
+    if (
+      exact === undefined ||
+      exact > BigInt(Number.MAX_SAFE_INTEGER) ||
+      exact < BigInt(Number.MIN_SAFE_INTEGER)
+    ) {
+      return undefined;
+    }
+    return Number(exact);
+  }
+
   evaluate(expr: Expression): Evaluated {
     switch (expr.kind) {
+      case "FunctionCallExpression": {
+        const conv = this.conversionCall(expr);
+        if (conv === undefined) return { unknown: "the expression" };
+        const arg = this.evaluate(conv.arg);
+        const exactArg = this.exact(conv.arg);
+        if (exactArg !== undefined) {
+          const converted = this.convertExact(exactArg, conv.target);
+          if (
+            converted !== undefined &&
+            converted <= BigInt(Number.MAX_SAFE_INTEGER) &&
+            converted >= BigInt(Number.MIN_SAFE_INTEGER)
+          ) {
+            return { value: Number(converted) };
+          }
+          return { unknown: expr.functionName };
+        }
+        if ("value" in arg && Number.isSafeInteger(arg.value)) {
+          const value = this.convertValue(arg.value, conv.target);
+          if (value !== undefined) return { value };
+        }
+        return "value" in arg ? { unknown: expr.functionName } : arg;
+      }
       case "LiteralExpression": {
         // A typed literal is a bit pattern (`SINT#16#FF` is -1)
         const exact = exactIntegerValue(expr);
@@ -827,6 +973,22 @@ const BIT_STRING_BITS: Readonly<Record<string, number>> = {
   LWORD: 64,
 };
 
+/** Integer and bit-string type names a conversion function can name. */
+const INTEGER_CONVERSION_TYPES = new Set([
+  "SINT",
+  "USINT",
+  "INT",
+  "UINT",
+  "DINT",
+  "UDINT",
+  "LINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
 /**
  * Whether `value` is what a variable of the type `typeName` holds: false when
  * it is outside the range of the integer or bit-string type the name comes to
@@ -882,6 +1044,11 @@ export interface BoundOptions {
   hiddenConstantIsError?: boolean;
   /** Upper-cased names of the libraries' C++ constants (an archive's `globalConstants`). */
   libraryConstantNames?: ReadonlySet<string>;
+  /** Upper-cased library FUNCTION names → their parameter lists (to detect conversion shadows). */
+  libraryFunctionParams?: ReadonlyMap<
+    string,
+    ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
+  >;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -956,7 +1123,12 @@ export function resolveArrayBounds(
   options: BoundOptions = {},
 ): CompileError[] {
   const errors: CompileError[] = [];
-  const resolver = new BoundResolver(unit, supplied, libraryConstants);
+  const resolver = new BoundResolver(
+    unit,
+    supplied,
+    libraryConstants,
+    options.libraryFunctionParams,
+  );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
   const memberNote = (name: string): string =>
@@ -1014,6 +1186,10 @@ export function resolveArrayBounds(
         return Number(exact);
       }
       return result.value;
+    }
+    const exact = resolver.exact(expr);
+    if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+      return Number(exact);
     }
     errors.push({
       message: `The bounds of an ARRAY must be integer constants: ${
@@ -1609,6 +1785,14 @@ export function resolveArrayBounds(
       : [...outer, { blocks: method.varBlocks }];
   };
 
+  const ownerNamed = (name: string | undefined): string | undefined => {
+    if (name === undefined) return undefined;
+    const upper = name.toUpperCase();
+    return (
+      unit.programs.find((p) => p.name.toUpperCase() === upper)?.name ??
+      unit.functionBlocks.find((f) => f.name.toUpperCase() === upper)?.name
+    );
+  };
   for (const type of unit.types) {
     // The element of an array of arrays naming a constant: the scope it was
     // written in (lower-inline-array-elements.ts)
@@ -1616,6 +1800,11 @@ export function resolveArrayBounds(
       type.inlineScope === undefined
         ? undefined
         : writtenScope(type.inlineScope);
+    resolver.setOwner(
+      type.inlineScope?.configuration === true
+        ? undefined
+        : ownerNamed(type.inlineScope?.pou),
+    );
     resolver.enter(scoped ?? []);
     const def = type.definition;
     if (def.kind === "SubrangeDefinition") subrange(def);
@@ -1643,10 +1832,12 @@ export function resolveArrayBounds(
     elementScope = undefined;
   }
   globalScope = true;
+  resolver.setOwner(undefined);
   for (const block of unit.globalVarBlocks) visit(block, []);
   globalScope = false;
   for (const fn of unit.functions) visit(fn, [{ blocks: fn.varBlocks }]);
   for (const pou of [...unit.programs, ...unit.functionBlocks]) {
+    resolver.setOwner(pou.name);
     const scope = ownerScope(pou);
     for (const method of pou.methods) {
       visit(method, [...scope, { blocks: method.varBlocks }]);
@@ -1663,11 +1854,16 @@ export function resolveArrayBounds(
     }
     visit(pou, scope);
   }
-  for (const fb of unit.functionBlocks) recordConstants(fb, ownerScope(fb));
+  for (const fb of unit.functionBlocks) {
+    resolver.setOwner(fb.name);
+    recordConstants(fb, ownerScope(fb));
+  }
   for (const config of unit.configurations) {
+    resolver.setOwner(undefined);
     visit(config, [{ blocks: config.varBlocks }]);
   }
   // Interfaces and anything else: global constants only.
+  resolver.setOwner(undefined);
   visit(unit, []);
   // Every inline ARRAY's resolved bounds name at least one element
   walkAST(unit, (node) => {
