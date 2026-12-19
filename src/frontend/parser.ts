@@ -1358,6 +1358,11 @@ export class STParser extends CstParser {
   public statement = this.RULE("statement", () => {
     this.OR({
       DEF: [
+        // `label : statement` (TwinCAT jump labels).
+        {
+          ALT: () => this.SUBRULE(this.labeledStatement),
+          GATE: () => this.isStatementLabelAhead(),
+        },
         // `F().a := v;`: parsed so the type checker refuses the write.
         {
           ALT: (): CstNode => this.SUBRULE(this.callResultWriteStatement),
@@ -2566,6 +2571,27 @@ export class STParser extends CstParser {
   });
 
   /**
+   * TwinCAT statement label: `label : statement`.
+   */
+  public labeledStatement = this.RULE("labeledStatement", () => {
+    this.SUBRULE(this.identifierOrKeyword);
+    this.CONSUME(tokens.Colon);
+    this.SUBRULE(this.statement);
+  });
+
+  /** True when `Identifier :` starts a labeled statement (but not `:=`). */
+  private isStatementLabelAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    if (
+      !this.isIdentifierOrKeywordToken(first) &&
+      !this.isIdentifierToken(first)
+    ) {
+      return false;
+    }
+    return this.LA(2).tokenType === tokens.Colon;
+  }
+
+  /**
    * FOR statement
    */
   public forStatement = this.RULE("forStatement", () => {
@@ -2575,14 +2601,22 @@ export class STParser extends CstParser {
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.TO);
     this.SUBRULE2(this.expression);
-    this.OPTION(() => {
+    // TwinCAT/CODESYS permissive form: `TO endVar := endValue`.
+    this.OPTION2({
+      GATE: (): boolean => this.LA(1).tokenType === tokens.Assign,
+      DEF: (): void => {
+        this.CONSUME2(tokens.Assign);
+        this.SUBRULE4(this.expression);
+      },
+    });
+    this.OPTION3(() => {
       this.CONSUME(tokens.BY);
       this.SUBRULE3(this.expression);
     });
     this.CONSUME(tokens.DO);
     this.SUBRULE(this.statementList);
     this.CONSUME(tokens.END_FOR);
-    this.OPTION2(() => {
+    this.OPTION4(() => {
       this.CONSUME(tokens.Semicolon);
     });
   });

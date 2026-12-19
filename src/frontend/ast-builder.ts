@@ -2202,6 +2202,11 @@ export class ASTBuilder {
     const children = node.children as CstChildren;
 
     // Check for different statement types
+    if (children.labeledStatement) {
+      const labeled = getFirstNode(children.labeledStatement)!;
+      const inner = getFirstNode((labeled.children as CstChildren).statement);
+      if (inner) return this.buildStatement(inner);
+    }
     if (children.refAssignStatement) {
       return this.buildRefAssignStatement(
         getFirstNode(children.refAssignStatement)!,
@@ -2482,21 +2487,30 @@ export class ASTBuilder {
   /**
    * Build a ForStatement from a CST node.
    */
-  buildForStatement(node: CstNode): ForStatement {
+  buildForStatement(node: CstNode): ForStatement | Statement[] {
     const children = node.children as CstChildren;
     const identifiers = getAllTokens(children.Identifier);
     const controlVariable = identifiers[0]?.image ?? "i";
 
     const expressions = getAllNodes(children.expression);
+    const permissiveEnd =
+      getAllTokens(children.Assign).length > 1 && expressions.length >= 3;
     const startExpr = expressions[0]
       ? this.buildExpression(expressions[0])
       : undefined;
     const endExpr = expressions[1]
       ? this.buildExpression(expressions[1])
       : undefined;
-    const stepExpr = expressions[2]
-      ? this.buildExpression(expressions[2])
+    const endValue = permissiveEnd
+      ? this.buildExpression(expressions[2]!)
       : undefined;
+    const stepExpr = permissiveEnd
+      ? expressions[3]
+        ? this.buildExpression(expressions[3])
+        : undefined
+      : expressions[2]
+        ? this.buildExpression(expressions[2])
+        : undefined;
 
     const stmtListNode = getFirstNode(children.statementList);
     const body = this.extractStatementsFromList(stmtListNode);
@@ -2505,7 +2519,7 @@ export class ASTBuilder {
       : 0;
 
     // Use conditional spreading for optional step to comply with exactOptionalPropertyTypes
-    return {
+    const forStmt: ForStatement = {
       kind: "ForStatement",
       sourceSpan: nodeToSourceSpan(node),
       controlVariable,
@@ -2518,6 +2532,17 @@ export class ASTBuilder {
         : {}),
       ...this.unterminatedEnd(children, "END_FOR"),
     };
+    if (permissiveEnd && endExpr !== undefined && endValue !== undefined) {
+      const init: AssignmentStatement = {
+        kind: "AssignmentStatement",
+        sourceSpan: endExpr.sourceSpan,
+        target: endExpr,
+        value: endValue,
+        permissiveForEnd: true,
+      };
+      return [init, forStmt];
+    }
+    return forStmt;
   }
 
   /**
@@ -4928,7 +4953,9 @@ export class ASTBuilder {
     const children = cst.children as CstChildren;
     const stmts: import("./ast.js").TestStatement[] = [];
     for (const node of getAllNodes(children.testStatement)) {
-      stmts.push(this.buildTestStatement(node));
+      const stmt = this.buildTestStatement(node);
+      if (Array.isArray(stmt)) stmts.push(...stmt);
+      else stmts.push(stmt);
     }
     return stmts;
   }
@@ -4936,7 +4963,9 @@ export class ASTBuilder {
   /**
    * Build a single test statement (assert call, mock statement, or regular statement).
    */
-  buildTestStatement(cst: CstNode): import("./ast.js").TestStatement {
+  buildTestStatement(
+    cst: CstNode,
+  ): import("./ast.js").TestStatement | import("./ast.js").TestStatement[] {
     const children = cst.children as CstChildren;
     const assertNode = getFirstNode(children.assertCall);
     if (assertNode) {
@@ -4957,9 +4986,7 @@ export class ASTBuilder {
     const stmtNode = getFirstNode(children.statement);
     if (stmtNode) {
       const stmt = this.buildStatement(stmtNode);
-      // A test statement is a single assertion/action — if a chained assignment
-      // ever desugars to several, the effective (last) one is what it asserts.
-      if (stmt) return Array.isArray(stmt) ? stmt[stmt.length - 1]! : stmt;
+      if (stmt) return stmt;
     }
     throw new Error("Empty test statement");
   }

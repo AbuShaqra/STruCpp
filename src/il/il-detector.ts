@@ -141,6 +141,7 @@ function stripLineComment(line: string): string {
 export function isILBody(bodyText: string): boolean {
   const lines = bodyText.split("\n");
   let inComment = false;
+  let sawLabelOnly = false;
 
   for (const rawLine of lines) {
     // Track multi-line comments
@@ -183,15 +184,23 @@ export function isILBody(bodyText: string): boolean {
     // identifier in `<func>(...)`.
     if (line.endsWith(";")) return false;
 
+    // A label-only line is IL or ST: `start:` may introduce an ST statement
+    // as well as an IL instruction, so decide on the following line.
+    if (LABEL_ONLY_PATTERN.test(line)) {
+      sawLabelOnly = true;
+      continue;
+    }
+
     // Check for IL operator pattern.
     if (IL_LINE_PATTERN.test(line)) return true;
-    if (LABEL_ONLY_PATTERN.test(line)) return true;
     if (CLOSE_PAREN_PATTERN.test(line)) return true;
 
     // No IL pattern, no semicolon — assume ST.
     return false;
   }
 
+  // A label-only body is IL (its label has no ST statement to introduce).
+  if (sawLabelOnly) return true;
   // Empty body — treat as ST
   return false;
 }
