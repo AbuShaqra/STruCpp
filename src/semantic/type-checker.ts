@@ -4089,11 +4089,8 @@ export class TypeChecker {
    */
   private checkEnumInitialValue(typeName: string, value: Expression): void {
     if (this.typeDefaults.has(value)) return;
-    this.settleBareValue(
-      value,
-      typeName,
-      this.initializerScope ?? this.symbolTables.globalScope,
-    );
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    this.settleBareValue(value, typeName, scope);
     const target = this.symbolTables.lookupType(typeName)?.resolvedType;
     if (target?.typeKind !== "enum") return;
     const fail = (message: string): void =>
@@ -4113,11 +4110,9 @@ export class TypeChecker {
     ) {
       return;
     }
-    const valueType = this.resolveExprType(
-      value,
-      this.symbolTables.globalScope,
-    );
+    const valueType = this.resolveExprType(value, scope);
     if (valueType === undefined) return;
+    if (this.relaxedEnumConversion(target, valueType, value)) return;
     const sameEnum =
       valueType.typeKind === "enum" &&
       typeNameUtil(valueType).toUpperCase() ===
@@ -9147,6 +9142,58 @@ export class TypeChecker {
     return base;
   }
 
+  /** The canonical integer or bit-string base of `type` (a subrange and alias too). */
+  private integerOrBitBase(type: IECType): string | undefined {
+    if (type.typeKind !== "elementary") return undefined;
+    const canonical = canonicalElementaryName(
+      this.ordinalBase((type as ElementaryType).name),
+    );
+    const elementary = ELEMENTARY_TYPES[canonical];
+    if (elementary === undefined) return undefined;
+    return this.isIntegerType(elementary) || this.isBitStringTarget(elementary)
+      ? canonical
+      : undefined;
+  }
+
+  /**
+   * TwinCAT/CODESYS assignments between an enumeration and an integer, a bit
+   * string or another enumeration; refused under iec-3 and --strict.
+   */
+  private relaxedEnumConversion(
+    targetType: IECType,
+    valueType: IECType,
+    value: Expression,
+  ): boolean {
+    if (this.strict || this.inOutErrors) return false;
+    if (targetType.typeKind === "enum") {
+      const targetName = typeNameUtil(targetType).toUpperCase();
+      const targetBase = this.enumBaseName(targetType);
+      if (valueType.typeKind === "enum") {
+        if (typeNameUtil(valueType).toUpperCase() === targetName) return true;
+        if (targetBase !== undefined) {
+          value.enumBaseCast = targetBase.toUpperCase();
+        }
+        value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
+        value.enumTargetCast = targetName;
+        return true;
+      }
+      if (this.integerOrBitBase(valueType) !== undefined) {
+        if (targetBase !== undefined) {
+          value.enumBaseCast = targetBase.toUpperCase();
+        }
+        value.enumTargetCast = targetName;
+        return true;
+      }
+      return false;
+    }
+    if (valueType.typeKind !== "enum") return false;
+    const targetBase = this.integerOrBitBase(targetType);
+    if (targetBase === undefined) return false;
+    value.enumBaseCast = targetBase;
+    value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
+    return true;
+  }
+
   /**
    * TwinCAT/CODESYS: arithmetic on an enum and comparison with an integer are
    * checked in the enum's base integer type (refused under iec-3/--strict).
@@ -9165,12 +9212,20 @@ export class TypeChecker {
     const comparison = COMPARISON_OPS.has(op);
     if (!arithmetic && !comparison) return undefined;
     const numeric = (t: IECType): boolean =>
-      this.isIntegerType(t) || this.isBitStringTarget(t);
+      this.integerOrBitBase(t) !== undefined;
     if (comparison) {
-      // Two enumerations keep their existing same/different enum rules.
-      if (leftEnum && rightEnum) return undefined;
-      const other = leftEnum ? rightType : leftType;
-      if (!numeric(other)) return undefined;
+      // The same enumeration keeps its direct comparison; different ones compare by base.
+      if (leftEnum && rightEnum) {
+        if (
+          typeNameUtil(leftType).toUpperCase() ===
+          typeNameUtil(rightType).toUpperCase()
+        ) {
+          return undefined;
+        }
+      } else {
+        const other = leftEnum ? rightType : leftType;
+        if (!numeric(other)) return undefined;
+      }
     } else {
       if (
         leftEnum &&
@@ -21287,6 +21342,8 @@ export class TypeChecker {
       }
     }
 
+    if (this.relaxedEnumConversion(targetType, valueType, value)) return;
+
     const related = this.structRelation(
       typeNameUtil(targetType),
       typeNameUtil(valueType),
@@ -22208,14 +22265,7 @@ export class TypeChecker {
       ) {
         return;
       }
-      if (
-        argEnum &&
-        !paramEnum &&
-        !this.strict &&
-        !this.inOutErrors &&
-        this.enumArithmeticResult(arg.value) !== undefined &&
-        (this.isIntegerType(paramType) || this.isBitStringTarget(paramType))
-      ) {
+      if (this.relaxedEnumConversion(paramType, valueType, arg.value)) {
         return;
       }
       // Only an elementary value against an enumeration, or the reverse.
@@ -30328,6 +30378,19 @@ export class TypeChecker {
       return;
     }
     if (type?.typeKind !== "enum") return;
+    if (!this.strict && !this.inOutErrors) {
+      const baseName = this.enumBaseName(type);
+      const base = this.enumBaseElementary(type);
+      if (
+        baseName !== undefined &&
+        base !== undefined &&
+        (this.isIntegerType(base) || this.isBitStringTarget(base))
+      ) {
+        index.enumBaseCast = baseName.toUpperCase();
+        index.enumBaseFrom = typeNameUtil(type).toUpperCase();
+        return;
+      }
+    }
     this.addError(
       `Array index must be an integer, got ${typeNameUtil(type)}`,
       index.sourceSpan.startLine,

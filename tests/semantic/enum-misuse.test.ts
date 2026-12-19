@@ -9,8 +9,7 @@ import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
 
 type Options = Parameters<typeof compile>[1];
-const MODES: Array<[string, Options]> = [
-  ["no dialect", {}],
+const REFUSING_MODES: Array<[string, Options]> = [
   ["iec-3", { dialect: "iec-3" }],
   ["strict", { strict: true }],
   ["vendor features", { strict: true, features: ["+program_methods"] }],
@@ -44,7 +43,14 @@ END_PROGRAM
   ).errors.map((e) => e.message);
 
 describe("enumeration misuse", () => {
-  for (const [label, options] of MODES) {
+  it("takes an enumeration as an array index and converts integer inputs in the default flavour", () => {
+    expect(errors("i := arr[c] + arr[ca] + arr[Col#A];", {})).toEqual([]);
+    expect(errors("i := FI(c) + FI(k := ca);", {})).toEqual([]);
+    expect(errors("f(k := c);", {})).toEqual([]);
+    expect(errors("i := FE(ez);", {})).toEqual([]);
+  });
+
+  for (const [label, options] of REFUSING_MODES) {
     describe(label, () => {
       it("refuses an enumeration as an array index", () => {
         expect(errors("i := arr[c] + arr[ca] + arr[Col#A];", options)).toEqual([
