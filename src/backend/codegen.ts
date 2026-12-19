@@ -1436,6 +1436,12 @@ export class CodeGenerator {
 
   /** UPPER library FB name → its methods, from archives that list them. */
   private libraryMethods: Map<string, MethodDeclaration[]> = new Map();
+  /** The first VAR_OUTPUT an expression call must receive, instead of a new temp. */
+  private callOutputOverride:
+    | { param: string; expr: string; varBlocks: VarBlock[] }
+    | undefined;
+  /** Call-site output temps declared in the enclosing call lambda, when present. */
+  private outputTempFrame: string[] | undefined;
   /** Library FB (upper case) → every member its archive lists (upper case); absent when the archive lists not all. */
   private libraryFBMembers: Map<string, Set<string>> = new Map();
   /** Library FB name → the library FB it EXTENDS (both upper case). */
@@ -7790,6 +7796,12 @@ export class CodeGenerator {
         this.generateRefAssignStatement(stmt, indent);
         break;
       case "FunctionCallStatement": {
+        if (
+          stmt.call.kind === "FunctionCallExpression" &&
+          this.generateActionCallStatement(stmt.call, indent)
+        ) {
+          break;
+        }
         const memberInstanceCall =
           stmt.call.kind === "MethodCallExpression"
             ? this.memberInstanceCall(stmt.call)
@@ -16856,13 +16868,6 @@ export class CodeGenerator {
         ? `itf_ref(${obj})`
         : obj;
     const defaultCall = this.defaultCallContext(ownerType, receiver);
-    const args = this.generateMethodCallArgs(
-      ownerType,
-      expr.methodName,
-      expr.arguments,
-      expr.sourceSpan,
-      defaultCall,
-    ).join(", ");
     const callReceiver = defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
     const hiddenOwner =
@@ -16871,9 +16876,229 @@ export class CodeGenerator {
         : this.isInterfaceType(ownerType)
           ? this.hiddenInterfaceMethodOwner(ownerType, expr.methodName)
           : this.hiddenMethodOwner(ownerType, expr.methodName);
-    return hiddenOwner !== undefined
-      ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedName}(${args})`
-      : `${callReceiver}.${resolvedName}(${args})`;
+    const method = this.findMethodDeclaration(ownerType, expr.methodName);
+    return this.generateOutputMethodCall(
+      method,
+      expr.arguments,
+      () =>
+        this.generateMethodCallArgs(
+          ownerType,
+          expr.methodName,
+          expr.arguments,
+          expr.sourceSpan,
+          defaultCall,
+        ),
+      (args) => {
+        const list = args.join(", ");
+        return hiddenOwner !== undefined
+          ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedName}(${list})`
+          : `${callReceiver}.${resolvedName}(${list})`;
+      },
+    );
+  }
+
+  /**
+   * `fb.Action(x := 1, o => y)`: assign the block's inputs, run the action,
+   * then capture its outputs, as an FB call with the action body.
+   */
+  private generateActionCallStatement(
+    expr: FunctionCallExpression,
+    indent: string,
+  ): boolean {
+    if (expr.instance !== undefined || expr.arguments.length === 0) {
+      return false;
+    }
+    const dotted = expr.functionName.includes(".");
+    const dot = expr.functionName.indexOf(".");
+    const prefix = dotted ? expr.functionName.slice(0, dot) : "";
+    const actionName = dotted
+      ? expr.functionName.slice(dot + 1)
+      : expr.functionName;
+    if (actionName.includes(".")) return false;
+    const prefixUpper = prefix.toUpperCase();
+    const varType = dotted
+      ? this.currentScopeVarTypes.get(prefixUpper)
+      : undefined;
+    let ownerType: string | undefined;
+    let receiver: string;
+    let call: (name: string, target: string) => string;
+    if (
+      !dotted ||
+      prefixUpper === "THIS" ||
+      prefixUpper === this.currentProgramName?.toUpperCase()
+    ) {
+      const owner = this.currentFBName ?? this.currentProgramName;
+      if (owner === undefined) return false;
+      ownerType = this.methodOwnerTypeName(owner) ?? owner;
+      receiver = "(*this)";
+      call = (name, target) => `${target}.${name}()`;
+    } else if (prefixUpper === "SUPER" && this.currentFBExtends) {
+      ownerType = this.methodOwnerTypeName(this.currentFBExtends);
+      if (ownerType === undefined) return false;
+      const declaring = this.methodDeclaringClass(
+        this.currentFBExtends,
+        actionName,
+      );
+      receiver = "(*this)";
+      call = (name) => `${declaring}::${name}()`;
+    } else {
+      const reachedProgram = this.reachedProgramNamed(prefix);
+      ownerType = this.methodOwnerTypeName(this.dottedCallOwnerType(prefix));
+      if (ownerType === undefined) return false;
+      const instance = (): string =>
+        this.generateExpression({
+          kind: "VariableExpression",
+          sourceSpan: expr.sourceSpan,
+          name: prefix,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+          ...(expr.globalList !== undefined
+            ? { globalList: expr.globalList }
+            : {}),
+        });
+      const ownProperty =
+        varType === undefined &&
+        this.rootVariableType(prefixUpper) === undefined &&
+        this.ownPropertyValueType(prefix) !== undefined
+          ? this.propertyRead(
+              "(*this)",
+              this.currentFBName,
+              this.resolvePropertyName(this.currentFBName, prefix)!,
+            )
+          : undefined;
+      receiver =
+        ownProperty !== undefined
+          ? this.isInterfaceType(ownerType)
+            ? `itf_ref(${ownProperty})`
+            : ownProperty
+          : this.isInterfaceType(ownerType)
+            ? `itf_ref(${instance()})`
+            : reachedProgram !== undefined
+              ? this.sharedProgramInstance(reachedProgram)
+              : varType !== undefined &&
+                  (this.memberMangledNames.has(prefixUpper) ||
+                    this.varInstMangledNames.has(prefixUpper))
+                ? instance()
+                : this.scopeRefKind(prefixUpper) === "reference_to" ||
+                    this.isGlobalReferenceRoot(prefixUpper)
+                  ? this.refTarget(instance(), prefix, expr)
+                  : this.isBlockInOutInstance(prefix)
+                    ? instance()
+                    : this.resolveVariableBaseName(prefix);
+      call = (name, target) => `${target}.${name}()`;
+    }
+    const method = this.findMethodDeclaration(ownerType, actionName);
+    if (method?.fromAction !== true) return false;
+    const resolved = this.methodCppName(
+      ownerType,
+      method.name,
+      this.resolveMethodName(ownerType, actionName),
+    );
+    const { enExpr, enoVar, filteredArgs } = this.extractEnEno(expr.arguments);
+    const outputs: Argument[] = [];
+    const inputBindings: Array<{ arg: Argument; name: string }> = [];
+    const allPositional =
+      (this.knownProgramTypes.has(ownerType.toUpperCase())
+        ? this.programInputNames(ownerType)
+        : this.fbPositionalParams(ownerType)) ?? [];
+    const positionalParams = allPositional.filter(
+      (p) =>
+        !filteredArgs.some((a) => a.name?.toUpperCase() === p.toUpperCase()),
+    );
+    let positional = 0;
+    for (const arg of filteredArgs) {
+      if (arg.isOutput) {
+        outputs.push(arg);
+        continue;
+      }
+      const name = arg.name ?? positionalParams[positional++];
+      if (name === undefined) return false;
+      inputBindings.push({ arg, name });
+    }
+    const recv = `__act_${this.tempVarCounter++}`;
+    this.emit(`${indent}{`);
+    const inner = indent + this.options.indent;
+    this.emit(`${inner}auto&& ${recv} = ${receiver};`);
+    const unbinds: string[] = [];
+    const copyOuts: Array<{ target: Expression; source: string }> = [];
+    for (const { arg, name } of inputBindings) {
+      const upper = name.toUpperCase();
+      const member = `${recv}.${this.fbParamMemberName(upper, ownerType)}`;
+      const kind = this.inOutKind(ownerType, upper);
+      if (kind === "ref") {
+        if (
+          arg.inOutCopy === true ||
+          arg.inOutBindsTarget === true ||
+          (arg.value.kind === "VariableExpression" &&
+            arg.value.unionMember === true)
+        ) {
+          const tmp = `__io_${this.tempVarCounter++}`;
+          this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
+          this.emit(`${inner}${tmp} = ${this.generateLvalue(arg.value)};`);
+          this.emit(`${inner}${member}.bind(${tmp});`);
+          copyOuts.push({ target: arg.value, source: tmp });
+          unbinds.push(`${inner}${member}.unbind();`);
+        } else if (
+          arg.inOutAliasBase === true &&
+          arg.value.kind === "VariableExpression" &&
+          this.bindsAliasValue(arg.value)
+        ) {
+          this.emit(
+            `${inner}${member}.bind(strucpp::iec_value_ref(${this.inOutBindTarget(arg.value, name, expr)}));`,
+          );
+          if (this.isStackRooted(arg.value)) {
+            unbinds.push(`${inner}${member}.unbind();`);
+          }
+        } else {
+          this.emit(
+            `${inner}${member}.bind(${this.inOutBindTarget(arg.value, name, expr)});`,
+          );
+          if (this.isStackRooted(arg.value)) {
+            unbinds.push(`${inner}${member}.unbind();`);
+          }
+        }
+        continue;
+      }
+      if (kind === "view") {
+        this.emit(
+          `${inner}${member} = ${this.inOutBindTarget(arg.value, name, expr)};`,
+        );
+        if (this.isStackRooted(arg.value)) {
+          unbinds.push(`${inner}${member} = decltype(${member})();`);
+        }
+        continue;
+      }
+      const value = this.fbInputArgument(
+        ownerType,
+        name,
+        arg.value,
+        member,
+        inner,
+      );
+      this.emit(`${inner}${member} = ${value};`);
+    }
+    this.emitEnEnoWrapper(
+      inner,
+      enExpr,
+      enoVar,
+      (bi) => {
+        this.emit(`${bi}${call(resolved, recv)};`);
+        for (const { target, source } of copyOuts) {
+          this.emitCaptureToLvalue(target, source, bi);
+        }
+        for (const arg of outputs) {
+          if (arg.name === undefined) continue;
+          const member = `${recv}.${this.fbParamMemberName(arg.name.toUpperCase(), ownerType)}`;
+          this.emitCaptureToLvalue(arg.value, member, bi);
+        }
+      },
+      `${recv}.ENO`,
+      this.declaredEnoType(ownerType) === "BOOL",
+    );
+    for (const unbind of unbinds) this.emit(unbind);
+    this.emit(`${indent}}`);
+    return true;
   }
 
   /**
@@ -18310,36 +18535,52 @@ export class CodeGenerator {
         // lets a program's method be called from)
         const owner =
           ownerType ?? this.currentFBName ?? this.currentProgramName;
-        const args = this.generateMethodCallArgs(
-          ownerType,
-          methodName,
-          expr.arguments,
-          expr.sourceSpan,
-          owner !== undefined
-            ? this.defaultCallContext(owner, "(*this)")
-            : undefined,
-        );
         const hiddenOwner = this.hiddenMethodOwner(
           this.currentFBName,
           methodName,
         );
-        return hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}*>(this)->${resolvedMethod}(${args.join(", ")})`
-          : `this->${resolvedMethod}(${args.join(", ")})`;
+        const method = this.findMethodDeclaration(owner, methodName);
+        return this.generateOutputMethodCall(
+          method,
+          expr.arguments,
+          () =>
+            this.generateMethodCallArgs(
+              ownerType,
+              methodName,
+              expr.arguments,
+              expr.sourceSpan,
+              owner !== undefined
+                ? this.defaultCallContext(owner, "(*this)")
+                : undefined,
+            ),
+          (args) =>
+            hiddenOwner !== undefined
+              ? `static_cast<${hiddenOwner}*>(this)->${resolvedMethod}(${args.join(", ")})`
+              : `this->${resolvedMethod}(${args.join(", ")})`,
+        );
       } else if (prefix.toUpperCase() === "SUPER" && this.currentFBExtends) {
         // The base implementation, non-virtually, named by the class declaring it
         const owner = this.methodDeclaringClass(
           this.currentFBExtends,
           methodName,
         );
-        const args = this.generateMethodCallArgs(
-          ownerType,
+        const method = this.findMethodDeclaration(
+          this.currentFBExtends,
           methodName,
-          expr.arguments,
-          expr.sourceSpan,
-          this.defaultCallContext(ownerType, "(*this)"),
         );
-        return `${owner}::${resolvedMethod}(${args.join(", ")})`;
+        return this.generateOutputMethodCall(
+          method,
+          expr.arguments,
+          () =>
+            this.generateMethodCallArgs(
+              ownerType,
+              methodName,
+              expr.arguments,
+              expr.sourceSpan,
+              this.defaultCallContext(ownerType, "(*this)"),
+            ),
+          (args) => `${owner}::${resolvedMethod}(${args.join(", ")})`,
+        );
       } else {
         // instance.method() call; through an interface, on the instance it refers to
         const instance = (): string =>
@@ -18386,13 +18627,6 @@ export class CodeGenerator {
                       ? instance()
                       : this.resolveVariableBaseName(prefix);
         const defaultCall = this.defaultCallContext(ownerType, receiver);
-        const args = this.generateMethodCallArgs(
-          ownerType,
-          methodName,
-          expr.arguments,
-          expr.sourceSpan,
-          defaultCall,
-        );
         const callReceiver = defaultCall?.receiver ?? receiver;
         const hiddenOwner =
           ownerType === undefined
@@ -18400,9 +18634,26 @@ export class CodeGenerator {
             : this.isInterfaceType(ownerType)
               ? this.hiddenInterfaceMethodOwner(ownerType, methodName)
               : this.hiddenMethodOwner(ownerType, methodName);
-        return hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedMethod}(${args.join(", ")})`
-          : `${callReceiver}.${resolvedMethod}(${args.join(", ")})`;
+        const method = this.findMethodDeclaration(
+          ownerType ?? varType ?? reachedProgram,
+          methodName,
+        );
+        return this.generateOutputMethodCall(
+          method,
+          expr.arguments,
+          () =>
+            this.generateMethodCallArgs(
+              ownerType,
+              methodName,
+              expr.arguments,
+              expr.sourceSpan,
+              defaultCall,
+            ),
+          (args) =>
+            hiddenOwner !== undefined
+              ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedMethod}(${args.join(", ")})`
+              : `${callReceiver}.${resolvedMethod}(${args.join(", ")})`,
+        );
       }
     }
 
@@ -18427,15 +18678,6 @@ export class CodeGenerator {
     const ownMethod = this.ownMethodCalled(expr);
     if (ownMethod) {
       const owner = this.currentFBName ?? this.currentProgramName;
-      const bound = this.generateMethodCallArgs(
-        owner,
-        ownMethod.name,
-        expr.arguments,
-        expr.sourceSpan,
-        owner !== undefined
-          ? this.defaultCallContext(owner, "(*this)")
-          : undefined,
-      );
       const hiddenOwner = this.hiddenMethodOwner(
         this.currentFBName,
         expr.functionName,
@@ -18445,9 +18687,24 @@ export class CodeGenerator {
         ownMethod.name,
         expr.functionName,
       );
-      return hiddenOwner !== undefined
-        ? `static_cast<${hiddenOwner}*>(this)->${called}(${bound.join(", ")})`
-        : `${called}(${bound.join(", ")})`;
+      return this.generateOutputMethodCall(
+        ownMethod,
+        expr.arguments,
+        () =>
+          this.generateMethodCallArgs(
+            owner,
+            ownMethod.name,
+            expr.arguments,
+            expr.sourceSpan,
+            owner !== undefined
+              ? this.defaultCallContext(owner, "(*this)")
+              : undefined,
+          ),
+        (bound) =>
+          hiddenOwner !== undefined
+            ? `static_cast<${hiddenOwner}*>(this)->${called}(${bound.join(", ")})`
+            : `${called}(${bound.join(", ")})`,
+      );
     }
 
     // A user FUNCTION wins over an operator or standard function of its name,
@@ -19146,6 +19403,80 @@ export class CodeGenerator {
     return args;
   }
 
+  /** The first VAR_OUTPUT of a value-less METHOD: the TwinCAT/CODESYS call result. */
+  private methodOutputParam(
+    method: MethodDeclaration | undefined,
+  ): { name: string; type: TypeReference; index: number } | undefined {
+    if (method === undefined || method.returnType !== undefined) {
+      return undefined;
+    }
+    let index = 0;
+    for (const block of method.varBlocks) {
+      if (
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_IN_OUT" &&
+        block.blockType !== "VAR_OUTPUT"
+      ) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          if (block.blockType === "VAR_OUTPUT") {
+            return { name: name.toUpperCase(), type: decl.type, index };
+          }
+          index++;
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Render a method call; a value-less METHOD with a VAR_OUTPUT yields its
+   * first output as the expression value.
+   */
+  private generateOutputMethodCall(
+    method: MethodDeclaration | undefined,
+    callArgs: readonly Argument[],
+    genArgs: () => string[],
+    makeCall: (args: string[]) => string,
+  ): string {
+    const output = this.methodOutputParam(method);
+    if (output === undefined) return makeCall(genArgs());
+    const explicit = callArgs.some(
+      (a) => a.isOutput && a.name?.toUpperCase() === output.name,
+    );
+    if (explicit) {
+      const args = genArgs();
+      const value = args[output.index];
+      return value === undefined
+        ? makeCall(args)
+        : `(${makeCall(args)}, ${value})`;
+    }
+    const ret = `__output_ret_${this.tempVarCounter++}`;
+    const cppType = this.inOutParamType(output.type);
+    const declaration = `${cppType} ${ret};`;
+    const frame = this.pendingCallTemps;
+    if (frame !== undefined) frame.push(declaration);
+    else this.emit(`${this.currentStatementIndent}${declaration}`);
+    const savedOverride = this.callOutputOverride;
+    const savedFrame = this.outputTempFrame;
+    this.callOutputOverride = {
+      param: output.name,
+      expr: ret,
+      varBlocks: method!.varBlocks,
+    };
+    this.outputTempFrame = frame;
+    let args: string[];
+    try {
+      args = genArgs();
+    } finally {
+      this.callOutputOverride = savedOverride;
+      this.outputTempFrame = savedFrame;
+    }
+    return `(${makeCall(args)}, static_cast<${cppType}>(${ret}))`;
+  }
+
   /**
    * Positional arguments: an LTIME bound to a TIME VAR_INPUT is converted as
    * an LTIME stored in a TIME is. Only when every argument is positional.
@@ -19508,6 +19839,15 @@ export class CodeGenerator {
         param.blockType === "VAR_OUTPUT" ||
         param.blockType === "VAR_IN_OUT"
       ) {
+        if (
+          param.blockType === "VAR_OUTPUT" &&
+          this.callOutputOverride?.varBlocks === varBlocks &&
+          this.callOutputOverride.param === param.name
+        ) {
+          const code = this.callOutputOverride.expr;
+          result[i] = code;
+          return code;
+        }
         const code = this.emitOutputTempVar(param.type);
         result[i] = code;
         return code;
@@ -19720,6 +20060,14 @@ export class CodeGenerator {
     for (let i = supplied; i < params.length; i++) {
       const param = params[i]!;
       if (param.blockType !== "VAR_INPUT") {
+        if (
+          param.blockType === "VAR_OUTPUT" &&
+          this.callOutputOverride?.varBlocks === varBlocks &&
+          this.callOutputOverride.param === param.name
+        ) {
+          args.push(this.callOutputOverride.expr);
+          continue;
+        }
         args.push(this.emitOutputTempVar(param.type));
         continue;
       }
@@ -19765,13 +20113,15 @@ export class CodeGenerator {
     if (VLA_TYPE_NAME.test(type.name)) {
       // An unbound ARRAY[*] output: an empty view whose faults name it
       const view = this.mapVarTypeToCpp(type.name);
-      this.emit(
-        `${this.currentStatementIndent}${view} ${name}{strucpp::unbound_output};`,
-      );
+      const decl = `${view} ${name}{strucpp::unbound_output};`;
+      if (this.outputTempFrame !== undefined) this.outputTempFrame.push(decl);
+      else this.emit(`${this.currentStatementIndent}${decl}`);
       return name;
     }
     const cppType = this.inOutParamType(type);
-    this.emit(`${this.currentStatementIndent}${cppType} ${name};`);
+    const decl = `${cppType} ${name};`;
+    if (this.outputTempFrame !== undefined) this.outputTempFrame.push(decl);
+    else this.emit(`${this.currentStatementIndent}${decl}`);
     return name;
   }
 

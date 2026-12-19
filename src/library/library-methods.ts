@@ -215,6 +215,7 @@ export function libraryMethodDeclarations(
       respellParameters(method, fb.methods?.[i]?.parameters ?? []);
       lowerAnyParameters(method, fb.methods?.[i]?.parameters ?? []);
       withCppName(method, fb.methods?.[i]);
+      if (fb.methods?.[i]?.fromAction === true) method.fromAction = true;
     });
     if (declared !== undefined && stringDefaultLength !== undefined) {
       lowerDefaultStringLength(declared, stringDefaultLength);

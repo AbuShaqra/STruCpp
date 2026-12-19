@@ -199,6 +199,8 @@ export interface LibraryMethodEntry {
   >;
   /** Declared visibility when not PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
+  /** This entry is a lowered ACTION; callers may bind the block's inputs/outputs by name. */
+  fromAction?: true;
   /** Set by the loader on an older archive's method whose C++ prototype gave
    *  every STRING length; never written. */
   prototypeShapes?: true;
