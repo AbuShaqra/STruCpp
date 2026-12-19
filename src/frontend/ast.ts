@@ -57,6 +57,8 @@ export interface TypedNode extends ASTNode {
   enumResultCast?: string;
   /** The base elementary type of {@link enumResultCast}, cast to before it. */
   enumResultBase?: string;
+  /** Set when a CHAR is compared with an integer under the vendor relaxation. */
+  charIntegerCompare?: "left" | "right";
   /**
    * Set by the type checker on a CASE label naming a constant: its C++ name
    * is an IECVar, not a constant expression, so codegen compares the selector.

@@ -5955,17 +5955,18 @@ export class TypeChecker {
         return undefined;
       }
       const derefChar = this.charTypeOf(accessed);
-      if (
-        derefChar !== undefined &&
-        !this.adaptCharLiteral(other, derefChar) &&
-        otherType?.typeKind === "elementary" &&
-        isStringBase(this.aliasBase((otherType as ElementaryType).name))
-      ) {
-        this.inferCharBinaryType(
-          expr,
-          leftType ?? accessed!,
-          rightType ?? accessed!,
-        );
+      if (derefChar !== undefined) {
+        const adapted = this.adaptCharLiteral(other, derefChar);
+        const otherResolved = adapted
+          ? other.resolvedType
+          : (otherType ?? this.resolveExprType(other, scope));
+        if (otherResolved !== undefined) {
+          const [l, r] =
+            leftType === undefined
+              ? [accessed!, otherResolved]
+              : [otherResolved, accessed!];
+          return this.inferCharBinaryType(expr, l, r);
+        }
       }
       // `ps^ + 'x'`: a dereferenced STRING or WSTRING is refused as a variable is
       if (
@@ -6522,14 +6523,26 @@ export class TypeChecker {
       );
       return undefined;
     };
-    const charType = this.charTypeOf(leftType) ?? this.charTypeOf(rightType)!;
+    const leftChar = this.charTypeOf(leftType);
+    const rightChar = this.charTypeOf(rightType);
+    const charType = leftChar ?? rightChar!;
     if (!COMPARISON_OPS.has(expr.operator)) {
       return fail(`Operator '${expr.operator}' does not apply to ${charType}`);
     }
-    if (this.charTypeOf(leftType) !== this.charTypeOf(rightType)) {
-      fail(
-        `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; a ${charType} compares only with a ${charType}`,
-      );
+    if (leftChar !== rightChar) {
+      const other = leftChar === undefined ? leftType : rightType;
+      const relaxed =
+        !this.strict &&
+        !this.inOutErrors &&
+        charType === "CHAR" &&
+        this.isIntegerType(other);
+      if (!relaxed) {
+        fail(
+          `Cannot compare ${typeNameUtil(leftType)} with ${typeNameUtil(rightType)}; a ${charType} compares only with a ${charType}`,
+        );
+      } else {
+        expr.charIntegerCompare = leftChar !== undefined ? "left" : "right";
+      }
     }
     const type = ELEMENTARY_TYPES["BOOL"]!;
     expr.resolvedType = type;
@@ -9790,6 +9803,18 @@ export class TypeChecker {
       return undefined;
     }
 
+    const operandChar =
+      this.charTypeOf(operandType) ??
+      this.charTypeOf(this.accessedElementaryType(expr.operand, scope));
+    if (operandChar !== undefined) {
+      this.addError(
+        `Operator '${expr.operator}' does not apply to ${operandChar}`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return undefined;
+    }
     if (operandType === undefined) {
       return undefined;
     }
