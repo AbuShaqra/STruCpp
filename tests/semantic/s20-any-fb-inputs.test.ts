@@ -281,8 +281,8 @@ END_PROGRAM`;
       }).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
     const expected = [
       "11:9 Argument 'v' of 'fb' expects ANY_NUM, got BOOL",
-      "12:8 Argument 'V' of 'd' is no variable: an ANY_NUM input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
-      "13:19 Argument 'a' of 'it.SHOW' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+      "12:8 Argument 'v' of 'd' is no variable: an ANY_NUM input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
+      "13:19 Argument 'a' of 'it.Show' is no variable: an ANY input takes a variable, whose address it passes; a constant or an expression is refused, as in TwinCAT",
     ];
     expect(errors()).toEqual(expected);
     // A library's generic input is a standard function's under iec-3

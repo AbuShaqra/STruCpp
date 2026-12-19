@@ -75,9 +75,9 @@ describe("S20 item 42: a value-less METHOD or ACTION used as a value", () => {
       [
         "3:6: METHOD 'GR' returns no value: call it as a statement",
         "4:6: METHOD 'GR' returns no value: call it as a statement",
-        "5:6: ACTION 'ACT' returns no value: call it as a statement",
+        "5:6: ACTION 'Act' returns no value: call it as a statement",
         "10:6: METHOD 'GR' returns no value: call it as a statement",
-        "11:6: ACTION 'ACT' returns no value: call it as a statement",
+        "11:6: ACTION 'Act' returns no value: call it as a statement",
       ].sort(),
     );
   });

@@ -72,14 +72,14 @@ describe("S20 item 43: a base's PRIVATE METHOD called from a derived FB", () => 
 
   it("is refused through a library base, as its archive records the visibility", () => {
     const lib = (n: number): string =>
-      `${n}: Cannot call PRIVATE method 'PM' of 'B' from outside 'B'.`;
+      `${n}: Cannot call PRIVATE method 'Pm' of 'B' from outside 'B'.`;
     expect(at(compile(USES, { libraries: [library()] }).errors)).toEqual(
       [
         lib(3),
         lib(4),
         lib(5),
         lib(10),
-        "11: Cannot call PROTECTED method 'QM' of 'B' from 'PROGRAM'.",
+        "11: Cannot call PROTECTED method 'Qm' of 'B' from 'PROGRAM'.",
       ].sort(),
     );
   });

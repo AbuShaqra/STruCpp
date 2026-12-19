@@ -344,7 +344,7 @@ END_PROGRAM
         [a, b],
       ).errors,
     ).toEqual([
-      "The bounds of an ARRAY must be integer constants: 'KN' is declared by more than one library, so it carries no value here",
+      "The bounds of an ARRAY must be integer constants: 'kn' is declared by more than one library, so it carries no value here",
     ]);
   });
 

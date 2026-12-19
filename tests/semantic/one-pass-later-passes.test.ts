@@ -378,8 +378,8 @@ describe("a library block's inherited members", () => {
       ).errors.map((e) => `${e.line}:${e.message}`);
     expect(errors("inp + outp + pub + plain")).toEqual([]);
     expect(errors("priv").sort()).toEqual([
-      "4:'PRIV' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
-      "6:'PRIV' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
+      "4:'priv' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
+      "6:'priv' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
     ]);
     expect(errors("nope").sort()).toEqual([
       "4:Undeclared variable 'nope'",

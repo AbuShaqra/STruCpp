@@ -98,7 +98,7 @@ END_PROGRAM
     );
     expect(r.success).toBe(false);
     expect(r.errors?.map((e) => e.message)).toContain(
-      "Cannot assign to CONSTANT variable 'LK'",
+      "Cannot assign to CONSTANT variable 'lk'",
     );
   });
 });

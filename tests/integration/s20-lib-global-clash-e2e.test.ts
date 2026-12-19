@@ -45,7 +45,7 @@ describe("S20 item 49: two libraries' globals sharing one C++ name", () => {
       libraries: [library("x", X), library("y", Y)],
     });
     expect(result.errors.map((e) => e.message)).toEqual([
-      "'SQRT' of library 'x' and 'SQRT__' of library 'y' are both 'SQRT__' in C++, and this program needs each: they cannot share one C++ name",
+      "'Sqrt' of library 'x' and 'Sqrt__' of library 'y' are both 'Sqrt__' in C++, and this program needs each: they cannot share one C++ name",
     ]);
   });
 

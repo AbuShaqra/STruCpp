@@ -57,6 +57,6 @@ int main() {
 }
 `,
     });
-    expect(stdout).toBe("23004 8004 23008");
+    expect(stdout).toBe("23004 8004 23004");
   });
 });

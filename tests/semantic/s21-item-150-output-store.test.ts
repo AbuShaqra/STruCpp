@@ -168,7 +168,7 @@ x := LF(a := 1, o := 5);
 END_PROGRAM`,
         { libraries: [archive] },
       ),
-    ).toEqual([CAPTURE.replace("'o'", "'O'")]);
+    ).toEqual([CAPTURE.replace("'o'", "'o'")]);
     expect(
       errors(
         `PROGRAM Main
@@ -177,7 +177,7 @@ b(o := 5);
 END_PROGRAM`,
         { libraries: [archive] },
       ),
-    ).toEqual([CAPTURE.replace("'o'", "'O'")]);
+    ).toEqual([CAPTURE.replace("'o'", "'o'")]);
     expect(
       errors(
         `PROGRAM Main
@@ -186,7 +186,7 @@ x := b.M(o := 5);
 END_PROGRAM`,
         { libraries: [archive] },
       ),
-    ).toEqual([CAPTURE.replace("'o'", "'O'")]);
+    ).toEqual([CAPTURE.replace("'o'", "'o'")]);
   });
 
   it("refuses := on a library-derived FB's inherited output", () => {
@@ -216,7 +216,7 @@ d(baseOut := 5);
 END_PROGRAM`,
     ]) {
       expect(errors(source, { libraries: [archive] })).toEqual([
-        CAPTURE.replace("'o'", "'BASEOUT'"),
+        CAPTURE.replace("'o'", "'baseOut'"),
       ]);
     }
   });
