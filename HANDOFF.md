@@ -27,6 +27,7 @@ This file is the summary; that file is the detail.
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
   toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is merged (#512); item 155 is next.**
+  - **Item 155 implemented on `fix/s21-property-reference-member` (`a9851ff7`, pushed; PR not opened — auto mode blocked `gh pr create` pending user approval).** Reference members behind properties now follow codegen and constant paths: pointer/reference TYPE aliases, array-typed properties, library/interface receivers and properties, named/default method arguments, ADR/REF/REF_LINK parity, shared-reference locking (including REFERENCE TO FB properties and bare property roots), and bound standalone/named/library ARRAY OF REFERENCE TO initializers. Property value-store refusals cover indexed/whole-property paths, positional VAR_OUTPUT args, VAR_IN_OUT bindings and read-only output captures; property-aware VAR_IN_OUT type checks and library properties resolve; array-of-reference STRUCT defaults are refused through element aliases. Tests: 21 semantic in `tests/semantic/s21-item-155-property-reference-member.test.ts`, 9 g++ e2e in `tests/integration/s21-item-155-property-reference-member-e2e.test.ts`; 38 related suites / 390 tests pass; reviewer CLEAN after fixes; lint/format/typecheck/purity/build clean. Full coverage gate deferred until all S21 follow-up items are complete.
   - **Item 154 merged (#512): library blocks and interfaces in constant paths.** Library FB symbols and INTERFACE
     declarations are walked as path containers: members resolve through the library base chain, library FB properties
     and interface property prototypes follow their declared types (including nested interface chains, arrays and
@@ -673,9 +674,9 @@ TEST variables their type default and completes their lists. Its review found th
          locals and constant REF_TO/REFERENCE TO rebinds are resolved.
     154. **Done (#512).** **Library blocks and interfaces in constant paths (follow-up of item 115).** Library FB
          pointers/properties and interface property prototypes are now followed.
-    155. **A reference member behind a property (follow-up of item 115).** `gb.PK^.r.m()` is refused conservatively
-         because codegen lacks the reference deref there (`.M()` on `IEC_REFERENCE_TO`); accepting it needs codegen
-         first.
+    155. **Implemented on `fix/s21-property-reference-member` (`a9851ff7`; PR pending approval). A reference member
+         behind a property (follow-up of item 115).** Reference members behind properties now follow codegen and
+         constants, including aliases, arrays, library/interface receivers and shared locking.
     156. **Getter expansion limits (follow-up of item 115).** An assignment nested deeper than 8 conditionals is not
          merged into a getter's values, and a chain of N two-valued getters costs 2^N expansions (2 s at N=16); add
          a may-set cap.
