@@ -110,6 +110,26 @@ tests, then include the feature id in the relevant profile(s). If it belongs
 to "TwinCAT/CODESYS projects" by default, add it to the default profile as the
 existing S21 work does, and record the profile decision in `HANDOFF.md`.
 
+## Keeping importers open
+
+The registry must not become a new central switchboard. When adding a keyword
+or feature:
+
+- do not add token names or keyword literals to parser lookahead/name lists by
+  hand; extend the token metadata the parser already reads from the registry;
+- do not add a feature-specific `case` to lexer/parser/analyzer/codegen import
+  sites for a simple gate; use the generic gate helper or a handler registered
+  by feature id;
+- if a new keyword is contextual, it must automatically work as a variable,
+  property, method, parameter, CASE label and named argument through the shared
+  metadata path;
+- keep CLI profiles, docs tables, validation and tests driven by the registry;
+- add/extend the dummy-feature extensibility test so a contributor can see the
+  contract in action.
+
+If adding a new feature forces edits to unrelated consumer lists, stop and
+move that knowledge into the descriptor or its registered handler instead.
+
 ## Compatibility checklist
 
 - Feature off: syntax is refused with `"<construct> needs the feature <id>"`,

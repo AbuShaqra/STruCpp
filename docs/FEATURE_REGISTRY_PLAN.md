@@ -138,6 +138,38 @@ lookahead helpers independently.
 Grammar stays a superset where necessary; dialect checks remain semantic gates
 unless a token itself cannot be produced.
 
+### 4a. Importers must stay open to new entries
+
+The registry only removes central lists if code importing it does not hard-code
+the current feature/keyword set. Every consumer must be data-driven:
+
+- **Parser/lexer:** consume token metadata from the registry. Do not require
+  editing `NAME_TOKENS`, `CONTEXTUAL_KEYWORDS`, `identifierOrKeyword`,
+  `isIdentifierToken`, or statement/expression lookahead lists whenever a new
+  contextual keyword is added. Lookahead helpers must derive their token sets
+  from token metadata (for example `token.canBeName`, `token.statementStarter`)
+  and support arbitrary registered tokens.
+- **Semantic gates:** query `features.has(FEATURES.<id>.id)` or the typed gate
+  helper; do not add feature-id literals to importers. Gate messages use the
+  descriptor's `constructs` text rather than per-feature message strings.
+- **Feature-specific handlers:** where a feature needs real logic, register a
+  handler/checker keyed by feature id in one feature table or module and let the
+  generic pass iterate/drive it. Adding a new simple feature must not require
+  editing central `switch` statements or exhaustive maps in lexer, parser,
+  analyzer, codegen or CLI.
+- **Codegen/CLI/docs:** consume descriptor metadata/options rather than a
+  separate list. CLI help, JSON reports, validation and docs tables are built
+  from the registry.
+- **Extensibility test:** add a test that registers a dummy contextual keyword
+  and feature at runtime (or in a test fixture profile) and proves parse,
+  name resolution, gating, profile selection and docs/validation work without
+  editing any consumer module.
+
+A new keyword should require only its registry entry (and a grammar rule if it
+introduces genuinely new syntax). A new feature that reuses an existing syntax
+shape should require only a registry entry and its gate handler; changes to
+unrelated importers are an architecture bug, not a feature step.
+
 ### 5. Flavour semantics
 
 Syntactic features are booleans. Flavours that change behaviour should use
