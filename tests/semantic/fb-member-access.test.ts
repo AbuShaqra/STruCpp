@@ -213,7 +213,7 @@ END_FUNCTION_BLOCK
       ).errors.map((e) => e.message);
     expect(use("x := l.pub; l.pub := 1;")).toEqual([]);
     expect(use("x := l.plain;")).toEqual([
-      "'PLAIN' is an internal variable of FUNCTION_BLOCK 'FB_L' and cannot be accessed from outside",
+      "'plain' is an internal variable of FUNCTION_BLOCK 'FB_L' and cannot be accessed from outside",
     ]);
     expect(
       use(
@@ -221,7 +221,7 @@ END_FUNCTION_BLOCK
         "FUNCTION_BLOCK FB_K EXTENDS FB_L\nMETHOD M : INT\n  M := plain + THIS.priv;\nEND_METHOD\nEND_FUNCTION_BLOCK\n",
       ),
     ).toEqual([
-      "'PRIV' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
+      "'priv' is a PRIVATE variable of FUNCTION_BLOCK 'FB_L'; only 'FB_L' itself can access it",
     ]);
   });
 

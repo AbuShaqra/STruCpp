@@ -70,7 +70,7 @@ int main() {
         libraries: [LIBRARY],
       });
       expect(bad.errors.map((e) => e.message)).toEqual([
-        "Cannot assign to CONSTANT variable 'P^.LK'",
+        "Cannot assign to CONSTANT variable 'p^.lk'",
       ]);
     });
   },

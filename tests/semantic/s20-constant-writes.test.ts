@@ -291,7 +291,7 @@ END_FUNCTION_BLOCK
 PROGRAM MAIN END_PROGRAM`,
         { features: ["+self_caret"] },
       ),
-    ).toEqual([ADDRESS("ADR()", "kc"), ADDRESS("ADR()", "THIS^.KC")]);
+    ).toEqual([ADDRESS("ADR()", "kc"), ADDRESS("ADR()", "THIS^.kc")]);
   });
 
   it("refuses REF() and REF_LINK() of a constant", () => {
@@ -481,7 +481,7 @@ END_FUNCTION_BLOCK
 PROGRAM MAIN END_PROGRAM`,
         { features: ["+self_caret"] },
       ),
-    ).toEqual([ASSIGN("THIS^.KC")]);
+    ).toEqual([ASSIGN("THIS^.kc")]);
   });
 
   it("refuses a write and ADR of a base FB's VAR CONSTANT from a derived FB", () => {
@@ -699,10 +699,10 @@ PROGRAM MAIN VAR d : D; END_VAR d.M(); END_PROGRAM`,
         { features: ["+self_caret"] },
       ).sort(),
     ).toEqual([
-      ADDRESS("ADR()", "SUPER^.KB"),
-      ADDRESS("ADR()", "THIS^.KB"),
-      ASSIGN("SUPER^.KB"),
-      ASSIGN("THIS^.KB"),
+      ADDRESS("ADR()", "SUPER^.kb"),
+      ADDRESS("ADR()", "THIS^.kb"),
+      ASSIGN("SUPER^.kb"),
+      ASSIGN("THIS^.kb"),
     ]);
   });
 
@@ -900,14 +900,14 @@ fo(q => ag[0].kf);
 END_FUNCTION_BLOCK
 PROGRAM MAIN VAR d : D; END_VAR d(); END_PROGRAM`),
     ).toEqual([
-      ADDRESS("ADR()", "PG^.KF"),
-      ADDRESS("ADR()", "SG.G.kf"),
+      ADDRESS("ADR()", "pg^.kf"),
+      ADDRESS("ADR()", "sg.g.kf"),
       "VAR_IN_OUT 'x' must be bound to a variable, not the constant 'g3[..][..].kf'",
-      ASSIGN("AG[..].kf"),
-      ASSIGN("PG^.KF"),
-      ASSIGN("SG.G.kf"),
+      ASSIGN("ag[..].kf"),
+      ASSIGN("pg^.kf"),
+      ASSIGN("sg.g.kf"),
       ASSIGN("g3[..][..].kf"),
-      ASSIGN("AG[..].kf"),
+      ASSIGN("ag[..].kf"),
     ]);
   });
 
@@ -927,7 +927,7 @@ pr.kp^ := 5;
 p := ADR(pr.kp^);
 pr();
 END_PROGRAM`),
-    ).toEqual([ADDRESS("ADR()", "PP^.K"), ASSIGN("PP^.K")]);
+    ).toEqual([ADDRESS("ADR()", "pp^.k"), ASSIGN("pp^.k")]);
   });
 
   it("refuses a call of a CONSTANT FB instance reached through THIS^, SUPER^ and a PROGRAM instance", () => {
@@ -965,7 +965,7 @@ END_PROGRAM`,
         { features: ["+self_caret"] },
       ),
     ).toEqual(
-      ["pr.kc", "THIS^.KD", "SUPER^.KB", "kb"].map(
+      ["pr.kc", "THIS^.kd", "SUPER^.kb", "kb"].map(
         (k) =>
           `Cannot call the CONSTANT function block instance '${k}': a call changes its inputs, outputs and state`,
       ),
@@ -1005,11 +1005,11 @@ END_TEST`,
         .errors.map((e) => `${e.line}:${e.column} ${e.message}`)
         .sort(),
     ).toEqual([
-      `3:1 ${ASSIGN("G.kf")}`,
-      `4:10 ${ADDRESS("ADR()", "G.kf")}`,
-      "5:10 VAR_IN_OUT 'x' must be bound to a variable, not the constant 'G.kf'",
-      "6:8 REF= cannot be bound to the constant 'G.kf'",
-      `7:9 ${ASSIGN("G.kf")}`,
+      `3:1 ${ASSIGN("g.kf")}`,
+      `4:10 ${ADDRESS("ADR()", "g.kf")}`,
+      "5:10 VAR_IN_OUT 'x' must be bound to a variable, not the constant 'g.kf'",
+      "6:8 REF= cannot be bound to the constant 'g.kf'",
+      `7:9 ${ASSIGN("g.kf")}`,
     ]);
   });
 });
@@ -1147,7 +1147,7 @@ VAR CONSTANT ks : SC := (c := (i := 1)); END_VAR
 ks.c(i := 2);
 g();
 END_PROGRAM`).sort(),
-    ).toEqual([`10:1 ${CALL("ks.C")}`, `16:1 ${CALL("ks.C")}`]);
+    ).toEqual([`10:1 ${CALL("ks.c")}`, `16:1 ${CALL("ks.c")}`]);
   });
 
   it("refuses calls through a pointer to a STRUCT and keeps an inline ARRAY OF POINTER TO's pointer level", () => {
@@ -1177,9 +1177,9 @@ VAR d : D; END_VAR
 d();
 END_PROGRAM`).sort(),
     ).toEqual([
-      `16:7 ${CALL("PS^.FA[..].KC")}`,
-      `17:7 ${CALL("PS^.NN[..].G.KC")}`,
-      `18:7 ${ASSIGN("APS[..]^.FA[..].KF")}`,
+      `16:7 ${CALL("ps^.fa[..].kc")}`,
+      `17:7 ${CALL("ps^.nn[..].g.kc")}`,
+      `18:7 ${ASSIGN("aps[..]^.fa[..].kf")}`,
       `19:7 ${CALL("s.fa[..].kc")}`,
     ]);
   });
@@ -1214,8 +1214,8 @@ END_PROGRAM`,
         { features: ["+self_caret"] },
       ).sort(),
     ).toEqual([
-      `17:6 ${CALL("SUPER^.KB")}`,
-      `18:6 ${CALL("THIS^.KD")}`,
+      `17:6 ${CALL("SUPER^.kb")}`,
+      `18:6 ${CALL("THIS^.kd")}`,
       `19:6 ${CALL("kb")}`,
     ]);
   });
@@ -1247,7 +1247,7 @@ rp REF= pr; rr := REF(pr);
 (*H*) rr^.kc(i := 2);
 pr();
 END_PROGRAM`).sort(),
-    ).toEqual([`23:7 ${CALL("RR^.KC")}`]);
+    ).toEqual([`23:7 ${CALL("rr^.kc")}`]);
   });
 
   it("refuses a test file's method call and call of an FB's constant FB through a subscript", () => {
@@ -1437,8 +1437,8 @@ END_PROGRAM`,
         { features: ["+self_caret"] },
       ),
     ).toEqual([
-      `15:1 ${REBIND("THIS^.KH.RC")}`,
-      `16:1 ${REBIND("THIS^.KS.RC")}`,
+      `15:1 ${REBIND("THIS^.kh.rc")}`,
+      `16:1 ${REBIND("THIS^.ks.rc")}`,
     ]);
     expect(
       errors(`TYPE SR : STRUCT rc : REFERENCE TO INT; n : INT; END_STRUCT; END_TYPE
@@ -1513,6 +1513,6 @@ END_TEST`,
         result.symbolTables!,
         result.ast,
       ).errors.map((e) => `${e.line}:${e.column} ${e.message}`),
-    ).toEqual([`3:1 ${REBIND("G.kh.rc")}`]);
+    ).toEqual([`3:1 ${REBIND("g.kh.rc")}`]);
   });
 });

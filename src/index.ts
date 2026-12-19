@@ -1942,6 +1942,7 @@ function runPipeline(
       // The names a library declares (POUs, types, globals) keep the library's spelling,
       // and so do the members and parameters of its POUs where a message names the POU
       const libraryNames = new Set<string>();
+      const libraryPous = new Set<string>();
       const libraryMembers = new Map<string, Set<string>>();
       const members = (pou: string, names: Array<{ name: string }>): void => {
         const set = libraryMembers.get(pou.toUpperCase()) ?? new Set<string>();
@@ -1954,6 +1955,15 @@ function runPipeline(
           ...m.functions,
           ...m.functionBlocks,
           ...m.types,
+          ...(m.interfaces ?? []),
+        ]) {
+          libraryPous.add(d.name.toUpperCase());
+        }
+        for (const d of [
+          ...m.functions,
+          ...m.functionBlocks,
+          ...m.types,
+          ...(m.interfaces ?? []),
           ...(m.globals ?? []),
         ]) {
           libraryNames.add(d.name.toUpperCase());
@@ -1965,17 +1975,28 @@ function runPipeline(
             ...fb.outputs,
             ...fb.inouts,
             ...(fb.locals ?? []),
+            ...(fb.temps ?? []),
             ...(fb.methods ?? []),
             ...(fb.properties ?? []),
           ]);
         }
-        for (const t of m.types) members(t.name, t.fields ?? []);
+        for (const t of m.types) {
+          members(t.name, [...(t.fields ?? []), ...(t.members ?? [])]);
+        }
+        for (const itf of m.interfaces ?? []) {
+          members(itf.name, [...itf.methods, ...(itf.properties ?? [])]);
+        }
       }
+      const librarySources = (mergedOptions.libraries ?? []).flatMap((a) =>
+        (a.sources ?? []).map((source) => source.source),
+      );
       declaredSpellings(
         ast,
         sourcesByFile,
         (upper) => libraryNames.has(upper),
         libraryMembers,
+        librarySources,
+        libraryPous,
       );
     }
     // Before lowering, which adds names of its own: only names as written.

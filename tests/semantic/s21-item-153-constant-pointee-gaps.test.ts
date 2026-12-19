@@ -37,7 +37,7 @@ THIS^.PK^.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("follows further pointer levels, ARRAY and STRUCT pointees when untraced", () => {
@@ -56,7 +56,7 @@ THIS^.PP^^.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PP^^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PP^^.kf'"]);
     expect(
       errors(`${BASE}
 TYPE AB : ARRAY[0..1] OF B; END_TYPE
@@ -73,7 +73,7 @@ THIS^.PK^[0].kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^[..].KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^[..].kf'"]);
     expect(
       errors(`${BASE}
 TYPE S : STRUCT b : B; END_STRUCT END_TYPE
@@ -90,7 +90,7 @@ THIS^.PK^.b.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.B.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.b.kf'"]);
   });
 
   it("follows ADR of an accessor REFERENCE TO local bound by REF=", () => {
@@ -113,7 +113,7 @@ THIS^.PK^.b.kf := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.S.B.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.S.b.kf'"]);
   });
 
   it("reports REF= rebinding a constant REF_TO member or root", () => {
@@ -167,7 +167,7 @@ THIS^.PK^.b.ks.m := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.B.KS'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.b.ks'"]);
   });
 
   it("reports constant REF_TO and REFERENCE TO members behind an untraced pointee", () => {
@@ -194,7 +194,7 @@ END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
       ).toEqual([
-        `REF= cannot rebind 'THIS^.PK^.B.${name.toUpperCase()}': the reference is part of a constant`,
+        `REF= cannot rebind 'THIS^.PK^.b.${name}': the reference is part of a constant`,
       ]);
     }
   });
@@ -226,7 +226,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`;
           "REF_TO S",
         ),
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.B.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.other.b.kf'"]);
     expect(
       errors(
         SOURCE(
@@ -234,7 +234,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`;
           "POINTER TO S",
         ),
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.B.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.other.b.kf'"]);
   });
 
   it("resolves aliases of REFERENCE TO and REF_TO on rebind checks", () => {
