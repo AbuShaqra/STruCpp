@@ -489,6 +489,54 @@ function isSelfPointer(value: Expression | undefined): boolean {
   );
 }
 
+const expressionUniqueIds = new WeakMap<object, number>();
+let nextExpressionUniqueId = 1;
+
+/** A stable key for a getter value: same path/call/literal, casing folded. */
+function getterValueKey(value: Expression): string {
+  const e = withoutParens(value) ?? value;
+  switch (e.kind) {
+    case "VariableExpression":
+      return `V:${e.name.toUpperCase()}${expressionSteps(e)
+        .map((step) =>
+          step.kind === "field"
+            ? `.${step.name.toUpperCase()}`
+            : step.kind === "dereference"
+              ? "^"
+              : `[${step.indices.map(getterValueKey).join(",")}]`,
+        )
+        .join("")}`;
+    case "RefExpression":
+      return `REF:${getterValueKey(e.operand)}`;
+    case "FunctionCallExpression":
+      return `CALL:${e.functionName.toUpperCase()}(${e.arguments
+        .map(
+          (arg) =>
+            `${arg.name?.toUpperCase() ?? ""}${arg.isOutput ? "=>" : ":"}${getterValueKey(arg.value)}`,
+        )
+        .join(",")})`;
+    case "LiteralExpression":
+      return `LIT:${e.typePrefix?.toUpperCase() ?? ""}:${e.literalType}:${String(e.value)}`;
+    case "UnaryExpression":
+      return `UN:${e.operator}:${getterValueKey(e.operand)}`;
+    case "BinaryExpression":
+      return `BIN:${e.operator}:${getterValueKey(e.left)}:${getterValueKey(e.right)}`;
+    default: {
+      let id = expressionUniqueIds.get(e);
+      if (id === undefined) {
+        id = nextExpressionUniqueId++;
+        expressionUniqueIds.set(e, id);
+      }
+      return `?${id}`;
+    }
+  }
+}
+
+/** The most getter values one getter, or one constant-path walk, may expand. */
+const MAX_GETTER_MAY_SET = 64;
+
+type GetterMemo = Map<string, Expression[] | null>;
+
 /**
  * The values a PROPERTY's GET can return (`PK := ADR(THIS^)`), its statements
  * read as the getter runs: a local keeps the value assigned before its use, a
@@ -502,17 +550,34 @@ function propertyGetterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol = owner,
   visited = new Set<string>(),
-  memo = new Map<string, Expression[]>(),
+  memo: GetterMemo = new Map(),
+  unknown?: { value: boolean },
 ): Expression[] {
   if (property === undefined) return [];
   const key = `${dynamic.name.toUpperCase()}|${owner.name.toUpperCase()}|${property.name.toUpperCase()}`;
   const cached = memo.get(key);
-  if (cached !== undefined) return cached;
-  if (visited.has(key)) return [];
+  if (cached !== undefined) {
+    if (cached === null && unknown !== undefined) unknown.value = true;
+    return cached ?? [];
+  }
+  if (visited.has(key)) {
+    if (unknown !== undefined) unknown.value = true;
+    return [];
+  }
   visited.add(key);
   try {
-    const result = getterValue(property, owner, tables, dynamic, visited, memo);
-    if (result.length > 0) memo.set(key, result);
+    const result = getterValue(
+      property,
+      owner,
+      tables,
+      dynamic,
+      visited,
+      memo,
+      unknown ?? { value: false },
+    );
+    const value = result.length > 0 ? result : null;
+    memo.set(key, value);
+    if (value === null && unknown !== undefined) unknown.value = true;
     return result;
   } finally {
     visited.delete(key);
@@ -526,7 +591,8 @@ function getterValue(
   tables: SymbolTables,
   dynamic: FunctionBlockSymbol,
   visited: Set<string>,
-  memo: Map<string, Expression[]>,
+  memo: GetterMemo,
+  unknown: { value: boolean },
 ): Expression[] {
   const body =
     property.getter !== undefined && property.getter.length > 0
@@ -576,6 +642,21 @@ function getterValue(
       }
     }
   }
+  const unique = (list: readonly Expression[]): Expression[] => {
+    const out: Expression[] = [];
+    const seen = new Set<string>();
+    for (const e of list) {
+      const key = getterValueKey(e);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(e);
+      if (out.length > MAX_GETTER_MAY_SET) {
+        unknown.value = true;
+        return [];
+      }
+    }
+    return out;
+  };
   /** The expressions a value stands for now, a local's copy included. */
   const deref = (value: Expression, guard: Set<string>): Expression[] => {
     let current = value;
@@ -608,8 +689,10 @@ function getterValue(
           }
         }
         if (held === undefined) return undefined;
-        return held.map((target) =>
-          target.kind === "RefExpression" ? target.operand : target,
+        return unique(
+          held.map((target) =>
+            target.kind === "RefExpression" ? target.operand : target,
+          ),
         );
       };
       if (current.kind === "FunctionCallExpression") {
@@ -624,16 +707,20 @@ function getterValue(
         ) {
           const held = referenceLocalTargets(withoutParens(arg.value));
           if (held !== undefined) {
-            return held.map((target) => ({
-              ...current,
-              arguments: [{ ...arg, value: target }],
-            }));
+            return unique(
+              held.map((target) => ({
+                ...current,
+                arguments: [{ ...arg, value: target }],
+              })),
+            );
           }
         }
       } else if (current.kind === "RefExpression") {
         const held = referenceLocalTargets(withoutParens(current.operand));
         if (held !== undefined) {
-          return held.map((target) => ({ ...current, operand: target }));
+          return unique(
+            held.map((target) => ({ ...current, operand: target })),
+          );
         }
       }
       if (
@@ -653,8 +740,9 @@ function getterValue(
           const copy = new Set(guard);
           copy.add(name);
           out.push(...deref(next, copy));
+          if (unknown.value) return [];
         }
-        return out;
+        return unique(out);
       }
       // An accessor local starts at its initializer; unassigned it holds
       // its default, which is no path to follow
@@ -677,6 +765,7 @@ function getterValue(
           dynamic,
           visited,
           memo,
+          unknown,
         );
       }
       return [current];
@@ -733,17 +822,56 @@ function getterValue(
     returned: Expression[];
     always: boolean;
   }
-  const unique = (list: readonly Expression[]): Expression[] =>
-    list.filter((e, i) => list.indexOf(e) === i);
+  const cloneAssigned = (): Map<string, Expression[]> => {
+    const copy = new Map(
+      [...assigned].map(([name, values]) => [name, [...values]]),
+    );
+    for (const name of locals) {
+      if (copy.has(name)) continue;
+      const initial = initializers.get(name);
+      if (initial === undefined) continue;
+      const values = deref(initial, new Set([name]));
+      if (unknown.value) return copy;
+      if (values.length > 0) copy.set(name, values);
+    }
+    return copy;
+  };
+  const restoreAssigned = (snapshot: Map<string, Expression[]>): void => {
+    assigned.clear();
+    for (const [name, values] of snapshot) assigned.set(name, [...values]);
+  };
+  const mergeAssigned = (
+    snapshots: readonly Map<string, Expression[]>[],
+  ): void => {
+    const keys = new Set<string>();
+    for (const snapshot of snapshots) {
+      for (const key of snapshot.keys()) keys.add(key);
+    }
+    const next = new Map<string, Expression[]>();
+    for (const key of keys) {
+      const values: Expression[] = [];
+      for (const snapshot of snapshots) {
+        const part = snapshot.get(key);
+        if (part !== undefined) values.push(...part);
+      }
+      const merged = unique(values);
+      if (unknown.value) return;
+      if (merged.length > 0) next.set(key, merged);
+    }
+    assigned.clear();
+    for (const [key, values] of next) assigned.set(key, values);
+  };
   /** The values the property can hold along each path of `stmts`. */
   const evalBlock = (
     stmts: readonly Statement[],
     state: readonly Expression[],
-    depth: number,
   ): Flow => {
     let values = [...state];
     const returned: Expression[] = [];
     for (const stmt of stmts) {
+      if (unknown.value) {
+        return { values: [], returned: [], always: false };
+      }
       if (stmt.kind === "ReturnStatement") {
         return {
           values: [],
@@ -767,56 +895,89 @@ function getterValue(
         const source =
           stmt.kind === "AssignmentStatement" ? stmt.value : stmt.source;
         const assignedValues = deref(source, new Set());
+        if (unknown.value) {
+          return { values: [], returned: [], always: false };
+        }
         const name = target.name.toUpperCase();
         if (name === upper) values = assignedValues;
         if (assignedValues.length > 0) assigned.set(name, assignedValues);
         else assigned.delete(name);
         continue;
       }
-      if (
-        depth < 8 &&
-        (stmt.kind === "IfStatement" || stmt.kind === "CaseStatement")
-      ) {
+      if (stmt.kind === "IfStatement" || stmt.kind === "CaseStatement") {
         const { bodies, hasElse } = branchBodies(stmt);
+        const baseAssigned = cloneAssigned();
+        const snapshots: Map<string, Expression[]>[] = [];
         const merged: Expression[] = [];
         let allReturn = bodies.length > 0;
         for (const branch of bodies) {
-          const flow = evalBlock(branch, values, depth + 1);
+          restoreAssigned(baseAssigned);
+          const flow = evalBlock(branch, values);
+          if (unknown.value) {
+            return { values: [], returned: [], always: false };
+          }
           // A path that returns leaves with its own value, always
           returned.push(...flow.returned);
           if (flow.always) continue;
           allReturn = false;
           merged.push(...flow.values);
+          snapshots.push(cloneAssigned());
         }
         if (!hasElse) {
           allReturn = false;
           merged.push(...values);
+          snapshots.push(baseAssigned);
         }
-        values = unique(merged);
         if (allReturn) {
           return { values: [], returned: unique(returned), always: true };
+        }
+        if (snapshots.length > 0) {
+          mergeAssigned(snapshots);
+          if (unknown.value) {
+            return { values: [], returned: [], always: false };
+          }
+        } else {
+          restoreAssigned(baseAssigned);
+        }
+        values = unique(merged);
+        if (unknown.value) {
+          return { values: [], returned: [], always: false };
         }
         continue;
       }
       if (
-        depth < 8 &&
-        (stmt.kind === "ForStatement" ||
-          stmt.kind === "WhileStatement" ||
-          stmt.kind === "RepeatStatement")
+        stmt.kind === "ForStatement" ||
+        stmt.kind === "WhileStatement" ||
+        stmt.kind === "RepeatStatement"
       ) {
         const loopBody =
           (stmt as { body?: Statement[] }).body ??
           (stmt as { statements?: Statement[] }).statements ??
           [];
-        const flow = evalBlock(loopBody, values, depth + 1);
+        const baseAssigned = cloneAssigned();
+        const flow = evalBlock(loopBody, values);
+        if (unknown.value) {
+          return { values: [], returned: [], always: false };
+        }
         returned.push(...flow.returned);
+        const bodyAssigned = cloneAssigned();
+        mergeAssigned(
+          flow.always ? [baseAssigned] : [baseAssigned, bodyAssigned],
+        );
+        if (unknown.value) {
+          return { values: [], returned: [], always: false };
+        }
         values = unique([...values, ...flow.values]);
+        if (unknown.value) {
+          return { values: [], returned: [], always: false };
+        }
         continue;
       }
     }
     return { values, returned: unique(returned), always: false };
   };
-  const flow = evalBlock(body, [], 0);
+  const flow = evalBlock(body, []);
+  if (unknown.value) return [];
   return unique([...flow.returned, ...flow.values]);
 }
 
@@ -1280,6 +1441,8 @@ function walkConstantPath(
     expanded?: Set<string>;
     /** How many getter values this walk is nested in; a bound ends a growing path. */
     depth?: number;
+    /** How many may-set getter paths one top-level walk may still expand. */
+    maySet?: { remaining: number };
     /** Follow a PUBLIC property on an instance the walk cannot reach. */
     followPublic?: boolean;
     /** The getter expansions in progress; a property read again ends there. */
@@ -1297,6 +1460,7 @@ function walkConstantPath(
   if ((context.depth ?? 0) > 32) return undefined;
   const expanded = context.expanded ?? new Set<string>();
   const expanding = context.expanding ?? new Set<string>();
+  const maySet = context.maySet ?? { remaining: MAX_GETTER_MAY_SET };
   let e = expr;
   while (e.kind === "ParenthesizedExpression") e = e.expression;
   if (e.kind !== "VariableExpression") return undefined;
@@ -2271,9 +2435,13 @@ function walkConstantPath(
                 thisIsReceiver: receiverInside,
                 seen: ctx.seen,
               };
-              const result = mergeResults(
-                values.map((value) => classifyValue(value, pctx)),
-              );
+              const classified: InsideResult[] = [];
+              for (const value of values) {
+                if (maySet.remaining <= 0) return "unknown";
+                maySet.remaining--;
+                classified.push(classifyValue(value, pctx));
+              }
+              const result = mergeResults(classified);
               return last ? result : mergeResults([result, "unknown"]);
             }
           }
@@ -2707,6 +2875,8 @@ function walkConstantPath(
             ownInstance?: boolean;
           } = {},
         ): WalkedPath | undefined => {
+          if (maySet.remaining <= 0) return undefined;
+          maySet.remaining--;
           const key = `${target.name.toUpperCase()}|${synthetic.name.toUpperCase()}${expressionSteps(
             synthetic,
           )
@@ -2732,6 +2902,7 @@ function walkConstantPath(
                 thisOwner: target,
                 expanded,
                 expanding,
+                maySet,
                 depth: (context.depth ?? 0) + 1,
                 ...(context.followPublic === true
                   ? { followPublic: true }
