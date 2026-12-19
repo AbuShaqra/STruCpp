@@ -1170,6 +1170,9 @@ template<typename T>
 inline std::uintptr_t mem_address(const T& x, long) noexcept {
     return static_cast<std::uintptr_t>(x);
 }
+inline std::uintptr_t mem_address(std::nullptr_t, int) noexcept {
+    return 0;
+}
 }  // namespace detail
 
 /**
@@ -1185,6 +1188,47 @@ inline IEC_ULINT MEMCPY(const D& dest, const S& src, std::size_t n) {
     std::memcpy(reinterpret_cast<void*>(d),
                 reinterpret_cast<const void*>(detail::mem_address(src, 0)), n);
     return IEC_ULINT(static_cast<ULINT_t>(d));
+}
+
+/**
+ * MEMSET(destAddr, fillByte, n) with a POINTER TO, REF_TO or address argument:
+ * fills n bytes and returns the number of bytes set (0 for a null address or n = 0).
+ */
+template<typename D, typename F>
+inline IEC_UDINT MEMSET(const D& dest, const F& fill, std::size_t n) {
+    const std::uintptr_t d = detail::mem_address(dest, 0);
+    if (d == 0 || n == 0) return IEC_UDINT(0);
+    std::memset(reinterpret_cast<void*>(d),
+                static_cast<unsigned char>(fill), n);
+    return IEC_UDINT(static_cast<UDINT_t>(n));
+}
+
+/**
+ * MEMMOVE(destAddr, srcAddr, n): copies n bytes between possibly overlapping
+ * buffers and returns the number of bytes copied (0 for a null address or n = 0).
+ */
+template<typename D, typename S>
+inline IEC_UDINT MEMMOVE(const D& dest, const S& src, std::size_t n) {
+    const std::uintptr_t d = detail::mem_address(dest, 0);
+    const std::uintptr_t s = detail::mem_address(src, 0);
+    if (d == 0 || s == 0 || n == 0) return IEC_UDINT(0);
+    std::memmove(reinterpret_cast<void*>(d),
+                 reinterpret_cast<const void*>(s), n);
+    return IEC_UDINT(static_cast<UDINT_t>(n));
+}
+
+/**
+ * MEMCMP(pBuf1, pBuf2, n): compares n bytes (-1, 0 or 1; 255 for a null
+ * address or n = 0).
+ */
+template<typename A, typename B>
+inline IEC_DINT MEMCMP(const A& a, const B& b, std::size_t n) {
+    const std::uintptr_t pa = detail::mem_address(a, 0);
+    const std::uintptr_t pb = detail::mem_address(b, 0);
+    if (pa == 0 || pb == 0 || n == 0) return IEC_DINT(255);
+    const int result = std::memcmp(reinterpret_cast<const void*>(pa),
+                                   reinterpret_cast<const void*>(pb), n);
+    return IEC_DINT(result < 0 ? -1 : result > 0 ? 1 : 0);
 }
 
 /**
