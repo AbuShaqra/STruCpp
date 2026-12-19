@@ -77,11 +77,19 @@ describe("an alias of an enumeration", () => {
     expect(r.headerCode).not.toContain("IECVar<E2A>");
   });
 
-  it("is still not another enumeration or a number", () => {
-    expect(errorsFor("a := E3#X;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("a := other;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("a := 1;")).toEqual(["Cannot assign INT to E2"]);
-    // The default flavour takes an enum value into its base type; IEC-3 does not
+  it("takes another enumeration and a number only outside iec-3", () => {
+    expect(errorsFor("a := E3#X;")).toEqual([]);
+    expect(errorsFor("a := other;")).toEqual([]);
+    expect(errorsFor("a := 1;")).toEqual([]);
+    expect(errorsFor("a := E3#X;", { dialect: "iec-3" })).toEqual([
+      "Cannot assign E3 to E2",
+    ]);
+    expect(errorsFor("a := other;", { dialect: "iec-3" })).toEqual([
+      "Cannot assign E3 to E2",
+    ]);
+    expect(errorsFor("a := 1;", { dialect: "iec-3" })).toEqual([
+      "Cannot assign INT to E2",
+    ]);
     expect(errorsFor("i := a;")).toEqual([]);
     expect(errorsFor("i := a;", { dialect: "iec-3" })).toContain(
       "Cannot assign E2 to INT",

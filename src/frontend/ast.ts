@@ -57,6 +57,8 @@ export interface TypedNode extends ASTNode {
   enumResultCast?: string;
   /** The base elementary type of {@link enumResultCast}, cast to before it. */
   enumResultBase?: string;
+  /** Set when a value is stored in an enumeration type: that C++ enum's name. */
+  enumTargetCast?: string;
   /** Set when a CHAR is compared with an integer under the vendor relaxation. */
   charIntegerCompare?: "left" | "right";
   /**
