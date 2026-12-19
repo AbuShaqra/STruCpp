@@ -438,6 +438,8 @@ export class STParser extends CstParser {
         { ALT: () => this.CONSUME(tokens.VAR_INPUT) },
         { ALT: () => this.CONSUME(tokens.VAR_OUTPUT) },
         { ALT: () => this.CONSUME(tokens.VAR_IN_OUT) },
+        { ALT: () => this.CONSUME(tokens.VAR_EXTERNAL) },
+        { ALT: () => this.CONSUME(tokens.VAR_GLOBAL) },
         { ALT: () => this.CONSUME(tokens.VAR_TEMP) },
         { ALT: () => this.CONSUME(tokens.VAR_INST) },
       ],
@@ -487,6 +489,10 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier);
     this.CONSUME(tokens.Colon);
     this.SUBRULE(this.dataType);
+    // TwinCAT accepts a trailing semicolon after the property header.
+    this.OPTION3(() => {
+      this.CONSUME(tokens.Semicolon);
+    });
     // GET and/or SET blocks; GET and SET are identifiers, accessors only here
     this.MANY({
       GATE: () =>
@@ -517,8 +523,9 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier); // GET
     // An optional declaration part: the accessor's own locals
     this.MANY({
-      GATE: (): boolean => this.isVarBlockAhead(),
-      DEF: (): CstNode => this.SUBRULE(this.varBlock),
+      GATE: (): boolean =>
+        this.isVarBlockAhead() || this.LA(1).tokenType === tokens.VAR_INST,
+      DEF: (): CstNode => this.SUBRULE(this.methodVarBlock),
     });
     this.OPTION(() => {
       this.SUBRULE(this.statementList);
@@ -533,8 +540,9 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier); // SET
     // An optional declaration part: the accessor's own locals
     this.MANY({
-      GATE: (): boolean => this.isVarBlockAhead(),
-      DEF: (): CstNode => this.SUBRULE(this.varBlock),
+      GATE: (): boolean =>
+        this.isVarBlockAhead() || this.LA(1).tokenType === tokens.VAR_INST,
+      DEF: (): CstNode => this.SUBRULE(this.methodVarBlock),
     });
     this.OPTION(() => {
       this.SUBRULE(this.statementList);
@@ -975,9 +983,18 @@ export class STParser extends CstParser {
    */
   public simpleEnumType = this.RULE("simpleEnumType", () => {
     this.CONSUME(tokens.LParen);
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.enumMember),
+    this.SUBRULE(this.enumMember);
+    this.MANY({
+      GATE: (): boolean =>
+        this.LA(1).tokenType === tokens.Comma &&
+        this.LA(2).tokenType !== tokens.RParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.Comma);
+        this.SUBRULE2(this.enumMember);
+      },
+    });
+    this.OPTION4(() => {
+      this.CONSUME2(tokens.Comma);
     });
     this.CONSUME(tokens.RParen);
     // A type name, not the name of the next declaration (`Next : ...`).
@@ -1013,9 +1030,18 @@ export class STParser extends CstParser {
    */
   public inlineEnumType = this.RULE("inlineEnumType", () => {
     this.CONSUME(tokens.LParen);
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.enumMember),
+    this.SUBRULE(this.enumMember);
+    this.MANY({
+      GATE: (): boolean =>
+        this.LA(1).tokenType === tokens.Comma &&
+        this.LA(2).tokenType !== tokens.RParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.Comma);
+        this.SUBRULE2(this.enumMember);
+      },
+    });
+    this.OPTION(() => {
+      this.CONSUME2(tokens.Comma);
     });
     this.CONSUME(tokens.RParen);
   });
@@ -2285,6 +2311,22 @@ export class STParser extends CstParser {
     }
   }
 
+  /** Whether the next tokens are TwinCAT's adjacent `S=` or `R=` assignment. */
+  private isSetResetOperatorAhead(): boolean {
+    const op = this.LA(1);
+    const eq = this.LA(2);
+    if (op.tokenType !== tokens.Identifier || eq.tokenType !== tokens.Equal) {
+      return false;
+    }
+    const image = op.image.toUpperCase();
+    if (image !== "S" && image !== "R") return false;
+    return (
+      op.endOffset !== undefined &&
+      eq.startOffset !== undefined &&
+      op.endOffset + 1 === eq.startOffset
+    );
+  }
+
   private isRefAssignAhead(): boolean {
     // Look ahead to see if there's a RefAssign token before Semicolon or Assign
     const MAX_LOOKAHEAD = 50;
@@ -2474,13 +2516,28 @@ export class STParser extends CstParser {
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
     this.SUBRULE(this.variable);
-    this.CONSUME(tokens.Assign);
+    this.OR({
+      DEF: [
+        {
+          GATE: (): boolean => this.isSetResetOperatorAhead(),
+          ALT: (): CstNode => this.SUBRULE(this.setResetAssignOperator),
+        },
+        { ALT: (): IToken => this.CONSUME(tokens.Assign) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
     this.MANY({
       GATE: this.BACKTRACK(this.assignTargetTail),
       DEF: () => this.SUBRULE(this.assignTargetTail),
     });
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /** TwinCAT `S=` (set) or `R=` (reset) assignment operator after a target. */
+  public setResetAssignOperator = this.RULE("setResetAssignOperator", () => {
+    this.CONSUME(tokens.Identifier);
+    this.CONSUME(tokens.Equal);
   });
 
   /** One extra `target :=` link in a chained assignment (`… := target := …`). */
