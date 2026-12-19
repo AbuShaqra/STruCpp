@@ -366,7 +366,9 @@ function getIdentifierOrKeywordImage(node: CstNode): string {
     "CONTINUE",
     "ACTION",
     "AND",
+    "AND_THEN",
     "OR",
+    "OR_ELSE",
     "XOR",
     "NOT",
     "MOD",
@@ -2751,6 +2753,10 @@ export class ASTBuilder {
     if (!left) return undefined;
 
     const sourceSpan = nodeToSourceSpan(node);
+    const ops = sortedOperators(children, [
+      ["OR", "OR"],
+      ["OR_ELSE", "OR_ELSE"],
+    ]);
     for (let i = 1; i < xorExprs.length; i++) {
       const xorExpr = xorExprs[i];
       if (!xorExpr) continue;
@@ -2760,7 +2766,7 @@ export class ASTBuilder {
       left = {
         kind: "BinaryExpression",
         sourceSpan,
-        operator: "OR" as BinaryOperator,
+        operator: ops[i - 1] ?? "OR",
         left,
         right,
       };
@@ -2821,6 +2827,11 @@ export class ASTBuilder {
     if (!left) return undefined;
 
     const sourceSpan = nodeToSourceSpan(node);
+    const ops = sortedOperators(children, [
+      ["AND", "AND"],
+      ["AND_THEN", "AND_THEN"],
+      ["Ampersand", "AND"],
+    ]);
     for (let i = 1; i < compExprs.length; i++) {
       const compExpr = compExprs[i];
       if (!compExpr) continue;
@@ -2830,7 +2841,7 @@ export class ASTBuilder {
       left = {
         kind: "BinaryExpression",
         sourceSpan,
-        operator: "AND" as BinaryOperator,
+        operator: ops[i - 1] ?? "AND",
         left,
         right,
       };
