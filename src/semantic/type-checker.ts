@@ -18175,6 +18175,18 @@ export class TypeChecker {
   private checkStatementKind(stmt: Statement, scope: Scope): void {
     switch (stmt.kind) {
       case "AssignmentStatement": {
+        if (
+          stmt.permissiveForEnd === true &&
+          !this.permissiveForEndIsVariable(stmt.target, scope)
+        ) {
+          this.addError(
+            "A FOR end bound assignment must target a variable",
+            stmt.target.sourceSpan.startLine,
+            stmt.target.sourceSpan.startCol,
+            stmt.target.sourceSpan.file,
+          );
+          break;
+        }
         this.wrapAnyInputStore(stmt, scope);
         this.refuseStoreIntoPropertyValue(stmt.target, scope);
         this.thisAsAddress(
@@ -19157,6 +19169,32 @@ export class TypeChecker {
     const bits = (n: string): number => ELEMENTARY_TYPES[n]?.sizeBits ?? 32;
     const wider = bits(own) > bits(target) ? own : target;
     return bits(wider) < 32 ? "DINT" : wider;
+  }
+
+  /** True when a permissive FOR's end target is a writable variable/storage. */
+  private permissiveForEndIsVariable(
+    target: Expression,
+    scope: Scope,
+  ): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const v = target;
+    const upper = v.name.toUpperCase();
+    if (upper === "THIS" || upper === "SUPER") {
+      const hasMember =
+        v.fieldAccess.length > 0 ||
+        (v.accessChain?.some((step) => step.kind === "field") ?? false);
+      return hasMember;
+    }
+    if (
+      this.currentReturn !== undefined &&
+      upper === this.currentReturn.name.toUpperCase()
+    ) {
+      return true;
+    }
+    const sym = scope.lookup(v.name);
+    return (
+      sym === undefined || sym.kind === "variable" || sym.kind === "constant"
+    );
   }
 
   /**
