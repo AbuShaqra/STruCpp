@@ -74,6 +74,8 @@ import type {
   ContinueStatement,
   ReturnStatement,
   ExternalCodePragma,
+  BinaryExpression,
+  UnaryExpression,
   BinaryOperator,
   UnaryOperator,
 } from "./ast.js";
@@ -888,6 +890,8 @@ export class ASTBuilder {
     if (children.VAR_INPUT) blockType = "VAR_INPUT";
     else if (children.VAR_OUTPUT) blockType = "VAR_OUTPUT";
     else if (children.VAR_IN_OUT) blockType = "VAR_IN_OUT";
+    else if (children.VAR_EXTERNAL) blockType = "VAR_EXTERNAL";
+    else if (children.VAR_GLOBAL) blockType = "VAR_GLOBAL";
     else if (children.VAR_TEMP) blockType = "VAR_TEMP";
     else if (children.VAR_INST) blockType = "VAR_INST";
 
@@ -978,8 +982,8 @@ export class ASTBuilder {
 
   /** The VAR blocks of a property accessor that declare a variable. */
   private accessorVarBlocks(accessor: CstChildren): VarBlock[] {
-    return getAllNodes(accessor.varBlock)
-      .map((block) => this.buildVarBlock(block))
+    return getAllNodes(accessor.methodVarBlock)
+      .map((block) => this.buildMethodVarBlock(block))
       .filter((block) => block.declarations.length > 0);
   }
 
@@ -2374,6 +2378,47 @@ export class ASTBuilder {
     const value =
       (exprNode ? this.buildExpression(exprNode) : undefined) ??
       this.createDummyLiteral(node);
+    const setResetNode = getFirstNode(children.setResetAssignOperator);
+    if (setResetNode !== undefined) {
+      const opTokens = getAllTokens(
+        (setResetNode.children as CstChildren).Identifier,
+      );
+      const set = opTokens[0]?.image.toUpperCase() === "S";
+      const targetNode = getFirstNode(children.variable);
+      const buildTarget = (n: CstNode | undefined): Expression =>
+        (n ? this.buildVariableExpression(n) : undefined) ??
+        this.createDummyVariable(node);
+      const sourceSpan = nodeToSourceSpan(node);
+      const read = buildTarget(targetNode);
+      const valueExpr: BinaryExpression = set
+        ? {
+            kind: "BinaryExpression",
+            sourceSpan,
+            operator: "OR",
+            left: read,
+            right: value,
+          }
+        : {
+            kind: "BinaryExpression",
+            sourceSpan,
+            operator: "AND",
+            left: read,
+            right: {
+              kind: "UnaryExpression",
+              sourceSpan,
+              operator: "NOT",
+              operand: value,
+            } satisfies UnaryExpression,
+          };
+      return [
+        {
+          kind: "AssignmentStatement",
+          sourceSpan,
+          target: buildTarget(targetNode),
+          value: valueExpr,
+        },
+      ];
+    }
 
     // Targets in source order: the leading `variable`, then each chained
     // `assignTargetTail`'s `variable` (CODESYS `a := b := expr;`).
