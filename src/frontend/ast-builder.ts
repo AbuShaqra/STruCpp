@@ -888,6 +888,8 @@ export class ASTBuilder {
     if (children.VAR_INPUT) blockType = "VAR_INPUT";
     else if (children.VAR_OUTPUT) blockType = "VAR_OUTPUT";
     else if (children.VAR_IN_OUT) blockType = "VAR_IN_OUT";
+    else if (children.VAR_EXTERNAL) blockType = "VAR_EXTERNAL";
+    else if (children.VAR_GLOBAL) blockType = "VAR_GLOBAL";
     else if (children.VAR_TEMP) blockType = "VAR_TEMP";
     else if (children.VAR_INST) blockType = "VAR_INST";
 
@@ -978,8 +980,8 @@ export class ASTBuilder {
 
   /** The VAR blocks of a property accessor that declare a variable. */
   private accessorVarBlocks(accessor: CstChildren): VarBlock[] {
-    return getAllNodes(accessor.varBlock)
-      .map((block) => this.buildVarBlock(block))
+    return getAllNodes(accessor.methodVarBlock)
+      .map((block) => this.buildMethodVarBlock(block))
       .filter((block) => block.declarations.length > 0);
   }
 
