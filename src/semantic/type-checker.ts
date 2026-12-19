@@ -12885,6 +12885,12 @@ export class TypeChecker {
         ? (sym.declaration as VarDeclaration | undefined)?.type
         : this.inheritedMemberType(name);
     if (type === undefined || type.arrayDimensions !== undefined) return false;
+    const kinds =
+      type.referenceChain ??
+      (type.referenceKind === undefined || type.referenceKind === "none"
+        ? []
+        : [type.referenceKind]);
+    if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) return false;
     const upper = this.aliasBase(type.name).toUpperCase();
     return (
       this.ast?.functionBlocks.some((f) => f.name.toUpperCase() === upper) ===

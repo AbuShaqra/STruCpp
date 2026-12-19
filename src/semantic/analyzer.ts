@@ -66,7 +66,10 @@ import { lowerTestFileParameterNames } from "./standard-parameter-names.js";
 import { testAnyInputErrors } from "./test-any-inputs.js";
 import { lowerTestFileLibraryNamespaces } from "./library-namespaces.js";
 import { resolveTestFileArrayBounds } from "./test-file-bounds.js";
-import type { StlibArchive } from "../library/library-manifest.js";
+import type {
+  LibraryFBEntry,
+  StlibArchive,
+} from "../library/library-manifest.js";
 import { Scope, SymbolTables } from "./symbol-table.js";
 import type { FunctionBlockSymbol, FunctionSymbol } from "./symbol-table.js";
 import {
@@ -708,6 +711,8 @@ export class SemanticAnalyzer {
         this.options.dialect?.id === IEC_PROFILE.id,
       );
     }
+
+    rewriteAmbiguousRefCalls(ast, existingSymbolTables);
 
     // Each pass runs after the errors of the ones before it, so a file's
     // errors are reported together. A pass that throws is reported, and the
@@ -1900,7 +1905,9 @@ export class SemanticAnalyzer {
         span: { startLine: number; startCol: number; file?: string },
       ): void => {
         const obj = objectName.toUpperCase();
-        const target = programs.get(varTypes.get(obj) ?? obj);
+        const target = programs.get(
+          varTypes.get(obj)?.name.toUpperCase() ?? obj,
+        );
         if (!target || !target.methods.has(methodName.toUpperCase())) return;
         if (target.name.toUpperCase() === callerProgram) return;
         // By name, the call reaches the one instance (validateProgramAccess).
@@ -5812,7 +5819,7 @@ export class SemanticAnalyzer {
     // Build a map of variable name (uppercase) → FB type name (uppercase) for each scope
     const checkStatementsInScope = (
       stmts: Statement[],
-      varTypeMap: Map<string, string>,
+      varTypeMap: Map<string, TypeReference>,
     ) => {
       this.walkStatementsForPropertyWrites(stmts, varTypeMap, propertyInfo);
       this.checkInterfacePropertyReads(stmts, varTypeMap, propertyInfo);
@@ -5853,14 +5860,14 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * Build a map of variable name (uppercase) → type name (uppercase) from var blocks.
+   * Build a map of variable name (uppercase) → its declared type from var blocks.
    */
-  private buildVarTypeMap(varBlocks: VarBlock[]): Map<string, string> {
-    const map = new Map<string, string>();
+  private buildVarTypeMap(varBlocks: VarBlock[]): Map<string, TypeReference> {
+    const map = new Map<string, TypeReference>();
     for (const block of varBlocks) {
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          map.set(name.toUpperCase(), decl.type.name.toUpperCase());
+          map.set(name.toUpperCase(), decl.type);
         }
       }
     }
@@ -5873,7 +5880,7 @@ export class SemanticAnalyzer {
    */
   private checkInterfacePropertyReads(
     stmts: Statement[],
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
   ): void {
     const targets = new Set<object>();
@@ -5891,7 +5898,9 @@ export class SemanticAnalyzer {
         const varType = varTypeMap.get(expr.name.toUpperCase());
         if (!varType) return;
         const field = expr.fieldAccess[0]!;
-        const info = propertyInfo.get(`${varType}.${field.toUpperCase()}`);
+        const info = propertyInfo.get(
+          `${varType.name.toUpperCase()}.${field.toUpperCase()}`,
+        );
         if (info?.interfaceName === undefined || info.hasGetter === true) {
           return;
         }
@@ -5910,7 +5919,7 @@ export class SemanticAnalyzer {
    */
   private walkStatementsForPropertyWrites(
     stmts: Statement[],
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
   ): void {
     for (const stmt of stmts) {
@@ -5933,13 +5942,14 @@ export class SemanticAnalyzer {
           const varType = varTypeMap.get(target.name.toUpperCase());
           if (varType) {
             const fieldName = target.fieldAccess[0]!;
-            const propKey = `${varType}.${fieldName.toUpperCase()}`;
+            const typeName = varType.name.toUpperCase();
+            const propKey = `${typeName}.${fieldName.toUpperCase()}`;
             const info = propertyInfo.get(propKey);
             if (info && !info.hasSetter) {
               this.addError(
                 info.interfaceName !== undefined
                   ? `Property '${fieldName}' of INTERFACE '${info.interfaceName}' has no SET accessor; it cannot be written through the interface.`
-                  : `Property '${fieldName}' of '${varType}' is read-only (no SET accessor).`,
+                  : `Property '${fieldName}' of '${typeName}' is read-only (no SET accessor).`,
                 stmt.sourceSpan.startLine,
                 stmt.sourceSpan.startCol,
                 stmt.sourceSpan.file,
@@ -5958,7 +5968,7 @@ export class SemanticAnalyzer {
    */
   private recurseStatementsForPropertyWrites(
     stmt: Statement,
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
   ): void {
     if (stmt.kind === "IfStatement") {
@@ -6082,7 +6092,7 @@ export class SemanticAnalyzer {
   private validateInitialValueCallCounts(ast: CompilationUnit): void {
     const visitValue = (
       value: Expression | undefined,
-      varTypeMap: ReadonlyMap<string, string>,
+      varTypeMap: ReadonlyMap<string, TypeReference>,
     ): void => {
       if (value === undefined) return;
       walkAST(value, (node) => {
@@ -6094,7 +6104,7 @@ export class SemanticAnalyzer {
     };
     const visit = (
       blocks: VarBlock[],
-      varTypeMap: ReadonlyMap<string, string>,
+      varTypeMap: ReadonlyMap<string, TypeReference>,
     ): void => {
       for (const block of blocks) {
         for (const decl of block.declarations) {
@@ -6103,9 +6113,9 @@ export class SemanticAnalyzer {
       }
     };
     const merged = (
-      outer: ReadonlyMap<string, string>,
+      outer: ReadonlyMap<string, TypeReference>,
       blocks: VarBlock[],
-    ): Map<string, string> => {
+    ): Map<string, TypeReference> => {
       const map = new Map(outer);
       for (const [k, v] of this.buildVarTypeMap(blocks)) map.set(k, v);
       return map;
@@ -6148,11 +6158,13 @@ export class SemanticAnalyzer {
    */
   private isVisibleVariable(
     upper: string,
-    varTypeMap: ReadonlyMap<string, string>,
+    varTypeMap: ReadonlyMap<string, TypeReference>,
   ): boolean {
-    const isBlock = (typeName: string | undefined): boolean => {
-      if (typeName === undefined) return false;
-      const kind = this.symbolTables.globalScope.lookup(typeName)?.kind;
+    const isBlock = (type: TypeReference | undefined): boolean => {
+      if (type === undefined) return false;
+      const info = this.instanceTypeInfo(type);
+      if (info.pointerLike) return false;
+      const kind = this.symbolTables.globalScope.lookup(info.base)?.kind;
       return kind === "functionBlock" || kind === "program";
     };
     if (varTypeMap.has(upper)) return isBlock(varTypeMap.get(upper));
@@ -6169,7 +6181,7 @@ export class SemanticAnalyzer {
         );
         if (member !== undefined) {
           const type = member.declaration?.type;
-          return type?.arrayDimensions === undefined && isBlock(type?.name);
+          return type?.arrayDimensions === undefined && isBlock(type);
         }
         fb = this.symbolTables.lookupFunctionBlockBase(fb);
         continue;
@@ -6177,7 +6189,7 @@ export class SemanticAnalyzer {
       for (const b of fb.declaration.varBlocks) {
         for (const d of b.declarations) {
           if (d.names.some((n) => n.toUpperCase() === upper)) {
-            return d.type.arrayDimensions === undefined && isBlock(d.type.name);
+            return d.type.arrayDimensions === undefined && isBlock(d.type);
           }
         }
       }
@@ -6220,7 +6232,7 @@ export class SemanticAnalyzer {
    */
   private walkStatementsForExpressionValidation(
     stmts: Statement[],
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     ast: CompilationUnit,
   ): void {
     for (const stmt of stmts) {
@@ -6251,7 +6263,7 @@ export class SemanticAnalyzer {
    */
   private recurseStatementsForExpressionValidation(
     stmt: Statement,
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     ast: CompilationUnit,
   ): void {
     if (stmt.kind === "IfStatement") {
@@ -6307,7 +6319,7 @@ export class SemanticAnalyzer {
    */
   private validateExpression(
     root: Expression,
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     ast: CompilationUnit,
   ): void {
     const stack: Expression[] = [root];
@@ -6362,7 +6374,7 @@ export class SemanticAnalyzer {
    */
   private requireAdrFeatureInIndices(
     expr: VariableExpression,
-    varTypeMap: ReadonlyMap<string, string>,
+    varTypeMap: ReadonlyMap<string, TypeReference>,
   ): void {
     if (this.features.has("pointer_to")) return;
     for (const index of indexExpressions(expr)) {
@@ -6409,7 +6421,7 @@ export class SemanticAnalyzer {
    */
   private checkStdFunctionArgs(
     expr: FunctionCallExpression,
-    varTypeMap: ReadonlyMap<string, string>,
+    varTypeMap: ReadonlyMap<string, TypeReference>,
     /** Check the argument count of a standard function only. */
     countsOnly = false,
   ): void {
@@ -6662,7 +6674,7 @@ export class SemanticAnalyzer {
       fieldAccess: string[];
       sourceSpan: { startLine: number; startCol: number; file?: string };
     },
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     ast: CompilationUnit,
     hasSubscripts: boolean,
   ): void {
@@ -6676,7 +6688,7 @@ export class SemanticAnalyzer {
       const bitIndex = parseInt(field, 10);
 
       // Resolve the type of the field chain up to (but not including) the bit index
-      let typeName = varTypeMap.get(expr.name.toUpperCase());
+      let typeName = varTypeMap.get(expr.name.toUpperCase())?.name;
       if (!typeName) return;
 
       // If the variable has subscripts (array indexing), resolve to the element type
@@ -6851,7 +6863,7 @@ export class SemanticAnalyzer {
    */
   private walkStatementsForAccessViolations(
     stmts: Statement[],
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null, // uppercase name of the FB we're inside, or null
     getAncestors: (fbName: string) => Set<string>,
@@ -6907,7 +6919,7 @@ export class SemanticAnalyzer {
    */
   private walkExpressionForAccessViolations(
     root: Expression,
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
@@ -7005,7 +7017,7 @@ export class SemanticAnalyzer {
   private checkDottedFunctionCallAccess(
     functionName: string,
     sourceSpan: { startLine: number; startCol: number; file?: string },
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
@@ -7023,7 +7035,7 @@ export class SemanticAnalyzer {
           ? [...getAncestors(callerFB)][0]
           : dotIndex < 0
             ? undefined
-            : varTypeMap.get(self);
+            : varTypeMap.get(self)?.name.toUpperCase();
     if (!calleeFBType) return;
     // A bare name a variable of the FB holds is an instance call, not a method
     if (
@@ -7096,7 +7108,7 @@ export class SemanticAnalyzer {
       methodName: string;
       sourceSpan: { startLine: number; startCol: number; file?: string };
     },
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
@@ -7106,7 +7118,9 @@ export class SemanticAnalyzer {
     const varExpr = call.object as { name: string; fieldAccess: string[] };
     if (varExpr.fieldAccess.length > 0) return; // skip chained access for now
 
-    const calleeFBType = varTypeMap.get(varExpr.name.toUpperCase());
+    const calleeFBType = varTypeMap
+      .get(varExpr.name.toUpperCase())
+      ?.name.toUpperCase();
     if (!calleeFBType) return;
     this.checkMethodVisibility(
       calleeFBType,
@@ -7123,7 +7137,7 @@ export class SemanticAnalyzer {
    */
   private recurseStatementsForAccessViolations(
     stmt: Statement,
-    varTypeMap: Map<string, string>,
+    varTypeMap: Map<string, TypeReference>,
     methodVisibility: Map<string, Visibility>,
     callerFB: string | null,
     getAncestors: (fbName: string) => Set<string>,
@@ -9780,6 +9794,73 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * The base type name of a variable's declared type, following TYPE alias
+   * chains that may carry reference levels, and whether any level is a
+   * POINTER TO or REF_TO (an uncallable pointer; REFERENCE TO stays callable).
+   */
+  private instanceTypeInfo(
+    type: Pick<TypeReference, "name" | "referenceKind" | "referenceChain">,
+  ): {
+    base: string;
+    pointerLike: boolean;
+  } {
+    let current = type;
+    let base = type.name.toUpperCase();
+    let pointerLike = false;
+    for (let i = 0; i < 32; i++) {
+      const kinds =
+        current.referenceChain ??
+        (current.referenceKind === undefined || current.referenceKind === "none"
+          ? []
+          : [current.referenceKind]);
+      if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) {
+        pointerLike = true;
+      }
+      const def = this.symbolTables.lookupType(current.name)?.declaration
+        ?.definition;
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        base = current.name.toUpperCase();
+        break;
+      }
+      current = def;
+      base = def.name.toUpperCase();
+    }
+    return { base, pointerLike };
+  }
+
+  /** True when the scope declares a FUNCTION REF or an own/inherited METHOD REF. */
+  private hasRefCallable(ctx: UndeclaredVarContext): boolean {
+    if (
+      this.symbolTables.lookupFunction("REF") !== undefined ||
+      this.symbolTables.libraryFunctionsNamed("REF").length > 0
+    ) {
+      return true;
+    }
+    const has = (methods: readonly { name: string }[] | undefined): boolean =>
+      (methods ?? []).some((m) => m.name.toUpperCase() === "REF");
+    if (ctx.programName !== undefined) {
+      const prog = this.symbolTables.globalScope.lookup(ctx.programName);
+      if (prog?.kind === "program" && has(prog.declaration.methods)) {
+        return true;
+      }
+    }
+    const seen = new Set<string>();
+    let fbName = ctx.fbName;
+    while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
+      seen.add(fbName.toUpperCase());
+      const sym =
+        this.symbolTables.lookupFunctionBlock(fbName) ??
+        this.symbolTables.globalScope.lookup(fbName);
+      if (sym?.kind !== "functionBlock") break;
+      if (has(sym.declaration.methods) || has(sym.libraryMethods?.())) {
+        return true;
+      }
+      fbName = this.symbolTables.lookupFunctionBlockBase(sym)?.name;
+    }
+    return false;
+  }
+
+  /**
    * True when `upper` names, in the body `ctx` describes, an inherited FB
    * member (EXTENDS chain), the function/method/property return variable, or
    * THIS/SUPER inside an FB.
@@ -9910,13 +9991,59 @@ export class SemanticAnalyzer {
     name: string,
     scope: Scope,
     ctx: UndeclaredVarContext,
-    call: { sourceSpan: SourceSpan },
+    call: FunctionCallExpression,
   ): void {
     // Refused by the operator lowering already.
     if (refusedOperatorCalls.has(call)) return;
     const upper = name.toUpperCase();
     const hit = scope.lookup(upper);
-    if (hit && hit.kind !== "enumValue") return;
+    if (hit && hit.kind !== "enumValue") {
+      if (hit.kind === "program") {
+        call.bareInstance = true;
+        return;
+      }
+      if (hit.kind === "variable") {
+        const type = (hit.declaration as VarDeclaration | undefined)?.type;
+        const info =
+          type === undefined ? undefined : this.instanceTypeInfo(type);
+        const typeName = info?.base;
+        const typeSymbol =
+          typeName === undefined
+            ? undefined
+            : (this.symbolTables.globalScope.lookup(typeName) ??
+              this.symbolTables.lookupFunctionBlock(typeName));
+        const callable =
+          type !== undefined &&
+          info !== undefined &&
+          type.arrayDimensions === undefined &&
+          !info.pointerLike &&
+          (typeSymbol?.kind === "functionBlock" ||
+            typeSymbol?.kind === "program" ||
+            this.symbolTables.lookupFunctionBlock(typeName ?? "") !==
+              undefined);
+        if (callable) {
+          call.bareInstance = true;
+          return;
+        }
+        // A scalar variable named Ref does not shadow FUNCTION Ref or the
+        // REF operator diagnosis; other scalar variables keep the old silence.
+        if (upper !== "REF") return;
+      } else if (hit.kind !== "constant" || upper !== "REF") {
+        return;
+      }
+    }
+    if (upper === "REF") {
+      if (this.hasRefCallable(ctx)) return;
+      const span = call.sourceSpan;
+      call.invalidRef = true;
+      this.addError(
+        "REF() expects a variable, THIS, SUPER or a member as its operand",
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
     if (this.isContextName(upper, ctx)) return;
     if (this.isOwnMethod(upper, ctx)) return;
     if (this.stdRegistry.isStandardFunction(upper)) return;
@@ -10064,6 +10191,36 @@ export class SemanticAnalyzer {
         : undefined;
     this.symbolTables = sourceSymbolTables;
     sourceSymbolTables.getterTestFile = testFile;
+    const sourceRef = sourceAst?.functions.find(
+      (f) => f.name.toUpperCase() === "REF",
+    );
+    const symbolRef = sourceSymbolTables.lookupFunction("REF");
+    const symbolCall =
+      symbolRef !== undefined &&
+      (symbolRef.parameters.length > 0
+        ? symbolRef.parameters.filter((p) => p.isInput || p.isInOut).length ===
+          1
+        : parameterNames(symbolRef.declaration.varBlocks).length === 1);
+    const libraryTestFunctions =
+      sourceSymbolTables.libraryFunctionsNamed("REF") ?? [];
+    const libraryTestCall = libraryTestFunctions.some(
+      (fn) => fn.parameters.filter((p) => p.isInput || p.isInOut).length === 1,
+    );
+    const testGlobalCall =
+      sourceRef !== undefined
+        ? parameterNames(sourceRef.varBlocks).length === 1
+        : symbolCall || libraryTestCall;
+    if (testFile.setup !== undefined) {
+      rewriteRefExpressions(testFile.setup.varBlocks, testGlobalCall);
+      rewriteRefExpressions(testFile.setup.body, testGlobalCall);
+    }
+    if (testFile.teardown !== undefined) {
+      rewriteRefExpressions(testFile.teardown.body, testGlobalCall);
+    }
+    for (const testCase of testFile.testCases) {
+      rewriteRefExpressions(testCase.varBlocks, testGlobalCall);
+      rewriteRefExpressions(testCase.body, testGlobalCall);
+    }
     const resolvedLibraries =
       libraries ?? sourceSymbolTables.resolvedLibraries ?? [];
     const namespaceErrors = lowerTestFileLibraryNamespaces(
@@ -10561,7 +10718,7 @@ export class SemanticAnalyzer {
    */
   private checkTestCallCounts(
     roots: ReadonlyArray<VarBlock | TestStatement>,
-    varTypeMap: ReadonlyMap<string, string>,
+    varTypeMap: ReadonlyMap<string, TypeReference>,
   ): void {
     for (const root of roots) {
       walkAST(root as ASTNode, (node) => {
@@ -11455,6 +11612,251 @@ export function analyzeTestFile(
   respellDiagnostics(result.errors, spellings, sources, testFile.fileName);
   respellDiagnostics(result.warnings, spellings, sources, testFile.fileName);
   return result;
+}
+
+/**
+ * A `Ref(...)` call whose operand could be an addressable variable parses as
+ * the REF operator. Where a user FUNCTION or an own METHOD named REF accepts
+ * one argument, that callable wins: turn the node into a call.
+ */
+export function rewriteAmbiguousRefCalls(
+  ast: CompilationUnit,
+  tables: SymbolTables | undefined,
+  libraries?: readonly StlibArchive[],
+): void {
+  const refFunctions = ast.functions.filter(
+    (f) => f.name.toUpperCase() === "REF",
+  );
+  const libraryRefFunctions = tables?.libraryFunctionsNamed("REF") ?? [];
+  const libraryCall =
+    libraryRefFunctions.some(
+      (fn) => fn.parameters.filter((p) => p.isInput || p.isInOut).length === 1,
+    ) ||
+    (libraries ?? []).some((archive) =>
+      archive.manifest.functions.some(
+        (fn) =>
+          fn.name.toUpperCase() === "REF" &&
+          fn.parameters.filter(
+            (p) => p.direction === "input" || p.direction === "inout",
+          ).length === 1,
+      ),
+    );
+  const globalCall =
+    refFunctions.length > 0
+      ? refFunctions.some((f) => parameterNames(f.varBlocks).length === 1)
+      : libraryCall;
+  const fbByName = new Map(
+    ast.functionBlocks.map((f) => [f.name.toUpperCase(), f]),
+  );
+  const ownRefMethod = (
+    owner: ProgramDeclaration | FunctionBlockDeclaration | undefined,
+  ): { named: boolean; takesOne: boolean } => {
+    if (owner === undefined) return { named: false, takesOne: false };
+    const fromMethods = (
+      methods: readonly { name: string; varBlocks?: VarBlock[] }[],
+    ): { named: boolean; takesOne: boolean } | undefined => {
+      const refs = methods.filter((m) => m.name.toUpperCase() === "REF");
+      if (refs.length === 0) return undefined;
+      return {
+        named: true,
+        takesOne: refs.some(
+          (m) => parameterNames(m.varBlocks ?? []).length === 1,
+        ),
+      };
+    };
+    const own = fromMethods(owner.methods);
+    if (own !== undefined) return own;
+    if (owner.kind !== "FunctionBlockDeclaration") {
+      return { named: false, takesOne: false };
+    }
+    const findEntry = (name: string): LibraryFBEntry | undefined => {
+      const upper = name.toUpperCase();
+      for (const archive of libraries ?? []) {
+        const entry = archive.manifest.functionBlocks.find(
+          (f) =>
+            f.name.toUpperCase() === upper ||
+            f.cppName?.toUpperCase() === upper,
+        );
+        if (entry !== undefined) return entry;
+      }
+      return undefined;
+    };
+    const fromManifest = (
+      entry: LibraryFBEntry,
+    ): { named: boolean; takesOne: boolean } | undefined => {
+      const refs = (entry.methods ?? []).filter(
+        (m) => m.name.toUpperCase() === "REF",
+      );
+      if (refs.length === 0) return undefined;
+      return {
+        named: true,
+        takesOne: refs.some(
+          (m) =>
+            m.parameters.filter(
+              (p) => p.direction === "input" || p.direction === "inout",
+            ).length === 1,
+        ),
+      };
+    };
+    const seen = new Set<string>();
+    let base = owner.extends?.toUpperCase();
+    while (base !== undefined && !seen.has(base)) {
+      seen.add(base);
+      const baseFb = fbByName.get(base);
+      if (baseFb !== undefined) {
+        const found = fromMethods(baseFb.methods);
+        if (found !== undefined) return found;
+        base = baseFb.extends?.toUpperCase();
+        continue;
+      }
+      let lib: FunctionBlockSymbol | undefined =
+        tables?.lookupFunctionBlock(base);
+      const libSeen = new Set<string>();
+      while (lib !== undefined) {
+        const libUpper = lib.name.toUpperCase();
+        if (libSeen.has(libUpper)) break;
+        libSeen.add(libUpper);
+        const found = fromMethods(lib.libraryMethods?.() ?? []);
+        if (found !== undefined) return found;
+        lib = tables?.lookupFunctionBlockBase(lib);
+      }
+      if ((libraries?.length ?? 0) > 0) {
+        const manifestSeen = new Set<string>();
+        let entry = findEntry(base);
+        while (
+          entry !== undefined &&
+          !manifestSeen.has(entry.name.toUpperCase())
+        ) {
+          manifestSeen.add(entry.name.toUpperCase());
+          const found = fromManifest(entry);
+          if (found !== undefined) return found;
+          entry =
+            entry.extends === undefined ? undefined : findEntry(entry.extends);
+        }
+      }
+      break;
+    }
+    return { named: false, takesOne: false };
+  };
+  const predicateFor = (
+    owner: ProgramDeclaration | FunctionBlockDeclaration | undefined,
+  ): boolean => {
+    const own = ownRefMethod(owner);
+    return own.named ? own.takesOne : globalCall;
+  };
+  for (const block of ast.globalVarBlocks) {
+    rewriteRefExpressions(block, globalCall);
+  }
+  for (const fn of ast.functions) {
+    rewriteRefExpressions(fn.varBlocks, globalCall);
+    rewriteRefExpressions(fn.body, globalCall);
+  }
+  for (const config of ast.configurations) {
+    rewriteRefExpressions(config.varBlocks, globalCall);
+  }
+  for (const type of ast.types) {
+    rewriteRefExpressions(type, globalCall);
+  }
+  for (const type of ast.referenceArrayAliases ?? []) {
+    rewriteRefExpressions(type, globalCall);
+  }
+  for (const program of ast.programs) {
+    const should = predicateFor(program);
+    rewriteRefExpressions(program.varBlocks, should);
+    rewriteRefExpressions(program.body, should);
+    rewriteRefExpressions(program.actions, should);
+    for (const method of program.methods) {
+      rewriteRefExpressions(method.varBlocks, should);
+      rewriteRefExpressions(method.body, should);
+    }
+  }
+  for (const fb of ast.functionBlocks) {
+    const should = predicateFor(fb);
+    rewriteRefExpressions(fb.varBlocks, should);
+    rewriteRefExpressions(fb.body, should);
+    rewriteRefExpressions(fb.actions, should);
+    for (const method of fb.methods) {
+      rewriteRefExpressions(method.varBlocks, should);
+      rewriteRefExpressions(method.body, should);
+    }
+    for (const prop of fb.properties) {
+      rewriteRefExpressions(prop.getterVarBlocks, should);
+      rewriteRefExpressions(prop.getter, should);
+      rewriteRefExpressions(prop.setterVarBlocks, should);
+      rewriteRefExpressions(prop.setter, should);
+    }
+  }
+  for (const action of ast.actions) {
+    const ownerName = action.owner?.toUpperCase();
+    const owner =
+      ownerName === undefined
+        ? undefined
+        : (ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerName) ??
+          ast.programs.find((p) => p.name.toUpperCase() === ownerName));
+    rewriteRefExpressions(action.body, predicateFor(owner));
+  }
+}
+
+/** The names of a callable's positional parameters (VAR_INPUT and VAR_IN_OUT). */
+function parameterNames(varBlocks: readonly VarBlock[]): string[] {
+  const names: string[] = [];
+  for (const block of varBlocks) {
+    if (block.blockType !== "VAR_INPUT" && block.blockType !== "VAR_IN_OUT") {
+      continue;
+    }
+    for (const decl of block.declarations) names.push(...decl.names);
+  }
+  return names;
+}
+
+/**
+ * Replace every RefExpression under `value` with a one-argument call named REF
+ * when `shouldRewrite` is true; returns the replacement node.
+ */
+function rewriteRefExpressions(
+  value: unknown,
+  shouldRewrite: boolean,
+  seen: WeakSet<object> = new WeakSet(),
+): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return value;
+  seen.add(value);
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      value[i] = rewriteRefExpressions(value[i], shouldRewrite, seen);
+    }
+    return value;
+  }
+  if (value instanceof Map) {
+    for (const [key, item] of value) {
+      value.set(key, rewriteRefExpressions(item, shouldRewrite, seen));
+    }
+    return value;
+  }
+  const record = value as Record<string, unknown>;
+  if (record.kind === "RefExpression" && record.operand !== undefined) {
+    record.operand = rewriteRefExpressions(record.operand, shouldRewrite, seen);
+    if (!shouldRewrite) return record;
+    const operand = record.operand as Expression;
+    const span =
+      (record.sourceSpan as SourceSpan | undefined) ?? operand.sourceSpan;
+    const argument: Argument = {
+      kind: "Argument",
+      sourceSpan: span,
+      isOutput: false,
+      value: operand,
+    };
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: span,
+      functionName: "REF",
+      arguments: [argument],
+    } satisfies FunctionCallExpression;
+  }
+  for (const key of Object.keys(record)) {
+    record[key] = rewriteRefExpressions(record[key], shouldRewrite, seen);
+  }
+  return record;
 }
 
 /** The unit declares its own FUNCTION or global TRUNC, which a `TRUNC(x)` call then names. */

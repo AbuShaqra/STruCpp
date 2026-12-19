@@ -775,6 +775,9 @@ export const Identifier = createToken({
 // AND_THEN and OR_ELSE are contextual operator keywords: usable as names too.
 AND_THEN.CATEGORIES = [Identifier];
 OR_ELSE.CATEGORIES = [Identifier];
+TASK.CATEGORIES = [Identifier];
+REF.CATEGORIES = [Identifier];
+OVERRIDE.CATEGORIES = [Identifier];
 
 // =============================================================================
 // Keyword Configuration

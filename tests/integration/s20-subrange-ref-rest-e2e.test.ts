@@ -155,7 +155,7 @@ describe("S20 item 61: subrange references item 54 left", () => {
     expect(result.headerCode).toContain("IEC_REF_TO<IEC_RAW<SRT>> R;");
     expect(result.headerCode).toContain("using RS = IEC_REF_TO<IEC_RAW<SRT>>;");
     // REF() into a REF_TO alias is a pointer store, not a subrange store
-    expect(result.cppCode).toContain("A = REF(");
+    expect(result.cppCode).toContain("A = strucpp::REF(");
     expect(result.cppCode).toContain(
       '(*strucpp::iec_deref(S.RF, strucpp::iec_site{"MAIN", 27})) = strucpp::iec_subrange_store(V, ::strucpp::SRT_MIN, ::strucpp::SRT_MAX,',
     );

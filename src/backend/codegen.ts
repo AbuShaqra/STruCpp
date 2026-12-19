@@ -329,6 +329,7 @@ interface LibraryFieldShape {
   elementTypeName?: string;
   elementReferenceChain?: ReferenceKind[];
   referenceKind?: ReferenceKind;
+  referenceChain?: ReferenceKind[];
 }
 
 /** One class-like header entry, in dependency order: a user function block
@@ -2989,13 +2990,24 @@ export class CodeGenerator {
         if (f.elementReferenceChain)
           ref.elementReferenceChain = f.elementReferenceChain;
         if (f.referenceKind) ref.referenceKind = f.referenceKind;
+        if (f.referenceChain) ref.referenceChain = f.referenceChain;
         this.libraryFbFieldTypesByLibrary.set(`${key}.${field}`, f.type);
-        if (f.arrayDimensions || f.elementTypeName || f.referenceKind) {
+        if (
+          f.arrayDimensions ||
+          f.elementTypeName ||
+          f.referenceKind ||
+          f.referenceChain
+        ) {
           this.libraryFbFieldRefsByLibrary.set(`${key}.${field}`, ref);
         }
         if (!this.libraryFBFieldTypes.has(fieldKey)) {
           this.libraryFBFieldTypes.set(fieldKey, f.type);
-          if (f.arrayDimensions || f.elementTypeName || f.referenceKind) {
+          if (
+            f.arrayDimensions ||
+            f.elementTypeName ||
+            f.referenceKind ||
+            f.referenceChain
+          ) {
             this.libraryFBFieldTypeRefs.set(fieldKey, ref);
           }
         }
@@ -3309,6 +3321,7 @@ export class CodeGenerator {
             if (v.elementReferenceChain)
               entry.elementReferenceChain = v.elementReferenceChain;
             if (v.referenceKind) entry.referenceKind = v.referenceKind;
+            if (v.referenceChain) entry.referenceChain = v.referenceChain;
             return entry;
           };
           return {
@@ -11332,7 +11345,9 @@ export class CodeGenerator {
     if (locked !== undefined) {
       const ref = composite?.ref ?? "(*__glk)";
       const rebind =
-        targetKind === "ref_to" ? `${ref} = REF(${source})` : bindTo(ref);
+        targetKind === "ref_to"
+          ? `${ref} = strucpp::REF(${source})`
+          : bindTo(ref);
       const reads = composite?.reads ?? "";
       // `gr2 REF= gr`, `gs.r REF= gt.ri.a`: the source's binding read before
       // this lock is taken, as a lock taken inside another's could deadlock
@@ -11352,7 +11367,7 @@ export class CodeGenerator {
       return;
     }
     if (targetKind === "ref_to") {
-      this.emit(`${indent}${target} = REF(${source});`);
+      this.emit(`${indent}${target} = strucpp::REF(${source});`);
     } else {
       // REFERENCE_TO (and the default) rebind via bind().
       this.emit(`${indent}${bindTo(target)};`);
@@ -11479,6 +11494,109 @@ export class CodeGenerator {
       }
       if ((def.referenceKind ?? "none") !== "none") return def.referenceKind;
       upper = def.name.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** A variable whose declared type, through aliases, is POINTER TO or REF_TO. */
+  private pointerLikeTypeRef(
+    type:
+      | Pick<TypeReference, "name" | "referenceKind" | "referenceChain">
+      | undefined,
+  ): boolean {
+    if (type === undefined) return false;
+    const kinds =
+      type.referenceChain ??
+      (type.referenceKind === undefined || type.referenceKind === "none"
+        ? []
+        : [type.referenceKind]);
+    if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) return true;
+    const alias = this.aliasReferenceKind(type.name);
+    return alias === "pointer_to" || alias === "ref_to";
+  }
+
+  /** Declared type of a member the current FB inherits from a base, local or library. */
+  private inheritedMemberTypeRef(
+    upper: string,
+  ):
+    | Pick<TypeReference, "name" | "referenceKind" | "referenceChain">
+    | undefined {
+    const seen = new Set<string>();
+    let current = this.currentFBExtends;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      const base = current.toUpperCase();
+      seen.add(base);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === base,
+      );
+      if (fb !== undefined) {
+        for (const block of fb.varBlocks) {
+          for (const d of block.declarations) {
+            if (d.names.some((n) => n.toUpperCase() === upper)) return d.type;
+          }
+        }
+        current = fb.extends;
+        continue;
+      }
+      const tables = this._symbolTables;
+      const start = tables?.lookupFunctionBlock(base);
+      if (tables !== undefined && start !== undefined) {
+        for (const block of tables.libraryFunctionBlockChain(start)) {
+          if (block.libraryName === undefined) continue;
+          const hit = [
+            ...block.inputs,
+            ...block.outputs,
+            ...block.inouts,
+            ...block.locals,
+            ...(block.temps ?? []),
+          ].find((v) => v.name.toUpperCase() === upper.toUpperCase());
+          const declared = hit?.declaration?.type;
+          if (declared !== undefined) {
+            return {
+              name:
+                tables.lookupFunctionBlock(declared.name)?.cppName ??
+                declared.name,
+              referenceKind: declared.referenceKind,
+              ...(declared.referenceChain !== undefined
+                ? { referenceChain: declared.referenceChain }
+                : {}),
+            };
+          }
+        }
+        return undefined;
+      }
+      let libBase: string | undefined = base;
+      const libSeen = new Set<string>();
+      while (libBase !== undefined && !libSeen.has(libBase)) {
+        libSeen.add(libBase);
+        const key = `${libBase}.${upper.toUpperCase()}`;
+        const shape = this.libraryFBFieldTypeRefs.get(key);
+        const fieldType = this.libraryFBFieldTypes.get(key);
+        if (shape !== undefined || fieldType !== undefined) {
+          const typeName =
+            fieldType ?? this.libraryBaseFieldType(libBase, upper);
+          if (typeName !== undefined) {
+            const target = this._symbolTables?.lookupFunctionBlock(typeName);
+            return {
+              name: target?.cppName ?? typeName,
+              referenceKind: shape?.referenceKind ?? "none",
+              ...(shape?.referenceChain !== undefined
+                ? { referenceChain: shape.referenceChain }
+                : {}),
+            };
+          }
+        }
+        libBase = this.libraryFBExtends.get(libBase);
+      }
+      const fallback = this.libraryBaseFieldType(base, upper);
+      if (fallback !== undefined) {
+        const target = this._symbolTables?.lookupFunctionBlock(fallback);
+        return {
+          name: target?.cppName ?? fallback,
+          referenceKind: "none",
+        };
+      }
+      return undefined;
     }
     return undefined;
   }
@@ -12154,7 +12272,7 @@ export class CodeGenerator {
       case "CallResultAccessExpression":
         return this.generateCallResultAccess(expr);
       case "RefExpression":
-        return `REF(${this.addressedOperand(expr.operand, "REF", expr)})`;
+        return `strucpp::REF(${this.addressedOperand(expr.operand, "REF", expr)})`;
       case "DrefExpression":
         return `${this.generateExpression(expr.operand)}.deref()`;
       case "NewExpression": {
@@ -18460,7 +18578,20 @@ export class CodeGenerator {
         const args = expr.arguments.map((arg) =>
           this.addressedOperand(arg.value, "REF_LINK", expr),
         );
-        return `REF(${args[0] ?? ""})`;
+        return `strucpp::REF(${args[0] ?? ""})`;
+      }
+
+      // 0aa. A call named REF reaches here only for an operand that is not a
+      // variable (the analyzer refuses it), unless a library FUNCTION named REF
+      // is called; emit a neutral value for the refused form.
+      if (
+        nameUpper === "REF" &&
+        expr.invalidRef === true &&
+        this.libraryFunctionDeclaration("REF", expr.libraryFunction) ===
+          undefined &&
+        this.libraryFunctions.get("REF") === undefined
+      ) {
+        return "0";
       }
 
       // 0b. LOWER_BOUND/UPPER_BOUND(arr, dim) → arr.lower_bound(dim), or the checked iec_lower_bound
@@ -20123,7 +20254,11 @@ export class CodeGenerator {
           ...block.locals,
           ...(block.temps ?? []),
         ].find((v) => v.name.toUpperCase() === field);
-        if (hit !== undefined) return hit.declaration?.type?.name;
+        if (hit !== undefined) {
+          const name = hit.declaration?.type?.name;
+          if (name === undefined) return undefined;
+          return tables.lookupFunctionBlock(name)?.cppName ?? name;
+        }
       }
       return undefined;
     }
@@ -20779,6 +20914,14 @@ export class CodeGenerator {
     if (globalArray?.arrayDimensions !== undefined) {
       const element = globalArray.elementTypeName ?? globalArray.name;
       return this.isFBType(element) ? element : undefined;
+    }
+    if (!isElementCall) {
+      const upper = functionName.toUpperCase();
+      const typeRef =
+        this.currentScopeVarTypeRefs.get(upper) ??
+        this.globalVarTypeRef(upper) ??
+        this.inheritedMemberTypeRef(upper);
+      if (this.pointerLikeTypeRef(typeRef)) return undefined;
     }
     const declaredType = isElementCall
       ? (this.currentScopeVarTypes.get(functionName.toUpperCase()) ??

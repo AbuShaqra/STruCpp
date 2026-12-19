@@ -26,10 +26,13 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   RefAssignStatement,
+  RefExpression,
   FunctionBlockDeclaration,
   MethodDeclaration,
   PropertyDeclaration,
   Statement,
+  TypeDefinition,
+  TypeReference,
   VarBlock,
   VarBlockType,
 } from "../frontend/ast.js";
@@ -135,6 +138,7 @@ export function lowerAccessorLocals(
     fromLibrary?: string,
     fromBlock?: string,
   ) => LibraryBaseShape | undefined = () => undefined,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
 ): CompileError[] {
   const errors: CompileError[] = [];
   for (const fb of unit.functionBlocks) {
@@ -145,7 +149,13 @@ export function lowerAccessorLocals(
         prop.getterVarBlocks === undefined &&
         prop.getter !== undefined &&
         prop.getter.length > 0 &&
-        getterChangesInstance(unit, fb, prop, libraryBase)
+        getterChangesInstance(
+          unit,
+          fb,
+          prop,
+          libraryBase,
+          libraryTypeDefinition,
+        )
       ) {
         prop.getterVarBlocks = [];
       }
@@ -195,6 +205,7 @@ function bindsMember(
   unit: CompilationUnit,
   call: FunctionCallExpression,
   isInstance: (root: string) => boolean,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
 ): boolean {
   const member = (a: Argument): boolean =>
     a.value.kind === "VariableExpression" &&
@@ -213,6 +224,26 @@ function bindsMember(
       STD.resolveTypedTrunc(upper) === undefined
     );
   }
+  const referenceTo = (type: TypeReference): boolean => {
+    let current = type;
+    for (let depth = 0; depth < 16; depth++) {
+      const kinds =
+        current.referenceChain ??
+        (current.referenceKind === undefined || current.referenceKind === "none"
+          ? []
+          : [current.referenceKind]);
+      if (kinds.includes("reference_to")) return true;
+      if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) return false;
+      if (current.arrayDimensions !== undefined) return false;
+      const def =
+        unit.types.find(
+          (t) => t.name.toUpperCase() === current.name.toUpperCase(),
+        )?.definition ?? libraryTypeDefinition?.(current.name.toUpperCase());
+      if (def?.kind !== "TypeReference") return false;
+      current = def;
+    }
+    return false;
+  };
   const params: Array<{ name: string; inOut: boolean }> = [];
   for (const block of fn.varBlocks) {
     if (
@@ -226,7 +257,7 @@ function bindsMember(
       for (const n of decl.names) {
         params.push({
           name: n.toUpperCase(),
-          inOut: block.blockType === "VAR_IN_OUT",
+          inOut: block.blockType === "VAR_IN_OUT" || referenceTo(decl.type),
         });
       }
     }
@@ -261,6 +292,7 @@ function getterChangesInstance(
     fromLibrary?: string,
     fromBlock?: string,
   ) => LibraryBaseShape | undefined,
+  libraryTypeDefinition?: (upper: string) => TypeDefinition | undefined,
 ): boolean {
   const members = new Set<string>();
   const methods = new Set<string>();
@@ -338,7 +370,7 @@ function getterChangesInstance(
           call.instance !== undefined ||
           isInstance(root) ||
           (!call.functionName.includes(".") && methods.has(root)) ||
-          bindsMember(unit, call, isInstance)
+          bindsMember(unit, call, isInstance, libraryTypeDefinition)
         ) {
           changes = true;
         }
@@ -353,6 +385,14 @@ function getterChangesInstance(
               a.value.kind === "VariableExpression" &&
               isInstance(a.value.name.toUpperCase()),
           )
+        ) {
+          changes = true;
+        }
+      } else if (node.kind === "RefExpression") {
+        const operand = (node as RefExpression).operand;
+        if (
+          operand.kind === "VariableExpression" &&
+          isInstance(operand.name.toUpperCase())
         ) {
           changes = true;
         }

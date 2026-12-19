@@ -218,6 +218,9 @@ export function buildLibraryTypeDefinition(
   if (t.kind === "enum" && Array.isArray(t.members)) {
     return libraryEnumDefinition(t, t.members);
   }
+  if (t.referenceArray !== undefined) {
+    return makeTypeRef(t.referenceArray, stringDefaultLength);
+  }
   const shape = Array.isArray(t.arrayShape)
     ? t.arrayShape
     : Array.isArray(t.arrayDimensions)
