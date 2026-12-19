@@ -115,6 +115,7 @@ import {
   fbInitInputs,
   prepareFbInit,
   symbolTableFbInitLookup,
+  validateEmptyInitParentheses,
   validateFbInitArguments,
   validateTestFbInitArguments,
 } from "./fb-init.js";
@@ -832,6 +833,12 @@ export class SemanticAnalyzer {
         );
       }
     }
+    validateEmptyInitParentheses(
+      ast,
+      symbolTableFbInitLookup(this.symbolTables),
+      (message, span) =>
+        this.addError(message, span.startLine, span.startCol, span.file),
+    );
     if (this.features.has("fb_init")) {
       validateFbInitArguments(
         ast,

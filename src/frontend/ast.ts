@@ -403,6 +403,10 @@ export interface VarDeclaration extends ASTNode {
   fbInitArguments?: Argument[];
   /** Span of the `(` that opens {@link fbInitArguments}. */
   fbInitSpan?: SourceSpan;
+  /** Named init arguments written without values (`X := ,`), kept for validation. */
+  omittedInitArguments?: Argument[];
+  /** Empty init parentheses (`fb : FBType();`): valid only on an FB instance. */
+  emptyInitParens?: true;
 }
 
 // =============================================================================
@@ -966,6 +970,8 @@ export interface FunctionCallExpression extends TypedNode {
   kind: "FunctionCallExpression";
   functionName: string;
   arguments: Argument[];
+  /** Named arguments written without values (`X := ,`), kept for name checks. */
+  omittedArguments?: Argument[];
   /**
    * Set when the callee is a function block instance reached through an
    * expression rather than a bare name — today an array element, `units[0]()`.
@@ -1039,6 +1045,8 @@ export interface MethodCallExpression extends TypedNode {
   object: Expression; // The expression to call the method on
   methodName: string;
   arguments: Argument[];
+  /** Named arguments written without values (`X := ,`), kept for name checks. */
+  omittedArguments?: Argument[];
   /** Where the method name is written; set for a call through a member chain. */
   methodNameSpan?: SourceSpan;
   /** Set by the type checker when `methodName` is a function block instance member, called (`a.b.fb()`). */
@@ -1071,6 +1079,8 @@ export interface Argument extends ASTNode {
   name?: string;
   isOutput: boolean;
   value: Expression;
+  /** Written with no value (`X := ,`, `Y => )`), so the argument is omitted. */
+  omitted?: true;
   /**
    * Set by the type checker on an argument bound to a VAR_IN_OUT of another
    * type (a warning outside the IEC profile): codegen passes it by copy-in /

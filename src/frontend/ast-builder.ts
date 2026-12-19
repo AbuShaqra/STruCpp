@@ -1882,17 +1882,22 @@ export class ASTBuilder {
     const fbInitNode = getFirstNode(children.fbInitArguments);
     let fbInitArguments: Argument[] | undefined;
     let fbInitSpan: SourceSpan | undefined;
+    let omittedInitArguments: Argument[] | undefined;
+    let emptyInitParens = false;
     if (fbInitNode) {
       const fbInitChildren = fbInitNode.children as CstChildren;
       const listNode = getFirstNode(fbInitChildren.argumentList);
-      const listChildren = listNode?.children as CstChildren | undefined;
-      fbInitArguments = getAllNodes(listChildren?.argument).map((a) =>
-        this.buildArgument(a),
-      );
       const open = getFirstToken(fbInitChildren.LParen);
       fbInitSpan = open
         ? tokenToSourceSpan(open)
         : nodeToSourceSpan(fbInitNode);
+      if (listNode !== undefined) {
+        fbInitArguments = this.buildArguments(listNode);
+        const omitted = this.buildOmittedArguments(listNode);
+        if (omitted.length > 0) omittedInitArguments = omitted;
+      } else {
+        emptyInitParens = true;
+      }
     }
 
     // Use conditional spreading for optional properties to comply with exactOptionalPropertyTypes
@@ -1908,6 +1913,8 @@ export class ASTBuilder {
       ...(addressSpan !== undefined ? { addressSpan } : {}),
       ...(nameSpans.length > 0 ? { nameSpans } : {}),
       ...(fbInitArguments !== undefined ? { fbInitArguments } : {}),
+      ...(omittedInitArguments !== undefined ? { omittedInitArguments } : {}),
+      ...(emptyInitParens ? { emptyInitParens: true as const } : {}),
       ...(fbInitSpan !== undefined ? { fbInitSpan } : {}),
     };
   }
@@ -3836,6 +3843,7 @@ export class ASTBuilder {
     name: string;
     isCall: boolean;
     args: Argument[];
+    omittedArguments?: Argument[];
     steps: AccessStep[];
   } {
     const children = node.children as CstChildren;
@@ -3846,16 +3854,13 @@ export class ASTBuilder {
     const idOrKw = getFirstNode(children.identifierOrKeyword);
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
+    const omitted = this.buildOmittedArguments(argListNode);
     return {
       name: idOrKw ? getIdentifierOrKeywordImage(idOrKw) : "",
       isCall: children.LParen !== undefined,
       args,
+      ...(omitted.length > 0 ? { omittedArguments: omitted } : {}),
       steps,
     };
   }
@@ -3871,6 +3876,7 @@ export class ASTBuilder {
       name: string;
       isCall: boolean;
       args: Argument[];
+      omittedArguments?: Argument[];
       steps: AccessStep[];
     },
     span: SourceSpan,
@@ -3893,6 +3899,9 @@ export class ASTBuilder {
         },
         methodName: last.name,
         arguments: tail.args,
+        ...(tail.omittedArguments !== undefined
+          ? { omittedArguments: tail.omittedArguments }
+          : {}),
       };
     }
     if (tail.steps.length > 0) {
@@ -3901,6 +3910,9 @@ export class ASTBuilder {
         sourceSpan: span,
         functionName: self,
         arguments: tail.args,
+        ...(tail.omittedArguments !== undefined
+          ? { omittedArguments: tail.omittedArguments }
+          : {}),
         instance: this.selfAccessVariable(self, tail.name, tail.steps, span),
         ...marks,
       };
@@ -3910,6 +3922,9 @@ export class ASTBuilder {
       sourceSpan: span,
       functionName: `${self}.${tail.name}`,
       arguments: tail.args,
+      ...(tail.omittedArguments !== undefined
+        ? { omittedArguments: tail.omittedArguments }
+        : {}),
       ...marks,
     };
   }
@@ -4003,19 +4018,17 @@ export class ASTBuilder {
     if (!tailNode) {
       const args: Argument[] = [];
       const argListNode = getFirstNode(children.argumentList);
-      if (argListNode) {
-        const argListChildren = argListNode.children as CstChildren;
-        for (const argNode of getAllNodes(argListChildren.argument)) {
-          args.push(this.buildArgument(argNode));
-        }
-      }
-      return {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: "SUPER",
-        arguments: args,
-        ...caret,
-      };
+      args.push(...this.buildArguments(argListNode));
+      return this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: "SUPER",
+          arguments: args,
+          ...caret,
+        },
+        argListNode,
+      );
     }
 
     const tail = this.buildMemberTail(tailNode);
@@ -4059,20 +4072,19 @@ export class ASTBuilder {
 
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
     // Build the base method call as a FunctionCallExpression
-    let result: FunctionCallExpression | MethodCallExpression = {
-      kind: "FunctionCallExpression",
-      sourceSpan: nodeToSourceSpan(node),
-      functionName: `${instanceName}.${methodName}`,
-      arguments: args,
-    };
+    let result: FunctionCallExpression | MethodCallExpression =
+      this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: `${instanceName}.${methodName}`,
+          arguments: args,
+        },
+        argListNode,
+      );
 
     // Build chained method calls as nested MethodCallExpression nodes
     const chainedCalls = getAllNodes(children.chainedMethodCall);
@@ -4143,21 +4155,19 @@ export class ASTBuilder {
 
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
-    let result: MethodCallExpression = {
-      kind: "MethodCallExpression",
-      sourceSpan: callSpan,
-      object,
-      methodName,
-      arguments: args,
-      ...(methodNode ? { methodNameSpan: nodeToSourceSpan(methodNode) } : {}),
-    };
+    let result: MethodCallExpression = this.withOmittedArguments(
+      {
+        kind: "MethodCallExpression",
+        sourceSpan: callSpan,
+        object,
+        methodName,
+        arguments: args,
+        ...(methodNode ? { methodNameSpan: nodeToSourceSpan(methodNode) } : {}),
+      },
+      argListNode,
+    );
     for (const chainNode of getAllNodes(children.chainedMethodCall)) {
       result = this.buildChainedCall(chainNode, result, node);
     }
@@ -4176,19 +4186,17 @@ export class ASTBuilder {
 
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
-    return {
-      kind: "FunctionCallExpression",
-      sourceSpan: nodeToSourceSpan(node),
-      functionName,
-      arguments: args,
-    };
+    return this.withOmittedArguments(
+      {
+        kind: "FunctionCallExpression",
+        sourceSpan: nodeToSourceSpan(node),
+        functionName,
+        arguments: args,
+      },
+      argListNode,
+    );
   }
 
   /** `THIS^.M().a`, `SUPER.M().N()`, `THIS^.cs[0].M().N()`: selectors on a THIS/SUPER call. */
@@ -4278,20 +4286,18 @@ export class ASTBuilder {
 
     const chainArgs: Argument[] = [];
     const chainArgList = getFirstNode(chainChildren.argumentList);
-    if (chainArgList) {
-      const chainArgListChildren = chainArgList.children as CstChildren;
-      for (const argNode of getAllNodes(chainArgListChildren.argument)) {
-        chainArgs.push(this.buildArgument(argNode));
-      }
-    }
+    chainArgs.push(...this.buildArguments(chainArgList));
 
-    return {
-      kind: "MethodCallExpression",
-      sourceSpan: nodeToSourceSpan(parentNode),
-      object: objectExpr,
-      methodName: chainMethodName,
-      arguments: chainArgs,
-    };
+    return this.withOmittedArguments(
+      {
+        kind: "MethodCallExpression",
+        sourceSpan: nodeToSourceSpan(parentNode),
+        object: objectExpr,
+        methodName: chainMethodName,
+        arguments: chainArgs,
+      },
+      chainArgList,
+    );
   }
 
   /**
@@ -4326,7 +4332,50 @@ export class ASTBuilder {
       isOutput,
       value,
       ...(name !== undefined ? { name } : {}),
+      ...(exprNode === undefined ? { omitted: true as const } : {}),
     };
+  }
+
+  /** The arguments of an argument list, omitting those written without a value. */
+  private buildArguments(argListNode: CstNode | undefined): Argument[] {
+    if (argListNode === undefined) return [];
+    const children = argListNode.children as CstChildren;
+    const args: Argument[] = [];
+    for (const argNode of getAllNodes(children.argument)) {
+      const arg = this.buildArgument(argNode);
+      if (arg.omitted !== true) args.push(arg);
+    }
+    return args;
+  }
+
+  /** The named arguments of an argument list written without a value. */
+  private buildOmittedArguments(argListNode: CstNode | undefined): Argument[] {
+    if (argListNode === undefined) return [];
+    const children = argListNode.children as CstChildren;
+    const omitted: Argument[] = [];
+    for (const argNode of getAllNodes(children.argument)) {
+      const argChildren = argNode.children as CstChildren;
+      if (
+        argChildren.identifierOrKeyword !== undefined &&
+        (argChildren.Assign !== undefined ||
+          argChildren.OutputAssign !== undefined) &&
+        getFirstNode(argChildren.expression) === undefined
+      ) {
+        omitted.push(this.buildArgument(argNode));
+      }
+    }
+    return omitted;
+  }
+
+  /** Attach omitted named arguments (for validation) to a call node. */
+  private withOmittedArguments<T extends object>(
+    node: T,
+    argListNode: CstNode | undefined,
+  ): T & { omittedArguments?: Argument[] } {
+    const omitted = this.buildOmittedArguments(argListNode);
+    const result = node as T & { omittedArguments?: Argument[] };
+    if (omitted.length > 0) result.omittedArguments = omitted;
+    return result;
   }
 
   /**
@@ -4367,23 +4416,21 @@ export class ASTBuilder {
       : undefined;
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
     return {
       kind: "FunctionCallStatement",
       sourceSpan: nodeToSourceSpan(node),
-      call: {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: instance?.name ?? "",
-        arguments: args,
-        ...(instance !== undefined ? { instance } : {}),
-      },
+      call: this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: instance?.name ?? "",
+          arguments: args,
+          ...(instance !== undefined ? { instance } : {}),
+        },
+        argListNode,
+      ),
     };
   }
 
@@ -4403,20 +4450,19 @@ export class ASTBuilder {
 
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
     // Build the base method call
-    let callExpr: FunctionCallExpression | MethodCallExpression = {
-      kind: "FunctionCallExpression",
-      sourceSpan: nodeToSourceSpan(node),
-      functionName: `${instanceName}.${methodName}`,
-      arguments: args,
-    };
+    let callExpr: FunctionCallExpression | MethodCallExpression =
+      this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: `${instanceName}.${methodName}`,
+          arguments: args,
+        },
+        argListNode,
+      );
 
     // Build chained method calls as nested MethodCallExpression nodes
     const chainedCalls = getAllNodes(children.chainedMethodCall);
@@ -4498,16 +4544,12 @@ export class ASTBuilder {
     // Otherwise it's a method call: THIS.method(args);
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
-    if (argListNode) {
-      const argListChildren = argListNode.children as CstChildren;
-      for (const argNode of getAllNodes(argListChildren.argument)) {
-        args.push(this.buildArgument(argNode));
-      }
-    }
+    args.push(...this.buildArguments(argListNode));
 
     // `THIS^.gs[1].kc(args)`: the call goes to the last field, on the
     // access path before it, not to the block member itself; a call on a
     // subscript or dereference (`THIS^.cs[0]()`) invokes that element
+    const omitted = this.buildOmittedArguments(argListNode);
     const selfCall =
       this.buildSelfTailCall(
         "THIS",
@@ -4515,18 +4557,22 @@ export class ASTBuilder {
           name: memberName,
           isCall: true,
           args,
+          ...(omitted.length > 0 ? { omittedArguments: omitted } : {}),
           steps,
         },
         nodeToSourceSpan(node),
         caret,
       ) ??
-      ({
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: `THIS.${memberName}`,
-        arguments: args,
-        ...caret,
-      } as FunctionCallExpression);
+      this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: `THIS.${memberName}`,
+          arguments: args,
+          ...caret,
+        } as FunctionCallExpression,
+        argListNode,
+      );
     // `THIS^.M().N();`: the selectors on the method's result, ending with a call
     const call = this.applyCallResultSelectors(selfCall, node);
     return {
@@ -4585,19 +4631,17 @@ export class ASTBuilder {
     if (!tailNode) {
       const args: Argument[] = [];
       const argListNode = getFirstNode(children.argumentList);
-      if (argListNode) {
-        const argListChildren = argListNode.children as CstChildren;
-        for (const argNode of getAllNodes(argListChildren.argument)) {
-          args.push(this.buildArgument(argNode));
-        }
-      }
-      const bodyCall: FunctionCallExpression = {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: "SUPER",
-        arguments: args,
-        ...caret,
-      };
+      args.push(...this.buildArguments(argListNode));
+      const bodyCall: FunctionCallExpression = this.withOmittedArguments(
+        {
+          kind: "FunctionCallExpression",
+          sourceSpan: nodeToSourceSpan(node),
+          functionName: "SUPER",
+          arguments: args,
+          ...caret,
+        },
+        argListNode,
+      );
       const selected = this.applyCallResultSelectors(bodyCall, node);
       return {
         kind: "FunctionCallStatement",
