@@ -149,7 +149,7 @@ describe("S20 item 81: references to a STRING or enumeration alias", () => {
     expect(result.cppCode).toContain("R1.bind(strucpp::iec_var_at(S10_));");
     expect(result.cppCode).toContain("R4.bind(strucpp::iec_var_at(WS_));");
     expect(result.cppCode).toContain("R5.bind(TA_);");
-    expect(result.cppCode).toContain("P1 = REF(strucpp::iec_var_at(S10_));");
+    expect(result.cppCode).toContain("P1 = strucpp::REF(strucpp::iec_var_at(S10_));");
     expect(result.cppCode).toContain(
       "N1 = FS(ref_bind(strucpp::iec_var_at(ST_.F)));",
     );

@@ -24,15 +24,20 @@
 import type {
   ASTNode,
   CompilationUnit,
+  FunctionBlockDeclaration,
   FunctionCallExpression,
   IECType,
+  ProgramDeclaration,
   StructDefinition,
   TestFile,
   TypeReference,
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import type { SymbolTables } from "../semantic/symbol-table.js";
+import type {
+  FunctionBlockSymbol,
+  SymbolTables,
+} from "../semantic/symbol-table.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type {
@@ -295,8 +300,14 @@ class PouRenamer {
   /**
    * Rewrite every reference under `node`. `ownFunction` is the upper-cased
    * name of the FUNCTION whose body this is: its result variable.
+   * `ownMethods` are the upper-cased methods of the enclosing POU: they shadow
+   * a renamed FUNCTION of the same name.
    */
-  visit(node: ASTNode, ownFunction?: string): void {
+  visit(
+    node: ASTNode,
+    ownFunction?: string,
+    ownMethods?: ReadonlySet<string>,
+  ): void {
     walkAST(node, (n) => {
       this.renameType((n as ASTNode & { resolvedType?: IECType }).resolvedType);
       switch (n.kind) {
@@ -312,6 +323,14 @@ class PouRenamer {
         case "FunctionCallExpression":
         case "MockFunctionStatement": {
           const call = n as FunctionCallExpression;
+          if (
+            call.bareInstance === true ||
+            (call.instance === undefined &&
+              !call.functionName.includes(".") &&
+              ownMethods?.has(call.functionName.toUpperCase()) === true)
+          ) {
+            break;
+          }
           const cpp =
             this.functions.get(call.functionName.toUpperCase()) ??
             this.renamedLibraryFunction(call);
@@ -342,7 +361,7 @@ class PouRenamer {
         }
         case "AssertCall": {
           const args = (n as ASTNode & { args: ASTNode[] }).args;
-          for (const arg of args) this.visit(arg, ownFunction);
+          for (const arg of args) this.visit(arg, ownFunction, ownMethods);
           break;
         }
       }
@@ -606,16 +625,80 @@ export function renameRuntimeCollidingPous(
   }
   // Bodies before declarations, so a function's result variable is matched.
   for (const fn of ast.functions) renamer.visit(fn, fn.name.toUpperCase());
+  const fbByUpper = new Map<string, FunctionBlockDeclaration>();
+  for (const f of ast.functionBlocks) {
+    fbByUpper.set(f.name.toUpperCase(), f);
+    const cpp = renamer.typeName(f.name).toUpperCase();
+    if (!fbByUpper.has(cpp)) fbByUpper.set(cpp, f);
+  }
+  const methodsOf = (
+    owner: ProgramDeclaration | FunctionBlockDeclaration,
+  ): Set<string> => {
+    const names = new Set(owner.methods.map((m) => m.name.toUpperCase()));
+    if (owner.kind === "FunctionBlockDeclaration") {
+      const seen = new Set<string>();
+      let base = owner.extends?.toUpperCase();
+      while (base !== undefined && !seen.has(base)) {
+        seen.add(base);
+        const fb = fbByUpper.get(base);
+        if (fb === undefined) {
+          const candidates = new Set<string>([base]);
+          for (const [original, cpp] of types) {
+            if (cpp.toUpperCase() === base) candidates.add(original);
+          }
+          let lib: FunctionBlockSymbol | undefined;
+          for (const candidate of candidates) {
+            lib = symbolTables?.lookupFunctionBlock(candidate);
+            if (lib !== undefined) break;
+          }
+          const libSeen = new Set<string>();
+          while (lib !== undefined) {
+            const key = lib.name.toUpperCase();
+            if (libSeen.has(key)) break;
+            libSeen.add(key);
+            for (const m of lib.libraryMethods?.() ?? []) {
+              names.add(m.name.toUpperCase());
+            }
+            lib = symbolTables?.lookupFunctionBlockBase(lib);
+          }
+          break;
+        }
+        for (const m of fb.methods) names.add(m.name.toUpperCase());
+        base = fb.extends?.toUpperCase();
+      }
+    }
+    return names;
+  };
+  for (const program of ast.programs) {
+    renamer.visit(program, undefined, methodsOf(program));
+  }
+  for (const fb of ast.functionBlocks) {
+    renamer.visit(fb, undefined, methodsOf(fb));
+  }
   for (const list of [
-    ast.programs,
-    ast.functionBlocks,
     ast.interfaces,
     ast.types,
     ast.configurations,
     ast.globalVarBlocks,
-    ast.actions,
   ] as ASTNode[][]) {
     for (const node of list) renamer.visit(node);
+  }
+  for (const action of ast.actions) {
+    const ownerName = action.owner?.toUpperCase();
+    const owner =
+      ownerName === undefined
+        ? undefined
+        : (ast.functionBlocks.find(
+            (f) =>
+              f.name.toUpperCase() === ownerName ||
+              renamer.typeName(f.name).toUpperCase() === ownerName,
+          ) ??
+          ast.programs.find(
+            (p) =>
+              p.name.toUpperCase() === ownerName ||
+              renamer.typeName(p.name).toUpperCase() === ownerName,
+          ));
+    renamer.visit(action, undefined, owner ? methodsOf(owner) : undefined);
   }
 
   for (const d of [...ast.functionBlocks, ...ast.interfaces, ...ast.types]) {

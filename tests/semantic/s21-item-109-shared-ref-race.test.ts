@@ -562,10 +562,10 @@ END_CONFIGURATION
     );
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain(
-      "RP = REF(strucpp::iec_var_at(GD->value))",
+      "RP = strucpp::REF(strucpp::iec_var_at(GD->value))",
     );
     expect(result.cppCode).toContain(
-      "RP = REF(strucpp::iec_var_at(GS->value.X))",
+      "RP = strucpp::REF(strucpp::iec_var_at(GS->value.X))",
     );
     expect(result.cppCode).toContain("Q = &(GD->value);");
     expect(result.cppCode).toContain(
