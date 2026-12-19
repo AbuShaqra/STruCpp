@@ -720,7 +720,7 @@ export class STParser extends CstParser {
    */
   public fbInitArguments = this.RULE("fbInitArguments", () => {
     this.CONSUME(tokens.LParen);
-    this.SUBRULE(this.argumentList);
+    this.OPTION(() => this.SUBRULE(this.argumentList));
     this.CONSUME(tokens.RParen);
   });
 
@@ -743,9 +743,12 @@ export class STParser extends CstParser {
    */
   public arrayLiteral = this.RULE("arrayLiteral", () => {
     this.CONSUME(tokens.LBracket);
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.arrayInitialElements),
+    this.OPTION(() => {
+      this.SUBRULE(this.arrayInitialElements);
+      this.MANY(() => {
+        this.CONSUME(tokens.Comma);
+        this.SUBRULE2(this.arrayInitialElements);
+      });
     });
     this.CONSUME(tokens.RBracket);
   });
@@ -1551,6 +1554,14 @@ export class STParser extends CstParser {
    * Lookahead helper to detect if a token type is an identifier or contextual keyword.
    * Used by isMethodCallAhead() for lookahead decisions.
    */
+  private isNamedArgumentAhead(): boolean {
+    return (
+      this.isIdentifierOrKeywordToken(this.LA(1).tokenType) &&
+      (this.LA(2).tokenType === tokens.Assign ||
+        this.LA(2).tokenType === tokens.OutputAssign)
+    );
+  }
+
   private isIdentifierOrKeywordToken(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier ||
@@ -3029,24 +3040,48 @@ export class STParser extends CstParser {
    * Argument list for function calls
    */
   public argumentList = this.RULE("argumentList", () => {
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.argument),
+    this.SUBRULE(this.argument);
+    this.MANY({
+      GATE: (): boolean =>
+        this.LA(1).tokenType === tokens.Comma &&
+        this.LA(2).tokenType !== tokens.RParen,
+      DEF: (): void => {
+        this.CONSUME(tokens.Comma);
+        this.SUBRULE2(this.argument);
+      },
+    });
+    // TwinCAT/CODESYS allows a trailing comma before the closing parenthesis.
+    this.OPTION({
+      GATE: (): boolean => this.LA(1).tokenType === tokens.Comma,
+      DEF: (): void => {
+        this.CONSUME2(tokens.Comma);
+      },
     });
   });
 
   /**
-   * Single argument (positional or named)
+   * Single argument (positional or named). A named argument may omit its
+   * value (`X := ,`, `Y => )`).
    */
   public argument = this.RULE("argument", () => {
-    this.OPTION(() => {
-      this.SUBRULE(this.identifierOrKeyword);
-      this.OR([
-        { ALT: () => this.CONSUME(tokens.Assign) },
-        { ALT: () => this.CONSUME(tokens.OutputAssign) },
-      ]);
-    });
-    this.SUBRULE(this.expression);
+    this.OR([
+      {
+        GATE: (): boolean => this.isNamedArgumentAhead(),
+        ALT: (): void => {
+          this.SUBRULE(this.identifierOrKeyword);
+          this.OR2([
+            { ALT: () => this.CONSUME(tokens.Assign) },
+            { ALT: () => this.CONSUME(tokens.OutputAssign) },
+          ]);
+          this.OPTION(() => this.SUBRULE(this.expression));
+        },
+      },
+      {
+        ALT: (): void => {
+          this.SUBRULE2(this.expression);
+        },
+      },
+    ]);
   });
 
   /**

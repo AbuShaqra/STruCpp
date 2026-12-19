@@ -815,6 +815,38 @@ export function validateTestFbInitArguments(
   }
 }
 
+/** Validate empty init parentheses (`fb : FBType();`) on FB instances only. */
+export function validateEmptyInitParentheses(
+  ast: CompilationUnit,
+  library: LibraryFbInitLookup,
+  error: FbInitReporter,
+): void {
+  const plan = new FbInitPlan(ast, library);
+  const check = (decl: VarDeclaration, blockType: string | undefined): void => {
+    if (decl.emptyInitParens !== true) return;
+    const at = decl.fbInitSpan ?? decl.sourceSpan;
+    if (blockType === "VAR_IN_OUT" || blockType === "VAR_EXTERNAL") {
+      error(`Init arguments are not allowed in ${blockType}`, at);
+      return;
+    }
+    const stored = plan.storedInstance(decl.type);
+    const upper = stored?.name.toUpperCase();
+    if (upper === undefined || plan.chainFbs.get(upper) === undefined) {
+      error(
+        `Init arguments need a FUNCTION_BLOCK instance, but '${decl.names[0] ?? ""}' is of type '${stored?.name ?? decl.type.name}'`,
+        at,
+      );
+    }
+  };
+  for (const { block } of placedBlocks(ast)) {
+    for (const decl of block.declarations) check(decl, block.blockType);
+  }
+  for (const t of ast.types) {
+    if (t.definition.kind !== "StructDefinition") continue;
+    for (const field of t.definition.fields) check(field, undefined);
+  }
+}
+
 /** The check of one declaration's init arguments, in the block it stands in. */
 function fbInitArgumentChecker(
   ast: CompilationUnit,
@@ -861,7 +893,7 @@ function fbInitArgumentChecker(
       return name;
     };
     const seen = new Set<string>();
-    for (const arg of args) {
+    for (const arg of [...args, ...(decl.omittedInitArguments ?? [])]) {
       if (arg.name === undefined) {
         error(
           "Init arguments must be named: write 'input := value'",
