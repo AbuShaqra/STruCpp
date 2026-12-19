@@ -447,7 +447,7 @@ describe("second review of item 92", () => {
       { libraries: [A, B, C], ...ON },
     );
     expect(messages(r)).toEqual([
-      "'RB.F_X' names the 'F_X' of library RB, which needs a C++ name of its own beside library RA's, but library RC declares the name it would take",
+      "'RB.f_x' names the 'f_x' of library RB, which needs a C++ name of its own beside library RA's, but library RC declares the name it would take",
     ]);
   });
 

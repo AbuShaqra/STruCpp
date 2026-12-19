@@ -77,7 +77,7 @@ PROGRAM Main
 VAR k : K; r : INT; END_VAR
 r := k.M(a := 1, a := 2);
 END_PROGRAM`);
-    expect(method).toEqual(["Parameter 'a' of 'K.M' is given more than once"]);
+    expect(method).toEqual(["Parameter 'a' of 'k.M' is given more than once"]);
   });
 
   it("reports a member of an elementary variable", () => {

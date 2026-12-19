@@ -251,8 +251,8 @@ describe("H2: __QUERYINTERFACE and __QUERYPOINTER", () => {
   it("need the feature and the marker", () => {
     const off = compile(QUERY, { features: REFS });
     expect(off.errors.map((e) => e.message)).toEqual([
-      "Undefined type '__SYSTEM.IQUERYINTERFACE' in EXTENDS clause of INTERFACE 'IA'",
-      "Undefined type '__SYSTEM.IQUERYINTERFACE' in EXTENDS clause of INTERFACE 'IB'",
+      "Undefined type '__SYSTEM.IQueryInterface' in EXTENDS clause of INTERFACE 'IA'",
+      "Undefined type '__SYSTEM.IQueryInterface' in EXTENDS clause of INTERFACE 'IB'",
       "__QUERYINTERFACE needs the feature query_interface",
       "__QUERYPOINTER needs the feature query_pointer",
       "__QUERYPOINTER needs the feature query_pointer",

@@ -273,7 +273,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM
         (e) => e.message,
       ),
     ).toEqual([
-      "Cannot access members of type 'LIBS' directly — declare a variable of type 'LIBS' first.",
+      "Cannot access members of type 'LibS' directly — declare a variable of type 'LibS' first.",
     ]);
     // A library alias of REFERENCE TO and a library FB's PROPERTY resolve too
     const libRef = (type: string): string => `FUNCTION_BLOCK FB

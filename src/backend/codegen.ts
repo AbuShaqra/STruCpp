@@ -13726,7 +13726,11 @@ export class CodeGenerator {
     node: { sourceSpan: SourceSpan },
   ): string {
     // Already the checked target (a plain reference renders as one)
-    if (this.refWrapper(base) !== base) return base;
+    let bare = base;
+    while (bare.startsWith("(") && bare.endsWith(")")) {
+      bare = bare.slice(1, -1);
+    }
+    if (this.refWrapper(bare) !== bare) return base;
     const spell = this.options.spellings;
     // Written `LIST.gr`: named with its global list, the member by its declared
     // name (a member the list renames is held as `LIST__GR`)
@@ -16879,7 +16883,7 @@ export class CodeGenerator {
         ? `itf_ref(${obj})`
         : obj;
     const defaultCall = this.defaultCallContext(ownerType, receiver);
-    const callReceiver = defaultCall?.receiver ?? receiver;
+    const callReceiver = (): string => defaultCall?.receiver ?? receiver;
     // A variable of a derived class hides an inherited METHOD of its name
     const hiddenOwner =
       ownerType === undefined
@@ -16902,8 +16906,8 @@ export class CodeGenerator {
       (args) => {
         const list = args.join(", ");
         return hiddenOwner !== undefined
-          ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedName}(${list})`
-          : `${callReceiver}.${resolvedName}(${list})`;
+          ? `static_cast<${hiddenOwner}&>(${callReceiver()}).${resolvedName}(${list})`
+          : `${callReceiver()}.${resolvedName}(${list})`;
       },
     );
   }
@@ -18638,7 +18642,7 @@ export class CodeGenerator {
                       ? instance()
                       : this.resolveVariableBaseName(prefix);
         const defaultCall = this.defaultCallContext(ownerType, receiver);
-        const callReceiver = defaultCall?.receiver ?? receiver;
+        const callReceiver = (): string => defaultCall?.receiver ?? receiver;
         const hiddenOwner =
           ownerType === undefined
             ? undefined
@@ -18662,8 +18666,8 @@ export class CodeGenerator {
             ),
           (args) =>
             hiddenOwner !== undefined
-              ? `static_cast<${hiddenOwner}&>(${callReceiver}).${resolvedMethod}(${args.join(", ")})`
-              : `${callReceiver}.${resolvedMethod}(${args.join(", ")})`,
+              ? `static_cast<${hiddenOwner}&>(${callReceiver()}).${resolvedMethod}(${args.join(", ")})`
+              : `${callReceiver()}.${resolvedMethod}(${args.join(", ")})`,
         );
       }
     }

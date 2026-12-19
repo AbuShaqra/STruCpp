@@ -174,7 +174,7 @@ PROGRAM Main VAR q : FB_Q(s := 1); y : FB_Y; b : FB_B2; u : FB_U; END_VAR END_PR
     const { analysis, compile: errors } = errorsOf(src, [OLD]);
     expect(analysis).toEqual([]);
     expect(errors).toEqual([
-      `2:18 FB_init of 'Q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
+      `2:18 FB_init of 'q' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
       `2:36 FB_init of 'y' cannot run: the library does not record the FB_init of the members of 'FB_Y'; ${rebuild}`,
       `2:46 FB_init of 'b' cannot run: the library does not record the METHOD FB_init of 'FB_B0'; ${rebuild}`,
       `1:25 FB_init of 'm' cannot run: the library does not record the METHOD FB_init of 'FB_P'; ${rebuild}`,
@@ -307,8 +307,8 @@ PROGRAM Main VAR x : INT; END_VAR x := gp.v; END_PROGRAM`;
     expect(
       build("PROGRAM Main VAR x : INT; END_VAR x := lg.q + k1.v; END_PROGRAM"),
     ).toEqual([
-      `FB_init of the global 'LG' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
-      `FB_init of the global 'K1' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
+      `FB_init of the global 'lg' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
+      `FB_init of the global 'k1' of library 'L1' cannot run: the library does not record the METHOD FB_init of 'FB_K'; ${rebuild}`,
     ]);
   });
 
@@ -322,10 +322,10 @@ RESOURCE R ON PLC VAR_GLOBAL rg : INT := lg.q; END_VAR
 TASK T(INTERVAL := T#10ms); PROGRAM I WITH T : Main; END_RESOURCE END_CONFIGURATION
 PROGRAM Main VAR x : INT; END_VAR x := pg; END_PROGRAM`;
     const message = (g: string): string =>
-      `The initial value of global '${g}' reads 'LG' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`;
+      `The initial value of global '${g}' reads 'lg' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`;
     const r = compile(src, { libraries: [L1], features: ["+fb_init"] });
     const structDefault =
-      "The default of STRUCT field 'ST.a' must be a constant expression: 'LG' is a global variable, not a constant";
+      "The default of STRUCT field 'ST.a' must be a constant expression: 'lg' is a global variable, not a constant";
     expect(r.errors.map((e) => e.message)).toEqual([
       structDefault,
       ...["pg", "ps", "pa", "px", "cg", "rg"].map(message),
@@ -363,7 +363,7 @@ FUNCTION_BLOCK FB_RR VAR r : FB_R; END_VAR END_FUNCTION_BLOCK`,
         { libraries: [lib], features: ["+fb_init"] },
       ).errors.map((e) => e.message);
     const refused = (g: string): string[] => [
-      `The initial value of global '${g}' reads 'LG' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`,
+      `The initial value of global '${g}' reads 'lg' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`,
     ];
     // Taking the address or binding a reference reads nothing
     expect(
@@ -427,7 +427,7 @@ VAR_GLOBAL g : POINTER TO PW; END_VAR`,
       expect(errors(ok)).toEqual([]);
     }
     const refused = [
-      "The initial value of global 'g' reads 'LG' before its FB_init runs (after the globals of the program are created); assign 'g' in a program instead",
+      "The initial value of global 'g' reads 'lg' before its FB_init runs (after the globals of the program are created); assign 'g' in a program instead",
     ];
     expect(errors("VAR_GLOBAL g : ST_A; END_VAR")).toEqual(refused);
     expect(errors("VAR_GLOBAL g : FB_S; END_VAR")).toEqual(refused);
@@ -485,7 +485,7 @@ FUNCTION_BLOCK FB_LAS VAR p : LAS; END_VAR END_FUNCTION_BLOCK`,
         features,
       }).errors.map((e) => e.message);
     const refused = [
-      "The initial value of global 'g' reads 'LG' before its FB_init runs (after the globals of the program are created); assign 'g' in a program instead",
+      "The initial value of global 'g' reads 'lg' before its FB_init runs (after the globals of the program are created); assign 'g' in a program instead",
     ];
     for (const src of [
       "TYPE PE EXTENDS ST_A : STRUCT z : INT; END_STRUCT; END_TYPE\nVAR_GLOBAL g : PE; END_VAR",
@@ -578,7 +578,7 @@ PROGRAM Main VAR k : INT; END_VAR k := g2; END_PROGRAM`;
     expect(
       errorsOf("PROGRAM Main VAR q : FB_Q; END_VAR END_PROGRAM", [old]).compile,
     ).toEqual([
-      `1:18 FB_init of 'Q' cannot run: the library does not record the methods and members of 'FB_Q'; ${rebuild}`,
+      `1:18 FB_init of 'q' cannot run: the library does not record the methods and members of 'FB_Q'; ${rebuild}`,
     ]);
   });
 

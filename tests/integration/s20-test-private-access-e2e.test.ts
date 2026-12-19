@@ -198,7 +198,7 @@ END_TEST
     expect(
       report.diagnostics.map((d) => `${d.line}:${d.column} ${d.message}`),
     ).toEqual([
-      "3:11 Cannot call PRIVATE method 'LPRIV' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "3:11 Cannot call PRIVATE method 'LPriv' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
     ]);
   });
 });

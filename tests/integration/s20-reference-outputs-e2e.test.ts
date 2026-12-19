@@ -260,7 +260,7 @@ END_PROGRAM`,
         [library],
       ),
     ).toEqual([
-      "Cannot assign REF_TO LDER to REF_TO LBASE: a function or method's REF_TO output can only be captured into a REF_TO of its declared type",
+      "Cannot assign REF_TO LDer to REF_TO LBase: a function or method's REF_TO output can only be captured into a REF_TO of its declared type",
       "Cannot assign POINTER TO DINT to POINTER TO LINT: a function or method's POINTER TO output can only be captured into a POINTER TO of its declared type",
       "Cannot assign REF_TO DINT to REF_TO LINT: a function or method's REF_TO output can only be captured into a REF_TO of its declared type",
     ]);

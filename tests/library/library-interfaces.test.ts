@@ -207,8 +207,8 @@ END_FUNCTION_BLOCK
       { libraries: [...BUNDLED, archive] },
     );
     expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
-      "3: Qualifying 'I_BASE' by the namespace of library li needs the feature library_namespaces",
-      "1: Qualifying 'I_BASE' by the namespace of library li needs the feature library_namespaces",
+      "3: Qualifying 'I_Base' by the namespace of library li needs the feature library_namespaces",
+      "1: Qualifying 'I_Base' by the namespace of library li needs the feature library_namespaces",
     ]);
   });
 
@@ -269,7 +269,7 @@ END_FUNCTION_BLOCK
       { libraries: [...BUNDLED, library(LIB)] },
     );
     expect(r.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
-      "5: 'UV' reaches interface 'I_BASE' more than once, through a library's declaration: a library interface reached twice is not supported yet",
+      "5: 'UV' reaches interface 'I_Base' more than once, through a library's declaration: a library interface reached twice is not supported yet",
     ]);
   });
 });

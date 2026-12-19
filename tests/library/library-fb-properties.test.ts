@@ -121,32 +121,32 @@ describe("library FB properties", () => {
 
       it("refuses a write to a property without SET, own or inherited", () => {
         expect(errors("p.RO := 1;", options)).toEqual([
-          "Property 'RO' of 'FB_PROP' is read-only (no SET accessor).",
+          "Property 'RO' of 'FB_Prop' is read-only (no SET accessor).",
         ]);
         expect(errors("d.RO := 1;", options)).toEqual([
-          "Property 'RO' of 'FB_DER' is read-only (no SET accessor).",
+          "Property 'RO' of 'FB_Der' is read-only (no SET accessor).",
         ]);
       });
 
       it("refuses a VAR_TEMP member and an input read only outside the default flavour", () => {
         expect(errors("a := d.t;", options)).toEqual([
-          "'T' is an internal variable of FUNCTION_BLOCK 'FB_PROP' and cannot be accessed from outside",
+          "'t' is an internal variable of FUNCTION_BLOCK 'FB_Prop' and cannot be accessed from outside",
         ]);
         if (label === "no dialect") {
           expect(errors("a := d.k;", options)).toEqual([]);
         } else {
           expect(errors("a := d.k;", options)).toEqual([
-            "'K' is a VAR_INPUT of FUNCTION_BLOCK 'FB_PROP'; from outside it can be written, not read",
+            "'k' is a VAR_INPUT of FUNCTION_BLOCK 'FB_Prop'; from outside it can be written, not read",
           ]);
         }
       });
 
       it("refuses a member or method the block does not have", () => {
         expect(errors("a := d.Nope;", options)).toEqual([
-          "Function block 'FB_DER' has no member 'Nope'",
+          "Function block 'FB_Der' has no member 'Nope'",
         ]);
         expect(errors("a := p.Nope();", options)).toEqual([
-          "Function block 'FB_PROP' has no method 'NOPE'",
+          "Function block 'FB_Prop' has no method 'NOPE'",
         ]);
       });
 
