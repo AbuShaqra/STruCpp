@@ -15709,7 +15709,9 @@ export class CodeGenerator {
     "/": "/",
     MOD: "%",
     AND: "&",
+    AND_THEN: "&&",
     OR: "|",
+    OR_ELSE: "||",
     XOR: "^",
     "=": "==",
     "<>": "!=",
@@ -15910,6 +15912,11 @@ export class CodeGenerator {
       if (this.isCharExpr(expr.left) || this.isCharExpr(expr.right)) {
         return `${this.charCode(expr.left, left)} ${cppOp} ${this.charCode(expr.right, right)}`;
       }
+    }
+
+    // Short-circuit boolean operators: C++ && and || keep the evaluation order.
+    if (expr.operator === "AND_THEN" || expr.operator === "OR_ELSE") {
+      return `(static_cast<bool>(${left})) ${cppOp} (static_cast<bool>(${right}))`;
     }
 
     // IEC 61131-3 AND/OR/XOR are always bitwise. C++ bitwise & | ^ have
