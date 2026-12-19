@@ -639,7 +639,7 @@ public:
      * Get underlying IECVar reference
      */
     target_type& target() { return bound(); }
-    const target_type& target() const { return bound(); }
+    target_type& target() const { return bound(); }
 
 private:
     /** The target is the T itself (a pointer, STRUCT or FB), not an IECVar<T> around it. */

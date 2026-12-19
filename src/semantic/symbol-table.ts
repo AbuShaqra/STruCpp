@@ -356,7 +356,10 @@ export function fbInstanceAt(
   const end = walked.end;
   return end.libraryFb === true ||
     (end.scope !== undefined && tables.isFBScope(end.scope))
-    ? { path: walked.path, constant: walked.constant !== undefined }
+    ? {
+        path: walked.path,
+        constant: walked.reference !== true && walked.constant !== undefined,
+      }
     : undefined;
 }
 
@@ -1445,10 +1448,15 @@ function walkConstantPath(
         const element = at.element;
         const elementKind =
           element === undefined ? "none" : referenceKindOf(element, tables);
-        referenceHit =
-          rebind &&
-          last &&
-          (elementKind === "ref_to" || elementKind === "reference_to");
+        if (
+          elementKind === "reference_to" ||
+          (rebind && last && elementKind === "ref_to")
+        ) {
+          referenceHit = last;
+          if (!(rebind && last)) constantHit = undefined;
+        } else {
+          referenceHit = false;
+        }
         at = element === undefined ? {} : containerOf(element);
         declaredPath += "[..]";
         continue;
@@ -1611,6 +1619,90 @@ function walkConstantPath(
     };
   };
 
+  /** The container a property prototype's declared value has after its read. */
+  function prototypePropertyStart(
+    property: PropertyDeclaration,
+    consumeDeref: boolean,
+  ): PathContainer | undefined {
+    const propKind = referenceKindOf(property.type, tables);
+    if (consumeDeref) {
+      const declared = containerOf(property.type);
+      return propKind === "pointer_to" || propKind === "ref_to"
+        ? declared.pointee !== undefined
+          ? containerOf(declared.pointee)
+          : undefined
+        : isReferenceKind(propKind)
+          ? declared
+          : undefined;
+    }
+    return containerOf(property.type);
+  }
+
+  /** Whether steps from a container leave the constant's own storage. */
+  function pathLeavesFrom(
+    start: PathContainer | undefined,
+    steps: readonly AccessStep[],
+  ): boolean {
+    if (start === undefined) return false;
+    let at = start;
+    let mayBeInside = true;
+    for (const [index, step] of steps.entries()) {
+      const last = index === steps.length - 1;
+      if (step.kind === "dereference") {
+        if (mayBeInside) {
+          mayBeInside = false;
+          at = at.pointee === undefined ? {} : containerOf(at.pointee);
+          continue;
+        }
+        return true;
+      }
+      mayBeInside = false;
+      if (step.kind === "subscript") {
+        const element = at.element;
+        const elementKind =
+          element === undefined ? "none" : referenceKindOf(element, tables);
+        if (
+          !last &&
+          (elementKind === "reference_to" || elementKind === "ref_to")
+        ) {
+          return true;
+        }
+        at = element === undefined ? {} : containerOf(element);
+        continue;
+      }
+      if (at.fields !== undefined) {
+        const field = at.fields.find((f) =>
+          f.names.some((n) => n.toUpperCase() === step.name.toUpperCase()),
+        );
+        if (field === undefined) return false;
+        if (!last && referenceKindOf(field.type, tables) === "reference_to") {
+          return true;
+        }
+        at = containerOf(field.type);
+        continue;
+      }
+      const holder = at.scope;
+      const member = holder?.lookupMember(step.name);
+      if (member !== undefined) {
+        const type = (member.declaration as VarDeclaration | undefined)?.type;
+        if (type === undefined) return false;
+        if (!last && referenceKindOf(type, tables) === "reference_to") {
+          return true;
+        }
+        at = containerOf(type);
+        continue;
+      }
+      const property = tables.propertyInChain(
+        holder === undefined ? undefined : tables.fbSymbolOfScope(holder),
+        step.name,
+      );
+      if (property === undefined) return false;
+      mayBeInside = true;
+      at = containerOf(property.property.type);
+    }
+    return false;
+  }
+
   /** Follow a property prototype's declared type through the steps after it. */
   function prototypePropertyWalk(
     property: PropertyDeclaration,
@@ -1618,21 +1710,7 @@ function walkConstantPath(
     consumeDeref: boolean,
     restSteps: readonly AccessStep[],
   ): WalkedPath | undefined {
-    const propKind = referenceKindOf(property.type, tables);
-    let start: PathContainer | undefined;
-    if (consumeDeref) {
-      const declared = containerOf(property.type);
-      start =
-        propKind === "pointer_to" || propKind === "ref_to"
-          ? declared.pointee !== undefined
-            ? containerOf(declared.pointee)
-            : undefined
-          : isReferenceKind(propKind)
-            ? declared
-            : undefined;
-    } else {
-      start = containerOf(property.type);
-    }
+    const start = prototypePropertyStart(property, consumeDeref);
     if (start === undefined) return undefined;
     const sub = staticTypeWalk(start, restSteps, true);
     if (sub === undefined) return undefined;
@@ -2402,11 +2480,11 @@ function walkConstantPath(
           ? "none"
           : referenceKindOf(elementType, tables);
       if (
-        rebind &&
-        last &&
-        (elementKind === "ref_to" || elementKind === "reference_to")
+        elementKind === "reference_to" ||
+        (rebind && last && elementKind === "ref_to")
       ) {
-        reference = true;
+        reference = last;
+        if (!(rebind && last)) constant = undefined;
       }
       const elementInit = initElementOf(objectInit, step.indices, walkedType);
       at = elementType === undefined ? {} : containerOf(elementType);
@@ -2456,23 +2534,36 @@ function walkConstantPath(
         const implicit = !explicit && isReferenceKind(propKind);
         const rest = steps.slice(index + (explicit ? 2 : 1));
         const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+        const consume = explicit || implicit;
         const declaredWalk = prototypePropertyWalk(
           property,
           written,
-          explicit || implicit,
+          consume,
           rest,
         );
-        const receiverConstant =
-          constant === undefined ? undefined : { ...constant, root: false };
+        const leaves = pathLeavesFrom(
+          prototypePropertyStart(property, consume),
+          rest,
+        );
+        const receiverConstantFor = (
+          reference?: boolean,
+        ): WalkedPath["constant"] | undefined =>
+          constant === undefined || leaves || (reference === true && !rebind)
+            ? undefined
+            : { ...constant, root: false };
         if (declaredWalk === undefined) {
-          return { path, end: {}, constant: receiverConstant };
+          return {
+            path,
+            end: {},
+            constant: receiverConstantFor(true),
+          };
         }
         return {
           path: declaredWalk.path,
           end: declaredWalk.end,
           constant:
             declaredWalk.constant === undefined
-              ? receiverConstant
+              ? receiverConstantFor(declaredWalk.reference)
               : declaredWalk.constant,
           ...(declaredWalk.reference === true ? { reference: true } : {}),
         };
@@ -2487,23 +2578,36 @@ function walkConstantPath(
         const implicit = !explicit && isReferenceKind(propKind);
         const rest = steps.slice(index + (explicit ? 2 : 1));
         const written = `${path}.${step.name}${explicit ? "^" : ""}`;
+        const consume = explicit || implicit;
         const declaredWalk = prototypePropertyWalk(
           foundProp.property,
           written,
-          explicit || implicit,
+          consume,
           rest,
         );
-        const receiverConstant =
-          constant === undefined ? undefined : { ...constant, root: false };
+        const leaves = pathLeavesFrom(
+          prototypePropertyStart(foundProp.property, consume),
+          rest,
+        );
+        const receiverConstantFor = (
+          reference?: boolean,
+        ): WalkedPath["constant"] | undefined =>
+          constant === undefined || leaves || (reference === true && !rebind)
+            ? undefined
+            : { ...constant, root: false };
         if (declaredWalk === undefined) {
-          return { path, end: {}, constant: receiverConstant };
+          return {
+            path,
+            end: {},
+            constant: receiverConstantFor(true),
+          };
         }
         return {
           path: declaredWalk.path,
           end: declaredWalk.end,
           constant:
             declaredWalk.constant === undefined
-              ? receiverConstant
+              ? receiverConstantFor(declaredWalk.reference)
               : declaredWalk.constant,
           ...(declaredWalk.reference === true ? { reference: true } : {}),
         };
@@ -2562,9 +2666,18 @@ function walkConstantPath(
           : referenceKindOf(found.property.type, tables);
       const explicit = next?.kind === "dereference";
       const implicit = !explicit && isReferenceKind(kind);
+      const propContainer =
+        found === undefined ? {} : containerOf(found.property.type);
+      const valueContainer =
+        found !== undefined &&
+        kind === "none" &&
+        (next?.kind === "subscript" || next?.kind === "field") &&
+        (propContainer.element !== undefined ||
+          propContainer.fields !== undefined ||
+          propContainer.scope !== undefined);
       if (
         found !== undefined &&
-        (explicit || implicit) &&
+        (explicit || implicit || valueContainer) &&
         (found.property.visibility === "PUBLIC" || reachable(container))
       ) {
         // A getter is virtual: on THIS/SUPER's own instance the enclosing
@@ -2640,7 +2753,7 @@ function walkConstantPath(
         // The call site sees the property's declared type: the returned
         // pointer or reference is dereferenced, and its pointee's members
         // resolve statically, whichever instance the GET returns
-        const declared = containerOf(found.property.type);
+        const declared = propContainer;
         const pointee =
           kind === "pointer_to" || kind === "ref_to"
             ? declared.pointee !== undefined
@@ -2666,6 +2779,8 @@ function walkConstantPath(
           return values.length === 0 || values.some(isInstanceValue);
         });
         const staticDeclared = declaredOwner === undefined;
+        const declaredStart =
+          pointee ?? (valueContainer ? declared : undefined);
         const declaredWalk =
           declaredOwner !== undefined
             ? walkOn(
@@ -2681,7 +2796,7 @@ function walkConstantPath(
                 // The pointee's members are read as the declared type's
                 { byType: true, ownInstance: returnsSelf },
               )
-            : staticTypeWalk(pointee ?? {}, rest, returnsSelf);
+            : staticTypeWalk(declaredStart ?? {}, rest, returnsSelf);
         /** The getter's own target walk, when it reaches the constant `name`. */
         const tracedHit = (
           name?: string,
@@ -2775,67 +2890,7 @@ function walkConstantPath(
         // A getter value may point into the instance through any pointer it
         // holds; without a points-to analysis it is treated as possibly inside
         /** Whether the steps after the property leave the instance's storage. */
-        const pathLeaves = (): boolean => {
-          if (pointee === undefined) return false;
-          let at: PathContainer = pointee;
-          // A value a getter returns may point into the constant (the
-          // conservative rule); a member's value does not
-          let mayBeInside = true;
-          for (const [index, step] of rest.entries()) {
-            const last = index === rest.length - 1;
-            if (step.kind === "dereference") {
-              if (mayBeInside) {
-                mayBeInside = false;
-                at = at.pointee === undefined ? {} : containerOf(at.pointee);
-                continue;
-              }
-              return true;
-            }
-            mayBeInside = false;
-            if (step.kind === "subscript") {
-              at = at.element === undefined ? {} : containerOf(at.element);
-              continue;
-            }
-            if (at.fields !== undefined) {
-              const field = at.fields.find((f) =>
-                f.names.some(
-                  (n) => n.toUpperCase() === step.name.toUpperCase(),
-                ),
-              );
-              if (field === undefined) return false;
-              // A reference member's last step is the wrapper inside the
-              // constant; steps after it continue through the referent
-              if (
-                !last &&
-                referenceKindOf(field.type, tables) === "reference_to"
-              ) {
-                return true;
-              }
-              at = containerOf(field.type);
-              continue;
-            }
-            const holder = at.scope;
-            const member = holder?.lookupMember(step.name);
-            if (member !== undefined) {
-              const type = (member.declaration as VarDeclaration | undefined)
-                ?.type;
-              if (type === undefined) return false;
-              if (!last && referenceKindOf(type, tables) === "reference_to") {
-                return true;
-              }
-              at = containerOf(type);
-              continue;
-            }
-            const property = tables.propertyInChain(
-              holder === undefined ? undefined : tables.fbSymbolOfScope(holder),
-              step.name,
-            );
-            if (property === undefined) return false;
-            mayBeInside = true;
-            at = containerOf(property.property.type);
-          }
-          return false;
-        };
+        const pathLeaves = (): boolean => pathLeavesFrom(declaredStart, rest);
         /** Whether the getter's pointer values may point inside the constant. */
         const getterMayPointInside = (receiverInit: ObjectInit): boolean => {
           if (points === undefined || candidates.length === 0) return true;
@@ -2870,10 +2925,14 @@ function walkConstantPath(
         const externalGetter =
           constant !== undefined && !getterMayPointInside(objectInit);
         /** The constant the property read, unless the path then leaves it. */
-        const receiverConstant =
+        const baseReceiverConstant =
           constant === undefined || externalGetter || pathLeaves()
             ? undefined
             : { ...constant, root: false };
+        const receiverConstantFor = (
+          reference?: boolean,
+        ): WalkedPath["constant"] | undefined =>
+          reference === true && !rebind ? undefined : baseReceiverConstant;
         if (declaredWalk !== undefined) {
           const written = `${path}.${step.name}${explicit ? "^" : ""}`;
           if (declaredWalk.constant === undefined) {
@@ -2883,7 +2942,7 @@ function walkConstantPath(
                 return {
                   path: hit.path.replace(/^THIS\^/, path),
                   end: hit.end,
-                  constant: hit.constant ?? receiverConstant,
+                  constant: hit.constant ?? receiverConstantFor(hit.reference),
                   ...(hit.reference === true ? { reference: true } : {}),
                 };
               }
@@ -2898,7 +2957,7 @@ function walkConstantPath(
                     ? `${written}${declaredWalk.path.replace(/^THIS\^/, "")}`
                     : path,
               end: declaredWalk.end,
-              constant: receiverConstant,
+              constant: receiverConstantFor(declaredWalk.reference),
               ...(declaredWalk.reference === true ? { reference: true } : {}),
             };
           }
@@ -2932,14 +2991,14 @@ function walkConstantPath(
             // Name the write by the path it was written as
             path: hit.path.replace(/^THIS\^/, path),
             end: hit.end,
-            constant: hit.constant ?? receiverConstant,
+            constant: hit.constant ?? receiverConstantFor(hit.reference),
             ...(hit.reference === true ? { reference: true } : {}),
           };
         }
         return {
           path,
           end: {},
-          constant: receiverConstant,
+          constant: baseReceiverConstant,
         };
       }
     }

@@ -1024,12 +1024,11 @@ END_PROGRAM`;
     // a reference member's ADR behind a property is the wrapper itself
     expect(errors(POINTER("gb.PK^.m"), [], features)).toEqual([ADR_MESSAGE]);
     expect(errors(POINTER("gb.PK^.Q2^"), [], features)).toEqual([ADR_MESSAGE]);
-    expect(errors(POINTER("gb.PK^.r"), [], features)).toEqual([ADR_MESSAGE]);
+    // A reference member's ADR behind a property is the wrapper itself, as direct
+    expect(errors(POINTER("gb.PK^.r"), [], features)).toEqual([]);
     // After a getter's pointer, the steps resolve on its pointee again
     expect(errors(POINTER("gb.PK^.Q2^.pb^"), [], features)).toEqual([]);
-    expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([
-      ADR_MESSAGE,
-    ]);
+    expect(errors(POINTER("gb.PK^.Q2^.r"), [], features)).toEqual([]);
     // Steps after a reference member continue through the referent
     expect(
       errors(
