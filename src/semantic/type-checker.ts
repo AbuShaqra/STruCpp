@@ -11575,7 +11575,11 @@ export class TypeChecker {
           span.file,
         );
       } else {
-        this.checkFbCallArgumentNames(member.type, expr.arguments);
+        this.checkFbCallArgumentNames(
+          member.type,
+          expr.arguments,
+          expr.omittedArguments,
+        );
       }
       return;
     }
@@ -11719,7 +11723,13 @@ export class TypeChecker {
   ): void {
     if (expr.instance || this.checkedMethodCallNames.has(expr)) return;
     this.checkedMethodCallNames.add(expr);
-    if (!expr.arguments.some((a) => a.name !== undefined)) return;
+    if (
+      !this.withOmittedArguments(expr.arguments, expr.omittedArguments).some(
+        (a) => a.name !== undefined,
+      )
+    ) {
+      return;
+    }
     const parts = expr.functionName.split(".");
     const enclosing = this.currentFBName ?? this.currentProgram?.name;
     let owner: string | undefined;
@@ -11790,7 +11800,10 @@ export class TypeChecker {
         ...(this.ast?.programs ?? []),
         ...(this.ast?.interfaces ?? []),
       ].find((d) => d.name.toUpperCase() === ownerUpper)?.name ?? owner;
-    for (const arg of this.unknownMethodArguments(found, expr.arguments)) {
+    for (const arg of this.unknownMethodArguments(
+      found,
+      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
+    )) {
       this.addError(
         `Method '${found.name}' of '${ownerName}' has no parameter named '${arg.name ?? ""}'`,
         arg.sourceSpan.startLine,
@@ -11909,6 +11922,16 @@ export class TypeChecker {
     });
   }
 
+  /** Arguments plus the named placeholders written without values. */
+  private withOmittedArguments(
+    args: readonly Argument[],
+    omitted: readonly Argument[] | undefined,
+  ): Argument[] {
+    return omitted === undefined || omitted.length === 0
+      ? [...args]
+      : [...args, ...omitted];
+  }
+
   /** Function calls whose argument names were already checked. */
   private checkedFunctionCallNames = new WeakSet<FunctionCallExpression>();
   /** Function calls → how many of their named arguments name no parameter (reported here). */
@@ -11931,7 +11954,11 @@ export class TypeChecker {
   ): void {
     if (expr.instance || this.checkedFunctionCallNames.has(expr)) return;
     this.checkedFunctionCallNames.add(expr);
-    if (!expr.arguments.some((a) => a.name !== undefined)) return;
+    const allArgs = this.withOmittedArguments(
+      expr.arguments,
+      expr.omittedArguments,
+    );
+    if (!allArgs.some((a) => a.name !== undefined)) return;
     const name = expr.functionName;
     if (name.includes(".")) return;
     if (scope.lookup(name)?.kind === "variable") return;
@@ -11968,7 +11995,7 @@ export class TypeChecker {
       library = libFn.libraryName;
     }
     const known = new Set(params.map((p) => p.toUpperCase()));
-    for (const arg of stripEnEno([...expr.arguments])) {
+    for (const arg of stripEnEno(allArgs)) {
       if (arg.name === undefined || known.has(arg.name.toUpperCase())) continue;
       this.misnamedArgumentCalls.set(
         expr,
@@ -12047,7 +12074,13 @@ export class TypeChecker {
         this.symbolTables.lookupFunctionBlock(member.type.name) !== undefined)
     ) {
       expr.fbInstanceCall = true;
-      if (report) this.checkFbCallArgumentNames(member.type, expr.arguments);
+      if (report) {
+        this.checkFbCallArgumentNames(
+          member.type,
+          expr.arguments,
+          expr.omittedArguments,
+        );
+      }
       return undefined;
     }
     if (member !== undefined) {
@@ -12109,7 +12142,9 @@ export class TypeChecker {
       )
       .flatMap((b) => b.declarations)
       .flatMap((d) => d.names.map((n) => n.toUpperCase()));
-    const args = stripEnEno(expr.arguments);
+    const args = stripEnEno(
+      this.withOmittedArguments(expr.arguments, expr.omittedArguments),
+    );
     for (const arg of this.unknownMethodArguments(found, args)) {
       error(
         `Method '${found.name}' of '${owner.name}' has no parameter named '${arg.name ?? ""}'`,
@@ -13471,6 +13506,7 @@ export class TypeChecker {
     scope: Scope,
   ): { fb: string } | { array: true } | undefined {
     const e = unparenthesized(operand);
+    if (e.kind === "ArrayLiteralExpression") return { array: true };
     if (isBareThis(e) && this.currentFBName !== undefined) {
       return { fb: this.currentFBName };
     }
@@ -13539,6 +13575,7 @@ export class TypeChecker {
       const t = inner.resolvedType;
       return (
         inner.kind === "LiteralExpression" ||
+        inner.kind === "ArrayLiteralExpression" ||
         t?.typeKind === "reference" ||
         (t?.typeKind === "elementary" &&
           this.interfaceTypeOf(t) === undefined &&
@@ -13552,6 +13589,7 @@ export class TypeChecker {
     const operand = operands[at]!;
     const text = (e: Expression): string => {
       const inner = unparenthesized(e);
+      if (inner.kind === "ArrayLiteralExpression") return "[]";
       if (inner.kind === "LiteralExpression") return inner.rawValue;
       return inner.kind === "VariableExpression"
         ? this.chainText(inner)
@@ -31446,7 +31484,10 @@ export class TypeChecker {
     const typeName = declared.type.name;
     const known = this.fbParameterNames(typeName);
     if (!known) return;
-    for (const arg of call.arguments) {
+    for (const arg of this.withOmittedArguments(
+      call.arguments,
+      call.omittedArguments,
+    )) {
       if (arg.name === undefined) continue;
       const upper = arg.name.toUpperCase();
       if (upper === "EN" || upper === "ENO" || known.has(upper)) continue;
@@ -31474,6 +31515,7 @@ export class TypeChecker {
           referenceKind: "none",
         },
         call.arguments,
+        call.omittedArguments,
       );
       return;
     }
@@ -31481,7 +31523,13 @@ export class TypeChecker {
     const sym = scope.lookup(call.functionName);
     if (sym?.kind !== "variable") return;
     const declared = sym.declaration as VarDeclaration | undefined;
-    if (declared) this.checkFbCallArgumentNames(declared.type, call.arguments);
+    if (declared) {
+      this.checkFbCallArgumentNames(
+        declared.type,
+        call.arguments,
+        call.omittedArguments,
+      );
+    }
   }
 
   /**
@@ -31494,6 +31542,7 @@ export class TypeChecker {
   private checkFbCallArgumentNames(
     type: VarDeclaration["type"],
     args: readonly Argument[],
+    omitted?: readonly Argument[],
   ): void {
     if (
       (type.referenceKind !== "none" &&
@@ -31509,13 +31558,14 @@ export class TypeChecker {
     ) {
       return;
     }
+    const allArgs = this.withOmittedArguments(args, omitted);
     this.refuseNamedOutputInputs(
       new Set(this.fbOutputsOf(type.name).map((o) => o.name.toUpperCase())),
-      args,
+      allArgs,
     );
     const known = this.fbParameterNames(type.name);
     if (!known) return;
-    for (const arg of args) {
+    for (const arg of allArgs) {
       if (arg.name === undefined) continue;
       const upper = arg.name.toUpperCase();
       if (upper === "EN" || upper === "ENO" || known.has(upper)) continue;
