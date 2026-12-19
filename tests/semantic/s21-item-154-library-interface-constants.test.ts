@@ -68,7 +68,7 @@ THIS^.PK^.lk := 3;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.LK'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.lk'"]);
     expect(
       errors(`PROGRAM Main
 VAR p : POINTER TO LB; END_VAR
@@ -83,7 +83,7 @@ END_PROGRAM`),
 VAR p : POINTER TO LB; END_VAR
 p^.lk := 3;
 END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.LK'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.lk'"]);
   });
 
   it("follows an interface property prototype through an interface variable", () => {
@@ -105,7 +105,7 @@ it.PK^.kf := 3;
 END_PROGRAM`,
         ["property"],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'IT.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'it.PK^.kf'"]);
     expect(
       errors(
         `INTERFACE I
@@ -119,7 +119,7 @@ it.PL^.lk := 3;
 END_PROGRAM`,
         ["property"],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'IT.PL^.LK'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'it.PL^.lk'"]);
   });
   it("follows interface property chains and container-typed interface properties", () => {
     expect(
@@ -143,7 +143,7 @@ it.PJ^.PK^.kf := 3;
 END_PROGRAM`,
         ["property"],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'IT.PJ^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'it.PJ^.PK^.kf'"]);
     expect(
       errors(
         `FUNCTION_BLOCK B
@@ -161,7 +161,7 @@ it.P[0]^.kf := 3;
 END_PROGRAM`,
         ["property"],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'IT.P[..]^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'it.P[..]^.kf'"]);
   });
 
   it("follows a library FB's own property returning a pointer to LB", () => {
@@ -176,7 +176,7 @@ PROGRAM Main
 VAR lh : LH; END_VAR
 lh.PK^.lk := 3;
 END_PROGRAM`),
-    ).toEqual(["Cannot assign to CONSTANT variable 'LH.PK^.LK'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'lh.PK^.lk'"]);
     expect(
       errors(`FUNCTION_BLOCK LH
 VAR PUBLIC p : POINTER TO LB; END_VAR
@@ -216,7 +216,7 @@ b(); b.m();
 END_PROGRAM`,
         ["property"],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'IT.PK^.IC'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'it.PK^.ic'"]);
   });
 
   it("reports inherited library-base constants on a user FB and pointer", () => {
@@ -231,9 +231,9 @@ p^.plk := 3;
 p^.lk := 3;
 END_PROGRAM`),
     ).toEqual([
-      "Cannot assign to CONSTANT variable 'U.PLK'",
-      "Cannot assign to CONSTANT variable 'P^.PLK'",
-      "Cannot assign to CONSTANT variable 'P^.LK'",
+      "Cannot assign to CONSTANT variable 'u.plk'",
+      "Cannot assign to CONSTANT variable 'p^.plk'",
+      "Cannot assign to CONSTANT variable 'p^.lk'",
     ]);
   });
 
@@ -244,7 +244,7 @@ PROGRAM Main
 gl.io := 3;
 END_PROGRAM`),
     ).toEqual([
-      "'IO' is a VAR_IN_OUT of FUNCTION_BLOCK 'LB'; from outside it is bound in the call, not accessed through the instance",
+      "'io' is a VAR_IN_OUT of FUNCTION_BLOCK 'LB'; from outside it is bound in the call, not accessed through the instance",
     ]);
   });
   it("keeps a constant member before a library property in a declared chain", () => {
@@ -263,7 +263,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         [CHAIN_LIBRARY],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.P^.SUB'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.P^.sub'"]);
     expect(
       errors(
         `PROGRAM Main
@@ -273,6 +273,6 @@ END_PROGRAM`,
         [],
         [CHAIN_LIBRARY],
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.SUB'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.sub'"]);
   });
 });

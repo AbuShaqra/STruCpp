@@ -3394,6 +3394,8 @@ export class TypeChecker {
 
   /** Element defaults already checked as an ARRAY initializer's padding. */
   private checkedPadding = new WeakSet<Expression>();
+  /** Initializer elements whose narrowing warning is already reported (a shared default). */
+  private initializerNarrowWarned = new WeakSet<Expression>();
 
   /** The array levels of each value an ARRAY initializer gives for an element; absent when not known. */
   readonly initializerLevels = new WeakMap<Expression, number>();
@@ -3793,6 +3795,8 @@ export class TypeChecker {
     } finally {
       this.lastResolvedScope = saved;
     }
+    if (this.initializerNarrowWarned.has(value)) return;
+    this.initializerNarrowWarned.add(value);
     this.addWarning(
       `Implicit narrowing conversion from ${v} to ${t}`,
       value.sourceSpan.startLine,
@@ -22642,14 +22646,14 @@ export class TypeChecker {
       return;
     }
     if (this.hidesGlobalAsOwnProperty(value)) return;
-    const errorsBefore = this.errors.length;
-    this.refuseStoreIntoPropertyValue(value, scope, true, true);
-    if (this.errors.length > errorsBefore) return;
     const constant = this.writeTargetInfo(value, scope);
     if (constant !== undefined) {
       fail(`the constant '${constant.root ? value.name : constant.path}'`);
       return;
     }
+    const errorsBefore = this.errors.length;
+    this.refuseStoreIntoPropertyValue(value, scope, true, true);
+    if (this.errors.length > errorsBefore) return;
     const upper = value.name.toUpperCase();
     const sym =
       upper === "THIS" || upper === "SUPER"

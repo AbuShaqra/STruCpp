@@ -1617,7 +1617,29 @@ export function resolveArrayBounds(
         return true;
       });
       if (localVariable !== undefined) {
-        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${localVariable}' is not a constant`;
+        const upper = localVariable.toUpperCase();
+        const sourceDeclared =
+          resolver.namesVariable(localVariable) ||
+          resolver.namesLocalVariable(localVariable) ||
+          resolver.namesLocal(localVariable) ||
+          resolver.namesSourceGlobal(localVariable) ||
+          resolver.namesEnumValue(localVariable);
+        const libraryKind =
+          !sourceDeclared && libraryConstants.has(upper)
+            ? resolver.libraryConstantKind(localVariable)
+            : "none";
+        const libraryNote =
+          "unknown" in result && result.libraryMember === true
+            ? memberNote(result.unknown)
+            : libraryKind === "shared"
+              ? sharedNote(localVariable)
+              : libraryKind === "single" &&
+                  libraryConstants.get(upper)?.recorded !== true
+                ? `'${localVariable}' is a library constant, which carries no value here`
+                : undefined;
+        const message = `The value of '${member.name}' in ${where} must be a constant expression: ${
+          libraryNote ?? `'${localVariable}' is not a constant`
+        }`;
         const span = member.value.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
         if (!reportedEnumValue.has(key)) {

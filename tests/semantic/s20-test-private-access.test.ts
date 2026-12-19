@@ -115,9 +115,9 @@ n := l.LProt() + d.LProt();
 n := l.LPub() + d.LPub();
 END_TEST`),
     ).toEqual([
-      "3:6 Cannot call PRIVATE method 'LPRIV' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
-      "4:6 Cannot call PROTECTED method 'LPROT' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
-      "4:18 Cannot call PROTECTED method 'LPROT' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "3:6 Cannot call PRIVATE method 'LPriv' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "4:6 Cannot call PROTECTED method 'LProt' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "4:18 Cannot call PROTECTED method 'LProt' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
     ]);
   });
 });
@@ -168,8 +168,8 @@ END_TEST`),
     ).toEqual([
       "3:6 PROGRAM MAIN has no variable 'ZZ'",
       "4:6 'g' is a VAR_EXTERNAL of PROGRAM MAIN; a test names the global itself",
-      "5:6 '_N' is an internal variable of FUNCTION_BLOCK 'LIBFB' and cannot be accessed from outside",
-      "6:13 Cannot call PRIVATE method 'LPRIV' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "5:6 '_n' is an internal variable of FUNCTION_BLOCK 'LibFB' and cannot be accessed from outside",
+      "6:13 Cannot call PRIVATE method 'LPriv' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
     ]);
   });
 

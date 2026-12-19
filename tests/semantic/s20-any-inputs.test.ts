@@ -644,7 +644,7 @@ k := F_Lib(l, 1);
 END_PROGRAM`;
     const r = compile(source, { libraries: [lib.archive] });
     expect(r.errors.map((e) => `${e.line}:${e.column} ${e.message}`)).toEqual([
-      "4:12 Argument 'v' of 'F_LIB' expects ANY_INT, got LREAL",
+      "4:12 Argument 'v' of 'F_Lib' expects ANY_INT, got LREAL",
     ]);
     // A library's generic input is a standard function's under iec-3
     const ok = compile(source.replace("k := F_Lib(l, 1);\n", ""), {

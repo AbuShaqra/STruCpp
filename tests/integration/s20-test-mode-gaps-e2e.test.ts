@@ -150,9 +150,9 @@ END_FUNCTION_BLOCK`,
       { libraries: [loadStlibArchive(library())] },
     );
     expect(result.errors.map((e) => `${e.line}: ${e.message}`)).toEqual([
-      "3: Cannot access PRIVATE property 'PPRIV' of 'LIBFB' from outside 'LIBFB'.",
-      "4: Cannot access PROTECTED property 'PPROT' of 'LIBFB' from 'PROGRAM'.",
-      "10: Cannot access PRIVATE property 'PPRIV' of 'LIBFB' from outside 'LIBFB'.",
+      "3: Cannot access PRIVATE property 'PPriv' of 'LibFB' from outside 'LibFB'.",
+      "4: Cannot access PROTECTED property 'PProt' of 'LibFB' from 'PROGRAM'.",
+      "10: Cannot access PRIVATE property 'PPriv' of 'LibFB' from outside 'LibFB'.",
     ]);
   });
 });
@@ -173,7 +173,7 @@ TEST 'lib property'
 END_TEST
 `),
       ).toThrow(
-        `Cannot access ${visibility} property '${expr.endsWith("PPriv") ? "PPRIV" : "PPROT"}' of library FUNCTION_BLOCK 'LIBFB' from a test; a test reaches only the PUBLIC properties of a library block`,
+        `Cannot access ${visibility} property '${expr.endsWith("PPriv") ? "PPriv" : "PProt"}' of library FUNCTION_BLOCK 'LibFB' from a test; a test reaches only the PUBLIC properties of a library block`,
       );
     }
   });
@@ -262,7 +262,7 @@ TEST 'element'
 END_TEST
 `),
     ).toThrow(
-      "Cannot call PRIVATE method 'LPRIV' of library FUNCTION_BLOCK 'LIBFB' from a test; a test calls only the PUBLIC methods of a library block",
+      "Cannot call PRIVATE method 'LPriv' of library FUNCTION_BLOCK 'LibFB' from a test; a test calls only the PUBLIC methods of a library block",
     );
   });
 
