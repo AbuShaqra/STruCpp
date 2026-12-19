@@ -13805,6 +13805,13 @@ export class TypeChecker {
     if (ownerName === undefined) return;
     const prop = this.fbPropertyDeclaration(ownerName, steps[0]!.name);
     if (prop === undefined || prop.setter !== undefined) return;
+    const propShape = this.referenceShapeOfType(prop.type);
+    if (
+      propShape?.chain[0] === "reference_to" ||
+      this.isReferenceToAlias(prop.type)
+    ) {
+      return;
+    }
     const ownerUpper = ownerName.toUpperCase();
     const interfaceDecl = this.ast?.interfaces.find(
       (i) => i.name.toUpperCase() === ownerUpper,

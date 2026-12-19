@@ -278,6 +278,10 @@ function bankKey(parsed: ParsedAddress): string {
 /** What the property-access checks know of `TYPE.PROP`. */
 interface PropertyAccessInfo {
   hasSetter: boolean;
+  /** The property is declared REFERENCE TO (through aliases): writes go through its target. */
+  referenceProperty?: boolean;
+  /** The type a REFERENCE TO property refers to, when known. */
+  referenceTarget?: string;
   /** Set for interface properties only. */
   hasGetter?: boolean;
   /** The interface `TYPE` names, for interface properties. */
@@ -5781,10 +5785,103 @@ export class SemanticAnalyzer {
   private validatePropertyAccess(ast: CompilationUnit): void {
     // Build property info map: "FBNAME.PROPNAME" → { hasSetter }
     const propertyInfo = new Map<string, PropertyAccessInfo>();
+    const resolveAlias = (name: string): string => {
+      let current = name.toUpperCase();
+      for (let depth = 0; depth < 16; depth++) {
+        const def =
+          ast.types.find((td) => td.name.toUpperCase() === current)
+            ?.definition ??
+          this.symbolTables.lookupType(current)?.declaration?.definition;
+        if (
+          def?.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined ||
+          ((def.referenceKind ?? "none") !== "none" &&
+            def.referenceKind !== "reference_to")
+        ) {
+          break;
+        }
+        current = def.name.toUpperCase();
+      }
+      return current;
+    };
+    const referencePropertyTarget = (
+      type: TypeReference,
+    ): string | undefined => {
+      let t = type;
+      for (let depth = 0; depth < 16; depth++) {
+        if (
+          t.referenceKind === "reference_to" ||
+          t.referenceChain?.[0] === "reference_to"
+        ) {
+          return resolveAlias(t.name);
+        }
+        if (
+          (t.referenceKind ?? "none") !== "none" ||
+          t.arrayDimensions !== undefined
+        ) {
+          return undefined;
+        }
+        const def =
+          ast.types.find((td) => td.name.toUpperCase() === t.name.toUpperCase())
+            ?.definition ??
+          this.symbolTables.lookupType(t.name)?.declaration?.definition;
+        if (def?.kind !== "TypeReference") return undefined;
+        t = def;
+      }
+      return undefined;
+    };
+    const fieldTypeOf = (owner: string, field: string): string | undefined => {
+      const upper = resolveAlias(owner);
+      const wanted = field.toUpperCase();
+      const findIn = (
+        blocks: ReadonlyArray<{
+          declarations: ReadonlyArray<{ names: string[]; type: TypeReference }>;
+        }>,
+      ): string | undefined => {
+        for (const block of blocks) {
+          for (const decl of block.declarations) {
+            if (decl.names.some((n) => n.toUpperCase() === wanted)) {
+              return resolveAlias(decl.type.name);
+            }
+          }
+        }
+        return undefined;
+      };
+      const seen = new Set<string>();
+      let current = upper;
+      while (!seen.has(current)) {
+        seen.add(current);
+        const fb =
+          ast.functionBlocks.find((f) => f.name.toUpperCase() === current) ??
+          this.symbolTables.lookupFunctionBlock(current)?.declaration;
+        if (fb !== undefined) {
+          const found = findIn(fb.varBlocks);
+          if (found !== undefined) return found;
+          if (fb.extends !== undefined) {
+            current = resolveAlias(fb.extends);
+            continue;
+          }
+        }
+        const struct =
+          ast.types.find((t) => t.name.toUpperCase() === current)?.definition ??
+          this.symbolTables.lookupType(current)?.declaration?.definition;
+        if (struct?.kind === "StructDefinition") {
+          const found = findIn([{ declarations: struct.fields }]);
+          if (found !== undefined) return found;
+        }
+        break;
+      }
+      return undefined;
+    };
     for (const fb of ast.functionBlocks) {
       for (const prop of fb.properties) {
         const key = `${fb.name.toUpperCase()}.${prop.name.toUpperCase()}`;
-        propertyInfo.set(key, { hasSetter: prop.setter !== undefined });
+        const referenceTarget = referencePropertyTarget(prop.type);
+        propertyInfo.set(key, {
+          hasSetter: prop.setter !== undefined,
+          referenceProperty: referenceTarget !== undefined,
+          ...(referenceTarget !== undefined ? { referenceTarget } : {}),
+        });
       }
     }
     // Library blocks' properties, from archives that list them
@@ -5804,7 +5901,12 @@ export class SemanticAnalyzer {
         for (const prop of current.declaration.properties) {
           const key = `${name}.${prop.name.toUpperCase()}`;
           if (!propertyInfo.has(key)) {
-            propertyInfo.set(key, { hasSetter: prop.setter !== undefined });
+            const referenceTarget = referencePropertyTarget(prop.type);
+            propertyInfo.set(key, {
+              hasSetter: prop.setter !== undefined,
+              referenceProperty: referenceTarget !== undefined,
+              ...(referenceTarget !== undefined ? { referenceTarget } : {}),
+            });
           }
         }
         current = this.symbolTables.lookupFunctionBlockBase(current);
@@ -5819,8 +5921,11 @@ export class SemanticAnalyzer {
       for (const iface of ast.interfaces) {
         const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
         for (const [key, prop] of props) {
+          const referenceTarget = referencePropertyTarget(prop.type);
           propertyInfo.set(`${iface.name.toUpperCase()}.${key}`, {
             hasSetter: prop.setter !== undefined,
+            referenceProperty: referenceTarget !== undefined,
+            ...(referenceTarget !== undefined ? { referenceTarget } : {}),
             hasGetter: prop.getter !== undefined,
             interfaceName: iface.name,
           });
@@ -5833,9 +5938,24 @@ export class SemanticAnalyzer {
     const checkStatementsInScope = (
       stmts: Statement[],
       varTypeMap: Map<string, TypeReference>,
+      selfOwner?: string,
+      selfSuper?: string,
     ) => {
-      this.walkStatementsForPropertyWrites(stmts, varTypeMap, propertyInfo);
-      this.checkInterfacePropertyReads(stmts, varTypeMap, propertyInfo);
+      this.walkStatementsForPropertyWrites(
+        stmts,
+        varTypeMap,
+        propertyInfo,
+        fieldTypeOf,
+        resolveAlias,
+        selfOwner,
+        selfSuper,
+      );
+      this.checkInterfacePropertyReads(
+        stmts,
+        varTypeMap,
+        propertyInfo,
+        resolveAlias,
+      );
     };
 
     // Check programs
@@ -5854,14 +5974,17 @@ export class SemanticAnalyzer {
     // Check function blocks (body and method bodies)
     for (const fb of ast.functionBlocks) {
       const varTypeMap = this.buildVarTypeMap(fb.varBlocks);
-      checkStatementsInScope(fb.body, varTypeMap);
+      const ownerName = fb.name.toUpperCase();
+      const superName =
+        fb.extends === undefined ? undefined : resolveAlias(fb.extends);
+      checkStatementsInScope(fb.body, varTypeMap, ownerName, superName);
       for (const method of fb.methods) {
         const methodVarMap = new Map(varTypeMap);
         // Add method-local vars
         for (const [k, v] of this.buildVarTypeMap(method.varBlocks)) {
           methodVarMap.set(k, v);
         }
-        checkStatementsInScope(method.body, methodVarMap);
+        checkStatementsInScope(method.body, methodVarMap, ownerName, superName);
       }
     }
 
@@ -5895,6 +6018,7 @@ export class SemanticAnalyzer {
     stmts: Statement[],
     varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
+    resolveOwner: (name: string) => string,
   ): void {
     const targets = new Set<object>();
     for (const stmt of stmts) {
@@ -5912,7 +6036,7 @@ export class SemanticAnalyzer {
         if (!varType) return;
         const field = expr.fieldAccess[0]!;
         const info = propertyInfo.get(
-          `${varType.name.toUpperCase()}.${field.toUpperCase()}`,
+          `${resolveOwner(varType.name)}.${field.toUpperCase()}`,
         );
         if (info?.interfaceName === undefined || info.hasGetter === true) {
           return;
@@ -5934,6 +6058,10 @@ export class SemanticAnalyzer {
     stmts: Statement[],
     varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
+    fieldTypeOf: (owner: string, field: string) => string | undefined,
+    resolveOwner: (name: string) => string,
+    selfOwner?: string,
+    selfSuper?: string,
   ): void {
     for (const stmt of stmts) {
       if (stmt.kind === "AssignmentStatement") {
@@ -5947,32 +6075,73 @@ export class SemanticAnalyzer {
             (target.accessChain === undefined ||
               target.accessChain[target.accessChain.length - 1]?.kind ===
                 "dereference")
-          ) &&
-          (target.fieldAccess.length === 1 ||
-            (target.fieldAccess.length === 2 &&
-              /^\d+$/.test(target.fieldAccess[1]!)))
+          )
         ) {
-          const varType = varTypeMap.get(target.name.toUpperCase());
-          if (varType) {
-            const fieldName = target.fieldAccess[0]!;
-            const typeName = varType.name.toUpperCase();
-            const propKey = `${typeName}.${fieldName.toUpperCase()}`;
-            const info = propertyInfo.get(propKey);
-            if (info && !info.hasSetter) {
-              this.addError(
-                info.interfaceName !== undefined
-                  ? `Property '${fieldName}' of INTERFACE '${info.interfaceName}' has no SET accessor; it cannot be written through the interface.`
-                  : `Property '${fieldName}' of '${typeName}' is read-only (no SET accessor).`,
-                stmt.sourceSpan.startLine,
-                stmt.sourceSpan.startCol,
-                stmt.sourceSpan.file,
+          const root = target.name.toUpperCase();
+          let typeName: string | undefined;
+          let fields: readonly string[] = target.fieldAccess;
+          if (
+            (root === "THIS" || root === "SUPER") &&
+            selfOwner !== undefined
+          ) {
+            typeName = root === "THIS" ? selfOwner : (selfSuper ?? selfOwner);
+          } else {
+            const varType = varTypeMap.get(root);
+            if (varType !== undefined) {
+              typeName = resolveOwner(varType.name);
+            } else if (
+              selfOwner !== undefined &&
+              propertyInfo.has(`${selfOwner}.${root}`)
+            ) {
+              typeName = selfOwner;
+              fields = [target.name, ...target.fieldAccess];
+            }
+          }
+          if (typeName !== undefined) {
+            for (let i = 0; i < fields.length; i++) {
+              const fieldName = fields[i]!;
+              if (/^\d+$/.test(fieldName)) break;
+              const info = propertyInfo.get(
+                `${typeName}.${fieldName.toUpperCase()}`,
               );
+              if (info !== undefined) {
+                if (info.referenceProperty === true) {
+                  if (info.referenceTarget === undefined) break;
+                  typeName = info.referenceTarget.toUpperCase();
+                  continue;
+                }
+                const isLast = i === fields.length - 1;
+                const nextIsBit =
+                  i === fields.length - 2 && /^\d+$/.test(fields[i + 1]!);
+                if ((isLast || nextIsBit) && !info.hasSetter) {
+                  this.addError(
+                    info.interfaceName !== undefined
+                      ? `Property '${fieldName}' of INTERFACE '${info.interfaceName}' has no SET accessor; it cannot be written through the interface.`
+                      : `Property '${fieldName}' of '${typeName}' is read-only (no SET accessor).`,
+                    stmt.sourceSpan.startLine,
+                    stmt.sourceSpan.startCol,
+                    stmt.sourceSpan.file,
+                  );
+                }
+                break;
+              }
+              const next = fieldTypeOf(typeName, fieldName);
+              if (next === undefined) break;
+              typeName = next;
             }
           }
         }
       }
       // Recurse into control flow
-      this.recurseStatementsForPropertyWrites(stmt, varTypeMap, propertyInfo);
+      this.recurseStatementsForPropertyWrites(
+        stmt,
+        varTypeMap,
+        propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
+      );
     }
   }
 
@@ -5983,6 +6152,10 @@ export class SemanticAnalyzer {
     stmt: Statement,
     varTypeMap: Map<string, TypeReference>,
     propertyInfo: Map<string, PropertyAccessInfo>,
+    fieldTypeOf: (owner: string, field: string) => string | undefined,
+    resolveOwner: (name: string) => string,
+    selfOwner?: string,
+    selfSuper?: string,
   ): void {
     if (stmt.kind === "IfStatement") {
       const s = stmt as unknown as {
@@ -5994,28 +6167,64 @@ export class SemanticAnalyzer {
         s.thenStatements,
         varTypeMap,
         propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
       );
       for (const clause of s.elsifClauses) {
         this.walkStatementsForPropertyWrites(
           clause.statements,
           varTypeMap,
           propertyInfo,
+          fieldTypeOf,
+          resolveOwner,
+          selfOwner,
+          selfSuper,
         );
       }
       this.walkStatementsForPropertyWrites(
         s.elseStatements,
         varTypeMap,
         propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
       );
     } else if (stmt.kind === "ForStatement") {
       const s = stmt as unknown as { body: Statement[] };
-      this.walkStatementsForPropertyWrites(s.body, varTypeMap, propertyInfo);
+      this.walkStatementsForPropertyWrites(
+        s.body,
+        varTypeMap,
+        propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
+      );
     } else if (stmt.kind === "WhileStatement") {
       const s = stmt as unknown as { body: Statement[] };
-      this.walkStatementsForPropertyWrites(s.body, varTypeMap, propertyInfo);
+      this.walkStatementsForPropertyWrites(
+        s.body,
+        varTypeMap,
+        propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
+      );
     } else if (stmt.kind === "RepeatStatement") {
       const s = stmt as unknown as { body: Statement[] };
-      this.walkStatementsForPropertyWrites(s.body, varTypeMap, propertyInfo);
+      this.walkStatementsForPropertyWrites(
+        s.body,
+        varTypeMap,
+        propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
+      );
     } else if (stmt.kind === "CaseStatement") {
       const s = stmt as unknown as {
         cases: Array<{ statements: Statement[] }>;
@@ -6026,12 +6235,20 @@ export class SemanticAnalyzer {
           c.statements,
           varTypeMap,
           propertyInfo,
+          fieldTypeOf,
+          resolveOwner,
+          selfOwner,
+          selfSuper,
         );
       }
       this.walkStatementsForPropertyWrites(
         s.elseStatements,
         varTypeMap,
         propertyInfo,
+        fieldTypeOf,
+        resolveOwner,
+        selfOwner,
+        selfSuper,
       );
     }
   }
