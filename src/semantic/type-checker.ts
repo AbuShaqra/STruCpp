@@ -4966,6 +4966,8 @@ export class TypeChecker {
 
     // Whether the storage reached so far lies in a UNION (reset by a dereference).
     let inUnion = false;
+    // Reached through a PROPERTY: its value's members are not internal checks
+    let propertyChain = false;
     let annotatedSelfAccess = false;
 
     // Resolve access chain (accessChain is the preferred path)
@@ -5029,10 +5031,43 @@ export class TypeChecker {
           const fieldType =
             this.resolveFieldTypeAnywhere(currentTypeName, step.name) ??
             this.numericPropertyType(currentTypeName, step.name);
-          this.refuseInternalMember(currentTypeName, step.name, expr);
+          const propType =
+            fieldType === undefined
+              ? this.fbPropertyType(this.aliasBase(currentTypeName), step.name)
+              : undefined;
+          if (!propertyChain) {
+            this.refuseInternalMember(currentTypeName, step.name, expr);
+          }
           if (fieldType) {
             currentTypeName = fieldType;
             currentType = this.resolveNamedType(fieldType);
+          } else if (propType !== undefined) {
+            propertyChain = true;
+            const shape0 = this.referenceShapeOfType(propType);
+            const shape =
+              shape0 === undefined
+                ? undefined
+                : shape0.chain.length === 0
+                  ? this.aliasExpandedShape(shape0)
+                  : shape0;
+            const chain = shape?.chain ?? [];
+            const kind = chain[0] ?? "none";
+            if (kind === "reference_to" && shape !== undefined) {
+              const rest = chain.slice(1);
+              const baseName = this.aliasBase(shape.base);
+              currentTypeName = baseName;
+              currentType =
+                rest.length > 0
+                  ? this.referenceShapeType({ ...shape, chain: rest })
+                  : this.resolveNamedType(baseName);
+            } else if (kind !== "none" && shape !== undefined) {
+              const baseName = this.aliasBase(shape.base);
+              currentTypeName = baseName;
+              currentType = this.referenceShapeType(shape);
+            } else {
+              currentTypeName = propType.name;
+              currentType = this.resolveNamedType(propType.name);
+            }
           } else {
             // Check if it's a numeric bit access (e.g., var.0)
             if (/^\d+$/.test(step.name)) {
@@ -10610,8 +10645,22 @@ export class TypeChecker {
     }
     // Resolve argument expressions
     for (const arg of expr.arguments) {
+      if (arg.isOutput) {
+        this.refuseStoreIntoPropertyValue(arg.value, scope);
+        this.refuseReadOnlyPropertyStore(arg.value, scope);
+      }
       this.resolveExprType(arg.value, scope);
     }
+    const callParams = this.callParameters(expr, scope);
+    const callBinding =
+      callParams === undefined
+        ? undefined
+        : bindCallArguments(callParams, stripEnEno([...expr.arguments]));
+    this.refusePositionalOutputPropertyStores(
+      callBinding,
+      expr.arguments,
+      scope,
+    );
     const asOperator = this.comparisonAsOperator(expr, scope);
     if (asOperator !== undefined) return asOperator;
     // `EQ(o, o2)`: refused as `o = o2` is, in place of the argument checks
@@ -11022,6 +11071,10 @@ export class TypeChecker {
 
     // Resolve argument expressions
     for (const arg of expr.arguments) {
+      if (arg.isOutput) {
+        this.refuseStoreIntoPropertyValue(arg.value, scope);
+        this.refuseReadOnlyPropertyStore(arg.value, scope);
+      }
       this.resolveExprType(arg.value, scope);
     }
 
@@ -11074,6 +11127,11 @@ export class TypeChecker {
         chainParams === undefined
           ? undefined
           : bindCallArguments(chainParams, stripEnEno([...expr.arguments]));
+      this.refusePositionalOutputPropertyStores(
+        chainBinding,
+        expr.arguments,
+        scope,
+      );
       this.adaptCharArguments(chainInputs, expr.arguments, chainBinding);
       this.validateInterfaceArguments(
         chainInputs,
@@ -11155,6 +11213,11 @@ export class TypeChecker {
       methodParams === undefined
         ? undefined
         : bindCallArguments(methodParams, stripEnEno([...expr.arguments]));
+    this.refusePositionalOutputPropertyStores(
+      methodBinding,
+      expr.arguments,
+      scope,
+    );
     this.adaptCharArguments(
       methodInputs ??
         (objType?.typeKind === "elementary"
@@ -11409,9 +11472,23 @@ export class TypeChecker {
           : undefined;
     }
     if (!base) return undefined;
-    const owner = resolveAccessType(base, object, this.accessLookup);
-    if (owner?.referenceKind === "reference_to" && !owner.referenceChain) {
-      return { name: owner.name, referenceKind: "none" };
+    let owner = resolveAccessType(base, object, this.accessLookup);
+    if (owner !== undefined) {
+      const shape = this.referenceShapeOfType(owner);
+      const expanded =
+        shape === undefined
+          ? undefined
+          : shape.chain.length === 0
+            ? this.aliasExpandedShape(shape)
+            : shape;
+      if (expanded !== undefined && expanded.chain[0] === "reference_to") {
+        const rest = expanded.chain.slice(1);
+        owner = {
+          name: expanded.base,
+          referenceKind: rest[0] ?? "none",
+          ...(rest.length > 1 ? { referenceChain: rest } : {}),
+        };
+      }
     }
     return owner;
   }
@@ -12896,7 +12973,39 @@ export class TypeChecker {
       if (fb?.extends !== undefined) pending.push(fb.extends.toUpperCase());
       for (const b of itf?.extends ?? []) pending.push(b.toUpperCase());
     }
-    return undefined;
+    const symbol = this.symbolTables.lookupFunctionBlock(ownerName);
+    return this.symbolTables.propertyInChain(symbol, propertyName)?.property
+      .type;
+  }
+
+  /** The PROPERTY declaration of an FB, interface or library block (through bases). */
+  private fbPropertyDeclaration(
+    ownerName: string,
+    propertyName: string,
+  ): PropertyDeclaration | undefined {
+    if (!this.ast) return undefined;
+    const prop = propertyName.toUpperCase();
+    const pending = [ownerName.toUpperCase()];
+    const seen = new Set<string>();
+    while (pending.length > 0) {
+      const name = pending.shift()!;
+      if (seen.has(name) || seen.size > 64) continue;
+      seen.add(name);
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name,
+      );
+      const itf = this.ast.interfaces.find(
+        (i) => i.name.toUpperCase() === name,
+      );
+      const found = (fb?.properties ?? itf?.properties ?? []).find(
+        (p) => p.name.toUpperCase() === prop,
+      );
+      if (found) return found;
+      if (fb?.extends !== undefined) pending.push(fb.extends.toUpperCase());
+      for (const b of itf?.extends ?? []) pending.push(b.toUpperCase());
+    }
+    const symbol = this.symbolTables.lookupFunctionBlock(ownerName);
+    return this.symbolTables.propertyInChain(symbol, propertyName)?.property;
   }
 
   /** `accessLookup`, with a PROPERTY of an FB of this compile read as a member of its type. */
@@ -13067,71 +13176,219 @@ export class TypeChecker {
   }
 
   /**
-   * A store into a member of a PROPERTY's value (`pp.x := 1`, `fb.pp.x := 1`):
-   * the getter returns a copy, so the store would be lost. Refused.
+   * A store into a member or element of a PROPERTY's value (`pp.x := 1`,
+   * `fb.pp[0].x := 1`): the getter returns a copy, so the store would be lost.
+   * Refused unless the path goes through a REFERENCE TO target.
    */
-  private refuseStoreIntoPropertyValue(target: Expression, scope: Scope): void {
+  private refuseStoreIntoPropertyValue(
+    target: Expression,
+    scope: Scope,
+    rebinding = false,
+    wholeProperty = false,
+  ): void {
     if (target.kind !== "VariableExpression") return;
-    if (target.subscripts.length > 0 || target.isDereference) return;
     const steps = target.accessChain ?? [
+      ...(target.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: target.subscripts }]
+        : []),
       ...target.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(target.isDereference ? [{ kind: "dereference" as const }] : []),
     ];
-    if (steps.length === 0 || steps.some((st) => st.kind !== "field")) return;
-    const fields = steps.map((st) => (st.kind === "field" ? st.name : ""));
+    if (steps.length === 0) return;
     const fbName = this.currentFBName;
     const root = target.name.toUpperCase();
     const sym = scope.lookup(target.name);
-    let typeName: string | undefined;
-    // A property whose value (no reference, no interface) has the next field as a data member
-    const copiedProperty = (
-      ownerType: string,
-      name: string,
-      next: string | undefined,
-    ): boolean => {
-      const type = this.fbPropertyType(ownerType, name);
-      return (
-        type !== undefined &&
-        next !== undefined &&
-        (type.referenceKind ?? "none") === "none" &&
-        type.arrayDimensions === undefined &&
-        this.lookupMember(type.name, next) !== undefined
-      );
+    const refShape = (type: AccessType): ReferenceShape | undefined => {
+      const shape = this.referenceShapeOfType(type);
+      if (shape === undefined) return undefined;
+      return shape.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
     };
-    let property: string | undefined;
+    const afterReference = (shape: ReferenceShape): AccessType => {
+      const rest = shape.chain.slice(1);
+      return {
+        name: shape.base,
+        referenceKind: rest[0] ?? "none",
+        ...(rest.length > 1 ? { referenceChain: rest } : {}),
+      };
+    };
+    let current: AccessType | undefined;
+    let copyProperty: string | undefined;
+    let inCopy = false;
     if (fbName !== undefined && (root === "THIS" || root === "SUPER")) {
-      typeName = root === "THIS" ? fbName : this.fbExtends(fbName);
+      const owner = root === "THIS" ? fbName : this.fbExtends(fbName);
+      if (owner === undefined) return;
+      current = { name: owner, referenceKind: "none" };
+    } else if (sym?.kind === "variable" || sym?.kind === "constant") {
+      current = (sym.declaration as VarDeclaration | undefined)?.type;
+      if (current === undefined) return;
     } else if (sym === undefined && fbName !== undefined) {
-      if (copiedProperty(fbName, target.name, fields[0])) {
-        property = target.name;
+      const rootProp = this.fbPropertyType(fbName, target.name);
+      if (rootProp !== undefined) {
+        const shape = refShape(rootProp);
+        const kind = shape?.chain[0] ?? "none";
+        if (kind === "none") {
+          if (steps.length === 0) {
+            if (!wholeProperty) return;
+            copyProperty = target.name;
+            inCopy = true;
+          } else {
+            copyProperty = target.name;
+            inCopy = true;
+          }
+          current = rootProp;
+        } else {
+          if (kind === "reference_to") {
+            if (!rebinding || steps.length > 0) inCopy = false;
+            current = shape === undefined ? rootProp : afterReference(shape);
+          } else {
+            current = rootProp;
+          }
+        }
       } else {
-        typeName = this.inheritedMemberType(target.name)?.name;
+        const inherited = this.inheritedMemberType(target.name);
+        if (inherited === undefined) return;
+        const shape = refShape(inherited);
+        const kind = shape?.chain[0] ?? "none";
+        if (kind === "reference_to" || kind === "ref_to") {
+          if (!rebinding || steps.length > 0) inCopy = false;
+          current = shape === undefined ? inherited : afterReference(shape);
+        } else {
+          current = inherited;
+        }
       }
-    } else if (sym?.kind === "variable") {
-      const type = (sym.declaration as VarDeclaration | undefined)?.type;
-      if (type !== undefined && (type.referenceKind ?? "none") === "none") {
-        typeName = type.name;
-      }
+    } else {
+      return;
     }
-    for (let i = 0; i < fields.length - 1; i++) {
-      if (property !== undefined || typeName === undefined) break;
-      const field = fields[i]!;
-      if (copiedProperty(typeName, field, fields[i + 1])) {
-        property = field;
+    for (let index = 0; index < steps.length; index++) {
+      const step = steps[index]!;
+      const last = index === steps.length - 1;
+      if (step.kind === "dereference") {
+        if (current !== undefined) {
+          const shape = refShape(current);
+          if (shape !== undefined && shape.chain.length > 0) {
+            current = afterReference(shape);
+          }
+        }
+        inCopy = false;
+        continue;
+      }
+      if (current === undefined) break;
+      if (step.kind === "subscript") {
+        const element = elementOf(current, this.accessLookup);
+        if (element === undefined) {
+          current = undefined;
+          break;
+        }
+        const shape = refShape(element);
+        const kind = shape?.chain[0] ?? "none";
+        if (kind === "reference_to" || kind === "ref_to") {
+          if (!rebinding || !last) inCopy = false;
+          current = shape === undefined ? element : afterReference(shape);
+        } else {
+          current = element;
+        }
+        continue;
+      }
+      const owner = this.aliasBase(current.name);
+      const prop = this.fbPropertyType(owner, step.name);
+      if (prop !== undefined) {
+        const shape = refShape(prop);
+        const kind = shape?.chain[0] ?? "none";
+        if (kind === "none") {
+          if (!last || wholeProperty) {
+            copyProperty = step.name;
+            inCopy = true;
+          }
+          current = prop;
+        } else if (kind === "reference_to") {
+          if (!rebinding || !last) inCopy = false;
+          current = shape === undefined ? prop : afterReference(shape);
+        } else {
+          current = prop;
+        }
+        continue;
+      }
+      const member: VarDeclaration | undefined =
+        this.lookupMember(owner, step.name) ??
+        this.lookupMember(current.name, step.name);
+      if (member === undefined) {
+        current = undefined;
         break;
       }
-      const member = this.lookupMember(typeName, field);
-      typeName =
-        member !== undefined && (member.type.referenceKind ?? "none") === "none"
-          ? member.type.name
-          : undefined;
+      const memberType: AccessType = member.type;
+      const shape = refShape(memberType);
+      const kind = shape?.chain[0] ?? "none";
+      if (kind === "reference_to" || kind === "ref_to") {
+        if (!rebinding || !last) inCopy = false;
+        current = shape === undefined ? memberType : afterReference(shape);
+      } else {
+        current = memberType;
+      }
     }
-    if (property === undefined) return;
+    if (copyProperty === undefined || !inCopy) return;
     this.addError(
-      `Cannot store into a member of the value of PROPERTY '${property}': its getter returns a copy; assign the whole property instead`,
+      `Cannot store into a member of the value of PROPERTY '${copyProperty}': its getter returns a copy; assign the whole property instead`,
       target.sourceSpan.startLine,
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
+  }
+
+  /** Whether a whole-property target names a PROPERTY without a SET accessor. */
+  private refuseReadOnlyPropertyStore(target: Expression, scope: Scope): void {
+    if (target.kind !== "VariableExpression") return;
+    const steps = target.accessChain ?? [
+      ...(target.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: target.subscripts }]
+        : []),
+      ...target.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(target.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+    if (steps.length !== 1 || steps[0]!.kind !== "field") return;
+    const root = target.name.toUpperCase();
+    let ownerName: string | undefined;
+    if (root === "THIS" || root === "SUPER") {
+      ownerName =
+        root === "THIS"
+          ? this.currentFBName
+          : this.currentFBName !== undefined
+            ? this.fbExtends(this.currentFBName)
+            : undefined;
+    } else {
+      const sym = scope.lookup(target.name);
+      if (sym?.kind !== "variable") return;
+      ownerName = (sym.declaration as VarDeclaration | undefined)?.type.name;
+    }
+    if (ownerName === undefined) return;
+    const prop = this.fbPropertyDeclaration(ownerName, steps[0]!.name);
+    if (prop === undefined || prop.setter !== undefined) return;
+    const ownerUpper = ownerName.toUpperCase();
+    const interfaceDecl = this.ast?.interfaces.find(
+      (i) => i.name.toUpperCase() === ownerUpper,
+    );
+    this.addError(
+      interfaceDecl !== undefined
+        ? `Property '${prop.name}' of INTERFACE '${interfaceDecl.name}' has no SET accessor; it cannot be written through the interface.`
+        : `Property '${prop.name}' of '${ownerUpper}' is read-only (no SET accessor).`,
+      target.sourceSpan.startLine,
+      target.sourceSpan.startCol,
+      target.sourceSpan.file,
+    );
+  }
+
+  /** Refuse a positional output argument into a value property or a read-only property. */
+  private refusePositionalOutputPropertyStores(
+    binding: Map<Argument, CallParameter> | undefined,
+    args: readonly Argument[],
+    scope: Scope,
+  ): void {
+    if (binding === undefined) return;
+    for (const arg of stripEnEno([...args])) {
+      if (arg.isOutput || arg.name !== undefined) continue;
+      if (binding.get(arg)?.output !== true) continue;
+      this.refuseStoreIntoPropertyValue(arg.value, scope);
+      this.refuseReadOnlyPropertyStore(arg.value, scope);
+    }
   }
 
   /**
@@ -15161,7 +15418,42 @@ export class TypeChecker {
         ) {
           continue;
         }
-        const kind = field.type.referenceChain?.[0] ?? field.type.referenceKind;
+        const arrayElement: AccessType | undefined =
+          field.type.arrayDimensions !== undefined &&
+          field.type.elementTypeName !== undefined
+            ? {
+                name: field.type.elementTypeName,
+                referenceKind: field.type.elementReferenceChain?.[0] ?? "none",
+                ...((field.type.elementReferenceChain?.length ?? 0) > 1
+                  ? {
+                      referenceChain: [
+                        ...(field.type.elementReferenceChain ?? []),
+                      ],
+                    }
+                  : {}),
+              }
+            : this.accessLookup.arrayElement(field.type.name);
+        let arrayElementKind: ReferenceKind | undefined =
+          arrayElement?.referenceKind;
+        if (
+          arrayElement !== undefined &&
+          (arrayElementKind === undefined || arrayElementKind === "none")
+        ) {
+          const elementShape = this.referenceShapeOfType(arrayElement);
+          if (elementShape !== undefined) {
+            const expanded =
+              elementShape.chain.length === 0
+                ? this.aliasExpandedShape(elementShape)
+                : elementShape;
+            arrayElementKind = expanded.chain[0];
+          }
+        }
+        const baseKind =
+          field.type.referenceChain?.[0] ?? field.type.referenceKind;
+        const kind =
+          (baseKind === undefined || baseKind === "none"
+            ? arrayElementKind
+            : baseKind) ?? "none";
         const spelled = {
           pointer_to: "POINTER TO",
           ref_to: "REF_TO",
@@ -17989,6 +18281,7 @@ export class TypeChecker {
       }
 
       case "RefAssignStatement": {
+        this.refuseStoreIntoPropertyValue(stmt.target, scope, true);
         this.resolveExprType(stmt.target, scope);
         this.resolveExprType(stmt.source, scope);
         this.warnInterfaceRebind(stmt.source, scope);
@@ -18020,8 +18313,11 @@ export class TypeChecker {
               )
             : base === undefined || !this.hasMemberAccess(stmt.target)
               ? base
-              : (resolveAccessType(base, stmt.target, this.accessLookup) ??
-                base);
+              : (resolveAccessType(
+                  base,
+                  stmt.target,
+                  this.memberOrPropertyLookup,
+                ) ?? base);
           // A variable of a TYPE alias of REF_TO / REFERENCE TO is that reference
           const declared =
             reached !== undefined &&
@@ -19319,7 +19615,11 @@ export class TypeChecker {
             : undefined;
         const type =
           this.hasMemberAccess(operand) && declared !== undefined
-            ? resolveAccessType(declared.type, operand, this.accessLookup)
+            ? resolveAccessType(
+                declared.type,
+                operand,
+                this.memberOrPropertyLookup,
+              )
             : (this.plainValueType(operand, scope) ?? declared?.type);
         const array =
           type === undefined ? undefined : this.declaredArrayName(type);
@@ -21841,6 +22141,9 @@ export class TypeChecker {
       return;
     }
     if (this.hidesGlobalAsOwnProperty(value)) return;
+    const errorsBefore = this.errors.length;
+    this.refuseStoreIntoPropertyValue(value, scope, true, true);
+    if (this.errors.length > errorsBefore) return;
     const constant = this.writeTargetInfo(value, scope);
     if (constant !== undefined) {
       fail(`the constant '${constant.root ? value.name : constant.path}'`);
@@ -21883,7 +22186,7 @@ export class TypeChecker {
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
     const argType = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.accessLookup)
+      ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
     if (!argType) return;
     this.refuseArrayBinding(
@@ -22054,7 +22357,7 @@ export class TypeChecker {
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return;
     const argType = this.hasMemberAccess(value)
-      ? resolveAccessType(declared.type, value, this.accessLookup)
+      ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
     if (argType) this.checkPointerInOut(input, argType, value);
   }
@@ -27359,7 +27662,7 @@ export class TypeChecker {
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
     const type = this.hasMemberAccess(expr)
-      ? resolveAccessType(declared.type, expr, this.accessLookup)
+      ? resolveAccessType(declared.type, expr, this.memberOrPropertyLookup)
       : declared.type;
     const shape = type ? this.referenceShapeOfType(type) : undefined;
     // An element of an array declared here (`a[i]`) has its string length;

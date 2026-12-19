@@ -26,8 +26,26 @@
 
 import type {
   Expression,
+  ReferenceKind,
   StructInitializerExpression,
 } from "../frontend/ast.js";
+
+/** The declared array type shape an initializer is generated from, when known. */
+export interface ArrayInitTypeInfo {
+  name: string;
+  referenceKind?: string;
+  referenceChain?: readonly string[];
+  arrayDimensions?: readonly unknown[];
+  elementTypeName?: string;
+  elementReferenceChain?: readonly ReferenceKind[];
+}
+
+/** Where in a declaration an initializer value sits, for element reference detection. */
+export interface StructInitContext {
+  ownerTypeName?: string;
+  fieldName?: string;
+  declaredType?: ArrayInitTypeInfo;
+}
 
 /**
  * Host-supplied hooks. `codegen.ts` wires these to its full type resolution;
@@ -64,6 +82,18 @@ export interface StructInitEmitter {
     fieldName: string,
     ownerTypeName: string | undefined,
   ): boolean;
+  /** True when an array type's elements are REFERENCE TO (or an alias of one). */
+  arrayElementIsReference?(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): boolean;
+  /** Emit a `REF(x)` element of an ARRAY OF REFERENCE TO; undefined leaves emitValue. */
+  emitArrayReference?(
+    value: Expression,
+    elementCppType: string | undefined,
+  ): string | undefined;
 }
 
 /**
@@ -81,6 +111,7 @@ export function generateInitializerValue(
   stTypeName: string | undefined,
   emitter: StructInitEmitter,
   depth = 0,
+  context?: StructInitContext,
 ): string {
   // A folded array/struct constant (`:= CONST_ARRAY`) arrives parenthesized.
   if (
@@ -95,6 +126,7 @@ export function generateInitializerValue(
       stTypeName,
       emitter,
       depth,
+      context,
     );
   }
   if (value.kind === "StructInitializerExpression") {
@@ -104,6 +136,7 @@ export function generateInitializerValue(
       stTypeName,
       emitter,
       depth,
+      context,
     );
   }
 
@@ -129,15 +162,28 @@ export function generateInitializerValue(
     const elementCppType = rows
       ? cppTypeExpr
       : (leafCppType ?? arrayElementCppType(cppTypeExpr));
-    const elements = value.elements.map((element) =>
-      generateInitializerValue(
+    const referenceElement =
+      !rows &&
+      emitter.arrayElementIsReference?.(
+        stTypeName,
+        context?.ownerTypeName,
+        context?.fieldName,
+        context?.declaredType,
+      ) === true;
+    const elements = value.elements.map((element) => {
+      if (referenceElement) {
+        const bound = emitter.emitArrayReference?.(element, elementCppType);
+        if (bound !== undefined) return bound;
+      }
+      return generateInitializerValue(
         element,
         elementCppType,
         elementStType,
         emitter,
         depth,
-      ),
-    );
+        context,
+      );
+    });
     // One value for every element (an ARRAY of a type with a default)
     if (value.fill === true && elements.length === 1) {
       const one = elements[0]!;
@@ -151,6 +197,7 @@ export function generateInitializerValue(
         elementStType,
         emitter,
         depth,
+        context,
       );
       return headInitializerCpp(elementCppType, rest, elements);
     }
@@ -242,6 +289,7 @@ function generateStructInitializer(
   stTypeName: string | undefined,
   emitter: StructInitEmitter,
   depth: number,
+  _context?: StructInitContext,
 ): string {
   if (
     cppTypeExpr === undefined ||
@@ -282,6 +330,10 @@ function generateStructInitializer(
       memberStType,
       emitter,
       depth + 1,
+      {
+        ...(stTypeName !== undefined ? { ownerTypeName: stTypeName } : {}),
+        fieldName: element.name,
+      },
     );
     return `${member} = ${rhs};`;
   });

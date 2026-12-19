@@ -177,6 +177,15 @@ inline R iec_shared_ref(T& target, GlobalVar<V>& global) {
     return ref;
 }
 
+/** An array initializer element `REF(x)` bound to the reference type `ref_bind` gives for `target`. */
+template <typename T, typename V>
+inline auto iec_shared_ref_bind(T& target, GlobalVar<V>& global)
+    -> decltype(ref_bind(target)) {
+    auto ref = ref_bind(target);
+    iec_bind_shared(ref, static_cast<typename decltype(ref)::target_type&>(target), global);
+    return ref;
+}
+
 }  // namespace strucpp
 
 #endif  // STRUCPP_IEC_GLOBAL_HPP
