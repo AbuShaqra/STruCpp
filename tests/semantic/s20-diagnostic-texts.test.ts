@@ -38,13 +38,13 @@ END_PROGRAM`),
   });
 
   it("names the enumeration rule", () => {
-    expect(
-      errors(`TYPE E : (A, B); END_TYPE
+    const source = `TYPE E : (A, B); END_TYPE
 PROGRAM P
 VAR e : E; i : INT; x : BOOL; END_VAR
 x := e = i;
-END_PROGRAM`),
-    ).toEqual([
+END_PROGRAM`;
+    expect(errors(source)).toEqual([]);
+    expect(errors(source, true)).toEqual([
       "Cannot compare E with INT; an enumeration compares only with a value of its own enumeration",
     ]);
   });

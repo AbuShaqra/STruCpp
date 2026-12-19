@@ -6038,8 +6038,20 @@ export class TypeChecker {
     }
     if (expr.operator === "**")
       this.checkPowerOperands(expr, leftType, rightType);
-    // The result of arithmetic on an enumeration has no type to check further.
-    if (this.checkEnumOperands(expr, leftType, rightType)) return undefined;
+    // TwinCAT/CODESYS relax enumeration arithmetic and comparisons with
+    // integers; under iec-3 and --strict the enumeration refuses them.
+    let enumResult: IECType | undefined;
+    const relaxedEnum = this.relaxedEnumBinary(expr, leftType, rightType);
+    if (relaxedEnum !== undefined) {
+      leftType = relaxedEnum.left;
+      rightType = relaxedEnum.right;
+      enumResult = relaxedEnum.resultEnum;
+      if (COMPARISON_OPS.has(expr.operator)) {
+        this.checkMixedSignComparison(expr);
+      }
+    } else if (this.checkEnumOperands(expr, leftType, rightType)) {
+      return undefined;
+    }
     if (expr.operator === "MOD") {
       this.refuseRealMod(expr, leftType, rightType, scope);
       // MOD's operands are integers: a `**` there is an exact integer power
@@ -6194,6 +6206,13 @@ export class TypeChecker {
       type = leftType;
     }
 
+    if (enumResult !== undefined) {
+      expr.enumResultCast = typeNameUtil(enumResult).toUpperCase();
+      const baseName = this.enumBaseName(enumResult);
+      if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
+      expr.resolvedType = enumResult;
+      return enumResult;
+    }
     if (type) expr.resolvedType = type;
     return type;
   }
@@ -9070,6 +9089,114 @@ export class TypeChecker {
     return have ? result : undefined;
   }
 
+  /** The declared or implicit base integer type name of an enumeration. */
+  private enumBaseName(type: IECType): string | undefined {
+    const upper = typeNameUtil(type).toUpperCase();
+    const def =
+      this.ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+      this.symbolTables.lookupType(upper)?.declaration?.definition;
+    if (def?.kind !== "EnumDefinition") return undefined;
+    return def.baseType?.name ?? implicitEnumBaseName(def.members);
+  }
+
+  /** The elementary base type of an enumeration, when it is a known integer. */
+  private enumBaseElementary(type: IECType): ElementaryType | undefined {
+    const base = this.enumBaseName(type);
+    if (base === undefined) return undefined;
+    const canonical = canonicalElementaryName(this.elementaryAliasName(base));
+    return ELEMENTARY_TYPES[canonical];
+  }
+
+  /** The expression carrying an enumeration arithmetic result, through parentheses. */
+  private enumArithmeticResult(expr: Expression): Expression | undefined {
+    let current = expr;
+    while (current.kind === "ParenthesizedExpression") {
+      current = current.expression;
+    }
+    return current.enumResultCast !== undefined ? current : undefined;
+  }
+
+  /** Cast an enum operand to its base integer type in generated C++. */
+  private castEnumOperand(
+    expr: Expression,
+    type: IECType,
+  ): ElementaryType | undefined {
+    const baseName = this.enumBaseName(type);
+    const base = this.enumBaseElementary(type);
+    if (baseName === undefined || base === undefined) return undefined;
+    expr.enumBaseCast = baseName.toUpperCase();
+    expr.enumBaseFrom = typeNameUtil(type).toUpperCase();
+    return base;
+  }
+
+  /**
+   * TwinCAT/CODESYS: arithmetic on an enum and comparison with an integer are
+   * checked in the enum's base integer type (refused under iec-3/--strict).
+   */
+  private relaxedEnumBinary(
+    expr: BinaryExpression,
+    leftType: IECType,
+    rightType: IECType,
+  ): { left: IECType; right: IECType; resultEnum?: IECType } | undefined {
+    if (this.strict || this.inOutErrors) return undefined;
+    const leftEnum = leftType.typeKind === "enum";
+    const rightEnum = rightType.typeKind === "enum";
+    if (!leftEnum && !rightEnum) return undefined;
+    const op = expr.operator;
+    const arithmetic = ["+", "-", "*", "/", "MOD", "**"].includes(op);
+    const comparison = COMPARISON_OPS.has(op);
+    if (!arithmetic && !comparison) return undefined;
+    const numeric = (t: IECType): boolean =>
+      this.isIntegerType(t) || this.isBitStringTarget(t);
+    if (comparison) {
+      // Two enumerations keep their existing same/different enum rules.
+      if (leftEnum && rightEnum) return undefined;
+      const other = leftEnum ? rightType : leftType;
+      if (!numeric(other)) return undefined;
+    } else {
+      if (
+        leftEnum &&
+        rightEnum &&
+        typeNameUtil(leftType).toUpperCase() !==
+          typeNameUtil(rightType).toUpperCase()
+      ) {
+        return undefined;
+      }
+      if (!leftEnum && !numeric(leftType)) return undefined;
+      if (!rightEnum && !numeric(rightType)) return undefined;
+    }
+    const left = leftEnum
+      ? this.castEnumOperand(expr.left, leftType)
+      : leftType;
+    if (leftEnum && left === undefined) return undefined;
+    const right = rightEnum
+      ? this.castEnumOperand(expr.right, rightType)
+      : rightType;
+    if (rightEnum && right === undefined) return undefined;
+    let resultEnum: IECType | undefined;
+    if (arithmetic) {
+      const enumTypes = [
+        ...(leftEnum ? [leftType] : []),
+        ...(rightEnum ? [rightType] : []),
+      ];
+      const sameEnum =
+        enumTypes.length > 0 &&
+        enumTypes.every(
+          (t) =>
+            typeNameUtil(t).toUpperCase() ===
+            typeNameUtil(enumTypes[0]!).toUpperCase(),
+        );
+      if (sameEnum) {
+        resultEnum = enumTypes[0];
+      }
+    }
+    return {
+      left: left ?? leftType,
+      right: right ?? rightType,
+      ...(resultEnum !== undefined ? { resultEnum } : {}),
+    };
+  }
+
   /**
    * An enumeration is not a number: it has no arithmetic or logic, and it
    * compares only with its own enumeration. A named type that may alias the
@@ -9656,7 +9783,7 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     this.settleValueBesideNonElementaryGlobal(expr.operand, scope);
-    const operandType = this.resolveExprType(expr.operand, scope);
+    let operandType = this.resolveExprType(expr.operand, scope);
     // `-r`, `NOT r`, `-p`: no operator on a REF_TO or a POINTER TO itself
     if (this.refuseReferenceArithmetic(expr, scope)) return undefined;
     if (this.refuseArrayOperand(expr.operator, [expr.operand], scope)) {
@@ -9667,14 +9794,28 @@ export class TypeChecker {
       return undefined;
     }
 
+    let enumUnaryResult: IECType | undefined;
     if (operandType.typeKind === "enum" && expr.operator !== "+") {
-      this.addError(
-        enumOperatorMessage(expr.operator, operandType),
-        expr.sourceSpan.startLine,
-        expr.sourceSpan.startCol,
-        expr.sourceSpan.file,
-      );
-      return undefined;
+      const relaxed =
+        !this.strict &&
+        !this.inOutErrors &&
+        (expr.operator === "NOT" || expr.operator === "-");
+      const originalEnum = operandType;
+      const base = relaxed
+        ? this.castEnumOperand(expr.operand, operandType)
+        : undefined;
+      if (base !== undefined) {
+        operandType = base;
+        enumUnaryResult = originalEnum;
+      } else {
+        this.addError(
+          enumOperatorMessage(expr.operator, operandType),
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+        return undefined;
+      }
     }
 
     if (expr.operator === "-") this.refuseNegatedTimeConstant(expr, scope);
@@ -9705,6 +9846,13 @@ export class TypeChecker {
       type = operandType;
     }
 
+    if (enumUnaryResult !== undefined) {
+      expr.enumResultCast = typeNameUtil(enumUnaryResult).toUpperCase();
+      const baseName = this.enumBaseName(enumUnaryResult);
+      if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
+      expr.resolvedType = enumUnaryResult;
+      return enumUnaryResult;
+    }
     if (type) expr.resolvedType = type;
     return type;
   }
@@ -19045,8 +19193,21 @@ export class TypeChecker {
     target: string,
     keep = false,
   ): void {
-    const integer = (e: Expression): boolean =>
-      e.resolvedType !== undefined && this.isIntegerType(e.resolvedType);
+    const arithmeticType = (e: Expression): IECType | undefined => {
+      const enumBase = e.enumResultBase ?? e.enumBaseCast;
+      if (enumBase !== undefined) {
+        return ELEMENTARY_TYPES[
+          canonicalElementaryName(this.elementaryAliasName(enumBase))
+        ];
+      }
+      return e.resolvedType;
+    };
+    const integer = (e: Expression): boolean => {
+      const t = arithmeticType(e);
+      return (
+        t !== undefined && (this.isIntegerType(t) || this.isBitStringTarget(t))
+      );
+    };
     const stack: Expression[] = [root];
     while (stack.length > 0) {
       const value = stack.pop()!;
@@ -19063,11 +19224,11 @@ export class TypeChecker {
             integer(value.right) &&
             !(keep && value.integerPower !== undefined)
           ) {
+            const valueArithmetic = arithmeticType(value);
+            if (valueArithmetic === undefined) continue;
             value.integerPower = this.powerComputeType(
               target,
-              this.aliasBase(
-                (value.resolvedType as ElementaryType).name,
-              ).toUpperCase(),
+              this.aliasBase(typeNameUtil(valueArithmetic)).toUpperCase(),
             );
             this.reportZeroToNegativePower(value);
             stack.push(value.left);
@@ -20780,6 +20941,11 @@ export class TypeChecker {
         value,
         this.aliasBase((targetType as ElementaryType).name).toUpperCase(),
       );
+    } else if (targetType?.typeKind === "enum") {
+      const base = this.enumBaseElementary(targetType);
+      if (base !== undefined) {
+        this.markIntegerPowers(value, base.name.toUpperCase());
+      }
     }
     if (this.isRealTarget(targetType)) this.markRealPowers(value);
     const targetInterface = this.interfaceTypeOf(targetType);
@@ -20885,6 +21051,17 @@ export class TypeChecker {
           )
       ) {
         value.enumBaseCast = base.toUpperCase();
+        value.enumBaseFrom = upper;
+        return;
+      }
+      if (
+        base !== undefined &&
+        this.enumArithmeticResult(value) !== undefined &&
+        (this.isIntegerType(targetType) || this.isBitStringTarget(targetType))
+      ) {
+        value.enumBaseCast = canonicalElementaryName(
+          this.elementaryAliasName(typeNameUtil(targetType)),
+        );
         value.enumBaseFrom = upper;
         return;
       }
@@ -21808,6 +21985,16 @@ export class TypeChecker {
         paramEnum &&
         typeNameUtil(valueType).toUpperCase() ===
           typeNameUtil(paramType).toUpperCase()
+      ) {
+        return;
+      }
+      if (
+        argEnum &&
+        !paramEnum &&
+        !this.strict &&
+        !this.inOutErrors &&
+        this.enumArithmeticResult(arg.value) !== undefined &&
+        (this.isIntegerType(paramType) || this.isBitStringTarget(paramType))
       ) {
         return;
       }
@@ -29640,9 +29827,21 @@ export class TypeChecker {
   ): { unsigned: string; signed: string; at: Expression } | undefined {
     const nameOf = (e: Expression): string | undefined => {
       const t = e.resolvedType;
-      return t?.typeKind === "elementary"
-        ? this.aliasBase(typeNameUtil(t)).toUpperCase()
-        : undefined;
+      if (t?.typeKind === "elementary") {
+        return this.aliasBase(typeNameUtil(t)).toUpperCase();
+      }
+      if (t?.typeKind === "enum") {
+        const result = this.enumArithmeticResult(e);
+        const base =
+          e.enumResultBase ??
+          e.enumBaseCast ??
+          result?.enumResultBase ??
+          result?.enumBaseCast;
+        return base === undefined
+          ? undefined
+          : this.aliasBase(base).toUpperCase();
+      }
+      return undefined;
     };
     const constant = (e: Expression): boolean => {
       const inner = unparenthesized(e);
@@ -32711,6 +32910,22 @@ export class TypeChecker {
     if (base === "CHAR" || base === "WCHAR") return;
     if (this.isAddressArgument(value, scope)) return;
     const valueType = value.resolvedType;
+    if (valueType?.typeKind === "enum") {
+      if (
+        !this.strict &&
+        !this.inOutErrors &&
+        this.enumArithmeticResult(value) !== undefined &&
+        (this.isIntegerType(target) || this.isBitStringTarget(target))
+      ) {
+        this.validateAssignment(
+          target,
+          valueType,
+          { ...ARGUMENT_TARGET, sourceSpan: value.sourceSpan },
+          value,
+        );
+      }
+      return;
+    }
     if (valueType?.typeKind !== "elementary") return;
     // An alias-typed value is checked as its base, as in an assignment.
     const valueBase = canonicalElementaryName(

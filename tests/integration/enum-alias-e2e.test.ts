@@ -86,7 +86,10 @@ describe("an alias of an enumeration", () => {
     expect(errorsFor("i := a;", { dialect: "iec-3" })).toContain(
       "Cannot assign E2 to INT",
     );
-    expect(errorsFor("i := a + 1;")).toHaveLength(1);
+    expect(errorsFor("i := a + 1;")).toEqual([]);
+    expect(errorsFor("i := a + 1;", { dialect: "iec-3" })).toContain(
+      "Operator '+' cannot be applied to the enumeration E2; convert it first, for example with TO_INT",
+    );
   });
 });
 
