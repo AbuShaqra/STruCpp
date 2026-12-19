@@ -12228,6 +12228,9 @@ export class CodeGenerator {
           : code;
       code = `static_cast<${base}>(${inner})`;
     }
+    if (expr.enumTargetCast !== undefined) {
+      code = `static_cast<${expr.enumTargetCast}>(${code})`;
+    }
     if (expr.selectedAddress === true) {
       return `strucpp::selected_address(${code})`;
     }

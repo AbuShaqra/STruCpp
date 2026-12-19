@@ -1062,10 +1062,36 @@ export class TypeCodeGenerator {
     return typeName;
   }
 
+  /** Casts the type checker attached to an expression (enumeration conversions). */
+  private enumCastsToCpp(expr: Expression, code: string): string {
+    if (expr.enumResultCast !== undefined) {
+      if (expr.enumResultBase !== undefined) {
+        code = `static_cast<${this.mapTypeToCpp(expr.enumResultBase)}>(${code})`;
+      }
+      code = `static_cast<${expr.enumResultCast}>(${code})`;
+    }
+    if (expr.enumBaseCast !== undefined) {
+      const base = this.mapTypeToCpp(expr.enumBaseCast);
+      const inner =
+        expr.enumBaseFrom !== undefined
+          ? `static_cast<${expr.enumBaseFrom}>(${code})`
+          : code;
+      code = `static_cast<${base}>(${inner})`;
+    }
+    if (expr.enumTargetCast !== undefined) {
+      code = `static_cast<${expr.enumTargetCast}>(${code})`;
+    }
+    return code;
+  }
+
   /**
    * Convert an AST expression to C++ code
    */
   private expressionToCpp(expr: Expression): string {
+    return this.enumCastsToCpp(expr, this.expressionToCppRaw(expr));
+  }
+
+  private expressionToCppRaw(expr: Expression): string {
     switch (expr.kind) {
       case "LiteralExpression":
         return this.literalToCpp(expr);

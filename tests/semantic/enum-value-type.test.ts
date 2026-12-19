@@ -47,21 +47,40 @@ describe("an enumeration value is not an integer", () => {
 
   it.each([
     ["dd := EV#Y;", "Cannot assign EV to DINT"],
-    ["r := E2#B;", "Cannot assign E2 to REAL"],
     ["w := E2#B;", "Cannot assign E2 to WORD"],
+  ])(
+    "takes %s into another integer or bit string only in the default flavour",
+    (body, message) => {
+      expect(errorsFor(body)).toEqual([]);
+      expect(errorsFor(body, "iec-3")).toEqual([message]);
+    },
+  );
+
+  it.each([
+    ["r := E2#B;", "Cannot assign E2 to REAL"],
     ["bb := E2#B;", "Cannot assign E2 to BOOL"],
     ["str := E2#B;", "Cannot assign E2 to STRING"],
-  ])("refuses %s into a type that is not its base", (body, message) => {
-    expect(errorsFor(body)).toEqual([message]);
-    expect(errorsFor(body, "iec-3")).toEqual([message]);
-  });
+  ])(
+    "refuses %s into a type that is not an integer or bit string",
+    (body, message) => {
+      expect(errorsFor(body)).toEqual([message]);
+      expect(errorsFor(body, "iec-3")).toEqual([message]);
+    },
+  );
 
-  it("refuses a value of another enumeration", () => {
-    expect(errorsFor("en := E3#C;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("en := C;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("en := E3.C;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("s.e := E3#C;")).toEqual(["Cannot assign E3 to E2"]);
-    expect(errorsFor("ae[0] := E3#C;")).toEqual(["Cannot assign E3 to E2"]);
+  it("takes a value of another enumeration only in the default flavour", () => {
+    for (const body of [
+      "en := E3#C;",
+      "en := C;",
+      "en := E3.C;",
+      "s.e := E3#C;",
+      "ae[0] := E3#C;",
+    ]) {
+      expect(errorsFor(body), body).toEqual([]);
+      expect(errorsFor(body, "iec-3"), body).toEqual([
+        "Cannot assign E3 to E2",
+      ]);
+    }
   });
 
   it.each([
@@ -123,8 +142,9 @@ describe("an enumeration value is not an integer", () => {
       "bb := E2#A = E3#C;",
       "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
     ],
-  ])("still refuses the comparison %s", (body, message) => {
-    expect(errorsFor(body)).toEqual([message]);
+  ])("allows the comparison %s only outside iec-3", (body, message) => {
+    expect(errorsFor(body)).toEqual([]);
+    expect(errorsFor(body, "iec-3")).toEqual([message]);
   });
 
   it("allows an enum/integer condition only outside iec-3", () => {

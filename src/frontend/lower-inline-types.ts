@@ -28,6 +28,7 @@ import type {
   CompilationUnit,
   Expression,
   FunctionCallExpression,
+  MethodCallExpression,
   TestFile,
   TypeDeclaration,
   TypeReference,
@@ -36,7 +37,10 @@ import type {
   VariableExpression,
 } from "./ast.js";
 import type { CompileError } from "../types.js";
-import { resolveFieldDeclaration } from "../semantic/type-utils.js";
+import {
+  resolveArrayElementType,
+  resolveFieldDeclaration,
+} from "../semantic/type-utils.js";
 
 /** Inline enumerations visible in one body, by uppercase member name. */
 type LocalEnumMembers = Map<string, TypeDeclaration[]>;
@@ -48,6 +52,8 @@ interface QualifyContext {
   /** Uppercase member name to the global enumerations that declare it. */
   globalMembers: Map<string, string[]>;
   errors: CompileError[];
+  /** Bare values a declared enumeration target already settles. */
+  resolved?: WeakSet<VariableExpression>;
 }
 
 function lowerDeclaration(
@@ -210,7 +216,7 @@ function qualifyExpression(
   expr: VariableExpression,
   ctx: QualifyContext,
 ): void {
-  if (!isBare(expr)) return;
+  if (!isBare(expr) || ctx.resolved?.has(expr) === true) return;
   const upper = expr.name.toUpperCase();
   const owners = ctx.local.get(upper);
   if (owners === undefined || ctx.variables.has(upper)) return;
@@ -250,29 +256,134 @@ interface TargetContext {
   fbName?: string;
   /** Inline enumerations by uppercase type name. */
   inlineEnums: Map<string, TypeDeclaration>;
+  /** Bare values a declared enumeration target already settles. */
+  resolved?: WeakSet<VariableExpression>;
+  /** The function or method whose result name a target may be. */
+  result?: { name: string; type: TypeReference };
 }
 
-/** The declared type of a variable or member access (`x`, `m.cmd`). */
+/** Whether `typeName` (through aliases) is a declared enumeration with `member`. */
+function declaredEnumHasMember(
+  typeName: string,
+  member: string,
+  unit: CompilationUnit,
+): boolean {
+  const seen = new Set<string>();
+  let current = typeName.toUpperCase();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const type = unit.types.find((t) => t.name.toUpperCase() === current);
+    if (type === undefined) return false;
+    if (type.definition.kind === "EnumDefinition") {
+      return type.definition.members.some(
+        (m) => m.name.toUpperCase() === member,
+      );
+    }
+    const def = type.definition;
+    if (
+      def.kind !== "TypeReference" ||
+      def.arrayDimensions !== undefined ||
+      (def.referenceKind ?? "none") !== "none"
+    ) {
+      return false;
+    }
+    current = def.name.toUpperCase();
+  }
+  return false;
+}
+
+interface InputDecl {
+  name: string;
+  type: TypeReference;
+}
+
+function typeRef(
+  name: string,
+  sourceSpan: TypeReference["sourceSpan"],
+): TypeReference {
+  return {
+    kind: "TypeReference",
+    name,
+    isReference: false,
+    referenceKind: "none",
+    sourceSpan,
+  };
+}
+
+/** The type a pointer or reference `type` points at, through aliases. */
+function dereferenceType(
+  type: TypeReference,
+  unit: CompilationUnit,
+): TypeReference | undefined {
+  if (type.referenceKind === "pointer_to" || type.referenceKind === "ref_to") {
+    return typeRef(type.name, type.sourceSpan);
+  }
+  const seen = new Set<string>();
+  let current = type.name.toUpperCase();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const declaration = unit.types.find(
+      (t) => t.name.toUpperCase() === current,
+    );
+    if (declaration?.definition.kind !== "TypeReference") return undefined;
+    const def = declaration.definition;
+    if (def.referenceKind === "pointer_to" || def.referenceKind === "ref_to") {
+      return typeRef(def.name, type.sourceSpan);
+    }
+    if (
+      (def.referenceKind ?? "none") !== "none" ||
+      def.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    current = def.name.toUpperCase();
+  }
+  return undefined;
+}
+
+/** The declared type of a variable or member access (`x`, `m.cmd`, `a[0]`). */
 function typeOfAccess(
   expr: Expression | undefined,
   ctx: TargetContext,
 ): TypeReference | undefined {
   if (expr?.kind !== "VariableExpression") return undefined;
-  if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
-  const steps = expr.accessChain ?? [];
-  if (steps.some((step) => step.kind !== "field")) return undefined;
-  const fields =
-    expr.accessChain !== undefined
-      ? steps.map((step) => (step.kind === "field" ? step.name : ""))
-      : expr.fieldAccess;
-  let type =
-    ctx.varTypes.get(expr.name.toUpperCase()) ??
-    (ctx.fbName !== undefined
-      ? resolveFieldDeclaration(ctx.fbName, expr.name, ctx.unit)?.type
-      : undefined);
-  for (const field of fields) {
+  const root = expr.name.toUpperCase();
+  let type: TypeReference | undefined;
+  if (root === "THIS" || root === "SUPER") {
+    type =
+      ctx.fbName !== undefined
+        ? typeRef(ctx.fbName, expr.sourceSpan)
+        : undefined;
+  } else {
+    type =
+      ctx.varTypes.get(root) ??
+      (ctx.result !== undefined && root === ctx.result.name.toUpperCase()
+        ? ctx.result.type
+        : undefined) ??
+      (ctx.fbName !== undefined
+        ? resolveFieldDeclaration(ctx.fbName, expr.name, ctx.unit)?.type
+        : undefined);
+  }
+  const steps = expr.accessChain ?? [
+    ...(expr.subscripts.length > 0
+      ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+      : []),
+    ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+  ];
+  for (const step of steps) {
     if (type === undefined) return undefined;
-    type = resolveFieldDeclaration(type.name, field, ctx.unit)?.type;
+    if (step.kind === "field") {
+      type = resolveFieldDeclaration(type.name, step.name, ctx.unit)?.type;
+    } else if (step.kind === "subscript") {
+      const element = resolveArrayElementType(type.name, ctx.unit);
+      if (element === undefined) return undefined;
+      type = typeRef(element, type.sourceSpan);
+    } else if (step.kind === "dereference") {
+      type = dereferenceType(type, ctx.unit);
+    } else {
+      return undefined;
+    }
   }
   return type;
 }
@@ -283,51 +394,193 @@ function qualifyAs(
   type: TypeReference | undefined,
   ctx: TargetContext,
 ): void {
-  if (value?.kind !== "VariableExpression" || type === undefined) return;
+  if (value === undefined || type === undefined) return;
+  if (value.kind === "ParenthesizedExpression") {
+    qualifyAs(value.expression, type, ctx);
+    return;
+  }
+  if (value.kind === "ArrayLiteralExpression") {
+    const element = resolveArrayElementType(type.name, ctx.unit);
+    if (element === undefined) return;
+    const elementType = typeRef(element, type.sourceSpan);
+    for (const item of value.elements) qualifyAs(item, elementType, ctx);
+    if (value.fillRest !== undefined) {
+      qualifyAs(value.fillRest, elementType, ctx);
+    }
+    return;
+  }
+  if (value.kind === "StructInitializerExpression") {
+    for (const element of value.elements) {
+      const field = resolveFieldDeclaration(type.name, element.name, ctx.unit);
+      if (field !== undefined) qualifyAs(element.value, field.type, ctx);
+    }
+    return;
+  }
+  if (value.kind !== "VariableExpression") return;
   if (!isBare(value)) return;
-  const enumType = ctx.inlineEnums.get(type.name.toUpperCase());
-  if (enumType === undefined) return;
   const upper = value.name.toUpperCase();
   if (ctx.varTypes.has(upper)) return;
-  if (!enumMembers(enumType).some((m) => m.toUpperCase() === upper)) return;
-  qualify(value, enumType);
+  const enumType = ctx.inlineEnums.get(type.name.toUpperCase());
+  if (enumType !== undefined) {
+    if (!enumMembers(enumType).some((m) => m.toUpperCase() === upper)) return;
+    qualify(value, enumType);
+    return;
+  }
+  if (
+    ctx.resolved !== undefined &&
+    declaredEnumHasMember(type.name, upper, ctx.unit)
+  ) {
+    ctx.resolved.add(value);
+  }
 }
 
-/** The declared type of the input an argument is passed to. */
-function callInputType(
+function inputDeclarations(blocks: readonly VarBlock[]): InputDecl[] {
+  return blocks
+    .filter((b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT")
+    .flatMap((b) => b.declarations)
+    .flatMap((d) => d.names.map((name) => ({ name, type: d.type })));
+}
+
+/** Resolve a TYPE alias chain to the type it names (upper case). */
+function resolveAlias(typeName: string, unit: CompilationUnit): string {
+  const seen = new Set<string>();
+  let current = typeName.toUpperCase();
+  while (!seen.has(current)) {
+    seen.add(current);
+    const declaration = unit.types.find(
+      (t) => t.name.toUpperCase() === current,
+    );
+    if (
+      declaration?.definition.kind !== "TypeReference" ||
+      declaration.definition.arrayDimensions !== undefined ||
+      (declaration.definition.referenceKind ?? "none") !== "none"
+    ) {
+      return current;
+    }
+    current = declaration.definition.name.toUpperCase();
+  }
+  return current;
+}
+
+/** A function block's inputs and in-outs, base inputs first. */
+function fbInputs(typeName: string, unit: CompilationUnit): InputDecl[] {
+  const chain: InputDecl[][] = [];
+  const seen = new Set<string>();
+  let current = resolveAlias(typeName, unit);
+  while (!seen.has(current)) {
+    seen.add(current);
+    const fb = unit.functionBlocks.find(
+      (f) => f.name.toUpperCase() === current,
+    );
+    if (fb === undefined) break;
+    chain.unshift(inputDeclarations(fb.varBlocks));
+    if (fb.extends === undefined) break;
+    current = resolveAlias(fb.extends, unit);
+  }
+  return chain.flat();
+}
+
+function methodInputs(
+  typeName: string,
+  methodName: string,
+  unit: CompilationUnit,
+): InputDecl[] {
+  const wanted = methodName.toUpperCase();
+  const seen = new Set<string>();
+  let current = resolveAlias(typeName, unit);
+  while (!seen.has(current)) {
+    seen.add(current);
+    const fb = unit.functionBlocks.find(
+      (f) => f.name.toUpperCase() === current,
+    );
+    if (fb !== undefined) {
+      const method = fb.methods.find((m) => m.name.toUpperCase() === wanted);
+      if (method !== undefined) return inputDeclarations(method.varBlocks);
+      if (fb.extends === undefined) break;
+      current = resolveAlias(fb.extends, unit);
+      continue;
+    }
+    const iface = unit.interfaces.find((i) => i.name.toUpperCase() === current);
+    if (iface !== undefined) {
+      const method = iface.methods.find((m) => m.name.toUpperCase() === wanted);
+      if (method !== undefined) return inputDeclarations(method.varBlocks);
+    }
+    break;
+  }
+  return [];
+}
+
+/** Match arguments to inputs: named by name, positional into unclaimed slots. */
+function bindInputs(
+  inputs: readonly InputDecl[],
+  args: readonly { name?: string }[],
+): Array<InputDecl | undefined> {
+  const claimed = new Set(
+    args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
+  );
+  const free = inputs.filter((i) => !claimed.has(i.name.toUpperCase()));
+  let next = 0;
+  return args.map((arg) => {
+    if (arg.name !== undefined) {
+      const name = arg.name.toUpperCase();
+      return inputs.find((i) => i.name.toUpperCase() === name);
+    }
+    return free[next++];
+  });
+}
+
+function functionCallInputs(
   call: FunctionCallExpression,
-  argName: string | undefined,
-  position: number,
   ctx: TargetContext,
-): TypeReference | undefined {
+): InputDecl[] {
   const upper = call.functionName.toUpperCase();
   const fn = ctx.unit.functions.find((f) => f.name.toUpperCase() === upper);
-  if (fn) {
-    const inputs = fn.varBlocks
-      .filter(
-        (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
-      )
-      .flatMap((b) => b.declarations)
-      .flatMap((d) => d.names.map((name) => ({ name, type: d.type })));
-    const input =
-      argName === undefined
-        ? inputs[position]
-        : inputs.find((i) => i.name.toUpperCase() === argName.toUpperCase());
-    return input?.type;
+  if (fn !== undefined) return inputDeclarations(fn.varBlocks);
+  const dot = call.functionName.lastIndexOf(".");
+  if (dot > 0) {
+    const parts = call.functionName.split(".");
+    const objectName = parts[0]!;
+    const fields = parts.slice(1, -1);
+    const objectType = typeOfAccess(
+      {
+        kind: "VariableExpression",
+        sourceSpan: call.sourceSpan,
+        name: objectName,
+        subscripts: [],
+        fieldAccess: fields,
+        isDereference: false,
+        ...(fields.length > 0
+          ? {
+              accessChain: fields.map((name) => ({
+                kind: "field" as const,
+                name,
+              })),
+            }
+          : {}),
+      },
+      ctx,
+    );
+    if (objectType !== undefined) {
+      return methodInputs(objectType.name, parts[parts.length - 1]!, ctx.unit);
+    }
   }
-  const instanceType = typeOfAccess(
-    {
-      kind: "VariableExpression",
-      sourceSpan: call.sourceSpan,
-      name: call.functionName,
-      subscripts: [],
-      fieldAccess: [],
-      isDereference: false,
-    },
-    ctx,
-  );
-  if (instanceType === undefined || argName === undefined) return undefined;
-  return resolveFieldDeclaration(instanceType.name, argName, ctx.unit)?.type;
+  const instanceType =
+    call.instance !== undefined
+      ? typeOfAccess(call.instance, ctx)
+      : typeOfAccess(
+          {
+            kind: "VariableExpression",
+            sourceSpan: call.sourceSpan,
+            name: call.functionName,
+            subscripts: [],
+            fieldAccess: [],
+            isDereference: false,
+          },
+          ctx,
+        );
+  return instanceType === undefined
+    ? []
+    : fbInputs(instanceType.name, ctx.unit);
 }
 
 /**
@@ -359,10 +612,30 @@ function qualifyByTarget(node: unknown, ctx: TargetContext): void {
     }
     case "FunctionCallExpression": {
       const call = record as unknown as FunctionCallExpression;
+      const bound = bindInputs(functionCallInputs(call, ctx), call.arguments);
       call.arguments.forEach((arg, i) => {
         if (arg.isOutput) return;
-        qualifyAs(arg.value, callInputType(call, arg.name, i, ctx), ctx);
+        qualifyAs(arg.value, bound[i]?.type, ctx);
       });
+      break;
+    }
+    case "MethodCallExpression": {
+      const call = record as unknown as MethodCallExpression;
+      const owner = typeOfAccess(call.object, ctx);
+      const inputs =
+        owner === undefined
+          ? []
+          : methodInputs(owner.name, call.methodName, ctx.unit);
+      const bound = bindInputs(inputs, call.arguments);
+      call.arguments.forEach((arg, i) => {
+        if (arg.isOutput) return;
+        qualifyAs(arg.value, bound[i]?.type, ctx);
+      });
+      break;
+    }
+    case "VarDeclaration": {
+      const decl = record as unknown as VarDeclaration;
+      qualifyAs(decl.initialValue, decl.type, ctx);
       break;
     }
     case "CaseStatement": {
@@ -435,9 +708,16 @@ function qualifyBody(
   variables: Set<string>,
   globalMembers: Map<string, string[]>,
   errors: CompileError[],
+  resolved?: WeakSet<VariableExpression>,
 ): void {
   if (local.size === 0) return;
-  qualifyTree(node, { local, variables, globalMembers, errors });
+  qualifyTree(node, {
+    local,
+    variables,
+    globalMembers,
+    errors,
+    ...(resolved !== undefined ? { resolved } : {}),
+  });
 }
 
 /**
@@ -507,6 +787,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
   if (owned.length === 0) return errors;
 
   const inlineEnums = new Map(owned.map((t) => [t.name, t]));
+  const resolvedTargets = new WeakSet<VariableExpression>();
   const globalTypes = variableTypes(unit.globalVarBlocks, new Map());
   for (const config of unit.configurations) {
     variableTypes(config.varBlocks, globalTypes);
@@ -515,12 +796,15 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
     node: unknown,
     blocks: readonly VarBlock[],
     fbName?: string,
+    result?: { name: string; type: TypeReference },
   ): void =>
     qualifyByTarget(node, {
       unit,
       varTypes: variableTypes(blocks, new Map(globalTypes)),
       inlineEnums,
+      resolved: resolvedTargets,
       ...(fbName !== undefined ? { fbName } : {}),
+      ...(result !== undefined ? { result } : {}),
     });
   for (const program of unit.programs) {
     byTarget([program.varBlocks, program.body], program.varBlocks);
@@ -528,11 +812,18 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
       byTarget(
         [method.varBlocks, method.body],
         [...program.varBlocks, ...method.varBlocks],
+        undefined,
+        method.returnType !== undefined
+          ? { name: method.name, type: method.returnType }
+          : undefined,
       );
     }
   }
   for (const fn of unit.functions) {
-    byTarget([fn.varBlocks, fn.body], fn.varBlocks);
+    byTarget([fn.varBlocks, fn.body], fn.varBlocks, undefined, {
+      name: fn.name,
+      type: fn.returnType,
+    });
   }
   for (const fb of unit.functionBlocks) {
     byTarget([fb.varBlocks, fb.body, fb.properties], fb.varBlocks, fb.name);
@@ -541,6 +832,9 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
         [method.varBlocks, method.body],
         [...fb.varBlocks, ...method.varBlocks],
         fb.name,
+        method.returnType !== undefined
+          ? { name: method.name, type: method.returnType }
+          : undefined,
       );
     }
   }
@@ -563,6 +857,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
       visible(program.varBlocks),
       globalMembers,
       errors,
+      resolvedTargets,
     );
     for (const method of program.methods) {
       qualifyBody(
@@ -571,6 +866,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
         visible([...program.varBlocks, ...method.varBlocks]),
         globalMembers,
         errors,
+        resolvedTargets,
       );
     }
   }
@@ -581,6 +877,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
       visible(fn.varBlocks),
       globalMembers,
       errors,
+      resolvedTargets,
     );
   }
   for (const fb of unit.functionBlocks) {
@@ -591,6 +888,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
       visible(fb.varBlocks),
       globalMembers,
       errors,
+      resolvedTargets,
     );
     for (const method of fb.methods) {
       qualifyBody(
@@ -599,6 +897,7 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
         visible([...fb.varBlocks, ...method.varBlocks]),
         globalMembers,
         errors,
+        resolvedTargets,
       );
     }
   }
