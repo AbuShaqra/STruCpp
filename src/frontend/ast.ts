@@ -714,6 +714,8 @@ export interface AssignmentStatement extends ASTNode {
   kind: "AssignmentStatement";
   target: Expression;
   value: Expression;
+  /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
+  permissiveForEnd?: true;
 }
 
 /**
