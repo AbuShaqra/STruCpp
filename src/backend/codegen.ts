@@ -203,6 +203,7 @@ import {
   headInitializerCpp,
   isStructInitializerValue,
   needsTypedArrayInit,
+  type ArrayInitTypeInfo,
   type StructInitEmitter,
 } from "./struct-init-codegen.js";
 import { vendorOperatorCpp } from "../semantic/vendor-operators.js";
@@ -326,6 +327,7 @@ interface TypeShape {
 interface LibraryFieldShape {
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
+  elementReferenceChain?: ReferenceKind[];
   referenceKind?: ReferenceKind;
 }
 
@@ -2984,6 +2986,8 @@ export class CodeGenerator {
         const ref: LibraryFieldShape = {};
         if (f.arrayDimensions) ref.arrayDimensions = f.arrayDimensions;
         if (f.elementTypeName) ref.elementTypeName = f.elementTypeName;
+        if (f.elementReferenceChain)
+          ref.elementReferenceChain = f.elementReferenceChain;
         if (f.referenceKind) ref.referenceKind = f.referenceKind;
         this.libraryFbFieldTypesByLibrary.set(`${key}.${field}`, f.type);
         if (f.arrayDimensions || f.elementTypeName || f.referenceKind) {
@@ -3302,6 +3306,8 @@ export class CodeGenerator {
             const entry: LibraryField = { name: v.name, type: v.type };
             if (v.arrayDimensions) entry.arrayDimensions = v.arrayDimensions;
             if (v.elementTypeName) entry.elementTypeName = v.elementTypeName;
+            if (v.elementReferenceChain)
+              entry.elementReferenceChain = v.elementReferenceChain;
             if (v.referenceKind) entry.referenceKind = v.referenceKind;
             return entry;
           };
@@ -4503,6 +4509,7 @@ export class CodeGenerator {
           decl.initialValue,
           cppType,
           decl.type.name,
+          decl.type,
         );
       } finally {
         this.currentScopeVarRefKinds = savedRefKinds;
@@ -5464,7 +5471,7 @@ export class CodeGenerator {
             const cppType = this.mapTypeRefToCpp(decl.type);
             // The initial value, as a default member initializer.
             const init = decl.initialValue
-              ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
+              ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
               : this.scalarTypeInit(decl.type);
             for (const name of decl.names) {
               result.push({
@@ -5714,7 +5721,7 @@ export class CodeGenerator {
           for (const name of decl.names) {
             const cppType = this.mapTypeRefToCpp(decl.type);
             const initValue = decl.initialValue
-              ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
+              ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
               : this.scalarTypeInit(decl.type);
             this.emit(`    ${cppType} ${this.localCppName(name)}${initValue};`);
           }
@@ -5854,6 +5861,7 @@ export class CodeGenerator {
               decl.initialValue,
               this.mapTypeRefToCpp(decl.type),
               decl.type.name,
+              decl.type,
             );
             for (const name of decl.names) {
               this.emit(`    ${name} = ${initExpr};`);
@@ -6028,6 +6036,7 @@ export class CodeGenerator {
             decl.initialValue,
             cppType,
             decl.type.name,
+            decl.type,
           );
           for (const name of decl.names) {
             const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
@@ -6182,7 +6191,12 @@ export class CodeGenerator {
       for (const decl of block.declarations) {
         const cppType = this.mapTypeRefToCpp(decl.type);
         const initValue = decl.initialValue
-          ? this.generateInitializer(decl.initialValue, cppType, decl.type.name)
+          ? this.generateInitializer(
+              decl.initialValue,
+              cppType,
+              decl.type.name,
+              decl.type,
+            )
           : undefined;
         const init =
           initValue !== undefined
@@ -6288,7 +6302,7 @@ export class CodeGenerator {
               for (const name of decl.names) {
                 const cppType = this.mapTypeRefToCpp(decl.type);
                 const initValue = decl.initialValue
-                  ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name)}`
+                  ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
                   : this.scalarTypeInit(decl.type);
                 this.emit(
                   `    ${cppType} ${this.localCppName(name)}${initValue};`,
@@ -8182,9 +8196,20 @@ export class CodeGenerator {
 
   /** `accessLookup`, which also reaches a library STRUCT's fields: for a store's declared type and a REFERENCE TO member. */
   private readonly storeLookup: AccessLookup = {
-    field: (type, field) =>
-      this.accessLookup.field(type, field) ??
-      this.libraryStructShapeField(type, field),
+    field: (type, field) => {
+      const prop = this.resolvePropertyName(type, field);
+      if (prop !== undefined) {
+        const resolved = this.resolvedTypeName(type) ?? type;
+        const propType =
+          this.propertyDeclType(resolved, prop) ??
+          this.propertyDeclType(type, prop);
+        if (propType !== undefined) return { type: propType };
+      }
+      return (
+        this.accessLookup.field(type, field) ??
+        this.libraryStructShapeField(type, field)
+      );
+    },
     arrayElement: (type) =>
       this.accessLookup.arrayElement(type) ?? this.libraryArrayElement(type),
     typeAlias: (name) => this.typeAliasDefinition(name),
@@ -8210,16 +8235,14 @@ export class CodeGenerator {
       const element = this.libraryArrayElements.get(name);
       if (element !== undefined) return element;
       const current = name;
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === current,
-      )?.definition;
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === current)
+          ?.definition ?? this.libraryTypeDefinitions.get(current);
       const next =
-        def === undefined
-          ? this.libraryAliasBases.get(name)
-          : def.kind === "TypeReference" &&
-              def.arrayDimensions === undefined &&
-              (def.referenceKind ?? "none") === "none"
-            ? def.name.toUpperCase()
+        def?.kind === "TypeReference" && def.arrayDimensions === undefined
+          ? def.name.toUpperCase()
+          : def === undefined
+            ? this.libraryAliasBases.get(name)
             : undefined;
       if (next === undefined || next === name) return undefined;
       name = next;
@@ -12513,6 +12536,7 @@ export class CodeGenerator {
         decl.initialValue,
         this.mapTypeRefToCpp(type),
         type.name,
+        type,
       );
     } finally {
       this.defaultEvalContext = saved;
@@ -13862,12 +13886,13 @@ export class CodeGenerator {
   private sharedMemberReference(
     expr: VariableExpression,
   ): MemberReferenceSplit | undefined {
+    const selfProperty = this.selfPropertyAccess(expr);
+    if (selfProperty !== undefined) expr = selfProperty;
     const upper = expr.name.toUpperCase();
     // `lr.r2`: a reference inside a locked plain reference's target
     const viaReference = (this.scopeRefKind(upper) ?? "none") !== "none";
     if (
       !this.scopeMayHaveSharedReferences() ||
-      expr.isDereference ||
       this.isCurrentFunctionResult(upper) ||
       (viaReference &&
         !this.isLockedSharedReference(upper) &&
@@ -13914,8 +13939,21 @@ export class CodeGenerator {
       return undefined;
     }
     const steps = this.accessSteps(expr);
+    // A property step in the path (storeLookup knows properties; accessLookup does not)
+    const usesProperty = steps.some((_, k) => {
+      const prefix = this.accessPrefix(expr, steps.slice(0, k + 1));
+      return (
+        resolveAccessType(root, prefix, this.storeLookup) !== undefined &&
+        resolveAccessType(root, prefix, this.accessLookup) === undefined
+      );
+    });
     // `gs.rp^.x`: through a pointer, as it was
-    if (steps.some((st) => st.kind === "dereference")) return undefined;
+    if (
+      (expr.isDereference || steps.some((st) => st.kind === "dereference")) &&
+      !usesProperty
+    ) {
+      return undefined;
+    }
     // The plain reference itself is the first split (isLockedSharedReference)
     const rootType = this.resolvedTypeName(root.name) ?? root.name;
     let split: MemberReferenceSplit | undefined = viaReference
@@ -13952,11 +13990,22 @@ export class CodeGenerator {
         }
         continue;
       }
+      // A pointer or REF_TO step is followed to its target, not split itself
+      if (reachedKind === "pointer_to" || reachedKind === "ref_to") {
+        if (split !== undefined) break;
+        continue;
+      }
+      if (
+        (reachedKind === "reference_to" || aliasedReference) &&
+        (this.isFBType(reachedTarget) || this.isInterfaceType(reachedTarget))
+      ) {
+        if (split !== undefined) break;
+        if (k < steps.length - 1) continue;
+        return undefined;
+      }
       if (
         (reachedKind !== "reference_to" && !aliasedReference) ||
-        (reached.referenceChain?.length ?? 1) !== 1 ||
-        this.isFBType(reachedTarget) ||
-        this.isInterfaceType(reachedTarget)
+        (reached.referenceChain?.length ?? 1) !== 1
       ) {
         // Inside a target: reached under that target's lock, as it was
         if (split !== undefined) break;
@@ -13981,7 +14030,10 @@ export class CodeGenerator {
     // `lr.a`: no reference inside the target, reached as it was
     if (split === undefined || (viaReference && last < 0)) return undefined;
     const result = { ...split, rest: steps.slice(last + 1) };
-    return this.splitMayBindShared(result) ? result : undefined;
+    return this.splitMayBindShared(result) ||
+      (usesProperty && this.scopeMayHaveSharedReferences())
+      ? result
+      : undefined;
   }
 
   /** `split` and each split its binding is read through, outermost first. */
@@ -15253,21 +15305,15 @@ export class CodeGenerator {
 
   /**
    * A bare name inside a function block naming a PROPERTY of it or of a base
-   * (`P`, no variable of that name in scope) as `THIS.P`, also with fields or
-   * a bit of its value after it (`P.x`, `P.4`); else undefined.
+   * (`P`, no variable of that name in scope) as `THIS.P`, also with fields,
+   * subscripts, bits or a dereference after it; else undefined.
    */
   private selfPropertyAccess(
     expr: VariableExpression,
   ): VariableExpression | undefined {
     const upper = expr.name.toUpperCase();
-    const fieldsOnly =
-      expr.accessChain === undefined ||
-      expr.accessChain.every((step) => step.kind === "field");
     if (
       this.currentFBName === undefined ||
-      !fieldsOnly ||
-      expr.subscripts.length > 0 ||
-      expr.isDereference ||
       this.currentScopeVarTypes.has(upper) ||
       this.isCurrentFunctionResult(upper) ||
       this.currentSetterProperty === upper ||
@@ -15275,14 +15321,21 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
+    const propName = expr.name;
+    const steps = expr.accessChain ?? [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
     return {
       ...expr,
       name: "THIS",
-      fieldAccess: [expr.name, ...expr.fieldAccess],
-      accessChain: [
-        { kind: "field", name: expr.name },
-        ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
-      ],
+      subscripts: [],
+      isDereference: false,
+      fieldAccess: [propName, ...expr.fieldAccess],
+      accessChain: [{ kind: "field", name: propName }, ...steps],
     };
   }
 
@@ -15509,7 +15562,8 @@ export class CodeGenerator {
             isLast ||
             bitNext ||
             next?.kind === "dereference" ||
-            next?.kind === "field"
+            next?.kind === "field" ||
+            next?.kind === "subscript"
           ) {
             const propName = this.resolvePropertyName(currentType, step.name);
             if (propName) {
@@ -15519,7 +15573,7 @@ export class CodeGenerator {
               const owner = currentType;
               result = this.propertyRead(result, owner, propName);
               if (
-                next?.kind === "field" &&
+                (next?.kind === "field" || next?.kind === "subscript") &&
                 !bitNext &&
                 this.isReferenceProperty(owner, propName)
               ) {
@@ -15635,6 +15689,8 @@ export class CodeGenerator {
             site !== undefined
               ? `(*strucpp::iec_deref(${result}, ${this.faultSite(site)}))`
               : `(*${result})`;
+          currentType = this.derefAliasTypeName(currentType) ?? currentType;
+          bitOwner = currentType;
           break;
         }
       }
@@ -16717,6 +16773,39 @@ export class CodeGenerator {
     }
     if (object.kind !== "VariableExpression") return undefined;
     const root = object.name.toUpperCase();
+    const rootTypeRef: AccessType | undefined =
+      root === "THIS"
+        ? this.currentFBName !== undefined
+          ? { name: this.currentFBName, referenceKind: "none" }
+          : undefined
+        : root === "SUPER"
+          ? this.currentFBExtends !== undefined
+            ? { name: this.currentFBExtends, referenceKind: "none" }
+            : undefined
+          : (this.currentScopeVarTypeRefs.get(root) ??
+            this.globalDeclType(root) ??
+            this.libraryGlobalTypes.get(root) ??
+            this.namespaceGlobalTypeRef(root));
+    if (rootTypeRef !== undefined) {
+      const reached = resolveAccessType(rootTypeRef, object, this.storeLookup);
+      if (reached !== undefined) {
+        let name = reached.name;
+        let kind = reached.referenceKind ?? "none";
+        if (
+          kind === "none" &&
+          this.aliasReferenceKind(name) === "reference_to"
+        ) {
+          kind = "reference_to";
+        }
+        if (kind === "reference_to") {
+          name = this.resolvedTypeName(name) ?? name;
+          kind = "none";
+        }
+        if (kind === "none" && reached.arrayDimensions === undefined) {
+          return this.resolvedTypeName(name) ?? name;
+        }
+      }
+    }
     let type: string | undefined =
       root === "THIS" && object.fieldAccess.length > 0
         ? this.currentFBName
@@ -19648,6 +19737,7 @@ export class CodeGenerator {
   ): boolean {
     if (typeName === undefined || this.ast === undefined) return false;
     const upper = field.toUpperCase();
+    typeName = this.resolvedTypeName(typeName) ?? typeName;
     const declares = (
       blocks: readonly VarDeclaration[],
     ): boolean | undefined => {
@@ -20202,7 +20292,7 @@ export class CodeGenerator {
         : undefined;
     const init = typeDefault ?? resultDefault;
     return init !== undefined
-      ? ` = ${this.generateInitializer(init, cppType, type.name)}`
+      ? ` = ${this.generateInitializer(init, cppType, type.name, type)}`
       : this.scalarTypeInit(type);
   }
 
@@ -22933,6 +23023,7 @@ export class CodeGenerator {
           value,
           this.mapTypeRefToCpp(this.projectVarToTypeRef(decl)),
           decl.typeName,
+          this.projectVarToTypeRef(decl),
         );
       }
       if (!binds || value === undefined) return undefined;
@@ -22948,6 +23039,7 @@ export class CodeGenerator {
         decl.initialValue,
         this.mapTypeRefToCpp(this.projectVarToTypeRef(decl)),
         decl.typeName,
+        this.projectVarToTypeRef(decl),
       );
     }
     // Composite types (struct, enum, array, FB instance) report no default here
@@ -22968,10 +23060,16 @@ export class CodeGenerator {
     value: Expression,
     cppType: string,
     stTypeName: string | undefined,
+    declaredType?: ArrayInitTypeInfo,
   ): string {
     this.initializerDepth++;
     try {
-      return this.generateInitializerBody(value, cppType, stTypeName);
+      return this.generateInitializerBody(
+        value,
+        cppType,
+        stTypeName,
+        declaredType,
+      );
     } finally {
       this.initializerDepth--;
     }
@@ -23008,6 +23106,7 @@ export class CodeGenerator {
     value: Expression,
     cppType: string,
     stTypeName: string | undefined,
+    declaredType?: ArrayInitTypeInfo,
   ): string {
     // `r : REFERENCE TO T := REF(x)` binds the reference to x (also through a
     // TYPE alias); `:= NULL` leaves it unbound.
@@ -23037,11 +23136,20 @@ export class CodeGenerator {
       return `${cppType}()`;
     }
     // `[1, 2]` for an ARRAY of a type with a default: typed by the array's elements
+    const referenceArrayValue =
+      value.kind === "ArrayLiteralExpression" &&
+      this.isReferenceArrayElement(
+        stTypeName,
+        undefined,
+        undefined,
+        declaredType,
+      );
     if (
       value.kind === "ArrayLiteralExpression" &&
       value.fillRest !== undefined &&
       cppType !== "" &&
       !isStructInitializerValue(value) &&
+      !referenceArrayValue &&
       !needsTypedArrayInit(value)
     ) {
       return headInitializerCpp(
@@ -23052,6 +23160,7 @@ export class CodeGenerator {
     }
     if (
       !isStructInitializerValue(value) &&
+      !referenceArrayValue &&
       !(cppType !== "" && needsTypedArrayInit(value))
     ) {
       return this.generateExpression(value);
@@ -23068,6 +23177,8 @@ export class CodeGenerator {
         cppType,
         stTypeName,
         this.getStructInitEmitter(),
+        0,
+        declaredType === undefined ? undefined : { declaredType },
       ).replace(/\[\]\(auto& v(\d+)\)/g, "[&](auto& v$1)");
     }
     return generateInitializerValue(
@@ -23075,6 +23186,8 @@ export class CodeGenerator {
       cppType,
       stTypeName,
       this.getStructInitEmitter(),
+      0,
+      declaredType === undefined ? undefined : { declaredType },
     );
   }
 
@@ -23128,7 +23241,8 @@ export class CodeGenerator {
       const def =
         this.ast?.types.find((t) => t.name.toUpperCase() === upper)
           ?.definition ??
-        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+        this._symbolTables?.lookupType(upper)?.declaration?.definition ??
+        this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference") return upper;
       if ((def.referenceKind ?? "none") !== "none") return upper;
       if (def.arrayDimensions !== undefined) return upper;
@@ -23137,6 +23251,28 @@ export class CodeGenerator {
       upper = next;
     }
     return upper;
+  }
+
+  /** The type after dereferencing `name`, following pointer/reference TYPE aliases. */
+  private derefAliasTypeName(name: string | undefined): string | undefined {
+    if (name === undefined) return undefined;
+    let upper = name.toUpperCase();
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32 && !seen.has(upper); depth++) {
+      seen.add(upper);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ??
+        this._symbolTables?.lookupType(upper)?.declaration?.definition ??
+        this.libraryTypeDefinitions.get(upper);
+      if (def?.kind !== "TypeReference")
+        return this.resolvedTypeName(name) ?? name;
+      if (def.arrayDimensions !== undefined) return undefined;
+      const kind = def.referenceKind ?? "none";
+      if (kind !== "none") return def.name;
+      upper = def.name.toUpperCase();
+    }
+    return undefined;
   }
 
   /** The type `name` names through a reference alias and TYPE aliases (`RR`→`RD2`→`RD`). */
@@ -23153,7 +23289,8 @@ export class CodeGenerator {
       const def =
         this.ast?.types.find((t) => t.name.toUpperCase() === upper)
           ?.definition ??
-        this._symbolTables?.lookupType(upper)?.declaration?.definition;
+        this._symbolTables?.lookupType(upper)?.declaration?.definition ??
+        this.libraryTypeDefinitions.get(upper);
       if (def?.kind !== "TypeReference") return undefined;
       if (def.referenceKind === "reference_to") return def.name;
       if ((def.referenceKind ?? "none") !== "none") return undefined;
@@ -23203,6 +23340,123 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The declared element type of an ARRAY, local or library, through aliases. */
+  private arrayElementAccess(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): AccessType | undefined {
+    const fromShape = (
+      shape:
+        | {
+            arrayDimensions?: readonly unknown[];
+            elementTypeName?: string;
+            elementReferenceChain?: readonly ReferenceKind[];
+          }
+        | undefined,
+    ): AccessType | undefined => {
+      if (
+        shape === undefined ||
+        shape.arrayDimensions === undefined ||
+        shape.arrayDimensions.length === 0 ||
+        shape.elementTypeName === undefined
+      ) {
+        return undefined;
+      }
+      const chain = shape.elementReferenceChain ?? [];
+      return {
+        name: shape.elementTypeName,
+        referenceKind: chain[0] ?? "none",
+        ...(chain.length > 1 ? { referenceChain: [...chain] } : {}),
+      };
+    };
+    const declared = fromShape(declaredType);
+    if (declared !== undefined) return declared;
+    let name = typeName;
+    if (ownerTypeName !== undefined && fieldName !== undefined && this.ast) {
+      const resolvedOwner =
+        this.resolvedTypeName(ownerTypeName) ?? ownerTypeName;
+      const decl =
+        resolveFieldDeclarationUtil(resolvedOwner, fieldName, this.ast) ??
+        resolveFieldDeclarationUtil(ownerTypeName, fieldName, this.ast);
+      const fieldShape = fromShape(decl?.type);
+      if (fieldShape !== undefined) return fieldShape;
+      if (decl?.type.name !== undefined) name = decl.type.name;
+    }
+    if (ownerTypeName !== undefined && fieldName !== undefined) {
+      const owner = (
+        this.resolvedTypeName(ownerTypeName) ?? ownerTypeName
+      ).toUpperCase();
+      const field = fieldName.toUpperCase();
+      let current: string | undefined = owner;
+      const seen = new Set<string>();
+      for (let depth = 0; current !== undefined && depth < 32; depth++) {
+        if (seen.has(current)) break;
+        seen.add(current);
+        const structShape = this.libraryStructFieldShapes.get(
+          `${current}.${field}`,
+        );
+        if (structShape !== undefined) {
+          const shape = fromShape(structShape);
+          if (shape !== undefined) return shape;
+          if (structShape.name !== undefined) {
+            name = structShape.name;
+            break;
+          }
+        }
+        const fbKey = `${current}.${field}`;
+        const fbShape = this.libraryFBFieldTypeRefs.get(fbKey);
+        if (fbShape !== undefined) {
+          const shape = fromShape(fbShape);
+          if (shape !== undefined) return shape;
+        }
+        const fbType = this.libraryFBFieldTypes.get(fbKey);
+        if (fbType !== undefined) {
+          name = fbType;
+          break;
+        }
+        const base = this.libraryFBExtends.get(current);
+        if (base === undefined || base.toUpperCase() === current) break;
+        current = base.toUpperCase();
+      }
+    }
+    if (name === undefined || name === "") return undefined;
+    if (this.ast !== undefined) {
+      const local = resolveArrayElementAccessType(name, this.ast);
+      if (local !== undefined) return local;
+    }
+    return this.libraryArrayElement(name);
+  }
+
+  /** Whether an array type's element type is REFERENCE TO (or an alias of one). */
+  private isReferenceArrayElement(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): boolean {
+    const element = this.arrayElementAccess(
+      typeName,
+      ownerTypeName,
+      fieldName,
+      declaredType,
+    );
+    if (element === undefined) return false;
+    const kind = element.referenceKind ?? "none";
+    if (kind === "reference_to") return true;
+    return kind === "none" && this.isReferenceToAliasName(element.name);
+  }
+
+  /** The C++ expression for a REF() operand used to bind a reference value. */
+  private referenceBindTarget(operand: Expression): string {
+    return this.pointeeOfWrapper(operand)
+      ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
+      : this.heldAsElementaryAlias(operand)
+        ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
+        : this.generateExpression(operand);
+  }
+
   private getStructInitEmitter(): StructInitEmitter {
     this.structInitEmitter ??= {
       emitValue: (value: Expression, stTypeName?: string): string =>
@@ -23231,18 +23485,18 @@ export class CodeGenerator {
       ): string | undefined => this.resolveMemberType(ownerTypeName, fieldName),
       arrayElementTypeName: (
         typeName: string | undefined,
-      ): string | undefined =>
-        typeName !== undefined && typeName !== "" && this.ast
-          ? resolveArrayElementTypeUtil(typeName, this.ast)
-          : undefined,
+      ): string | undefined => {
+        if (typeName === undefined || typeName === "") return undefined;
+        const local =
+          this.ast === undefined
+            ? undefined
+            : resolveArrayElementTypeUtil(typeName, this.ast);
+        return local ?? this.libraryArrayElement(typeName)?.name;
+      },
       typeCppName: (typeName: string): string | undefined =>
         this.structTypeCppName(typeName),
       emitBindTarget: (operand: Expression): string =>
-        this.pointeeOfWrapper(operand)
-          ? `strucpp::iec_pointee_var(${this.generateExpression(operand)})`
-          : this.heldAsElementaryAlias(operand)
-            ? `strucpp::iec_var_at(${this.generateExpression(operand)})`
-            : this.generateExpression(operand),
+        this.referenceBindTarget(operand),
       bindSharedReference: (
         member: string,
         operand: Expression,
@@ -23258,6 +23512,35 @@ export class CodeGenerator {
         fieldName: string,
         ownerTypeName: string | undefined,
       ): boolean => this.isReferenceMember(ownerTypeName, fieldName, true),
+      arrayElementIsReference: (
+        typeName: string | undefined,
+        ownerTypeName?: string,
+        fieldName?: string,
+        declaredType?: ArrayInitTypeInfo,
+      ): boolean =>
+        this.isReferenceArrayElement(
+          typeName,
+          ownerTypeName,
+          fieldName,
+          declaredType,
+        ),
+      emitArrayReference: (
+        value: Expression,
+        _elementCppType: string | undefined,
+      ): string | undefined => {
+        if (
+          value.kind === "LiteralExpression" &&
+          value.literalType === "NULL"
+        ) {
+          return "{}";
+        }
+        if (value.kind !== "RefExpression") return undefined;
+        const shared = this.sharedRootOf(value.operand);
+        if (shared !== undefined) {
+          return `strucpp::iec_shared_ref_bind((${shared}).value, ${shared})`;
+        }
+        return `strucpp::ref_bind(${this.referenceBindTarget(value.operand)})`;
+      },
     };
     return this.structInitEmitter;
   }
