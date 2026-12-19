@@ -73,7 +73,7 @@ TYPE S : STRUCT v : INT; b : B; END_STRUCT END_TYPE`,
         },
       );
       expect(bad.errors.map((e) => e.message)).toEqual([
-        "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
+        "Cannot assign to CONSTANT variable 'THIS^.S.b.kf'",
       ]);
     });
   },

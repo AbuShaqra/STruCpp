@@ -52,12 +52,12 @@ END_FUNCTION_BLOCK
 ${MAIN}`,
       [LIBRARY()],
     );
-    expect(messages).toContain("Cannot assign to CONSTANT variable 'LK'");
+    expect(messages).toContain("Cannot assign to CONSTANT variable 'lk'");
     expect(messages).toContain(
-      "Cannot assign to CONSTANT variable 'SUPER^.LK'",
+      "Cannot assign to CONSTANT variable 'SUPER^.lk'",
     );
     expect(messages).toContain(
-      "ADR() cannot take the constant 'SUPER^.LK': a write through the address would change it",
+      "ADR() cannot take the constant 'SUPER^.lk': a write through the address would change it",
     );
     expect(messages).toHaveLength(3);
   });
@@ -89,7 +89,7 @@ ${MAIN}`;
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(
         PROPERTY_SOURCE("GET PK := ADR(THIS^); END_GET", "THIS^.PK^.v := 3;"),
@@ -107,7 +107,7 @@ ${MAIN}`;
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.kf'"]);
     expect(
       errors(
         `TYPE ST : STRUCT kf : INT; END_STRUCT END_TYPE
@@ -146,7 +146,7 @@ PROGRAM Main VAR f : FB; END_VAR f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -156,7 +156,7 @@ PROGRAM Main VAR f : FB; END_VAR f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -170,7 +170,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
   });
 
   it("follows the GET's locals by their values", () => {
@@ -212,7 +212,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.kf'"]);
     // An assignment of another pointer replaces the earlier one; a write
     // through `p` still reaches the class's constant
     expect(
@@ -229,7 +229,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'P^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'p^.kf'"]);
     // A local assigned a property that returns the instance keeps it
     expect(
       errors(
@@ -245,7 +245,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // An unassigned local replaces the earlier value with nothing: the
     // declared type answers, not the replaced THIS the getter first held
     expect(
@@ -262,7 +262,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("follows a same-block property over a member of the name", () => {
@@ -283,7 +283,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A VAR_TEMP of the name is a member here: its pointer is written, not the constant
     expect(
       errors(
@@ -323,7 +323,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(
         PROPERTY_SOURCE(
@@ -337,7 +337,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A RETURN before the assignment leaves it reachable on the other path
     expect(
       errors(
@@ -351,7 +351,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // An assignment after a GET that always returns is not reached: the
     // declared type answers instead
     expect(
@@ -366,7 +366,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("resolves a named property on the instance, an override included", () => {
@@ -396,7 +396,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.other.kf'"]);
     // An override returning THIS makes it one again
     expect(
       errors(
@@ -422,7 +422,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
   });
 
   it("resolves a repeated property reference every time", () => {
@@ -432,7 +432,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A getter local of the name is the local, not the property: the local
     // is untraced, where the property Q would answer THIS^.KF
     expect(
@@ -447,7 +447,7 @@ END_GET`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("dispatching stays on the instance the path reached", () => {
@@ -481,10 +481,10 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
         { features: ["fb_property", "self_caret"] },
       ),
     ).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.KF'",
-      "Cannot assign to CONSTANT variable 'THIS^.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.kf'",
+      "Cannot assign to CONSTANT variable 'THIS^.kf'",
+      "Cannot assign to CONSTANT variable 'THIS^.kf'",
+      "Cannot assign to CONSTANT variable 'THIS^.kf'",
     ]);
     // A member of the derived block does not hide the base property the
     // getter lexically names
@@ -509,7 +509,7 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
   });
 
   it("ends a getter that returns itself", () => {
@@ -525,7 +525,7 @@ END_FUNCTION_BLOCK
 PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`;
     expect(
       errors(SELF, [], { features: ["fb_property", "self_caret"] }),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
     // A pair of getters that return each other ends too
     expect(
       errors(
@@ -545,7 +545,7 @@ PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("does not rewrite the parsed getter's access path", () => {
@@ -591,7 +591,7 @@ PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
     );
     expect(growing).toHaveLength(1);
     expect(growing[0]).toMatch(
-      /^Cannot assign to CONSTANT variable 'THIS\^\.PK(\^\.OTHER)?\^\.KF'$/,
+      /^Cannot assign to CONSTANT variable 'THIS\^\.PK(\^\.other)?\^\.kf'$/,
     );
     // A REFERENCE TO property read through another reference grows the same way
     const reference = errors(
@@ -614,7 +614,7 @@ PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
     );
     expect(reference).toHaveLength(1);
     expect(reference[0]).toMatch(
-      /^Cannot assign to CONSTANT variable 'THIS\^\.A(\.B2){1,2}\.KF'$/,
+      /^Cannot assign to CONSTANT variable 'THIS\^\.A(\.b2){1,2}\.kf'$/,
     );
   });
 
@@ -634,13 +634,13 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`;
       errors(REF("THIS^.P.kf := 3;"), [], {
         features: ["fb_property", "self_caret"],
       }),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(REF("w := ADR(THIS^.P.kf);"), [], {
         features: ["fb_property", "self_caret"],
       }),
     ).toEqual([
-      "ADR() cannot take the constant 'THIS^.KF': a write through the address would change it",
+      "ADR() cannot take the constant 'THIS^.kf': a write through the address would change it",
     ]);
     // A write through a reference to a plain member is not a constant write
     expect(
@@ -667,7 +667,7 @@ END_FUNCTION_BLOCK
 PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`;
     expect(
       errors(BRANCH, [], { features: ["fb_property", "self_caret"] }),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     expect(
       errors(BRANCH.replace("THIS^.PK^.kf := 3;", "THIS^.PK^.v := 3;"), [], {
         features: ["fb_property", "self_caret"],
@@ -693,7 +693,7 @@ PROGRAM Main VAR f : B; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PK^.kf'"]);
   });
 
   it("follows an alias, a further pointer level and a container", () => {
@@ -716,7 +716,7 @@ PROGRAM Main VAR b : B; END_VAR b(); b.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A second pointer level, its value the address of a pointer
     expect(
       errors(
@@ -736,7 +736,7 @@ ${MAIN_C}`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PPTR^^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.pptr^^.kf'"]);
     // An ARRAY pointee
     expect(
       errors(
@@ -757,7 +757,7 @@ ${MAIN_C}`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.a[..].kf'"]);
     // A STRUCT pointee, by pointer and by reference
     const STRUCT = (
       kind: "POINTER" | "REFERENCE",
@@ -776,10 +776,10 @@ END_METHOD
 END_FUNCTION_BLOCK
 ${MAIN_C}`;
     expect(errors(STRUCT("POINTER"), [], features)).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.S.b.kf'",
     ]);
     expect(errors(STRUCT("REFERENCE"), [], features)).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.S.B.KF'",
+      "Cannot assign to CONSTANT variable 'THIS^.S.b.kf'",
     ]);
   });
 
@@ -805,7 +805,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.PK.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.other.pk.kf'"]);
     // A call of a CONSTANT instance reached through a property
     const CALLED = (flag: string): string => `FUNCTION_BLOCK B
 VAR x : INT; END_VAR
@@ -845,7 +845,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toContain(
-      "REF= cannot rebind 'THIS^.KR': the reference is part of a constant",
+      "REF= cannot rebind 'THIS^.kr': the reference is part of a constant",
     );
     // The declared pointee still answers when the getter local is unassigned
     expect(
@@ -870,7 +870,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PP^^.Z.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.PP^^.z.kf'"]);
   });
 
   it("reaches a constant of an unrelated block and inside an outer one", () => {
@@ -894,7 +894,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.OTHER.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.other.kf'"]);
     // A getter local declared with its value is not unassigned
     expect(
       errors(
@@ -916,7 +916,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.S.B.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.S.b.kf'"]);
     // A call of a constant instance through a STRUCT pointee
     expect(
       errors(
@@ -959,7 +959,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toContain(
-      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
+      "REF= cannot rebind 'THIS^.kh.rc': the reference is part of a constant",
     );
   });
 
@@ -1182,7 +1182,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A[..].KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.a[..].kf'"]);
     // A getter reference member bound to an external object is followed
     expect(
       errors(
@@ -1238,7 +1238,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kh'"]);
     // A PUBLIC CONSTANT member is writable from outside, but still a constant
     expect(
       errors(
@@ -1272,7 +1272,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.A.SUB.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.a.sub.kf'"]);
     // A getter pointer member initialised to an external pointer is followed
     expect(
       errors(
@@ -1308,7 +1308,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); f.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KI'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.ki'"]);
   });
 
   it("follows a bare member value and a PUBLIC property from outside", () => {
@@ -1339,10 +1339,10 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual([
-      "Cannot assign to CONSTANT variable 'THIS^.KH'",
-      "Cannot assign to CONSTANT variable 'THIS^.KH'",
-      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
-      "Cannot call the CONSTANT function block instance 'THIS^.KH': a call changes its inputs, outputs and state",
+      "Cannot assign to CONSTANT variable 'THIS^.kh'",
+      "Cannot assign to CONSTANT variable 'THIS^.kh'",
+      "Cannot call the CONSTANT function block instance 'THIS^.kh': a call changes its inputs, outputs and state",
+      "Cannot call the CONSTANT function block instance 'THIS^.kh': a call changes its inputs, outputs and state",
     ]);
     // A REF= behind a PUBLIC property of an unrelated block is a constant rebind
     expect(
@@ -1361,7 +1361,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         features,
       ),
     ).toEqual([
-      "REF= cannot rebind 'THIS^.KH.RC': the reference is part of a constant",
+      "REF= cannot rebind 'THIS^.kh.rc': the reference is part of a constant",
     ]);
     // The same property from outside a constant instance
     expect(
@@ -1374,7 +1374,7 @@ PROGRAM Main VAR f : FB; END_VAR f.PK^.kf := 3; END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A PUBLIC CONSTANT member behind a property
     expect(
       errors(
@@ -1389,7 +1389,7 @@ END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
     // A getter's pointer may point into the constant: refused conservatively
     expect(
       errors(
@@ -1409,7 +1409,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kh'"]);
   });
 
   it("treats any pointer a getter returns as possibly inside", () => {
@@ -1442,7 +1442,7 @@ PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`;
       "PB := THIS^.alias;",
     ]) {
       expect(errors(OUTSIDE(getter), [], features)).toEqual([
-        "Cannot assign to CONSTANT variable 'THIS^.K'",
+        "Cannot assign to CONSTANT variable 'THIS^.k'",
       ]);
     }
     // A parenthesized ADR operand is still the member's address
@@ -1462,7 +1462,7 @@ PROGRAM Main VAR c : C; END_VAR c(); c.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kh'"]);
   });
 
   it("follows a self-returning property and the object's own type", () => {
@@ -1488,7 +1488,7 @@ PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.K'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.k'"]);
     // A dereference of a property that returns THIS^ keeps the instance
     expect(
       errors(
@@ -1506,7 +1506,7 @@ PROGRAM Main VAR p : P; END_VAR p(); p.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.K'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.k'"]);
     // A by-value member's property is its own type's, not the enclosing one
     expect(
       errors(
@@ -1529,7 +1529,7 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KH'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kh'"]);
     // SUPER^ picks the base's property, not the derived override
     expect(
       errors(
@@ -1551,7 +1551,7 @@ PROGRAM Main VAR e : E; END_VAR e(); e.m(); END_PROGRAM`,
         [],
         features,
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KD'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kd'"]);
   });
 
   it("resolves a property's members on its declared type", () => {
@@ -1584,7 +1584,7 @@ PROGRAM Main VAR d : D; END_VAR d(); d.m(); END_PROGRAM`;
       errors(SOURCE("THIS^.p^.PD^.kf := 3;"), [], {
         features: ["fb_property", "self_caret"],
       }),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
   });
 
   it("resolves a chain of properties in linear time", () => {
@@ -1607,7 +1607,7 @@ PROGRAM Main VAR f : FB; END_VAR f(); END_PROGRAM`,
         [],
         { features: ["fb_property", "self_caret"] },
       ),
-    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.KF'"]);
+    ).toEqual(["Cannot assign to CONSTANT variable 'THIS^.kf'"]);
   });
 });
 
@@ -1630,8 +1630,8 @@ END_PROGRAM`;
 
   it("is followed to the constant member", () => {
     expect(errors(MULTI)).toEqual([
-      "Cannot assign to CONSTANT variable 'PG^.KF'",
-      "Cannot assign to CONSTANT variable 'PP^^.KF'",
+      "Cannot assign to CONSTANT variable 'pg^.kf'",
+      "Cannot assign to CONSTANT variable 'pp^^.kf'",
     ]);
   });
 });
@@ -1657,7 +1657,7 @@ END_PROGRAM`;
     expect(errors(CALL(" CONSTANT"), [], { features: ["self_caret"] })).toEqual(
       [
         "CONSTANT variable 'gs' must have an initializer",
-        "Cannot call the CONSTANT function block instance 'THIS^.GS[..]': a call changes its inputs, outputs and state",
+        "Cannot call the CONSTANT function block instance 'THIS^.gs[..]': a call changes its inputs, outputs and state",
       ],
     );
     expect(errors(CALL(""), [], { features: ["self_caret"] })).toEqual([]);

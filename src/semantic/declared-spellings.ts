@@ -8,14 +8,20 @@
  * name in a message (`'FB_MOTOR'`, `'FB_MOTOR.NCNT'`, ``identifier `R2` ``)
  * with its declared spelling, and the unquoted type names and paths of a few
  * messages (`Cannot assign ST_A to ST_B`, a cycle `A -> B -> A`, a suggested
- * `ADR(O) = ADR(O2)`). Only names the sources declare are re-spelled;
- * elementary type names, keywords, library names and names declared twice
- * in different cases keep the message's spelling.
+ * `ADR(O) = ADR(O2)`). Names a library's ST source declares are re-spelled
+ * from its archive source when it carries one; elementary type names, keywords,
+ * names with no source and names declared twice in different cases keep the
+ * message's spelling.
  */
 
 import { displayInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
-import type { CompilationUnit, TestFile } from "../frontend/ast.js";
-import { allTokens } from "../frontend/lexer.js";
+import type {
+  CompilationUnit,
+  TestFile,
+  VarDeclaration,
+} from "../frontend/ast.js";
+import { walkAST } from "../ast-utils.js";
+import { allTokens, tokenize } from "../frontend/lexer.js";
 import type { CompileError } from "../types.js";
 import { ELEMENTARY_TYPES } from "./type-utils.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
@@ -51,7 +57,17 @@ export type LazySpellings = () => DeclaredSpellings;
  */
 export interface SpellingContext {
   spellings: LazySpellings;
+  /** The unit's names including those that shadow a library name. */
+  allSpellings?: LazySpellings;
   isLibraryMember: (pou: string, member: string) => boolean;
+  /** A library declares a FUNCTION, FUNCTION_BLOCK, TYPE or INTERFACE of this name. */
+  isLibraryPou?: (upper: string) => boolean;
+  /** A user STRUCT field or FUNCTION_BLOCK member has this name. */
+  isUserMember?: (upper: string) => boolean;
+  /** Whether a variable names a user type, a library type, or neither. */
+  rootKind?: (upper: string) => "user" | "library" | "unknown";
+  /** A name as a library source declares it, when its source is in the archive. */
+  librarySpelling?: (upper: string) => string | null | undefined;
 }
 
 /** The context of each compilation unit, set where it is parsed (a function does not clone with it). */
@@ -110,6 +126,77 @@ function addSpellings(
   }
 }
 
+/** A library source's spelling of one name, marked when it is a STRUCT/UNION field. */
+interface SourceSpelling {
+  spelling: string;
+  field: boolean;
+}
+
+/** Identifier spellings of each library source, cached by its text. */
+const sourceSpellingsCache = new Map<
+  string,
+  ReadonlyMap<string, SourceSpelling>
+>();
+
+/** Each identifier of a library source in its written spelling, by upper case. */
+function sourceIdentifierSpellings(
+  source: string,
+): ReadonlyMap<string, SourceSpelling> {
+  const cached = sourceSpellingsCache.get(source);
+  if (cached !== undefined) return cached;
+  const out = new Map<string, SourceSpelling>();
+  if (/[a-z]/.test(source)) {
+    const masked = maskCommentsAndStrings(source);
+    const add = (spelling: string, field = false): void => {
+      const upper = spelling.toUpperCase();
+      if (ELEMENTARY_TYPES[upper] !== undefined || isKeyword(upper)) return;
+      const known = out.get(upper);
+      if (known === undefined) {
+        out.set(upper, { spelling, field });
+        return;
+      }
+      if (field && !known.field) {
+        out.set(upper, { spelling, field: true });
+      } else if (!field && known.field) {
+        return;
+      } else if (known.spelling !== spelling) {
+        out.set(upper, { spelling: known.spelling, field: known.field });
+      }
+    };
+    for (const block of masked.matchAll(
+      /\b(?:STRUCT|UNION)\b([\s\S]*?)\bEND_(?:STRUCT|UNION)\b/gi,
+    )) {
+      for (const m of block[1]!.matchAll(
+        /([A-Za-z_][A-Za-z0-9_]*)\s*:(?!=)/g,
+      )) {
+        add(m[1]!, true);
+      }
+    }
+    for (const m of masked.matchAll(
+      /\b(?:FUNCTION_BLOCK|FUNCTION|PROGRAM|INTERFACE|METHOD|PROPERTY|ACTION)\s+([A-Za-z_][A-Za-z0-9_]*)|([A-Za-z_][A-Za-z0-9_]*)\s*:(?!=)|:\s*\(([^()]*)\)/gi,
+    )) {
+      if (m[1] !== undefined) add(m[1]);
+      else if (m[2] !== undefined) add(m[2]);
+      else if (m[3] !== undefined) {
+        for (const id of m[3].matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+          add(id[0]);
+        }
+      }
+    }
+    for (const token of tokenize(source).tokens) {
+      if (token.tokenType.name !== "Identifier") continue;
+      add(
+        source.slice(
+          token.startOffset,
+          (token.endOffset ?? token.startOffset) + 1,
+        ),
+      );
+    }
+  }
+  sourceSpellingsCache.set(source, out);
+  return out;
+}
+
 /**
  * The spellings of every name `unit` declares in `sources`, but for the names
  * a library declares too; also kept for {@link spellingsOf}. Run before
@@ -122,17 +209,108 @@ export function declaredSpellings(
   isLibraryName: (upper: string) => boolean = () => false,
   /** Upper-cased library POU → the upper-cased names of its members and parameters. */
   libraryMembers: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  /** Original ST source texts of the libraries, for the spellings they declare. */
+  librarySources: readonly string[] = [],
+  /** Upper-cased names of library FUNCTIONs, FUNCTION_BLOCKs, TYPEs and INTERFACEs. */
+  libraryPous: ReadonlySet<string> = new Set(),
 ): SpellingContext {
   const names = unitDeclaredNames(unit);
+  const userMembers = new Set<string>();
+  for (const td of unit.types) {
+    if (td.definition.kind !== "StructDefinition") continue;
+    for (const field of td.definition.fields) {
+      for (const name of field.names) userMembers.add(name.toUpperCase());
+    }
+  }
+  for (const fb of unit.functionBlocks) {
+    for (const block of fb.varBlocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) userMembers.add(name.toUpperCase());
+      }
+    }
+  }
+  const userTypes = new Set<string>([
+    ...unit.types.map((t) => t.name.toUpperCase()),
+    ...unit.functionBlocks.map((fb) => fb.name.toUpperCase()),
+    ...unit.functions.map((f) => f.name.toUpperCase()),
+  ]);
+  const rootKinds = new Map<string, "user" | "library" | "unknown">();
+  walkAST(unit, (node) => {
+    if (node.kind !== "VarDeclaration") return;
+    const decl = node as VarDeclaration;
+    const typeUpper = decl.type.name.toUpperCase();
+    const kind = userTypes.has(typeUpper)
+      ? "user"
+      : libraryPous.has(typeUpper)
+        ? "library"
+        : "unknown";
+    for (const name of decl.names) {
+      const upper = name.toUpperCase();
+      const known = rootKinds.get(upper);
+      rootKinds.set(
+        upper,
+        known === undefined || known === kind ? kind : "unknown",
+      );
+    }
+  });
+  const libraryMemberNames = new Set<string>();
+  for (const members of libraryMembers.values()) {
+    for (const member of members) libraryMemberNames.add(member);
+  }
+  let librarySpellings: Map<string, string | null> | undefined;
+  const librarySpellingMap = (): Map<string, string | null> => {
+    if (librarySpellings !== undefined) return librarySpellings;
+    const merged = new Map<string, SourceSpelling | null>();
+    for (const source of librarySources) {
+      for (const [upper, info] of sourceIdentifierSpellings(source)) {
+        if (!isLibraryName(upper) && !libraryMemberNames.has(upper)) continue;
+        const known = merged.get(upper);
+        if (known === undefined) {
+          merged.set(upper, info);
+        } else if (known !== null) {
+          if (known.spelling === info.spelling) {
+            if (info.field && !known.field) merged.set(upper, info);
+          } else if (known.field && !info.field) {
+            continue;
+          } else if (!known.field && info.field) {
+            merged.set(upper, info);
+          } else {
+            merged.set(upper, null);
+          }
+        }
+      }
+    }
+    const out = new Map<string, string | null>();
+    for (const [upper, info] of merged) {
+      out.set(upper, info === null ? null : info.spelling);
+    }
+    librarySpellings = out;
+    return out;
+  };
+  const allSpellings = once(() => {
+    const out = new Map<string, string | null>();
+    addSpellings(names, sources, out);
+    return out;
+  });
   const context: SpellingContext = {
     spellings: once(() => {
       const out = new Map<string, string | null>();
       addSpellings(names, sources, out, isLibraryName);
       return out;
     }),
+    allSpellings,
     isLibraryMember: (pou, member) =>
       libraryMembers.get(pou)?.has(member) === true ||
       isStandardParameter(pou, member),
+    isLibraryPou: (upper) => libraryPous.has(upper),
+    isUserMember: (upper) => userMembers.has(upper),
+    rootKind: (upper) => rootKinds.get(upper) ?? "unknown",
+    librarySpelling: (upper) => {
+      if (!isLibraryName(upper) && !libraryMemberNames.has(upper)) {
+        return undefined;
+      }
+      return librarySpellingMap().get(upper);
+    },
   };
   byUnit.set(unit, context);
   return context;
@@ -155,13 +333,64 @@ export function testFileSpellings(
       }
       return out;
     }),
+    allSpellings: once(() => {
+      const out = new Map(base?.allSpellings?.() ?? base?.spellings() ?? []);
+      if (source !== undefined) {
+        addSpellings(names, new Map([[testFile.fileName, source]]), out);
+      }
+      return out;
+    }),
     isLibraryMember: base?.isLibraryMember ?? isStandardParameter,
+    ...(base?.isLibraryPou !== undefined
+      ? { isLibraryPou: base.isLibraryPou }
+      : {}),
+    ...(base?.isUserMember !== undefined
+      ? { isUserMember: base.isUserMember }
+      : {}),
+    ...(base?.rootKind !== undefined ? { rootKind: base.rootKind } : {}),
+    ...(base?.librarySpelling !== undefined
+      ? { librarySpelling: base.librarySpelling }
+      : {}),
   };
 }
 
 /** A quoted name: dotted and indexed paths (`'A.B'`, `'A[1].B'`). */
 const QUOTED_NAME =
-  /'([A-Za-z_][A-Za-z0-9_]*(?:(?:\.[A-Za-z_][A-Za-z0-9_]*)|\[[^\]'\n]*\])*)'/g;
+  /'([A-Za-z_][A-Za-z0-9_]*(?:\^|\.[A-Za-z_][A-Za-z0-9_]*|\[[^\]'\n]*\])*)'/g;
+
+/** Quoted constant paths in diagnostics, the one name read at the diagnostic position. */
+const CONSTANT_PATH_PATTERNS: readonly RegExp[] = [
+  /^Cannot assign to CONSTANT variable '([^']+)'/,
+  /^Cannot call the CONSTANT function block instance '([^']+)'/,
+  /^REF= cannot rebind '([^']+)': the reference is part of a constant/,
+  / the constant '([^']+)'/,
+  /^CONSTANT variable '([^']+)' must have an initializer/,
+  /^The CONSTANT instance '([^']+)'/,
+];
+
+/** The quoted paths of the constant diagnostics `message` matches. */
+function constantPaths(message: string): string[] {
+  const paths: string[] = [];
+  for (const re of CONSTANT_PATH_PATTERNS) {
+    const m = re.exec(message);
+    if (m !== null) paths.push(m[1]!);
+  }
+  return paths;
+}
+
+/** The quoted paths of `message` that line spelling may read (multi-part paths and constants). */
+function spelledPaths(message: string): string[] {
+  const paths = constantPaths(message);
+  for (const m of message.matchAll(QUOTED_NAME)) {
+    if (message[m.index - 1] === "#") continue;
+    const path = m[1]!;
+    const words = path
+      .replace(/\[[^\]]*\]/g, "")
+      .match(/[A-Za-z_][A-Za-z0-9_]*/g);
+    if (words !== null && words.length > 1) paths.push(path);
+  }
+  return paths;
+}
 
 /** The first word of each quoted name of `message` that is not inside a literal. */
 function quotedHeads(message: string): string[] {
@@ -295,29 +524,48 @@ const NAMED_AT_POSITION = [
 const METHOD_AT_POSITION =
   /^METHOD '([A-Za-z_][A-Za-z0-9_]*)'(?= of '[^'\n]*' (?:has the C\+\+ name|is named like its block))/;
 
+/** A path-like sequence of identifiers on a line (`THIS^.PK^.b.kf`, `ps^.fa[1].kc`). */
+interface PathChain {
+  words: string[];
+  start: number;
+}
+
 /** A line of a source and the offsets of each word in it, upper-cased, read once. */
 interface LineText {
   text: string;
+  maskedText: string;
   words: ReadonlyMap<string, readonly number[]>;
+  chains?: PathChain[];
 }
 
 /** `text` with the offsets of its words (identifier-like runs), in order. */
-function lineText(text: string): LineText {
+function lineText(text: string, maskedText = text): LineText {
   const words = new Map<string, number[]>();
-  for (const m of text.matchAll(/[A-Za-z0-9_]+/g)) {
+  for (const m of maskedText.matchAll(/[A-Za-z0-9_]+/g)) {
     const key = m[0].toUpperCase();
     const at = words.get(key);
     if (at === undefined) words.set(key, [m.index]);
     else at.push(m.index);
   }
-  return { text, words };
+  return { text, maskedText, words };
 }
 
 /** The lines of each source, split and upper-cased once per line read. */
 class SourceLines {
   private readonly starts = new Map<string, number[]>();
   private readonly read = new Map<string, LineText>();
+  private readonly masked = new Map<string, string[]>();
   constructor(private readonly sources: ReadonlyMap<string, string>) {}
+
+  private maskedLines(file: string): readonly string[] | undefined {
+    const known = this.masked.get(file);
+    if (known !== undefined) return known;
+    const text = this.sources.get(file);
+    if (text === undefined) return undefined;
+    const lines = maskCommentsAndStrings(text).split("\n");
+    this.masked.set(file, lines);
+    return lines;
+  }
 
   /** Line `line` (1-based) of `file`, without its line break. */
   line(file: string, line: number): LineText | undefined {
@@ -337,9 +585,8 @@ class SourceLines {
     const start = starts[line - 1];
     if (start === undefined) return undefined;
     const end = starts[line];
-    const result = lineText(
-      text.slice(start, end === undefined ? undefined : end - 1),
-    );
+    const raw = text.slice(start, end === undefined ? undefined : end - 1);
+    const result = lineText(raw, this.maskedLines(file)?.[line - 1] ?? raw);
     this.read.set(key, result);
     return result;
   }
@@ -380,6 +627,212 @@ function writtenBefore(
     : undefined;
 }
 
+/** `text` with comments and quoted strings blanked, keeping UTF-16 offsets and line breaks. */
+function maskCommentsAndStrings(text: string): string {
+  const chars = text.split("");
+  const blank = (from: number, to: number): void => {
+    for (let i = from; i < to && i < chars.length; i++) {
+      if (chars[i] !== "\n" && chars[i] !== "\r") chars[i] = " ";
+    }
+  };
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith("//", i)) {
+      let end = i + 2;
+      while (end < text.length && text[end] !== "\n" && text[end] !== "\r") {
+        end++;
+      }
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (text.startsWith("(*", i)) {
+      let depth = 1;
+      let end = i + 2;
+      while (end < text.length && depth > 0) {
+        if (text.startsWith("(*", end)) {
+          depth++;
+          end += 2;
+        } else if (text.startsWith("*)", end)) {
+          depth--;
+          end += 2;
+        } else {
+          end++;
+        }
+      }
+      blank(i, end);
+      i = end;
+      continue;
+    }
+    if (text[i] === "'" || text[i] === '"') {
+      const quote = text[i]!;
+      const start = i++;
+      while (i < text.length) {
+        if (text[i] === "$") {
+          i += 2;
+          continue;
+        }
+        if (text[i] === quote) {
+          if (text[i + 1] === quote) {
+            i += 2;
+            continue;
+          }
+          i++;
+          break;
+        }
+        i++;
+      }
+      blank(start, i);
+      continue;
+    }
+    i++;
+  }
+  return chars.join("");
+}
+
+/** The identifier runs of path-like expressions on `line`, with their start offsets. */
+function linePathChains(line: LineText): readonly PathChain[] {
+  if (line.chains !== undefined) return line.chains;
+  const text = line.maskedText;
+  const chains: PathChain[] = [];
+  const identStart = (at: number): boolean =>
+    at < text.length && /[A-Za-z_]/.test(text[at]!);
+  const identChar = (at: number): boolean =>
+    at < text.length && /[A-Za-z0-9_]/.test(text[at]!);
+  const scan = (from: number, to: number): void => {
+    let i = from;
+    while (i < to) {
+      if (!identStart(i)) {
+        i++;
+        continue;
+      }
+      const start = i;
+      let end = i + 1;
+      while (end < to && identChar(end)) end++;
+      const words = [text.slice(i, end)];
+      i = end;
+      for (;;) {
+        let next = i;
+        while (next < to && (text[next] === "." || text[next] === "^")) {
+          next++;
+        }
+        if (identStart(next)) {
+          let wordEnd = next + 1;
+          while (wordEnd < to && identChar(wordEnd)) wordEnd++;
+          words.push(text.slice(next, wordEnd));
+          i = wordEnd;
+          continue;
+        }
+        if (text[next] !== "[") break;
+        let depth = 0;
+        let p = next;
+        for (; p < to; p++) {
+          if (text[p] === "[") depth++;
+          else if (text[p] === "]") {
+            depth--;
+            if (depth === 0) {
+              p++;
+              break;
+            }
+          }
+        }
+        scan(next + 1, Math.min(p - 1, to));
+        i = p;
+      }
+      chains.push({ words, start });
+    }
+  };
+  scan(0, text.length);
+  line.chains = chains;
+  return chains;
+}
+
+/**
+ * The line spellings, by upper-cased name, of the constant paths `paths`: the
+ * path-like chain whose identifiers best align from the end, matched word by
+ * word so an unrelated identifier on the line never renames a path segment.
+ */
+function pathWrittenWords(
+  paths: readonly string[],
+  line: LineText | undefined,
+  column: number,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (line === undefined) return out;
+  const chains = linePathChains(line);
+  for (const path of paths) {
+    const words = path
+      .replace(/\[[^\]]*\]/g, "")
+      .match(/[A-Za-z_][A-Za-z0-9_]*/g);
+    if (words === null || words.length === 0) continue;
+    const uppers = words.map((w) => w.toUpperCase());
+    const alignmentMatches = (
+      chain: readonly string[],
+      offset: number,
+    ): number => {
+      let matches = 0;
+      for (let i = 0; i < uppers.length; i++) {
+        const j = i + offset;
+        if (
+          j >= 0 &&
+          j < chain.length &&
+          chain[j]!.toUpperCase() === uppers[i]
+        ) {
+          matches++;
+        }
+      }
+      return matches;
+    };
+    let best:
+      | { chain: string[]; matches: number; after: boolean; start: number }
+      | undefined;
+    for (const chain of chains) {
+      let matches = 0;
+      for (
+        let offset = -(uppers.length - 1);
+        offset < chain.words.length;
+        offset++
+      ) {
+        matches = Math.max(matches, alignmentMatches(chain.words, offset));
+      }
+      const after = chain.start >= column - 1;
+      if (
+        best === undefined ||
+        matches > best.matches ||
+        (matches === best.matches &&
+          ((after && !best.after) ||
+            (after === best.after && chain.start < best.start)))
+      ) {
+        best = { chain: chain.words, matches, after, start: chain.start };
+      }
+    }
+    if (best === undefined || best.matches === 0) continue;
+    for (
+      let offset = -(uppers.length - 1);
+      offset < best.chain.length;
+      offset++
+    ) {
+      if (alignmentMatches(best.chain, offset) !== best.matches) continue;
+      for (let i = 0; i < uppers.length; i++) {
+        const j = i + offset;
+        if (
+          j < 0 ||
+          j >= best.chain.length ||
+          best.chain[j]!.toUpperCase() !== uppers[i]
+        ) {
+          continue;
+        }
+        const upper = uppers[i]!;
+        const written = best.chain[j]!;
+        const known = out.get(upper);
+        if (known === undefined) out.set(upper, written);
+        else if (known !== written) out.set(upper, upper);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Each diagnostic's message with declared spellings, in place. With
  * `sources`, an undeclared name in a message of {@link NAMED_AT_POSITION} is
@@ -414,14 +867,104 @@ export function respellDiagnostics(
       );
       continue;
     }
+    const spellings = context?.spellings();
+    const ownSpellings = context?.allSpellings?.() ?? spellings;
+    const pathMembers = new Set<string>();
+    const userPathMembers = new Set<string>();
+    const libraryPathMembers = new Set<string>();
+    for (const m of d.message.matchAll(QUOTED_NAME)) {
+      if (d.message[m.index - 1] === "#") continue;
+      const words = m[1]!
+        .replace(/\[[^\]]*\]/g, "")
+        .match(/[A-Za-z_][A-Za-z0-9_]*/g);
+      if (words === null || words.length < 2) continue;
+      const rootKind = context?.rootKind?.(words[0].toUpperCase()) ?? "unknown";
+      for (const word of words.slice(1)) {
+        const upper = word.toUpperCase();
+        pathMembers.add(upper);
+        if (rootKind === "user") userPathMembers.add(upper);
+        else if (rootKind === "library") libraryPathMembers.add(upper);
+      }
+    }
+    const declaredOf = (upper: string): string | null | undefined => {
+      const own = ownSpellings?.get(upper);
+      if (context?.isLibraryPou?.(upper) === true) {
+        return context.librarySpelling?.(upper);
+      }
+      if (own === null) return null;
+      if (own !== undefined) {
+        if (libraryPathMembers.has(upper)) {
+          const library = context?.librarySpelling?.(upper);
+          if (library !== undefined && library !== null) return library;
+        }
+        if (userPathMembers.has(upper)) return own;
+        if (
+          pathMembers.has(upper) &&
+          context?.isUserMember?.(upper) !== true &&
+          libraryPathMembers.size === 0
+        ) {
+          const library = context?.librarySpelling?.(upper);
+          if (
+            library !== undefined &&
+            library !== null &&
+            library !== own &&
+            own === upper
+          ) {
+            return library;
+          }
+        }
+        return own;
+      }
+      return context?.librarySpelling?.(upper);
+    };
     const bare = bareNameParts(d.message);
     if (bare.length > 0 && context !== undefined) {
-      d.message = withBareSpellings(d.message, bare, context.spellings());
+      d.message = withBareSpellings(d.message, bare, {
+        get: declaredOf,
+      });
     }
     // Only a message quoting a name with a capital reads the spellings
     if (!/'[^'\n]*[A-Z][^'\n]*'/.test(d.message)) continue;
+    if (/^CONSTANT variable '[^']+' must have an initializer/.test(d.message)) {
+      d.message = d.message.replace(
+        /^(CONSTANT variable ')([^']+)(' must have an initializer)/,
+        (_whole: string, before: string, list: string, after: string) => {
+          let searchLine = d.line;
+          let cursor = d.column - 1;
+          const names = list.split(", ").map((name) => {
+            const upper = name.toUpperCase();
+            const declared = declaredOf(upper);
+            let written: string | undefined;
+            if (lines !== undefined && file !== undefined) {
+              for (let k = 0; k < 512; k++) {
+                const lt = lines.line(file, searchLine);
+                if (lt === undefined) break;
+                const offsets = lt.words.get(upper);
+                const offset = offsets?.find((i) =>
+                  searchLine === d.line ? i >= cursor : true,
+                );
+                if (offset !== undefined) {
+                  written = lt.text.slice(offset, offset + upper.length);
+                  cursor = offset + upper.length;
+                  break;
+                }
+                searchLine++;
+                cursor = 0;
+              }
+            }
+            if (
+              written !== undefined &&
+              (written !== written.toUpperCase() || declared == null)
+            ) {
+              return written;
+            }
+            return typeof declared === "string" ? declared : name;
+          });
+          return `${before}${names.join(", ")}${after}`;
+        },
+      );
+    }
     const heads = quotedHeads(d.message);
-    const spellings = context?.spellings();
     const extra = new Map<string, string | null>();
     // A member or parameter of a library POU or standard function the message
     // names keeps that POU's spelling
@@ -429,7 +972,7 @@ export function respellDiagnostics(
       for (const pou of heads) {
         for (const member of heads) {
           if (member !== pou && context.isLibraryMember(pou, member)) {
-            extra.set(member, member);
+            extra.set(member, context.librarySpelling?.(member) ?? member);
           }
         }
       }
@@ -446,10 +989,26 @@ export function respellDiagnostics(
         if (written !== undefined) extra.set(upper, written);
       }
     }
-    if (spellings !== undefined || extra.size > 0) {
+    const paths = spelledPaths(d.message);
+    const line =
+      paths.length > 0 && lines !== undefined && file !== undefined
+        ? lines.line(file, d.line)
+        : undefined;
+    const pathWritten = pathWrittenWords(paths, line, d.column);
+    if (spellings !== undefined || extra.size > 0 || pathWritten.size > 0) {
       d.message = withDeclaredSpelling(d.message, {
-        get: (upper: string): string | null | undefined =>
-          extra.has(upper) ? extra.get(upper) : spellings?.get(upper),
+        get: (upper: string): string | null | undefined => {
+          if (extra.has(upper)) return extra.get(upper);
+          const declared = declaredOf(upper);
+          const written = pathWritten.get(upper);
+          if (
+            written !== undefined &&
+            (written !== written.toUpperCase() || declared == null)
+          ) {
+            return written;
+          }
+          return declared;
+        },
       });
     }
     // The METHOD as written at its declaration, though a library spells it otherwise

@@ -673,8 +673,8 @@ END_PROGRAM
     expect(diagnostics(src, {}, libs).errors).toEqual([]);
     for (const options of [IEC, STRICT]) {
       expect(diagnostics(src, options, libs).errors).toEqual([
-        "2: Cannot assign LCOLOR to INT",
-        "3: Cannot assign LCOLOR to INT",
+        "2: Cannot assign LColor to INT",
+        "3: Cannot assign LColor to INT",
       ]);
     }
   });

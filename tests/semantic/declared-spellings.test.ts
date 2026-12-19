@@ -4,7 +4,8 @@
  * Messages name a declared name as it is declared (`Fb_Motor`, not
  * `FB_MOTOR`); a name not declared at all, in an undeclared-variable or
  * no-member message, as written where it is reported. Elementary types,
- * keywords, library names and names declared in two spellings are left.
+ * keywords, names with no library source and names declared in two spellings
+ * are left.
  */
 import { describe, it, expect } from "vitest";
 import { compile, analyze } from "../../src/index.js";
