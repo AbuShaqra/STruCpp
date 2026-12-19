@@ -2155,6 +2155,21 @@ function runPipeline(
                 ),
               ),
             ),
+            libraryFunctionParams: (() => {
+              const map = new Map<
+                string,
+                Array<ReadonlyArray<{ type: string; direction: string }>>
+              >();
+              for (const archive of mergedOptions.libraries ?? []) {
+                for (const fn of archive.manifest.functions ?? []) {
+                  const name = fn.name.toUpperCase();
+                  const list = map.get(name) ?? [];
+                  list.push(fn.parameters);
+                  map.set(name, list);
+                }
+              }
+              return map;
+            })(),
             libraryBase: (upper, fromLibrary, fromBlock) => {
               const fb = libraryFbFor(upper, fromLibrary, fromBlock);
               if (fb === undefined) return undefined;
