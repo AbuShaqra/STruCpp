@@ -245,8 +245,7 @@ END_FUNCTION_BLOCK
 
 describe("a method result through a scalar interface variable", () => {
   it("has the method's type, also stored in a FUNCTION's result", () => {
-    expect(
-      errorsOf(`TYPE E_St : (Idle, Busy); END_TYPE
+    const source = `TYPE E_St : (Idle, Busy); END_TYPE
 INTERFACE I_S
   METHOD State : E_St
   END_METHOD
@@ -261,8 +260,13 @@ PROGRAM Main
 VAR one : I_S; n : DINT; END_VAR
 n := one.State();
 END_PROGRAM
-`),
-    ).toEqual(Array(3).fill("Cannot assign E_St to DINT"));
+`;
+    expect(errorsOf(source)).toEqual([]);
+    for (const options of [{ dialect: "iec-3" as const }, { strict: true }]) {
+      expect(errorsOf(source, options), JSON.stringify(options)).toEqual(
+        Array(3).fill("Cannot assign E_St to DINT"),
+      );
+    }
   });
 });
 
@@ -289,7 +293,7 @@ END_FUNCTION
         ),
       ).toEqual([
         "Cannot assign TIME to DINT",
-        "Cannot assign E_St to DINT",
+        ...(label === "no dialect" ? [] : ["Cannot assign E_St to DINT"]),
         "Cannot assign TIME to S",
       ]);
     });

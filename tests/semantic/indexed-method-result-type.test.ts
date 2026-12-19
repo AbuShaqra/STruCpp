@@ -71,20 +71,22 @@ describe("method result through an indexed element", () => {
     });
   }
 
-  it("is still refused where the declared type does not fit", () => {
-    const r = compile(
-      `${TYPES}
+  it("converts an enum result into an integer by default, and still refuses under strict modes", () => {
+    const source = `${TYPES}
 PROGRAM Main
 VAR n : DINT; fbarr : ARRAY[1..2] OF FB_A; arr : ARRAY[1..1] OF I_S; END_VAR
 n := arr[1].State();
 n := fbarr[1].State();
 END_PROGRAM
-`,
-      { headerFileName: "g.hpp" },
-    );
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "Cannot assign E_St to DINT",
-      "Cannot assign E_St to DINT",
-    ]);
+`;
+    const r = compile(source, { headerFileName: "g.hpp" });
+    expect(r.errors).toEqual([]);
+    for (const options of [{ dialect: "iec-3" as const }, { strict: true }]) {
+      expect(
+        compile(source, { headerFileName: "g.hpp", ...options }).errors.map(
+          (e) => e.message,
+        ),
+      ).toEqual(["Cannot assign E_St to DINT", "Cannot assign E_St to DINT"]);
+    }
   });
 });

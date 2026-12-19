@@ -2216,11 +2216,12 @@ export class ASTBuilder {
         getFirstNode(children.refAssignStatement)!,
       );
     }
-    if (children.assignmentStatement) {
+    if (children.assignmentStatement || children.setResetAssignmentStatement) {
       // A chained assignment desugars into multiple statements; a plain one
       // returns a single node so existing single-statement callers still work.
       const stmts = this.buildAssignmentStatement(
-        getFirstNode(children.assignmentStatement)!,
+        getFirstNode(children.assignmentStatement) ??
+          getFirstNode(children.setResetAssignmentStatement)!,
       );
       return stmts.length === 1 ? stmts[0] : stmts;
     }

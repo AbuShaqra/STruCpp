@@ -28744,8 +28744,13 @@ export class TypeChecker {
     if (expr.instance !== undefined || expr.functionName.includes(".")) {
       const fbType = this.calledFbType(expr, scope);
       if (fbType !== undefined) {
-        const inputs = this.fbInputsOf(fbType);
-        if (inputs !== undefined) return inputs;
+        const libraryFb = this.symbolTables.lookupFunctionBlock(
+          this.aliasBase(fbType),
+        );
+        if (libraryFb?.libraryName !== undefined) {
+          const inputs = this.fbInputsOf(fbType);
+          if (inputs !== undefined) return inputs;
+        }
       }
     }
     const ownMethod = this.ownMethod(expr.functionName);

@@ -210,12 +210,12 @@ FUNCTION F : INT
 VAR_INPUT e : E; c : BOOL; END_VAR
 F := 0;
 END_FUNCTION
-PROGRAM Main VAR x : INT; y : INT; END_VAR
+PROGRAM Main VAR x : STRING; y : INT; END_VAR
 ${call}
 END_PROGRAM`);
     expect(enums("y := F(c := TRUE, B0);")).toEqual([]);
     expect(enums("y := F(c := TRUE, x);")).toEqual([
-      "Cannot assign INT to parameter 'E' of type E",
+      "Cannot assign STRING to parameter 'E' of type E",
     ]);
     expect(
       errors(`FUNCTION F : INT
