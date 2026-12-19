@@ -103,7 +103,9 @@ export function isBoolLogic(
   return (
     expr.kind === "BinaryExpression" &&
     (expr.operator === "AND" ||
+      expr.operator === "AND_THEN" ||
       expr.operator === "OR" ||
+      expr.operator === "OR_ELSE" ||
       expr.operator === "XOR") &&
     isBoolValued(expr.left, baseType) &&
     isBoolValued(expr.right, baseType)

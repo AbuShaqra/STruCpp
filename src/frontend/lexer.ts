@@ -430,6 +430,14 @@ export const TRUE = createToken({ name: "TRUE", pattern: /TRUE/i });
 export const FALSE = createToken({ name: "FALSE", pattern: /FALSE/i });
 
 // Logical operators
+export const AND_THEN = createToken({
+  name: "AND_THEN",
+  pattern: /AND_THEN/i,
+});
+export const OR_ELSE = createToken({
+  name: "OR_ELSE",
+  pattern: /OR_ELSE/i,
+});
 export const AND = createToken({ name: "AND", pattern: /AND/i });
 export const OR = createToken({ name: "OR", pattern: /OR/i });
 export const XOR = createToken({ name: "XOR", pattern: /XOR/i });
@@ -764,6 +772,10 @@ export const Identifier = createToken({
   ),
 });
 
+// AND_THEN and OR_ELSE are contextual operator keywords: usable as names too.
+AND_THEN.CATEGORIES = [Identifier];
+OR_ELSE.CATEGORIES = [Identifier];
+
 // =============================================================================
 // Keyword Configuration
 // =============================================================================
@@ -855,6 +867,8 @@ const keywordTokens = [
   RETURN,
   TRUE,
   FALSE,
+  AND_THEN,
+  OR_ELSE,
   AND,
   OR,
   XOR,
@@ -989,6 +1003,8 @@ export const allTokens = [
   RETURN,
   TRUE,
   FALSE,
+  AND_THEN,
+  OR_ELSE,
   AND,
   OR,
   XOR,

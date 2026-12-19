@@ -29,6 +29,8 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.AND,
   tokens.OR,
   tokens.XOR,
+  tokens.AND_THEN,
+  tokens.OR_ELSE,
   tokens.NOT,
   tokens.MOD,
 ]);
@@ -547,7 +549,9 @@ export class STParser extends CstParser {
         // IEC 61131-3 operator keywords that can also be called as functions
         // (e.g. AND(a, b, c), OR(x, y), NOT(z), MOD(a, b), XOR(a, b))
         { ALT: () => this.CONSUME(tokens.AND) },
+        { ALT: () => this.CONSUME(tokens.AND_THEN) },
         { ALT: () => this.CONSUME(tokens.OR) },
+        { ALT: () => this.CONSUME(tokens.OR_ELSE) },
         { ALT: () => this.CONSUME(tokens.XOR) },
         { ALT: () => this.CONSUME(tokens.NOT) },
         { ALT: () => this.CONSUME(tokens.MOD) },
@@ -955,7 +959,7 @@ export class STParser extends CstParser {
     // A type name, not the name of the next declaration (`Next : ...`).
     this.OPTION2({
       GATE: () =>
-        this.LA(1).tokenType === tokens.Identifier &&
+        this.isIdentifierToken(this.LA(1).tokenType) &&
         this.LA(2).tokenType !== tokens.Colon,
       DEF: () => this.SUBRULE(this.dataType),
     });
@@ -1171,7 +1175,7 @@ export class STParser extends CstParser {
       GATE: () =>
         !referenceArray &&
         this.LA(1).tokenType === tokens.Dot &&
-        this.LA(2).tokenType === tokens.Identifier,
+        this.isIdentifierToken(this.LA(2).tokenType),
       DEF: () => {
         this.CONSUME(tokens.Dot);
         this.CONSUME6(tokens.Identifier);
@@ -1188,7 +1192,7 @@ export class STParser extends CstParser {
           this.LA(1).tokenType === tokens.LParen &&
           ((this.LA(2).tokenType === tokens.IntegerLiteral &&
             this.LA(3).tokenType === tokens.RParen) ||
-            (this.LA(2).tokenType === tokens.Identifier &&
+            (this.isIdentifierToken(this.LA(2).tokenType) &&
               this.LA(3).tokenType === tokens.RParen))
         );
       },
@@ -1215,7 +1219,7 @@ export class STParser extends CstParser {
           this.LA(1).tokenType === tokens.LBracket &&
           ((this.LA(2).tokenType === tokens.IntegerLiteral &&
             !this.LA(2).image.includes("#")) ||
-            this.LA(2).tokenType === tokens.Identifier) &&
+            this.isIdentifierToken(this.LA(2).tokenType)) &&
           this.LA(3).tokenType === tokens.RBracket
         );
       },
@@ -1544,7 +1548,9 @@ export class STParser extends CstParser {
     tokens.ACTION,
     // IEC 61131-3 operator keywords usable as function names
     tokens.AND,
+    tokens.AND_THEN,
     tokens.OR,
+    tokens.OR_ELSE,
     tokens.XOR,
     tokens.NOT,
     tokens.MOD,
@@ -1566,6 +1572,15 @@ export class STParser extends CstParser {
     return (
       tokenType === tokens.Identifier ||
       STParser.CONTEXTUAL_KEYWORDS.includes(tokenType)
+    );
+  }
+
+  /** A token that may stand where an Identifier is expected. */
+  private isIdentifierToken(tokenType: TokenType): boolean {
+    return (
+      tokenType === tokens.Identifier ||
+      tokenType === tokens.AND_THEN ||
+      tokenType === tokens.OR_ELSE
     );
   }
 
@@ -1689,7 +1704,14 @@ export class STParser extends CstParser {
         previousPrefix = t;
         continue;
       } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {
-        if (needValue) return false;
+        if (needValue) {
+          if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
+            needValue = false;
+            previousPrefix = undefined;
+            continue;
+          }
+          return false;
+        }
         needValue = true;
       } else if (this.isLabelOperand(t)) {
         if (!needValue) return false;
@@ -1716,7 +1738,9 @@ export class STParser extends CstParser {
   /** Operator keywords that join two label values (`16#3 AND 16#1:`). */
   private static readonly BINARY_OPERATOR_KEYWORDS: TokenType[] = [
     tokens.AND,
+    tokens.AND_THEN,
     tokens.OR,
+    tokens.OR_ELSE,
     tokens.XOR,
     tokens.MOD,
   ];
@@ -2121,7 +2145,7 @@ export class STParser extends CstParser {
    * top-level `:=` or `REF=`.
    */
   private isCallResultWriteAhead(): boolean {
-    if (this.LA(1).tokenType !== tokens.Identifier) return false;
+    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
     const MAX_LOOKAHEAD = 200;
     let depth = 0;
     let callClosed = false;
@@ -2159,7 +2183,7 @@ export class STParser extends CstParser {
    * `FP()^.f.M();`. It ends with `)` and has no top-level `:=` or `REF=`.
    */
   private isCallSelectorStatementAhead(): boolean {
-    if (this.LA(1).tokenType !== tokens.Identifier) return false;
+    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
     const plainCall = this.LA(2).tokenType === tokens.LParen;
     let depth = 0;
     let callClosed = false;
@@ -2501,7 +2525,10 @@ export class STParser extends CstParser {
   public orExpression = this.RULE("orExpression", () => {
     this.SUBRULE(this.xorExpression);
     this.MANY(() => {
-      this.CONSUME(tokens.OR);
+      this.OR([
+        { ALT: () => this.CONSUME(tokens.OR) },
+        { ALT: () => this.CONSUME(tokens.OR_ELSE) },
+      ]);
       this.SUBRULE2(this.xorExpression);
     });
   });
@@ -2525,6 +2552,7 @@ export class STParser extends CstParser {
     this.MANY(() => {
       this.OR([
         { ALT: () => this.CONSUME(tokens.AND) },
+        { ALT: () => this.CONSUME(tokens.AND_THEN) },
         { ALT: () => this.CONSUME(tokens.Ampersand) },
       ]);
       this.SUBRULE2(this.comparisonExpression);
@@ -2645,7 +2673,7 @@ export class STParser extends CstParser {
         {
           ALT: (): CstNode => this.SUBRULE(this.qualifiedEnumLiteral),
           GATE: (): boolean =>
-            this.LA(1).tokenType === tokens.Identifier &&
+            this.isIdentifierToken(this.LA(1).tokenType) &&
             this.LA(2).tokenType === tokens.Dot &&
             this.LA(3).tokenType === tokens.EnumLiteral,
         },
@@ -2938,7 +2966,7 @@ export class STParser extends CstParser {
 
   /** A call followed by `.` or `[` before the `)` or `;` that ends this operand. */
   private isCallResultOperandAhead(): boolean {
-    if (this.LA(1).tokenType !== tokens.Identifier) return false;
+    if (!this.isIdentifierToken(this.LA(1).tokenType)) return false;
     let depth = 0;
     let callClosed = false;
     for (let i = 1; i <= 200; i++) {

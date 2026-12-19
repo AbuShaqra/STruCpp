@@ -1265,7 +1265,9 @@ export class TypeCodeGenerator {
       MOD: "%",
       "**": "/* pow */",
       AND: "&",
+      AND_THEN: "&&",
       OR: "|",
+      OR_ELSE: "||",
       XOR: "^",
       "=": "==",
       "<>": "!=",
@@ -1276,6 +1278,9 @@ export class TypeCodeGenerator {
     };
 
     const cppOp = opMap[expr.operator] ?? expr.operator;
+    if (expr.operator === "AND_THEN" || expr.operator === "OR_ELSE") {
+      return `(static_cast<bool>(${left})) ${cppOp} (static_cast<bool>(${right}))`;
+    }
     // AND/OR/XOR are bitwise, as in a POU body (BOOL operands included).
     if (["AND", "OR", "XOR"].includes(expr.operator)) {
       if (expr.computeAs !== undefined) {
