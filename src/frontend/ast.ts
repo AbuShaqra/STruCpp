@@ -974,6 +974,10 @@ export interface FunctionCallExpression extends TypedNode {
   arguments: Argument[];
   /** Named arguments written without values (`X := ,`), kept for name checks. */
   omittedArguments?: Argument[];
+  /** Set by the analyzer: the bare call names a variable/instance in scope, not a FUNCTION. */
+  bareInstance?: true;
+  /** Set by the analyzer: a REF call with an operand that is not addressable. */
+  invalidRef?: true;
   /**
    * Set when the callee is a function block instance reached through an
    * expression rather than a bare name — today an array element, `units[0]()`.

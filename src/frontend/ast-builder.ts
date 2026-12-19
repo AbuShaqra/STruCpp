@@ -361,6 +361,8 @@ function getIdentifierOrKeywordImage(node: CstNode): string {
   for (const key of [
     "ON",
     "OVERRIDE",
+    "TASK",
+    "REF",
     "ABSTRACT",
     "FINAL",
     "CONTINUE",
@@ -815,13 +817,17 @@ export class ASTBuilder {
    */
   buildMethodDeclaration(node: CstNode): MethodDeclaration {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
+    const identifierTokens = getAllTokens(children.Identifier);
+    const nameToken = identifierTokens[identifierTokens.length - 1];
     const name = nameToken?.image ?? "";
 
-    // Visibility modifier
+    // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
+    else if (getFirstNode(children.internalVisibility)) {
+      visibility = "PROTECTED";
+    }
 
     // Modifiers
     const isAbstract = !!children.ABSTRACT;
@@ -911,13 +917,17 @@ export class ASTBuilder {
    */
   buildPropertyDeclaration(node: CstNode): PropertyDeclaration {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
+    const identifierTokens = getAllTokens(children.Identifier);
+    const nameToken = identifierTokens[identifierTokens.length - 1];
     const name = nameToken?.image ?? "";
 
-    // Visibility modifier
+    // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
+    else if (getFirstNode(children.internalVisibility)) {
+      visibility = "PROTECTED";
+    }
 
     // Property type
     const dataTypeNode = getFirstNode(children.dataType);

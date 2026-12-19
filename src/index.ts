@@ -30,7 +30,10 @@ import { buildAST } from "./frontend/ast-builder.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
-import { SemanticAnalyzer } from "./semantic/analyzer.js";
+import {
+  rewriteAmbiguousRefCalls,
+  SemanticAnalyzer,
+} from "./semantic/analyzer.js";
 import {
   defaultGlobalListName,
   isGlobalListName,
@@ -123,6 +126,7 @@ import {
 } from "./semantic/fb-init.js";
 import { walkAST } from "./ast-utils.js";
 import {
+  buildLibraryTypeDefinition,
   dedupeStlibArchives,
   libraryBaseLibraries,
   makeTypeRef,
@@ -2100,6 +2104,8 @@ function runPipeline(
       }
       return undefined;
     };
+    // Before the STRUCT default fold, which reads a `Ref(...)` call by name.
+    rewriteAmbiguousRefCalls(ast, undefined, mergedOptions.libraries ?? []);
     const loweringErrors = [
       ...namespaceErrors,
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
@@ -2188,22 +2194,41 @@ function runPipeline(
         libraryFbFor,
         Object.keys(mergedOptions.globalConstants ?? {}),
       ),
-      ...lowerAccessorLocals(ast, (upper, fromLibrary, fromBlock) => {
-        const fb = libraryFbFor(upper, fromLibrary, fromBlock);
-        if (fb === undefined) return undefined;
-        return {
-          members: [
-            ...fb.inputs,
-            ...fb.outputs,
-            ...fb.inouts,
-            ...(fb.locals ?? []),
-            ...(fb.properties ?? []),
-          ].map((m) => m.name),
-          methods: (fb.methods ?? []).map((m) => m.name),
-          ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
-          library: fb.library,
-        };
-      }),
+      ...lowerAccessorLocals(
+        ast,
+        (upper, fromLibrary, fromBlock) => {
+          const fb = libraryFbFor(upper, fromLibrary, fromBlock);
+          if (fb === undefined) return undefined;
+          return {
+            members: [
+              ...fb.inputs,
+              ...fb.outputs,
+              ...fb.inouts,
+              ...(fb.locals ?? []),
+              ...(fb.properties ?? []),
+            ].map((m) => m.name),
+            methods: (fb.methods ?? []).map((m) => m.name),
+            ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+            library: fb.library,
+          };
+        },
+        (upper) => {
+          for (const archive of mergedOptions.libraries ?? []) {
+            const entry = archive.manifest.types.find(
+              (t) =>
+                t.name.toUpperCase() === upper ||
+                t.cppName?.toUpperCase() === upper,
+            );
+            if (entry !== undefined) {
+              return buildLibraryTypeDefinition(
+                entry,
+                archive.manifest.stringDefaultLength,
+              );
+            }
+          }
+          return undefined;
+        },
+      ),
       ...lowerSuperCallArguments(
         ast,
         (upper, fromLibrary, fromBlock) => {

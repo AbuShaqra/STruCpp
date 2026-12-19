@@ -22,6 +22,8 @@ const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
   tokens.ON,
   tokens.OVERRIDE,
+  tokens.TASK,
+  tokens.REF,
   tokens.ABSTRACT,
   tokens.FINAL,
   tokens.CONTINUE,
@@ -374,25 +376,34 @@ export class STParser extends CstParser {
         IGNORE_AMBIGUITIES: true,
       });
     });
+    this.OPTION2({
+      GATE: (): boolean => this.isInternalVisibilityAhead(),
+      DEF: (): void => {
+        this.SUBRULE(this.internalVisibility);
+      },
+    });
     // Optional ABSTRACT/FINAL/OVERRIDE (can appear in any combination and order)
-    this.MANY2(() => {
-      this.OR2({
-        DEF: [
-          {
-            ALT: () => this.CONSUME(tokens.ABSTRACT),
-            GATE: () => this.LA(1).tokenType === tokens.ABSTRACT,
-          },
-          {
-            ALT: () => this.CONSUME(tokens.FINAL),
-            GATE: () => this.LA(1).tokenType === tokens.FINAL,
-          },
-          {
-            ALT: () => this.CONSUME(tokens.OVERRIDE),
-            GATE: () => this.LA(1).tokenType === tokens.OVERRIDE,
-          },
-        ],
-        IGNORE_AMBIGUITIES: true,
-      });
+    this.MANY2({
+      GATE: (): boolean => this.isMethodModifierAhead(),
+      DEF: (): void => {
+        this.OR2({
+          DEF: [
+            {
+              ALT: () => this.CONSUME(tokens.ABSTRACT),
+              GATE: () => this.LA(1).tokenType === tokens.ABSTRACT,
+            },
+            {
+              ALT: () => this.CONSUME(tokens.FINAL),
+              GATE: () => this.LA(1).tokenType === tokens.FINAL,
+            },
+            {
+              ALT: () => this.CONSUME(tokens.OVERRIDE),
+              GATE: (): boolean => this.isOverrideModifierAhead(),
+            },
+          ],
+          IGNORE_AMBIGUITIES: true,
+        });
+      },
     });
     this.CONSUME(tokens.Identifier);
     // Optional return type; an inline ARRAY result as a FUNCTION's
@@ -466,6 +477,12 @@ export class STParser extends CstParser {
         ],
         IGNORE_AMBIGUITIES: true,
       });
+    });
+    this.OPTION2({
+      GATE: (): boolean => this.isInternalVisibilityAhead(),
+      DEF: (): void => {
+        this.SUBRULE(this.internalVisibility);
+      },
     });
     this.CONSUME(tokens.Identifier);
     this.CONSUME(tokens.Colon);
@@ -546,6 +563,8 @@ export class STParser extends CstParser {
         { ALT: () => this.CONSUME(tokens.CONTINUE) },
         // ACTION starts a declaration only before `Name` (see isActionDeclarationAhead)
         { ALT: () => this.CONSUME(tokens.ACTION) },
+        { ALT: () => this.CONSUME(tokens.TASK) },
+        { ALT: () => this.CONSUME(tokens.REF) },
         // IEC 61131-3 operator keywords that can also be called as functions
         // (e.g. AND(a, b, c), OR(x, y), NOT(z), MOD(a, b), XOR(a, b))
         { ALT: () => this.CONSUME(tokens.AND) },
@@ -558,6 +577,11 @@ export class STParser extends CstParser {
       ],
       IGNORE_AMBIGUITIES: true,
     });
+  });
+
+  /** `INTERNAL`, accepted where a METHOD or PROPERTY visibility is written. */
+  public internalVisibility = this.RULE("internalVisibility", () => {
+    this.CONSUME(tokens.Identifier);
   });
 
   // ==========================================================================
@@ -1546,6 +1570,8 @@ export class STParser extends CstParser {
     tokens.FINAL,
     tokens.CONTINUE,
     tokens.ACTION,
+    tokens.TASK,
+    tokens.REF,
     // IEC 61131-3 operator keywords usable as function names
     tokens.AND,
     tokens.AND_THEN,
@@ -1556,10 +1582,140 @@ export class STParser extends CstParser {
     tokens.MOD,
   ];
 
+  /** True when the token after a candidate name continues a statement using it (not a declaration). */
+  private usesNameAsStatementAhead(): boolean {
+    if (this.LA(2).tokenType === tokens.CONTINUE) return true;
+    const third = this.LA(3).tokenType;
+    return (
+      third === tokens.Assign ||
+      third === tokens.RefAssign ||
+      third === tokens.OutputAssign ||
+      third === tokens.Dot ||
+      third === tokens.LBracket ||
+      third === tokens.LParen ||
+      third === tokens.Caret
+    );
+  }
+
+  /** `INTERNAL` before a method or property name is a visibility modifier. */
+  private isInternalVisibilityAhead(): boolean {
+    const previous = this.LA(0).tokenType;
+    if (
+      previous === tokens.PUBLIC ||
+      previous === tokens.PRIVATE ||
+      previous === tokens.PROTECTED
+    ) {
+      return false;
+    }
+    return (
+      this.isWord(this.LA(1), "INTERNAL") &&
+      (this.isIdentifierOrKeywordToken(this.LA(2).tokenType) ||
+        this.isIdentifierToken(this.LA(2).tokenType)) &&
+      !this.usesNameAsStatementAhead()
+    );
+  }
+
+  /** True when `OVERRIDE` starts a method modifier rather than the method name. */
+  private isOverrideModifierAhead(): boolean {
+    if (this.LA(1).tokenType !== tokens.OVERRIDE) return false;
+    const second = this.LA(2).tokenType;
+    if (
+      !(
+        this.isIdentifierOrKeywordToken(second) ||
+        this.isIdentifierToken(second) ||
+        second === tokens.ABSTRACT ||
+        second === tokens.FINAL ||
+        second === tokens.OVERRIDE
+      )
+    ) {
+      return false;
+    }
+    return !this.usesNameAsStatementAhead();
+  }
+
+  /** True when the next token starts an ABSTRACT, FINAL or OVERRIDE method modifier. */
+  private isMethodModifierAhead(): boolean {
+    const first = this.LA(1).tokenType;
+    if (first === tokens.ABSTRACT || first === tokens.FINAL) return true;
+    return this.isOverrideModifierAhead();
+  }
+
   /**
-   * Lookahead helper to detect if a token type is an identifier or contextual keyword.
-   * Used by isMethodCallAhead() for lookahead decisions.
+   * True when `REF(...)` is the reference operator applied to one addressable
+   * operand (a variable, THIS or SUPER, with selectors). Any other parenthesised
+   * expression is a call of a user function or method named `Ref`.
    */
+  private isRefExpressionAhead(): boolean {
+    if (
+      this.LA(1).tokenType !== tokens.REF ||
+      this.LA(2).tokenType !== tokens.LParen
+    ) {
+      return false;
+    }
+    const first = this.LA(3).tokenType;
+    if (
+      first !== tokens.THIS &&
+      first !== tokens.SUPER &&
+      !this.isIdentifierToken(first) &&
+      !this.isIdentifierOrKeywordToken(first)
+    ) {
+      return false;
+    }
+    const terminalCallAllowed = first === tokens.THIS || first === tokens.SUPER;
+    let i = 4;
+    let callNeedsSelector = false;
+    for (let step = 0; step < 400; step++, i++) {
+      const type = this.LA(i).tokenType;
+      if (type === EOF) return false;
+      if (type === tokens.RParen) {
+        return !callNeedsSelector;
+      }
+      if (type === tokens.LParen) {
+        let depth = 1;
+        while (depth > 0) {
+          i++;
+          const inner = this.LA(i).tokenType;
+          if (inner === EOF) return false;
+          if (inner === tokens.LParen) depth++;
+          else if (inner === tokens.RParen) depth--;
+        }
+        callNeedsSelector = !terminalCallAllowed;
+        continue;
+      }
+      if (type === tokens.LBracket) {
+        let depth = 1;
+        while (depth > 0) {
+          i++;
+          const inner = this.LA(i).tokenType;
+          if (inner === EOF) return false;
+          if (inner === tokens.LBracket) depth++;
+          else if (inner === tokens.RBracket) depth--;
+        }
+        callNeedsSelector = false;
+        continue;
+      }
+      if (type === tokens.Dot) {
+        i++;
+        const next = this.LA(i).tokenType;
+        if (
+          next !== tokens.IntegerLiteral &&
+          !this.isIdentifierToken(next) &&
+          !this.isIdentifierOrKeywordToken(next)
+        ) {
+          return false;
+        }
+        callNeedsSelector = false;
+        continue;
+      }
+      if (type === tokens.Caret) {
+        callNeedsSelector = false;
+        continue;
+      }
+      return false;
+    }
+    return false;
+  }
+
   private isNamedArgumentAhead(): boolean {
     return (
       this.isIdentifierOrKeywordToken(this.LA(1).tokenType) &&
@@ -1580,7 +1736,10 @@ export class STParser extends CstParser {
     return (
       tokenType === tokens.Identifier ||
       tokenType === tokens.AND_THEN ||
-      tokenType === tokens.OR_ELSE
+      tokenType === tokens.OR_ELSE ||
+      tokenType === tokens.TASK ||
+      tokenType === tokens.REF ||
+      tokenType === tokens.OVERRIDE
     );
   }
 
@@ -2680,7 +2839,7 @@ export class STParser extends CstParser {
         { ALT: () => this.SUBRULE(this.literal) },
         {
           ALT: () => this.SUBRULE(this.refExpression),
-          GATE: () => this.LA(1).tokenType === tokens.REF,
+          GATE: () => this.isRefExpressionAhead(),
         },
         {
           ALT: () => this.SUBRULE(this.drefExpression),

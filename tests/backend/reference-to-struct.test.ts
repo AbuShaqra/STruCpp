@@ -45,7 +45,7 @@ describe("references to a STRUCT or function block", () => {
 
   it("takes REF of a STRUCT for a REF_TO", () => {
     const code = run(`r := REF(s); r^.a := 1; r REF= s;`);
-    expect(code).toContain("R = REF(S);");
+    expect(code).toContain("R = strucpp::REF(S);");
     expect(code).toContain("(*R).A = 1;");
   });
 });
@@ -71,9 +71,9 @@ describe("REF / ADR of a CONFIGURATION global", () => {
       { headerFileName: "generated.hpp", threaded: true },
     );
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("R = REF(GI->value);");
+    expect(r.cppCode).toContain("R = strucpp::REF(GI->value);");
     expect(r.cppCode).toContain("P = &(GS->value);");
-    expect(r.cppCode).toContain("RS = REF(GS->value);");
+    expect(r.cppCode).toContain("RS = strucpp::REF(GS->value);");
     expect(
       r.warnings.filter((w) => w.message.includes("STRUCPP_THREADED")),
     ).toHaveLength(3);

@@ -78,7 +78,7 @@ describe.each(MODES)("S20 item 81 (%s)", (_mode, options) => {
     );
     expect(result.errors).toEqual([]);
     expect(result.cppCode).toContain("R10.bind(strucpp::iec_var_at(S10_));");
-    expect(result.cppCode).toContain("PS = REF(strucpp::iec_var_at(SB_));");
+    expect(result.cppCode).toContain("PS = strucpp::REF(strucpp::iec_var_at(SB_));");
     expect(result.cppCode).toContain("RE.bind(TA_);");
     expect(result.cppCode).toContain("FS(ref_bind(strucpp::iec_var_at(S11_)))");
     expect(result.cppCode).toContain(

@@ -9,16 +9,16 @@ which consumes this compiler: [docs/fork-followups.md](https://github.com/AbuSha
 (section "S18" and earlier) and its [ROADMAP.md](https://github.com/AbuShaqra/TC_PLC_Toolkit/blob/dev/ROADMAP.md).
 This file is the summary; that file is the detail.
 
-## State (2026-12-18)
+## State (2026-12-19)
 
-- **`development`:** last code change S21 item 159 (#516), before it S21 item 158 (#515), item 156 (#514), item 155 (#513), item 154 (#512), item 153 (#511), item 152 (#510), item 151 (#509), item 150 (#508), item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
+- **`development`:** last code change S21 item 160 (#517), before it S21 item 159 (#516), item 158 (#515), item 156 (#514), item 155 (#513), item 154 (#512), item 153 (#511), item 152 (#510), item 151 (#509), item 150 (#508), item 149 (#507), item 148 (#506), item 147 (#505), item 146 (#504), item 145 (#503), gate fixes (#502), S21 item 142 (#501), item 140 (#500), item 133 (#499), item 132 (#498), item 131 (#497), item 130 (#496), item 129 (#495), item 128 (#494), item 127 (#493), item 126 (#492), item 121 (#491, `cf3786b4`),
   item 119 (#490, `79b9e171`), item 118 (#489, `42d2632b`), item 117 (#488, `ab714991`), item 116 (#487, `a57499f6`),
   item 114 (#486, `491b0f7b`), item 113 (#484, `d784132a`), item 157 (#483, `af7529f8`), item 112 (#482, `62c31a1a`),
   item 111 (#481, `226392dc`), item 109 (#479, `20a75844`), item 108 (#478, `cf64bf6c`), item 110 (#477, `f395e6d2`),
   the test-program timeouts (#476, `4fb1728b`) and item 115 (#475, `eb7904c6`).
   Last full coverage run (2026-12-18, after gate fixes): 832 files, 831 passed, 1 skipped; 11,527 tests passed,
   1 skipped; exit 0; coverage 94.77% lines, 91.82% branches, 98.3% functions, 94.77% statements.
-  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is merged (#512); item 155 is merged (#513); item 156 is merged (#514); item 158 is merged (#515); item 159 is merged (#516); item 160 is next.
+  Item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is merged (#512); item 155 is merged (#513); item 156 is merged (#514); item 158 is merged (#515); item 159 is merged (#516); item 160 is merged (#517); item 161 is next.
   Full coverage gate after item 142 found 3 failed files / 7 failed tests, all fixed in #502: nested `Array1D`
   `iec_fill`/`iec_head_value` init in `src/runtime/include/iec_array.hpp`, stale expectations from items
   121/126/127/131/142, and the `iec_any.hpp` bit comment. Independent review CLEAN; targeted runs of all 13 affected
@@ -26,7 +26,8 @@ This file is the summary; that file is the detail.
   The next full coverage gate runs after all S21 follow-up items are completed (user, 2026-12-18).
   toolkit `dev` pins `58500a6` plus a local patch for items 122 and 136 (toolkit #154; the next re-pin, at or after the merge of item 136, drops it). TC Toolkit 0.13.0 still ships the earlier `ff326fdd`; the next toolkit release carries the pin.
   - **S20 done (2026-12-12, items 1–106); S21 underway (user, 2026-12-12): the open items 107–144, order in the
-  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is merged (#512); item 155 is merged (#513); item 156 is merged (#514); item 158 is merged (#515); item 159 is merged (#516); item 160 is next.**
+  toolkit's docs/fork-followups.md "S21"; resumed (user, 2026-12-13) after the pause; item 131 is merged (#497); item 132 is merged (#498); item 133 is merged (#499); item 140 is merged (#500); item 142 is merged (#501); item 145 is merged (#503); item 146 is merged (#504); item 147 is merged (#505); item 148 is merged (#506); item 149 is merged (#507); item 150 is merged (#508); item 151 is merged (#509); item 152 is merged (#510); item 153 is merged (#511); item 154 is merged (#512); item 155 is merged (#513); item 156 is merged (#514); item 158 is merged (#515); item 159 is merged (#516); item 160 is merged (#517); item 161 is next.**
+  - **Item 160 merged (#517): keywords as names and METHOD/PROPERTY INTERNAL.** Task/Ref/OVERRIDE work as variables, properties, members, parameters and method/function names; METHOD/PROPERTY INTERNAL maps to PROTECTED (including library manifests). REF ambiguity is resolved in the parser (operand-shape gate), analyzer (user FUNCTION/METHOD REF, FB instances, pointers, aliases, test files, libraries), POU renaming, codegen and property-getter lowering; invalid REF operands are refused, and library/test-file/STRUCT-default Ref calls work. Tests: 39 semantic in `tests/semantic/s21-item-160-keyword-names-method-internal.test.ts`, 7 g++ e2e in `tests/integration/s21-item-160-keyword-names-method-internal-e2e.test.ts`; frontend 41 files / 1774 tests and targeted naming/property/library/reference suites pass; reviewer CLEAN after fixes; lint/format/typecheck/purity/build clean. Full coverage gate deferred until all S21 follow-up items are complete.
   - **Item 159 merged (#516): AND_THEN and OR_ELSE short-circuit operators.** Lexer tokens, parser precedence/associativity, AST, BOOL-only type checking and C++ `&&`/`||` codegen with explicit precedence parentheses; both keywords remain contextual identifiers (including CASE labels, STRING lengths and enum bases). Tests: 3 semantic in `tests/semantic/s21-item-159-short-circuit-operators.test.ts`, 1 g++ e2e in `tests/integration/s21-item-159-short-circuit-operators-e2e.test.ts`; all frontend tests 41 files / 1774 tests pass; reviewer CLEAN after fixes; lint/format/typecheck/purity/build clean. Full coverage gate deferred until all S21 follow-up items are complete.
   - **Item 158 merged (#515): TwinCAT call-argument and literal syntax.** Omitted named values (`X := ,`, `Y => )`), trailing commas in call argument lists, empty FB init parentheses (`fb : FBType();`) and empty array literals (`[]`) parse and compile; omitted names are still validated against callee parameters, double commas and non-FB empty init parentheses are rejected, and array-literal comparisons are refused. Tests: 4 semantic in `tests/semantic/s21-item-158-tc-call-syntax.test.ts`, 1 g++ e2e in `tests/integration/s21-item-158-tc-call-syntax-e2e.test.ts`; 48 frontend/related files / 1858 tests pass; reviewer CLEAN after fixes; lint/format/typecheck/purity/build clean. Full coverage gate deferred until all S21 follow-up items are complete.
   - **Item 156 merged (#514): getter expansion limits.** Getter assignments in conditionals and loops now merge at any nesting depth, including local assignments and initializer-derived values across IF/CASE/loop paths; getter may-set values are deduplicated by semantic key and bounded by `MAX_GETTER_MAY_SET` (64) with a constant-path walk budget, so deeply nested and duplicated external getter chains stay bounded without rejecting valid external values. Tests: 5 semantic in `tests/semantic/s21-item-156-getter-expansion-limits.test.ts`, 1 g++ e2e in `tests/integration/s21-item-156-getter-expansion-limits-e2e.test.ts`; 40 related suites / 396 tests pass; reviewer CLEAN after fixes; lint/format/typecheck/purity/build clean. Full coverage gate deferred until all S21 follow-up items are complete.
@@ -695,9 +696,10 @@ TEST variables their type default and completes their lists. Its review found th
          are validated and malformed forms refused.
     159. **Done (#516).** **`AND_THEN` and `OR_ELSE` short-circuit operators (user projects, 2026-12-17).**
          Boolean-only short-circuit operators parse, type-check and emit C++ `&&`/`||`, keeping both names contextual.
-    160. **Keywords used as ordinary names and `METHOD INTERNAL` (user projects, 2026-12-17).** Variables/properties
-         named `Task`, `Ref` or `OVERRIDE` fail to parse; `METHOD INTERNAL ...` visibility is not accepted
-         (TwinCAT/CODESYS flavour).
+    160. **Done (#517).** **Keywords used as ordinary names and `METHOD INTERNAL` (user projects, 2026-12-17).**
+         Variables, properties, members, parameters and methods named `Task`, `Ref` or `OVERRIDE` parse and compile;
+         `METHOD/PROPERTY INTERNAL` maps to `PROTECTED`; REF/Ref resolution covers aliases, pointers, FB instances,
+         test files, libraries and struct defaults.
     161. **Statement labels and a permissive FOR form (user projects, 2026-12-17).** A `label :` before a statement
          and `FOR i := a TO j := n DO` are accepted by TwinCAT and rejected by the parser.
     162. **Enumerations in integer operations (user projects, 2026-12-17).** TwinCAT compares an enum with an
@@ -2231,6 +2233,12 @@ TEST variables their type default and completes their lists. Its review found th
 Things that cost real time or effort and could catch the next session. One entry each: what happened, what it cost,
 what to do instead. Delete an entry once the trap itself is gone.
 
+- **An operator/keyword name collides across every pass (item 160, 2026-12-19).** Allowing `Ref` as an ordinary name
+  collided with the built-in `REF(...)` operator and TwinCAT `REFERENCE TO`/`REF=` in parser gates, analyzer rewriting
+  (user FUNCTION/own METHOD/library bases/aliases/pointers/scalars/FB instances/test files), POU renaming, codegen and
+  property accessor constness; the review took many rounds. Treat such a request as cross-cutting: gate by operand shape,
+  resolve callable-vs-operator in one prepass before lowerings, and test aliases, inherited library methods, struct
+  defaults and test files from the start.
 - **A busy machine fails time-limited tests (2026-12-12).** With other programs loading the box, a full run took 98
   minutes and 3 cases of `tests/frontend/s20-case-label-lists.test.ts` took 5.1–5.3 s against their 5 s limit; alone they
   take 0.3–0.8 s, with coverage up to 3 s. `tests/library/codesys-import.test.ts` failed the same way once under a broad

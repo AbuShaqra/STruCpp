@@ -116,7 +116,7 @@ PROGRAM Main VAR d : D; END_VAR d(); END_PROGRAM
 `;
     const r = compile(source, { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("P = REF(strucpp::iec_var_at(B::C));");
+    expect(r.cppCode).toContain("P = strucpp::REF(strucpp::iec_var_at(B::C));");
     expect(r.cppCode).toContain(
       "R(IEC_REFERENCE_TO<CHAR_t>(strucpp::iec_var_at(B::C)))",
     );
@@ -148,7 +148,7 @@ PROGRAM Main VAR d : D; END_VAR d(); END_PROGRAM
 `;
     const r = compile(source, { headerFileName: "generated.hpp" });
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("P = REF(B::X);");
+    expect(r.cppCode).toContain("P = strucpp::REF(B::X);");
   });
 
   it("refuses REF of a SUPER member call", () => {
