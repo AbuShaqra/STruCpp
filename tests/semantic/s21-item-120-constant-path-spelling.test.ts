@@ -34,12 +34,15 @@ END_PROGRAM`),
   });
 
   it("ignores identifiers in a string literal and spells multi-name declarations", () => {
-    expect(
-      errors(`PROGRAM Main
+    const uninitialized = compile(
+      `PROGRAM Main
 VAR CONSTANT firstOne, secondTwo : INT; END_VAR
-END_PROGRAM`),
-    ).toEqual([
-      "CONSTANT variable 'firstOne, secondTwo' must have an initializer",
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(uninitialized.errors).toEqual([]);
+    expect(uninitialized.warnings.map((e) => e.message)).toEqual([
+      "CONSTANT variable 'firstOne, secondTwo' has no initializer; it gets the default value of its type",
     ]);
     const r = compile(
       `TYPE S : STRUCT b : B; END_STRUCT END_TYPE

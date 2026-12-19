@@ -2564,6 +2564,19 @@ export class SemanticAnalyzer {
     // Register global variable declarations
     for (const block of ast.globalVarBlocks) {
       for (const decl of block.declarations) {
+        if (
+          block.isConstant &&
+          block.blockType !== "VAR_INPUT" &&
+          block.blockType !== "VAR_EXTERNAL" &&
+          decl.initialValue === undefined
+        ) {
+          this.addWarning(
+            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
+        }
         // An `AT` operand on a TOP-LEVEL global is checked here, per
         // declaration, because nothing downstream looks at it: codegen emits
         // these as plain `inline` storage and only CONFIGURATION VAR_GLOBALs
@@ -5070,8 +5083,8 @@ export class SemanticAnalyzer {
         for (const decl of block.declarations) {
           if (!decl.initialValue) {
             const names = decl.names.join(", ");
-            this.addError(
-              `CONSTANT variable '${names}' must have an initializer`,
+            this.addWarning(
+              `CONSTANT variable '${names}' has no initializer; it gets the default value of its type`,
               decl.sourceSpan.startLine,
               decl.sourceSpan.startCol,
               decl.sourceSpan.file,
@@ -11375,8 +11388,8 @@ export class SemanticAnalyzer {
           block.blockType !== "VAR_EXTERNAL" &&
           decl.initialValue === undefined
         ) {
-          this.addError(
-            `CONSTANT variable '${decl.names.join(", ")}' must have an initializer`,
+          this.addWarning(
+            `CONSTANT variable '${decl.names.join(", ")}' has no initializer; it gets the default value of its type`,
             decl.sourceSpan.startLine,
             decl.sourceSpan.startCol,
             decl.sourceSpan.file,

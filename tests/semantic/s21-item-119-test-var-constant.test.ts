@@ -30,17 +30,19 @@ VAR x : INT; END_VAR
 END_PROGRAM
 `;
 
-const testErrors = (test: string): string[] => {
+const testAnalysis = (test: string) => {
   const result = compile(SOURCE, { headerFileName: "generated.hpp" });
   expect(result.errors).toEqual([]);
   const parsed = parseTestFile(uppercaseSource(test), "t.test.st", {});
   expect(parsed.errors).toEqual([]);
-  return analyzeTestFile(
-    parsed.testFile!,
-    result.symbolTables!,
-    result.ast,
-  ).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+  return analyzeTestFile(parsed.testFile!, result.symbolTables!, result.ast);
 };
+
+const testErrors = (test: string): string[] =>
+  testAnalysis(test).errors.map((e) => `${e.line}:${e.column} ${e.message}`);
+
+const testWarnings = (test: string): string[] =>
+  testAnalysis(test).warnings.map((e) => `${e.line}:${e.column} ${e.message}`);
 
 describe("S21 item 119: a test file's VAR CONSTANT", () => {
   it("keeps CONSTANT on the test var block", () => {
@@ -100,12 +102,19 @@ END_TEST`),
     ).toEqual(["3:1 Cannot assign to CONSTANT variable 'KS'"]);
   });
 
-  it("requires an initializer on a test-local VAR CONSTANT and allows reading it", () => {
+  it("warns on a test-local VAR CONSTANT without an initializer and allows reading it", () => {
     expect(
       testErrors(`TEST 'a'
 VAR CONSTANT kn : INT; END_VAR
 END_TEST`),
-    ).toEqual(["2:14 CONSTANT variable 'KN' must have an initializer"]);
+    ).toEqual([]);
+    expect(
+      testWarnings(`TEST 'a'
+VAR CONSTANT kn : INT; END_VAR
+END_TEST`),
+    ).toEqual([
+      "2:14 CONSTANT variable 'KN' has no initializer; it gets the default value of its type",
+    ]);
     expect(
       testErrors(`TEST 'b'
 VAR CONSTANT kn : INT := 1; END_VAR
