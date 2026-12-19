@@ -104,9 +104,10 @@ END_PROGRAM
     expect(r.cppCode).toContain(
       "static_cast<UINT_t>(static_cast<E_RUN_STATE>(E_RUN_STATE::NRUN))",
     );
-    expect(errorsOf(source("DINT"))).toEqual([
-      "Cannot assign E_Run_State to DINT",
-    ]);
+    expect(errorsOf(source("DINT"))).toEqual([]);
+    expect(
+      compile(source("DINT"), { strict: true }).errors.map((e) => e.message),
+    ).toEqual(["Cannot assign E_Run_State to DINT"]);
     // Refused under the IEC profile and --strict
     expect(
       compile(source("UINT"), { dialect: "iec-3" }).errors.map(

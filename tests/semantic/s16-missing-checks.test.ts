@@ -629,8 +629,8 @@ e2 := pi^;
 e2 := pe^;
 END_PROGRAM
 `;
-    // The default flavour takes an enum value into its base type; IEC-3 does not
-    expect(diags(src).errors).toEqual(["6:7: Cannot assign INT to E"]);
+    // The default flavour converts between an enum, an integer and a pointer's value; IEC-3 does not
+    expect(diags(src).errors).toEqual([]);
     expect(diags(src, MODES.strict).errors).toEqual([
       "5:6: Cannot assign E to INT",
       "6:7: Cannot assign INT to E",
