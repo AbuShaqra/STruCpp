@@ -2893,7 +2893,8 @@ export class TypeChecker {
     // An instance initializer writes; an access path writes when it is the target.
     const write = initializer || this.writeTargets.has(expr as Expression);
     if (
-      (owner.kind === "input" && write) ||
+      (owner.kind === "input" &&
+        (write || (!this.strict && !this.inOutErrors))) ||
       (owner.kind === "output" && !write)
     ) {
       return;

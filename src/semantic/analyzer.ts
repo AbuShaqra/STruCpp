@@ -10961,6 +10961,31 @@ export class SemanticAnalyzer {
         }
       });
     }
+    const refCount = (t: TypeReference): number => {
+      const chain = t.referenceChain ?? [t.referenceKind ?? "none"];
+      return chain.filter((k) => k === "pointer_to" || k === "ref_to").length;
+    };
+    const testTypeInfo = (
+      t: TypeReference | undefined,
+    ): { name: string | undefined; refs: number } => {
+      if (t === undefined) return { name: undefined, refs: 0 };
+      let name = t.name;
+      let refs = refCount(t);
+      for (let depth = 0; sourceAst !== undefined && depth < 32; depth++) {
+        const def = sourceAst.types.find(
+          (td) => td.name.toUpperCase() === name.toUpperCase(),
+        )?.definition;
+        if (
+          def?.kind !== "TypeReference" ||
+          def.arrayDimensions !== undefined
+        ) {
+          break;
+        }
+        refs += refCount(def);
+        name = def.name;
+      }
+      return { name, refs };
+    };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
         if (node.kind !== "VariableExpression") return;
@@ -10970,9 +10995,12 @@ export class SemanticAnalyzer {
           expr.accessChain ??
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
         let typeName: string | undefined;
+        let refs = 0;
         let first = 0;
         if (sym?.kind === "variable" || sym?.kind === "constant") {
-          typeName = sym.declaration?.type?.name;
+          const info = testTypeInfo(sym.declaration?.type);
+          typeName = info.name;
+          refs = info.refs;
           const program =
             typeName === undefined
               ? undefined
@@ -11002,6 +11030,7 @@ export class SemanticAnalyzer {
               return;
             }
             typeName = member.type;
+            refs = 0;
             first = 1;
           }
         } else if (sym?.kind === "program") {
@@ -11019,7 +11048,13 @@ export class SemanticAnalyzer {
           if (step.kind === "field") path.push(step.name.toUpperCase());
         }
         for (const step of steps.slice(first)) {
-          if (typeName === undefined || step.kind === "dereference") return;
+          if (typeName === undefined) return;
+          if (step.kind === "dereference") {
+            if (refs === 0) return;
+            refs--;
+            continue;
+          }
+          if (refs > 0) return;
           if (step.kind === "subscript") {
             // An element is no instance a MOCK names
             if (sourceAst === undefined) return;
@@ -11033,13 +11068,16 @@ export class SemanticAnalyzer {
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
           const write = writes.has(expr);
+          const vendorLenient = !(
+            this.iec3Rules || this.options.strict === true
+          );
           const internalStorage =
             found.kind === "internal" && found.library !== true;
           const refused =
             !onMockPath(path) &&
             found.access !== "PUBLIC" &&
             !(internalStorage && this.testInternalAccess) &&
-            !(found.kind === "input" && write) &&
+            !(found.kind === "input" && (write || vendorLenient)) &&
             !(found.kind === "output" && !write);
           if (refused) {
             const fbText = `FUNCTION_BLOCK '${found.owner}'`;
