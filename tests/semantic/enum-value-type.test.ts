@@ -72,13 +72,20 @@ describe("an enumeration value is not an integer", () => {
     ["IF E2#B + 1 > 0 THEN i := 1; END_IF;", "+"],
     ["en := en + 1;", "+"],
     ["dd := dd + en;", "+"],
-    ["bb := en AND bb;", "AND"],
     ["i := -E2#B;", "-"],
     ["en := -en;", "-"],
-    ["bb := NOT E2#B;", "NOT"],
-  ])("refuses arithmetic in %s", (body, op) => {
-    expect(errorsFor(body)).toEqual([
+    ["i := NOT E2#B;", "NOT"],
+    ["en := NOT en;", "NOT"],
+  ])("allows arithmetic in %s only outside iec-3", (body, op) => {
+    expect(errorsFor(body)).toEqual([]);
+    expect(errorsFor(body, "iec-3")).toEqual([
       `Operator '${op}' cannot be applied to the enumeration E2; convert it first, for example with TO_INT`,
+    ]);
+  });
+
+  it("still refuses bitwise AND of an enumeration", () => {
+    expect(errorsFor("bb := en AND bb;")).toEqual([
+      "Operator 'AND' cannot be applied to the enumeration E2; convert it first, for example with TO_INT",
     ]);
   });
 
@@ -95,6 +102,15 @@ describe("an enumeration value is not an integer", () => {
       "bb := en = 0;",
       "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
     ],
+  ])(
+    "allows the enum/integer comparison %s only outside iec-3",
+    (body, message) => {
+      expect(errorsFor(body)).toEqual([]);
+      expect(errorsFor(body, "iec-3")).toEqual([message]);
+    },
+  );
+
+  it.each([
     [
       "bb := en = E3#C;",
       "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
@@ -107,12 +123,15 @@ describe("an enumeration value is not an integer", () => {
       "bb := E2#A = E3#C;",
       "Cannot compare E2 with E3; an enumeration compares only with a value of its own enumeration",
     ],
-    [
-      "IF en > 0 THEN i := 1; END_IF;",
-      "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
-    ],
-  ])("refuses the comparison %s", (body, message) => {
+  ])("still refuses the comparison %s", (body, message) => {
     expect(errorsFor(body)).toEqual([message]);
+  });
+
+  it("allows an enum/integer condition only outside iec-3", () => {
+    expect(errorsFor("IF en > 0 THEN i := 1; END_IF;")).toEqual([]);
+    expect(errorsFor("IF en > 0 THEN i := 1; END_IF;", "iec-3")).toEqual([
+      "Cannot compare E2 with INT; an enumeration compares only with a value of its own enumeration",
+    ]);
   });
 
   it.each([
