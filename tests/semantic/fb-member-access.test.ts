@@ -72,10 +72,14 @@ describe("function block member access from outside", () => {
         ).toEqual([]);
       });
 
-      it("refuses reading an input and writing an output", () => {
-        expect(errors("x := f.i;", options)).toEqual([
-          `'i' is a VAR_INPUT of ${fb}; from outside it can be written, not read`,
-        ]);
+      it("reads an input only in the default flavour, and never writes an output", () => {
+        if (label === "no dialect") {
+          expect(errors("x := f.i;", options)).toEqual([]);
+        } else {
+          expect(errors("x := f.i;", options)).toEqual([
+            `'i' is a VAR_INPUT of ${fb}; from outside it can be written, not read`,
+          ]);
+        }
         expect(errors("f.o := 1;", options)).toEqual([
           `'o' is a VAR_OUTPUT of ${fb}; from outside it can be read, not written`,
         ]);
@@ -324,6 +328,7 @@ VAR v : INT; END_VAR
 VAR PUBLIC pub : INT; END_VAR
   o := i;
 END_FUNCTION_BLOCK
+TYPE Ptr : POINTER TO FB_T; END_TYPE
 `,
       { headerFileName: "generated.hpp" },
     );
@@ -344,9 +349,97 @@ END_TEST
     );
     expect(parsed.errors).toEqual([]);
     const result = analyzeTestFile(parsed.testFile!, source.symbolTables!);
-    // An internal member is reachable from a TEST; the input read rule stays
-    expect(result.errors.map((e) => e.message)).toEqual([
+    // An internal member is reachable from a TEST; default flavour reads an input
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const strict = analyzeTestFile(
+      parsed.testFile!,
+      source.symbolTables!,
+      undefined,
+      undefined,
+      true,
+    );
+    expect(strict.errors.map((e) => e.message)).toEqual([
       "'I' is a VAR_INPUT of FUNCTION_BLOCK 'FB_T'; from outside it can be written, not read",
+    ]);
+    const ptr = parseTestFile(
+      uppercaseSource(`TEST 'ptr'
+VAR f : FB_T; p : POINTER TO FB_T; x : INT; END_VAR
+  p := ADR(f);
+  x := p^.i;
+END_TEST
+`),
+      "test.st",
+    );
+    expect(ptr.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        ptr.testFile!,
+        source.symbolTables!,
+        undefined,
+        undefined,
+        true,
+      ).errors.map((e) => e.message),
+    ).toEqual([
+      "'I' is a VAR_INPUT of FUNCTION_BLOCK 'FB_T'; from outside it can be written, not read",
+    ]);
+    const multi = parseTestFile(
+      uppercaseSource(`TEST 'multi'
+VAR f : FB_T; pp : POINTER TO POINTER TO FB_T; x : INT; END_VAR
+  pp := ADR(ADR(f));
+  x := pp^.i;
+END_TEST
+`),
+      "test.st",
+    );
+    expect(multi.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        multi.testFile!,
+        source.symbolTables!,
+        undefined,
+        undefined,
+        true,
+      ).errors.map((e) => e.message),
+    ).toEqual([]);
+    const aliasPtr = parseTestFile(
+      uppercaseSource(`TEST 'aliasptr'
+VAR f : FB_T; p : POINTER TO Ptr; x : INT; END_VAR
+  p := ADR(ADR(f));
+  x := p^.i;
+END_TEST
+`),
+      "test.st",
+    );
+    expect(aliasPtr.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        aliasPtr.testFile!,
+        source.symbolTables!,
+        source.ast,
+        undefined,
+        true,
+      ).errors.map((e) => e.message),
+    ).toEqual([]);
+    const aliasSingle = parseTestFile(
+      uppercaseSource(`TEST 'aliassingle'
+VAR f : FB_T; p : Ptr; x : INT; END_VAR
+  p := ADR(f);
+  x := p^.i;
+END_TEST
+`),
+      "test.st",
+    );
+    expect(aliasSingle.errors).toEqual([]);
+    expect(
+      analyzeTestFile(
+        aliasSingle.testFile!,
+        source.symbolTables!,
+        source.ast,
+        undefined,
+        true,
+      ).errors.map((e) => e.message),
+    ).toEqual([
+      "'i' is a VAR_INPUT of FUNCTION_BLOCK 'FB_T'; from outside it can be written, not read",
     ]);
   });
 });

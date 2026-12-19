@@ -128,13 +128,17 @@ describe("library FB properties", () => {
         ]);
       });
 
-      it("refuses a VAR_TEMP member and an input read from outside", () => {
+      it("refuses a VAR_TEMP member and an input read only outside the default flavour", () => {
         expect(errors("a := d.t;", options)).toEqual([
           "'T' is an internal variable of FUNCTION_BLOCK 'FB_PROP' and cannot be accessed from outside",
         ]);
-        expect(errors("a := d.k;", options)).toEqual([
-          "'K' is a VAR_INPUT of FUNCTION_BLOCK 'FB_PROP'; from outside it can be written, not read",
-        ]);
+        if (label === "no dialect") {
+          expect(errors("a := d.k;", options)).toEqual([]);
+        } else {
+          expect(errors("a := d.k;", options)).toEqual([
+            "'K' is a VAR_INPUT of FUNCTION_BLOCK 'FB_PROP'; from outside it can be written, not read",
+          ]);
+        }
       });
 
       it("refuses a member or method the block does not have", () => {
