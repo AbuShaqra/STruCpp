@@ -13,7 +13,9 @@ Vendor differences must be either:
 
 - an enable/disable feature gate (`features.ts`), or
 - a declared semantic option (`semantics`), or
-- a documented profile preset (`profiles.ts`).
+- an external add-on profile: JSON data loaded with `--dialect-file` /
+  `--dialect-path` or the library API, never a built-in profile (`profiles.ts`
+  holds only `iec-3` and the default feature set).
 
 Do not add vendor-specific `if (profile === "...")` branches in parsing,
 analysis or codegen.
@@ -33,17 +35,18 @@ analysis or codegen.
    vendor_foo: {
      summary: "VENDOR_FOO statement/type",
      constructs: ["VENDOR_FOO"],
-     tokens: ["VendorFoo"],
    },
    ```
 
-   Include:
-   - user-facing summary;
-   - construct spelling(s) used in gate messages;
-   - token/keyword metadata and whether the word may be used as a contextual
-     identifier;
-   - required/conflicting features;
-   - semantic keys if the feature changes behaviour rather than syntax.
+   `FeatureDef` currently accepts `summary` (user-facing) and `constructs`
+   (spelling(s) used in gate messages). Planned registry additions:
+   - phase 3: token/keyword metadata, including whether the word may be used
+     as a contextual identifier;
+   - phase 4–5: required/conflicting features and typed semantic keys when the
+     feature changes behaviour rather than syntax.
+
+   Do not add those fields until `FeatureDef` defines them; the registry
+   rejects excess properties.
 
 3. **Register keyword/token metadata.**
    Add the token definition/pattern and order to the keyword table (currently
@@ -60,19 +63,22 @@ analysis or codegen.
      passed the gate. If codegen must differ, add a typed semantic option.
 
 5. **Add the profile.**
-   In `src/dialect/profiles.ts` (currently external JSON profiles / defaults),
-   extend the closest base profile instead of copying:
+   Vendor flavours are add-ons, not built-in profiles (user, 2026-12-20):
+   ship the profile as JSON data loaded with `--dialect-file` / `--dialect-path`
+   or passed through the library API. Extend the closest base profile instead
+   of copying:
 
-   ```ts
-   myvendor: {
-     id: "myvendor",
-     extends: "iec-3",
-     featureIds: ["pointer_to", "reference_to", "ref_assign", "vendor_foo"],
-   },
+   ```json
+   {
+     "id": "myvendor",
+     "extends": "iec-3",
+     "features": ["pointer_to", "reference_to", "ref_assign", "vendor_foo"]
+   }
    ```
 
-   Keep `default` and `iec-3` profiles explicit. New TwinCAT/CODESYS-only
-   syntax must not silently enter `iec-3`.
+   Only `iec-3` and the default feature set are built into `src/dialect/profiles.ts`;
+   TwinCAT, CODESYS and future Siemens SCL profiles stay external add-ons. New
+   vendor-only syntax must not silently enter `iec-3`.
 
 6. **Update documentation.**
    - Regenerate/check the feature table in `docs/DIALECTS.md`.
@@ -106,9 +112,11 @@ analysis or codegen.
 ## Adding a feature to an existing flavour
 
 Use the same steps without step 5: add the registry entry, gate, docs and
-tests, then include the feature id in the relevant profile(s). If it belongs
-to "TwinCAT/CODESYS projects" by default, add it to the default profile as the
-existing S21 work does, and record the profile decision in `HANDOFF.md`.
+tests, then include the feature id in the relevant profile(s) — the built-in
+default feature set and/or the external TwinCAT/CODESYS add-on profiles. If it
+belongs to "TwinCAT/CODESYS projects" by default, add it to the default
+feature set as the existing S21 work does, and record the profile decision in
+`HANDOFF.md`.
 
 ## Keeping importers open
 
@@ -148,17 +156,17 @@ move that knowledge into the descriptor or its registered handler instead.
 
 Until [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) is implemented:
 
-| Concern | Current file(s) |
-| --- | --- |
-| Feature ids, defaults, validation | `src/dialect.ts` |
-| External profile loading | `src/node/dialect-io.ts` |
-| Tokens/keywords | `src/frontend/lexer.ts` |
-| Contextual identifier lists/lookahead | `src/frontend/parser.ts` |
-| AST shapes and builder | `src/frontend/ast.ts`, `src/frontend/ast-builder.ts` |
-| Feature gates | `src/semantic/analyzer.ts`, `src/semantic/type-checker.ts`, other `src/semantic/*.ts` |
-| Codegen | `src/backend/codegen.ts`, `src/backend/type-codegen.ts` |
-| Runtime support | `src/runtime/include/` |
-| Docs | `docs/DIALECTS.md`, `docs/IEC_COMPLIANCE.md` |
+| Concern                                        | Current file(s)                                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------- |
+| Feature ids, descriptors, defaults, validation | `src/dialect/*.ts` (re-exported by `src/dialect.ts`)                                  |
+| External profile loading                       | `src/node/dialect-io.ts`                                                              |
+| Tokens/keywords                                | `src/frontend/lexer.ts`                                                               |
+| Contextual identifier lists/lookahead          | `src/frontend/parser.ts`                                                              |
+| AST shapes and builder                         | `src/frontend/ast.ts`, `src/frontend/ast-builder.ts`                                  |
+| Feature gates                                  | `src/semantic/analyzer.ts`, `src/semantic/type-checker.ts`, other `src/semantic/*.ts` |
+| Codegen                                        | `src/backend/codegen.ts`, `src/backend/type-codegen.ts`                               |
+| Runtime support                                | `src/runtime/include/`                                                                |
+| Docs                                           | `docs/DIALECTS.md`, `docs/IEC_COMPLIANCE.md`                                          |
 
 References for flavour work include `docs/DIALECTS.md`, the Siemens SCL
 reference PDFs under `~/lemvane-inbox/siemens/` (local only), and the

@@ -88,9 +88,9 @@ the root. A profile without `extends` has only its own features.
 | Feature              | Enables                                                      |
 | -------------------- | ------------------------------------------------------------ |
 | `program_methods`    | `METHOD` inside a `PROGRAM`; a program reached by name, `P.M()` |
-| `pointer_to`         | `POINTER TO`, `ADR()` and `^` on a pointer                   |
-| `reference_to`       | `REFERENCE TO`                                               |
-| `ref_assign`         | the reference assignment `REF=`                              |
+| `pointer_to`         | `POINTER TO`, `ADR()` and `^` on a pointer (default set)     |
+| `reference_to`       | `REFERENCE TO` (default set)                                 |
+| `ref_assign`         | the reference assignment `REF=` (default set)                |
 | `self_caret`         | `THIS^.member` and `THIS^.M()`                               |
 | `property`           | `PROPERTY` prototypes in an `INTERFACE`                      |
 | `postfix_enum_base`  | an enumeration base type after the value list, `(A, B) DINT` |
