@@ -41,13 +41,10 @@ describe("the memory limit is wired in", () => {
     expect(readFileSync(script, "utf8").startsWith("#!")).toBe(false);
   });
 
-  it.each(["vitest.config.ts", "vscode-extension/vitest.config.mts"])(
-    "%s runs it first",
-    (config) => {
-      const text = readFileSync(resolve(root, config), "utf8");
-      expect(text).toMatch(/globalSetup: \["\.\.?\/scripts\/memory-cap\.mjs"/);
-    },
-  );
+  it("vitest.config.ts runs it first", () => {
+    const text = readFileSync(resolve(root, "vitest.config.ts"), "utf8");
+    expect(text).toMatch(/globalSetup: \["\.\.?\/scripts\/memory-cap\.mjs"/);
+  });
 });
 
 /** A host to protect, decided without the script's own `applies`. */

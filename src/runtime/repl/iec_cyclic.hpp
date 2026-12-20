@@ -6,9 +6,8 @@
  * STruC++ Runtime - Cyclic Execution Mode
  *
  * Runs PLC programs at their configured task intervals in real-time.
- * Designed for use with VSCode "Build and Run (Cyclic)" and future
- * Phase 7 debug integration. Variable printing is off by default
- * (use --print-vars from the CLI for diagnostic output).
+ * Selected by the built executable's `--cyclic` flag. Variable printing
+ * is off by default (use --print-vars for diagnostic output).
  *
  * Depends on types and helpers from iec_repl.hpp — include that first.
  */

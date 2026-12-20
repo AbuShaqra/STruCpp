@@ -2,10 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * E2E: a source-level debugger stopped in a PROGRAM forces and unforces a
- * variable with the expressions the VS Code extension evaluates
- * (vscode-extension/client/src/debug-utils.ts: forceExpressions /
- * unforceExpression), through the runtime's strucpp_force_capture and
- * strucpp_unforce entry points.
+ * variable with the force/unforce expressions it evaluates, through the
+ * runtime's strucpp_force_capture and strucpp_unforce entry points.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
