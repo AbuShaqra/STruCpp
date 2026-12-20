@@ -1,9 +1,9 @@
 # Dialect Capability Plan
 
-Status: **plan only** (2026-12-20). Not implemented. See
-[FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) for the implemented
-feature registry and phases 1–6, and [ADDING_A_FLAVOR.md](ADDING_A_FLAVOR.md)
-for the contributor guide.
+Status: **plan only** (2026-12-20). Not implemented. The implemented feature
+registry is documented in [DIALECTS.md](DIALECTS.md) and
+[DIALECT_FEATURES.md](DIALECT_FEATURES.md); see
+[ADDING_A_FLAVOR.md](ADDING_A_FLAVOR.md) for the contributor guide.
 
 ## Goal
 

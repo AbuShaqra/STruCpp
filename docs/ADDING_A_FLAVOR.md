@@ -1,9 +1,11 @@
 # Adding a Flavour (Coding Agent Guide)
 
 This guide is for coding agents adding a vendor dialect, a feature, or a
-keyword. The registry architecture is described in
-[FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md); phases 1–6 are in place.
-Use the "Mapping" section at the bottom to find the relevant modules.
+keyword. The implemented registry and profile model are described in
+[DIALECTS.md](DIALECTS.md), [DIALECT_FEATURES.md](DIALECT_FEATURES.md) and the
+code under `src/dialect/`; future profile-declared capabilities are outlined in
+[DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md). Use the "Mapping"
+section at the bottom to find the relevant modules.
 
 ## Definition of a flavour
 
@@ -177,7 +179,7 @@ move that knowledge into the descriptor or its registered handler instead.
 
 ## Mapping
 
-See [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) for the architecture.
+See [DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md) for future profile-declared capabilities.
 
 | Concern                                        | Current file(s)                                                                       |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
