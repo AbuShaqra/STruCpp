@@ -55,7 +55,8 @@
   "files": [
     "dist/",
     "src/runtime/",
-    "libs/"
+    "libs/",
+    "dialects/"
   ],
   "keywords": [
     "iec61131-3",

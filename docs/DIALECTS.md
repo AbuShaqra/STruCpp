@@ -87,6 +87,10 @@ names the resolved id in `dialect`, and a bad profile exits 2.
 The effective features of a profile are its own plus every feature its `extends` chain gives; `iec-3` is
 the root. A profile without `extends` has only its own features.
 
+A backup copy of the TwinCAT 3 add-on profile is kept in `dialects/twincat3.json`; it is input data, not a
+built-in profile, and loads like any other add-on (`--dialect-file dialects/twincat3.json` or
+`--dialect-path dialects --dialect twincat3`).
+
 ## Features
 
 The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(default set)` marker comes from `DEFAULT_PROFILE` in `src/dialect/profiles.ts`. Run `npm run docs:dialect` after changing the registry.
