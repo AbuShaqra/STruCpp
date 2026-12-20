@@ -160,8 +160,7 @@ gates come from the same table. Semantic code passes `FEATURES.<id>` descriptors
 `SYNTAX_FEATURE_CHECKS`.
 
 See [DIALECTS.md](DIALECTS.md), [DIALECT_FEATURES.md](DIALECT_FEATURES.md),
-[ADDING_A_FLAVOR.md](ADDING_A_FLAVOR.md), [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) and
-[DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md).
+[ADDING_A_FLAVOR.md](ADDING_A_FLAVOR.md) and [DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md).
 
 ## Frontend
 
@@ -373,9 +372,14 @@ them as default lengths, as before.
 
 `importCodesysLibrary()` converts CODESYS V2.3 (.lib, binary) and V3 (.library, ZIP) files into `.stlib`
 archives. Format detection is automatic. The V2.3 parser extracts POU declarations from the binary format; the
-V3 parser reads object-file records from the ZIP structure. Library global constants are recorded in the
-archive's `globalConstants` map; see [LIBRARY_GLOBAL_CONSTANTS.md](LIBRARY_GLOBAL_CONSTANTS.md) for the known
-workaround and remaining gap.
+V3 parser reads object-file records from the ZIP structure.
+
+Integer `VAR_GLOBAL CONSTANT` blocks imported from a CODESYS library are promoted to the archive's
+`globalConstants` map rather than emitted as ST sources. `compile()` registers those values as compile-time
+constants for array/string bounds and constant expressions; library values act as defaults and caller `-D` /
+`globalConstants` overrides take priority. `compileStlib()` records the map, `library.json` can override it,
+and `scripts/rebuild-libs.mjs` merges imported values with those overrides. Embedding the constants in the
+extracted ST sources instead is still not implemented.
 
 ## CLI
 
