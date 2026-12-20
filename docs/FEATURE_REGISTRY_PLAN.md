@@ -1,6 +1,6 @@
 # Feature Registry and Flavour Plan
 
-Status: phase 1 merged in PR #539 (`60dc2a6e`); phases 2–6 merged in PR #540 (2026-12-20). Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
+Status: phase 1 merged in PR #539 (`60dc2a6e`); phases 2–6 merged in PR #540 (2026-12-20). Future profile-declared capabilities are planned separately in [DIALECT_CAPABILITY_PLAN.md](DIALECT_CAPABILITY_PLAN.md). Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
 (user, 2026-12-20).
 
 ## Goal
@@ -9,7 +9,7 @@ Make language features and vendor flavours declarative. Adding a feature or a
 new flavour should not require finding and editing separate lists in
 `src/dialect.ts`, `src/frontend/lexer.ts`, `src/frontend/parser.ts`,
 `src/semantic/analyzer.ts`, `src/semantic/type-checker.ts` and
-`docs/DIALECTS.md`.
+`docs/DIALECTS.md` and `docs/DIALECT_FEATURES.md` (the complete switchable feature registry for new dialect authors).
 
 The single source of truth should be a typed feature registry. Profiles select
 feature ids; syntax, documentation, diagnosis and profile validation are derived
@@ -271,7 +271,7 @@ ad-hoc mechanism:
 5. **Flavour gating for recent S21 syntax (implemented 2026-12-20):** added
    explicit default-set feature ids `omitted_named_args`, `trailing_call_commas`,
    `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`,
-   `contextual_keyword_names`, `method_internal_visibility`, `statement_labels`
+   `contextual_keyword_names`, `statement_labels`
    and `permissive_for`; `postfix_enum_base` remains an opt-in feature. Plain
    `iec-3` refuses all of them. The external TwinCAT/CODESYS add-on profiles
    extend `iec-3`, so they list the default-set ids their projects need.

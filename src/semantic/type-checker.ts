@@ -2902,7 +2902,9 @@ export class TypeChecker {
     const write = initializer || this.writeTargets.has(expr as Expression);
     if (
       (owner.kind === "input" &&
-        (write || (!this.strict && !this.inOutErrors))) ||
+        (write ||
+          (!this.strict &&
+            hasFeature(this.features, FEATURES.fb_input_read)))) ||
       (owner.kind === "output" && !write)
     ) {
       return;
@@ -4485,6 +4487,21 @@ export class TypeChecker {
   ): void {
     const builtin = this.memoryBuiltinBindings(expr, scope);
     if (builtin === undefined) return;
+    if (
+      builtin.fn !== "MEMCPY" &&
+      !hasFeature(this.features, FEATURES.memory_builtins)
+    ) {
+      if (!this.memoryFeatureReported.has(expr)) {
+        this.memoryFeatureReported.add(expr);
+        this.addError(
+          this.featureMessage(FEATURES.memory_builtins, builtin.fn),
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
+      return;
+    }
     const { fn, bound } = builtin;
     const addressParams =
       fn === "MEMCPY"
@@ -4635,6 +4652,12 @@ export class TypeChecker {
   ): void {
     const builtin = this.memoryBuiltinBindings(expr, scope);
     if (builtin === undefined) return;
+    if (
+      builtin.fn !== "MEMCPY" &&
+      !hasFeature(this.features, FEATURES.memory_builtins)
+    ) {
+      return;
+    }
     const { fn, bound } = builtin;
     if (fn !== "MEMCPY" && fn !== "MEMSET" && fn !== "MEMMOVE") return;
     const dest = bound.get(fn === "MEMCPY" ? "DEST" : "DESTADDR")?.value;
@@ -6731,7 +6754,7 @@ export class TypeChecker {
       const other = leftChar === undefined ? leftType : rightType;
       const relaxed =
         !this.strict &&
-        !this.inOutErrors &&
+        hasFeature(this.features, FEATURES.char_integer_compare) &&
         charType === "CHAR" &&
         this.isIntegerType(other);
       if (!relaxed) {
@@ -9362,7 +9385,9 @@ export class TypeChecker {
     valueType: IECType,
     value: Expression,
   ): boolean {
-    if (this.strict || this.inOutErrors) return false;
+    if (this.strict || !hasFeature(this.features, FEATURES.enum_integer_ops)) {
+      return false;
+    }
     if (targetType.typeKind === "enum") {
       const targetName = typeNameUtil(targetType).toUpperCase();
       const targetBase = this.enumBaseName(targetType);
@@ -9401,7 +9426,9 @@ export class TypeChecker {
     leftType: IECType,
     rightType: IECType,
   ): { left: IECType; right: IECType; resultEnum?: IECType } | undefined {
-    if (this.strict || this.inOutErrors) return undefined;
+    if (this.strict || !hasFeature(this.features, FEATURES.enum_integer_ops)) {
+      return undefined;
+    }
     const leftEnum = leftType.typeKind === "enum";
     const rightEnum = rightType.typeKind === "enum";
     if (!leftEnum && !rightEnum) return undefined;
@@ -10081,7 +10108,7 @@ export class TypeChecker {
     if (operandType.typeKind === "enum" && expr.operator !== "+") {
       const relaxed =
         !this.strict &&
-        !this.inOutErrors &&
+        hasFeature(this.features, FEATURES.enum_integer_ops) &&
         (expr.operator === "NOT" || expr.operator === "-");
       const originalEnum = operandType;
       const base = relaxed
@@ -12288,7 +12315,10 @@ export class TypeChecker {
       (a) => a.name === undefined && !a.isOutput,
     );
     if (found.fromAction === true) {
-      if (!this.strict && !this.inOutErrors) {
+      if (
+        !this.strict &&
+        hasFeature(this.features, FEATURES.action_arguments)
+      ) {
         if (isProgram) {
           this.checkProgramActionArguments(
             owner,
@@ -13741,7 +13771,9 @@ export class TypeChecker {
     if (method.returnType) {
       return this.resolveNamedType(method.returnType.name);
     }
-    if (this.strict || this.inOutErrors) return undefined;
+    if (this.strict || !hasFeature(this.features, FEATURES.void_call_results)) {
+      return undefined;
+    }
     const output = this.methodFirstOutput(method);
     return output === undefined
       ? undefined
@@ -14071,8 +14103,9 @@ export class TypeChecker {
     if (prop === undefined || prop.setter !== undefined) return;
     const propShape = this.referenceShapeOfType(prop.type);
     if (
-      propShape?.chain[0] === "reference_to" ||
-      this.isReferenceToAlias(prop.type)
+      hasFeature(this.features, FEATURES.reference_property_writes) &&
+      (propShape?.chain[0] === "reference_to" ||
+        this.isReferenceToAlias(prop.type))
     ) {
       return;
     }
@@ -21526,7 +21559,7 @@ export class TypeChecker {
     // the enum class to that base
     if (
       !this.strict &&
-      !this.inOutErrors &&
+      hasFeature(this.features, FEATURES.enum_integer_ops) &&
       valueType.typeKind === "enum" &&
       targetType.typeKind === "elementary"
     ) {
@@ -23041,7 +23074,7 @@ export class TypeChecker {
     if (
       input.library === true &&
       !this.strict &&
-      !this.inOutErrors &&
+      hasFeature(this.features, FEATURES.library_inout_arguments) &&
       (input.type.referenceKind ?? "none") === "none" &&
       this.libraryInOutNeedsTemp(value, scope)
     ) {
@@ -24496,7 +24529,7 @@ export class TypeChecker {
       if (inOuts && param.inOut && !arg.isOutput) {
         if (
           !this.strict &&
-          !this.inOutErrors &&
+          hasFeature(this.features, FEATURES.library_inout_arguments) &&
           (param.type.referenceKind ?? "none") === "none" &&
           this.libraryInOutNeedsTemp(arg.value, scope)
         ) {
@@ -28796,7 +28829,7 @@ export class TypeChecker {
       if (
         ownMethod.fromAction === true &&
         !this.strict &&
-        !this.inOutErrors &&
+        hasFeature(this.features, FEATURES.action_arguments) &&
         owner !== undefined
       ) {
         return this.fbInputsOf(owner);
@@ -28831,7 +28864,7 @@ export class TypeChecker {
       if (
         ownMethod.fromAction === true &&
         !this.strict &&
-        !this.inOutErrors &&
+        hasFeature(this.features, FEATURES.action_arguments) &&
         owner !== undefined
       ) {
         return this.actionCallParameters(owner);
@@ -29696,7 +29729,11 @@ export class TypeChecker {
   ): CallInput[] | undefined {
     const found = this.libraryMethodOf(this.aliasBase(typeName), methodName);
     if (found === undefined) return undefined;
-    if (found.method.fromAction === true && !this.strict && !this.inOutErrors) {
+    if (
+      found.method.fromAction === true &&
+      !this.strict &&
+      hasFeature(this.features, FEATURES.action_arguments)
+    ) {
       const inputs = this.fbInputsOf(typeName);
       return inputs?.map((input) => ({
         ...input,
@@ -30064,7 +30101,7 @@ export class TypeChecker {
     if (method === undefined || method.returnType !== undefined) return;
     if (
       !this.strict &&
-      !this.inOutErrors &&
+      hasFeature(this.features, FEATURES.void_call_results) &&
       this.methodFirstOutput(method) !== undefined
     ) {
       return;
@@ -30699,7 +30736,7 @@ export class TypeChecker {
       !this.findUserFunction(upper) &&
       !this.ownMethod(upper) &&
       !this.strict &&
-      !this.inOutErrors &&
+      hasFeature(this.features, FEATURES.enum_integer_ops) &&
       this.sameEnumOrdering(expr)
     ) {
       return stripEnEno([...expr.arguments])[0]!.value.resolvedType;
@@ -30742,6 +30779,8 @@ export class TypeChecker {
 
   /** Indices already checked by refuseEnumIndex. */
   private checkedEnumIndices = new WeakSet<Expression>();
+  /** Memory built-in calls already refused with the feature off. */
+  private memoryFeatureReported = new WeakSet<FunctionCallExpression>();
 
   /** An enumeration value or an address as an array index: neither is a C++ index. */
   private refuseEnumIndex(index: Expression, scope: Scope): void {
@@ -30770,7 +30809,7 @@ export class TypeChecker {
       return;
     }
     if (type?.typeKind !== "enum") return;
-    if (!this.strict && !this.inOutErrors) {
+    if (!this.strict && hasFeature(this.features, FEATURES.enum_integer_ops)) {
       const baseName = this.enumBaseName(type);
       const base = this.enumBaseElementary(type);
       if (
@@ -31826,7 +31865,11 @@ export class TypeChecker {
     if (known !== undefined) return known;
     // Outside iec-3 and --strict a vendor form: values of one enumeration,
     // ordered by their values
-    if (!this.strict && !this.inOutErrors && this.sameEnumOrdering(expr)) {
+    if (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.enum_integer_ops) &&
+      this.sameEnumOrdering(expr)
+    ) {
       this.enumOrderingChecked.set(expr, false);
       return false;
     }
@@ -33650,7 +33693,7 @@ export class TypeChecker {
     if (valueType?.typeKind === "enum") {
       if (
         !this.strict &&
-        !this.inOutErrors &&
+        hasFeature(this.features, FEATURES.enum_integer_ops) &&
         this.enumArithmeticResult(value) !== undefined &&
         (this.isIntegerType(target) || this.isBitStringTarget(target))
       ) {
@@ -34001,7 +34044,7 @@ export class TypeChecker {
     ): CallInput[] | undefined =>
       method.fromAction === true &&
       !this.strict &&
-      !this.inOutErrors &&
+      hasFeature(this.features, FEATURES.action_arguments) &&
       owner !== undefined
         ? this.fbInputsOf(owner)
         : callInputsOfBlocks(method.varBlocks);
@@ -34114,7 +34157,9 @@ export class TypeChecker {
     const actionParams = (
       method: MethodDeclaration,
     ): CallParameter[] | undefined =>
-      method.fromAction === true && !this.strict && !this.inOutErrors
+      method.fromAction === true &&
+      !this.strict &&
+      hasFeature(this.features, FEATURES.action_arguments)
         ? this.actionCallParameters(upper)
         : callParametersOfBlocks(method.varBlocks);
     const local = this.lookupChainMethod(upper, methodName);

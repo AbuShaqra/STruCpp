@@ -230,11 +230,6 @@ export const FEATURES = Object.freeze(
         "Task, Ref, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
       constructs: ["Keyword used as a name"],
     },
-    method_internal_visibility: {
-      docs: "`METHOD`/`PROPERTY INTERNAL` visibility, treated as `PROTECTED`",
-      summary: "METHOD/PROPERTY INTERNAL visibility (treated as PROTECTED)",
-      constructs: ["METHOD INTERNAL", "PROPERTY INTERNAL"],
-    },
     statement_labels: {
       docs: "a statement label, `label : statement`, ignored in code generation",
       summary: "a statement label, label : statement (no runtime effect)",
@@ -245,6 +240,75 @@ export const FEATURES = Object.freeze(
       summary:
         "the FOR form TO endVar := endValue, which assigns the end variable",
       constructs: ["TO endVar := endValue"],
+    },
+    property_header_semicolon: {
+      docs: "`PROPERTY P : T;` (a trailing `;` after the property header)",
+      summary: "a trailing ';' after a PROPERTY header",
+      constructs: ["Trailing ';' after a PROPERTY header"],
+    },
+    trailing_enum_commas: {
+      docs: "`(A, B,)` (a trailing comma in an inline or named enumeration member list)",
+      summary: "a trailing comma in an enumeration member list, (A, B,)",
+      constructs: ["Trailing comma in an enumeration member list"],
+    },
+    set_reset_assignments: {
+      docs: "`S=` and `R=` set/reset assignments (`b S= x`, `b R= x`)",
+      summary: "the set/reset assignments S= and R=",
+      constructs: ["S=", "R="],
+    },
+    enum_integer_ops: {
+      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic and array indexes with integers, bit strings or other enumerations",
+      summary:
+        "enumeration assignments, comparisons, arithmetic and array indexes with integers, bit strings or another enumeration",
+      constructs: [
+        "Enumeration with integer, bit string or another enumeration",
+      ],
+    },
+    memory_builtins: {
+      docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins",
+      summary: "the MEMSET, MEMMOVE and MEMCMP memory built-ins",
+      constructs: ["MEMSET", "MEMMOVE", "MEMCMP"],
+    },
+    library_inout_arguments: {
+      docs: "literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy",
+      summary:
+        "literals and expressions for a library VAR_IN_OUT parameter, passed through a temporary copy",
+      constructs: ["A literal or expression for a library VAR_IN_OUT"],
+    },
+    reference_property_writes: {
+      docs: "writes through a GET-only `REFERENCE TO` property (interfaces and function blocks)",
+      summary: "writing through a GET-only REFERENCE TO property",
+      constructs: ["Writing through a GET-only REFERENCE TO property"],
+    },
+    generic_inputs: {
+      docs: "a generic `ANY`/`ANY_<type>` input of a user FUNCTION, FUNCTION_BLOCK or METHOD",
+      summary: "generic ANY inputs of user POUs",
+      constructs: ["Generic input"],
+    },
+    array_of_arrays: {
+      docs: "an inline `ARRAY` as the element type of an `ARRAY`, `ARRAY[0..1] OF ARRAY[0..2] OF INT`",
+      summary: "an inline ARRAY as an ARRAY element type",
+      constructs: ["An ARRAY as the element type of an ARRAY"],
+    },
+    void_call_results: {
+      docs: "a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output)",
+      summary: "using a value-less METHOD or ACTION call as an expression",
+      constructs: ["A value-less METHOD call used as an expression"],
+    },
+    action_arguments: {
+      docs: "arguments on an ACTION call, binding its owner block inputs and outputs",
+      summary: "named or positional arguments on an ACTION call",
+      constructs: ["Arguments on an ACTION call"],
+    },
+    char_integer_compare: {
+      docs: "comparing a `CHAR` with an integer by its character code, `c = 16#41`",
+      summary: "comparing a CHAR with an integer",
+      constructs: ["CHAR compared with an integer"],
+    },
+    fb_input_read: {
+      docs: "reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block",
+      summary: "reading an FB VAR_INPUT from outside the block",
+      constructs: ["Reading an FB VAR_INPUT from outside"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

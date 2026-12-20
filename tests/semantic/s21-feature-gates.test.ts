@@ -21,7 +21,6 @@ const NEW_FEATURES = [
   "empty_array_literals",
   "short_circuit_boolean_ops",
   "contextual_keyword_names",
-  "method_internal_visibility",
   "statement_labels",
   "permissive_for",
 ] as const;
@@ -93,14 +92,6 @@ ${CALL_END}`,
       "Keyword 'TASK' used as a name needs the feature contextual_keyword_names",
   },
   {
-    id: "method_internal_visibility",
-    source: `FUNCTION_BLOCK FB
-METHOD INTERNAL M
-END_METHOD
-END_FUNCTION_BLOCK`,
-    message: "METHOD INTERNAL needs the feature method_internal_visibility",
-  },
-  {
     id: "statement_labels",
     source: `PROGRAM Main
 VAR x : INT; END_VAR
@@ -151,20 +142,6 @@ END_PROGRAM`,
     expect(messages).toEqual([
       "AND_THEN needs the feature short_circuit_boolean_ops",
       "OR_ELSE needs the feature short_circuit_boolean_ops",
-    ]);
-  });
-
-  it("reports PROPERTY INTERNAL too", () => {
-    const messages = errorsOf(
-      `FUNCTION_BLOCK FB
-PROPERTY INTERNAL P : INT
-GET P := 1; END_GET
-END_PROPERTY
-END_FUNCTION_BLOCK`,
-      { features: ["-method_internal_visibility"] },
-    );
-    expect(messages).toEqual([
-      "PROPERTY INTERNAL needs the feature method_internal_visibility",
     ]);
   });
 

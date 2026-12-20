@@ -67,6 +67,7 @@ interface Walk {
   owner: string;
   errors: CompileError[];
   iec3: boolean;
+  featureEnabled: boolean;
   seen: WeakSet<object>;
   /** The POU (and METHOD) whose scope the bounds being walked are resolved in; none for global scope. */
   scope: InlineElementScope | undefined;
@@ -161,16 +162,18 @@ function hoist(
         span,
       ),
     );
-  } else if (walk.iec3 && !refused) {
+  } else if (!walk.featureEnabled && !refused) {
     walk.errors.push(
       error(
-        `${element.written} as the element type of an ARRAY is not IEC ` +
-          `61131-3 Ed. 3: an element type is a type name; declare it as a TYPE`,
+        walk.iec3
+          ? `${element.written} as the element type of an ARRAY is not IEC ` +
+              `61131-3 Ed. 3: an element type is a type name; declare it as a TYPE`
+          : `${element.written} as the element type of an ARRAY needs the feature array_of_arrays`,
         span,
       ),
     );
   }
-  lowerDefinition(definition, walk, refused || walk.iec3);
+  lowerDefinition(definition, walk, refused || !walk.featureEnabled);
   // A literal element is one type wherever it is written. One naming a
   // constant is one type per scope: array-bounds.ts resolves it there, as it
   // does the plain declarations beside it.
@@ -418,6 +421,7 @@ export function lowerInlineArrayElements(
   iec3: boolean,
   /** The library being compiled, if one is. */
   owner = "",
+  featureEnabled = true,
 ): CompileError[] {
   const walk: Walk = {
     hoisted: [],
@@ -426,6 +430,7 @@ export function lowerInlineArrayElements(
     owner,
     errors: [],
     iec3,
+    featureEnabled,
     seen: new WeakSet(),
     literal: new Set(),
     scope: undefined,
@@ -444,6 +449,7 @@ export function lowerInlineArrayElements(
 export function lowerTestInlineArrayElements(
   testFile: TestFile,
   iec3 = false,
+  featureEnabled = true,
 ): CompileError[] {
   const walk: Walk = {
     hoisted: [],
@@ -454,6 +460,7 @@ export function lowerTestInlineArrayElements(
     owner: testFileTag(testFile.fileName),
     errors: [],
     iec3,
+    featureEnabled,
     seen: new WeakSet(),
     literal: new Set(),
     scope: undefined,

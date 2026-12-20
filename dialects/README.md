@@ -16,3 +16,9 @@ Examples:
 strucpp main.st -o main.cpp --dialect-file dialects/twincat3.json
 strucpp main.st -o main.cpp --dialect-path dialects --dialect twincat3
 ```
+
+The switchable feature ids and their descriptors are listed in
+`docs/DIALECT_FEATURES.md`. The TwinCAT profile lists TwinCAT-specific feature ids only; IEC-common
+behaviour (`METHOD`/`PROPERTY INTERNAL`, default variable initialization,
+unqualified enum members) stays in the built-in `iec-3` profile. `conditional_return` is CODESYS-specific and is not
+part of this TwinCAT backup.
