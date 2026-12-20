@@ -13,21 +13,21 @@
  * the name means what it meant before. See docs/DIALECTS.md.
  */
 
-import type { FeatureId } from "../dialect.js";
+import { FEATURES, type FeatureDef } from "../dialect.js";
 import type {
   FunctionCallExpression,
   VendorOperator,
 } from "../frontend/ast.js";
 
 /** The feature each operator needs. */
-const OPERATOR_FEATURES: ReadonlyMap<string, FeatureId> = new Map<
+const OPERATOR_FEATURES: ReadonlyMap<string, FeatureDef> = new Map<
   VendorOperator,
-  FeatureId
+  FeatureDef
 >([
-  ["__ISVALIDREF", "reference_to"],
-  ["XSIZEOF", "vendor_operators"],
-  ["__QUERYINTERFACE", "query_interface"],
-  ["__QUERYPOINTER", "query_pointer"],
+  ["__ISVALIDREF", FEATURES.reference_to],
+  ["XSIZEOF", FEATURES.vendor_operators],
+  ["__QUERYINTERFACE", FEATURES.query_interface],
+  ["__QUERYPOINTER", FEATURES.query_pointer],
 ]);
 
 /** The operator an upper-case call name spells, if any. */
@@ -40,7 +40,7 @@ export function vendorOperatorNamed(
 }
 
 /** The dialect feature an operator needs. */
-export function vendorOperatorFeature(op: VendorOperator): FeatureId {
+export function vendorOperatorFeature(op: VendorOperator): FeatureDef {
   return OPERATOR_FEATURES.get(op)!;
 }
 

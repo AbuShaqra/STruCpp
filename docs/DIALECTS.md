@@ -9,19 +9,19 @@ shipped here.
 
 | Given                                       | Features in effect                                          |
 | ------------------------------------------- | ----------------------------------------------------------- |
-| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst` |
+| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `method_internal_visibility`, `statement_labels`, `permissive_for` |
 | `--dialect iec-3`                           | none                                                        |
 | `--dialect <id>`                            | the profile's features plus those it inherits               |
 | one `--dialect-file <path>`, no `--dialect` | that file's profile                                         |
 | several `--dialect-file`, no `--dialect`    | the default set, with a warning naming the profiles         |
 | `--dialect-path` only, no `--dialect`       | the default set (the folder's profiles are only checked)    |
 
-The default set is the compiler's behaviour before profiles existed, so a build with no dialect flag
-behaves exactly as before. `iec-3` is the strict profile: it enables no feature. A vendor form the compiler
-accepted before profiles is a feature in the default set and off in `iec-3`, so `iec-3` refuses it while a
-build with no flag is unchanged. A profile that `extends: "iec-3"` accepts such a form only when it lists the
-feature (`fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`,
-`dynamic_memory`, `var_inst`). A few Ed. 3 rules have no feature and belong to the built-in `iec-3` itself,
+The default set is the compiler's behaviour before profiles existed, plus the TwinCAT/CODESYS syntax the
+compiler accepts in its default flavour, so a build with no dialect flag behaves exactly as before. `iec-3` is
+the strict profile: it enables no feature. A vendor form is a feature in the default set and off in `iec-3`,
+so `iec-3` refuses it while a build with no flag is unchanged. A profile that `extends: "iec-3"` accepts such
+a form only when it lists the feature (any id marked `(default set)` in the table below). A few Ed. 3 rules
+have no feature and belong to the built-in `iec-3` itself,
 not to the profiles that extend it (see [Rules of the iec-3 profile itself](#rules-of-the-iec-3-profile-itself)). The default is not
 `iec-3`: it selects no profile, so `--print-dialect` and `--check --json` report its id as `null`.
 
@@ -31,6 +31,10 @@ names `iec-3`. A profile whose own `id` is `iec-3` is refused unless it is the b
 `extends`, no features, empty `semantics`, and no `name` or the built-in's): such a file or object (the
 exported `IEC_PROFILE` included) selects `iec-3`. A file can never report itself as the built-in profile while
 enabling other features: a profile derived from it names its own id and `"extends": "iec-3"`.
+
+The id `default` is also reserved: a profile with that id (file, folder entry or profile object) is refused
+with `<where>: the id 'default' is reserved for the built-in default feature set`, because the default set is
+the feature set selected when no profile is named, not a profile an add-on may shadow.
 
 Each profile id is loaded once: the same id from two different files (`--dialect-file`, `--dialect-path`
 folders, or a profile object) is an error naming both. A file or folder reached more than once (given twice,
@@ -52,7 +56,7 @@ profile object), so the order the sources are given in never decides which profi
 
 ```bash
 $ strucpp --print-dialect
-{"id":null,"features":["bare_self_caret","dynamic_memory","enum_dot_qualify","fb_property","pointer_to","ref_assign","reference_to","st_actions","struct_compare","var_inst"]}
+{"id":null,"features":["bare_self_caret","contextual_keyword_names","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","fb_property","method_internal_visibility","omitted_named_args","permissive_for","pointer_to","ref_assign","reference_to","short_circuit_boolean_ops","st_actions","statement_labels","struct_compare","trailing_call_commas","var_inst"]}
 $ strucpp --dialect iec-3 --feature +program_methods --print-dialect
 {"id":"iec-3","features":["program_methods"]}
 ```
@@ -85,41 +89,52 @@ the root. A profile without `extends` has only its own features.
 
 ## Features
 
-| Feature              | Enables                                                      |
-| -------------------- | ------------------------------------------------------------ |
-| `program_methods`    | `METHOD` inside a `PROGRAM`; a program reached by name, `P.M()` |
-| `pointer_to`         | `POINTER TO`, `ADR()` and `^` on a pointer (default set)     |
-| `reference_to`       | `REFERENCE TO` (default set)                                 |
-| `ref_assign`         | the reference assignment `REF=` (default set)                |
-| `self_caret`         | `THIS^.member` and `THIS^.M()`                               |
-| `property`           | `PROPERTY` prototypes in an `INTERFACE`                      |
-| `postfix_enum_base`  | an enumeration base type after the value list, `(A, B) DINT` |
-| `named_global_lists` | a global qualified by its list name, `GVL_A.x`               |
-| `struct_extends`     | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A` |
-| `union`              | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`      |
-| `fb_init`            | init arguments `fb : FB_A(p := 1)`, and FB_init at start-up  |
-| `trunc_dint`         | `TRUNC(x)` returns DINT for an LREAL too (not only a REAL)   |
-| `interface_zero`     | `itf := 0` stores NULL in an interface variable              |
-| `end_semicolon_optional` | under `--strict`, `END_IF` and the like need no `;`      |
-| `conditional_pragmas` | `{IF}`/`{ELSIF}`/`{ELSE}`/`{END_IF}` with `defined()`, `project_defined()`, `hasvalue()`, `AND`/`OR`/`NOT`; defines from `-D` and from `{define}`/`{undefine}` in the source ([below](#conditional-pragmas)) |
-| `vendor_operators`   | the operators `XSIZEOF(x)` ([below](#vendor-operators)), `__POUNAME()`, `__POSITION()` and `BITADR(x)` ([below](#pou-name-position-and-bit-address-operators)) |
-| `type_colon_optional` | `TYPE ST_A STRUCT ... END_STRUCT` without the `:` ([below](#type_colon_optional-and-conditional_return)) |
-| `conditional_return` | `RETURN (cond);`, a RETURN taken when `cond` is TRUE      |
-| `platform_types`     | the types `__XINT`/`XINT`, `__UXINT`/`UXINT`, `XWORD` and `PVOID` ([below](#platform-types)) |
-| `bit_type`           | `BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members)) |
-| `string_default_80`  | a STRING or WSTRING written without a length holds 80 characters, not 254 ([below](#default-string-length)) |
-| `fb_property`        | `PROPERTY` with GET/SET in a `FUNCTION_BLOCK` (default set)  |
-| `st_actions`         | `ACTION` blocks in a `PROGRAM` or `FUNCTION_BLOCK`, and `ACTION Owner.Name` (default set) |
-| `bare_self_caret`    | bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x` (default set) |
-| `enum_dot_qualify`   | an enumeration value written `E.M` (IEC writes `E#M`) (default set) |
-| `struct_compare`     | `=` and `<>` of two STRUCT values, compared field by field (default set) |
-| `dynamic_memory`     | `__NEW(type)` and `__DELETE(p)` (default set)                |
-| `var_inst`           | `VAR_INST` blocks in a METHOD (default set)                  |
-| `call_result_access` | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result)) |
-| `library_namespaces` | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces)) |
-| `inline_array_result` | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes)) |
-| `query_interface` | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators)) |
-| `query_pointer` | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators)) |
+The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(default set)` marker comes from `DEFAULT_PROFILE` in `src/dialect/profiles.ts`. Run `npm run docs:dialect` after changing the registry.
+
+| Feature                      | Enables                                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `program_methods`            | `METHOD` inside a `PROGRAM`; a program reached by name, `P.M()`                                                                                                                                              |
+| `pointer_to`                 | `POINTER TO`, `ADR()` and `^` on a pointer (default set)                                                                                                                                                     |
+| `reference_to`               | `REFERENCE TO` (default set)                                                                                                                                                                                 |
+| `ref_assign`                 | the reference assignment `REF=` (default set)                                                                                                                                                                |
+| `self_caret`                 | `THIS^.member` and `THIS^.M()`                                                                                                                                                                               |
+| `property`                   | `PROPERTY` prototypes in an `INTERFACE`                                                                                                                                                                      |
+| `postfix_enum_base`          | an enumeration base type after the value list, `(A, B) DINT`                                                                                                                                                 |
+| `named_global_lists`         | a global qualified by its list name, `GVL_A.x`                                                                                                                                                               |
+| `struct_extends`             | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`                                                                                                                                                 |
+| `union`                      | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`                                                                                                                                                      |
+| `fb_init`                    | init arguments `fb : FB_A(p := 1)`, and FB_init at start-up                                                                                                                                                  |
+| `trunc_dint`                 | `TRUNC(x)` returns DINT for an LREAL too (not only a REAL)                                                                                                                                                   |
+| `interface_zero`             | `itf := 0` stores NULL in an interface variable                                                                                                                                                              |
+| `end_semicolon_optional`     | under `--strict`, `END_IF` and the like need no `;`                                                                                                                                                          |
+| `conditional_pragmas`        | `{IF}`/`{ELSIF}`/`{ELSE}`/`{END_IF}` with `defined()`, `project_defined()`, `hasvalue()`, `AND`/`OR`/`NOT`; defines from `-D` and from `{define}`/`{undefine}` in the source ([below](#conditional-pragmas)) |
+| `vendor_operators`           | the operators `XSIZEOF(x)` ([below](#vendor-operators)), `__POUNAME()`, `__POSITION()` and `BITADR(x)` ([below](#pou-name-position-and-bit-address-operators))                                               |
+| `type_colon_optional`        | `TYPE ST_A STRUCT ... END_STRUCT` without the `:` ([below](#type_colon_optional-and-conditional_return))                                                                                                     |
+| `conditional_return`         | `RETURN (cond);`, a RETURN taken when `cond` is TRUE                                                                                                                                                         |
+| `platform_types`             | the types `__XINT`/`XINT`, `__UXINT`/`UXINT`, `XWORD` and `PVOID` ([below](#platform-types))                                                                                                                 |
+| `bit_type`                   | `BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members))                                                                                                                       |
+| `string_default_80`          | a STRING or WSTRING written without a length holds 80 characters, not 254 ([below](#default-string-length))                                                                                                  |
+| `fb_property`                | `PROPERTY` with GET/SET in a `FUNCTION_BLOCK` (default set)                                                                                                                                                  |
+| `st_actions`                 | `ACTION` blocks in a `PROGRAM` or `FUNCTION_BLOCK`, and `ACTION Owner.Name` (default set)                                                                                                                    |
+| `bare_self_caret`            | bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x` (default set)                                                                                                                                      |
+| `enum_dot_qualify`           | an enumeration value written `E.M` (IEC writes `E#M`) (default set)                                                                                                                                          |
+| `struct_compare`             | `=` and `<>` of two STRUCT values, compared field by field (default set)                                                                                                                                     |
+| `dynamic_memory`             | `__NEW(type)` and `__DELETE(p)` (default set)                                                                                                                                                                |
+| `var_inst`                   | `VAR_INST` blocks in a METHOD (default set)                                                                                                                                                                  |
+| `call_result_access`         | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))                                           |
+| `library_namespaces`         | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))                                                        |
+| `inline_array_result`        | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))                                                             |
+| `query_interface`            | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators))                                                                                                                        |
+| `query_pointer`              | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators))                                                                                                                          |
+| `omitted_named_args`         | a named argument written without a value, `F(a := , b := 2)` (default set)                                                                                                                                   |
+| `trailing_call_commas`       | a trailing comma in a call argument list, `F(1, 2,)` (default set)                                                                                                                                           |
+| `empty_init_parens`          | empty init parentheses on an FB instance, `fb : FB_A()` (default set)                                                                                                                                        |
+| `empty_array_literals`       | an empty array literal `[]`, assigned to an ARRAY (default set)                                                                                                                                              |
+| `short_circuit_boolean_ops`  | the short-circuit BOOL operators `AND_THEN` and `OR_ELSE` (default set)                                                                                                                                      |
+| `contextual_keyword_names`   | `Task`, `Ref`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                                     |
+| `method_internal_visibility` | `METHOD`/`PROPERTY INTERNAL` visibility, treated as `PROTECTED` (default set)                                                                                                                                |
+| `statement_labels`           | a statement label, `label : statement`, ignored in code generation (default set)                                                                                                                             |
+| `permissive_for`             | the `FOR i := a TO endVar := endValue DO` form, which assigns `endVar` before the loop (default set)                                                                                                         |
 
 ### Query operators
 
@@ -416,6 +431,15 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `F(1).nCode`, `fb.M().a.0` (call result)    | `call_result_access` | `Member access on a call result needs the feature call_result_access; assign the result to a variable first` (at the `.`) |
 | `FA()[2]` (call result)                     | `call_result_access` | `An array index on a call result needs the feature call_result_access; assign the result to a variable first` (at the `[`) |
 | `{IF ...}`, `{ELSIF ...}`, `{ELSE}`, `{END_IF}`, `{define ...}`, `{undefine ...}` | `conditional_pragmas` | `Conditional compilation pragmas are not supported: {IF ...}; they need the feature conditional_pragmas` (at each directive). With the feature on, `{define}`/`{undefine}` are accepted ([below](#conditional-pragmas)) |
+| `F(a := , b := 2)` (omitted named argument) | `omitted_named_args` | `Named argument without a value needs the feature omitted_named_args` (at the argument) |
+| `F(1, 2,)` (trailing comma) | `trailing_call_commas` | `Trailing comma in a call argument list needs the feature trailing_call_commas` (at the comma) |
+| `fb : FB_A()` (empty init parentheses) | `empty_init_parens` | `Empty init parentheses needs the feature empty_init_parens` (at `(`) |
+| `a := []` (empty array literal) | `empty_array_literals` | `An empty array literal needs the feature empty_array_literals` (at `[]`) |
+| `a AND_THEN b`, `a OR_ELSE b` | `short_circuit_boolean_ops` | `AND_THEN needs the feature short_circuit_boolean_ops` or `OR_ELSE needs the feature short_circuit_boolean_ops` |
+| a keyword used as a name (`TASK`, `REF`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`) | `contextual_keyword_names` | `Keyword 'TASK' used as a name needs the feature contextual_keyword_names` (at the declaration) |
+| `METHOD INTERNAL`, `PROPERTY INTERNAL` | `method_internal_visibility` | `METHOD INTERNAL needs the feature method_internal_visibility` or `PROPERTY INTERNAL needs the feature method_internal_visibility` (at `INTERNAL`) |
+| `label : statement` | `statement_labels` | `Statement label needs the feature statement_labels` (at the label) |
+| `FOR i := a TO endVar := endValue DO` | `permissive_for` | `TO endVar := endValue needs the feature permissive_for` (at the end target) |
 
 When profiles were loaded and some have the feature, the message ends with `(profiles: a, b)`.
 `POINTER TO` and `REFERENCE TO` are refused wherever a type is written, CONFIGURATION `VAR_GLOBAL` blocks
@@ -424,8 +448,11 @@ included, and `ADR` both in statements and in a declaration's initial value, an 
 the run, which `--test` resolves for the test files too (and `-D`): conditional pragmas, `POINTER TO` and
 `ADR` (`pointer_to`), `REFERENCE TO` (`reference_to`), `RETURN (cond);`, the platform types, `E.M`
 (`enum_dot_qualify`), `=`/`<>` of two STRUCTs (`struct_compare`) and `__NEW`/`__DELETE` (`dynamic_memory`)
-are refused there as in a source. A PROPERTY, an ACTION, `VAR_INST` and the caret forms are declared in the
-sources, whose refusal stops the run.
+are refused there as in a source, as are `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`,
+`empty_array_literals`, `statement_labels` and `permissive_for` through the same `SYNTAX_FEATURE_CHECKS` path.
+A PROPERTY, an ACTION, `VAR_INST` and the caret forms are declared in the sources, whose refusal stops the run.
+`contextual_keyword_names` is checked at declarations in the sources and test files, not on references to a
+library declaration compiled earlier under a profile that enabled the keyword name.
 
 A `REFERENCE TO` declared with an initial value `r : REFERENCE TO INT := REF(x);`, or the TwinCAT forms
 `r : REFERENCE TO INT REF= x;` and `r : REFERENCE TO INT := x;` with `x` a variable, is bound to `x` when it
@@ -1367,6 +1394,7 @@ through the API):
 - `dialect '<id>': extends '<p>', which is not loaded`
 - either of the two above for the id `iec` ends with `; the IEC 61131-3 Ed. 3 profile is 'iec-3'`
 - `<where>: the id 'iec' is reserved; the IEC 61131-3 Ed. 3 profile is 'iec-3'`
+- `<where>: the id 'default' is reserved for the built-in default feature set`
 - `dialect '<id>': extends cycle <a> -> <b> -> <a>`
 
 ## Library API

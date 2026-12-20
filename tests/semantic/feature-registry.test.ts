@@ -16,6 +16,7 @@ import {
   IEC_PROFILE,
   resolveDialect,
 } from "../../src/dialect.js";
+import * as api from "../../src/index.js";
 
 const EXPECTED_FEATURE_IDS = [
   "program_methods",
@@ -51,18 +52,36 @@ const EXPECTED_FEATURE_IDS = [
   "inline_array_result",
   "query_interface",
   "query_pointer",
+  "omitted_named_args",
+  "trailing_call_commas",
+  "empty_init_parens",
+  "empty_array_literals",
+  "short_circuit_boolean_ops",
+  "contextual_keyword_names",
+  "method_internal_visibility",
+  "statement_labels",
+  "permissive_for",
 ];
 
 const DEFAULT_FEATURE_IDS = [
   "bare_self_caret",
+  "contextual_keyword_names",
   "dynamic_memory",
+  "empty_array_literals",
+  "empty_init_parens",
   "enum_dot_qualify",
   "fb_property",
+  "method_internal_visibility",
+  "omitted_named_args",
+  "permissive_for",
   "pointer_to",
   "ref_assign",
   "reference_to",
+  "short_circuit_boolean_ops",
   "st_actions",
+  "statement_labels",
   "struct_compare",
+  "trailing_call_commas",
   "var_inst",
 ];
 
@@ -92,6 +111,12 @@ describe("feature registry", () => {
     expect([...DEFAULT_PROFILE.features].sort()).toEqual(DEFAULT_FEATURE_IDS);
     expect([...DEFAULT_FEATURES].sort()).toEqual(DEFAULT_FEATURE_IDS);
     expect(IEC_PROFILE.features).toEqual([]);
+  });
+
+  it("re-exports the registry and built-in profiles from the package index", () => {
+    expect(api.FEATURES).toBe(FEATURES);
+    expect(api.DEFAULT_PROFILE).toBe(DEFAULT_PROFILE);
+    expect(api.KNOWN_FEATURES).toBe(KNOWN_FEATURES);
   });
 
   it("derives profile validation from the registry", () => {
@@ -130,5 +155,15 @@ describe("docs/DIALECTS.md feature table", () => {
       .map((row) => row.id)
       .sort();
     expect(marked).toEqual([...DEFAULT_FEATURES].sort());
+  });
+
+  it("describes each feature from its registry entry", () => {
+    for (const row of rows) {
+      const def = FEATURES[row.id as keyof typeof FEATURES];
+      const marker = DEFAULT_FEATURES.has(def.id as keyof typeof FEATURES)
+        ? " (default set)"
+        : "";
+      expect(row.enables).toBe(`${def.docs ?? def.summary}${marker}`);
+    }
   });
 });

@@ -7,7 +7,8 @@
  */
 
 import { KNOWN_FEATURES, type FeatureId } from "./features.js";
-import { DEFAULT_FEATURES, IEC_PROFILE } from "./profiles.js";
+import type { FeatureDef } from "./types.js";
+import { DEFAULT_FEATURES, DEFAULT_PROFILE, IEC_PROFILE } from "./profiles.js";
 import type {
   DialectProfile,
   DialectRequest,
@@ -73,6 +74,11 @@ function validateProfile(raw: unknown, where: string): DialectProfile {
   if (id === RETIRED_IEC_ID) {
     throw new DialectError(
       `${where}: the id '${id}' is reserved${retiredIdHint(id)}`,
+    );
+  }
+  if (id === DEFAULT_PROFILE.id) {
+    throw new DialectError(
+      `${where}: the id '${id}' is reserved for the built-in default feature set`,
     );
   }
   if (id === IEC_PROFILE.id) {
@@ -404,11 +410,12 @@ export function resolveDialect(
 /** Ids of the loaded profiles whose effective features include `f`, sorted. */
 export function profilesWithFeature(
   d: ResolvedDialect,
-  f: FeatureId,
+  f: FeatureId | FeatureDef,
 ): string[] {
+  const id = typeof f === "string" ? f : (f.id as FeatureId);
   const ids = new Set<string>();
   for (const profile of d.loaded) {
-    if (effectiveFeatures(profile, d.loaded).has(f)) ids.add(profile.id);
+    if (effectiveFeatures(profile, d.loaded).has(id)) ids.add(profile.id);
   }
   return [...ids].sort();
 }

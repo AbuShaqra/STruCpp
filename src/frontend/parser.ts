@@ -17,24 +17,18 @@ import {
 import * as tokens from "./lexer.js";
 import { resolveErrorMessageProvider } from "./parser-error-message-provider.js";
 
+/** Contextual keywords accepted as names (derived from keyword metadata). */
+const CONTEXTUAL_KEYWORDS: ReadonlySet<TokenType> = new Set(
+  tokens.CONTEXTUAL_KEYWORDS,
+);
+
+/** Operator keywords excluded from CASE label operands (derived from metadata). */
+const OPERATOR_KEYWORDS: ReadonlySet<TokenType> = tokens.OPERATOR_KEYWORDS;
+
 /** The tokens `identifierOrKeyword` accepts as a name. */
 const NAME_TOKENS: ReadonlySet<TokenType> = new Set([
   tokens.Identifier,
-  tokens.ON,
-  tokens.OVERRIDE,
-  tokens.TASK,
-  tokens.REF,
-  tokens.ABSTRACT,
-  tokens.FINAL,
-  tokens.CONTINUE,
-  tokens.ACTION,
-  tokens.AND,
-  tokens.OR,
-  tokens.XOR,
-  tokens.AND_THEN,
-  tokens.OR_ELSE,
-  tokens.NOT,
-  tokens.MOD,
+  ...tokens.CONTEXTUAL_KEYWORDS,
 ]);
 
 /**
@@ -563,25 +557,9 @@ export class STParser extends CstParser {
     this.OR({
       DEF: [
         { ALT: () => this.CONSUME(tokens.Identifier) },
-        { ALT: () => this.CONSUME(tokens.ON) },
-        { ALT: () => this.CONSUME(tokens.OVERRIDE) },
-        { ALT: () => this.CONSUME(tokens.ABSTRACT) },
-        { ALT: () => this.CONSUME(tokens.FINAL) },
-        // CONTINUE is a statement only where a statement starts (see continueStatement)
-        { ALT: () => this.CONSUME(tokens.CONTINUE) },
-        // ACTION starts a declaration only before `Name` (see isActionDeclarationAhead)
-        { ALT: () => this.CONSUME(tokens.ACTION) },
-        { ALT: () => this.CONSUME(tokens.TASK) },
-        { ALT: () => this.CONSUME(tokens.REF) },
-        // IEC 61131-3 operator keywords that can also be called as functions
-        // (e.g. AND(a, b, c), OR(x, y), NOT(z), MOD(a, b), XOR(a, b))
-        { ALT: () => this.CONSUME(tokens.AND) },
-        { ALT: () => this.CONSUME(tokens.AND_THEN) },
-        { ALT: () => this.CONSUME(tokens.OR) },
-        { ALT: () => this.CONSUME(tokens.OR_ELSE) },
-        { ALT: () => this.CONSUME(tokens.XOR) },
-        { ALT: () => this.CONSUME(tokens.NOT) },
-        { ALT: () => this.CONSUME(tokens.MOD) },
+        ...tokens.CONTEXTUAL_KEYWORDS.map((token) => ({
+          ALT: () => this.CONSUME(token),
+        })),
       ],
       IGNORE_AMBIGUITIES: true,
     });
@@ -1596,29 +1574,6 @@ export class STParser extends CstParser {
     );
   }
 
-  /**
-   * Contextual keyword tokens that can also be used as identifiers.
-   * Keep in sync with the identifierOrKeyword rule alternatives.
-   */
-  private static readonly CONTEXTUAL_KEYWORDS: TokenType[] = [
-    tokens.ON,
-    tokens.OVERRIDE,
-    tokens.ABSTRACT,
-    tokens.FINAL,
-    tokens.CONTINUE,
-    tokens.ACTION,
-    tokens.TASK,
-    tokens.REF,
-    // IEC 61131-3 operator keywords usable as function names
-    tokens.AND,
-    tokens.AND_THEN,
-    tokens.OR,
-    tokens.OR_ELSE,
-    tokens.XOR,
-    tokens.NOT,
-    tokens.MOD,
-  ];
-
   /** True when the token after a candidate name continues a statement using it (not a declaration). */
   private usesNameAsStatementAhead(): boolean {
     if (this.LA(2).tokenType === tokens.CONTINUE) return true;
@@ -1763,8 +1718,7 @@ export class STParser extends CstParser {
 
   private isIdentifierOrKeywordToken(tokenType: TokenType): boolean {
     return (
-      tokenType === tokens.Identifier ||
-      STParser.CONTEXTUAL_KEYWORDS.includes(tokenType)
+      tokenType === tokens.Identifier || CONTEXTUAL_KEYWORDS.has(tokenType)
     );
   }
 
@@ -1772,11 +1726,7 @@ export class STParser extends CstParser {
   private isIdentifierToken(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier ||
-      tokenType === tokens.AND_THEN ||
-      tokenType === tokens.OR_ELSE ||
-      tokenType === tokens.TASK ||
-      tokenType === tokens.REF ||
-      tokenType === tokens.OVERRIDE
+      tokens.IDENTIFIER_CATEGORY_TOKENS.has(tokenType)
     );
   }
 
@@ -1899,7 +1849,7 @@ export class STParser extends CstParser {
         if (!needValue || previousPrefix !== undefined) return false;
         previousPrefix = t;
         continue;
-      } else if (STParser.BINARY_OPERATOR_KEYWORDS.includes(t)) {
+      } else if (OPERATOR_KEYWORDS.has(t)) {
         if (needValue) {
           if (t === tokens.AND_THEN || t === tokens.OR_ELSE) {
             needValue = false;
@@ -1924,22 +1874,11 @@ export class STParser extends CstParser {
   private isLabelOperand(tokenType: TokenType): boolean {
     return (
       tokenType === tokens.Identifier ||
-      (STParser.CONTEXTUAL_KEYWORDS.includes(tokenType) &&
-        tokenType !== tokens.NOT &&
-        !STParser.BINARY_OPERATOR_KEYWORDS.includes(tokenType)) ||
+      (CONTEXTUAL_KEYWORDS.has(tokenType) &&
+        !OPERATOR_KEYWORDS.has(tokenType)) ||
       tokenType.name.endsWith("Literal")
     );
   }
-
-  /** Operator keywords that join two label values (`16#3 AND 16#1:`). */
-  private static readonly BINARY_OPERATOR_KEYWORDS: TokenType[] = [
-    tokens.AND,
-    tokens.AND_THEN,
-    tokens.OR,
-    tokens.OR_ELSE,
-    tokens.XOR,
-    tokens.MOD,
-  ];
 
   /**
    * CONTINUE starts the statement unless the next token makes it a name

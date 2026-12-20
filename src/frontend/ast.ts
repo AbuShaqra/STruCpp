@@ -26,6 +26,9 @@ export interface ASTNode {
 
   /** Parent node (set during tree construction) */
   parent?: ASTNode;
+
+  /** Spans of `label :` prefixes before this statement; needs feature statement_labels. */
+  statementLabels?: SourceSpan[];
 }
 
 /**
@@ -159,6 +162,8 @@ export interface CompilationUnit extends ASTNode {
   memberNameCollisions?: Record<string, string[]>;
   /** Set by the analyzer: per upper-cased block, the METHODs whose written name a renamed member takes (member-mangling.ts). */
   methodNameCollisions?: Record<string, string[]>;
+  /** Labels written before a bare `;` statement, which produced no statement node. */
+  orphanStatementLabels?: SourceSpan[];
 }
 
 /**
@@ -241,6 +246,8 @@ export interface MethodDeclaration extends ASTNode {
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
   body: Statement[];
+  /** Where `INTERNAL` visibility is written; needs feature method_internal_visibility. */
+  internalVisibilitySpan?: SourceSpan;
   /** True when the method is a lowered ACTION (needs no feature in a PROGRAM). */
   fromAction?: boolean;
   /** True when the method holds the body of a property accessor that declares locals. */
@@ -281,6 +288,8 @@ export interface PropertyDeclaration extends ASTNode {
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   visibility: Visibility;
+  /** Where `INTERNAL` visibility is written; needs feature method_internal_visibility. */
+  internalVisibilitySpan?: SourceSpan;
   getter?: Statement[];
   setter?: Statement[];
   /** The declaration part of GET, when it declares anything; lowered to `getterMethod`. */
@@ -415,6 +424,8 @@ export interface VarDeclaration extends ASTNode {
   omittedInitArguments?: Argument[];
   /** Empty init parentheses (`fb : FBType();`): valid only on an FB instance. */
   emptyInitParens?: true;
+  /** Span of a trailing comma in the init argument list; needs feature trailing_call_commas. */
+  initTrailingComma?: SourceSpan;
 }
 
 // =============================================================================
@@ -984,6 +995,8 @@ export interface FunctionCallExpression extends TypedNode {
   arguments: Argument[];
   /** Named arguments written without values (`X := ,`), kept for name checks. */
   omittedArguments?: Argument[];
+  /** Span of a trailing comma in the argument list; needs feature trailing_call_commas. */
+  trailingComma?: SourceSpan;
   /** Set by the analyzer: the bare call names a variable/instance in scope, not a FUNCTION. */
   bareInstance?: true;
   /** Set by the analyzer: a REF call with an operand that is not addressable. */
@@ -1063,6 +1076,8 @@ export interface MethodCallExpression extends TypedNode {
   arguments: Argument[];
   /** Named arguments written without values (`X := ,`), kept for name checks. */
   omittedArguments?: Argument[];
+  /** Span of a trailing comma in the argument list; needs feature trailing_call_commas. */
+  trailingComma?: SourceSpan;
   /** Where the method name is written; set for a call through a member chain. */
   methodNameSpan?: SourceSpan;
   /** Set by the type checker when `methodName` is a function block instance member, called (`a.b.fb()`). */
@@ -1313,6 +1328,8 @@ export interface ArrayLiteralExpression extends TypedNode {
    * themselves arrays (not the rows of a multi-dimensional array).
    */
   elementsAreArrays?: true;
+  /** Written as `[]`; needs feature empty_array_literals. */
+  emptyLiteral?: true;
   /**
    * Set by the type checker on an ARRAY's initializer: `rows` nests one list
    * per dimension, `flat` gives the elements in storage order. Absent when the

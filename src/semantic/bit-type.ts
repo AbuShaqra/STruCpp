@@ -13,6 +13,7 @@ import type {
   StructDefinition,
   TypeReference,
 } from "../frontend/ast.js";
+import { FEATURES, featureRefusalMessage } from "../dialect.js";
 import type { CompileError } from "../types.js";
 
 function isBitName(name: string | undefined): boolean {
@@ -62,7 +63,6 @@ export function lowerBitType(
   declaredElsewhere: (nameUpper: string) => boolean,
   profiles: readonly string[] = [],
 ): CompileError[] {
-  const hint = profiles.length > 0 ? ` (profiles: ${profiles.join(", ")})` : "";
   const declared = [
     ...ast.types,
     ...ast.functionBlocks,
@@ -80,7 +80,11 @@ export function lowerBitType(
         errors.push(
           error(
             field.type,
-            `BIT as a STRUCT member needs the feature bit_type${hint}`,
+            featureRefusalMessage(
+              FEATURES.bit_type,
+              "BIT as a STRUCT member",
+              profiles,
+            ),
           ),
         );
       }

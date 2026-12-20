@@ -58,7 +58,9 @@ import { analyze, compile, getVersion, compileStlib } from "../index.js";
 import {
   DEFAULT_FEATURES,
   DialectError,
+  FEATURES,
   KNOWN_FEATURES,
+  hasFeature,
   resolveDialect,
 } from "../dialect.js";
 import { isGlobalListName } from "../semantic/global-lists.js";
@@ -1188,7 +1190,12 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
             tf,
             compileOptions.libraries ?? [],
             result.ast,
-            { namespaces: testDialect.features.has("library_namespaces") },
+            {
+              namespaces: hasFeature(
+                testDialect.features,
+                FEATURES.library_namespaces,
+              ),
+            },
             sourceNameLocator(
               new Map(testSources.map((t) => [t.fileName, t.source])),
             ),
@@ -1208,7 +1215,7 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
     testFiles,
     testSources,
     pous,
-    fbInit: testDialect.features.has("fb_init"),
+    fbInit: hasFeature(testDialect.features, FEATURES.fb_init),
   };
 }
 

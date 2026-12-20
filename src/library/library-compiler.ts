@@ -23,7 +23,7 @@ import {
 } from "../semantic/array-bounds.js";
 import { spellingsOf } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
-import { resolveDialect } from "../dialect.js";
+import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
@@ -2348,10 +2348,10 @@ export function compileStlib(
     options.dialectIO?.realPath,
     options.dialectIO?.foldCase,
   );
-  if (dialect.features.has("conditional_pragmas")) {
+  if (hasFeature(dialect.features, FEATURES.conditional_pragmas)) {
     archive.pragmaDefines = { ...(options.pragmaDefines ?? {}) };
   }
-  if (dialect.features.has("string_default_80")) {
+  if (hasFeature(dialect.features, FEATURES.string_default_80)) {
     archive.manifest.stringDefaultLength = defaultStringLength(
       dialect.features,
     );

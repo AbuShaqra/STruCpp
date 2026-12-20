@@ -88,6 +88,21 @@ export interface PouOperatorOptions {
  */
 export const refusedOperatorCalls = new WeakSet<object>();
 
+/** Keep argument-list markers on a lowered literal so syntax gates still see them. */
+function argumentMarkers(call: FunctionCallExpression): {
+  omittedArguments?: FunctionCallExpression["omittedArguments"];
+  trailingComma?: FunctionCallExpression["trailingComma"];
+} {
+  return {
+    ...(call.omittedArguments !== undefined && call.omittedArguments.length > 0
+      ? { omittedArguments: call.omittedArguments }
+      : {}),
+    ...(call.trailingComma !== undefined
+      ? { trailingComma: call.trailingComma }
+      : {}),
+  };
+}
+
 /**
  * Upper-case names a bare call reaches from anywhere: the unit's FUNCTIONs,
  * POUs, INTERFACEs, TYPEs and top-level and CONFIGURATION globals.
@@ -368,9 +383,10 @@ export function lowerPouOperators(
     ) {
       const literal = lowerCall(call, ctx);
       if (literal) {
+        const markers = argumentMarkers(call);
         const target = node as Record<string, unknown>;
         for (const key of Object.keys(target)) delete target[key];
-        Object.assign(target, literal);
+        Object.assign(target, literal, markers);
         return;
       }
     }
@@ -578,9 +594,10 @@ export function lowerTestPouOperators(
         section === "Impl"
           ? `Line ${span.startLine}, Column ${span.startCol} (Impl)`
           : `Line ${span.startLine} (Decl)`;
+      const markers = argumentMarkers(call);
       const target = node as Record<string, unknown>;
       for (const key of Object.keys(target)) delete target[key];
-      Object.assign(target, stringLiteral(text, span));
+      Object.assign(target, stringLiteral(text, span), markers);
       return;
     }
     for (const value of Object.values(node)) rewrite(value, section);

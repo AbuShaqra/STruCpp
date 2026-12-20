@@ -460,10 +460,14 @@ function parseIECNumeric(raw: string): number {
  * Builds an AST from a Chevrotain CST.
  */
 export class ASTBuilder {
+  /** Statement labels before a bare `;`, which leaves no statement node to carry them. */
+  private orphanStatementLabels: SourceSpan[] = [];
+
   /**
    * Build a CompilationUnit from the root CST node.
    */
   buildCompilationUnit(cst: CstNode): CompilationUnit {
+    this.orphanStatementLabels = [];
     const children = cst.children as CstChildren;
     const programs: ProgramDeclaration[] = [];
     const functions: FunctionDeclaration[] = [];
@@ -525,6 +529,9 @@ export class ASTBuilder {
       configurations,
       globalVarBlocks,
       actions,
+      ...(this.orphanStatementLabels.length > 0
+        ? { orphanStatementLabels: this.orphanStatementLabels }
+        : {}),
     };
     applyTypeDefaults(unit);
     return unit;
@@ -825,10 +832,15 @@ export class ASTBuilder {
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
+    let internalVisibilitySpan: SourceSpan | undefined;
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else if (getFirstNode(children.internalVisibility)) {
-      visibility = "PROTECTED";
+    else {
+      const internalNode = getFirstNode(children.internalVisibility);
+      if (internalNode) {
+        visibility = "PROTECTED";
+        internalVisibilitySpan = nodeToSourceSpan(internalNode);
+      }
     }
 
     // Modifiers
@@ -868,6 +880,9 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       visibility,
+      ...(internalVisibilitySpan !== undefined
+        ? { internalVisibilitySpan }
+        : {}),
       isAbstract,
       isFinal,
       isOverride,
@@ -927,10 +942,15 @@ export class ASTBuilder {
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
+    let internalVisibilitySpan: SourceSpan | undefined;
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else if (getFirstNode(children.internalVisibility)) {
-      visibility = "PROTECTED";
+    else {
+      const internalNode = getFirstNode(children.internalVisibility);
+      if (internalNode) {
+        visibility = "PROTECTED";
+        internalVisibilitySpan = nodeToSourceSpan(internalNode);
+      }
     }
 
     // Property type
@@ -973,6 +993,9 @@ export class ASTBuilder {
       name,
       type,
       visibility,
+      ...(internalVisibilitySpan !== undefined
+        ? { internalVisibilitySpan }
+        : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
       ...(getterVarBlocks.length > 0 ? { getterVarBlocks } : {}),
@@ -1899,6 +1922,7 @@ export class ASTBuilder {
     let fbInitArguments: Argument[] | undefined;
     let fbInitSpan: SourceSpan | undefined;
     let omittedInitArguments: Argument[] | undefined;
+    let initTrailingComma: SourceSpan | undefined;
     let emptyInitParens = false;
     if (fbInitNode) {
       const fbInitChildren = fbInitNode.children as CstChildren;
@@ -1911,6 +1935,7 @@ export class ASTBuilder {
         fbInitArguments = this.buildArguments(listNode);
         const omitted = this.buildOmittedArguments(listNode);
         if (omitted.length > 0) omittedInitArguments = omitted;
+        initTrailingComma = this.argumentListTrailingComma(listNode);
       } else {
         emptyInitParens = true;
       }
@@ -1930,6 +1955,7 @@ export class ASTBuilder {
       ...(nameSpans.length > 0 ? { nameSpans } : {}),
       ...(fbInitArguments !== undefined ? { fbInitArguments } : {}),
       ...(omittedInitArguments !== undefined ? { omittedInitArguments } : {}),
+      ...(initTrailingComma !== undefined ? { initTrailingComma } : {}),
       ...(emptyInitParens ? { emptyInitParens: true as const } : {}),
       ...(fbInitSpan !== undefined ? { fbInitSpan } : {}),
     };
@@ -2209,7 +2235,22 @@ export class ASTBuilder {
     if (children.labeledStatement) {
       const labeled = getFirstNode(children.labeledStatement)!;
       const inner = getFirstNode((labeled.children as CstChildren).statement);
-      if (inner) return this.buildStatement(inner);
+      if (inner) {
+        const built = this.buildStatement(inner);
+        const labelNode = getFirstNode(
+          (labeled.children as CstChildren).identifierOrKeyword,
+        );
+        const labelSpan = labelNode
+          ? nodeToSourceSpan(labelNode)
+          : nodeToSourceSpan(labeled);
+        const first = Array.isArray(built) ? built[0] : built;
+        if (first !== undefined) {
+          first.statementLabels = [...(first.statementLabels ?? []), labelSpan];
+        } else {
+          this.orphanStatementLabels.push(labelSpan);
+        }
+        return built;
+      }
     }
     if (children.refAssignStatement) {
       return this.buildRefAssignStatement(
@@ -3214,12 +3255,12 @@ export class ASTBuilder {
     if (children.arrayLiteral) {
       const litNode = getFirstNode(children.arrayLiteral)!;
       const litChildren = litNode.children as CstChildren;
+      const entries = getAllNodes(litChildren.arrayInitialElements);
       return {
         kind: "ArrayLiteralExpression",
         sourceSpan: nodeToSourceSpan(litNode),
-        elements: this.buildArrayInitialElements(
-          getAllNodes(litChildren.arrayInitialElements),
-        ),
+        elements: this.buildArrayInitialElements(entries),
+        ...(entries.length === 0 ? { emptyLiteral: true as const } : {}),
       } as ArrayLiteralExpression;
     }
 
@@ -3936,6 +3977,7 @@ export class ASTBuilder {
     isCall: boolean;
     args: Argument[];
     omittedArguments?: Argument[];
+    trailingComma?: SourceSpan;
     steps: AccessStep[];
   } {
     const children = node.children as CstChildren;
@@ -3948,11 +3990,13 @@ export class ASTBuilder {
     const argListNode = getFirstNode(children.argumentList);
     args.push(...this.buildArguments(argListNode));
     const omitted = this.buildOmittedArguments(argListNode);
+    const trailingComma = this.argumentListTrailingComma(argListNode);
     return {
       name: idOrKw ? getIdentifierOrKeywordImage(idOrKw) : "",
       isCall: children.LParen !== undefined,
       args,
       ...(omitted.length > 0 ? { omittedArguments: omitted } : {}),
+      ...(trailingComma !== undefined ? { trailingComma } : {}),
       steps,
     };
   }
@@ -3969,6 +4013,7 @@ export class ASTBuilder {
       isCall: boolean;
       args: Argument[];
       omittedArguments?: Argument[];
+      trailingComma?: SourceSpan;
       steps: AccessStep[];
     },
     span: SourceSpan,
@@ -3994,6 +4039,9 @@ export class ASTBuilder {
         ...(tail.omittedArguments !== undefined
           ? { omittedArguments: tail.omittedArguments }
           : {}),
+        ...(tail.trailingComma !== undefined
+          ? { trailingComma: tail.trailingComma }
+          : {}),
       };
     }
     if (tail.steps.length > 0) {
@@ -4004,6 +4052,9 @@ export class ASTBuilder {
         arguments: tail.args,
         ...(tail.omittedArguments !== undefined
           ? { omittedArguments: tail.omittedArguments }
+          : {}),
+        ...(tail.trailingComma !== undefined
+          ? { trailingComma: tail.trailingComma }
           : {}),
         instance: this.selfAccessVariable(self, tail.name, tail.steps, span),
         ...marks,
@@ -4016,6 +4067,9 @@ export class ASTBuilder {
       arguments: tail.args,
       ...(tail.omittedArguments !== undefined
         ? { omittedArguments: tail.omittedArguments }
+        : {}),
+      ...(tail.trailingComma !== undefined
+        ? { trailingComma: tail.trailingComma }
         : {}),
       ...marks,
     };
@@ -4459,14 +4513,31 @@ export class ASTBuilder {
     return omitted;
   }
 
-  /** Attach omitted named arguments (for validation) to a call node. */
+  /** Span of a trailing comma at the end of an argument list, when written. */
+  private argumentListTrailingComma(
+    argListNode: CstNode | undefined,
+  ): SourceSpan | undefined {
+    if (argListNode === undefined) return undefined;
+    const children = argListNode.children as CstChildren;
+    const commas = getAllTokens(children.Comma);
+    const args = getAllNodes(children.argument);
+    if (args.length === 0 || commas.length !== args.length) return undefined;
+    return tokenToSourceSpan(commas[commas.length - 1]!);
+  }
+
+  /** Attach omitted named arguments and a trailing comma (for validation) to a call node. */
   private withOmittedArguments<T extends object>(
     node: T,
     argListNode: CstNode | undefined,
-  ): T & { omittedArguments?: Argument[] } {
+  ): T & { omittedArguments?: Argument[]; trailingComma?: SourceSpan } {
     const omitted = this.buildOmittedArguments(argListNode);
-    const result = node as T & { omittedArguments?: Argument[] };
+    const trailingComma = this.argumentListTrailingComma(argListNode);
+    const result = node as T & {
+      omittedArguments?: Argument[];
+      trailingComma?: SourceSpan;
+    };
     if (omitted.length > 0) result.omittedArguments = omitted;
+    if (trailingComma !== undefined) result.trailingComma = trailingComma;
     return result;
   }
 
@@ -4642,6 +4713,7 @@ export class ASTBuilder {
     // access path before it, not to the block member itself; a call on a
     // subscript or dereference (`THIS^.cs[0]()`) invokes that element
     const omitted = this.buildOmittedArguments(argListNode);
+    const trailingComma = this.argumentListTrailingComma(argListNode);
     const selfCall =
       this.buildSelfTailCall(
         "THIS",
@@ -4650,6 +4722,7 @@ export class ASTBuilder {
           isCall: true,
           args,
           ...(omitted.length > 0 ? { omittedArguments: omitted } : {}),
+          ...(trailingComma !== undefined ? { trailingComma } : {}),
           steps,
         },
         nodeToSourceSpan(node),
@@ -5270,6 +5343,16 @@ function setFileOnSpans(root: unknown, fileName: string): void {
       continue;
     }
     const obj = node as Record<string, unknown>;
+    if (
+      typeof obj.startLine === "number" &&
+      typeof obj.endLine === "number" &&
+      typeof obj.startCol === "number" &&
+      typeof obj.endCol === "number" &&
+      "file" in obj
+    ) {
+      obj.file = fileName;
+      continue;
+    }
     const span = obj.sourceSpan;
     if (
       span !== null &&

@@ -53,7 +53,13 @@ import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
 import { lowerTestFileLibraryNamespaces } from "../semantic/library-namespaces.js";
 import { resolveTestFileArrayBounds } from "../semantic/test-file-bounds.js";
-import { IEC_PROFILE, profilesWithFeature } from "../dialect.js";
+import {
+  FEATURES,
+  IEC_PROFILE,
+  featureRefusalMessage,
+  hasFeature,
+  profilesWithFeature,
+} from "../dialect.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 
@@ -230,17 +236,16 @@ function emitTestMain(
           options.ast,
           options.libraryArchives ?? [],
           {
-            enabled: dialect?.features.has("library_namespaces") ?? false,
+            enabled: hasFeature(dialect?.features, FEATURES.library_namespaces),
             lowerWhenDisabled: true,
-            featureMessage: (construct) => {
-              const message = `${construct} needs the feature library_namespaces`;
-              const profiles = dialect
-                ? profilesWithFeature(dialect, "library_namespaces")
-                : [];
-              return profiles.length > 0
-                ? `${message} (profiles: ${profiles.join(", ")})`
-                : message;
-            },
+            featureMessage: (construct) =>
+              featureRefusalMessage(
+                FEATURES.library_namespaces,
+                construct,
+                dialect
+                  ? profilesWithFeature(dialect, FEATURES.library_namespaces)
+                  : [],
+              ),
           },
         );
         boundErrors.push(...errors);
