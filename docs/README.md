@@ -11,3 +11,4 @@
 - **[Adding a Flavour](ADDING_A_FLAVOR.md)** -- Contributor guide for adding a dialect, feature or keyword
 - **[Dialect Capability Plan](DIALECT_CAPABILITY_PLAN.md)** -- Future profile-declared features and typed semantics
 - **[PLCopen SoftMotion Plan](PLCOPEN_SOFTMOTION_ETHERCAT_PLAN.md)** -- CODESYS SoftMotion compatibility and EtherCAT mapping notes
+- **[HPR Venice FKT Fix Plan](HPR_VENICE_FIX_PLAN.md)** -- Extracted Toolkit errors and planned STruC++ compatibility fixes for the HPR Venice sensor-cover test project
