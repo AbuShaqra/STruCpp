@@ -93,8 +93,8 @@ function getSourceLine(source: string, line: number): string | undefined {
 
 /**
  * Options for {@link formatDiagnostic}.  All fields are optional; the
- * default rendering matches the long-standing CLI / vscode-extension
- * behaviour — programmatic consumers opt in to the newer behaviours.
+ * default rendering matches the long-standing CLI / editor behaviour —
+ * programmatic consumers opt in to the newer behaviours.
  */
 export interface FormatDiagnosticOptions {
   /**
@@ -107,8 +107,7 @@ export interface FormatDiagnosticOptions {
    * displayed numbers change.
    *
    * Default: `false` (preserves the absolute file line in every
-   * field — this is what `strucpp` CLI users and the vscode
-   * extension see today).
+   * field — this is what `strucpp` CLI users and editors see today).
    */
   preferBodyLine?: boolean;
 
@@ -135,7 +134,7 @@ export function formatDiagnostic(
   const sevColor = severityColor(error.severity, palette);
   const fileLabel = error.file ?? "<input>";
 
-  // Body-relative numbering is opt-in: CLI and vscode users keep the
+  // Body-relative numbering is opt-in: CLI and editor users keep the
   // absolute (file, line) reporting they've always had; programmatic
   // consumers like the OpenPLC Editor pass `preferBodyLine: true` to
   // get numbers that match their Monaco body view.

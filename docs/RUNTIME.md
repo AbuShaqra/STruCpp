@@ -94,8 +94,8 @@ Two layers keep the IEC semantics:
   aliasing type. This travels with the headers, so it holds whatever flags a
   host build uses. It expands to `__attribute__((__may_alias__))` on GCC and
   Clang; it is empty elsewhere (MSVC does no type-based alias analysis).
-- The builds this repo drives (`strucpp --build`, the CLI test runner, the VS
-  Code extension) also pass `-fno-strict-aliasing`. Host builds are
+- The builds this repo drives (`strucpp --build`, the CLI test runner) also
+  pass `-fno-strict-aliasing`. Host builds are
   recommended to do the same; a compiler other than GCC, Clang or MSVC must.
 
 ### Located Variables
@@ -206,8 +206,8 @@ is cut instead of writing past the variable. In the debug map the leaf carries
 `"maxLength": n`. A length the table cannot resolve (an unknown constant) is
 left out with a warning.
 
-For a source-level debugger that has stopped the program (the VS Code
-extension), the header exports `strucpp_force_capture(void* ptr, unsigned size)`
+For a source-level debugger that has stopped the program, the header exports
+`strucpp_force_capture(void* ptr, unsigned size)`
 -- force the variable to the bytes it holds now -- and `strucpp_unforce(void*
 ptr)`. They return 0 on success and never wait for the table lock (5 when it is
 held).

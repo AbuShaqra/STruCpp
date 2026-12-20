@@ -636,7 +636,7 @@ END_PROGRAM
 - In C++ a global no other list declares keeps its name. A global two lists declare is emitted as
   `LIST__NAME` (`GVL_A__X`), and a global reached as `GVL_A.x` where a local `x` hides it gets a reference
   `inline T& GVL_A__X = X;` (`const` for a constant) after its definition. Messages, hover and the symbol
-  table show `GVL_A.X`; the language server's completion lists neither form. The lexer accepts `__` in an
+  table show `GVL_A.X`. The lexer accepts `__` in an
   identifier, so a program declaring `GVL_A__X` itself makes that access an error naming the clash.
   Top-level globals are in the debug table; one two lists declare is listed as `GVL_A.X`. The retain
   layout takes the primary file's globals first, then the other files' in file-name order, so the order
@@ -684,8 +684,7 @@ END_TYPE
 - In C++ the derived STRUCT is a plain struct holding every field, the same as the struct written out in
   full; it does not derive from the base's C++ struct. Initial values, arrays of it, FB and STRUCT members
   of its type and the debug table therefore work as for any STRUCT, and the two types stay unrelated in C++
-  too. Inherited fields keep the base declaration's source position, so diagnostics and hover point there;
-  the language server's outline lists each STRUCT's own fields.
+  too. Inherited fields keep the base declaration's source position, so diagnostics point there.
 
 `union` is in neither the default set nor `iec-3`: IEC 61131-3 Ed. 3 has no UNION (its overlay form is
 `STRUCT OVERLAP` (Table 11), accepted in every dialect and compiled as the UNION of its members). With the feature on, a `TYPE` may be a UNION, whose members
@@ -754,7 +753,6 @@ END_TYPE
   name one member, as in (F := value)`). A member's initial value in the UNION declaration itself is not
   supported yet: `Member 'F' of UNION 'U_A' has an initial value: initial values in a UNION are not
   supported yet`.
-- The language server outlines a UNION with the detail `UNION` and shows `UNION ... END_UNION` on hover.
 
 `fb_init` is in neither the default set nor `iec-3`. IEC 61131-3 Ed. 3 initialises an instance with `:=`
 followed by a parenthesised list that sets its inputs, outputs or public variables (6.6.3.3, Table 41,
@@ -958,7 +956,7 @@ and column (listed by `--check --json`, exit 0). Their contents are not interpre
 conditional-compilation pragmas (`{IF ...}`, `{ELSIF ...}`, `{ELSE}`, `{END_IF}`, `{define ...}`,
 `{undefine ...}`, any case) are an error, `Conditional compilation pragmas are not supported: {...}; they
 need the feature conditional_pragmas`, because skipping them would compile every branch. `compile()`,
-`analyze()`, the CLI, the language server, `parse()` and `parseTestFile()` all give that text (`parse()`
+`analyze()`, the CLI, `parse()` and `parseTestFile()` all give that text (`parse()`
 and `parseTestFile()` without options under the default dialect); only the raw lexer entry points
 `tokenize()` and `tokenizeTest()` report the bare `Conditional compilation pragmas are not supported: {...}`.
 A pragma ends at the first `}`; an unclosed `{` is the error `Unterminated pragma: '{' has no closing '}'`.
@@ -1030,8 +1028,7 @@ strucpp main.st -o main.cpp --feature +conditional_pragmas -D MODE=fast
   file, `defined()` and `hasvalue()` see them; `project_defined()` does not. On the same name, a source
   `{define}` wins over a file define, and a file define over a project define (for `hasvalue`). A file
   define is never a global constant. `--file-define` is refused with `--compile-lib`, and `.stlib` archives
-  record only the project defines (`pragmaDefines`), not file defines. The language server takes no file
-  defines.
+  record only the project defines (`pragmaDefines`), not file defines.
 - **Source defines.** `{define NAME}` defines `NAME` with the value `''`; `{define NAME 'text'}` with the
   value `text` (single quotes, no escapes). A source define is in effect from its directive to the end of
   that file, or until `{undefine NAME}`; it never reaches another file. A later `{define}` of the same name
@@ -1046,7 +1043,7 @@ strucpp main.st -o main.cpp --feature +conditional_pragmas -D MODE=fast
 - **Refused operators.** `defined(variable:x)`, `defined(type:T)`, `defined(pou:P)`, `hasattribute`,
   `hastype`, `hasconstantvalue` and `hasconstanttype` are errors, `Conditional pragma operator '<op>' is not
   supported`, at the operator. Their answer depends on the symbols a compile sees, which differ between the
-  CLI, the language server and the library compiler. Any other name is `unknown operator '<x>' in a
+  CLI and the library compiler. Any other name is `unknown operator '<x>' in a
   conditional pragma`; a syntax error is `Malformed conditional pragma expression: expected ...` at the
   offending character.
 - **Structure errors**, each at its directive: `{END_IF} without a matching {IF}`, `{ELSIF} without a
@@ -1073,9 +1070,8 @@ strucpp main.st -o main.cpp --feature +conditional_pragmas -D MODE=fast
 - **Libraries.** `compileStlib` takes `pragmaDefines`. When the dialect has `conditional_pragmas`, the
   archive records `pragmaDefines` (empty when no define was given); otherwise it has no such key. A reader of
   the archive's sources resolves them the same way: `--decompile-lib` prints the recorded defines as `-D`
-  flags, and the language server analyses and searches a library's sources with the feature on and the
-  archive's own defines, not the workspace's. `resolveConditionalPragmas(source, pragmaDefines)` is exported
-  for other tools that show such sources.
+  flags. `resolveConditionalPragmas(source, pragmaDefines)` is exported for other tools that show such
+  sources.
 - **Confirmed behaviour.** Case-sensitive define names, single-quoted `hasvalue` values, the scope of
   `{define}`/`{undefine}` and the rule that `{undefine}` cannot remove a project define match common
   vendor toolchains. `project_defined` testing the project defines only is from the CODESYS documentation
@@ -1433,35 +1429,6 @@ an identifier or a value that is not a string throws a `TypeError`; `validatePra
 own `{readFile, listDir, realPath?, foldCase?}`, where `foldCase: true` treats paths differing only in
 case as one file) with `dialectFiles` or `dialectPath`. A bad profile is a compile error
 (line 0). `resolveDialect()` and `profilesWithFeature()` are exported for callers that resolve themselves.
-
-## Language server
-
-The Node language server (`vscode-extension/server`) reads three keys of the `strucpp` workspace
-configuration, at start-up and on `workspace/didChangeConfiguration`:
-
-- `dialect`: a profile object, or `null`/absent for the compiler's default;
-- `features`: an array of `+id`, `-id` or `id` overrides, or `null`/absent;
-- `pragmaDefines`: a name → string map for conditional pragmas (like `-D`), or `null`/absent.
-
-The server reads no profile files. A library's own sources (`strucpp-lib:` documents) are the exception
-to `pragmaDefines`: they use the defines recorded in the archive ([above](#conditional-pragmas)).
-Diagnostics of open, workspace and library documents and the
-compile, build, debug-build, library and test requests all use the selection. A change re-analyses the
-open documents. A rejected value keeps the previous selection and shows
-`STruC++: dialect profile rejected: <message>`. The browser server has no configuration channel.
-
-```json
-{
-  "dialect": {
-    "id": "test-pointers",
-    "name": "Pointers",
-    "extends": "iec-3",
-    "features": ["pointer_to"],
-    "semantics": {}
-  },
-  "features": ["+program_methods"]
-}
-```
 
 ## Default string length
 

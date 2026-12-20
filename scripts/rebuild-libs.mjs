@@ -37,7 +37,6 @@ import { resolve, dirname, relative, sep, posix } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 import { buildIecTypesJson } from "./build-iec-types-json.mjs";
 import {
-  copyFileAtomic,
   removeDir,
   scratchDirBeside,
   syncTreeAtomic,
@@ -50,7 +49,6 @@ const projectRoot = resolve(__dirname, "..");
 
 const libsDir = resolve(projectRoot, "libs");
 const sourcesRoot = resolve(libsDir, "sources");
-const vscodeLibsDir = resolve(projectRoot, "vscode-extension", "bundled-libs");
 
 let compileStlib;
 let loadStlibFromFile;
@@ -580,37 +578,6 @@ export async function setup() {
   //    read this rather than maintaining their own type tables.
   console.log("[rebuild-libs] Building iec-types.json...");
   await buildIecTypesJson();
-  const iecTypesJsonPath = resolve(libsDir, "iec-types.json");
-
-  // 6. Copy compiled archives into vscode-extension/bundled-libs/. The
-  //    extension's esbuild bundler also does this at .vsix package time
-  //    — this copy keeps the extension's local development workflow
-  //    (`cd vscode-extension && npx vitest run`) working without an
-  //    extra build step.
-  if (existsSync(vscodeLibsDir)) {
-    copyFileAtomic(iecPath, resolve(vscodeLibsDir, "iec-standard-fb.stlib"));
-    if (existsSync(additionalFbPath)) {
-      copyFileAtomic(
-        additionalFbPath,
-        resolve(vscodeLibsDir, "additional-function-blocks.stlib"),
-      );
-    }
-    if (existsSync(oscatPath)) {
-      copyFileAtomic(oscatPath, resolve(vscodeLibsDir, "oscat-basic.stlib"));
-    }
-    if (existsSync(softmotionPath)) {
-      copyFileAtomic(
-        softmotionPath,
-        resolve(vscodeLibsDir, "plcopen-softmotion.stlib"),
-      );
-    }
-    if (existsSync(stdFnPath)) {
-      copyFileAtomic(stdFnPath, resolve(vscodeLibsDir, "iec-std-functions.stlib"));
-    }
-    if (existsSync(iecTypesJsonPath)) {
-      copyFileAtomic(iecTypesJsonPath, resolve(vscodeLibsDir, "iec-types.json"));
-    }
-  }
 
   console.log("[rebuild-libs] All libraries rebuilt successfully.");
 }
