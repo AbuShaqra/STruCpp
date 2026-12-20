@@ -3458,7 +3458,24 @@ export type {
 } from "./frontend/conditional-pragmas.js";
 
 // Re-export library system
-export { compileLibrary, compileStlib } from "./library/library-compiler.js";
+export {
+  compileLibrary,
+  compileLibraries,
+  compileStlib,
+} from "./library/library-compiler.js";
+export type {
+  CompileLibrariesOptions,
+  CompileLibrariesResult,
+  LibraryGroupSourceFile,
+} from "./library/library-compiler.js";
+export {
+  parseLibraryGroupManifest,
+  validateLibraryGroupManifest,
+} from "./library/library-group.js";
+export type {
+  LibraryGroupLibrary,
+  LibraryGroupManifest,
+} from "./library/library-group.js";
 export {
   loadLibraryManifest,
   loadStlibArchive,
