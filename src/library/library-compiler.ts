@@ -27,8 +27,8 @@ import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
 import {
-  validateLibraryGroupManifest,
-  type LibraryGroupManifest,
+  validateLibraryGroupSources,
+  type LibraryGroupSourceFile,
 } from "./library-group.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
@@ -2201,6 +2201,7 @@ function toLibraryError(e: CompileError): LibraryCompileError {
     column: e.column,
   };
   if (e.file !== undefined) entry.file = e.file;
+  if (e.library !== undefined) entry.library = e.library;
   return entry;
 }
 
@@ -2371,16 +2372,7 @@ export function compileStlib(
   };
 }
 
-/** Source text for one file of one library in a multi-library compile. */
-export interface LibraryGroupSourceFile {
-  /** Library name from the manifest; matched case-insensitively. */
-  library: string;
-  /** Logical file name from the manifest's `files` list. */
-  fileName: string;
-  source: string;
-  category?: string;
-  documentation?: string;
-}
+export type { LibraryGroupSourceFile };
 
 /** Options for compiling a multi-library group. */
 export type CompileLibrariesOptions = LibraryDialectOptions & {
@@ -2414,51 +2406,10 @@ export function compileLibraries(
     archives: [],
     errors,
   });
-  let group: LibraryGroupManifest;
-  try {
-    group = validateLibraryGroupManifest(manifest, "library group manifest");
-  } catch (error: unknown) {
-    return failure([
-      { message: error instanceof Error ? error.message : String(error) },
-    ]);
+  const validation = validateLibraryGroupSources(manifest, sources);
+  if (validation.manifest === undefined || validation.errors.length > 0) {
+    return failure(validation.errors);
   }
-
-  const errors: LibraryCompileError[] = [];
-  const expected = new Map<string, { library: string; fileName: string }>();
-  for (const library of group.libraries) {
-    for (const fileName of library.files) {
-      expected.set(`${library.name.toUpperCase()}\0${fileName}`, {
-        library: library.name,
-        fileName,
-      });
-    }
-  }
-  const seen = new Set<string>();
-  for (const source of sources) {
-    const key = `${source.library.toUpperCase()}\0${source.fileName}`;
-    const entry = expected.get(key);
-    if (entry === undefined) {
-      errors.push({
-        message: `source file "${source.fileName}" is not listed for library "${source.library}"`,
-      });
-      continue;
-    }
-    if (seen.has(key)) {
-      errors.push({
-        message: `duplicate source for library "${entry.library}" file "${entry.fileName}"`,
-      });
-      continue;
-    }
-    seen.add(key);
-  }
-  for (const [key, entry] of expected) {
-    if (!seen.has(key)) {
-      errors.push({
-        message: `missing source for library "${entry.library}" file "${entry.fileName}"`,
-      });
-    }
-  }
-  if (errors.length > 0) return failure(errors);
   return failure([
     { message: "multi-library compilation is not implemented yet" },
   ]);

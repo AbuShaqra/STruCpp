@@ -214,6 +214,7 @@ function toDiagnostic(
     column: err.column ?? 1,
     severity,
     ...(err.file ? { file: err.file } : {}),
+    ...(err.library ? { library: err.library } : {}),
   };
 }
 
