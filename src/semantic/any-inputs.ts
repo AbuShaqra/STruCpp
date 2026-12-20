@@ -284,6 +284,7 @@ export function lowerAnyInputs(
   ast: CompilationUnit,
   libraries: readonly StlibArchive[],
   iec3: boolean,
+  genericInputs = true,
 ): CompileError[] {
   const errors: CompileError[] = [];
   const declared = new Set<string>();
@@ -329,8 +330,13 @@ export function lowerAnyInputs(
         const name = generic(type.name);
         if (name === undefined) continue;
         const what = `${block.blockType} '${decl.names.join(", ")}' of ${pou}`;
-        if (iec3) {
-          refuse(type, iec3Message(name, what));
+        if (!genericInputs) {
+          refuse(
+            type,
+            iec3
+              ? iec3Message(name, what)
+              : `Generic input '${name}' in ${what} needs the feature generic_inputs`,
+          );
         } else if (block.blockType !== "VAR_INPUT") {
           refuse(
             type,
@@ -364,7 +370,7 @@ export function lowerAnyInputs(
     if (result === undefined || name === undefined) return;
     refuse(
       result,
-      iec3
+      !genericInputs && iec3
         ? iec3Message(name, `the result of ${pou}`)
         : `Generic type '${name}' is not supported as the result of ${pou}: only a VAR_INPUT takes ANY or ANY_<type>`,
     );
@@ -410,9 +416,11 @@ export function lowerAnyInputs(
         const what = `${block.blockType} '${decl.names.join(", ")}' of PROGRAM '${prg.name}'`;
         refuse(
           decl.type,
-          iec3
+          !genericInputs && iec3
             ? iec3Message(name, what)
-            : `Generic type '${name}' is not supported for ${what}: ${ONLY_INPUTS}`,
+            : !genericInputs
+              ? `Generic input '${name}' in ${what} needs the feature generic_inputs`
+              : `Generic type '${name}' is not supported for ${what}: ${ONLY_INPUTS}`,
         );
       }
     }
@@ -428,9 +436,11 @@ export function lowerAnyInputs(
       const what = `${placeOf(block.blockType)} '${decl.names.join(", ")}'`;
       refuse(
         decl.type,
-        iec3
+        !genericInputs && iec3
           ? iec3Message(name, what)
-          : `Generic type '${name}' is not supported for ${what}: ${ONLY_INPUTS}`,
+          : !genericInputs
+            ? `Generic input '${name}' in ${what} needs the feature generic_inputs`
+            : `Generic type '${name}' is not supported for ${what}: ${ONLY_INPUTS}`,
       );
     }
   }
@@ -443,14 +453,16 @@ export function lowerAnyInputs(
     if (name === undefined) return;
     refuse(
       type,
-      iec3
+      !genericInputs && iec3
         ? iec3Message(name, "this declaration")
-        : `Generic type '${name}' is not supported here: ${ONLY_INPUTS}`,
+        : !genericInputs
+          ? `Generic input '${name}' needs the feature generic_inputs`
+          : `Generic type '${name}' is not supported here: ${ONLY_INPUTS}`,
     );
   });
 
   // `__SYSTEM.AnyType`, `__SYSTEM.TYPE_CLASS` and `__SYSTEM.TYPE_CLASS.M`
-  if (!iec3) {
+  if (genericInputs) {
     walkAST(ast, (node: ASTNode) => {
       if (node.kind === "TypeReference") {
         const type = node as TypeReference;

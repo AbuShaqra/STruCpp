@@ -2047,6 +2047,7 @@ function runPipeline(
         ast,
         iec3Rules,
         mergedOptions.libraryName ?? "",
+        hasFeature(dialect.features, FEATURES.array_of_arrays),
       ),
     );
     // First: a qualified library name is its bare name for every pass after.
@@ -2132,7 +2133,12 @@ function runPipeline(
     const loweringErrors = [
       ...namespaceErrors,
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
-      ...lowerAnyInputs(ast, mergedOptions.libraries ?? [], iec3Rules),
+      ...lowerAnyInputs(
+        ast,
+        mergedOptions.libraries ?? [],
+        iec3Rules,
+        hasFeature(dialect.features, FEATURES.generic_inputs),
+      ),
       ...(hasFeature(dialect.features, FEATURES.vendor_operators)
         ? lowerPouOperators(ast, {
             sources: sourcesByFile,

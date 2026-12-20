@@ -138,6 +138,21 @@ Generates two files: `.cpp` (implementation) and `.hpp` (header). All generated 
 
 Supported features and known gaps are tracked in `docs/IEC_COMPLIANCE.md`.
 
+## Dialect feature registry
+
+Keep the feature registry current in the same change as every dialect-gated behaviour:
+
+- add or update the `FeatureDef` in `src/dialect/features.ts` (`summary`, `docs`, `constructs`);
+  gate call sites with the typed `FEATURES.<id>` descriptor, never a raw feature-id string;
+- update `DEFAULT_PROFILE` in `src/dialect/profiles.ts` when the default compatibility set changes,
+  and `dialects/twincat3.json` when the behaviour belongs to the TwinCAT add-on;
+- add positive, `--dialect iec-3` refusal, profile-matrix and end-to-end tests as appropriate;
+- run `npm run build && npm run docs:dialect` and `npm run docs:dialect:check`; keep
+  `docs/DIALECT_FEATURES.md`, `docs/DIALECTS.md` and `docs/CLI.md` in sync with the registry;
+- record the registry decision and test state in `HANDOFF.md`.
+
+See [docs/ADDING_A_FLAVOR.md](docs/ADDING_A_FLAVOR.md) for the full procedure.
+
 ## TypeScript Conventions
 
 - Strict mode enabled with all strict flags

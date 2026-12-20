@@ -6099,6 +6099,23 @@ export class SemanticAnalyzer {
               );
               if (info !== undefined) {
                 if (info.referenceProperty === true) {
+                  if (
+                    !info.hasSetter &&
+                    !hasFeature(
+                      this.features,
+                      FEATURES.reference_property_writes,
+                    )
+                  ) {
+                    this.addError(
+                      info.interfaceName !== undefined
+                        ? `Property '${fieldName}' of INTERFACE '${info.interfaceName}' has no SET accessor; it cannot be written through the interface.`
+                        : `Property '${fieldName}' of '${typeName}' is read-only (no SET accessor).`,
+                      stmt.sourceSpan.startLine,
+                      stmt.sourceSpan.startCol,
+                      stmt.sourceSpan.file,
+                    );
+                    break;
+                  }
                   if (info.referenceTarget === undefined) break;
                   typeName = info.referenceTarget.toUpperCase();
                   continue;
@@ -11327,9 +11344,9 @@ export class SemanticAnalyzer {
           if (found === undefined) return;
           path.push(step.name.toUpperCase());
           const write = writes.has(expr);
-          const vendorLenient = !(
-            this.iec3Rules || this.options.strict === true
-          );
+          const vendorLenient =
+            this.options.strict !== true &&
+            hasFeature(this.features, FEATURES.fb_input_read);
           const internalStorage =
             found.kind === "internal" && found.library !== true;
           const refused =
