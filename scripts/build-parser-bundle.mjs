@@ -32,9 +32,8 @@ const ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const OUT_FILE = join(ROOT_DIR, "dist", "parser-bundle.cjs");
 const ENTRY = join(ROOT_DIR, "src", "index.ts");
 
-// The vscode-extension subproject already depends on esbuild for the browser
-// LSP server bundle; reuse it rather than adding a second copy to the root.
-const ESBUILD = join(ROOT_DIR, "vscode-extension", "node_modules", ".bin", "esbuild");
+// The root devDependency supplies esbuild; fall back to npx if it is missing.
+const ESBUILD = join(ROOT_DIR, "node_modules", ".bin", "esbuild");
 const esbuildBin = existsSync(ESBUILD) ? ESBUILD : "npx";
 const esbuildArgs = esbuildBin === "npx" ? ["esbuild"] : [];
 

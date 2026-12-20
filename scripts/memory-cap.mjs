@@ -3,7 +3,7 @@
  * of its own instead of ending the terminal session or the host.
  *
  * Used as:
- *   - vitest's first globalSetup, here and in vscode-extension/
+ *   - vitest's first globalSetup
  *   - a command for other heavy work:
  *     node scripts/memory-cap.mjs COMMAND [ARG...]
  *

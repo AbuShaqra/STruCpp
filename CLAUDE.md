@@ -124,7 +124,6 @@ ST Source → Lexer → Parser (CST) → AST Builder → Project Model → Symbo
 - `src/runtime/include/` - Header-only C++ runtime library (IEC type wrappers)
 - `tests/` - Test suite organized by compiler phase
 - `docs/` - Architecture, CLI, compliance, testing, and runtime documentation
-- `vscode-extension/` - VS Code extension (client, language server, own tests)
 
 ### Parser Framework
 
@@ -174,6 +173,6 @@ See [docs/ADDING_A_FLAVOR.md](docs/ADDING_A_FLAVOR.md) for the full procedure.
 ## Testing
 
 - Unit tests: `npm test` (single file: `npx vitest run <path>`).
-- CI (`.github/workflows/ci.yml`) runs only on pushes and PRs to `main`: lint, `format:check`, typecheck, build, `test:coverage`, the `vscode-extension` tests and bundle, and a binary smoke test. A PR into `development` gets no CI, so run `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run build` and `npm run test:coverage` locally before opening it.
+- CI (`.github/workflows/ci.yml`) runs only on pushes and PRs to `main`: lint, `format:check`, typecheck, build, `test:coverage` and a binary smoke test. A PR into `development` gets no CI, so run `npm run lint`, `npm run format:check`, `npm run typecheck`, `npm run build` and `npm run test:coverage` locally before opening it.
 - End-to-end: a compiled program run end to end. Existing suites compile ST to C++, build it with g++ and run the binary, for example `tests/integration/library-e2e.test.ts` and `tests/integration/xword-pointer-e2e.test.ts`. They require g++.
 - The developer's manual test is required for every demand.

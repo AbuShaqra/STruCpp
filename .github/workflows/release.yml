@@ -346,11 +346,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install vscode-extension dependencies
-        # Required so the browser-server bundle can build during prepack.
-        run: npm ci
-        working-directory: vscode-extension
-
       - name: Inject version
         run: npm version "$VERSION" --no-git-tag-version --allow-same-version
 
@@ -358,49 +353,14 @@ jobs:
         run: npm run build
 
       - name: Create npm tarball
-        # `npm pack` triggers `prepack`, which builds the browser-server
-        # bundle into `dist/browser-server.js` so it ships in the tarball
-        # alongside the Node compiler output.
+        # `npm pack` triggers `prepack`, which builds the parser bundle into
+        # `dist/parser-bundle.cjs` so it ships alongside the Node compiler output.
         run: npm pack
 
       - uses: actions/upload-artifact@v4
         with:
           name: strucpp-npm
           path: strucpp-*.tgz
-
-  # ---------------------------------------------------------------------------
-  # VSCode Extension (.vsix)
-  # ---------------------------------------------------------------------------
-  build-vsix:
-    needs: prepare
-    runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: 'npm'
-
-      - name: Install compiler dependencies and build
-        run: npm ci && npm run build
-
-      - name: Install extension dependencies
-        run: cd vscode-extension && npm ci
-
-      - name: Inject version
-        run: cd vscode-extension && npm version "$VERSION" --no-git-tag-version --allow-same-version
-
-      - name: Package extension
-        run: cd vscode-extension && npx @vscode/vsce package --no-dependencies
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: strucpp-vsix
-          path: vscode-extension/*.vsix
 
   # ---------------------------------------------------------------------------
   # Create GitHub Release (only on tag push)
@@ -416,7 +376,6 @@ jobs:
       - build-windows-x64
       - smoke-windows
       - build-npm
-      - build-vsix
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -437,7 +396,6 @@ jobs:
           cp release/strucpp-win32-x64.zip release/strucpp-win32-arm64.zip
           # npm tarball (platform-independent, used by OpenPLC Editor)
           cp artifacts/strucpp-npm/strucpp-*.tgz release/
-          cp artifacts/strucpp-vsix/*.vsix release/
           ls -lh release/
 
       - name: Detect prerelease
@@ -459,9 +417,3 @@ jobs:
             --generate-notes \
             ${{ steps.prerelease.outputs.flag }} \
             release/*
-
-      - name: Publish extension to VSCode Marketplace
-        if: env.VSCE_PAT != ''
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx @vscode/vsce publish --packagePath release/*.vsix --pat "$VSCE_PAT"
