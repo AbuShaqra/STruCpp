@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * The TwinCAT 3 profile kept in `dialects/twincat3.json` is an external add-on
+ * backup: it loads through the normal profile loader, is not a built-in, and
+ * carries the S21 default-set feature ids.
+ */
+import { describe, it, expect } from "vitest";
+import { resolve } from "node:path";
+import { compile } from "../../src/index.js";
+import { resolveDialect } from "../../src/dialect.js";
+import { nodeDialectIO } from "../../src/node/dialect-io.js";
+
+const DIALECT_DIR = resolve(__dirname, "../../dialects");
+const PROFILE = resolve(DIALECT_DIR, "twincat3.json");
+
+const EXPECTED_FEATURES = [
+  "bare_self_caret",
+  "bit_type",
+  "call_result_access",
+  "conditional_pragmas",
+  "contextual_keyword_names",
+  "dynamic_memory",
+  "empty_array_literals",
+  "empty_init_parens",
+  "end_semicolon_optional",
+  "enum_dot_qualify",
+  "fb_init",
+  "fb_property",
+  "inline_array_result",
+  "interface_zero",
+  "library_namespaces",
+  "method_internal_visibility",
+  "named_global_lists",
+  "omitted_named_args",
+  "permissive_for",
+  "platform_types",
+  "pointer_to",
+  "postfix_enum_base",
+  "program_methods",
+  "property",
+  "query_interface",
+  "query_pointer",
+  "ref_assign",
+  "reference_to",
+  "self_caret",
+  "short_circuit_boolean_ops",
+  "st_actions",
+  "statement_labels",
+  "string_default_80",
+  "struct_compare",
+  "struct_extends",
+  "trailing_call_commas",
+  "trunc_dint",
+  "type_colon_optional",
+  "union",
+  "var_inst",
+  "vendor_operators",
+];
+
+function load(request: Parameters<typeof resolveDialect>[0]) {
+  return resolveDialect(
+    request,
+    nodeDialectIO.readFile,
+    nodeDialectIO.listDir,
+    nodeDialectIO.realPath,
+    nodeDialectIO.foldCase,
+  );
+}
+
+describe("TwinCAT 3 backup profile", () => {
+  it("loads as an add-on with the expected feature set", () => {
+    const byFile = load({ dialectFiles: [PROFILE] });
+    expect(byFile.id).toBe("twincat3");
+    expect([...byFile.features].sort()).toEqual(EXPECTED_FEATURES);
+    expect(byFile.features.has("conditional_return")).toBe(false);
+    const byPath = load({ dialectPath: [DIALECT_DIR], dialect: "twincat3" });
+    expect([...byPath.features].sort()).toEqual(EXPECTED_FEATURES);
+  });
+
+  it("is not a built-in profile", () => {
+    expect(() => resolveDialect({ dialect: "twincat3" })).toThrow(
+      "unknown dialect 'twincat3' (known: iec-3)",
+    );
+  });
+
+  it("compiles TwinCAT/S21 syntax through the profile file", () => {
+    const source = `FUNCTION F : INT
+VAR_INPUT a : INT := 5; b : INT := 6; END_VAR
+F := a * 10 + b;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR x : INT; END_VAR
+METHOD INTERNAL M
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR fb : FB(); x, Task : INT; arr : ARRAY[0..1] OF INT := []; i, j : INT; flag : BOOL; END_VAR
+start:
+Task := 1;
+x := F(a := , b := 2);
+x := F(1, 2,);
+flag := flag AND_THEN TRUE;
+FOR i := 1 TO j := 3 DO
+  x := x + i;
+END_FOR;
+END_PROGRAM`;
+    const r = compile(source, {
+      headerFileName: "generated.hpp",
+      dialectFiles: [PROFILE],
+      dialectIO: nodeDialectIO,
+    });
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+  });
+});

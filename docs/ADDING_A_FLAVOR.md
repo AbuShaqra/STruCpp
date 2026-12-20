@@ -87,7 +87,9 @@ analysis or codegen.
    ```
 
    Only `iec-3` and the default feature set are built into `src/dialect/profiles.ts`;
-   TwinCAT, CODESYS and future Siemens SCL profiles stay external add-ons. New
+   TwinCAT, CODESYS and future Siemens SCL profiles stay external add-ons. A
+   backup copy of the TwinCAT 3 profile lives in `dialects/twincat3.json` and is
+   loaded with `--dialect-file` / `--dialect-path` (never built in). New
    vendor-only syntax must not silently enter `iec-3`. When a new S21/default
    syntax feature id is added, list it in the external TwinCAT/CODESYS profiles
    too (they extend `iec-3`, so the default set does not flow into them).
