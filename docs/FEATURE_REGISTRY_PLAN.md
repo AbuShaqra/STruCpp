@@ -1,6 +1,6 @@
 # Feature Registry and Flavour Plan
 
-Status: phase 1 implemented on branch `fix/feature-registry-phase-1` (2026-12-20), PR #539 open. Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
+Status: phase 1 merged in PR #539 (`60dc2a6e`); phases 2–6 merged in PR #540 (2026-12-20). Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
 (user, 2026-12-20).
 
 ## Goal
@@ -18,30 +18,39 @@ from the same data.
 ## Today
 
 - `src/dialect/features.ts` is the registry (`FEATURES`, with `KNOWN_FEATURES`
-  derived); `src/dialect/profiles.ts` holds the built-in `IEC_PROFILE` and
-  `DEFAULT_PROFILE` (`DEFAULT_FEATURES` derived); `src/dialect/resolve.ts`
-  validates and resolves profiles; `src/dialect.ts` re-exports them. External
-  JSON profiles are loaded by `src/node/dialect-io.ts`.
-- `src/frontend/lexer.ts` defines all keyword tokens and ordering by hand.
-- `src/frontend/parser.ts` maintains contextual-name lists and lookahead gates.
-- `src/semantic/analyzer.ts` / `type-checker.ts` gate behaviour through
-  `requireFeature("...")` and `features.has("...")`.
-- `docs/DIALECTS.md` documents the feature table by hand; its ids, order and
-  default-set markers are checked against the registry by
-  `tests/semantic/feature-registry.test.ts`.
-- TwinCAT/CODESYS-style features (`REFERENCE TO`, `REF=`, many S21 features) are
-  enabled by `DEFAULT_FEATURES`; `--dialect iec-3` starts from an empty feature
-  set.
+  derived; each entry has `summary`, optional markdown `docs`, and `constructs`);
+  `src/dialect/profiles.ts` holds the built-in `IEC_PROFILE` and `DEFAULT_PROFILE`
+  (`DEFAULT_FEATURES` derived); `src/dialect/resolve.ts` validates and resolves
+  profiles (`default` and `iec` ids are reserved); `src/dialect/keywords.ts` holds
+  `KEYWORD_SPECS`; `src/dialect/gates.ts` exports `hasFeature` and
+  `featureRefusalMessage`; `src/dialect.ts` re-exports them. External JSON
+  profiles are loaded by `src/node/dialect-io.ts`.
+- `src/frontend/lexer.ts` builds keyword tokens, ordering and derived sets from
+  `KEYWORD_SPECS`; `src/frontend/parser.ts` derives contextual-name/operator
+  sets and `identifierOrKeyword` from the same metadata.
+- `src/semantic/analyzer.ts` / `type-checker.ts` gate behaviour through typed
+  `FEATURES.<id>` descriptors and `hasFeature`/`featureRefusalMessage`; simple
+  node gates live in `SYNTAX_FEATURE_CHECKS` (`src/semantic/syntax-feature-checks.ts`).
+- `docs/DIALECTS.md`'s feature table is generated from the registry by
+  `scripts/generate-dialect-docs.mjs` (`npm run docs:dialect` /
+  `docs:dialect:check`); `tests/semantic/feature-registry.test.ts` checks ids,
+  order, descriptions and default-set markers.
+- TwinCAT/CODESYS-style features (`REFERENCE TO`, `REF=`, the S21 syntax ids)
+  are enabled by `DEFAULT_FEATURES`; `--dialect iec-3` starts from an empty
+  feature set. Vendor profiles remain external add-ons.
 
 ## Target modules
 
 ```
 src/dialect/
-  features.ts     # feature descriptors (the registry)
+  features.ts     # feature descriptors (the registry, docs text, constructs)
   profiles.ts     # built-in profiles: iec-3 and default only
+  keywords.ts     # KEYWORD_SPECS: token patterns/order, contextual and nameFeature metadata
   resolve.ts      # profile validation and resolution (src/dialect.ts re-exports)
-  gates.ts        # typed requireFeature helpers and message construction
-  types.ts        # FeatureId, FeatureSet, DialectProfile, semantics shape
+  gates.ts        # hasFeature and featureRefusalMessage helpers
+  types.ts        # FeatureDef, FeatureId, DialectProfile, ResolvedDialect, semantics shape
+scripts/
+  generate-dialect-docs.mjs  # generates/checks the docs feature table
 ```
 
 ### 1. Feature descriptor
@@ -121,21 +130,28 @@ export const DEFAULT_FEATURES = new Set<FeatureId>(DEFAULT_PROFILE.features);
   or the library API, never compiled into the compiler (user, 2026-12-20).
 - `--dialect-file` / `--dialect-path` / profile objects keep their current
   validation, inheritance and `--feature` override behaviour.
-- Phase 2 open items: whether the `default` id is reserved (or `DEFAULT_PROFILE`
-  stays data-only) and whether `FEATURES`, `DEFAULT_PROFILE` and `FeatureDef`
-  are also exported from `src/index.ts`.
+- Phase 2 resolved: the `default` id is reserved (any profile using it is
+  refused); `FEATURES`, `DEFAULT_PROFILE`, `FeatureDef` are exported from
+  `src/index.ts` too. The built-in profiles stay only `iec-3` and the default
+  feature set; vendor profiles remain external add-ons.
 
 ### 3. Typed gates and messages
 
-Replace raw feature strings in semantic code with typed ids and one gate helper:
+Replace raw feature strings in semantic code with typed descriptors and the
+shared gate helpers:
 
 ```ts
-this.requireFeature("reference_to", span);
+this.requireFeature(FEATURES.reference_to, "REFERENCE TO", span);
+// reads: hasFeature(features, FEATURES.reference_to)
+// formats: featureRefusalMessage(FEATURES.reference_to, construct, profiles)
 ```
 
-The construct name comes from `FEATURES.reference_to.constructs`, so the error
-text stays consistent. Where code branches on a feature, use
-`features.has(FEATURES.reference_to.id)` or a typed `FeatureSet` accessor.
+The call site passes the actual construct spelling because gate messages are
+dynamic (`THIS^` vs `SUPER^`, `ADR` vs `POINTER TO`, `METHOD INTERNAL` vs
+`PROPERTY INTERNAL`); `FEATURES.<id>.constructs` is the canonical metadata list
+checked with the registry and used for docs/validation. Where code branches on
+a feature, use `hasFeature(features, FEATURES.<id>)`. Simple AST-node gates
+register in `SYNTAX_FEATURE_CHECKS` (`src/semantic/syntax-feature-checks.ts`).
 
 Add a lint/test guard that rejects new raw feature-id string literals outside
 the registry (tests and fixtures excluded).
@@ -163,9 +179,12 @@ the current feature/keyword set. Every consumer must be data-driven:
   contextual keyword is added. Lookahead helpers must derive their token sets
   from token metadata (for example `token.canBeName`, `token.statementStarter`)
   and support arbitrary registered tokens.
-- **Semantic gates:** query `features.has(FEATURES.<id>.id)` or the typed gate
-  helper; do not add feature-id literals to importers. Gate messages use the
-  descriptor's `constructs` text rather than per-feature message strings.
+- **Semantic gates:** use `hasFeature(features, FEATURES.<id>)` and
+  `featureRefusalMessage(FEATURES.<id>, construct, profiles)`; do not add
+  feature-id literals to importers. The descriptor's `constructs` list is
+  canonical metadata checked with the registry; gate call sites pass the
+  actual construct spelling because many are dynamic (`THIS^` vs `SUPER^`,
+  `ADR` vs `POINTER TO`, `PROPERTY INTERNAL` vs `METHOD INTERNAL`).
 - **Feature-specific handlers:** where a feature needs real logic, register a
   handler/checker keyed by feature id in one feature table or module and let the
   generic pass iterate/drive it. Adding a new simple feature must not require
@@ -174,10 +193,16 @@ the current feature/keyword set. Every consumer must be data-driven:
 - **Codegen/CLI/docs:** consume descriptor metadata/options rather than a
   separate list. CLI help, JSON reports, validation and docs tables are built
   from the registry.
-- **Extensibility test:** add a test that registers a dummy contextual keyword
-  and feature at runtime (or in a test fixture profile) and proves parse,
-  name resolution, gating, profile selection and docs/validation work without
-  editing any consumer module.
+- **Extensibility checks:** runtime registration is intentionally not supported:
+  `FEATURES` is frozen and lexer/parser token sets are built at module load.
+  Instead, `tests/semantic/feature-profile-matrix.test.ts` verifies every
+  registered feature selects in a profile and has a gate or keyword metadata
+  entry, `tests/semantic/keyword-metadata.test.ts` verifies every contextual
+  keyword parses as a name and every `nameFeature` gate follows from metadata,
+  `tests/semantic/feature-gates.test.ts` guards raw feature-id literals, and
+  `tests/semantic/feature-registry.test.ts` validates the generated docs table.
+  A new keyword or simple feature therefore requires editing only the registry
+  (plus its keyword entry and one gate handler), not a consumer list.
 
 A new keyword should require only its registry entry (and a grammar rule if it
 introduces genuinely new syntax). A new feature that reuses an existing syntax
@@ -230,23 +255,30 @@ ad-hoc mechanism:
    `src/dialect/{features,profiles,resolve,types}.ts` behind the
    `src/dialect.ts` re-export facade. No behaviour change apart from freezing
    `FEATURES`/`KNOWN_FEATURES`.
-2. **Profiles and API follow-ups:** keep built-ins limited to `iec-3` and the
-   default feature set; settle whether `default` is a reserved profile id or
-   data-only; export `FEATURES`, `DEFAULT_PROFILE` and `FeatureDef` from
-   `src/index.ts`; keep external/add-on profile loading and validation
-   unchanged. Vendor flavours stay add-ons.
-3. **Keyword metadata:** derive lexer tokens and parser contextual lists from
-   the registry/keyword table; verify frontend and CLI dialect suites.
-4. **Typed gates:** replace raw feature strings; add lint guard; keep error
-   messages byte-compatible or update tests deliberately.
-5. **Flavour gating for recent S21 syntax:** add explicit feature ids (for
-   example `contextual_keyword_names`, `method_internal_visibility`,
-   `omitted_named_args`, `trailing_call_commas`, `short_circuit_boolean_ops`,
-   `statement_labels`, `permissive_for`, `postfix_enum_base`) and update the
-   add-on vendor profiles (TwinCAT, CODESYS) so their projects enable them
-   while plain `iec-3` does not.
-6. **Generated tests/docs:** add a feature/profile matrix test and validate the
-   docs table from the registry.
+2. **Profiles and API follow-ups (implemented 2026-12-20):** kept built-ins
+   limited to `iec-3` and the default feature set; reserved the `default` profile
+   id; exported `FEATURES`, `DEFAULT_PROFILE` and `FeatureDef` from `src/index.ts`;
+   kept external/add-on profile loading and validation unchanged. Vendor
+   flavours stay add-ons.
+3. **Keyword metadata (implemented 2026-12-20):** `src/dialect/keywords.ts`
+   holds `KEYWORD_SPECS`; the lexer builds tokens and derived sets from it and
+   the parser derives contextual-name/operator sets from the same metadata.
+4. **Typed gates (implemented 2026-12-20):** `src/dialect/gates.ts` provides
+   `hasFeature`/`featureRefusalMessage`; call sites use `FEATURES.<id>`;
+   `tests/semantic/feature-gates.test.ts` guards raw feature-id literals.
+   Simple syntax gates live in `SYNTAX_FEATURE_CHECKS`
+   (`src/semantic/syntax-feature-checks.ts`).
+5. **Flavour gating for recent S21 syntax (implemented 2026-12-20):** added
+   explicit default-set feature ids `omitted_named_args`, `trailing_call_commas`,
+   `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`,
+   `contextual_keyword_names`, `method_internal_visibility`, `statement_labels`
+   and `permissive_for`; `postfix_enum_base` remains an opt-in feature. Plain
+   `iec-3` refuses all of them. The external TwinCAT/CODESYS add-on profiles
+   extend `iec-3`, so they list the default-set ids their projects need.
+6. **Generated tests/docs (implemented 2026-12-20):** feature/profile matrix
+   test (`tests/semantic/feature-profile-matrix.test.ts`), generated and
+   validated `docs/DIALECTS.md` feature table (`scripts/generate-dialect-docs.mjs`),
+   and keyword-metadata gating tests.
 
 ## Local reference documents
 

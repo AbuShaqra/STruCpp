@@ -161,7 +161,10 @@ import {
 } from "./semantic/iec3-rules.js";
 import {
   DialectError,
+  FEATURES,
   IEC_PROFILE,
+  featureRefusalMessage,
+  hasFeature,
   profilesWithFeature,
   resolveDialect,
   type DialectRequest,
@@ -1702,7 +1705,7 @@ function runPipeline(
       code: "dialect",
     });
   }
-  fbInit = dialect.features.has("fb_init");
+  fbInit = hasFeature(dialect.features, FEATURES.fb_init);
   stringDefaultLength = defaultStringLength(dialect.features);
 
   /** The rules of the built-in iec-3 profile itself (not of one extending it). */
@@ -2029,7 +2032,7 @@ function runPipeline(
         ast,
         mergedOptions.libraries ?? [],
         {
-          namespaces: dialect.features.has("library_namespaces"),
+          namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
           libraryCompile: mergedOptions.cppNamesAsDeclared === true,
         },
         locateSuperArgument,
@@ -2054,14 +2057,13 @@ function runPipeline(
       {
         // A library compile renames nothing: its archive would record the renamed names
         ...(mergedOptions.cppNamesAsDeclared === true ? {} : { clashRenames }),
-        enabled: dialect.features.has("library_namespaces"),
-        featureMessage: (construct) => {
-          const message = `${construct} needs the feature library_namespaces`;
-          const profiles = profilesWithFeature(dialect, "library_namespaces");
-          return profiles.length > 0
-            ? `${message} (profiles: ${profiles.join(", ")})`
-            : message;
-        },
+        enabled: hasFeature(dialect.features, FEATURES.library_namespaces),
+        featureMessage: (construct) =>
+          featureRefusalMessage(
+            FEATURES.library_namespaces,
+            construct,
+            profilesWithFeature(dialect, FEATURES.library_namespaces),
+          ),
       },
     );
     // A library declaration named past another library's of its name is renamed
@@ -2131,7 +2133,7 @@ function runPipeline(
       ...namespaceErrors,
       // After the namespaces: `NS.F(x)` of a generic input is a bare call
       ...lowerAnyInputs(ast, mergedOptions.libraries ?? [], iec3Rules),
-      ...(dialect.features.has("vendor_operators")
+      ...(hasFeature(dialect.features, FEATURES.vendor_operators)
         ? lowerPouOperators(ast, {
             sources: sourcesByFile,
             declaredByLibrary: (name) =>
@@ -2287,11 +2289,12 @@ function runPipeline(
       libraryReferenceArrayAliases(mergedOptions.libraries ?? []),
     );
     // After the actions, so `PRG_A.x` in an action of PRG_A is lowered too.
-    if (dialect.features.has("program_methods")) lowerProgramSelfMembers(ast);
-    if (dialect.features.has("string_default_80")) {
+    if (hasFeature(dialect.features, FEATURES.program_methods))
+      lowerProgramSelfMembers(ast);
+    if (hasFeature(dialect.features, FEATURES.string_default_80)) {
       lowerDefaultStringLength(ast, defaultStringLength(dialect.features));
     }
-    if (dialect.features.has("platform_types")) {
+    if (hasFeature(dialect.features, FEATURES.platform_types)) {
       const libraryTypes = new Set<string>();
       for (const archive of mergedOptions.libraries ?? []) {
         for (const t of archive.manifest.types) {
@@ -2306,14 +2309,14 @@ function runPipeline(
     loweringErrors.push(
       ...lowerBitType(
         ast,
-        dialect.features.has("bit_type"),
+        hasFeature(dialect.features, FEATURES.bit_type),
         (name) =>
           (mergedOptions.libraries ?? []).some((a) =>
             [...a.manifest.types, ...a.manifest.functionBlocks].some(
               (d) => d.name.toUpperCase() === name,
             ),
           ),
-        profilesWithFeature(dialect, "bit_type"),
+        profilesWithFeature(dialect, FEATURES.bit_type),
       ),
     );
     // A library alias TYPE's default, onto this compile's declarations of it
@@ -2413,7 +2416,10 @@ function runPipeline(
     });
   }
   // Without library namespaces, two libraries declaring one name are refused.
-  const duplicateNames = dialect.features.has("library_namespaces")
+  const duplicateNames = hasFeature(
+    dialect.features,
+    FEATURES.library_namespaces,
+  )
     ? []
     : duplicateLibraryNames(allArchives);
   for (const d of duplicateNames) {
@@ -2557,7 +2563,7 @@ function runPipeline(
 
   // A name the program needs from two libraries: each but the first one's renamed
   if (
-    dialect.features.has("library_namespaces") &&
+    hasFeature(dialect.features, FEATURES.library_namespaces) &&
     mergedOptions.cppNamesAsDeclared !== true
   ) {
     errors.push(
@@ -3416,15 +3422,18 @@ export type { EnclosingScope } from "./ast-utils.js";
 
 // Re-export dialect profiles
 export {
+  FEATURES,
   KNOWN_FEATURES,
   DEFAULT_FEATURES,
   IEC_PROFILE,
+  DEFAULT_PROFILE,
   DialectError,
   resolveDialect,
   profilesWithFeature,
 } from "./dialect.js";
 export type {
   FeatureId,
+  FeatureDef,
   DialectProfile,
   DialectRequest,
   ResolvedDialect,

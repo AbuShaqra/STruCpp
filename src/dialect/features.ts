@@ -27,121 +27,150 @@ function withIds<T extends Record<string, FeatureSpec>>(specs: T): WithIds<T> {
 export const FEATURES = Object.freeze(
   withIds({
     program_methods: {
+      docs: "`METHOD` inside a `PROGRAM`; a program reached by name, `P.M()`",
       summary: "METHOD inside a PROGRAM; a program reached by name, P.M()",
       constructs: ["METHOD in a PROGRAM", "a call of PROGRAM from another POU"],
     },
     pointer_to: {
+      docs: "`POINTER TO`, `ADR()` and `^` on a pointer",
       summary: "POINTER TO, ADR() and ^ on a pointer",
       constructs: ["POINTER TO", "ADR"],
     },
     reference_to: {
+      docs: "`REFERENCE TO`",
       summary: "REFERENCE TO",
       constructs: ["REFERENCE TO"],
     },
     ref_assign: {
+      docs: "the reference assignment `REF=`",
       summary: "the reference assignment REF=",
       constructs: ["REF="],
     },
     self_caret: {
+      docs: "`THIS^.member` and `THIS^.M()`",
       summary: "THIS^.member and THIS^.M()",
       constructs: ["THIS^.member"],
     },
     property: {
+      docs: "`PROPERTY` prototypes in an `INTERFACE`",
       summary: "PROPERTY prototypes in an INTERFACE",
       constructs: ["PROPERTY in an INTERFACE"],
     },
     postfix_enum_base: {
+      docs: "an enumeration base type after the value list, `(A, B) DINT`",
       summary: "an enumeration base type after the value list, (A, B) DINT",
       constructs: ["an enum base type written after the value list"],
     },
     named_global_lists: {
+      docs: "a global qualified by its list name, `GVL_A.x`",
       summary: "a global qualified by its list name, GVL_A.x",
       constructs: ["Global variable list access"],
     },
     struct_extends: {
+      docs: "a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`",
       summary: "a STRUCT that inherits another's fields, ST_B EXTENDS ST_A",
       constructs: ["EXTENDS on a STRUCT"],
     },
     union: {
+      docs: "a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`",
       summary: "a UNION type, TYPE U_A : UNION ... END_UNION END_TYPE",
       constructs: ["UNION type"],
     },
     fb_init: {
+      docs: "init arguments `fb : FB_A(p := 1)`, and FB_init at start-up",
       summary: "init arguments fb : FB_A(p := 1), and FB_init at start-up",
       constructs: ["The init argument list", "FB_init"],
     },
     trunc_dint: {
+      docs: "`TRUNC(x)` returns DINT for an LREAL too (not only a REAL)",
       summary: "TRUNC(x) returns DINT for an LREAL too (not only a REAL)",
       constructs: ["TRUNC"],
     },
     interface_zero: {
+      docs: "`itf := 0` stores NULL in an interface variable",
       summary: "itf := 0 stores NULL in an interface variable",
       constructs: ["Assigning 0 to interface"],
     },
     end_semicolon_optional: {
+      docs: "under `--strict`, `END_IF` and the like need no `;`",
       summary: "under --strict, END_IF and the like need no ;",
       constructs: ["END_IF without ';'"],
     },
     conditional_pragmas: {
+      docs: "`{IF}`/`{ELSIF}`/`{ELSE}`/`{END_IF}` with `defined()`, `project_defined()`, `hasvalue()`, `AND`/`OR`/`NOT`; defines from `-D` and from `{define}`/`{undefine}` in the source ([below](#conditional-pragmas))",
       summary: "{IF}/{ELSIF}/{ELSE}/{END_IF} conditional pragmas",
       constructs: ["{IF}"],
     },
     vendor_operators: {
+      docs: "the operators `XSIZEOF(x)` ([below](#vendor-operators)), `__POUNAME()`, `__POSITION()` and `BITADR(x)` ([below](#pou-name-position-and-bit-address-operators))",
       summary:
         "the operators XSIZEOF(), __POUNAME(), __POSITION() and BITADR()",
       constructs: ["XSIZEOF", "__POUNAME", "__POSITION", "BITADR"],
     },
     type_colon_optional: {
+      docs: "`TYPE ST_A STRUCT ... END_STRUCT` without the `:` ([below](#type_colon_optional-and-conditional_return))",
       summary: "TYPE ST_A STRUCT ... END_STRUCT without the :",
       constructs: ["TYPE ... without ':' before STRUCT"],
     },
     conditional_return: {
+      docs: "`RETURN (cond);`, a RETURN taken when `cond` is TRUE",
       summary: "RETURN (cond);, a RETURN taken when cond is TRUE",
       constructs: ["RETURN (condition)"],
     },
     platform_types: {
+      docs: "the types `__XINT`/`XINT`, `__UXINT`/`UXINT`, `XWORD` and `PVOID` ([below](#platform-types))",
       summary: "the types __XINT/XINT, __UXINT/UXINT, XWORD and PVOID",
       constructs: ["__XINT", "__UXINT", "XWORD", "PVOID"],
     },
     bit_type: {
+      docs: "`BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members))",
       summary: "BIT as the type of a STRUCT member, packed into shared bytes",
       constructs: ["BIT as a STRUCT member"],
     },
     string_default_80: {
+      docs: "a STRING or WSTRING written without a length holds 80 characters, not 254 ([below](#default-string-length))",
       summary:
         "a STRING or WSTRING without a length holds 80 characters, not 254",
       constructs: ["STRING without a length"],
     },
     fb_property: {
+      docs: "`PROPERTY` with GET/SET in a `FUNCTION_BLOCK`",
       summary: "PROPERTY with GET/SET in a FUNCTION_BLOCK",
       constructs: ["PROPERTY in a FUNCTION_BLOCK"],
     },
     st_actions: {
+      docs: "`ACTION` blocks in a `PROGRAM` or `FUNCTION_BLOCK`, and `ACTION Owner.Name`",
       summary:
         "ACTION blocks in a PROGRAM or FUNCTION_BLOCK, and ACTION Owner.Name",
       constructs: ["ACTION"],
     },
     bare_self_caret: {
+      docs: "bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x`",
       summary: "bare THIS^, and SUPER^(), SUPER^.M() and SUPER^.x",
       constructs: ["THIS^", "SUPER^"],
     },
     enum_dot_qualify: {
+      docs: "an enumeration value written `E.M` (IEC writes `E#M`)",
       summary: "an enumeration value written E.M (IEC writes E#M)",
       constructs: ["E.M"],
     },
     struct_compare: {
+      docs: "`=` and `<>` of two STRUCT values, compared field by field",
       summary: "= and <> of two STRUCT values, compared field by field",
       constructs: ["STRUCT comparison"],
     },
     dynamic_memory: {
+      docs: "`__NEW(type)` and `__DELETE(p)`",
       summary: "__NEW(type) and __DELETE(p)",
       constructs: ["__NEW", "__DELETE"],
     },
     var_inst: {
+      docs: "`VAR_INST` blocks in a METHOD",
       summary: "VAR_INST blocks in a METHOD",
       constructs: ["VAR_INST"],
     },
     call_result_access: {
+      docs: "`.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))",
       summary: "member, index, bit or dereference access on a call result",
       constructs: [
         "Member access on a call result",
@@ -150,21 +179,72 @@ export const FEATURES = Object.freeze(
       ],
     },
     library_namespaces: {
+      docs: "a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))",
       summary: "a library's declarations named through its namespace, NS.F(1)",
       constructs: ["library namespace access"],
     },
     inline_array_result: {
+      docs: "a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))",
       summary:
         "a FUNCTION result written as an inline ARRAY, without the warning",
       constructs: ["inline ARRAY result"],
     },
     query_interface: {
+      docs: "`EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators))",
       summary: "EXTENDS __SYSTEM.IQueryInterface and __QUERYINTERFACE",
       constructs: ["__QUERYINTERFACE"],
     },
     query_pointer: {
+      docs: "`EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators))",
       summary: "EXTENDS __SYSTEM.IQueryInterface and __QUERYPOINTER",
       constructs: ["__QUERYPOINTER"],
+    },
+    omitted_named_args: {
+      docs: "a named argument written without a value, `F(a := , b := 2)`",
+      summary: "a named argument written without a value, F(a := , b := 2)",
+      constructs: ["Named argument without a value"],
+    },
+    trailing_call_commas: {
+      docs: "a trailing comma in a call argument list, `F(1, 2,)`",
+      summary: "a trailing comma in a call argument list, F(1, 2,)",
+      constructs: ["Trailing comma in a call argument list"],
+    },
+    empty_init_parens: {
+      docs: "empty init parentheses on an FB instance, `fb : FB_A()`",
+      summary: "empty init parentheses on an FB instance, fb : FB_A()",
+      constructs: ["Empty init parentheses"],
+    },
+    empty_array_literals: {
+      docs: "an empty array literal `[]`, assigned to an ARRAY",
+      summary: "an empty array literal [], assigned to an ARRAY",
+      constructs: ["An empty array literal"],
+    },
+    short_circuit_boolean_ops: {
+      docs: "the short-circuit BOOL operators `AND_THEN` and `OR_ELSE`",
+      summary: "the short-circuit BOOL operators AND_THEN and OR_ELSE",
+      constructs: ["AND_THEN", "OR_ELSE"],
+    },
+    contextual_keyword_names: {
+      docs: "`Task`, `Ref`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names",
+      summary:
+        "Task, Ref, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
+      constructs: ["Keyword used as a name"],
+    },
+    method_internal_visibility: {
+      docs: "`METHOD`/`PROPERTY INTERNAL` visibility, treated as `PROTECTED`",
+      summary: "METHOD/PROPERTY INTERNAL visibility (treated as PROTECTED)",
+      constructs: ["METHOD INTERNAL", "PROPERTY INTERNAL"],
+    },
+    statement_labels: {
+      docs: "a statement label, `label : statement`, ignored in code generation",
+      summary: "a statement label, label : statement (no runtime effect)",
+      constructs: ["Statement label"],
+    },
+    permissive_for: {
+      docs: "the `FOR i := a TO endVar := endValue DO` form, which assigns `endVar` before the loop",
+      summary:
+        "the FOR form TO endVar := endValue, which assigns the end variable",
+      constructs: ["TO endVar := endValue"],
     },
   } as const satisfies Record<string, FeatureSpec>),
 );

@@ -7,6 +7,8 @@
  * Used for type checking (argument/return type validation) and codegen name mapping.
  */
 
+import { FEATURES, hasFeature } from "../dialect.js";
+
 // =============================================================================
 // Type Definitions
 // =============================================================================
@@ -333,7 +335,7 @@ export class StdFunctionRegistry {
         argType === "REAL"
           ? "DINT"
           : argType === "LREAL"
-            ? features?.has("trunc_dint") === true
+            ? hasFeature(features, FEATURES.trunc_dint)
               ? "DINT"
               : "LINT"
             : undefined,

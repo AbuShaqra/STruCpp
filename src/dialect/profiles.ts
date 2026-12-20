@@ -32,6 +32,15 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "struct_compare",
   "dynamic_memory",
   "var_inst",
+  "omitted_named_args",
+  "trailing_call_commas",
+  "empty_init_parens",
+  "empty_array_literals",
+  "short_circuit_boolean_ops",
+  "contextual_keyword_names",
+  "method_internal_visibility",
+  "statement_labels",
+  "permissive_for",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */

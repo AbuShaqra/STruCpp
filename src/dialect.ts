@@ -17,6 +17,7 @@ export {
   profilesWithFeature,
   resolveDialect,
 } from "./dialect/resolve.js";
+export { featureRefusalMessage, hasFeature } from "./dialect/gates.js";
 export type {
   DialectIO,
   DialectProfile,

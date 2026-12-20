@@ -13,7 +13,9 @@ import {
   type ILexingError,
   type ILexingResult,
   type IToken,
+  type TokenType,
 } from "chevrotain";
+import { KEYWORD_SPECS } from "../dialect/keywords.js";
 
 // =============================================================================
 // Token Categories
@@ -300,169 +302,128 @@ export const Comment = createToken({
 // Keywords
 // =============================================================================
 
-// Program Organization Units
-export const PROGRAM = createToken({ name: "PROGRAM", pattern: /PROGRAM/i });
-export const END_PROGRAM = createToken({
-  name: "END_PROGRAM",
-  pattern: /END_PROGRAM/i,
-});
-export const FUNCTION = createToken({ name: "FUNCTION", pattern: /FUNCTION/i });
-export const END_FUNCTION = createToken({
-  name: "END_FUNCTION",
-  pattern: /END_FUNCTION/i,
-});
-export const FUNCTION_BLOCK = createToken({
-  name: "FUNCTION_BLOCK",
-  pattern: /FUNCTION_BLOCK/i,
-});
-export const END_FUNCTION_BLOCK = createToken({
-  name: "END_FUNCTION_BLOCK",
-  pattern: /END_FUNCTION_BLOCK/i,
-});
+const keywordTokens: readonly TokenType[] = KEYWORD_SPECS.map((spec) =>
+  createToken({ name: spec.name, pattern: spec.pattern }),
+);
+const keywordByName: ReadonlyMap<string, TokenType> = new Map(
+  KEYWORD_SPECS.map((spec, index) => [spec.name, keywordTokens[index]!]),
+);
 
-// Variable declarations
-export const VAR = createToken({ name: "VAR", pattern: /VAR/i });
-export const END_VAR = createToken({ name: "END_VAR", pattern: /END_VAR/i });
-export const VAR_INPUT = createToken({
-  name: "VAR_INPUT",
-  pattern: /VAR_INPUT/i,
-});
-export const VAR_OUTPUT = createToken({
-  name: "VAR_OUTPUT",
-  pattern: /VAR_OUTPUT/i,
-});
-export const VAR_IN_OUT = createToken({
-  name: "VAR_IN_OUT",
-  pattern: /VAR_IN_OUT/i,
-});
-export const VAR_EXTERNAL = createToken({
-  name: "VAR_EXTERNAL",
-  pattern: /VAR_EXTERNAL/i,
-});
-export const VAR_GLOBAL = createToken({
-  name: "VAR_GLOBAL",
-  pattern: /VAR_GLOBAL/i,
-});
-export const VAR_TEMP = createToken({ name: "VAR_TEMP", pattern: /VAR_TEMP/i });
-export const CONSTANT = createToken({ name: "CONSTANT", pattern: /CONSTANT/i });
-export const RETAIN = createToken({ name: "RETAIN", pattern: /RETAIN/i });
-// NON_RETAIN is IEC's explicit spelling of the DEFAULT — a variable that does
-// not survive a power cycle. Lexed so a CODESYS import parses rather than
-// failing on the next line: without a token, `NON_RETAIN` matched Identifier
-// and the parser then demanded a colon, reporting a syntax error one line
-// below the qualifier that caused it.
-export const NON_RETAIN = createToken({
-  name: "NON_RETAIN",
-  pattern: /NON_RETAIN/i,
-});
-// PERSISTENT folds into RETAIN. CODESYS distinguishes them (PERSISTENT also
-// survives a download), and this toolchain does not yet — so it is accepted
-// and treated as RETAIN rather than rejected, which is what lets a converted
-// project compile. Revisit if download-surviving retention is implemented.
-export const PERSISTENT = createToken({
-  name: "PERSISTENT",
-  pattern: /PERSISTENT/i,
-});
-export const AT = createToken({ name: "AT", pattern: /AT/i });
+function keywordToken(name: string): TokenType {
+  const token = keywordByName.get(name);
+  if (token === undefined) throw new Error(`Unknown keyword token ${name}`);
+  return token;
+}
 
-// Type declarations
-export const TYPE = createToken({ name: "TYPE", pattern: /TYPE/i });
-export const END_TYPE = createToken({ name: "END_TYPE", pattern: /END_TYPE/i });
-export const STRUCT = createToken({ name: "STRUCT", pattern: /STRUCT/i });
-export const END_STRUCT = createToken({
-  name: "END_STRUCT",
-  pattern: /END_STRUCT/i,
-});
-export const ARRAY = createToken({ name: "ARRAY", pattern: /ARRAY/i });
-export const OF = createToken({ name: "OF", pattern: /OF/i });
+export const END_PROGRAM = keywordToken("END_PROGRAM");
+export const END_FUNCTION_BLOCK = keywordToken("END_FUNCTION_BLOCK");
+export const END_FUNCTION = keywordToken("END_FUNCTION");
+export const END_CONFIGURATION = keywordToken("END_CONFIGURATION");
+export const END_RESOURCE = keywordToken("END_RESOURCE");
+export const END_STRUCT = keywordToken("END_STRUCT");
+export const END_TYPE = keywordToken("END_TYPE");
+export const END_VAR = keywordToken("END_VAR");
+export const END_IF = keywordToken("END_IF");
+export const END_CASE = keywordToken("END_CASE");
+export const END_FOR = keywordToken("END_FOR");
+export const END_WHILE = keywordToken("END_WHILE");
+export const END_REPEAT = keywordToken("END_REPEAT");
+export const FUNCTION_BLOCK = keywordToken("FUNCTION_BLOCK");
+export const FUNCTION = keywordToken("FUNCTION");
+export const PROGRAM = keywordToken("PROGRAM");
+export const CONFIGURATION = keywordToken("CONFIGURATION");
+export const RESOURCE = keywordToken("RESOURCE");
+export const VAR_INPUT = keywordToken("VAR_INPUT");
+export const VAR_OUTPUT = keywordToken("VAR_OUTPUT");
+export const VAR_IN_OUT = keywordToken("VAR_IN_OUT");
+export const VAR_EXTERNAL = keywordToken("VAR_EXTERNAL");
+export const VAR_GLOBAL = keywordToken("VAR_GLOBAL");
+export const VAR_TEMP = keywordToken("VAR_TEMP");
+export const VAR_INST = keywordToken("VAR_INST");
+export const VAR = keywordToken("VAR");
+export const CONSTANT = keywordToken("CONSTANT");
+export const RETAIN = keywordToken("RETAIN");
+export const NON_RETAIN = keywordToken("NON_RETAIN");
+export const PERSISTENT = keywordToken("PERSISTENT");
+export const TYPE = keywordToken("TYPE");
+export const STRUCT = keywordToken("STRUCT");
+export const ARRAY = keywordToken("ARRAY");
+export const OF = keywordToken("OF");
+export const AT = keywordToken("AT");
+export const TASK = keywordToken("TASK");
+export const WITH = keywordToken("WITH");
+export const ON = keywordToken("ON");
+export const IF = keywordToken("IF");
+export const THEN = keywordToken("THEN");
+export const ELSIF = keywordToken("ELSIF");
+export const ELSE = keywordToken("ELSE");
+export const CASE = keywordToken("CASE");
+export const FOR = keywordToken("FOR");
+export const TO = keywordToken("TO");
+export const BY = keywordToken("BY");
+export const DO = keywordToken("DO");
+export const WHILE = keywordToken("WHILE");
+export const REPEAT = keywordToken("REPEAT");
+export const UNTIL = keywordToken("UNTIL");
+export const EXIT = keywordToken("EXIT");
+export const CONTINUE = keywordToken("CONTINUE");
+export const RETURN = keywordToken("RETURN");
+export const TRUE = keywordToken("TRUE");
+export const FALSE = keywordToken("FALSE");
+export const AND_THEN = keywordToken("AND_THEN");
+export const OR_ELSE = keywordToken("OR_ELSE");
+export const AND = keywordToken("AND");
+export const OR = keywordToken("OR");
+export const XOR = keywordToken("XOR");
+export const NOT = keywordToken("NOT");
+export const MOD = keywordToken("MOD");
+export const REFERENCE_TO = keywordToken("REFERENCE_TO");
+export const REF_TO = keywordToken("REF_TO");
+export const POINTER = keywordToken("POINTER");
+export const DREF = keywordToken("DREF");
+export const REF = keywordToken("REF");
+export const NULL = keywordToken("NULL");
+export const __NEW = keywordToken("__NEW");
+export const __DELETE = keywordToken("__DELETE");
+export const END_METHOD = keywordToken("END_METHOD");
+export const ACTION = keywordToken("ACTION");
+export const END_ACTION = keywordToken("END_ACTION");
+export const END_INTERFACE = keywordToken("END_INTERFACE");
+export const END_PROPERTY = keywordToken("END_PROPERTY");
+export const END_GET = keywordToken("END_GET");
+export const END_SET = keywordToken("END_SET");
+export const METHOD = keywordToken("METHOD");
+export const INTERFACE = keywordToken("INTERFACE");
+export const EXTENDS = keywordToken("EXTENDS");
+export const IMPLEMENTS = keywordToken("IMPLEMENTS");
+export const THIS = keywordToken("THIS");
+export const SUPER = keywordToken("SUPER");
+export const PROPERTY = keywordToken("PROPERTY");
+export const ABSTRACT = keywordToken("ABSTRACT");
+export const FINAL = keywordToken("FINAL");
+export const OVERRIDE = keywordToken("OVERRIDE");
+export const PUBLIC = keywordToken("PUBLIC");
+export const PRIVATE = keywordToken("PRIVATE");
+export const PROTECTED = keywordToken("PROTECTED");
 
-// Configuration
-export const CONFIGURATION = createToken({
-  name: "CONFIGURATION",
-  pattern: /CONFIGURATION/i,
-});
-export const END_CONFIGURATION = createToken({
-  name: "END_CONFIGURATION",
-  pattern: /END_CONFIGURATION/i,
-});
-export const RESOURCE = createToken({ name: "RESOURCE", pattern: /RESOURCE/i });
-export const END_RESOURCE = createToken({
-  name: "END_RESOURCE",
-  pattern: /END_RESOURCE/i,
-});
-export const TASK = createToken({ name: "TASK", pattern: /TASK/i });
-export const WITH = createToken({ name: "WITH", pattern: /WITH/i });
-export const ON = createToken({ name: "ON", pattern: /ON/i });
+/** Keyword tokens accepted as names by the parser's `identifierOrKeyword` rule. */
+export const CONTEXTUAL_KEYWORDS: readonly TokenType[] = KEYWORD_SPECS.filter(
+  (spec) => spec.contextual === true,
+).map((spec) => keywordByName.get(spec.name)!);
 
-// Control flow
-export const IF = createToken({ name: "IF", pattern: /IF/i });
-export const THEN = createToken({ name: "THEN", pattern: /THEN/i });
-export const ELSIF = createToken({ name: "ELSIF", pattern: /ELSIF/i });
-export const ELSE = createToken({ name: "ELSE", pattern: /ELSE/i });
-export const END_IF = createToken({ name: "END_IF", pattern: /END_IF/i });
-export const CASE = createToken({ name: "CASE", pattern: /CASE/i });
-export const END_CASE = createToken({ name: "END_CASE", pattern: /END_CASE/i });
-export const FOR = createToken({ name: "FOR", pattern: /FOR/i });
-export const TO = createToken({ name: "TO", pattern: /TO/i });
-export const BY = createToken({ name: "BY", pattern: /BY/i });
-export const DO = createToken({ name: "DO", pattern: /DO/i });
-export const END_FOR = createToken({ name: "END_FOR", pattern: /END_FOR/i });
-export const WHILE = createToken({ name: "WHILE", pattern: /WHILE/i });
-export const END_WHILE = createToken({
-  name: "END_WHILE",
-  pattern: /END_WHILE/i,
-});
-export const REPEAT = createToken({ name: "REPEAT", pattern: /REPEAT/i });
-export const UNTIL = createToken({ name: "UNTIL", pattern: /UNTIL/i });
-export const END_REPEAT = createToken({
-  name: "END_REPEAT",
-  pattern: /END_REPEAT/i,
-});
-export const EXIT = createToken({ name: "EXIT", pattern: /EXIT/i });
-export const CONTINUE = createToken({
-  name: "CONTINUE",
-  pattern: /CONTINUE/i,
-});
-export const RETURN = createToken({ name: "RETURN", pattern: /RETURN/i });
+/** Keyword tokens that also act as Identifier through Chevrotain CATEGORIES. */
+export const IDENTIFIER_CATEGORY_TOKENS: ReadonlySet<TokenType> = new Set(
+  KEYWORD_SPECS.filter((spec) => spec.identifierCategory === true).map(
+    (spec) => keywordByName.get(spec.name)!,
+  ),
+);
 
-// Boolean literals
-export const TRUE = createToken({ name: "TRUE", pattern: /TRUE/i });
-export const FALSE = createToken({ name: "FALSE", pattern: /FALSE/i });
-
-// Logical operators
-export const AND_THEN = createToken({
-  name: "AND_THEN",
-  pattern: /AND_THEN/i,
-});
-export const OR_ELSE = createToken({
-  name: "OR_ELSE",
-  pattern: /OR_ELSE/i,
-});
-export const AND = createToken({ name: "AND", pattern: /AND/i });
-export const OR = createToken({ name: "OR", pattern: /OR/i });
-export const XOR = createToken({ name: "XOR", pattern: /XOR/i });
-export const NOT = createToken({ name: "NOT", pattern: /NOT/i });
-export const MOD = createToken({ name: "MOD", pattern: /MOD/i });
-
-// Reference types (IEC v3 and CODESYS compatibility)
-// IEC 61131-3 / CODESYS spell this as two words ("REFERENCE TO"); the
-// underscore form is also accepted for backward compatibility. The
-// whitespace between the words is consumed by this token, not skipped.
-export const REFERENCE_TO = createToken({
-  name: "REFERENCE_TO",
-  pattern: /REFERENCE(?:_|\s+)TO/i,
-});
-export const REF_TO = createToken({ name: "REF_TO", pattern: /REF_TO/i });
-export const DREF = createToken({ name: "DREF", pattern: /DREF/i });
-export const REF = createToken({ name: "REF", pattern: /REF/i });
-export const NULL = createToken({ name: "NULL", pattern: /NULL/i });
-
-// Pointer type (CODESYS compatibility)
-export const POINTER = createToken({ name: "POINTER", pattern: /POINTER/i });
-
-// Dynamic memory (extension keywords)
-export const __NEW = createToken({ name: "__NEW", pattern: /__NEW/i });
-export const __DELETE = createToken({ name: "__DELETE", pattern: /__DELETE/i });
+/** Operator keywords excluded from CASE label operands. */
+export const OPERATOR_KEYWORDS: ReadonlySet<TokenType> = new Set(
+  KEYWORD_SPECS.filter((spec) => spec.operator === true).map(
+    (spec) => keywordByName.get(spec.name)!,
+  ),
+);
 
 // Test framework keywords (only active in test file lexing)
 export const TEST = createToken({ name: "TEST", pattern: /TEST/i });
@@ -545,57 +506,6 @@ export const MOCK_FUNCTION = createToken({
 });
 export const MOCK = createToken({ name: "MOCK", pattern: /MOCK/i });
 export const RETURNS = createToken({ name: "RETURNS", pattern: /RETURNS/i });
-
-// OOP extensions (IEC 61131-3 Edition 3)
-export const METHOD = createToken({ name: "METHOD", pattern: /METHOD/i });
-export const END_METHOD = createToken({
-  name: "END_METHOD",
-  pattern: /END_METHOD/i,
-});
-// ACTION ... END_ACTION (IEC 61131-3 ed. 2 SFC-style actions, also used with ST).
-// ACTION is contextual (see isActionDeclarationAhead in the parser).
-export const ACTION = createToken({ name: "ACTION", pattern: /ACTION/i });
-export const END_ACTION = createToken({
-  name: "END_ACTION",
-  pattern: /END_ACTION/i,
-});
-export const INTERFACE = createToken({
-  name: "INTERFACE",
-  pattern: /INTERFACE/i,
-});
-export const END_INTERFACE = createToken({
-  name: "END_INTERFACE",
-  pattern: /END_INTERFACE/i,
-});
-export const EXTENDS = createToken({ name: "EXTENDS", pattern: /EXTENDS/i });
-export const IMPLEMENTS = createToken({
-  name: "IMPLEMENTS",
-  pattern: /IMPLEMENTS/i,
-});
-export const THIS = createToken({ name: "THIS", pattern: /THIS/i });
-export const SUPER = createToken({ name: "SUPER", pattern: /SUPER/i });
-export const PROPERTY = createToken({ name: "PROPERTY", pattern: /PROPERTY/i });
-export const END_PROPERTY = createToken({
-  name: "END_PROPERTY",
-  pattern: /END_PROPERTY/i,
-});
-// GET and SET are not tokens: they lex as Identifier and are accessor keywords
-// only inside a PROPERTY (see STParser.propertyGetter), names everywhere else.
-export const END_GET = createToken({ name: "END_GET", pattern: /END_GET/i });
-export const END_SET = createToken({ name: "END_SET", pattern: /END_SET/i });
-export const ABSTRACT = createToken({ name: "ABSTRACT", pattern: /ABSTRACT/i });
-export const FINAL = createToken({ name: "FINAL", pattern: /FINAL/i });
-export const OVERRIDE = createToken({ name: "OVERRIDE", pattern: /OVERRIDE/i });
-export const PUBLIC = createToken({ name: "PUBLIC", pattern: /PUBLIC/i });
-export const PRIVATE = createToken({ name: "PRIVATE", pattern: /PRIVATE/i });
-export const PROTECTED = createToken({
-  name: "PROTECTED",
-  pattern: /PROTECTED/i,
-});
-export const VAR_INST = createToken({
-  name: "VAR_INST",
-  pattern: /VAR_INST/i,
-});
 
 // =============================================================================
 // Literals
@@ -772,12 +682,11 @@ export const Identifier = createToken({
   ),
 });
 
-// AND_THEN and OR_ELSE are contextual operator keywords: usable as names too.
-AND_THEN.CATEGORIES = [Identifier];
-OR_ELSE.CATEGORIES = [Identifier];
-TASK.CATEGORIES = [Identifier];
-REF.CATEGORIES = [Identifier];
-OVERRIDE.CATEGORIES = [Identifier];
+for (const spec of KEYWORD_SPECS) {
+  if (spec.identifierCategory === true) {
+    keywordByName.get(spec.name)!.CATEGORIES = [Identifier];
+  }
+}
 
 // =============================================================================
 // Keyword Configuration
@@ -814,101 +723,6 @@ testKeywordTokens.forEach((token) => {
 });
 
 // Configure all keywords to use Identifier as longer_alt
-// This ensures that 'var123' is tokenized as Identifier, not VAR + 123
-const keywordTokens = [
-  PROGRAM,
-  END_PROGRAM,
-  FUNCTION,
-  END_FUNCTION,
-  FUNCTION_BLOCK,
-  END_FUNCTION_BLOCK,
-  VAR,
-  END_VAR,
-  VAR_INPUT,
-  VAR_OUTPUT,
-  VAR_IN_OUT,
-  VAR_EXTERNAL,
-  VAR_GLOBAL,
-  VAR_TEMP,
-  CONSTANT,
-  RETAIN,
-  NON_RETAIN,
-  PERSISTENT,
-  AT,
-  TYPE,
-  END_TYPE,
-  STRUCT,
-  END_STRUCT,
-  ARRAY,
-  OF,
-  CONFIGURATION,
-  END_CONFIGURATION,
-  RESOURCE,
-  END_RESOURCE,
-  TASK,
-  WITH,
-  ON,
-  IF,
-  THEN,
-  ELSIF,
-  ELSE,
-  END_IF,
-  CASE,
-  END_CASE,
-  FOR,
-  TO,
-  BY,
-  DO,
-  END_FOR,
-  WHILE,
-  END_WHILE,
-  REPEAT,
-  UNTIL,
-  END_REPEAT,
-  EXIT,
-  CONTINUE,
-  RETURN,
-  TRUE,
-  FALSE,
-  AND_THEN,
-  OR_ELSE,
-  AND,
-  OR,
-  XOR,
-  NOT,
-  MOD,
-  REFERENCE_TO,
-  REF_TO,
-  POINTER,
-  DREF,
-  REF,
-  NULL,
-  __NEW,
-  __DELETE,
-  METHOD,
-  END_METHOD,
-  ACTION,
-  END_ACTION,
-  INTERFACE,
-  END_INTERFACE,
-  EXTENDS,
-  IMPLEMENTS,
-  THIS,
-  SUPER,
-  PROPERTY,
-  END_PROPERTY,
-  END_GET,
-  END_SET,
-  ABSTRACT,
-  FINAL,
-  OVERRIDE,
-  PUBLIC,
-  PRIVATE,
-  PROTECTED,
-  VAR_INST,
-];
-
-// Set longer_alt for all keywords
 keywordTokens.forEach((token) => {
   token.LONGER_ALT = Identifier;
 });
@@ -951,96 +765,7 @@ export const allTokens = [
   EnumLiteral,
 
   // Keywords (before Identifier)
-  END_PROGRAM,
-  END_FUNCTION_BLOCK,
-  END_FUNCTION,
-  END_CONFIGURATION,
-  END_RESOURCE,
-  END_STRUCT,
-  END_TYPE,
-  END_VAR,
-  END_IF,
-  END_CASE,
-  END_FOR,
-  END_WHILE,
-  END_REPEAT,
-  FUNCTION_BLOCK,
-  FUNCTION,
-  PROGRAM,
-  CONFIGURATION,
-  RESOURCE,
-  VAR_INPUT,
-  VAR_OUTPUT,
-  VAR_IN_OUT,
-  VAR_EXTERNAL,
-  VAR_GLOBAL,
-  VAR_TEMP,
-  VAR_INST,
-  VAR,
-  CONSTANT,
-  RETAIN,
-  NON_RETAIN,
-  PERSISTENT,
-  TYPE,
-  STRUCT,
-  ARRAY,
-  OF,
-  AT,
-  TASK,
-  WITH,
-  ON,
-  IF,
-  THEN,
-  ELSIF,
-  ELSE,
-  CASE,
-  FOR,
-  TO,
-  BY,
-  DO,
-  WHILE,
-  REPEAT,
-  UNTIL,
-  EXIT,
-  CONTINUE,
-  RETURN,
-  TRUE,
-  FALSE,
-  AND_THEN,
-  OR_ELSE,
-  AND,
-  OR,
-  XOR,
-  NOT,
-  MOD,
-  REFERENCE_TO,
-  REF_TO,
-  POINTER,
-  DREF,
-  REF,
-  NULL,
-  __NEW,
-  __DELETE,
-  END_METHOD,
-  ACTION,
-  END_ACTION,
-  END_INTERFACE,
-  END_PROPERTY,
-  END_GET,
-  END_SET,
-  METHOD,
-  INTERFACE,
-  EXTENDS,
-  IMPLEMENTS,
-  THIS,
-  SUPER,
-  PROPERTY,
-  ABSTRACT,
-  FINAL,
-  OVERRIDE,
-  PUBLIC,
-  PRIVATE,
-  PROTECTED,
+  ...keywordTokens,
 
   // Literals
   RealLiteral,

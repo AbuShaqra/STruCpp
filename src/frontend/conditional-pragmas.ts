@@ -19,7 +19,12 @@ import {
   hasConditionalPragma,
   isConditionalPragma,
 } from "./lexer.js";
-import { profilesWithFeature, type ResolvedDialect } from "../dialect.js";
+import {
+  FEATURES,
+  hasFeature,
+  profilesWithFeature,
+  type ResolvedDialect,
+} from "../dialect.js";
 import type { CompileError } from "../types.js";
 
 /** One problem with a directive; the shape of a Chevrotain lexing error. */
@@ -100,7 +105,7 @@ export function sourcePrepFor(
   pragmaDefines?: Record<string, string>,
 ): SourcePrep {
   return {
-    enabled: dialect.features.has("conditional_pragmas"),
+    enabled: hasFeature(dialect.features, FEATURES.conditional_pragmas),
     defines: new Map(Object.entries(pragmaDefines ?? {})),
   };
 }
@@ -111,9 +116,12 @@ const CONDITIONAL_PRAGMA_REFUSAL =
 
 /** Suffix naming the feature (and the loaded profiles that have it). */
 export function conditionalPragmaHint(dialect: ResolvedDialect): string {
-  const profiles = profilesWithFeature(dialect, "conditional_pragmas");
+  const profiles = profilesWithFeature(
+    dialect,
+    FEATURES.conditional_pragmas.id,
+  );
   return (
-    "; they need the feature conditional_pragmas" +
+    `; they need the feature ${FEATURES.conditional_pragmas.id}` +
     (profiles.length > 0 ? ` (profiles: ${profiles.join(", ")})` : "")
   );
 }

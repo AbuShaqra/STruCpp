@@ -22,6 +22,8 @@
     "build": "node scripts/rebuild-libs.mjs",
     "build:tsc-only": "tsc",
     "build:stdlib": "node scripts/generate-stdlib.mjs",
+    "docs:dialect": "node scripts/generate-dialect-docs.mjs",
+    "docs:dialect:check": "node scripts/generate-dialect-docs.mjs --check",
     "build:additional-fb": "node scripts/generate-additional-fb.mjs",
     "build:libs": "node scripts/rebuild-libs.mjs",
     "build:browser-server": "node scripts/build-browser-server.mjs",
