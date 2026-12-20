@@ -28,7 +28,7 @@ now stands.
 - The repo is the source of truth: where they disagree, fix HANDOFF.md.
 - Specifics over summaries: `file:line`, real counts, real error text, commit hashes.
 
-**Length: at most 500 lines.** Every session reads the whole file, so each line costs every time. Before adding,
+**Length: at most 500 KB.** Every session reads the whole file, so each line costs every time. Before adding,
 prune: delete what is finished and move detail into fork-followups.md or the commit message. A real finding outranks
 the limit — when it cannot be shortened without losing what someone needs to act, keep it whole and run over.
 

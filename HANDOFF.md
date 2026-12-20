@@ -374,7 +374,7 @@ This file is the summary; that file is the detail.
     (37 files), `runE2ETestPipeline` keeps a signal-killed program's exit code 1 (a deadline kill throws), and
     `tests/integration/program-timeout.test.ts` checks an endless loop is killed and leaves no process. Left: the default
     deadlines (5 s standalone, 10 s pipeline) are unchanged, so a very slow target still trips them.
-  - **Item 115 (branch `fix/s21-constant-writes`, PR #475, not merged): constant writes item 96 does not see.** Four
+  - **Item 115 merged (#475, `eb7904c6`): constant writes item 96 does not see.** Four
     silent gaps.
     (a) A library FB's `VAR CONSTANT` was a plain member in a consumer: `makeVarSymbol` carries the archive's `readOnly`
     onto the member's declaration (`libraryConstant`), so a derived FB's `lk := 1`, `SUPER^.lk := 2` and
@@ -1870,7 +1870,7 @@ TEST variables their type default and completes their lists. Its review found th
     (`refuseCompositeArgument` in `checkStrictArguments`, `type-checker.ts`); a scalar into an FB input joins
     `refuseScalarIntoComposite` ("…which takes a FUNCTION_BLOCK"), a STRUCT or instance into an ARRAY input says
     "…which takes an ARRAY". Accepted: a derived FB into a base FB input (builds; the assignment `o2 := o3` is
-    refused). An instance into an elementary input is left to item 71 (`refuseInstanceArguments`, not merged), so
+    refused). An instance into an elementary input is left to item 71 (`refuseInstanceArguments`, merged in #377), so
     the two never report one argument twice. Corpus differ=0. Tests
     `tests/semantic/s20-function-input-types.test.ts`, `tests/integration/s20-function-input-types-e2e.test.ts`.
     **Left:** a chain through a library block, see item 82.
