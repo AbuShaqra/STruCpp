@@ -58,31 +58,55 @@ const EXPECTED_FEATURE_IDS = [
   "empty_array_literals",
   "short_circuit_boolean_ops",
   "contextual_keyword_names",
-  "method_internal_visibility",
   "statement_labels",
   "permissive_for",
+  "property_header_semicolon",
+  "trailing_enum_commas",
+  "set_reset_assignments",
+  "enum_integer_ops",
+  "memory_builtins",
+  "library_inout_arguments",
+  "reference_property_writes",
+  "generic_inputs",
+  "array_of_arrays",
+  "void_call_results",
+  "action_arguments",
+  "char_integer_compare",
+  "fb_input_read",
 ];
 
 const DEFAULT_FEATURE_IDS = [
+  "action_arguments",
+  "array_of_arrays",
   "bare_self_caret",
+  "char_integer_compare",
   "contextual_keyword_names",
   "dynamic_memory",
   "empty_array_literals",
   "empty_init_parens",
   "enum_dot_qualify",
+  "enum_integer_ops",
+  "fb_input_read",
   "fb_property",
-  "method_internal_visibility",
+  "generic_inputs",
+  "library_inout_arguments",
+  "memory_builtins",
   "omitted_named_args",
   "permissive_for",
   "pointer_to",
+  "property_header_semicolon",
   "ref_assign",
+  "reference_property_writes",
   "reference_to",
+  "set_reset_assignments",
   "short_circuit_boolean_ops",
   "st_actions",
   "statement_labels",
   "struct_compare",
   "trailing_call_commas",
+  "trailing_enum_commas",
   "var_inst",
+  "void_call_results",
 ];
 
 describe("feature registry", () => {
@@ -124,6 +148,46 @@ describe("feature registry", () => {
     expect(() => resolveDialect({ features: ["+not_a_feature"] })).toThrow(
       `unknown feature 'not_a_feature' in --feature (known: ${known})`,
     );
+  });
+});
+
+describe("docs/DIALECT_FEATURES.md feature registry", () => {
+  const doc = fs.readFileSync(
+    path.join(__dirname, "../../docs/DIALECT_FEATURES.md"),
+    "utf8",
+  );
+  const start = doc.indexOf("<!-- DIALECT_FEATURE_REGISTRY_START -->");
+  const end = doc.indexOf("<!-- DIALECT_FEATURE_REGISTRY_END -->", start);
+  const section = start >= 0 && end > start ? doc.slice(start, end) : "";
+  const rows = [
+    ...section.matchAll(
+      /^\| `([a-z0-9_]+)`\s*\|\s*(yes|no)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*$/gm,
+    ),
+  ].map((m) => ({
+    id: m[1]!,
+    defaultSet: m[2]!,
+    enables: m[3]!,
+    constructs: m[4]!,
+  }));
+
+  it("has one row per registered feature, in registry order", () => {
+    expect(rows.map((r) => r.id)).toEqual([...KNOWN_FEATURES]);
+  });
+
+  it("matches each descriptor and the default set", () => {
+    for (const row of rows) {
+      const def = FEATURES[row.id as keyof typeof FEATURES];
+      const enables = (def.docs ?? def.summary).replaceAll(
+        "](#",
+        "](DIALECTS.md#",
+      );
+      const constructs = def.constructs.map((c) => `\`${c}\``).join(", ");
+      expect(row.enables).toBe(enables);
+      expect(row.constructs).toBe(constructs);
+      expect(row.defaultSet).toBe(
+        DEFAULT_FEATURES.has(def.id as keyof typeof FEATURES) ? "yes" : "no",
+      );
+    }
   });
 });
 

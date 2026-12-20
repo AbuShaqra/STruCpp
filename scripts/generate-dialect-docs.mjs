@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Generate or check the Features table in docs/DIALECTS.md from the built
- * feature registry (dist/dialect/features.js and profiles.js).
+ * Generate or check the Features table in docs/DIALECTS.md and the full
+ * feature registry in docs/DIALECT_FEATURES.md from the built feature registry
+ * (dist/dialect/features.js and profiles.js).
  * Run npm run build first. Pass --check to fail instead of writing.
  */
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -60,13 +61,72 @@ if (start < 0 || end < 0) {
   process.exit(1);
 }
 const updated = doc.slice(0, start) + section + doc.slice(end + 1);
+
+const registryRows = KNOWN_FEATURES.map((id) => {
+  const feature = FEATURES[id];
+  const enables = (feature.docs ?? feature.summary).replaceAll(
+    "](#",
+    "](DIALECTS.md#",
+  );
+  const constructs = feature.constructs.map((c) => `\`${c}\``).join(", ");
+  return [`\`${id}\``, DEFAULT_FEATURES.has(id) ? "yes" : "no", enables, constructs];
+});
+const regWidths = [0, 1, 2, 3].map((col) =>
+  Math.max(
+    ["Feature", "Default set", "Enables", "Constructs"][col].length,
+    ...registryRows.map((r) => r[col].length),
+  ),
+);
+const regLine = (cells) =>
+  `| ${cells.map((cell, i) => cell.padEnd(regWidths[i])).join(" | ")} |`;
+const regTable = [
+  regLine(["Feature", "Default set", "Enables", "Constructs"]),
+  `| ${regWidths.map((w) => "-".repeat(w)).join(" | ")} |`,
+  ...registryRows.map(regLine),
+].join("\n");
+const registrySection =
+  `Generated from \`FEATURES\` in \`src/dialect/features.ts\` ` +
+  `(${KNOWN_FEATURES.length} features; ${DEFAULT_FEATURES.size} in the default set). ` +
+  "`Default set` is `yes` when `DEFAULT_PROFILE` in `src/dialect/profiles.ts` includes the id. " +
+  "Run `npm run docs:dialect` after changing the registry.\n\n" +
+  `${regTable}\n`;
+
+const registryPath = join(root, "docs/DIALECT_FEATURES.md");
+const registryDoc = readFileSync(registryPath, "utf8");
+const registryStartMark = "<!-- DIALECT_FEATURE_REGISTRY_START -->";
+const registryEndMark = "<!-- DIALECT_FEATURE_REGISTRY_END -->";
+const registryStart = registryDoc.indexOf(registryStartMark);
+const registryEnd = registryDoc.indexOf(registryEndMark, registryStart);
+if (registryStart < 0 || registryEnd < 0) {
+  console.error(
+    "docs/DIALECT_FEATURES.md: feature registry markers not found",
+  );
+  process.exit(1);
+}
+const updatedRegistry =
+  registryDoc.slice(0, registryStart + registryStartMark.length) +
+  "\n" +
+  registrySection +
+  registryDoc.slice(registryEnd);
+
 if (process.argv.includes("--check")) {
+  let stale = false;
   if (updated !== doc) {
     console.error(
       "docs/DIALECTS.md: Features table does not match the registry; run npm run docs:dialect",
     );
-    process.exit(1);
+    stale = true;
   }
-} else if (updated !== doc) {
-  writeFileSync(docPath, updated);
+  if (updatedRegistry !== registryDoc) {
+    console.error(
+      "docs/DIALECT_FEATURES.md: feature registry does not match the registry; run npm run docs:dialect",
+    );
+    stale = true;
+  }
+  if (stale) process.exit(1);
+} else {
+  if (updated !== doc) writeFileSync(docPath, updated);
+  if (updatedRegistry !== registryDoc) {
+    writeFileSync(registryPath, updatedRegistry);
+  }
 }

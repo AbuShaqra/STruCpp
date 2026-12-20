@@ -23,9 +23,10 @@ analysis or codegen.
 ## Adding a new flavour
 
 1. **List the required features.**
-   Compare the vendor language reference with the current registry. Identify
-   which behaviours are syntax gates, which are semantic rules and which are
-   runtime/ABI choices. Do not reuse an existing id for a different meaning.
+   Compare the vendor language reference with the current registry in
+   [DIALECT_FEATURES.md](DIALECT_FEATURES.md). Identify which behaviours are
+   syntax gates, which are semantic rules and which are runtime/ABI choices.
+   Do not reuse an existing id for a different meaning.
 
 2. **Add missing feature ids to the registry.**
    Add one entry per feature in `src/dialect/features.ts` (or the current
@@ -95,9 +96,10 @@ analysis or codegen.
    too (they extend `iec-3`, so the default set does not flow into them).
 
 6. **Update documentation.**
-   - Regenerate/check the feature table in `docs/DIALECTS.md`:
+   - Regenerate/check the feature table in `docs/DIALECTS.md` and the feature
+     registry in `docs/DIALECT_FEATURES.md`:
      `npm run build && npm run docs:dialect`, then `npm run docs:dialect:check`.
-     The table comes from `FEATURES` (`docs` or `summary`) and
+     Both come from `FEATURES` (`docs` or `summary`, `constructs`) and
      `DEFAULT_PROFILE`; add the refusal row to the Refusals table too.
    - Update `docs/IEC_COMPLIANCE.md` only for behaviour that is implemented.
    - Add any local vendor reference paths to the plan, not to committed source
@@ -189,7 +191,7 @@ See [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) for the architecture.
 | Feature gates                                  | `src/semantic/analyzer.ts`, `src/semantic/type-checker.ts`, other `src/semantic/*.ts` |
 | Codegen                                        | `src/backend/codegen.ts`, `src/backend/type-codegen.ts`                               |
 | Runtime support                                | `src/runtime/include/`                                                                |
-| Docs                                           | `docs/DIALECTS.md`, `docs/IEC_COMPLIANCE.md`                                          |
+| Docs                                           | `docs/DIALECTS.md`, `docs/DIALECT_FEATURES.md`, `docs/IEC_COMPLIANCE.md`              |
 
 References for flavour work include `docs/DIALECTS.md`, the Siemens SCL
 reference PDFs under `~/lemvane-inbox/siemens/` (local only), and the

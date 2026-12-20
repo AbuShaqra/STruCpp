@@ -144,7 +144,11 @@ export function parseTestFile(
     const testFile = buildTestAST(parseResult.cst, fileName);
     errors.push(...lowerTestInlineTypes(testFile));
     errors.push(
-      ...lowerTestInlineArrayElements(testFile, dialect.id === IEC_PROFILE.id),
+      ...lowerTestInlineArrayElements(
+        testFile,
+        dialect.id === IEC_PROFILE.id,
+        hasFeature(dialect.features, FEATURES.array_of_arrays),
+      ),
     );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));

@@ -163,7 +163,7 @@ const MODES: Array<[string, Parameters<typeof compile>[1]]> = [
         id: "vendor-a",
         name: "vendor-a",
         extends: "iec-3",
-        features: ["pointer_to"],
+        features: ["pointer_to", "array_of_arrays"],
         semantics: {},
       },
     },

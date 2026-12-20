@@ -7,3 +7,4 @@
 - **[C++ Runtime](RUNTIME.md)** -- Header-only runtime library: types, IECVar, standard functions
 - **[IEC 61131-3 Compliance](IEC_COMPLIANCE.md)** -- Supported language features and known gaps
 - **[Dialects](DIALECTS.md)** -- Dialect profiles and the language features they enable
+- **[Dialect Feature Registry](DIALECT_FEATURES.md)** -- Every switchable feature id a dialect profile can select

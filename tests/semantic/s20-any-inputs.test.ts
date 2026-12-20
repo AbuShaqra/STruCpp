@@ -123,7 +123,7 @@ k := F_Any(INT#5);`;
                 id: "tc",
                 name: "tc",
                 extends: "iec-3",
-                features: ["pointer_to" as const],
+                features: ["pointer_to", "generic_inputs"] as const,
                 semantics: {},
               },
             }
@@ -550,7 +550,7 @@ END_PROGRAM`;
         id: "tc",
         name: "tc",
         extends: "iec-3",
-        features: [],
+        features: ["generic_inputs"],
         semantics: {},
       },
     });

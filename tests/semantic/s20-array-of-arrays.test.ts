@@ -21,7 +21,7 @@ const VENDOR: DialectProfile = {
   id: "vendor-a",
   name: "vendor-a",
   extends: "iec-3",
-  features: ["pointer_to"],
+  features: ["pointer_to", "array_of_arrays"],
   semantics: {},
 };
 
@@ -676,7 +676,7 @@ describe("S20 item 94: sixth review", () => {
     id: "vendor-80",
     name: "vendor-80",
     extends: "iec-3",
-    features: ["string_default_80"],
+    features: ["string_default_80", "array_of_arrays"],
     semantics: {},
   };
   const external = (

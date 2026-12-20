@@ -832,15 +832,10 @@ export class ASTBuilder {
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
-    let internalVisibilitySpan: SourceSpan | undefined;
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else {
-      const internalNode = getFirstNode(children.internalVisibility);
-      if (internalNode) {
-        visibility = "PROTECTED";
-        internalVisibilitySpan = nodeToSourceSpan(internalNode);
-      }
+    else if (getFirstNode(children.internalVisibility)) {
+      visibility = "PROTECTED";
     }
 
     // Modifiers
@@ -880,9 +875,6 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       visibility,
-      ...(internalVisibilitySpan !== undefined
-        ? { internalVisibilitySpan }
-        : {}),
       isAbstract,
       isFinal,
       isOverride,
@@ -942,16 +934,16 @@ export class ASTBuilder {
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
     let visibility: Visibility = "PUBLIC";
-    let internalVisibilitySpan: SourceSpan | undefined;
     if (children.PRIVATE) visibility = "PRIVATE";
     else if (children.PROTECTED) visibility = "PROTECTED";
-    else {
-      const internalNode = getFirstNode(children.internalVisibility);
-      if (internalNode) {
-        visibility = "PROTECTED";
-        internalVisibilitySpan = nodeToSourceSpan(internalNode);
-      }
+    else if (getFirstNode(children.internalVisibility)) {
+      visibility = "PROTECTED";
     }
+
+    const headerSemicolonToken = getFirstToken(children.Semicolon);
+    const headerSemicolon = headerSemicolonToken
+      ? tokenToSourceSpan(headerSemicolonToken)
+      : undefined;
 
     // Property type
     const dataTypeNode = getFirstNode(children.dataType);
@@ -993,9 +985,7 @@ export class ASTBuilder {
       name,
       type,
       visibility,
-      ...(internalVisibilitySpan !== undefined
-        ? { internalVisibilitySpan }
-        : {}),
+      ...(headerSemicolon !== undefined ? { headerSemicolon } : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
       ...(getterVarBlocks.length > 0 ? { getterVarBlocks } : {}),
@@ -1217,6 +1207,16 @@ export class ASTBuilder {
     };
   }
 
+  /** Span of a trailing comma after an enum member list, when written. */
+  private enumTrailingComma(
+    children: CstChildren,
+    members: number,
+  ): SourceSpan | undefined {
+    const commas = getAllTokens(children.Comma);
+    if (members === 0 || commas.length !== members) return undefined;
+    return tokenToSourceSpan(commas[commas.length - 1]!);
+  }
+
   /**
    * Build an EnumDefinition from a simpleEnumType CST node.
    * Handles: (RED, YELLOW, GREEN) or (A := 0, B := 1)
@@ -1228,6 +1228,7 @@ export class ASTBuilder {
     for (const memberNode of getAllNodes(children.enumMember)) {
       members.push(this.buildEnumMember(memberNode));
     }
+    const trailingComma = this.enumTrailingComma(children, members.length);
 
     // `(A, B) DINT`: the same definition as the base-first `DINT (A, B)`, whose
     // `:= member` default lives only on the TypeDeclaration, plus the marker.
@@ -1239,6 +1240,7 @@ export class ASTBuilder {
         baseType: this.buildTypeReference(postfixBaseNode),
         members,
         postfixBase: true,
+        ...(trailingComma !== undefined ? { trailingComma } : {}),
       };
     }
 
@@ -1260,6 +1262,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       members,
       ...(defaultValue !== undefined ? { defaultValue } : {}),
+      ...(trailingComma !== undefined ? { trailingComma } : {}),
     };
   }
 
@@ -1484,11 +1487,13 @@ export class ASTBuilder {
         members.push(this.buildEnumMember(memberNode));
       }
 
+      const trailingComma = this.enumTrailingComma(children, members.length);
       return {
         kind: "EnumDefinition",
         sourceSpan: nodeToSourceSpan(node),
         baseType,
         members,
+        ...(trailingComma !== undefined ? { trailingComma } : {}),
       };
     }
 
@@ -1968,6 +1973,10 @@ export class ASTBuilder {
   private buildInlineEnumTypeReference(node: CstNode): TypeReference {
     const children = node.children as CstChildren;
     const sourceSpan = nodeToSourceSpan(node);
+    const members = getAllNodes(children.enumMember).map((m) =>
+      this.buildEnumMember(m),
+    );
+    const trailingComma = this.enumTrailingComma(children, members.length);
     return {
       kind: "TypeReference",
       sourceSpan,
@@ -1977,9 +1986,8 @@ export class ASTBuilder {
       inlineDefinition: {
         kind: "EnumDefinition",
         sourceSpan,
-        members: getAllNodes(children.enumMember).map((m) =>
-          this.buildEnumMember(m),
-        ),
+        members,
+        ...(trailingComma !== undefined ? { trailingComma } : {}),
       },
     };
   }
@@ -2458,6 +2466,7 @@ export class ASTBuilder {
           sourceSpan,
           target: buildTarget(targetNode),
           value: valueExpr,
+          setReset: set ? ("S" as const) : ("R" as const),
         },
       ];
     }

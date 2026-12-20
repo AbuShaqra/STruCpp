@@ -246,8 +246,6 @@ export interface MethodDeclaration extends ASTNode {
   resultDefault?: ArrayLiteralExpression;
   varBlocks: VarBlock[];
   body: Statement[];
-  /** Where `INTERNAL` visibility is written; needs feature method_internal_visibility. */
-  internalVisibilitySpan?: SourceSpan;
   /** True when the method is a lowered ACTION (needs no feature in a PROGRAM). */
   fromAction?: boolean;
   /** True when the method holds the body of a property accessor that declares locals. */
@@ -288,8 +286,8 @@ export interface PropertyDeclaration extends ASTNode {
   /** Set by type-defaults on an array result type: every element at its element default (Table 11). */
   resultDefault?: ArrayLiteralExpression;
   visibility: Visibility;
-  /** Where `INTERNAL` visibility is written; needs feature method_internal_visibility. */
-  internalVisibilitySpan?: SourceSpan;
+  /** Span of a trailing `;` after the property header; needs feature property_header_semicolon. */
+  headerSemicolon?: SourceSpan;
   getter?: Statement[];
   setter?: Statement[];
   /** The declaration part of GET, when it declares anything; lowered to `getterMethod`. */
@@ -529,6 +527,8 @@ export interface EnumDefinition extends ASTNode {
   defaultValue?: string;
   /** Base type written after the value list, `(A, B) DINT`; needs the feature postfix_enum_base. */
   postfixBase?: true;
+  /** Span of a trailing comma in the member list; needs feature trailing_enum_commas. */
+  trailingComma?: SourceSpan;
 }
 
 /**
@@ -735,6 +735,8 @@ export interface AssignmentStatement extends ASTNode {
   value: Expression;
   /** Desugared `FOR i := a TO endVar := value DO` end-variable initialization. */
   permissiveForEnd?: true;
+  /** Set on TwinCAT `target S= value;` or `target R= value;`; needs feature set_reset_assignments. */
+  setReset?: "S" | "R";
 }
 
 /**

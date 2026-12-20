@@ -12,7 +12,9 @@ import type {
   AssignmentStatement,
   BinaryExpression,
   CallResultAccessExpression,
+  EnumDefinition,
   FunctionCallExpression,
+  PropertyDeclaration,
   VarDeclaration,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -55,11 +57,26 @@ function omittedArgMatches(
 export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
   {
     feature: FEATURES.var_inst,
-    match: (node) =>
-      node.kind === "VarBlock" &&
-      (node as ASTNode & { blockType?: string }).blockType === "VAR_INST"
-        ? { construct: "VAR_INST", span: node.sourceSpan }
-        : undefined,
+    match: (node) => {
+      if (node.kind === "VarBlock") {
+        return (node as ASTNode & { blockType?: string }).blockType ===
+          "VAR_INST"
+          ? { construct: "VAR_INST", span: node.sourceSpan }
+          : undefined;
+      }
+      if (node.kind !== "PropertyDeclaration") return undefined;
+      const prop = node as PropertyDeclaration;
+      const blocks = [
+        ...(prop.getterVarBlocks ?? []),
+        ...(prop.setterVarBlocks ?? []),
+      ].filter((block) => block.blockType === "VAR_INST");
+      return blocks.length === 0
+        ? undefined
+        : blocks.map((block) => ({
+            construct: "VAR_INST",
+            span: block.sourceSpan,
+          }));
+    },
   },
   {
     feature: FEATURES.dynamic_memory,
@@ -160,26 +177,6 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
     },
   },
   {
-    feature: FEATURES.method_internal_visibility,
-    match: (node) => {
-      if (
-        node.kind !== "MethodDeclaration" &&
-        node.kind !== "PropertyDeclaration"
-      ) {
-        return undefined;
-      }
-      const decl = node as ASTNode & { internalVisibilitySpan?: SourceSpan };
-      if (decl.internalVisibilitySpan === undefined) return undefined;
-      return {
-        construct:
-          node.kind === "MethodDeclaration"
-            ? "METHOD INTERNAL"
-            : "PROPERTY INTERNAL",
-        span: decl.internalVisibilitySpan,
-      };
-    },
-  },
-  {
     feature: FEATURES.statement_labels,
     match: (node) => {
       const labels = [
@@ -198,6 +195,44 @@ export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
       if (stmt.permissiveForEnd !== true) return undefined;
       return {
         construct: "TO endVar := endValue",
+        span: stmt.sourceSpan,
+      };
+    },
+  },
+  {
+    feature: FEATURES.property_header_semicolon,
+    match: (node) => {
+      if (node.kind !== "PropertyDeclaration") return undefined;
+      const prop = node as PropertyDeclaration;
+      return prop.headerSemicolon === undefined
+        ? undefined
+        : {
+            construct: "Trailing ';' after a PROPERTY header",
+            span: prop.headerSemicolon,
+          };
+    },
+  },
+  {
+    feature: FEATURES.trailing_enum_commas,
+    match: (node) => {
+      if (node.kind !== "EnumDefinition") return undefined;
+      const def = node as EnumDefinition;
+      return def.trailingComma === undefined
+        ? undefined
+        : {
+            construct: "Trailing comma in an enumeration member list",
+            span: def.trailingComma,
+          };
+    },
+  },
+  {
+    feature: FEATURES.set_reset_assignments,
+    match: (node) => {
+      if (node.kind !== "AssignmentStatement") return undefined;
+      const stmt = node as AssignmentStatement;
+      if (stmt.setReset === undefined) return undefined;
+      return {
+        construct: `${stmt.setReset}=`,
         span: stmt.sourceSpan,
       };
     },
