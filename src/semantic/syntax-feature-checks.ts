@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * Syntax feature checks keyed by feature descriptor. The analyzer walks the
+ * AST and runs every check; a new simple feature adds one entry here and in
+ * the registry, without editing a central switch.
+ */
+
+import type {
+  Argument,
+  ASTNode,
+  AssignmentStatement,
+  BinaryExpression,
+  CallResultAccessExpression,
+  FunctionCallExpression,
+  VarDeclaration,
+  VariableExpression,
+} from "../frontend/ast.js";
+import { FEATURES, type FeatureDef } from "../dialect.js";
+import type { SourceSpan } from "../types.js";
+
+export interface SyntaxFeatureMatch {
+  construct: string;
+  span: SourceSpan;
+  hint?: string;
+}
+
+export interface SyntaxFeatureCheck {
+  readonly feature: FeatureDef;
+  match(node: ASTNode): SyntaxFeatureMatch | SyntaxFeatureMatch[] | undefined;
+}
+
+type Node = ASTNode & { kind: string };
+
+type MarkerNode = ASTNode & {
+  omittedArguments?: Argument[];
+  omittedInitArguments?: Argument[];
+  trailingComma?: SourceSpan;
+  initTrailingComma?: SourceSpan;
+  orphanStatementLabels?: SourceSpan[];
+};
+
+function omittedArgMatches(
+  node: Node,
+): SyntaxFeatureMatch | SyntaxFeatureMatch[] | undefined {
+  const marked = node as MarkerNode;
+  const omitted = marked.omittedInitArguments ?? marked.omittedArguments;
+  if (omitted === undefined || omitted.length === 0) return undefined;
+  return omitted.map((arg) => ({
+    construct: "Named argument without a value",
+    span: arg.sourceSpan,
+  }));
+}
+
+export const SYNTAX_FEATURE_CHECKS: readonly SyntaxFeatureCheck[] = [
+  {
+    feature: FEATURES.var_inst,
+    match: (node) =>
+      node.kind === "VarBlock" &&
+      (node as ASTNode & { blockType?: string }).blockType === "VAR_INST"
+        ? { construct: "VAR_INST", span: node.sourceSpan }
+        : undefined,
+  },
+  {
+    feature: FEATURES.dynamic_memory,
+    match: (node) => {
+      if (node.kind === "NewExpression") {
+        return { construct: "__NEW", span: node.sourceSpan };
+      }
+      if (node.kind === "DeleteStatement") {
+        return { construct: "__DELETE", span: node.sourceSpan };
+      }
+      return undefined;
+    },
+  },
+  {
+    feature: FEATURES.call_result_access,
+    match: (node) => {
+      if (node.kind !== "CallResultAccessExpression") return undefined;
+      const access = node as CallResultAccessExpression;
+      return {
+        construct:
+          access.accessChain[0]?.kind === "subscript"
+            ? "An array index on a call result"
+            : access.accessChain[0]?.kind === "dereference"
+              ? "A dereference of a call result"
+              : "Member access on a call result",
+        span: access.selectorSpan,
+        hint: "; assign the result to a variable first",
+      };
+    },
+  },
+  {
+    feature: FEATURES.bare_self_caret,
+    match: (node) => {
+      if (
+        node.kind !== "VariableExpression" &&
+        node.kind !== "FunctionCallExpression"
+      ) {
+        return undefined;
+      }
+      const expr = node as VariableExpression | FunctionCallExpression;
+      if (expr.bareCaret !== true) return undefined;
+      const self =
+        expr.kind === "VariableExpression"
+          ? expr.name
+          : expr.functionName.split(".")[0]!;
+      return {
+        construct: `${self.toUpperCase()}^`,
+        span:
+          (expr.kind === "VariableExpression"
+            ? expr.bareCaretSpan
+            : undefined) ?? expr.sourceSpan,
+      };
+    },
+  },
+  {
+    feature: FEATURES.omitted_named_args,
+    match: (node) => omittedArgMatches(node as Node),
+  },
+  {
+    feature: FEATURES.trailing_call_commas,
+    match: (node) => {
+      const marked = node as MarkerNode;
+      const span = marked.trailingComma ?? marked.initTrailingComma;
+      return span === undefined
+        ? undefined
+        : { construct: "Trailing comma in a call argument list", span };
+    },
+  },
+  {
+    feature: FEATURES.empty_init_parens,
+    match: (node) => {
+      if (node.kind !== "VarDeclaration") return undefined;
+      const decl = node as VarDeclaration;
+      if (decl.emptyInitParens !== true) return undefined;
+      return {
+        construct: "Empty init parentheses",
+        span: decl.fbInitSpan ?? decl.sourceSpan,
+      };
+    },
+  },
+  {
+    feature: FEATURES.empty_array_literals,
+    match: (node) =>
+      node.kind === "ArrayLiteralExpression" &&
+      (node as ASTNode & { emptyLiteral?: true }).emptyLiteral === true
+        ? { construct: "An empty array literal", span: node.sourceSpan }
+        : undefined,
+  },
+  {
+    feature: FEATURES.short_circuit_boolean_ops,
+    match: (node) => {
+      if (node.kind !== "BinaryExpression") return undefined;
+      const expr = node as BinaryExpression;
+      if (expr.operator !== "AND_THEN" && expr.operator !== "OR_ELSE") {
+        return undefined;
+      }
+      return { construct: expr.operator, span: expr.sourceSpan };
+    },
+  },
+  {
+    feature: FEATURES.method_internal_visibility,
+    match: (node) => {
+      if (
+        node.kind !== "MethodDeclaration" &&
+        node.kind !== "PropertyDeclaration"
+      ) {
+        return undefined;
+      }
+      const decl = node as ASTNode & { internalVisibilitySpan?: SourceSpan };
+      if (decl.internalVisibilitySpan === undefined) return undefined;
+      return {
+        construct:
+          node.kind === "MethodDeclaration"
+            ? "METHOD INTERNAL"
+            : "PROPERTY INTERNAL",
+        span: decl.internalVisibilitySpan,
+      };
+    },
+  },
+  {
+    feature: FEATURES.statement_labels,
+    match: (node) => {
+      const labels = [
+        ...(node.statementLabels ?? []),
+        ...((node as MarkerNode).orphanStatementLabels ?? []),
+      ];
+      if (labels.length === 0) return undefined;
+      return labels.map((span) => ({ construct: "Statement label", span }));
+    },
+  },
+  {
+    feature: FEATURES.permissive_for,
+    match: (node) => {
+      if (node.kind !== "AssignmentStatement") return undefined;
+      const stmt = node as AssignmentStatement;
+      if (stmt.permissiveForEnd !== true) return undefined;
+      return {
+        construct: "TO endVar := endValue",
+        span: stmt.sourceSpan,
+      };
+    },
+  },
+];

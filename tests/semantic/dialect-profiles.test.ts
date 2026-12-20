@@ -68,14 +68,23 @@ const VENDOR_A = profile({
 
 const DEFAULT_SORTED = [
   "bare_self_caret",
+  "contextual_keyword_names",
   "dynamic_memory",
+  "empty_array_literals",
+  "empty_init_parens",
   "enum_dot_qualify",
   "fb_property",
+  "method_internal_visibility",
+  "omitted_named_args",
+  "permissive_for",
   "pointer_to",
   "ref_assign",
   "reference_to",
+  "short_circuit_boolean_ops",
   "st_actions",
+  "statement_labels",
   "struct_compare",
+  "trailing_call_commas",
   "var_inst",
 ];
 
@@ -268,6 +277,34 @@ describe("resolveDialect", () => {
     );
   });
 
+  it("the id 'default' is reserved and not selectable", () => {
+    const own = profile({ id: "default", features: ["pointer_to"] });
+    expect(
+      errorOf(() =>
+        resolve({ dialectFiles: ["p/x.json"] }, { "p/x.json": own }),
+      ).message,
+    ).toBe(
+      "dialect file p/x.json: the id 'default' is reserved for the built-in default feature set",
+    );
+    expect(errorOf(() => resolveDialect({ dialect: "default" })).message).toBe(
+      "unknown dialect 'default' (known: iec-3)",
+    );
+    expect(
+      errorOf(() =>
+        resolveDialect({
+          dialect: {
+            id: "default",
+            name: "Default",
+            features: [],
+            semantics: {},
+          },
+        }),
+      ).message,
+    ).toBe(
+      "dialect 'default': the id 'default' is reserved for the built-in default feature set",
+    );
+  });
+
   it("an unknown id other than 'iec' gets no iec-3 hint", () => {
     expect(errorOf(() => resolveDialect({ dialect: "iec-4" })).message).toBe(
       "unknown dialect 'iec-4' (known: iec-3)",
@@ -350,7 +387,7 @@ describe("resolveDialect", () => {
 
   it("an unknown --feature is an error", () => {
     expect(errorOf(() => resolveDialect({ features: ["+goto"] })).message).toBe(
-      "unknown feature 'goto' in --feature (known: program_methods, pointer_to, reference_to, ref_assign, self_caret, property, postfix_enum_base, named_global_lists, struct_extends, union, fb_init, trunc_dint, interface_zero, end_semicolon_optional, conditional_pragmas, vendor_operators, type_colon_optional, conditional_return, platform_types, bit_type, string_default_80, fb_property, st_actions, bare_self_caret, enum_dot_qualify, struct_compare, dynamic_memory, var_inst, call_result_access, library_namespaces, inline_array_result, query_interface, query_pointer)",
+      "unknown feature 'goto' in --feature (known: program_methods, pointer_to, reference_to, ref_assign, self_caret, property, postfix_enum_base, named_global_lists, struct_extends, union, fb_init, trunc_dint, interface_zero, end_semicolon_optional, conditional_pragmas, vendor_operators, type_colon_optional, conditional_return, platform_types, bit_type, string_default_80, fb_property, st_actions, bare_self_caret, enum_dot_qualify, struct_compare, dynamic_memory, var_inst, call_result_access, library_namespaces, inline_array_result, query_interface, query_pointer, omitted_named_args, trailing_call_commas, empty_init_parens, empty_array_literals, short_circuit_boolean_ops, contextual_keyword_names, method_internal_visibility, statement_labels, permissive_for)",
     );
   });
 
@@ -362,7 +399,7 @@ describe("resolveDialect", () => {
       ),
     );
     expect(e.message).toBe(
-      "unknown feature 'goto' in dialect file p/x.json (known: program_methods, pointer_to, reference_to, ref_assign, self_caret, property, postfix_enum_base, named_global_lists, struct_extends, union, fb_init, trunc_dint, interface_zero, end_semicolon_optional, conditional_pragmas, vendor_operators, type_colon_optional, conditional_return, platform_types, bit_type, string_default_80, fb_property, st_actions, bare_self_caret, enum_dot_qualify, struct_compare, dynamic_memory, var_inst, call_result_access, library_namespaces, inline_array_result, query_interface, query_pointer)",
+      "unknown feature 'goto' in dialect file p/x.json (known: program_methods, pointer_to, reference_to, ref_assign, self_caret, property, postfix_enum_base, named_global_lists, struct_extends, union, fb_init, trunc_dint, interface_zero, end_semicolon_optional, conditional_pragmas, vendor_operators, type_colon_optional, conditional_return, platform_types, bit_type, string_default_80, fb_property, st_actions, bare_self_caret, enum_dot_qualify, struct_compare, dynamic_memory, var_inst, call_result_access, library_namespaces, inline_array_result, query_interface, query_pointer, omitted_named_args, trailing_call_commas, empty_init_parens, empty_array_literals, short_circuit_boolean_ops, contextual_keyword_names, method_internal_visibility, statement_labels, permissive_for)",
     );
   });
 

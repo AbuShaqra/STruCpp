@@ -199,15 +199,15 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 
 ### Libraries
 
-| Flag                   | Description                                                    |
-| ---------------------- | -------------------------------------------------------------- |
-| `-L, --lib-path <dir>` | Add library search path (repeatable)                           |
-| `--no-default-libs`    | Do not auto-add bundled `libs/` directory                      |
-| `--lib-name <name>`    | Library name (required for `--compile-lib` and `--import-lib`) |
-| `--lib-version <ver>`  | Library version (default: `1.0.0`)                             |
-| `--lib-namespace <ns>` | C++ namespace (default: sanitized lib name)                    |
+| Flag                      | Description                                                                                                                                                            |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `-L, --lib-path <dir>`    | Add library search path (repeatable)                                                                                                                                   |
+| `--no-default-libs`       | Do not auto-add bundled `libs/` directory                                                                                                                              |
+| `--lib-name <name>`       | Library name (required for `--compile-lib` and `--import-lib`)                                                                                                         |
+| `--lib-version <ver>`     | Library version (default: `1.0.0`)                                                                                                                                     |
+| `--lib-namespace <ns>`    | C++ namespace (default: sanitized lib name)                                                                                                                            |
 | `--lib-st-namespace <ns>` | ST namespace that qualifies the library's names with the feature `library_namespaces` (default: the lib name, each character other than a letter, digit or `_` as `_`) |
-| `--no-source`          | Omit ST source from `.stlib` archive                           |
+| `--no-source`             | Omit ST source from `.stlib` archive                                                                                                                                   |
 
 ### Compilation
 
@@ -217,8 +217,8 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `--gpp <path>`                      | Custom g++ path (default: `g++`)                                                                                                                                                                                                                                                                                                                 |
 | `--cc <path>`                       | Custom C compiler path (default: `cc`)                                                                                                                                                                                                                                                                                                           |
 | `--cxx-flags <flags>`               | Extra flags passed to g++ (supports quoted paths); `-DSTRUCPP_THREADED` here marks a `--build`/`--test` build as threaded (below)                                                                                                                                                                                                                |
-| `--json`                            | With `--check` or `--test`: print one JSON report on stdout                                                                                                                                                                                                                                                                                     |
-| `--list-tests`                      | With `--test <file>`: list the TEST cases (name and line) without g++ or execution; `--json` gives the machine-readable form                                                                                                                                                                                                                    |
+| `--json`                            | With `--check` or `--test`: print one JSON report on stdout                                                                                                                                                                                                                                                                                      |
+| `--list-tests`                      | With `--test <file>`: list the TEST cases (name and line) without g++ or execution; `--json` gives the machine-readable form                                                                                                                                                                                                                     |
 | `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr size_t`). A name that is not an identifier is a usage error. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
 | `--pragma-define NAME[=VALUE]`      | Define a conditional-pragma name only (repeatable): whatever VALUE is, no global constant. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                                                                                                                                                                                    |
 | `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                       |
@@ -274,10 +274,14 @@ compiled without threading gets no such warning. API callers pass `threaded: tru
 
 With no `--dialect` and no `--dialect-file` the compiler runs with the default features
 `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`,
-`enum_dot_qualify`, `struct_compare`, `dynamic_memory` and `var_inst` (its behaviour before profiles). `--dialect iec-3`
+`enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`,
+`trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`,
+`contextual_keyword_names`, `method_internal_visibility`, `statement_labels` and `permissive_for`
+(its behaviour before profiles plus the default vendor syntax). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,
 `--compile-lib`, `--import-lib`, `--check`); a bad profile prints one `error:` line and exits 1
-(2 with `--check`). A profile may not take the id `iec-3` unless it is the built-in profile itself, a profile id
+(2 with `--check`). A profile may not take the id `iec-3` unless it is the built-in profile itself, the ids
+`iec` and `default` are reserved, a profile id
 loaded from two different files is an error naming both (one file reached twice is one source), and a broken `--dialect-path` profile that is not selected is only warned about (see
 [DIALECTS.md](DIALECTS.md#selecting-a-dialect)). The
 profile format and the features are in [DIALECTS.md](DIALECTS.md).

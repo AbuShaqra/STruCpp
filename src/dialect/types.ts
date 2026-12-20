@@ -13,6 +13,8 @@ export interface FeatureDef {
   readonly id: string;
   /** One-line user-facing summary for docs and CLI help. */
   readonly summary: string;
+  /** Markdown description for the docs feature table; defaults to {@link summary}. */
+  readonly docs?: string;
   /** User-facing construct spellings used in gate messages. */
   readonly constructs: readonly string[];
 }

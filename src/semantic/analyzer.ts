@@ -124,11 +124,17 @@ import {
 } from "./fb-init.js";
 import {
   DEFAULT_FEATURES,
+  FEATURES,
   IEC_PROFILE,
+  featureRefusalMessage,
+  hasFeature,
   profilesWithFeature,
+  type FeatureDef,
   type FeatureId,
   type ResolvedDialect,
 } from "../dialect.js";
+import { KEYWORD_SPECS } from "../dialect/keywords.js";
+import { SYNTAX_FEATURE_CHECKS } from "./syntax-feature-checks.js";
 import {
   getBitAccessWidth,
   resolveFieldType,
@@ -196,7 +202,10 @@ import {
   sourceNameLocator,
   literalUnderscoreMessage,
   literalUnderscoreRefused,
+  unitDeclaredNames,
   userTruncCalls,
+  varBlockNames,
+  type DeclaredName,
 } from "./iec3-rules.js";
 import {
   POU_OPERATORS,
@@ -793,6 +802,7 @@ export class SemanticAnalyzer {
    * first (they may rename globals). Each refusal here is located.
    */
   private checkDeclarations(ast: CompilationUnit): void {
+    this.validateKeywordNameFeatureNames(unitDeclaredNames(ast));
     // A refused EXTENDS is located; the STRUCT is still flattened, so its
     // members resolve. Flattening precedes the symbol tables.
     this.validateStructExtendsFeature(ast);
@@ -848,7 +858,7 @@ export class SemanticAnalyzer {
       (message, span) =>
         this.addError(message, span.startLine, span.startCol, span.file),
     );
-    if (this.features.has("fb_init")) {
+    if (hasFeature(this.features, FEATURES.fb_init)) {
       validateFbInitArguments(
         ast,
         symbolTableFbInitLookup(this.symbolTables),
@@ -1177,7 +1187,7 @@ export class SemanticAnalyzer {
   private reportGlobalList(d: GlobalListDiagnostic): void {
     if (d.featureRefusal) {
       this.requireFeature(
-        "named_global_lists",
+        FEATURES.named_global_lists,
         `Global variable list access '${d.access}'`,
         d.span,
       );
@@ -1194,7 +1204,7 @@ export class SemanticAnalyzer {
    * globals two lists share (see global-lists.ts). Runs before the symbol tables.
    */
   private prepareGlobalLists(ast: CompilationUnit): void {
-    const enabled = this.features.has("named_global_lists");
+    const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     this.globalLists = prepareGlobalLists(ast, enabled, (d) => {
       this.reportGlobalList(d);
     });
@@ -1218,7 +1228,7 @@ export class SemanticAnalyzer {
     this.listRefused = new WeakSet();
     const lists = this.globalLists;
     if (!lists || lists.lists.size === 0) return;
-    const enabled = this.features.has("named_global_lists");
+    const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     const report = (d: GlobalListDiagnostic): void => this.reportGlobalList(d);
     const globalScope = this.symbolTables.globalScope;
     // A renamed global's symbol shows, and completes, as `LIST.NAME`.
@@ -1328,7 +1338,7 @@ export class SemanticAnalyzer {
       for (const method of prog.methods) {
         if (method.fromAction === true) continue;
         this.requireFeature(
-          "program_methods",
+          FEATURES.program_methods,
           "METHOD in a PROGRAM",
           method.sourceSpan,
         );
@@ -1346,7 +1356,7 @@ export class SemanticAnalyzer {
     for (const fb of ast.functionBlocks) {
       for (const prop of fb.properties) {
         this.requireFeature(
-          "fb_property",
+          FEATURES.fb_property,
           "PROPERTY in a FUNCTION_BLOCK",
           prop.sourceSpan,
         );
@@ -1363,7 +1373,7 @@ export class SemanticAnalyzer {
       ]),
     ];
     for (const span of actionSpans) {
-      this.requireFeature("st_actions", "ACTION", span);
+      this.requireFeature(FEATURES.st_actions, "ACTION", span);
     }
     // A type's default `:= E.M`, also inside an ARRAY or STRUCT literal, and
     // a STRUCT field's, which the name checks reach only through a variable.
@@ -1504,60 +1514,46 @@ export class SemanticAnalyzer {
       }
     }
     this.requireFeature(
-      "enum_dot_qualify",
+      FEATURES.enum_dot_qualify,
       parts.join("."),
       span,
       `; write ${parts[parts.length - 2]!}#${parts[parts.length - 1]!}`,
     );
   }
 
-  /** The feature refusals of one node: VAR_INST, `__NEW`, `__DELETE`, the caret forms. */
+  /** The syntax feature refusals of one node, driven by the registered checks. */
   private requireNodeFeatures(node: ASTNode): void {
-    switch (node.kind) {
-      case "VarBlock":
-        if ((node as VarBlock).blockType === "VAR_INST") {
-          this.requireFeature("var_inst", "VAR_INST", node.sourceSpan);
-        }
-        break;
-      case "NewExpression":
-        this.requireFeature("dynamic_memory", "__NEW", node.sourceSpan);
-        break;
-      case "DeleteStatement":
-        this.requireFeature("dynamic_memory", "__DELETE", node.sourceSpan);
-        break;
-      case "CallResultAccessExpression": {
-        const access = node as CallResultAccessExpression;
-        this.requireFeature(
-          "call_result_access",
-          access.accessChain[0]?.kind === "subscript"
-            ? "An array index on a call result"
-            : access.accessChain[0]?.kind === "dereference"
-              ? "A dereference of a call result"
-              : "Member access on a call result",
-          access.selectorSpan,
-          "; assign the result to a variable first",
-        );
-        break;
+    for (const check of SYNTAX_FEATURE_CHECKS) {
+      const match = check.match(node);
+      if (match === undefined) continue;
+      const matches = Array.isArray(match) ? match : [match];
+      for (const m of matches) {
+        this.requireFeature(check.feature, m.construct, m.span, m.hint);
       }
-      case "VariableExpression":
-      case "FunctionCallExpression": {
-        const expr = node as VariableExpression | FunctionCallExpression;
-        if (expr.bareCaret !== true) break;
-        const self =
-          expr.kind === "VariableExpression"
-            ? expr.name
-            : expr.functionName.split(".")[0]!;
-        this.requireFeature(
-          "bare_self_caret",
-          `${self.toUpperCase()}^`,
-          (expr.kind === "VariableExpression"
-            ? expr.bareCaretSpan
-            : undefined) ?? expr.sourceSpan,
-        );
-        break;
+    }
+  }
+
+  /** Names whose keyword metadata needs a dialect feature (e.g. Task/Ref/OVERRIDE). */
+  private validateKeywordNameFeatureNames(
+    names: readonly DeclaredName[],
+  ): void {
+    const nameFeatures = new Map<string, FeatureId>();
+    for (const spec of KEYWORD_SPECS) {
+      if (spec.nameFeature !== undefined) {
+        nameFeatures.set(spec.name.toUpperCase(), spec.nameFeature);
       }
-      default:
-        break;
+    }
+    if (nameFeatures.size === 0) return;
+    for (const { name, span } of names) {
+      const featureId = nameFeatures.get(name.toUpperCase());
+      if (featureId === undefined) continue;
+      const feature = FEATURES[featureId];
+      if (hasFeature(this.features, feature)) continue;
+      this.requireFeature(
+        feature,
+        `Keyword '${name.toUpperCase()}' used as a name`,
+        span,
+      );
     }
   }
 
@@ -1568,11 +1564,11 @@ export class SemanticAnalyzer {
       span.startCol,
       span.file,
     ];
-    prepareFbInit(ast, this.features.has("fb_init"), {
+    prepareFbInit(ast, hasFeature(this.features, FEATURES.fb_init), {
       error: (message, span) => this.addError(message, ...at(span)),
       warning: (message, span) => this.addWarning(message, ...at(span)),
       needFeature: (construct, span) =>
-        this.requireFeature("fb_init", construct, span),
+        this.requireFeature(FEATURES.fb_init, construct, span),
     });
   }
 
@@ -1581,7 +1577,7 @@ export class SemanticAnalyzer {
     for (const typeDecl of ast.types) {
       if (!typeDecl.colonOmittedSpan) continue;
       this.requireFeature(
-        "type_colon_optional",
+        FEATURES.type_colon_optional,
         `TYPE ${typeDecl.name.toUpperCase()} without ':' before STRUCT`,
         typeDecl.colonOmittedSpan,
       );
@@ -1595,7 +1591,7 @@ export class SemanticAnalyzer {
       // EXTENDS on a UNION is refused by validateUnions.
       if (isUnionDefinition(typeDecl.definition)) continue;
       this.requireFeature(
-        "struct_extends",
+        FEATURES.struct_extends,
         "EXTENDS on a STRUCT",
         typeDecl.extendsKeywordSpan ?? typeDecl.sourceSpan,
       );
@@ -1615,7 +1611,7 @@ export class SemanticAnalyzer {
       // Ed. 3 STRUCT OVERLAP is a UNION in every dialect.
       if (typeDecl.definition.overlap === true) continue;
       this.requireFeature(
-        "union",
+        FEATURES.union,
         `UNION type '${typeDecl.name}'`,
         typeDecl.definition.sourceSpan,
       );
@@ -1702,7 +1698,7 @@ export class SemanticAnalyzer {
       const def = typeDecl.definition;
       if (def.kind !== "EnumDefinition" || def.postfixBase !== true) continue;
       this.requireFeature(
-        "postfix_enum_base",
+        FEATURES.postfix_enum_base,
         "an enum base type written after the value list",
         def.baseType?.sourceSpan ?? def.sourceSpan,
       );
@@ -1717,11 +1713,11 @@ export class SemanticAnalyzer {
     for (const iface of ast.interfaces) {
       for (const prop of iface.properties) {
         this.requireFeature(
-          "property",
+          FEATURES.property,
           "PROPERTY in an INTERFACE",
           prop.sourceSpan,
         );
-        if (!this.features.has("property")) continue;
+        if (!hasFeature(this.features, FEATURES.property)) continue;
         const span = prop.sourceSpan;
         if (prop.getter === undefined && prop.setter === undefined) {
           this.addError(
@@ -1783,7 +1779,7 @@ export class SemanticAnalyzer {
     fbMap: Map<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
-    if (!this.features.has("property") || !fb.implements) return;
+    if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
     // Own properties, then each base FB's (nearest wins)
     const provided = new Map<string, PropertyDeclaration>();
     const seen = new Set<string>();
@@ -1895,7 +1891,7 @@ export class SemanticAnalyzer {
       });
     }
     if (programs.size === 0) return;
-    const byName = this.features.has("program_methods");
+    const byName = hasFeature(this.features, FEATURES.program_methods);
 
     const check = (
       callerProgram: string | undefined,
@@ -1999,7 +1995,7 @@ export class SemanticAnalyzer {
         call.span.file,
       );
     }
-    const on = this.features.has("program_methods");
+    const on = hasFeature(this.features, FEATURES.program_methods);
     const programs = new Map(
       ast.programs.map((p) => [p.name.toUpperCase(), p]),
     );
@@ -2027,7 +2023,7 @@ export class SemanticAnalyzer {
       if (!on) {
         if (reach.kind === "call") {
           this.requireFeature(
-            "program_methods",
+            FEATURES.program_methods,
             `a call of PROGRAM ${P} from another POU`,
             reach.span,
           );
@@ -2825,7 +2821,7 @@ export class SemanticAnalyzer {
   private validateSemantics(ast: CompilationUnit): void {
     const reaches = findProgramReaches(ast);
     this.reachedMemberNodes = new Set(
-      this.features.has("program_methods")
+      hasFeature(this.features, FEATURES.program_methods)
         ? reaches.flatMap((r) => (r.kind === "member" ? [r.node] : []))
         : [],
     );
@@ -5167,13 +5163,13 @@ export class SemanticAnalyzer {
    * have it, so the caller can pick one.
    */
   private requireFeature(
-    feature: FeatureId,
+    feature: FeatureDef,
     construct: string,
     span: { startLine: number; startCol: number; file?: string | undefined },
     /** Appended to the message, e.g. `; write E#M`. */
     hint = "",
   ): void {
-    if (this.features.has(feature)) return;
+    if (hasFeature(this.features, feature)) return;
     // One refusal per position (a repeated array-literal element is one).
     const message = this.featureMessage(feature, construct) + hint;
     if (
@@ -5191,13 +5187,10 @@ export class SemanticAnalyzer {
   }
 
   /** `<construct> needs the feature <id>`, plus the loaded profiles that have it. */
-  private featureMessage(feature: FeatureId, construct: string): string {
-    const message = `${construct} needs the feature ${feature}`;
+  private featureMessage(feature: FeatureDef, construct: string): string {
     const dialect = this.options.dialect ?? this.testFileDialect;
     const profiles = dialect ? profilesWithFeature(dialect, feature) : [];
-    return profiles.length > 0
-      ? `${message} (profiles: ${profiles.join(", ")})`
-      : message;
+    return featureRefusalMessage(feature, construct, profiles);
   }
 
   /**
@@ -5913,7 +5906,7 @@ export class SemanticAnalyzer {
       }
     }
     // Interface properties (own and inherited) as seen through a variable
-    if (this.features.has("property")) {
+    if (hasFeature(this.features, FEATURES.property)) {
       const ifaceDecls = new Map<string, InterfaceDeclaration>();
       for (const iface of ast.interfaces) {
         ifaceDecls.set(iface.name.toUpperCase(), iface);
@@ -6472,12 +6465,12 @@ export class SemanticAnalyzer {
         this.validateExpression(stmt.value, varTypeMap, ast);
       } else if (stmt.kind === "IfStatement" && stmt.conditionalReturn) {
         this.requireFeature(
-          "conditional_return",
+          FEATURES.conditional_return,
           "RETURN (condition)",
           stmt.conditionalReturn,
         );
       } else if (stmt.kind === "RefAssignStatement") {
-        this.requireFeature("ref_assign", "REF=", stmt.sourceSpan);
+        this.requireFeature(FEATURES.ref_assign, "REF=", stmt.sourceSpan);
         this.validateExpression(stmt.target, varTypeMap, ast);
         this.validateExpression(stmt.source, varTypeMap, ast);
       } else if (stmt.kind === "FunctionCallStatement") {
@@ -6565,7 +6558,11 @@ export class SemanticAnalyzer {
           expr.kind === "FunctionCallExpression") &&
         expr.selfCaret === true
       ) {
-        this.requireFeature("self_caret", "THIS^.member", expr.sourceSpan);
+        this.requireFeature(
+          FEATURES.self_caret,
+          "THIS^.member",
+          expr.sourceSpan,
+        );
       }
       // Validate standard function argument counts and ADR l-value requirement
       if (
@@ -6606,7 +6603,7 @@ export class SemanticAnalyzer {
     expr: VariableExpression,
     varTypeMap: ReadonlyMap<string, TypeReference>,
   ): void {
-    if (this.features.has("pointer_to")) return;
+    if (hasFeature(this.features, FEATURES.pointer_to)) return;
     for (const index of indexExpressions(expr)) {
       walkAST(index, (node) => {
         if (node.kind !== "FunctionCallExpression") return;
@@ -6622,7 +6619,7 @@ export class SemanticAnalyzer {
         ) {
           return;
         }
-        this.requireFeature("pointer_to", "ADR", call.sourceSpan);
+        this.requireFeature(FEATURES.pointer_to, "ADR", call.sourceSpan);
       });
     }
   }
@@ -6747,7 +6744,7 @@ export class SemanticAnalyzer {
     if (countsOnly) return;
 
     if (nameUpper === "ADR" && !userFunction) {
-      this.requireFeature("pointer_to", "ADR", expr.sourceSpan);
+      this.requireFeature(FEATURES.pointer_to, "ADR", expr.sourceSpan);
     }
 
     // Additional ADR / REF_LINK constraint: argument must be an l-value
@@ -7642,17 +7639,29 @@ export class SemanticAnalyzer {
       ...(typeRef.elementReferenceChain ?? []),
     ]);
     if (kinds.has("pointer_to")) {
-      this.requireFeature("pointer_to", "POINTER TO", typeRef.sourceSpan);
+      this.requireFeature(
+        FEATURES.pointer_to,
+        "POINTER TO",
+        typeRef.sourceSpan,
+      );
     }
     if (kinds.has("reference_to")) {
-      this.requireFeature("reference_to", "REFERENCE TO", typeRef.sourceSpan);
+      this.requireFeature(
+        FEATURES.reference_to,
+        "REFERENCE TO",
+        typeRef.sourceSpan,
+      );
     }
   }
 
   /** The dialect features of a declaration's initial value: ADR, and `REF= x`. */
   private requireInitialValueFeatures(decl: VarDeclaration): void {
     if (decl.refAssign === true && decl.initialValue !== undefined) {
-      this.requireFeature("ref_assign", "REF=", decl.initialValue.sourceSpan);
+      this.requireFeature(
+        FEATURES.ref_assign,
+        "REF=",
+        decl.initialValue.sourceSpan,
+      );
     }
     this.requireAdrFeatureIn(decl.initialValue);
   }
@@ -7666,7 +7675,7 @@ export class SemanticAnalyzer {
     switch (expr.kind) {
       case "FunctionCallExpression":
         if (expr.functionName.toUpperCase() === "ADR") {
-          this.requireFeature("pointer_to", "ADR", expr.sourceSpan);
+          this.requireFeature(FEATURES.pointer_to, "ADR", expr.sourceSpan);
         }
         for (const arg of expr.arguments) this.requireAdrFeatureIn(arg.value);
         break;
@@ -7742,7 +7751,7 @@ export class SemanticAnalyzer {
       platformTypeTarget(nameToCheck) !== undefined
     ) {
       this.requireFeature(
-        "platform_types",
+        FEATURES.platform_types,
         nameToCheck.toUpperCase(),
         typeRef.sourceSpan,
       );
@@ -7868,8 +7877,8 @@ export class SemanticAnalyzer {
           if (
             baseName !== "" &&
             isQueryInterfaceBase(baseName) &&
-            (this.features.has("query_interface") ||
-              this.features.has("query_pointer"))
+            (hasFeature(this.features, FEATURES.query_interface) ||
+              hasFeature(this.features, FEATURES.query_pointer))
           ) {
             continue;
           }
@@ -7930,7 +7939,7 @@ export class SemanticAnalyzer {
         for (const field of typeDecl.definition.fields) {
           if (field.refAssign === true && field.initialValue !== undefined) {
             this.requireFeature(
-              "ref_assign",
+              FEATURES.ref_assign,
               "REF=",
               field.initialValue.sourceSpan,
             );
@@ -8334,7 +8343,7 @@ export class SemanticAnalyzer {
     // A lowered REFERENCE TO ARRAY alias has its own refusal: not an inline
     // ARRAY the user wrote
     if (ret.misplacedReferenceArray === true) return;
-    if (this.features.has("inline_array_result")) return;
+    if (hasFeature(this.features, FEATURES.inline_array_result)) return;
     const at = ret.sourceSpan ?? ownerSpan;
     const message = `${kind} '${name.toUpperCase()}' has an inline ARRAY result type, which IEC 61131-3 does not allow: declare an ARRAY type and return that`;
     if (this.iec3Rules || this.options.strict === true) {
@@ -8401,7 +8410,8 @@ export class SemanticAnalyzer {
     this.forEachPouBody(ast, (body, scope, ctx) =>
       this.walkStatementsForUndeclaredVars(body, scope, ctx),
     );
-    if (this.features.has("fb_init")) this.validateFbInitArgumentNames(ast);
+    if (hasFeature(this.features, FEATURES.fb_init))
+      this.validateFbInitArgumentNames(ast);
     this.validateInitialValueNames(ast);
     this.validateSubrangeInitialValues(ast);
   }
@@ -8948,7 +8958,7 @@ export class SemanticAnalyzer {
     if (this.isContextName(upper, ctx)) return false;
     if (this.mayInheritLibraryMember(upper, ctx)) return false;
     if (this.declaresGlobal(upper)) return false;
-    const platform = this.features.has("platform_types")
+    const platform = hasFeature(this.features, FEATURES.platform_types)
       ? platformTypeTarget(upper)
       : undefined;
     if (platform !== undefined && !this.namesAType(upper)) {
@@ -9775,7 +9785,7 @@ export class SemanticAnalyzer {
     // `PRG_A.zz` inside PRG_A: its members were lowered, so this names none.
     if (
       sym.kind === "program" &&
-      this.features.has("program_methods") &&
+      hasFeature(this.features, FEATURES.program_methods) &&
       ctx.programName?.toUpperCase() === expr.name.toUpperCase()
     ) {
       this.addError(
@@ -10315,7 +10325,7 @@ export class SemanticAnalyzer {
       return true;
     }
     if (!POU_OPERATORS.has(upper)) return false;
-    if (this.features.has("vendor_operators")) {
+    if (hasFeature(this.features, FEATURES.vendor_operators)) {
       this.addError(
         `${upper} has no value here`,
         span.startLine,
@@ -10323,7 +10333,7 @@ export class SemanticAnalyzer {
         span.file,
       );
     } else {
-      this.requireFeature("vendor_operators", upper, span);
+      this.requireFeature(FEATURES.vendor_operators, upper, span);
     }
     return true;
   }
@@ -10419,6 +10429,21 @@ export class SemanticAnalyzer {
       testFile.source !== undefined
         ? { file: testFile.fileName, text: testFile.source }
         : undefined;
+    const testDeclaredNames: DeclaredName[] = [];
+    varBlockNames(testFile.setup?.varBlocks ?? [], testDeclaredNames);
+    for (const tc of testFile.testCases) {
+      varBlockNames(tc.varBlocks, testDeclaredNames);
+    }
+    for (const typeDecl of testFile.inlineTypes ?? []) {
+      if (typeDecl.definition.kind !== "EnumDefinition") continue;
+      for (const member of typeDecl.definition.members) {
+        testDeclaredNames.push({
+          name: member.name,
+          span: member.sourceSpan,
+        });
+      }
+    }
+    this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
     sourceSymbolTables.getterTestFile = testFile;
     const sourceRef = sourceAst?.functions.find(
@@ -10458,9 +10483,9 @@ export class SemanticAnalyzer {
       sourceAst,
       resolvedLibraries,
       {
-        enabled: this.features.has("library_namespaces"),
+        enabled: hasFeature(this.features, FEATURES.library_namespaces),
         featureMessage: (construct) =>
-          this.featureMessage("library_namespaces", construct),
+          this.featureMessage(FEATURES.library_namespaces, construct),
         lowerWhenDisabled: true,
       },
     );
@@ -10497,7 +10522,7 @@ export class SemanticAnalyzer {
       return kind === "type" || kind === "functionBlock" || kind === "program";
     });
     // Operators lower here, where the source declarations that shadow them are known.
-    if (testFile.dialect?.features.has("vendor_operators") === true) {
+    if (hasFeature(testFile.dialect?.features, FEATURES.vendor_operators)) {
       this.errors.push(
         ...lowerTestPouOperators(
           testFile,
@@ -10819,7 +10844,7 @@ export class SemanticAnalyzer {
   ): void {
     const lists = recoverGlobalLists(sourceAst);
     if (lists.lists.size === 0) return;
-    const enabled = this.features.has("named_global_lists");
+    const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     const resolver = new GlobalListResolver(lists, enabled, (d) =>
       this.reportGlobalList(d),
     );
@@ -10905,7 +10930,11 @@ export class SemanticAnalyzer {
     testFile: TestFile,
     sourceSymbolTables: SymbolTables,
   ): void {
-    if (this.testFileDialect?.features.has("pointer_to") ?? true) return;
+    if (
+      this.testFileDialect === undefined ||
+      hasFeature(this.testFileDialect.features, FEATURES.pointer_to)
+    )
+      return;
     if (
       sourceSymbolTables.lookupFunction("ADR") !== undefined &&
       !sourceSymbolTables.globalScope.definedByLibrary("ADR")
@@ -10928,7 +10957,7 @@ export class SemanticAnalyzer {
     for (const call of calls) {
       if (call.functionName.toUpperCase() !== "ADR" || call.instance) continue;
       const span = call.sourceSpan;
-      const message = this.featureMessage("pointer_to", "ADR");
+      const message = this.featureMessage(FEATURES.pointer_to, "ADR");
       const known = this.errors.some(
         (e) =>
           e.message === message &&
@@ -11009,7 +11038,7 @@ export class SemanticAnalyzer {
     for (const block of blocks) {
       for (const decl of block.declarations) {
         // Init argument values name only what the test's scope declares (fb_init on)
-        if (this.features.has("fb_init")) {
+        if (hasFeature(this.features, FEATURES.fb_init)) {
           for (const arg of decl.fbInitArguments ?? []) {
             this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
           }
@@ -11097,7 +11126,7 @@ export class SemanticAnalyzer {
     scope: Scope,
     sourceAst: CompilationUnit | undefined,
   ): void {
-    if (this.features.has("struct_compare")) return;
+    if (hasFeature(this.features, FEATURES.struct_compare)) return;
     const checker = new TypeChecker(
       this.symbolTables,
       this.stdRegistry,
@@ -11547,12 +11576,12 @@ export class SemanticAnalyzer {
       ...(testFile.setup?.varBlocks ?? []),
       ...testFile.testCases.flatMap((tc) => tc.varBlocks),
     ];
-    if (!this.features.has("fb_init")) {
+    if (!hasFeature(this.features, FEATURES.fb_init)) {
       for (const block of blocks) {
         for (const decl of block.declarations) {
           if (decl.fbInitArguments === undefined) continue;
           this.requireFeature(
-            "fb_init",
+            FEATURES.fb_init,
             `The init argument list of '${decl.names[0] ?? ""}'`,
             decl.fbInitSpan ?? decl.sourceSpan,
           );

@@ -40,6 +40,13 @@ export function mergeCompilationUnits(
     merged.actions.push(...unit.actions);
   }
 
+  const orphanLabels = units.flatMap(
+    (unit) => unit.orphanStatementLabels ?? [],
+  );
+  if (orphanLabels.length > 0) {
+    merged.orphanStatementLabels = orphanLabels;
+  }
+
   // Use the source span from the first unit
   merged.sourceSpan = units[0]!.sourceSpan;
 

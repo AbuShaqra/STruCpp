@@ -7,7 +7,7 @@
  * reference keeps `defaultLength` to tell it from a written STRING(80).
  */
 
-import type { FeatureId } from "../dialect.js";
+import { FEATURES, hasFeature } from "../dialect.js";
 import type { TypeReference } from "../frontend/ast.js";
 
 /** The IEC default length of a STRING or WSTRING with none written. */
@@ -17,8 +17,8 @@ export const IEC_DEFAULT_STRING_LENGTH = 254;
 export const VENDOR_DEFAULT_STRING_LENGTH = 80;
 
 /** The length a STRING or WSTRING with none written has under `features`. */
-export function defaultStringLength(features: ReadonlySet<FeatureId>): number {
-  return features.has("string_default_80")
+export function defaultStringLength(features: ReadonlySet<string>): number {
+  return hasFeature(features, FEATURES.string_default_80)
     ? VENDOR_DEFAULT_STRING_LENGTH
     : IEC_DEFAULT_STRING_LENGTH;
 }

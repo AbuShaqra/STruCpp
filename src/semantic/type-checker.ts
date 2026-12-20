@@ -143,7 +143,13 @@ import {
   truncatesAddress,
   pointerReadTarget,
 } from "./address-store.js";
-import { DEFAULT_FEATURES, type FeatureId } from "../dialect.js";
+import {
+  DEFAULT_FEATURES,
+  FEATURES,
+  featureRefusalMessage,
+  hasFeature,
+  type FeatureDef,
+} from "../dialect.js";
 import { bindStdFunctionArguments } from "./std-function-args.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
 import { libraryOverloadFor } from "./library-overload.js";
@@ -1434,10 +1440,10 @@ export class TypeChecker {
     readonly features: ReadonlySet<string> = DEFAULT_FEATURES,
     /** The refusal text for `construct` when `feature` is off (adds the profiles hint). */
     private readonly featureMessage: (
-      feature: FeatureId,
+      feature: FeatureDef,
       construct: string,
     ) => string = (feature, construct) =>
-      `${construct} needs the feature ${feature}`,
+      featureRefusalMessage(feature, construct),
     /** The IEC profile is selected: in-out binding forms that compile elsewhere are errors. */
     private readonly inOutErrors = false,
   ) {}
@@ -2032,7 +2038,7 @@ export class TypeChecker {
     ast: CompilationUnit | undefined,
   ): CompileError[] {
     this.testBody = true;
-    if (this.features.has("struct_compare")) return [];
+    if (hasFeature(this.features, FEATURES.struct_compare)) return [];
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
@@ -2100,7 +2106,7 @@ export class TypeChecker {
     this.warnReferenceOutputs(ast);
 
     // Init arguments of global FB instances (feature fb_init)
-    if (this.features.has("fb_init")) {
+    if (hasFeature(this.features, FEATURES.fb_init)) {
       this.checkVarBlocks(
         ast.globalVarBlocks.map((b) => ({
           ...b,
@@ -2160,7 +2166,7 @@ export class TypeChecker {
         this.checkVarBlocks(
           fb.varBlocks,
           scope,
-          this.features.has("fb_init")
+          hasFeature(this.features, FEATURES.fb_init)
             ? fbInitArgumentScope(
                 this.symbolTables,
                 this.libraryFbInitPlan().chainFbs,
@@ -5144,7 +5150,7 @@ export class TypeChecker {
       symbol.kind !== "constant" &&
       !(
         symbol.kind === "program" &&
-        this.features.has("program_methods") &&
+        hasFeature(this.features, FEATURES.program_methods) &&
         (expr.accessChain?.[0]?.kind === "field" ||
           (expr.accessChain === undefined && expr.fieldAccess.length > 0))
       )
@@ -5636,7 +5642,8 @@ export class TypeChecker {
       return undefined;
     }
     // With the feature off the analyzer's refusal is the one error at the selector.
-    if (!this.features.has("call_result_access")) return undefined;
+    if (!hasFeature(this.features, FEATURES.call_result_access))
+      return undefined;
     if (callType === undefined || !this.ast) return undefined;
     let currentType: IECType | undefined = callType;
     let currentTypeName: string | undefined =
@@ -11528,7 +11535,7 @@ export class TypeChecker {
     expr.integerAsLreal = true;
     if (nameUpper === "TRUNC") {
       return ELEMENTARY_TYPES[
-        this.features.has("trunc_dint") ? "DINT" : "LINT"
+        hasFeature(this.features, FEATURES.trunc_dint) ? "DINT" : "LINT"
       ];
     }
     return ELEMENTARY_TYPES["LREAL"];
@@ -13043,7 +13050,10 @@ export class TypeChecker {
     scope: Scope,
   ): MethodDeclaration | undefined {
     const parts = name.split(".");
-    if (parts.length !== 2 || !this.features.has("program_methods")) {
+    if (
+      parts.length !== 2 ||
+      !hasFeature(this.features, FEATURES.program_methods)
+    ) {
       return undefined;
     }
     const sym = scope.lookup(parts[0]!);
@@ -13362,7 +13372,10 @@ export class TypeChecker {
     scope: Scope,
   ): IECType | undefined {
     const op = vendorOperatorNamed(nameUpper);
-    if (op === undefined || !this.features.has(vendorOperatorFeature(op))) {
+    if (
+      op === undefined ||
+      !hasFeature(this.features, vendorOperatorFeature(op))
+    ) {
       return undefined;
     }
     const shadow = scope.lookup(nameUpper);
@@ -13757,11 +13770,14 @@ export class TypeChecker {
    */
   private checkGlobalInitialCycles(ast: CompilationUnit): void {
     // File-level and CONFIGURATION globals are created as one graph
-    const all = orderAllGlobals(ast, this.features.has("fb_init"));
+    const all = orderAllGlobals(
+      ast,
+      hasFeature(this.features, FEATURES.fb_init),
+    );
     this.reportGlobalInitialCycles(all);
     this.refuseUnorderedGlobalCalls(all);
     const later: Array<{ message: string; span: SourceSpan }> = [];
-    if (this.features.has("fb_init")) {
+    if (hasFeature(this.features, FEATURES.fb_init)) {
       this.refuseReadsBeforeFbInit(ast, all, later);
     }
     if (this.strict || this.inOutErrors) {
@@ -13790,7 +13806,8 @@ export class TypeChecker {
         this.addError(message, span.startLine, span.startCol, span.file);
       }
     }
-    if (this.features.has("fb_init")) this.warnStaleFbInitReads(ast, all);
+    if (hasFeature(this.features, FEATURES.fb_init))
+      this.warnStaleFbInitReads(ast, all);
     // After the FB_init refusals, which these do not repeat
     this.warnUnboundReferenceReads(ast, all);
     this.warnUnboundInstanceReferenceReads(ast);
@@ -14117,12 +14134,15 @@ export class TypeChecker {
     const bare = unparenthesized(value);
     if (
       elementary &&
-      !this.features.has("pointer_to") &&
+      !hasFeature(this.features, FEATURES.pointer_to) &&
       this.currentFBName !== undefined &&
       isBareThis(bare)
     ) {
       this.addError(
-        `THIS is the instance of FUNCTION_BLOCK '${this.currentFBName}', which ${type.name} cannot hold; its address needs the feature pointer_to`,
+        featureRefusalMessage(
+          FEATURES.pointer_to,
+          `THIS is the instance of FUNCTION_BLOCK '${this.currentFBName}', which ${type.name} cannot hold; its address`,
+        ),
         bare.sourceSpan.startLine,
         bare.sourceSpan.startCol,
         bare.sourceSpan.file,
@@ -14138,7 +14158,8 @@ export class TypeChecker {
    * (`THIS <> 0`, `THIS = p`, `EQ(THIS, p)`), which then compares as an address.
    */
   private thisOperandAsAddress(value: Expression): void {
-    if (!this.features.has("pointer_to") || !isBareThis(value)) return;
+    if (!hasFeature(this.features, FEATURES.pointer_to) || !isBareThis(value))
+      return;
     const span = value.sourceSpan;
     const original = { ...value } as Expression;
     const node = value as unknown as Record<string, unknown>;
@@ -14262,7 +14283,10 @@ export class TypeChecker {
       message = `'${text(operand)}' is an ARRAY, which ${functionName ?? operator} cannot compare; compare its elements`;
     } else {
       message = `'${text(operand)}' is an instance of FUNCTION_BLOCK '${kind.fb}', which ${functionName ?? operator} cannot compare`;
-      if (this.features.has("pointer_to") && operands.length === 2) {
+      if (
+        hasFeature(this.features, FEATURES.pointer_to) &&
+        operands.length === 2
+      ) {
         const [l, r] = operands.map((o, i) => {
           const k = kinds[i];
           return k !== undefined && !("array" in k)
@@ -14885,7 +14909,7 @@ export class TypeChecker {
         // Created after the FB_init work (it reads what an FB_init stores)
         if (
           this.unboundViaFbInit &&
-          this.features.has("fb_init") &&
+          hasFeature(this.features, FEATURES.fb_init) &&
           all.programUsers.has(item.name.toUpperCase())
         ) {
           return false;
@@ -15135,7 +15159,7 @@ export class TypeChecker {
    * binds it before `created`, or only an FB_init does, which runs after.
    */
   private unboundReason(created: string): string {
-    return this.unboundViaFbInit && this.features.has("fb_init")
+    return this.unboundViaFbInit && hasFeature(this.features, FEATURES.fb_init)
       ? `which only an FB_init binds, and FB_init runs after ${created}`
       : `which nothing binds before ${created}`;
   }
@@ -16586,7 +16610,7 @@ export class TypeChecker {
    * An FB's or PROGRAM's builds and is read as a member, so it is left alone.
    */
   private warnReferenceOutputs(ast: CompilationUnit): void {
-    if (!this.features.has("reference_to")) return;
+    if (!hasFeature(this.features, FEATURES.reference_to)) return;
     const pous: Array<{ name: string; varBlocks: readonly VarBlock[] }> = [
       ...ast.functions,
       ...ast.functionBlocks.flatMap((fb) =>
@@ -17105,7 +17129,10 @@ export class TypeChecker {
     // A user FUNCTION named ADR is called, not the operator.
     if (source.op === "ADR" && this.userAddressFunction()) return false;
     const fit = this.addressFitOf(typeName);
-    if (source.op === "ADR" && !this.features.has("pointer_to")) {
+    if (
+      source.op === "ADR" &&
+      !hasFeature(this.features, FEATURES.pointer_to)
+    ) {
       return fit !== undefined;
     }
     const span = source.node.sourceSpan;
@@ -17430,7 +17457,8 @@ export class TypeChecker {
       return false;
     }
     if (this.userAddressFunction()) return false;
-    if (source?.op === "ADR" && !this.features.has("pointer_to")) return true;
+    if (source?.op === "ADR" && !hasFeature(this.features, FEATURES.pointer_to))
+      return true;
     if (source !== undefined && source.operand?.kind !== "VariableExpression") {
       return true;
     }
@@ -18055,7 +18083,7 @@ export class TypeChecker {
    * other init argument rules are the analyzer's (fb-init.ts).
    */
   private checkFbInitArguments(decl: VarDeclaration, scope: Scope): void {
-    if (!this.features.has("fb_init") || !this.ast) return;
+    if (!hasFeature(this.features, FEATURES.fb_init) || !this.ast) return;
     const plan = this.libraryFbInitPlan();
     const stored = plan.storedInstance(decl.type);
     const inits = stored ? fbInitChain(plan.chainFbs, stored.name) : [];
@@ -20592,7 +20620,8 @@ export class TypeChecker {
         (expr.accessChain ?? []).length === 0
       ) {
         if (expr.subscripts.length > 0) return undefined;
-        return expr.isDereference || !this.features.has("pointer_to")
+        return expr.isDereference ||
+          !hasFeature(this.features, FEATURES.pointer_to)
           ? self
           : undefined;
       }
@@ -22136,13 +22165,13 @@ export class TypeChecker {
    * (marked for codegen), else refused naming the feature.
    */
   private checkInterfaceZero(target: string, value: LiteralExpression): void {
-    if (this.features.has("interface_zero")) {
+    if (hasFeature(this.features, FEATURES.interface_zero)) {
       value.asNull = true;
       return;
     }
     this.addError(
       this.featureMessage(
-        "interface_zero",
+        FEATURES.interface_zero,
         `Assigning 0 to interface ${target}`,
       ),
       value.sourceSpan.startLine,
@@ -22323,7 +22352,7 @@ export class TypeChecker {
     right: IECType | undefined,
     scope: Scope,
   ): void {
-    if (this.features.has("struct_compare")) return;
+    if (hasFeature(this.features, FEATURES.struct_compare)) return;
     if (expr.operator !== "=" && expr.operator !== "<>") return;
     // A POINTER TO or REF_TO itself compares the reference, not the STRUCT.
     if (
@@ -22349,7 +22378,7 @@ export class TypeChecker {
       ) ?? false;
     this.addError(
       this.featureMessage(
-        "struct_compare",
+        FEATURES.struct_compare,
         `${expr.operator} of two ${isUnion ? "UNION" : "STRUCT"} values`,
       ),
       expr.sourceSpan.startLine,
@@ -23817,7 +23846,7 @@ export class TypeChecker {
     if (e.kind !== "VariableExpression") return undefined;
     if (this.hidesGlobalAsOwnProperty(e)) return undefined;
     if (
-      !this.features.has("program_methods") &&
+      !hasFeature(this.features, FEATURES.program_methods) &&
       scope.lookup(e.name)?.kind === "program"
     ) {
       return undefined;
@@ -25005,7 +25034,9 @@ export class TypeChecker {
     const spellingDiffers =
       canonicalElementaryName(want) !== canonicalElementaryName(have);
     const isString = wantBase === "STRING" || wantBase === "WSTRING";
-    const defaultLength = this.features.has("string_default_80") ? 80 : 254;
+    const defaultLength = hasFeature(this.features, FEATURES.string_default_80)
+      ? 80
+      : 254;
     const length = (n: number | string | undefined): string =>
       String(n ?? defaultLength);
     const lengthDiffers =
@@ -26362,7 +26393,9 @@ export class TypeChecker {
       const length =
         base.length ??
         maxLength ??
-        (this.features.has("string_default_80") ? undefined : 254);
+        (hasFeature(this.features, FEATURES.string_default_80)
+          ? undefined
+          : 254);
       return typeof length === "number" ? `${upper}(${length})` : undefined;
     }
     return upper;
@@ -26956,7 +26989,9 @@ export class TypeChecker {
       const span = arg.value.sourceSpan;
       this.addError(
         `'${text}' is an instance of FUNCTION_BLOCK '${kind.fb}', which the ${type.name} input '${input.name}' cannot take` +
-          (wide && this.features.has("pointer_to") && !text.includes("[")
+          (wide &&
+          hasFeature(this.features, FEATURES.pointer_to) &&
+          !text.includes("[")
             ? `; pass its address: ADR(${text})`
             : ""),
         span.startLine,
@@ -28608,7 +28643,8 @@ export class TypeChecker {
       (expr.accessChain ?? []).length === 0
     ) {
       if (expr.subscripts.length > 0) return undefined;
-      return expr.isDereference || !this.features.has("pointer_to")
+      return expr.isDereference ||
+        !hasFeature(this.features, FEATURES.pointer_to)
         ? { chain: [], base: fb }
         : { chain: ["pointer_to"], base: fb };
     }
@@ -28644,7 +28680,8 @@ export class TypeChecker {
       (expr.accessChain ?? []).length === 0
     ) {
       if (expr.subscripts.length > 0) return undefined;
-      return expr.isDereference || !this.features.has("pointer_to")
+      return expr.isDereference ||
+        !hasFeature(this.features, FEATURES.pointer_to)
         ? { chain: [], base }
         : { chain: ["pointer_to"], base };
     }
@@ -28664,7 +28701,7 @@ export class TypeChecker {
     const e = unparenthesized(value);
     const operand = e.kind === "RefExpression" ? unparenthesized(e.operand) : e;
     return isBareThis(operand) &&
-      this.features.has("pointer_to") &&
+      hasFeature(this.features, FEATURES.pointer_to) &&
       this.currentFBName !== undefined
       ? `; THIS is a pointer to the instance, use ${form}`
       : "";
@@ -30720,7 +30757,7 @@ export class TypeChecker {
       (inner.kind === "VariableExpression" &&
         this.declaredReferenceShape(inner, scope)?.chain[0] === "ref_to");
     const pointer =
-      this.features.has("pointer_to") &&
+      hasFeature(this.features, FEATURES.pointer_to) &&
       !(isAddressOf(inner) && this.findUserFunction("ADR") !== undefined) &&
       this.isAddressValue(index, scope);
     if (refTo || pointer) {
@@ -31543,7 +31580,9 @@ export class TypeChecker {
       // None written is 254; string_default_80 writes its 80 before this
       const length =
         type.maxLength ??
-        (this.features.has("string_default_80") ? undefined : 254);
+        (hasFeature(this.features, FEATURES.string_default_80)
+          ? undefined
+          : 254);
       return typeof length === "number" ? `${upper}(${length})` : undefined;
     }
     const def = this.ast?.types.find(
@@ -32430,7 +32469,7 @@ export class TypeChecker {
     unterminated?: UnterminatedEnd;
   }): void {
     if (!this.strict || !stmt.unterminated) return;
-    if (this.features.has("end_semicolon_optional")) return;
+    if (hasFeature(this.features, FEATURES.end_semicolon_optional)) return;
     this.addStrictErrorAt(
       `Missing ';' after ${stmt.unterminated.keyword}`,
       stmt.unterminated.sourceSpan,
@@ -33750,7 +33789,7 @@ export class TypeChecker {
       if (sym?.kind === "variable") typeName = sym.declaration?.type?.name;
       else if (
         sym?.kind === "program" &&
-        this.features.has("program_methods")
+        hasFeature(this.features, FEATURES.program_methods)
       ) {
         typeName = sym.name;
       }
@@ -33870,7 +33909,10 @@ export class TypeChecker {
       return this.methodInputsOf(this.currentFBName, parts[1]!);
     }
     const sym = scope.lookup(parts[0]!);
-    if (sym?.kind === "program" && this.features.has("program_methods")) {
+    if (
+      sym?.kind === "program" &&
+      hasFeature(this.features, FEATURES.program_methods)
+    ) {
       return this.methodInputsOf(sym.name, parts[1]!);
     }
     if (sym?.kind !== "variable") return undefined;
@@ -33904,7 +33946,10 @@ export class TypeChecker {
       );
     }
     const sym = scope.lookup(parts[0]!);
-    if (sym?.kind === "program" && this.features.has("program_methods")) {
+    if (
+      sym?.kind === "program" &&
+      hasFeature(this.features, FEATURES.program_methods)
+    ) {
       return this.methodInputsOf(sym.name, method);
     }
     if (sym?.kind !== "variable") return undefined;
@@ -33931,7 +33976,7 @@ export class TypeChecker {
       if (sym?.kind === "variable") typeName = sym.declaration?.type?.name;
       else if (
         sym?.kind === "program" &&
-        this.features.has("program_methods")
+        hasFeature(this.features, FEATURES.program_methods)
       ) {
         typeName = sym.name;
       }
@@ -34009,7 +34054,10 @@ export class TypeChecker {
       if (sym?.kind === "variable") {
         return (sym.declaration as VarDeclaration | undefined)?.type?.name;
       }
-      if (sym?.kind === "program" && this.features.has("program_methods")) {
+      if (
+        sym?.kind === "program" &&
+        hasFeature(this.features, FEATURES.program_methods)
+      ) {
         return sym.name;
       }
     }
@@ -34042,7 +34090,10 @@ export class TypeChecker {
     }
     if (head === "THIS" || head === "SUPER") return undefined;
     const sym = scope.lookup(parts[0]!);
-    if (sym?.kind === "program" && this.features.has("program_methods")) {
+    if (
+      sym?.kind === "program" &&
+      hasFeature(this.features, FEATURES.program_methods)
+    ) {
       return this.methodCallArgumentsOf(sym.name, method);
     }
     if (sym?.kind !== "variable") return undefined;

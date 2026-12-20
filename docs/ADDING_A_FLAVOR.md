@@ -1,9 +1,9 @@
 # Adding a Flavour (Coding Agent Guide)
 
 This guide is for coding agents adding a vendor dialect, a feature, or a
-keyword. The target architecture is described in
-[FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md). Until that refactor lands,
-use the "Current mapping" section at the bottom to find the equivalent places.
+keyword. The registry architecture is described in
+[FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md); phases 1–6 are in place.
+Use the "Mapping" section at the bottom to find the relevant modules.
 
 ## Definition of a flavour
 
@@ -34,31 +34,41 @@ analysis or codegen.
    ```ts
    vendor_foo: {
      summary: "VENDOR_FOO statement/type",
+     docs: "`VENDOR_FOO` statement/type (optional markdown for the docs table)",
      constructs: ["VENDOR_FOO"],
    },
    ```
 
-   `FeatureDef` currently accepts `summary` (user-facing) and `constructs`
-   (spelling(s) used in gate messages). Planned registry additions:
-   - phase 3: token/keyword metadata, including whether the word may be used
-     as a contextual identifier;
-   - phase 4–5: required/conflicting features and typed semantic keys when the
-     feature changes behaviour rather than syntax.
+   `FeatureDef` accepts `summary` (one-line user-facing summary), `docs`
+   (optional markdown description for the generated docs table, defaults to
+   `summary`) and `constructs` (canonical construct spelling metadata validated
+   with the registry; gate call sites pass the actual construct spelling).
 
-   Do not add those fields until `FeatureDef` defines them; the registry
-   rejects excess properties.
+   Then decide whether the feature belongs to the default set: if TwinCAT/
+   CODESYS projects need it with no dialect flag, add its id to
+   `DEFAULT_PROFILE_FEATURE_IDS` in `src/dialect/profiles.ts` (and to the
+   external TwinCAT/CODESYS add-on profiles that extend `iec-3`). Record the
+   decision in `HANDOFF.md`.
 
 3. **Register keyword/token metadata.**
-   Add the token definition/pattern and order to the keyword table (currently
-   `src/frontend/lexer.ts`). If the keyword is also a legal identifier, mark it
-   contextual and update the parser's contextual-name sets (currently
-   `NAME_TOKENS`, `CONTEXTUAL_KEYWORDS`, `identifierOrKeyword`, and
-   `isIdentifierToken` in `src/frontend/parser.ts`).
+   Add the token definition/pattern and order to `KEYWORD_SPECS` in
+   `src/dialect/keywords.ts`. `src/frontend/lexer.ts` builds the tokens and
+   derived sets from it, and `src/frontend/parser.ts` derives contextual names,
+   `identifierOrKeyword` alternatives, operator sets and identifier categories
+   from the same metadata. If the keyword is a legal identifier, mark it
+   `contextual: true` and (when its CATEGORIES should include `Identifier`) set
+   `identifierCategory: true`. To gate using it as an ordinary name, set
+   `nameFeature` to the feature id; the analyzer derives the refused names from
+   that metadata. Do not edit lexer/parser name lists by hand.
 
 4. **Implement the parser shape and semantic gate.**
    - Parse the syntax as a superset where possible.
-   - Gate acceptance with the feature id in `src/semantic/analyzer.ts` (or
-     type checker for type-level rules).
+   - Gate acceptance with the feature descriptor (`FEATURES.<id>`): a simple
+     syntax gate is one entry in `SYNTAX_FEATURE_CHECKS`
+     (`src/semantic/syntax-feature-checks.ts`), or `requireFeature` in
+     `src/semantic/analyzer.ts` for declaration-level rules; the type checker
+     uses the same gate helper for type-level rules. Do not pass raw feature
+     id strings at call sites.
    - Do not hard-code the feature in codegen; codegen receives AST that already
      passed the gate. If codegen must differ, add a typed semantic option.
 
@@ -78,10 +88,15 @@ analysis or codegen.
 
    Only `iec-3` and the default feature set are built into `src/dialect/profiles.ts`;
    TwinCAT, CODESYS and future Siemens SCL profiles stay external add-ons. New
-   vendor-only syntax must not silently enter `iec-3`.
+   vendor-only syntax must not silently enter `iec-3`. When a new S21/default
+   syntax feature id is added, list it in the external TwinCAT/CODESYS profiles
+   too (they extend `iec-3`, so the default set does not flow into them).
 
 6. **Update documentation.**
-   - Regenerate/check the feature table in `docs/DIALECTS.md`.
+   - Regenerate/check the feature table in `docs/DIALECTS.md`:
+     `npm run build && npm run docs:dialect`, then `npm run docs:dialect:check`.
+     The table comes from `FEATURES` (`docs` or `summary`) and
+     `DEFAULT_PROFILE`; add the refusal row to the Refusals table too.
    - Update `docs/IEC_COMPLIANCE.md` only for behaviour that is implemented.
    - Add any local vendor reference paths to the plan, not to committed source
      dumps. Do not commit proprietary vendor documents or project sources.
@@ -100,6 +115,7 @@ analysis or codegen.
 8. **Run the checks.**
    ```bash
    npm run build
+   npm run docs:dialect:check
    npm run lint
    npm run format:check
    npm run typecheck
@@ -132,8 +148,11 @@ or feature:
   property, method, parameter, CASE label and named argument through the shared
   metadata path;
 - keep CLI profiles, docs tables, validation and tests driven by the registry;
-- add/extend the dummy-feature extensibility test so a contributor can see the
-  contract in action.
+- keep the extensibility checks in `tests/semantic/feature-profile-matrix.test.ts`,
+  `tests/semantic/keyword-metadata.test.ts`, `tests/semantic/feature-gates.test.ts`
+  and `tests/semantic/feature-registry.test.ts` passing. Runtime registration is
+  intentionally unsupported (`FEATURES` is frozen and tokens are built at module
+  load), so these checks exercise the real metadata/gates instead.
 
 If adding a new feature forces edits to unrelated consumer lists, stop and
 move that knowledge into the descriptor or its registered handler instead.
@@ -152,16 +171,18 @@ move that knowledge into the descriptor or its registered handler instead.
 - `--dialect iec-3` stays empty-feature unless a feature is in its declared
   profile.
 
-## Current mapping (before the registry refactor)
+## Mapping
 
-Until [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) is implemented:
+See [FEATURE_REGISTRY_PLAN.md](FEATURE_REGISTRY_PLAN.md) for the architecture.
 
 | Concern                                        | Current file(s)                                                                       |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------- |
-| Feature ids, descriptors, defaults, validation | `src/dialect/*.ts` (re-exported by `src/dialect.ts`)                                  |
+| Feature ids, descriptors, docs, defaults       | `src/dialect/{features,profiles,types}.ts` (re-exported by `src/dialect.ts`)           |
+| Validation and resolution                      | `src/dialect/resolve.ts`; generated docs table via `scripts/generate-dialect-docs.mjs` |
+| Typed gates and refusal messages               | `src/dialect/gates.ts`, `src/semantic/syntax-feature-checks.ts`                       |
+| Keyword metadata / token definitions            | `src/dialect/keywords.ts`, consumed by `src/frontend/lexer.ts`                        |
+| Contextual identifier lists/lookahead          | derived in `src/frontend/parser.ts` from keyword metadata                             |
 | External profile loading                       | `src/node/dialect-io.ts`                                                              |
-| Tokens/keywords                                | `src/frontend/lexer.ts`                                                               |
-| Contextual identifier lists/lookahead          | `src/frontend/parser.ts`                                                              |
 | AST shapes and builder                         | `src/frontend/ast.ts`, `src/frontend/ast-builder.ts`                                  |
 | Feature gates                                  | `src/semantic/analyzer.ts`, `src/semantic/type-checker.ts`, other `src/semantic/*.ts` |
 | Codegen                                        | `src/backend/codegen.ts`, `src/backend/type-codegen.ts`                               |

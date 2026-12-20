@@ -24,7 +24,10 @@ import { tokenizeTest } from "../frontend/lexer.js";
 import { literalUnderscoreErrors } from "../semantic/iec3-rules.js";
 import {
   DialectError,
+  FEATURES,
   IEC_PROFILE,
+  featureRefusalMessage,
+  hasFeature,
   profilesWithFeature,
   resolveDialect,
   type ResolvedDialect,
@@ -145,10 +148,10 @@ export function parseTestFile(
     );
     errors.push(...conditionalReturnErrors(testFile, dialect, fileName));
     errors.push(...pointerFeatureErrors(testFile, dialect, fileName));
-    if (dialect.features.has("platform_types")) {
+    if (hasFeature(dialect.features, FEATURES.platform_types)) {
       lowerTestPlatformTypes(testFile);
     }
-    if (dialect.features.has("string_default_80")) {
+    if (hasFeature(dialect.features, FEATURES.string_default_80)) {
       lowerDefaultStringLength(testFile, defaultStringLength(dialect.features));
     }
     testFile.dialect = dialect;
@@ -178,9 +181,13 @@ function conditionalReturnErrors(
   dialect: ResolvedDialect,
   fileName: string,
 ): CompileError[] {
-  if (dialect.features.has("conditional_return")) return [];
-  const profiles = profilesWithFeature(dialect, "conditional_return");
-  const hint = profiles.length > 0 ? ` (profiles: ${profiles.join(", ")})` : "";
+  if (hasFeature(dialect.features, FEATURES.conditional_return)) return [];
+  const profiles = profilesWithFeature(dialect, FEATURES.conditional_return);
+  const message = featureRefusalMessage(
+    FEATURES.conditional_return,
+    "RETURN (condition)",
+    profiles,
+  );
   const errors: CompileError[] = [];
   const seen = new Set<object>();
   const visit = (node: unknown): void => {
@@ -189,7 +196,7 @@ function conditionalReturnErrors(
     const stmt = node as Partial<IfStatement>;
     if (stmt.kind === "IfStatement" && stmt.conditionalReturn) {
       errors.push({
-        message: `RETURN (condition) needs the feature conditional_return${hint}`,
+        message,
         line: stmt.conditionalReturn.startLine,
         column: stmt.conditionalReturn.startCol,
         severity: "error",
@@ -211,13 +218,12 @@ function pointerFeatureErrors(
   dialect: ResolvedDialect,
   fileName: string,
 ): CompileError[] {
-  if (dialect.features.has("pointer_to")) return [];
-  const profiles = profilesWithFeature(dialect, "pointer_to");
-  const hint = profiles.length > 0 ? ` (profiles: ${profiles.join(", ")})` : "";
+  if (hasFeature(dialect.features, FEATURES.pointer_to)) return [];
+  const profiles = profilesWithFeature(dialect, FEATURES.pointer_to);
   const errors: CompileError[] = [];
   const refuse = (construct: string, span: SourceSpan): void => {
     errors.push({
-      message: `${construct} needs the feature pointer_to${hint}`,
+      message: featureRefusalMessage(FEATURES.pointer_to, construct, profiles),
       line: span.startLine,
       column: span.startCol,
       severity: "error",
