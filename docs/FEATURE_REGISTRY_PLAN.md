@@ -1,7 +1,6 @@
 # Feature Registry and Flavour Plan
 
-Status: phase 1 implemented on branch `fix/feature-registry-phase-1` (2026-12-20), review/commit
-pending. Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
+Status: phase 1 implemented on branch `fix/feature-registry-phase-1` (2026-12-20), PR #539 open. Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
 (user, 2026-12-20).
 
 ## Goal
