@@ -31,10 +31,11 @@ from the same data.
 - `src/semantic/analyzer.ts` / `type-checker.ts` gate behaviour through typed
   `FEATURES.<id>` descriptors and `hasFeature`/`featureRefusalMessage`; simple
   node gates live in `SYNTAX_FEATURE_CHECKS` (`src/semantic/syntax-feature-checks.ts`).
-- `docs/DIALECTS.md`'s feature table is generated from the registry by
-  `scripts/generate-dialect-docs.mjs` (`npm run docs:dialect` /
-  `docs:dialect:check`); `tests/semantic/feature-registry.test.ts` checks ids,
-  order, descriptions and default-set markers.
+- `docs/DIALECTS.md`'s feature table and `docs/DIALECT_FEATURES.md` are
+  generated from the registry by `scripts/generate-dialect-docs.mjs`
+  (`npm run docs:dialect` / `docs:dialect:check`);
+  `tests/semantic/feature-registry.test.ts` checks ids, order, descriptions,
+  constructs and default-set markers.
 - TwinCAT/CODESYS-style features (`REFERENCE TO`, `REF=`, the S21 syntax ids)
   are enabled by `DEFAULT_FEATURES`; `--dialect iec-3` starts from an empty
   feature set. Vendor profiles remain external add-ons.
@@ -277,8 +278,8 @@ ad-hoc mechanism:
    extend `iec-3`, so they list the default-set ids their projects need.
 6. **Generated tests/docs (implemented 2026-12-20):** feature/profile matrix
    test (`tests/semantic/feature-profile-matrix.test.ts`), generated and
-   validated `docs/DIALECTS.md` feature table (`scripts/generate-dialect-docs.mjs`),
-   and keyword-metadata gating tests.
+   validated `docs/DIALECTS.md` feature table plus `docs/DIALECT_FEATURES.md`
+   (`scripts/generate-dialect-docs.mjs`), and keyword-metadata gating tests.
 
 ## Local reference documents
 
@@ -290,7 +291,7 @@ These are local working references, not committed source material:
 - `/root/lemvane-archive/backup-20261106-1340/siemens-dl/scl.txt`
 - `/root/lemvane-archive/backup-20261106-1340/siemens-dl/iec.txt`
 - `/root/lemvane-inbox/AI-Native Industrial Automation Architecture Specification.md`
-- Existing repo docs: `docs/DIALECTS.md`, `docs/IEC_COMPLIANCE.md`
+- Existing repo docs: `docs/DIALECTS.md`, `docs/DIALECT_FEATURES.md`, `docs/IEC_COMPLIANCE.md`
 
 ## Acceptance criteria
 

@@ -2,7 +2,7 @@
 
 ## Installation
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/Autonomy-Logic/STruCpp/releases):
+Download the latest release for your platform from [GitHub Releases](https://github.com/AbuShaqra/STruCpp/releases):
 
 | Platform            | Archive                      |
 | ------------------- | ---------------------------- |
@@ -33,8 +33,11 @@ strucpp/
     repl/                  # REPL line editor sources (for --build)
     test/                  # Test harness sources (for --test)
   libs/
-    iec-standard-fb.stlib  # IEC 61131-3 standard function blocks
-    oscat-basic.stlib      # OSCAT Basic library
+    iec-standard-fb.stlib          # IEC 61131-3 standard function blocks
+    additional-function-blocks.stlib # IEC 61131-3 Annex E FB library
+    iec-std-functions.stlib        # Standard function metadata library
+    oscat-basic.stlib              # OSCAT Basic library
+    plcopen-softmotion.stlib       # PLCopen SoftMotion / CODESYS SM3 compatibility library
 ```
 
 ## Prerequisites

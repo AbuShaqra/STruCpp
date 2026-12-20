@@ -139,7 +139,7 @@ Programs without an explicit interval default to 20ms.
 | BYTE, WORD, DWORD, LWORD | Hex (`16#NN`) | Hex (`16#NN` or `0xNN`) or decimal |
 | TIME | Formatted duration | Milliseconds as integer |
 | LTIME | Formatted duration | Nanoseconds as integer |
-| STRING | Text (max 254 chars), shown as UTF-8 | UTF-8 text; a character Windows-1252 lacks makes the input invalid |
+| STRING | Text up to the declared length (default 254; 80 under `string_default_80`), shown as UTF-8 | UTF-8 text; a character Windows-1252 lacks makes the input invalid |
 
 ## Interactive Features
 
