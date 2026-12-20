@@ -61,7 +61,34 @@ strucpp counter.st --test test_counter.st
 `name`, declaration `line`, `status` (`passed`, `failed` or `faulted`), and every failure's line, assertion kind
 and message (operands spelled as written in the test file; a run-time fault names its site, `TEST`, `SETUP`,
 `TEARDOWN` or the POU, whose line is then in that POU's file); `diagnostics` is always present; `--list-tests --json` lists the tests without
-g++ or execution. The schema is in [R18-R19-PLAN.md](R18-R19-PLAN.md).
+g++ or execution.
+
+The report is one JSON object (`version: 2`):
+
+```json
+{
+  "version": 2,
+  "files": [{
+    "path": "Tests/Counter.test.st",
+    "tests": [{
+      "name": "counts each call",
+      "line": 6,
+      "status": "passed | failed | faulted",
+      "durationMs": 0,
+      "failures": [{ "line": 9, "message": "c.Count expected 2, got 1", "assertion": "ASSERT_EQ" }]
+    }]
+  }],
+  "diagnostics": [{ "file": "src.st", "line": 3, "column": 5, "severity": "error", "message": "..." }],
+  "summary": { "files": 1, "tests": 2, "passed": 1, "failed": 1, "skipped": 0, "faulted": 0 }
+}
+```
+
+`assertion` is the check's kind: `ASSERT_EQ`, `ASSERT_TRUE`, … as written, `ASSERT_TRUE` for a STRUCT
+`ASSERT_EQ`/`ASSERT_NEQ` and for `MOCK_VERIFY_CALLED`, `ASSERT_EQ` for `MOCK_VERIFY_CALL_COUNT`, and `EXCEPTION`
+for a run-time fault. `durationMs` is `0` (not measured); `skipped` is counted but no test is skipped today.
+Exit codes are `0` when all pass, `1` when a test fails or faults, and `2` on a compile/usage/link failure
+(then `files` is empty and `diagnostics` says why). For `--list-tests --json`, tests hold only `name` and
+`line`, `diagnostics` is empty when the files check, and `summary` has only `files` and `tests`.
 
 A TEST/SETUP/TEARDOWN body may read and write the internal storage of a POU compiled from the same sources — the
 `VAR`/`VAR_TEMP` members and the non-public `VAR` sections (`c._count := 5`, `ASSERT_EQ(c._count, 5)`) — as the
