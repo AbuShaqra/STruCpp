@@ -1,7 +1,6 @@
 # Feature Registry and Flavour Plan
 
-Status: phase 1 merged in PR #539 (`60dc2a6e`); phases 2–6 implemented on branch `fix/feature-registry-phase-2-6`
-(2026-12-20). Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
+Status: phase 1 merged in PR #539 (`60dc2a6e`); phases 2–6 merged in PR #540 (2026-12-20). Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
 (user, 2026-12-20).
 
 ## Goal
