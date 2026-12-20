@@ -43,6 +43,7 @@ import { withYieldedFunctions } from "../library/yield-library.js";
 import {
   libraryStNamespace,
   sourceDeclaredNames,
+  type SiblingLibraryNamespace,
 } from "./library-namespaces.js";
 import type { NameLocator } from "./iec3-rules.js";
 
@@ -72,6 +73,8 @@ export interface AmbiguousNameOptions {
   namespaces: boolean;
   /** A library is being compiled: `NS.X` past the first library's is refused there. */
   libraryCompile?: boolean;
+  /** Sibling libraries of a multi-library group compile: their qualifiers are known. */
+  siblings?: readonly SiblingLibraryNamespace[];
 }
 
 /**
@@ -177,6 +180,8 @@ class UseCollector {
     private readonly declared: ReadonlySet<string>,
     /** Finds a name inside a span that starts elsewhere (`ARRAY[..] OF X`, `EXTENDS X`). */
     private readonly locate?: NameLocator,
+    /** Upper-cased sibling library namespaces of a group compile. */
+    private readonly siblingNamespaces: ReadonlySet<string> = new Set(),
   ) {}
 
   /** Record `written` used bare at `span` in `scope`, `locals` hiding it. */
@@ -211,8 +216,10 @@ class UseCollector {
   /** `first.next` is a library namespace qualifying `next`. */
   private qualifies(first: string, next: string | undefined): boolean {
     if (next === undefined) return false;
+    const upper = first.toUpperCase();
     return (
-      this.namespaces.get(first.toUpperCase())?.has(next.toUpperCase()) === true
+      this.siblingNamespaces.has(upper) ||
+      this.namespaces.get(upper)?.has(next.toUpperCase()) === true
     );
   }
 
@@ -458,11 +465,21 @@ export function ambiguousBareNameWarnings(
   if (archives.length < 2) return [];
   const ambiguous = ambiguousLibraryNames(archives, options);
   if (ambiguous.size === 0) return [];
+  const namespaces = namespaceNames(archives);
+  const siblingNamespaces = new Set<string>();
+  for (const sibling of options.siblings ?? []) {
+    const ns = sibling.stNamespace.toUpperCase();
+    siblingNamespaces.add(ns);
+    const names = namespaces.get(ns) ?? new Set<string>();
+    for (const name of sibling.names) names.add(name);
+    namespaces.set(ns, names);
+  }
   const c = new UseCollector(
     ambiguous,
-    namespaceNames(archives),
+    namespaces,
     declaredNames(ast),
     locate,
+    siblingNamespaces,
   );
   /** A PROGRAM's or block's bodies, each with its own variables beside the members. */
   const walkPou = (

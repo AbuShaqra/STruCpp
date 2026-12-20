@@ -65,6 +65,8 @@ interface Walk {
   declared: Set<string>;
   /** Upper-case name of the library being compiled; it qualifies the names it hoists. */
   owner: string;
+  /** Multi-library group compile: explicit owner of the file a hoisted declaration came from. */
+  ownerOfFile?: (file: string | undefined) => string | undefined;
   errors: CompileError[];
   iec3: boolean;
   featureEnabled: boolean;
@@ -191,16 +193,18 @@ function hoist(
     dimensions: definition.dimensions,
     elementType: definition.elementType,
   }).toUpperCase()}`;
-  const known = walk.byKey.get(key);
+  const hoistOwner = walk.ownerOfFile?.(span.file) ?? walk.owner;
+  const ownerKey = `${hoistOwner.toUpperCase()}\u0000${key}`;
+  const known = walk.byKey.get(ownerKey);
   if (known !== undefined) {
     spell(known, element.written, definition, walk);
     return known;
   }
-  const owner = walk.owner === "" ? "" : `${walk.owner.toUpperCase()}|`;
+  const owner = hoistOwner === "" ? "" : `${hoistOwner.toUpperCase()}|`;
   const base = `${PREFIX}${hash(owner + key)}`;
   let name = base;
   for (let n = 2; walk.declared.has(name); n++) name = `${base}_${n}`;
-  walk.byKey.set(key, name);
+  walk.byKey.set(ownerKey, name);
   walk.declared.add(name);
   if (literal) walk.literal.add(name);
   spell(name, element.written, definition, walk);
@@ -210,6 +214,7 @@ function hoist(
     name,
     definition,
     inlineElement: element.written,
+    ...(hoistOwner !== "" ? { libraryOwner: hoistOwner } : {}),
     ...(scope !== undefined ? { inlineScope: scope } : {}),
   });
   return name;
@@ -422,12 +427,15 @@ export function lowerInlineArrayElements(
   /** The library being compiled, if one is. */
   owner = "",
   featureEnabled = true,
+  /** Multi-library group compile: explicit owner of a source file. */
+  ownerOfFile?: (file: string | undefined) => string | undefined,
 ): CompileError[] {
   const walk: Walk = {
     hoisted: [],
     byKey: new Map(),
     declared: new Set(unit.types.map((t) => t.name.toUpperCase())),
     owner,
+    ...(ownerOfFile !== undefined ? { ownerOfFile } : {}),
     errors: [],
     iec3,
     featureEnabled,

@@ -625,6 +625,8 @@ export interface LibraryCompileError {
   file?: string;
   line?: number;
   column?: number;
+  /** Owning library of a multi-library group diagnostic. */
+  library?: string;
 }
 
 /**

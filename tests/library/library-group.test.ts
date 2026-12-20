@@ -146,6 +146,17 @@ describe("validateLibraryGroupManifest", () => {
     ).toThrow(/duplicate library name/i);
   });
 
+  it("rejects duplicate stNamespace across libraries case-insensitively", () => {
+    expect(() =>
+      validate({
+        libraries: [
+          { name: "LibA", stNamespace: "SharedNS", files: ["a.st"] },
+          { name: "LibB", stNamespace: "sharedns", files: ["b.st"] },
+        ],
+      }),
+    ).toThrow(/duplicate stNamespace.*LibA|duplicate stNamespace.*"LibA"/);
+  });
+
   it("rejects bad optional metadata values", () => {
     expect(() => validate(oneLibrary({ version: "" }))).toThrow(/"version"/);
     expect(() => validate(oneLibrary({ version: 1 }))).toThrow(/"version"/);
