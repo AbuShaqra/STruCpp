@@ -115,8 +115,8 @@ All commands are available from the Command Palette (**Cmd+Shift+P** / **Ctrl+Sh
 ## Links
 
 - [Autonomy](https://autonomylogic.com) — Industrial automation software
-- [Source Code](https://github.com/Autonomy-Logic/STruCpp)
-- [Report Issues](https://github.com/Autonomy-Logic/STruCpp/issues)
+- [Source Code](https://github.com/AbuShaqra/STruCpp)
+- [Report Issues](https://github.com/AbuShaqra/STruCpp/issues)
 
 ## License
 

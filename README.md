@@ -2,10 +2,10 @@
 
 **IEC 61131-3 Structured Text to C++17 compiler.**
 
-[![CI](https://github.com/Autonomy-Logic/STruCpp/actions/workflows/ci.yml/badge.svg)](https://github.com/Autonomy-Logic/STruCpp/actions/workflows/ci.yml)
+[![CI](https://github.com/AbuShaqra/STruCpp/actions/workflows/ci.yml/badge.svg)](https://github.com/AbuShaqra/STruCpp/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-STruC++ compiles PLC programs written in [Structured Text](https://en.wikipedia.org/wiki/Structured_text) into clean, readable C++17. It ships with a built-in unit testing framework, an interactive REPL for program debugging, and a reusable library system.
+STruC++ compiles PLC programs written in [Structured Text](https://en.wikipedia.org/wiki/Structured_text) into clean, readable C++17. It ships with a built-in unit testing framework, an interactive REPL for program debugging, dialect profiles for IEC 61131-3 and TwinCAT/CODESYS compatibility, and a reusable library system.
 
 > The name **STruC++** comes from **ST** (Structured Text) + **stru** (Latin root meaning "to build") + **C++** (the target language).
 
@@ -25,7 +25,7 @@ STruC++ compiles PLC programs written in [Structured Text](https://en.wikipedia.
 
 ## Quick Start
 
-Download the latest release for your platform from [GitHub Releases](https://github.com/Autonomy-Logic/STruCpp/releases), extract it, and add it to your PATH:
+Download the latest release for your platform from [GitHub Releases](https://github.com/AbuShaqra/STruCpp/releases), extract it, and add it to your PATH:
 
 ```bash
 tar -xzf strucpp-linux-x64.tar.gz    # or unzip on macOS/Windows
@@ -185,21 +185,25 @@ void Counter::operator()() {
 
 ## Language Support
 
-STruC++ implements a broad subset of IEC 61131-3 Edition 3 plus common CODESYS extensions:
+STruC++ implements IEC 61131-3 Edition 3 plus TwinCAT/CODESYS-compatible extensions selected through
+[dialect profiles](docs/DIALECTS.md). With no dialect flag the default compatibility set is active;
+`--dialect iec-3` enables none of the vendor features.
 
-| Category               | Features                                                                                                                                                                               |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Data types**         | BOOL, BYTE/WORD/DWORD/LWORD, SINT/INT/DINT/LINT, USINT/UINT/UDINT/ULINT, REAL/LREAL, STRING/WSTRING, TIME/DATE/DT/TOD (+ L-variants), arrays (1D/2D/3D/VLA), structs, enums, subranges |
-| **POUs**               | PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE                                                                                                                                           |
-| **Variables**          | VAR, VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT, VAR_EXTERNAL, VAR_GLOBAL, CONSTANT, RETAIN, AT (located)                                                                                       |
-| **Control flow**       | IF/ELSIF/ELSE, CASE, FOR, WHILE, REPEAT, EXIT, RETURN                                                                                                                                  |
-| **OOP**                | Methods, properties (GET/SET), inheritance (EXTENDS), interfaces (IMPLEMENTS), ABSTRACT, FINAL, OVERRIDE, access modifiers                                                             |
-| **Pointers**           | POINTER TO, REF_TO, REFERENCE_TO, ADR, `^` dereference, `__NEW`/`__DELETE`                                                                                                             |
-| **Standard functions** | 80+ functions: math, trig, string, selection, comparison, bitwise, type conversion                                                                                                     |
-| **Standard FBs**       | TON, TOF, TP, CTU, CTD, CTUD, R_TRIG, F_TRIG, SR, RS (compiled ST library)                                                                                                             |
-| **Project model**      | CONFIGURATION, RESOURCE, TASK, program scheduling                                                                                                                                      |
+| Category               | Features                                                                                                                                                                                                                                      |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Data types**         | BOOL, BYTE/WORD/DWORD/LWORD, SINT/INT/DINT/LINT, USINT/UINT/UDINT/ULINT, REAL/LREAL, STRING/WSTRING, CHAR/WCHAR, TIME/DATE/DT/TOD (32-bit) and LTIME/LDATE/LTOD/LDT (64-bit), arrays (1D/2D/3D, arrays of arrays, ARRAY[*]), structs, unions, enums, subranges, BIT members |
+| **POUs**               | PROGRAM, FUNCTION, FUNCTION_BLOCK, INTERFACE, ACTION, methods and properties (GET/SET)                                                                                                                                                        |
+| **Variables**          | VAR, VAR_INPUT, VAR_OUTPUT, VAR_IN_OUT, VAR_EXTERNAL, VAR_GLOBAL, VAR_TEMP, VAR_INST, CONSTANT, RETAIN, AT (located)                                                                                                                         |
+| **Control flow**       | IF/ELSIF/ELSE, CASE, FOR, WHILE, REPEAT, EXIT, CONTINUE, RETURN, statement labels, permissive FOR forms                                                                                                                                       |
+| **OOP**                | Methods, properties, inheritance (EXTENDS), interfaces (IMPLEMENTS), ABSTRACT, FINAL, OVERRIDE, access modifiers, STRUCT EXTENDS, UNION                                                                                                       |
+| **Pointers/references** | POINTER TO, REF_TO, REFERENCE TO, REF=, ADR, `REF`, `^` dereference, `THIS^`/`SUPER`, `__NEW`/`__DELETE`                                                                                                                                     |
+| **Dialects**           | Built-in `iec-3` and default feature set, external JSON profiles (`--dialect`, `--dialect-file`, `--dialect-path`, `--feature`), TwinCAT backup profile in `dialects/twincat3.json`                                                          |
+| **Standard functions** | 96 functions: math, trig, string, selection, comparison, bitwise, type conversion, date/time, and vendor operators                                                                                                                            |
+| **Bundled libraries**  | Standard FBs (TON, TOF, TP, CTU, CTD, CTUD, R_TRIG, F_TRIG, SR, RS), Annex E additional FBs (RTC, INTEGRAL, DERIVATIVE, PID, RAMP, HYSTERESIS), standard functions, OSCAT Basic, PLCopen SoftMotion (AXIS_REF_SM3 + MC_*)                  |
+| **Project model**      | CONFIGURATION, RESOURCE, TASK, program scheduling                                                                                                                                                                                              |
 
-See [IEC Compliance](docs/IEC_COMPLIANCE.md) for the full feature matrix.
+See [IEC Compliance](docs/IEC_COMPLIANCE.md) for the full feature matrix and [Dialect Feature Registry](docs/DIALECT_FEATURES.md)
+for every switchable feature id.
 
 ---
 
@@ -221,20 +225,21 @@ const result = compile(`
 // result.success, result.cppCode, result.headerCode, result.errors
 ```
 
-The compiler has zero native dependencies and runs in any JavaScript environment (Node.js, browsers, Deno, Bun).
+The compiler core has zero native dependencies and runs in Node.js, browsers, Deno and Bun; file and library
+loading uses Node.js APIs and the CLI requires Node.js 22+.
 
 ---
 
 ## Building from Source
 
-Requires Node.js 18+:
+Requires Node.js 22+:
 
 ```bash
-git clone https://github.com/Autonomy-Logic/STruCpp.git
+git clone https://github.com/AbuShaqra/STruCpp.git
 cd STruCpp
 npm ci
-npm run build        # Compile TypeScript to dist/
-npm test             # Run all 1400+ tests
+npm run build        # Compile TypeScript to dist/ and rebuild bundled libraries
+npm test             # Run the full test suite
 ```
 
 Build standalone binaries (no Node.js required to run):
@@ -246,24 +251,29 @@ npm run build:pkg    # Produces binaries for Linux, macOS, Windows
 ### Development
 
 ```bash
-npm run dev             # Watch mode
-npm run test:coverage   # Coverage report (75% branch minimum)
-npm run lint            # ESLint
-npm run typecheck       # Type-check without emit
+npm run dev               # Watch mode
+npm run test:coverage     # Coverage report (75% branch minimum)
+npm run lint              # ESLint
+npm run typecheck         # Type-check without emit
+npm run check:purity      # Keep browser-runnable sources free of Node-only APIs
+npm run docs:dialect:check # Check generated dialect docs against the registry
 ```
 
 ---
 
 ## Documentation
 
-| Document                                 | Description                                               |
-| ---------------------------------------- | --------------------------------------------------------- |
-| [CLI Reference](docs/CLI.md)             | All compiler modes, flags, and options                    |
-| [Testing Guide](docs/TESTING.md)         | Test syntax, assertions, mocking, time advancement        |
-| [REPL Guide](docs/REPL.md)               | Interactive commands and program debugging                |
-| [Architecture](docs/ARCHITECTURE.md)     | Compiler pipeline, module map, design decisions           |
-| [C++ Runtime](docs/RUNTIME.md)           | Runtime library types, IECVar wrapper, standard functions |
-| [IEC Compliance](docs/IEC_COMPLIANCE.md) | Full feature matrix with implementation status            |
+| Document                                                           | Description                                                              |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| [Documentation Index](docs/README.md)                              | All project and contributor documentation                                |
+| [CLI Reference](docs/CLI.md)                                       | All compiler modes, flags, and options                                   |
+| [Testing Guide](docs/TESTING.md)                                   | Test syntax, assertions, mocking, time advancement, JSON report          |
+| [REPL Guide](docs/REPL.md)                                         | Interactive commands and program debugging                               |
+| [Architecture](docs/ARCHITECTURE.md)                               | Compiler pipeline, module map, dialect model, design decisions           |
+| [C++ Runtime](docs/RUNTIME.md)                                     | Runtime library types, IECVar wrapper, standard functions                |
+| [IEC Compliance](docs/IEC_COMPLIANCE.md)                           | Full feature matrix with implementation status                           |
+| [Dialects](docs/DIALECTS.md)                                       | Dialect profiles and the language features they enable                   |
+| [Dialect Feature Registry](docs/DIALECT_FEATURES.md)               | Every switchable feature id a dialect profile can select                 |
 
 ---
 

@@ -1,6 +1,8 @@
 # C++ Runtime Library
 
-The STruC++ runtime is a header-only C++14 library in `src/runtime/include/`. Every compiled ST program includes these headers. The runtime provides IEC 61131-3 type wrappers, a force table for variable forcing, and standard function implementations.
+The STruC++ runtime is a header-only library in `src/runtime/include/`. The headers stay C++14-clean; generated
+code is built as C++17 and every compiled ST program includes these headers. The runtime provides IEC 61131-3
+type wrappers, a force table for variable forcing, run-time fault checks, and standard function implementations.
 
 ## Type Definitions (`iec_types.hpp`)
 
@@ -339,7 +341,11 @@ template<typename T, int L1, int U1, int L2, int U2, int L3, int U3>
 class Array3D;
 ```
 
-IEC arrays use 1-based (or arbitrary-based) indexing. The template parameters encode bounds for compile-time size calculation. Bounds checking is performed at runtime in debug builds.
+IEC arrays use arbitrary-based indexing declared by the ST bounds (for example `ARRAY[1..10]`). The template
+parameters encode bounds for compile-time size calculation. Generated code indexes through the checked helpers
+(`iec_at`, which reports an `ArrayBounds` fault naming the site) rather than unchecked `operator[]`; defining
+`STRUCPP_NO_BOUNDS_CHECK` removes those checks. Arrays of four or more dimensions lower to nested `IEC_ARRAY_1D`
+levels, and arrays of arrays use the same element-type lowering.
 
 ## Run-time faults with a site
 
@@ -445,18 +451,22 @@ POINTER TO local, global or ARRAY OF POINTER TO element), which gives the signed
 them; taking an address from a value
 (`w - ADR(x)`) or adding two addresses is an error.
 
-### REF_TO and REFERENCE_TO (`iec_ptr.hpp`)
+### REF_TO and REFERENCE TO (`iec_pointer.hpp`, `iec_ptr.hpp`)
 
 ```cpp
-template<typename T> class IEC_REF_TO;       // Explicit dereference with ^
+template<typename T> class IEC_REF_TO;        // Explicit dereference with ^
 template<typename T> class IEC_REFERENCE_TO;  // Implicit dereference (CODESYS style)
 ```
 
-`REF_TO` follows the IEC standard (requires explicit dereference). `REFERENCE_TO` follows the CODESYS convention (implicit dereference -- the reference behaves like the referenced variable).
+`REF_TO` follows the IEC standard (requires explicit dereference). `REFERENCE TO` is the TwinCAT/CODESYS vendor
+form (implicit dereference; the reference behaves like the referenced variable) and is controlled by the
+`reference_to` feature. Binding a reference to a variable uses `REF=`, and an unbound `REFERENCE TO` read raises
+the null-reference fault.
 
 ### ADR Function
 
-`ADR(variable)` returns the memory address of a variable as `ULINT`. Implemented in `iec_std_lib.hpp`.
+`ADR(variable)` returns the memory address of a variable as a pointer-sized `__XWORD` value. The address operators
+and their checked code generation live in `iec_pointer.hpp` and `iec_std_lib.hpp`.
 
 ## Memory Management (`iec_memory.hpp`)
 
@@ -530,7 +540,7 @@ The interactive REPL binary uses [isocline](https://github.com/daanx/isocline) (
 | `iec_dt.hpp` | DATE_AND_TIME/LDT type |
 | `iec_located.hpp` | Located variable (AT %IX0.0) support |
 | `iec_pointer.hpp` | POINTER TO type |
-| `iec_ptr.hpp` | REF_TO, REFERENCE_TO, and ADR support |
+| `iec_ptr.hpp` | REF_TO, REFERENCE TO, and ADR support |
 | `iec_retain.hpp` | RETAIN variable tracking |
 | `iec_memory.hpp` | Dynamic allocation (__NEW/__DELETE) |
 | `iec_std_lib.hpp` | Standard function implementations |

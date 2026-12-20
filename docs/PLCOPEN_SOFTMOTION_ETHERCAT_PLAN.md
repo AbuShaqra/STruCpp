@@ -1,9 +1,10 @@
 # PLCopen SoftMotion — CODESYS Compatibility & EtherCAT Auto-Mapping Plan
 
-Status: **design**. The motion *engine* (Stages 1–2) is implemented on branch
-`feat/plcopen-softmotion` (PR #194). This document plans the **CODESYS
-SoftMotion compatibility layer** on top of it, plus the openplc-editor tooling
-that makes an EtherCAT drive usable as an axis.
+Status: **library layer implemented; editor integration planned.** The motion
+engine and CODESYS compatibility layer (`AXIS_REF_SM3`, `MC_*`,
+`SM_Drive_GenericDS402`) are in `libs/sources/plcopen-softmotion` (PR #194 and
+follow-ups). This document records the design and the openplc-editor
+CiA 402/EtherCAT auto-mapping work still to do outside the compiler.
 
 ## Goal
 
