@@ -1,6 +1,8 @@
 # Feature Registry and Flavour Plan
 
-Status: proposed (2026-12-19). Start after the remaining S21 roadmap items are merged.
+Status: phase 1 implemented on branch `fix/feature-registry-phase-1` (2026-12-20), review/commit
+pending. Vendor flavours (TwinCAT, CODESYS, future Siemens SCL) are add-ons, not built-in profiles
+(user, 2026-12-20).
 
 ## Goal
 
@@ -16,13 +18,18 @@ from the same data.
 
 ## Today
 
-- `src/dialect.ts` owns `KNOWN_FEATURES`, `DEFAULT_FEATURES` and `IEC_PROFILE`.
-  External JSON profiles are loaded by `src/node/dialect-io.ts`.
+- `src/dialect/features.ts` is the registry (`FEATURES`, with `KNOWN_FEATURES`
+  derived); `src/dialect/profiles.ts` holds the built-in `IEC_PROFILE` and
+  `DEFAULT_PROFILE` (`DEFAULT_FEATURES` derived); `src/dialect/resolve.ts`
+  validates and resolves profiles; `src/dialect.ts` re-exports them. External
+  JSON profiles are loaded by `src/node/dialect-io.ts`.
 - `src/frontend/lexer.ts` defines all keyword tokens and ordering by hand.
 - `src/frontend/parser.ts` maintains contextual-name lists and lookahead gates.
 - `src/semantic/analyzer.ts` / `type-checker.ts` gate behaviour through
   `requireFeature("...")` and `features.has("...")`.
-- `docs/DIALECTS.md` documents the feature table by hand.
+- `docs/DIALECTS.md` documents the feature table by hand; its ids, order and
+  default-set markers are checked against the registry by
+  `tests/semantic/feature-registry.test.ts`.
 - TwinCAT/CODESYS-style features (`REFERENCE TO`, `REF=`, many S21 features) are
   enabled by `DEFAULT_FEATURES`; `--dialect iec-3` starts from an empty feature
   set.
@@ -32,7 +39,8 @@ from the same data.
 ```
 src/dialect/
   features.ts     # feature descriptors (the registry)
-  profiles.ts     # built-in flavours: iec-3, default, twincat, codesys
+  profiles.ts     # built-in profiles: iec-3 and default only
+  resolve.ts      # profile validation and resolution (src/dialect.ts re-exports)
   gates.ts        # typed requireFeature helpers and message construction
   types.ts        # FeatureId, FeatureSet, DialectProfile, semantics shape
 ```
@@ -46,28 +54,26 @@ export const FEATURES = {
   reference_to: {
     summary: "REFERENCE TO",
     constructs: ["REFERENCE TO"],
-    tokens: ["REFERENCE_TO"],
   },
   ref_assign: {
-    summary: "REF= reference assignment",
+    summary: "the reference assignment REF=",
     constructs: ["REF="],
-    tokens: ["RefAssign"],
   },
   // ...
-} as const satisfies Record<string, FeatureDef>;
+} as const satisfies Record<string, FeatureSpec>;
 
 export type FeatureId = keyof typeof FEATURES;
 ```
 
 The descriptor carries the metadata currently spread across files:
 
-- `summary` for `docs/DIALECTS.md` and CLI help;
-- `constructs` for `"<construct> needs the feature <id>"` messages;
+- `summary` for `docs/DIALECTS.md` and CLI help (implemented);
+- `constructs` for `"<construct> needs the feature <id>"` messages (implemented);
 - token/keyword metadata (token name, pattern/order, whether the name may be
-  used as a contextual identifier);
-- optional `requires` / `conflicts` / `profile` notes;
+  used as a contextual identifier) (phase 3);
+- optional `requires` / `conflicts` / `profile` notes (plan);
 - optional semantic keys when a flavour changes semantics rather than only
-  enabling syntax.
+  enabling syntax (phase 5).
 
 Derived values replace hand-maintained lists:
 
@@ -76,40 +82,49 @@ Derived values replace hand-maintained lists:
 - docs feature table generated or validated against the registry;
 - profile validation from the same table.
 
-### 2. Built-in profiles
+### 2. Profiles: built-ins and add-ons
 
-`src/dialect/profiles.ts` defines named flavours as data:
+`src/dialect/profiles.ts` defines only the built-in profiles as data:
 
 ```ts
-export const BUILTIN_PROFILES = {
-  "iec-3": { id: "iec-3", features: [] },
-  default: {
-    id: "default",
-    featureIds: [
-      "pointer_to", "reference_to", "ref_assign", "fb_property",
-      "st_actions", "bare_self_caret", "enum_dot_qualify",
-      "struct_compare", "dynamic_memory", "var_inst",
-    ],
-  },
-  twincat: {
-    id: "twincat",
-    extends: "iec-3",
-    featureIds: [
-      "pointer_to", "reference_to", "ref_assign", "fb_property",
-      "st_actions", "program_methods",
-    ],
-  },
-  codesys: {
-    id: "codesys",
-    extends: "twincat",
-    featureIds: [],
-  },
+export const IEC_PROFILE: DialectProfile = {
+  id: "iec-3",
+  name: "IEC 61131-3 Ed. 3 (2013)",
+  features: [],
+  semantics: {},
 };
+
+export const DEFAULT_PROFILE: DialectProfile = {
+  id: "default",
+  name: "Default",
+  features: [
+    "pointer_to",
+    "reference_to",
+    "ref_assign",
+    "fb_property",
+    "st_actions",
+    "bare_self_caret",
+    "enum_dot_qualify",
+    "struct_compare",
+    "dynamic_memory",
+    "var_inst",
+  ],
+  semantics: {},
+};
+
+export const DEFAULT_FEATURES = new Set<FeatureId>(DEFAULT_PROFILE.features);
 ```
 
-- `--dialect twincat` works without an external JSON file.
-- `--dialect-file` / `--dialect-path` can still add or override profiles.
-- `DEFAULT_FEATURES` is derived from the `default` profile.
+- Only `iec-3` is selectable by name; `default` is the feature set in effect
+  when no dialect is selected (`DEFAULT_FEATURES` derives from it).
+- Vendor flavours — TwinCAT, CODESYS, and a future Siemens SCL profile — are
+  **add-ons**: profile data loaded through `--dialect-file`, `--dialect-path`
+  or the library API, never compiled into the compiler (user, 2026-12-20).
+- `--dialect-file` / `--dialect-path` / profile objects keep their current
+  validation, inheritance and `--feature` override behaviour.
+- Phase 2 open items: whether the `default` id is reserved (or `DEFAULT_PROFILE`
+  stays data-only) and whether `FEATURES`, `DEFAULT_PROFILE` and `FeatureDef`
+  are also exported from `src/index.ts`.
 
 ### 3. Typed gates and messages
 
@@ -209,11 +224,18 @@ ad-hoc mechanism:
 
 ## Migration phases
 
-1. **Registry skeleton:** add `FEATURES` with all current feature ids; derive
-   `KNOWN_FEATURES`, `DEFAULT_FEATURES`, validation and the docs table. No
-   behaviour change.
-2. **Built-in profiles:** move profile definitions into `profiles.ts`; allow
-   built-in names in `--dialect`; keep external profile compatibility.
+1. **Registry skeleton (implemented 2026-12-20):** add `FEATURES` with all
+   current feature ids and descriptors; derive `KNOWN_FEATURES`,
+   `DEFAULT_FEATURES`, validation and the docs-table checks; move the existing
+   resolver and built-in `iec-3`/default profile definitions into
+   `src/dialect/{features,profiles,resolve,types}.ts` behind the
+   `src/dialect.ts` re-export facade. No behaviour change apart from freezing
+   `FEATURES`/`KNOWN_FEATURES`.
+2. **Profiles and API follow-ups:** keep built-ins limited to `iec-3` and the
+   default feature set; settle whether `default` is a reserved profile id or
+   data-only; export `FEATURES`, `DEFAULT_PROFILE` and `FeatureDef` from
+   `src/index.ts`; keep external/add-on profile loading and validation
+   unchanged. Vendor flavours stay add-ons.
 3. **Keyword metadata:** derive lexer tokens and parser contextual lists from
    the registry/keyword table; verify frontend and CLI dialect suites.
 4. **Typed gates:** replace raw feature strings; add lint guard; keep error
@@ -221,9 +243,9 @@ ad-hoc mechanism:
 5. **Flavour gating for recent S21 syntax:** add explicit feature ids (for
    example `contextual_keyword_names`, `method_internal_visibility`,
    `omitted_named_args`, `trailing_call_commas`, `short_circuit_boolean_ops`,
-   `statement_labels`, `permissive_for`, `postfix_enum_base`) and update
-   profiles so TwinCAT/CODESYS projects enable them while plain `iec-3` does
-   not.
+   `statement_labels`, `permissive_for`, `postfix_enum_base`) and update the
+   add-on vendor profiles (TwinCAT, CODESYS) so their projects enable them
+   while plain `iec-3` does not.
 6. **Generated tests/docs:** add a feature/profile matrix test and validate the
    docs table from the registry.
 
@@ -244,8 +266,10 @@ These are local working references, not committed source material:
 - Adding a feature id appears in one registry entry (plus keyword entry if it
   introduces a token) and flows to validation, profile selection, CLI help,
   documentation and gate messages.
-- Adding a built-in flavour is one profile entry referencing existing feature
-  ids.
+- Adding a vendor add-on flavour is one profile data entry referencing
+  existing feature ids; no compiler build or built-in profile is needed.
+- Built-in profiles stay limited to `iec-3` and the default feature set;
+  TwinCAT, CODESYS and future Siemens profiles are add-ons.
 - No feature-id string literals are required outside `src/dialect/`.
 - Existing `--dialect iec-3`, default and external JSON profiles behave the
   same, with tests proving parity.
