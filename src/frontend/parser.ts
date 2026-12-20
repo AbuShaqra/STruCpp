@@ -2319,24 +2319,45 @@ export class STParser extends CstParser {
 
   /** Whether this statement has TwinCAT's adjacent `S=` or `R=` assignment operator. */
   private isSetResetAssignmentAhead(): boolean {
-    for (let i = 1; ; i++) {
+    let i = 2;
+    for (let guard = 0; guard < 100000; guard++) {
       const token = this.LA(i);
-      if (token.tokenType === EOF || token.tokenType === tokens.Semicolon) {
-        return false;
+      if (token.tokenType === tokens.Dot) {
+        i += 2;
+        continue;
       }
-      if (token.tokenType !== tokens.Identifier) continue;
-      const image = token.image.toUpperCase();
-      if (image !== "S" && image !== "R") continue;
-      const eq = this.LA(i + 1);
-      if (
-        eq.tokenType === tokens.Equal &&
-        token.endOffset !== undefined &&
-        eq.startOffset !== undefined &&
-        token.endOffset + 1 === eq.startOffset
-      ) {
-        return true;
+      if (token.tokenType === tokens.Caret) {
+        i++;
+        continue;
       }
+      if (token.tokenType === tokens.LBracket) {
+        let depth = 1;
+        i++;
+        while (depth > 0) {
+          const inner = this.LA(i);
+          if (inner.tokenType === EOF || inner.tokenType === tokens.Semicolon) {
+            return false;
+          }
+          if (inner.tokenType === tokens.LBracket) depth++;
+          else if (inner.tokenType === tokens.RBracket) depth--;
+          i++;
+        }
+        continue;
+      }
+      break;
     }
+    if (i >= 100000) return false;
+    const op = this.LA(i);
+    if (op.tokenType !== tokens.Identifier) return false;
+    const image = op.image.toUpperCase();
+    if (image !== "S" && image !== "R") return false;
+    const eq = this.LA(i + 1);
+    return (
+      eq.tokenType === tokens.Equal &&
+      op.endOffset !== undefined &&
+      eq.startOffset !== undefined &&
+      op.endOffset + 1 === eq.startOffset
+    );
   }
 
   private isRefAssignAhead(): boolean {
