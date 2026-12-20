@@ -7,6 +7,7 @@
  * Usage:
  *   strucpp <input.st> [input2.st ...] -o <output.cpp> [options]
  *   strucpp --compile-lib <input.st|.cpp|.py> [...] -o <dir> --lib-name <name> [options]
+ *   strucpp --compile-libs <manifest.json> -o <dir> [options]
  *   strucpp --check [--json] <input.st> [input2.st ...] [options]
  *
  * Options:
@@ -34,6 +35,7 @@
  *   --cxx-flags <flags>       Extra C++ compiler flags
  *   -L, --lib-path <path>     Library search path (repeatable)
  *   --compile-lib             Compile sources into a library
+ *   --compile-libs <manifest> Compile libraries listed in a JSON manifest
  *   --lib-name <name>         Library name (required with --compile-lib)
  *   --lib-version <version>   Library version (default: "1.0.0")
  *   --lib-namespace <ns>      C++ namespace (default: derived from lib-name)
@@ -54,7 +56,14 @@ import {
 import { resolve, basename, dirname, join, relative, sep } from "path";
 import { tmpdir, platform } from "os";
 import { execFileSync } from "child_process";
-import { analyze, compile, getVersion, compileStlib } from "../index.js";
+import {
+  analyze,
+  compile,
+  getVersion,
+  compileStlib,
+  compileLibraries,
+  parseLibraryGroupManifest,
+} from "../index.js";
 import {
   DEFAULT_FEATURES,
   DialectError,
@@ -96,7 +105,15 @@ import {
 } from "./build-utils.js";
 import type { CompileError, CompileOptions } from "../types.js";
 import { duplicateLibraryNameLibraries } from "../library/override-library.js";
-import type { LibraryCompileError } from "../library/library-manifest.js";
+import type {
+  LibraryCompileError,
+  StlibArchive,
+} from "../library/library-manifest.js";
+import type {
+  CompileLibrariesOptions,
+  LibraryGroupSourceFile,
+} from "../library/library-compiler.js";
+import type { LibraryGroupManifest } from "../library/library-group.js";
 import { importCodesysLibraryFromBytes } from "../library/codesys-import/index.js";
 import { GENERATED_CXX_STD } from "../backend/cxx-standard.js";
 
@@ -127,16 +144,25 @@ interface CLIOptions {
   libraryPaths: string[];
   noDefaultLibs: boolean;
   compileLib: boolean;
+  compileLibs?: string;
   libName?: string;
-  libVersion: string;
+  libNameSpecified: boolean;
+  libVersion?: string;
+  libVersionSpecified: boolean;
   libNamespace?: string;
+  libNamespaceSpecified: boolean;
   libStNamespace?: string;
+  libStNamespaceSpecified: boolean;
   noSource: boolean;
   builtin: boolean;
   listTests: boolean;
   decompileLib?: string;
+  decompileLibSpecified: boolean;
   importLib?: string;
+  importLibSpecified: boolean;
   test: string[];
+  testSpecified: boolean;
+  outputMissingOption?: string;
   defines: Record<string, number>;
   /** `-D` names for conditional pragmas: name → value (`''` for a bare name). */
   pragmaDefines: Record<string, string>;
@@ -216,11 +242,17 @@ function parseArgs(args: string[]): CLIOptions {
     libraryPaths: [],
     noDefaultLibs: false,
     compileLib: false,
-    libVersion: "1.0.0",
+    libNameSpecified: false,
+    libVersionSpecified: false,
+    libNamespaceSpecified: false,
+    libStNamespaceSpecified: false,
     noSource: false,
     builtin: false,
     listTests: false,
+    decompileLibSpecified: false,
+    importLibSpecified: false,
     test: [],
+    testSpecified: false,
     defines: {},
     pragmaDefines: {},
     fileDefines: [],
@@ -286,6 +318,9 @@ function parseArgs(args: string[]): CLIOptions {
     } else if (arg === "-o" || arg === "--output") {
       i++;
       const nextArg = args[i];
+      if (nextArg === undefined || nextArg.startsWith("-")) {
+        options.outputMissingOption = arg;
+      }
       if (nextArg !== undefined) {
         options.output = nextArg;
       }
@@ -325,25 +360,37 @@ function parseArgs(args: string[]): CLIOptions {
       options.noDefaultLibs = true;
     } else if (arg === "--compile-lib") {
       options.compileLib = true;
+    } else if (arg === "--compile-libs") {
+      i++;
+      const nextArg = args[i];
+      if (nextArg === undefined || nextArg.startsWith("-")) {
+        console.error("error: --compile-libs needs a manifest file");
+        process.exit(usageExit);
+      }
+      options.compileLibs = nextArg;
     } else if (arg === "--lib-name") {
+      options.libNameSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
         options.libName = nextArg;
       }
     } else if (arg === "--lib-version") {
+      options.libVersionSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
         options.libVersion = nextArg;
       }
     } else if (arg === "--lib-namespace") {
+      options.libNamespaceSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
         options.libNamespace = nextArg;
       }
     } else if (arg === "--lib-st-namespace") {
+      options.libStNamespaceSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
@@ -354,12 +401,14 @@ function parseArgs(args: string[]): CLIOptions {
     } else if (arg === "--builtin") {
       options.builtin = true;
     } else if (arg === "--decompile-lib") {
+      options.decompileLibSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
         options.decompileLib = nextArg;
       }
     } else if (arg === "--import-lib") {
+      options.importLibSpecified = true;
       i++;
       const nextArg = args[i];
       if (nextArg !== undefined) {
@@ -417,6 +466,7 @@ function parseArgs(args: string[]): CLIOptions {
       }
     } else if (arg === "--test") {
       // Collect all following arguments that don't start with '-' as test files
+      options.testSpecified = true;
       i++;
       while (
         i < args.length &&
@@ -433,6 +483,36 @@ function parseArgs(args: string[]): CLIOptions {
     }
 
     i++;
+  }
+
+  if (options.compileLibs !== undefined) {
+    const conflicts: Array<[boolean, string]> = [
+      [options.compileLib, "--compile-lib"],
+      [options.libNameSpecified, "--lib-name"],
+      [options.libVersionSpecified, "--lib-version"],
+      [options.libNamespaceSpecified, "--lib-namespace"],
+      [options.libStNamespaceSpecified, "--lib-st-namespace"],
+      [options.inputs.length > 0, "input files"],
+      [options.testSpecified, "--test"],
+      [options.check, "--check"],
+      [options.decompileLibSpecified, "--decompile-lib"],
+      [options.importLibSpecified, "--import-lib"],
+      [options.listTests, "--list-tests"],
+      [options.build, "--build"],
+      [options.builtin, "--builtin"],
+      [options.fileDefines.length > 0, "--file-define"],
+      [options.globalLists.length > 0, "--global-list"],
+    ];
+    for (const [present, flag] of conflicts) {
+      if (present) {
+        console.error(`error: --compile-libs cannot be combined with ${flag}`);
+        process.exit(usageExit);
+      }
+    }
+    if (options.outputMissingOption !== undefined) {
+      console.error(`error: ${options.outputMissingOption} needs a value`);
+      process.exit(usageExit);
+    }
   }
 
   for (const { file } of options.fileDefines) {
@@ -544,6 +624,7 @@ STruC++ - IEC 61131-3 Structured Text to C++ Compiler
 Usage:
   strucpp <input.st> [input2.st ...] -o <output.cpp> [options]
   strucpp --compile-lib <input.st|.cpp|.py|dir> [...] -o <dir> --lib-name <name> [options]
+  strucpp --compile-libs <manifest.json> -o <dir> [options]
   strucpp --check [--json] <input.st> [input2.st ...] [options]
 
 Options:
@@ -596,6 +677,10 @@ Options:
 
 Library compilation:
   --compile-lib             Compile sources into a .stlib library archive
+  --compile-libs <manifest.json>
+                            Compile every library listed in a multi-library
+                            manifest into separate .stlib archives in the -o
+                            directory
   --lib-name <name>         Library name (required with --compile-lib)
   --lib-version <version>   Library version (default: "1.0.0")
   --lib-namespace <ns>      C++ namespace (default: derived from lib-name)
@@ -624,6 +709,7 @@ Examples:
   strucpp --check --json program.st utils.st --dialect iec-3
   strucpp --compile-lib math.st -o mathlib/ --lib-name math-lib
   strucpp --compile-lib src/mylib/ -o out/ --lib-name my-lib
+  strucpp --compile-libs libs.json -o out/
   strucpp counter.st --test test_counter.st
   strucpp --decompile-lib mylib.stlib -o extracted/
   strucpp --import-lib oscat.lib -o libs/ --lib-name oscat-basic -L libs/
@@ -683,6 +769,7 @@ function checkDialect(options: CLIOptions): void {
     if (
       options.printDialect ||
       options.compileLib ||
+      options.compileLibs !== undefined ||
       options.importLib !== undefined
     ) {
       for (const w of d.warnings) console.error(`warning: ${w}`);
@@ -974,7 +1061,7 @@ function compileLibraryMode(options: CLIOptions): void {
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
     name: options.libName,
-    version: options.libVersion,
+    version: options.libVersion ?? "1.0.0",
     namespace: libNamespace,
     ...(options.libStNamespace !== undefined
       ? { stNamespace: options.libStNamespace }
@@ -1011,6 +1098,99 @@ function compileLibraryMode(options: CLIOptions): void {
   writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2), "utf-8");
   console.log(`Library archive written to ${stlibPath}`);
   console.log("Library compilation successful!");
+}
+
+/**
+ * Multi-library compilation mode: validate the JSON manifest, read each
+ * library's source files relative to the manifest folder, then compile the
+ * group.
+ */
+function compileLibrariesMode(options: CLIOptions): void {
+  const manifestArg = options.compileLibs!;
+  const manifestPath = resolve(manifestArg);
+  const outputDir =
+    options.output !== undefined ? resolve(options.output) : process.cwd();
+  let json: string;
+  try {
+    json = readFileSync(manifestPath, "utf-8");
+  } catch {
+    console.error(`Error: Cannot read library manifest: ${manifestPath}`);
+    process.exit(1);
+  }
+
+  let manifest: LibraryGroupManifest;
+  try {
+    manifest = parseLibraryGroupManifest(json, manifestArg);
+  } catch (e) {
+    console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
+    process.exit(1);
+  }
+
+  const manifestDir = dirname(manifestPath);
+  const sources: LibraryGroupSourceFile[] = [];
+  const resolvedFiles = new Map<string, string>();
+  for (const library of manifest.libraries) {
+    for (const file of library.files) {
+      const filePath = resolve(manifestDir, file);
+      const prior = resolvedFiles.get(filePath);
+      if (prior !== undefined) {
+        console.error(
+          `Error: duplicate source file '${file}' of library '${library.name}' (same path as '${prior}')`,
+        );
+        process.exit(1);
+      }
+      resolvedFiles.set(filePath, `${library.name}:${file}`);
+      try {
+        sources.push({
+          library: library.name,
+          fileName: file,
+          source: readFileSync(filePath, "utf-8"),
+        });
+      } catch {
+        console.error(
+          `Error: Cannot read source file '${file}' of library '${library.name}': ${filePath}`,
+        );
+        process.exit(1);
+      }
+    }
+  }
+
+  const dependencies: StlibArchive[] = [];
+  for (const libPath of options.libraryPaths) {
+    try {
+      dependencies.push(...discoverStlibs(libPath));
+    } catch (e) {
+      console.error(
+        `Warning: Could not load libraries from ${libPath}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  const compileOptions: CompileLibrariesOptions = {
+    noSource: options.noSource,
+    strict: options.strict,
+    ...dialectCompileOptions(options),
+  };
+  if (dependencies.length > 0) compileOptions.dependencies = dependencies;
+  if (Object.keys(options.defines).length > 0) {
+    compileOptions.globalConstants = options.defines;
+  }
+
+  const result = compileLibraries(manifest, sources, compileOptions);
+  const warnings = (result.warnings ?? []).map((w) =>
+    toDiagnostic(w, "warning"),
+  );
+  if (!result.success) {
+    console.error("\nLibrary compilation failed:\n");
+    printDiagnostics(
+      result.errors.map((e) => toDiagnostic(e)),
+      sources,
+    );
+    printDiagnostics(warnings, sources, "warn");
+    process.exit(1);
+  }
+  printDiagnostics(warnings, sources, "warn");
+  console.log(`Output directory: ${outputDir}`);
 }
 
 /** A validated test run: sources compiled, test files parsed and analysed. */
@@ -1684,7 +1864,7 @@ async function importLibMode(options: CLIOptions): Promise<void> {
 
   const stlibOpts: Parameters<typeof compileStlib>[1] = {
     name: options.libName,
-    version: options.libVersion,
+    version: options.libVersion ?? "1.0.0",
     namespace: libNamespace,
     ...(options.libStNamespace !== undefined
       ? { stNamespace: options.libStNamespace }
@@ -1800,6 +1980,7 @@ function checkMode(options: CLIOptions): never {
   const conflicts: Array<[boolean, string]> = [
     [options.build, "--build"],
     [options.compileLib, "--compile-lib"],
+    [options.compileLibs !== undefined, "--compile-libs"],
     [options.test.length > 0, "--test"],
     [options.decompileLib !== undefined, "--decompile-lib"],
     [options.importLib !== undefined, "--import-lib"],
@@ -1918,6 +2099,12 @@ async function main(): Promise<void> {
   // Import CODESYS library mode
   if (options.importLib) {
     await importLibMode(options);
+    return;
+  }
+
+  // Multi-library compilation mode
+  if (options.compileLibs !== undefined) {
+    compileLibrariesMode(options);
     return;
   }
 

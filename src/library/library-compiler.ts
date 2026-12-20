@@ -26,6 +26,10 @@ import type { CompileError, CompileResult } from "../types.js";
 import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks } from "./library-chunks.js";
+import {
+  validateLibraryGroupManifest,
+  type LibraryGroupManifest,
+} from "./library-group.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
@@ -2365,4 +2369,97 @@ export function compileStlib(
       ? { warnings: libResult.warnings }
       : {}),
   };
+}
+
+/** Source text for one file of one library in a multi-library compile. */
+export interface LibraryGroupSourceFile {
+  /** Library name from the manifest; matched case-insensitively. */
+  library: string;
+  /** Logical file name from the manifest's `files` list. */
+  fileName: string;
+  source: string;
+  category?: string;
+  documentation?: string;
+}
+
+/** Options for compiling a multi-library group. */
+export type CompileLibrariesOptions = LibraryDialectOptions & {
+  noSource?: boolean;
+  strict?: boolean;
+  dependencies?: StlibArchive[];
+  globalConstants?: Record<string, number>;
+};
+
+/** Result of compiling a multi-library group. */
+export interface CompileLibrariesResult {
+  success: boolean;
+  /** Compiled archives in manifest order (empty on failure). */
+  archives: StlibArchive[];
+  errors: LibraryCompileError[];
+  warnings?: LibraryCompileError[];
+}
+
+/**
+ * Validate a multi-library group manifest and its source coverage, then
+ * compile the group. Shared compilation is not implemented yet: a valid
+ * request returns a failure and no archives.
+ */
+export function compileLibraries(
+  manifest: unknown,
+  sources: readonly LibraryGroupSourceFile[],
+  _options: CompileLibrariesOptions = {},
+): CompileLibrariesResult {
+  const failure = (errors: LibraryCompileError[]): CompileLibrariesResult => ({
+    success: false,
+    archives: [],
+    errors,
+  });
+  let group: LibraryGroupManifest;
+  try {
+    group = validateLibraryGroupManifest(manifest, "library group manifest");
+  } catch (error: unknown) {
+    return failure([
+      { message: error instanceof Error ? error.message : String(error) },
+    ]);
+  }
+
+  const errors: LibraryCompileError[] = [];
+  const expected = new Map<string, { library: string; fileName: string }>();
+  for (const library of group.libraries) {
+    for (const fileName of library.files) {
+      expected.set(`${library.name.toUpperCase()}\0${fileName}`, {
+        library: library.name,
+        fileName,
+      });
+    }
+  }
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const key = `${source.library.toUpperCase()}\0${source.fileName}`;
+    const entry = expected.get(key);
+    if (entry === undefined) {
+      errors.push({
+        message: `source file "${source.fileName}" is not listed for library "${source.library}"`,
+      });
+      continue;
+    }
+    if (seen.has(key)) {
+      errors.push({
+        message: `duplicate source for library "${entry.library}" file "${entry.fileName}"`,
+      });
+      continue;
+    }
+    seen.add(key);
+  }
+  for (const [key, entry] of expected) {
+    if (!seen.has(key)) {
+      errors.push({
+        message: `missing source for library "${entry.library}" file "${entry.fileName}"`,
+      });
+    }
+  }
+  if (errors.length > 0) return failure(errors);
+  return failure([
+    { message: "multi-library compilation is not implemented yet" },
+  ]);
 }
