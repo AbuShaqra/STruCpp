@@ -1,12 +1,13 @@
 /**
  * From outside a function block only its interface is reachable: a VAR_INPUT
  * is written (not read), a VAR_OUTPUT read (not written), a VAR_IN_OUT bound
- * in the call. VAR and VAR_TEMP are internal; a VAR section's access
- * specifier (Ed. 3 6.6.5.10) opens it (PUBLIC) or closes it to derived blocks
- * (PRIVATE). Inside the block and its derived blocks everything else stays
- * reachable. Test files follow the same rule, except that a TEST may read and
- * write the internal storage of a POU compiled from the same sources; library
- * blocks keep the rule.
+ * in the call. VAR_TEMP and explicit non-PUBLIC sections are internal; a plain
+ * VAR is internal under iec-3/--strict (Ed. 3 6.6.5.10) and externally
+ * accessible in the default/TwinCAT flavour (feature
+ * default_var_external_access). Inside the block and its derived blocks
+ * everything else stays reachable. Test files follow the same rule, except
+ * that a TEST may read and write the internal storage of a POU compiled from
+ * the same sources; library blocks keep the rule.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -91,13 +92,19 @@ describe("function block member access from outside", () => {
         expect(errors("f.io := 1;", options)).toEqual([msg]);
       });
 
-      it("refuses VAR, VAR_TEMP, PROTECTED, INTERNAL and PRIVATE sections", () => {
-        expect(errors("x := f.v;", options)).toEqual([INTERNAL("v")]);
-        expect(errors("f.v := 1;", options)).toEqual([INTERNAL("v")]);
+      it("refuses VAR_TEMP, PROTECTED, INTERNAL and PRIVATE; a default VAR only outside the default flavour", () => {
+        if (label === "no dialect") {
+          expect(errors("x := f.v;", options)).toEqual([]);
+          expect(errors("f.v := 1;", options)).toEqual([]);
+          expect(errors("x := d.v;", options)).toEqual([]);
+        } else {
+          expect(errors("x := f.v;", options)).toEqual([INTERNAL("v")]);
+          expect(errors("f.v := 1;", options)).toEqual([INTERNAL("v")]);
+          expect(errors("x := d.v;", options)).toEqual([INTERNAL("v")]);
+        }
         expect(errors("x := f.t;", options)).toEqual([INTERNAL("t")]);
         expect(errors("x := f.prot;", options)).toEqual([INTERNAL("prot")]);
         expect(errors("x := f.intl;", options)).toEqual([INTERNAL("intl")]);
-        expect(errors("x := d.v;", options)).toEqual([INTERNAL("v")]);
         expect(errors("x := f.priv;", options)).toEqual([
           `'priv' is a PRIVATE variable of ${fb}; only 'FB_A' itself can access it`,
         ]);
@@ -109,14 +116,19 @@ describe("function block member access from outside", () => {
         ]);
       });
 
-      it("refuses an instance initializer that writes an internal variable", () => {
+      it("refuses an instance initializer that writes an internal variable, except a default VAR in the default flavour", () => {
+        const extra =
+          "PROGRAM P2\nVAR h : FB_A := (v := 3, i := 1); END_VAR\nEND_PROGRAM\n";
+        expect(errors("", options, extra)).toEqual(
+          label === "no dialect" ? [] : [INTERNAL("v")],
+        );
         expect(
           errors(
             "",
             options,
-            "PROGRAM P2\nVAR h : FB_A := (v := 3, i := 1); END_VAR\nEND_PROGRAM\n",
+            "PROGRAM P3\nVAR h : FB_A := (t := 3, i := 1); END_VAR\nEND_PROGRAM\n",
           ),
-        ).toEqual([INTERNAL("v")]);
+        ).toEqual([INTERNAL("t")]);
       });
 
       it("refuses a derived block reaching a base's PRIVATE section", () => {
@@ -128,7 +140,7 @@ describe("function block member access from outside", () => {
         expect(errors("", options, derived("SUPER.priv"))).toEqual([msg]);
       });
 
-      it("refuses a chain through an internal FB instance, also from another block", () => {
+      it("refuses a chain through an internal FB instance, also from another block, except a default VAR in the default flavour", () => {
         const outer = `FUNCTION_BLOCK FB_O
 VAR inner : FB_A; END_VAR
 VAR PUBLIC open : FB_A; END_VAR
@@ -147,7 +159,7 @@ END_FUNCTION_BLOCK
             options,
             `${outer}PROGRAM P3\nVAR h : FB_O; x : INT; END_VAR\n  h.inner(i := 1);\n  x := h.inner.Own();\n  h.open(i := 1);\nEND_PROGRAM\n`,
           ),
-        ).toEqual([msg, msg, msg]);
+        ).toEqual(label === "no dialect" ? [] : [msg, msg, msg]);
       });
     });
   }

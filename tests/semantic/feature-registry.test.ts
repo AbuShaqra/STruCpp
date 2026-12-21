@@ -73,6 +73,7 @@ const EXPECTED_FEATURE_IDS = [
   "action_arguments",
   "char_integer_compare",
   "fb_input_read",
+  "default_var_external_access",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -81,6 +82,7 @@ const DEFAULT_FEATURE_IDS = [
   "bare_self_caret",
   "char_integer_compare",
   "contextual_keyword_names",
+  "default_var_external_access",
   "dynamic_memory",
   "empty_array_literals",
   "empty_init_parens",

@@ -32,7 +32,7 @@ const SOURCE = write(
   `FUNCTION_BLOCK Counter
 VAR_INPUT reset : BOOL; END_VAR
 VAR_OUTPUT count : INT; END_VAR
-VAR _count : INT; END_VAR
+VAR PROTECTED _count : INT; END_VAR
 IF reset THEN _count := 0; ELSE _count := _count + 1; END_IF;
 count := _count;
 END_FUNCTION_BLOCK

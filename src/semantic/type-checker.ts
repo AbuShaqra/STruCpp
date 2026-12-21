@@ -2716,7 +2716,15 @@ export class TypeChecker {
   private internalMemberOwner(
     typeName: string,
     member: string,
-  ): { name: string; kind: MemberKind; access?: VarAccess } | undefined {
+  ):
+    | {
+        name: string;
+        kind: MemberKind;
+        access?: VarAccess;
+        /** The declaring source section; absent for a library member. */
+        blockType?: VarBlock["blockType"];
+      }
+    | undefined {
     const upper = member.toUpperCase();
     const seenNames = new Set<string>();
     const seenLibraries = new Set<FunctionBlockSymbol>();
@@ -2765,9 +2773,12 @@ export class TypeChecker {
           const kind = MEMBER_KIND[block.blockType];
           if (kind === undefined) return undefined;
           const access = block.access?.[0];
-          return access !== undefined
-            ? { name: fb.name, kind, access }
-            : { name: fb.name, kind };
+          return {
+            name: fb.name,
+            kind,
+            blockType: block.blockType,
+            ...(access !== undefined ? { access } : {}),
+          };
         }
         current = fb.extends?.toUpperCase();
         continue;
@@ -2875,10 +2886,19 @@ export class TypeChecker {
     }
   }
 
+  /** Default `VAR` members of source blocks are external under the TwinCAT/default flavour. */
+  private defaultVarExternalAccess(): boolean {
+    return (
+      !this.strict &&
+      hasFeature(this.features, FEATURES.default_var_external_access)
+    );
+  }
+
   /**
    * Refuse `inst.x` (or `x := ...` in an instance initializer) where x is an
    * internal variable or VAR_EXTERNAL of the instance's block, outside that
    * block and the blocks derived from it (`context`, the current block).
+   * Returns whether the member access itself is allowed.
    */
   private refuseInternalMember(
     typeName: string,
@@ -2887,24 +2907,22 @@ export class TypeChecker {
     context: string | undefined = this.currentFBName,
     initializer = false,
     throughPointer = false,
-  ): void {
+  ): boolean {
     const upper = member.toUpperCase();
-    if (upper === "EN" || upper === "ENO") return;
+    if (upper === "EN" || upper === "ENO") return true;
     const program = this.ast?.programs.find(
       (p) => p.name.toUpperCase() === this.aliasBase(typeName).toUpperCase(),
     );
     if (program !== undefined) {
-      const inOut = program.varBlocks.some(
-        (block) =>
-          block.blockType === "VAR_IN_OUT" &&
-          block.declarations.some((decl) =>
-            decl.names.some((name) => name.toUpperCase() === upper),
-          ),
+      const block = program.varBlocks.find((b) =>
+        b.declarations.some((decl) =>
+          decl.names.some((name) => name.toUpperCase() === upper),
+        ),
       );
-      if (inOut) {
+      if (block?.blockType === "VAR_IN_OUT") {
         const span = expr.sourceSpan;
         const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${upper}`;
-        if (this.unknownMemberReported.has(key)) return;
+        if (this.unknownMemberReported.has(key)) return false;
         this.unknownMemberReported.add(key);
         this.addError(
           `'${member}' is a VAR_IN_OUT of PROGRAM '${program.name}'; from outside it is bound in the call, not accessed through the instance`,
@@ -2912,7 +2930,20 @@ export class TypeChecker {
           span.startCol,
           span.file,
         );
-        return;
+        return false;
+      }
+      if (block?.blockType === "VAR" && !this.defaultVarExternalAccess()) {
+        const span = expr.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${upper}`;
+        if (this.unknownMemberReported.has(key)) return false;
+        this.unknownMemberReported.add(key);
+        this.addError(
+          `'${member}' is an internal variable of PROGRAM '${program.name}' and cannot be accessed from outside`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return false;
       }
     }
     const owner = this.internalMemberOwner(this.aliasBase(typeName), member);
@@ -2923,7 +2954,7 @@ export class TypeChecker {
         expr,
         context,
       );
-      return;
+      return true;
     }
     // An instance initializer writes; an access path writes when it is the target.
     const write = initializer || this.writeTargets.has(expr as Expression);
@@ -2934,9 +2965,17 @@ export class TypeChecker {
             hasFeature(this.features, FEATURES.fb_input_read)))) ||
       (owner.kind === "output" && !write)
     ) {
-      return;
+      return true;
     }
-    if (owner.access === "PUBLIC") return;
+    if (owner.access === "PUBLIC") return true;
+    if (
+      owner.kind === "internal" &&
+      owner.blockType === "VAR" &&
+      owner.access === undefined &&
+      this.defaultVarExternalAccess()
+    ) {
+      return true;
+    }
     const ownerUpper = owner.name.toUpperCase();
     // A test body reaches the internal storage of the project's own blocks, not a library's
     if (
@@ -2946,17 +2985,17 @@ export class TypeChecker {
         (f) => f.name.toUpperCase() === ownerUpper,
       ) === true
     ) {
-      return;
+      return true;
     }
     const inside =
       context !== undefined &&
       (owner.access === "PRIVATE"
         ? context.toUpperCase() === ownerUpper
         : this.fbLineage(context).has(ownerUpper));
-    if (inside) return;
+    if (inside) return true;
     const span = expr.sourceSpan;
     const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${member.toUpperCase()}`;
-    if (this.unknownMemberReported.has(key)) return;
+    if (this.unknownMemberReported.has(key)) return false;
     this.unknownMemberReported.add(key);
     const fb = `FUNCTION_BLOCK '${owner.name}'`;
     const message = {
@@ -2977,9 +3016,51 @@ export class TypeChecker {
         span.startCol,
         span.file,
       );
-      return;
+      return true;
     }
     this.addError(message, span.startLine, span.startCol, span.file);
+    return false;
+  }
+
+  /** A source or library FUNCTION_BLOCK's `VAR CONSTANT` member `fieldName`. */
+  private initializerFieldIsConstant(
+    typeName: string,
+    fieldName: string,
+  ): boolean {
+    const upper = this.aliasBase(typeName).toUpperCase();
+    const wanted = fieldName.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = upper;
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = this.ast?.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (fb === undefined) break;
+      for (const block of fb.varBlocks) {
+        if (
+          block.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === wanted),
+          )
+        ) {
+          return block.blockType === "VAR" && block.isConstant === true;
+        }
+      }
+      current = fb.extends?.toUpperCase();
+    }
+    const seenLibraries = new Set<FunctionBlockSymbol>();
+    let library =
+      current === undefined
+        ? undefined
+        : this.symbolTables.lookupFunctionBlock(current);
+    while (library !== undefined && !seenLibraries.has(library)) {
+      seenLibraries.add(library);
+      if (library.libraryName === undefined) break;
+      const local = library.locals.find((v) => v.name.toUpperCase() === wanted);
+      if (local !== undefined) return isConstantSymbol(local);
+      library = this.symbolTables.lookupFunctionBlockBase(library);
+    }
+    return false;
   }
 
   /** `name` is a function block of this unit or a library. */
@@ -3329,7 +3410,23 @@ export class TypeChecker {
     const upper = this.aliasBase(type.name);
     for (const el of value.elements) {
       const field = resolveFieldDeclaration(upper, el.name, this.ast);
-      this.refuseInternalMember(upper, el.name, el, context, true);
+      const accessAllowed = this.refuseInternalMember(
+        upper,
+        el.name,
+        el,
+        context,
+        true,
+      );
+      if (accessAllowed && this.initializerFieldIsConstant(upper, el.name)) {
+        const span = el.sourceSpan;
+        this.addError(
+          `Cannot assign to CONSTANT variable '${el.name}'`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        continue;
+      }
       if (field) {
         if (this.refuseReferenceToElement(upper, field, el)) continue;
         this.checkInitializerElements(field.type, el.value, context, true);

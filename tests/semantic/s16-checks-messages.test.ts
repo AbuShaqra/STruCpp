@@ -94,7 +94,7 @@ END_PROGRAM`;
 describe("a member of an FB reached through a POINTER TO", () => {
   const SOURCE = `FUNCTION_BLOCK FB
 VAR_OUTPUT q : INT; END_VAR
-VAR h : INT; END_VAR
+VAR PROTECTED h : INT; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM P
 VAR f : FB; p : POINTER TO FB; t : TON; pt : POINTER TO TON; o : INT; END_VAR

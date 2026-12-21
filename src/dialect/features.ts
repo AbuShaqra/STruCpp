@@ -320,6 +320,12 @@ export const FEATURES = Object.freeze(
       summary: "reading an FB VAR_INPUT from outside the block",
       constructs: ["Reading an FB VAR_INPUT from outside"],
     },
+    default_var_external_access: {
+      docs: "reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it",
+      summary:
+        "external access to default VAR members of a source FUNCTION_BLOCK or PROGRAM",
+      constructs: ["External access to a default VAR member"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 
