@@ -34,6 +34,8 @@ import type {
   LibraryManifest,
   StlibArchive,
 } from "./library-manifest.js";
+import type { CompileError } from "../types.js";
+import type { LibraryGroupOwnership } from "./library-ownership.js";
 import { withYieldedFunctions } from "./yield-library.js";
 
 type ChunkKind = LibraryChunk["kind"];
@@ -62,36 +64,55 @@ function isChunkKind(s: string): s is ChunkKind {
   return KNOWN_KINDS.has(s);
 }
 
+/** A repeated chunk boundary marker in one emitted code stream. */
+export interface DuplicateChunkMarker {
+  kind: ChunkKind;
+  name: string;
+  /** 1-based line of the repeated begin marker in the scanned stream. */
+  line: number;
+}
+
 /**
  * Slice codegen output into per-symbol chunks.
  *
  * Returns the parsed slices keyed by `<kind>:<NAME>` plus the
- * marker-stripped text. The stripped text equals the input verbatim
- * minus the marker lines, suitable for use as the legacy library-wide
- * `headerCode` / `cppCode` blob (kept on `StlibArchive` through the
- * migration; retired in Phase 4 when chunks become authoritative).
+ * marker-stripped text and any repeated markers in this stream. The stripped
+ * text equals the input minus marker lines.
  */
 export function extractChunkSlices(
   code: string,
   lineEnding: string,
-): { slices: Map<string, ChunkSlice>; stripped: string } {
+): {
+  slices: Map<string, ChunkSlice>;
+  stripped: string;
+  duplicates: DuplicateChunkMarker[];
+} {
   const lines = code.split(lineEnding);
   const slices = new Map<string, ChunkSlice>();
+  const duplicates: DuplicateChunkMarker[] = [];
   const strippedLines: string[] = [];
   let current: {
     kind: ChunkKind;
     name: string;
     lines: string[];
     order: number;
+    line: number;
   } | null = null;
   let orderCounter = 0;
 
-  for (const line of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const line = lines[lineIndex]!;
     const beginMatch = line.match(CHUNK_BEGIN_RX);
     if (beginMatch) {
       const [, kind, name] = beginMatch;
       if (kind && name && isChunkKind(kind)) {
-        current = { kind, name, lines: [], order: orderCounter++ };
+        current = {
+          kind,
+          name,
+          lines: [],
+          order: orderCounter++,
+          line: lineIndex + 1,
+        };
       }
       continue;
     }
@@ -101,7 +122,15 @@ export function extractChunkSlices(
       if (current) {
         const [, endKind, endName] = endMatch;
         if (endKind === current.kind && endName === current.name) {
-          slices.set(`${current.kind}:${current.name}`, {
+          const key = `${current.kind}:${current.name}`;
+          if (slices.has(key)) {
+            duplicates.push({
+              kind: current.kind,
+              name: current.name,
+              line: current.line,
+            });
+          }
+          slices.set(key, {
             kind: current.kind,
             name: current.name,
             text: current.lines.join(lineEnding),
@@ -119,7 +148,11 @@ export function extractChunkSlices(
     strippedLines.push(line);
   }
 
-  return { slices, stripped: strippedLines.join(lineEnding) };
+  return {
+    slices,
+    stripped: strippedLines.join(lineEnding),
+    duplicates,
+  };
 }
 
 /**
@@ -700,25 +733,22 @@ function computeChunkDeps(
       break;
     }
     case "functionBlock": {
-      if (name.startsWith("Program_")) {
-        const progName = name.slice("Program_".length);
-        const prog = ast.programs.find((p) => p.name === progName);
-        if (prog) {
+      const fb = ast.functionBlocks.find((f) => f.name === name);
+      if (fb !== undefined) {
+        collectReferencedNames(
+          fb as unknown as ASTNode,
+          referenced,
+          blockMemberScope(fb, ast, dependencies, isBlock),
+          isBlock,
+          enumMembers,
+        );
+      } else {
+        const prog = ast.programs.find((p) => `Program_${p.name}` === name);
+        if (prog !== undefined) {
           collectReferencedNames(
             prog as unknown as ASTNode,
             referenced,
             scopeOf(prog.varBlocks, isBlock),
-            isBlock,
-            enumMembers,
-          );
-        }
-      } else {
-        const fb = ast.functionBlocks.find((f) => f.name === name);
-        if (fb) {
-          collectReferencedNames(
-            fb as unknown as ASTNode,
-            referenced,
-            blockMemberScope(fb, ast, dependencies, isBlock),
             isBlock,
             enumMembers,
           );
@@ -904,6 +934,337 @@ export function buildChunks(
     chunks,
     cleanHeader: headerExtraction.stripped,
     cleanCpp: cppExtraction.stripped,
+  };
+}
+
+/** Build the symbol-ownership map for a shared multi-library group AST. */
+function buildGroupSymbolOwnership(
+  ast: CompilationUnit,
+  dependencies: readonly StlibArchive[],
+  ownershipIndex: LibraryGroupOwnership,
+  libraries: readonly string[],
+  errors: CompileError[],
+): SymbolOwnership {
+  const ownership: SymbolOwnership = {
+    names: new Map(),
+    variables: new Map(),
+    types: new Map(),
+  };
+  const reportMissing = (
+    kind: string,
+    name: string,
+    span: ASTNode["sourceSpan"],
+  ): void => {
+    errors.push({
+      message:
+        `Cannot determine owning library for top-level ${kind} '${name}' ` +
+        "in a multi-library group compile",
+      line: span.startLine,
+      column: span.startCol,
+      severity: "error",
+      ...(span.file !== undefined && span.file !== ""
+        ? { file: span.file }
+        : {}),
+    });
+  };
+  const addType = (
+    kind: string,
+    name: string,
+    library: string | undefined,
+    span: ASTNode["sourceSpan"],
+  ): void => {
+    if (library === undefined) {
+      reportMissing(kind, name, span);
+      return;
+    }
+    ownership.names.set(name.toUpperCase(), library);
+    ownership.types.set(name.toUpperCase(), library);
+  };
+  const addVariable = (
+    kind: string,
+    name: string,
+    library: string | undefined,
+    span: ASTNode["sourceSpan"],
+  ): void => {
+    if (library === undefined) {
+      reportMissing(kind, name, span);
+      return;
+    }
+    setOwner(ownership, name, library);
+  };
+  const declaredLibrary = new Set(libraries.map((l) => l.toUpperCase()));
+  const ownerOf = (
+    kind: string,
+    name: string,
+    tagged: string | undefined,
+  ): string | undefined => {
+    const owner =
+      tagged ??
+      ownershipIndex.ownerOfDeclaration(
+        kind as Parameters<LibraryGroupOwnership["ownerOfDeclaration"]>[0],
+        name,
+      );
+    if (owner === undefined) return undefined;
+    return declaredLibrary.has(owner.toUpperCase()) ? owner : undefined;
+  };
+
+  for (const dep of [...dependencies].reverse()) {
+    const depName = dep.manifest.name;
+    populateManifestSymbols(dep.manifest, depName, ownership);
+    if (dep.chunks !== undefined) {
+      for (const chunk of dep.chunks) {
+        if (chunk.kind === "function") {
+          ownership.names.set(chunk.name.toUpperCase(), depName);
+        } else if (chunk.kind === "type") {
+          ownership.names.set(chunk.name.toUpperCase(), depName);
+          ownership.types.set(chunk.name.toUpperCase(), depName);
+        } else {
+          setOwner(ownership, chunk.name, depName);
+          if (chunk.kind === "functionBlock") {
+            ownership.types.set(chunk.name.toUpperCase(), depName);
+          }
+        }
+      }
+    }
+  }
+
+  for (const t of ast.types.filter((d) => d.systemType !== true)) {
+    addType(
+      "type",
+      t.name,
+      ownerOf("type", t.name, t.libraryOwner),
+      t.sourceSpan,
+    );
+  }
+  for (const i of ast.interfaces.filter((d) => d.library === undefined)) {
+    addType(
+      "interface",
+      i.name,
+      ownerOf("interface", i.name, i.libraryOwner),
+      i.sourceSpan,
+    );
+  }
+  for (const fb of ast.functionBlocks) {
+    addType(
+      "functionBlock",
+      fb.name,
+      ownerOf("functionBlock", fb.name, fb.libraryOwner),
+      fb.sourceSpan,
+    );
+  }
+  for (const fn of ast.functions) {
+    const upper = fn.name.toUpperCase();
+    const library = ownerOf("function", fn.name, fn.libraryOwner);
+    if (library === undefined) {
+      reportMissing("function", fn.name, fn.sourceSpan);
+    } else {
+      ownership.names.set(upper, library);
+    }
+    ownership.variables.delete(upper);
+  }
+  for (const block of ast.globalVarBlocks) {
+    for (const decl of block.declarations) {
+      for (let index = 0; index < decl.names.length; index++) {
+        const name = decl.names[index]!;
+        const library = ownerOf(
+          "global",
+          name,
+          decl.libraryOwner ?? block.libraryOwner,
+        );
+        addVariable(
+          "global",
+          name,
+          library,
+          decl.nameSpans?.[index] ?? decl.sourceSpan,
+        );
+      }
+    }
+  }
+  for (const t of ast.referenceArrayAliases ?? []) {
+    addType(
+      "type",
+      t.name,
+      ownerOf("type", t.name, t.libraryOwner),
+      t.sourceSpan,
+    );
+  }
+  for (const p of ast.programs) {
+    const library = ownerOf("program", p.name, p.libraryOwner);
+    const name = `PROGRAM_${p.name}`;
+    if (library === undefined) {
+      reportMissing("program", p.name, p.sourceSpan);
+    } else {
+      setOwner(ownership, name, library);
+    }
+  }
+  return ownership;
+}
+
+function chunkMarkerLine(
+  code: string,
+  kind: string,
+  name: string,
+  lineEnding: string,
+): number {
+  const marker = `//@chunk:begin:${kind}:${name}`;
+  const index = code
+    .split(lineEnding)
+    .findIndex((line) => line.trim() === marker);
+  return index >= 0 ? index + 1 : 0;
+}
+
+/**
+ * Slice emitted group code once and partition chunks by Phase 2 ownership.
+ * Dep edges name each owning member library's archive (same-library included).
+ */
+export function buildGroupChunks(
+  headerCode: string,
+  cppCode: string,
+  lineEnding: string,
+  ast: CompilationUnit,
+  libraries: readonly string[],
+  ownershipIndex: LibraryGroupOwnership,
+  dependencies: StlibArchive[],
+  /** Per-library upper-case globals whose FB_init the library's function runs. */
+  fbInitGlobalsByLibrary?: ReadonlyMap<string, ReadonlySet<string>>,
+): {
+  chunksByLibrary: Map<string, LibraryChunk[]>;
+  cleanHeader: string;
+  cleanCpp: string;
+  errors: CompileError[];
+} {
+  const headerExtraction = extractChunkSlices(headerCode, lineEnding);
+  const cppExtraction = extractChunkSlices(cppCode, lineEnding);
+  const loaded = withYieldedFunctions(dependencies);
+  const ranked = [
+    ...loaded.filter((d) => !d.manifest.isBuiltin),
+    ...loaded.filter((d) => d.manifest.isBuiltin),
+  ];
+  const errors: CompileError[] = [];
+  const symbolOwnership = buildGroupSymbolOwnership(
+    ast,
+    ranked,
+    ownershipIndex,
+    libraries,
+    errors,
+  );
+
+  const seenKeys = new Set<string>();
+  const orderedKeys: string[] = [];
+  const headerByOrder = [...headerExtraction.slices.values()].sort(
+    (a, b) => a.order - b.order,
+  );
+  for (const slice of headerByOrder) {
+    const key = `${slice.kind}:${slice.name}`;
+    orderedKeys.push(key);
+    seenKeys.add(key);
+  }
+  const cppByOrder = [...cppExtraction.slices.values()].sort(
+    (a, b) => a.order - b.order,
+  );
+  for (const slice of cppByOrder) {
+    const key = `${slice.kind}:${slice.name}`;
+    if (!seenKeys.has(key)) {
+      orderedKeys.push(key);
+      seenKeys.add(key);
+    }
+  }
+
+  const chunksByLibrary = new Map<string, LibraryChunk[]>();
+  for (const library of libraries) chunksByLibrary.set(library, []);
+  const canonicalLibrary = new Map(
+    libraries.map((library) => [library.toUpperCase(), library] as const),
+  );
+  const chunkByExact = new Map(
+    ownershipIndex.chunks.map(
+      (chunk) => [`${chunk.kind}:${chunk.name}`, chunk] as const,
+    ),
+  );
+  const seenUpper = new Map<string, { kind: string; name: string }>();
+  for (const key of orderedKeys) {
+    const headerSlice = headerExtraction.slices.get(key);
+    const cppSlice = cppExtraction.slices.get(key);
+    const slice = headerSlice ?? cppSlice!;
+    const upper = `${slice.kind}:${slice.name.toUpperCase()}`;
+    if (!seenUpper.has(upper)) {
+      seenUpper.set(upper, { kind: slice.kind, name: slice.name });
+    } else {
+      const line =
+        chunkMarkerLine(headerCode, slice.kind, slice.name, lineEnding) ||
+        chunkMarkerLine(cppCode, slice.kind, slice.name, lineEnding);
+      errors.push({
+        message:
+          `Emitted chunk keys '${slice.kind}:${slice.name}' collide ` +
+          "case-insensitively in a multi-library group compile",
+        line,
+        column: line > 0 ? 1 : 0,
+        severity: "error",
+      });
+    }
+  }
+  if (errors.length > 0) {
+    return {
+      chunksByLibrary,
+      cleanHeader: headerExtraction.stripped,
+      cleanCpp: cppExtraction.stripped,
+      errors,
+    };
+  }
+
+  for (const key of orderedKeys) {
+    const headerSlice = headerExtraction.slices.get(key);
+    const cppSlice = cppExtraction.slices.get(key);
+    const slice = headerSlice ?? cppSlice!;
+    const record = chunkByExact.get(`${slice.kind}:${slice.name}`);
+    const owner =
+      record?.library ?? ownershipIndex.ownerOfChunk(slice.kind, slice.name);
+    const library =
+      owner === undefined
+        ? undefined
+        : canonicalLibrary.get(owner.toUpperCase());
+    if (library === undefined) {
+      const line =
+        chunkMarkerLine(headerCode, slice.kind, slice.name, lineEnding) ||
+        chunkMarkerLine(cppCode, slice.kind, slice.name, lineEnding);
+      errors.push({
+        message:
+          `Cannot determine owning library for emitted ${slice.kind} chunk ` +
+          `'${slice.name}' in a multi-library group compile`,
+        line,
+        column: line > 0 ? 1 : 0,
+        severity: "error",
+      });
+      continue;
+    }
+    const fbInitLibrary =
+      record?.origin === "fbInitGlobals" ? record.library : undefined;
+    const fbInitGlobals =
+      fbInitLibrary === undefined
+        ? undefined
+        : fbInitGlobalsByLibrary?.get(fbInitLibrary);
+    const list = chunksByLibrary.get(library) ?? [];
+    list.push({
+      name: slice.name,
+      kind: slice.kind,
+      header: headerSlice?.text ?? "",
+      cpp: cppSlice?.text ?? "",
+      deps: computeChunkDeps(
+        slice.kind,
+        slice.name,
+        ast,
+        symbolOwnership,
+        fbInitGlobals,
+        ranked,
+      ),
+    });
+    chunksByLibrary.set(library, list);
+  }
+
+  return {
+    chunksByLibrary,
+    cleanHeader: headerExtraction.stripped,
+    cleanCpp: cppExtraction.stripped,
+    errors,
   };
 }
 

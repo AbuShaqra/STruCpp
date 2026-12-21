@@ -522,6 +522,9 @@ export interface CodeGenOptions {
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
 
+  /** With emitChunkMarkers in a group compile: the member library names in manifest order. */
+  libraryGroupLibraries?: readonly string[];
+
   /** The C++ is built with STRUCPP_THREADED (see CompileOptions.threaded). */
   threaded?: boolean;
 
@@ -835,6 +838,9 @@ export interface CodeGenResult {
 
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
+
+  /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
+  libraryGlobalsFbInitLibraries?: string[];
 
   /** Warnings emitted during code generation */
   warnings: Array<{
@@ -1591,7 +1597,9 @@ export class CodeGenerator {
   /** A library compile: the upper-case globals whose FB_init it runs (emitLibraryGlobalFbInit). */
   private fbInitGlobals = new Set<string>();
   /** A library compile: the FB_init work of its global instances, in declaration order. */
-  private libraryGlobalFbInitLines: string[] = [];
+  private libraryGlobalFbInitLines = new Map<string, string[]>();
+  /** Libraries whose synthesized global FB_init chunk was emitted. */
+  private emittedLibraryGlobalsFbInitLibraries: string[] = [];
 
   /** Each library TYPE's definition by upper-case name, for the FB_init plan (arrays and STRUCTs of blocks). */
   private libraryTypeDefinitions = new Map<
@@ -3602,7 +3610,8 @@ export class CodeGenerator {
     this.codegenWarnings = [];
     this.codegenErrors = [];
     this.fbInitGlobals = new Set();
-    this.libraryGlobalFbInitLines = [];
+    this.libraryGlobalFbInitLines = new Map();
+    this.emittedLibraryGlobalsFbInitLibraries = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
     this.sharedReferences =
@@ -3832,6 +3841,13 @@ export class CodeGenerator {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
       ...(fbInitBlocks !== undefined
         ? { fbInitBlocks, fbInitGlobals: new Set(this.fbInitGlobals) }
+        : {}),
+      ...(this.emittedLibraryGlobalsFbInitLibraries.length > 0
+        ? {
+            libraryGlobalsFbInitLibraries: [
+              ...this.emittedLibraryGlobalsFbInitLibraries,
+            ],
+          }
         : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
@@ -4551,7 +4567,12 @@ export class CodeGenerator {
         `${constQualifier}inline ${cppType}& ${a.alias} = ${cppName};`,
       );
     }
-    this.emitLibraryGlobalFbInit(decl, name, cppName);
+    this.emitLibraryGlobalFbInit(
+      decl,
+      name,
+      cppName,
+      decl.libraryOwner ?? block.libraryOwner ?? this.options.libraryName,
+    );
     this.emitHeaderChunkMarker("end", "inlineGlobal", name);
   }
 
@@ -7065,12 +7086,16 @@ export class CodeGenerator {
     decl: VarDeclaration,
     name: string,
     cppName: string,
+    library: string | undefined,
   ): void {
     if (!this.fbInitPlan || this.options.emitChunkMarkers !== true) return;
+    if (library === undefined) return;
     const lines = this.fbInitInstanceLines(decl, cppName);
     if (lines.length === 0) return;
     this.fbInitGlobals.add(name.toUpperCase());
-    this.libraryGlobalFbInitLines.push(...lines);
+    const list = this.libraryGlobalFbInitLines.get(library) ?? [];
+    list.push(...lines);
+    this.libraryGlobalFbInitLines.set(library, list);
   }
 
   /**
@@ -7080,17 +7105,37 @@ export class CodeGenerator {
    * argument may name a later global.
    */
   private emitLibraryGlobalsFbInit(): void {
-    const library = this.options.libraryName;
-    if (this.libraryGlobalFbInitLines.length === 0 || library === undefined) {
+    if (this.libraryGlobalFbInitLines.size === 0) return;
+    const group = this.options.libraryGroupLibraries;
+    if (group !== undefined && group.length > 0) {
+      for (const library of group) {
+        const lines = this.libraryGlobalFbInitLines.get(library);
+        if (lines !== undefined && lines.length > 0) {
+          this.emitLibraryGlobalsFbInitChunk(library, lines);
+        }
+      }
       return;
     }
+    const library = this.options.libraryName;
+    if (library === undefined) return;
+    const lines = this.libraryGlobalFbInitLines.get(library);
+    if (lines === undefined || lines.length === 0) return;
+    this.emitLibraryGlobalsFbInitChunk(library, lines);
+  }
+
+  /** One library's global FB_init function chunk. */
+  private emitLibraryGlobalsFbInitChunk(
+    library: string,
+    lines: readonly string[],
+  ): void {
+    this.emittedLibraryGlobalsFbInitLibraries.push(library);
     const name = libraryGlobalsFbInitName(library);
     this.emitHeaderChunkMarker("begin", "function", name);
     this.emitHeader(
       "// Start-up FB_init of this library's global instances; the program's start-up runs it",
     );
     this.emitHeader(`inline void ${name}() {`);
-    for (const line of this.libraryGlobalFbInitLines) {
+    for (const line of lines) {
       this.emitHeader(`    ${line}`);
     }
     this.emitHeader("}");
