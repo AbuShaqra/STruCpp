@@ -116,7 +116,7 @@ VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; END_VAR
 ${init}
 END_METHOD
 END_FUNCTION_BLOCK
-VAR_GLOBAL ga : FB_A; gv : INT := ga.m; END_VAR
+VAR_GLOBAL gv : INT := ga.m; ga : FB_A; END_VAR
 PROGRAM P
 END_PROGRAM
 `;
@@ -297,10 +297,11 @@ END_PROGRAM
       headerFileName: "generated.hpp",
       features: ["+fb_init", "+program_methods"],
     });
-    // gz reads gfb before its FB_init (now in the same, late, segment)
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "The initial value of global 'gz' reads 'gfb' before its FB_init runs (right after the globals created with it); assign 'gz' in a program instead",
-    ]);
+    // gz reads gfb after its earlier FB_init (both created after the PROGRAM instance)
+    expect(r.errors).toEqual([]);
+    expect(r.headerCode.indexOf("GFB.FBG::FB_INIT")).toBeLessThan(
+      r.headerCode.indexOf("inline IEC_INT GZ = GFB.V;"),
+    );
     const ok = compile(source.replace(" gz : INT := gfb.v;", ""), {
       headerFileName: "generated.hpp",
       features: ["+fb_init", "+program_methods"],

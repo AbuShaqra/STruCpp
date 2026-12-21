@@ -419,6 +419,8 @@ export interface VarDeclaration extends ASTNode {
   nameSpans?: SourceSpan[];
   /** Init arguments `fb : FB_A(p := 1)` in source order (feature fb_init). */
   fbInitArguments?: Argument[];
+  /** Upper-case earlier globals whose FB_init runs before this declaration is created. */
+  fbInitBeforeGlobals?: string[];
   /** Span of the `(` that opens {@link fbInitArguments}. */
   fbInitSpan?: SourceSpan;
   /** Named init arguments written without values (`X := ,`), kept for validation. */

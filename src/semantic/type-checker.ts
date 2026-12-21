@@ -14549,11 +14549,11 @@ export class TypeChecker {
   }
 
   /**
-   * Feature fb_init: the FB_init of the global instances runs right after
-   * the globals of their storage segment are created (codegen.ts
-   * emitFbInitSegment), so a global's creation reading an instance of its
-   * own segment whose FB_init changes what may be read (a member its code
-   * reads, or one read from outside) would see it before. That is refused.
+   * Feature fb_init: the FB_init of global instances runs after the globals
+   * of their stage are created (codegen.ts emitFbInitSegment). A creation
+   * reading an earlier declared instance whose FB_init changes readable
+   * state is staged after it; a forward reference, a library instance whose
+   * work is unknown, or a cycle is refused.
    */
   private refuseReadsBeforeFbInit(
     ast: CompilationUnit,
@@ -14581,6 +14581,11 @@ export class TypeChecker {
       return result;
     };
     const visible = (upper: string): boolean => changes(upper) === true;
+    const declaredEarlier = (read: string, reader: string): boolean => {
+      const at = all.declarationIndex.get(read);
+      const of = all.declarationIndex.get(reader);
+      return at !== undefined && of !== undefined && at < of;
+    };
     // A library's global instance whose FB_init the program's start-up runs
     const libraryGlobal = (upper: string): boolean => {
       if (decls.has(upper)) return false;
@@ -14589,20 +14594,70 @@ export class TypeChecker {
     };
     const libraryBlock = symbolTableCreationBlock(this.symbolTables);
     const libraryType = symbolTableFbInitLookup(this.symbolTables).type;
+    for (const item of all.order) delete item.decl.fbInitBeforeGlobals;
+    // The order the FB_init work needs before a later creation: creation
+    // dependencies and what each FB_init's arguments and body need created.
+    const edges = new Map<string, Set<string>>();
+    const addEdge = (from: string, to: string): void => {
+      if (from === to || !decls.has(from) || !decls.has(to)) {
+        return;
+      }
+      const list = edges.get(from) ?? new Set<string>();
+      list.add(to);
+      edges.set(from, list);
+    };
     for (const item of all.order) {
-      const value = item.decl.initialValue;
+      const upper = item.name.toUpperCase();
+      for (const dep of all.dependencies.get(upper) ?? []) addEdge(dep, upper);
+      for (const ref of [
+        ...(all.initArgumentGlobals.get(upper) ?? []),
+        ...(all.fbInitReads.get(upper) ?? []),
+      ]) {
+        addEdge(ref, upper);
+      }
+    }
+    interface Check {
+      item: GlobalOrder["order"][number];
+      span: SourceSpan;
+      message?: string | undefined;
+      unknown?: string | undefined;
+      stored?: { message: string; span: SourceSpan } | undefined;
+      candidates: string[];
+    }
+    const checks: Check[] = [];
+    for (const item of all.order) {
       if (item.decl.names[0] !== item.name) continue;
+      const upper = item.name.toUpperCase();
+      const value = item.decl.initialValue;
       const span = (value ?? item.decl).sourceSpan;
-      const reads = all.reads.get(item.name.toUpperCase()) ?? [];
-      // A global created after a PROGRAM instance it uses comes after the
-      // FB_init of the instances created before that PROGRAM instance
-      const after = all.programUsers.has(item.name.toUpperCase());
-      const read = reads.find(
-        (r) => visible(r) && (!after || all.programUsers.has(r)),
-      );
+      const reads = all.reads.get(upper) ?? [];
+      const creation = all.creationReads.get(upper) ?? [];
+      const args = all.initArgumentReads.get(upper) ?? [];
+      const after = all.programUsers.has(upper);
+      const safeAfter = (r: string): boolean =>
+        after && !all.programUsers.has(r);
+      const refused = (read: string): string =>
+        `The initial value of global '${item.name}' reads '${decls.get(read)!.name}' before its FB_init runs (right after the globals created with it); assign '${item.name}' in a program instead`;
       let message: string | undefined;
-      if (read !== undefined) {
-        message = `The initial value of global '${item.name}' reads '${decls.get(read)!.name}' before its FB_init runs (right after the globals created with it); assign '${item.name}' in a program instead`;
+      const candidates: string[] = [];
+      for (const read of creation) {
+        if (!visible(read)) continue;
+        if (safeAfter(read)) continue;
+        if (declaredEarlier(read, upper)) {
+          if (!candidates.includes(read)) candidates.push(read);
+          continue;
+        }
+        message = refused(read);
+        break;
+      }
+      if (message === undefined) {
+        for (const read of args) {
+          if (!visible(read)) continue;
+          if (safeAfter(read)) continue;
+          if (declaredEarlier(read, upper)) continue;
+          message = refused(read);
+          break;
+        }
       }
       // A library's global instances run their FB_init after every global of the program is created
       const libraryRead = after
@@ -14618,28 +14673,83 @@ export class TypeChecker {
       if (message === undefined && libraryRead !== undefined) {
         message = `The initial value of global '${item.name}' reads '${libraryRead}' before its FB_init runs (after the globals of the program are created); assign '${item.name}' in a program instead`;
       }
-      // A global another instance's FB_init stores into, read before that runs
-      const stored = all.fbInitStoreReads.get(item.name.toUpperCase());
-      if (message === undefined && stored !== undefined) {
-        later.push({
-          message: `The initial value of global '${item.name}' reads '${decls.get(stored.read)?.name ?? stored.read}' before the FB_init of '${decls.get(stored.writer)?.name ?? stored.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
+      // A library FB_init's stores are not known: a warning, an error under --strict
+      const unknownRead =
+        message === undefined && libraryRead === undefined
+          ? reads.find(
+              (r) =>
+                changes(r) === "library" && (!after || all.programUsers.has(r)),
+            )
+          : undefined;
+      const unknown =
+        unknownRead === undefined
+          ? undefined
+          : `The initial value of global '${item.name}' reads '${decls.get(unknownRead)!.name}' before its FB_init runs (right after the globals created with it), and what a library block's FB_init changes is not known; assign '${item.name}' in a program instead`;
+      let stored: Check["stored"];
+      const storedRead = all.fbInitStoreReads.get(upper);
+      if (
+        message === undefined &&
+        libraryRead === undefined &&
+        storedRead !== undefined
+      ) {
+        stored = {
+          message: `The initial value of global '${item.name}' reads '${decls.get(storedRead.read)?.name ?? storedRead.read}' before the FB_init of '${decls.get(storedRead.writer)?.name ?? storedRead.writer}' stores into it (right after the globals created with it); assign '${item.name}' in a program instead`,
           span,
-        });
+        };
       }
+      checks.push({ item, span, message, unknown, stored, candidates });
+    }
+    // A creation reading an earlier instance's state is ordered after that
+    // instance's FB_init; refuse it where the work it waits on would need this
+    // global created first (a cycle).
+    const reaches = (from: string, to: string): boolean => {
+      const seen = new Set<string>();
+      const stack = [from];
+      while (stack.length > 0) {
+        const at = stack.pop()!;
+        if (at === to) return true;
+        if (seen.has(at)) continue;
+        seen.add(at);
+        stack.push(...(edges.get(at) ?? []));
+      }
+      return false;
+    };
+    for (const check of checks) {
+      if (check.message !== undefined || check.candidates.length === 0)
+        continue;
+      const upper = check.item.name.toUpperCase();
+      const accepted: string[] = [];
+      const added: Array<[string, string]> = [];
+      for (const read of check.candidates) {
+        if (reaches(upper, read)) {
+          check.message = `The initial value of global '${check.item.name}' reads '${decls.get(read)!.name}' before its FB_init runs (right after the globals created with it); assign '${check.item.name}' in a program instead`;
+          break;
+        }
+        accepted.push(read);
+        if (edges.get(read)?.has(upper) !== true) {
+          addEdge(read, upper);
+          added.push([read, upper]);
+        }
+      }
+      if (check.message === undefined && accepted.length > 0) {
+        check.item.decl.fbInitBeforeGlobals = accepted;
+      } else {
+        for (const [from, to] of added) edges.get(from)?.delete(to);
+      }
+    }
+    for (const check of checks) {
+      const { span, message, unknown, stored } = check;
       if (message !== undefined) {
         this.addError(message, span.startLine, span.startCol, span.file);
         continue;
       }
+      if (stored !== undefined) later.push(stored);
       // A library FB_init's stores are not known: a warning, an error under --strict
-      const unknown = reads.find(
-        (r) => changes(r) === "library" && (!after || all.programUsers.has(r)),
-      );
       if (unknown !== undefined) {
-        const text = `The initial value of global '${item.name}' reads '${decls.get(unknown)!.name}' before its FB_init runs (right after the globals created with it), and what a library block's FB_init changes is not known; assign '${item.name}' in a program instead`;
         if (this.strict || this.inOutErrors) {
-          this.addError(text, span.startLine, span.startCol, span.file);
+          this.addError(unknown, span.startLine, span.startCol, span.file);
         } else {
-          this.addWarning(text, span.startLine, span.startCol, span.file);
+          this.addWarning(unknown, span.startLine, span.startCol, span.file);
         }
       }
     }
