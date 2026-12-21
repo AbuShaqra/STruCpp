@@ -3282,6 +3282,11 @@ export class TypeChecker {
         visit(f, undefined),
       );
     }
+    for (const c of ast.configurations) {
+      inScope(this.configurationGlobalScope(c.varBlocks), () =>
+        visit(c, undefined),
+      );
+    }
     visit(ast, undefined);
     for (const t of ast.types) {
       // `TYPE AU : UE := LK`: a value of the type itself
@@ -3393,6 +3398,12 @@ export class TypeChecker {
     ) {
       this.checkCharInitialValue(type.name, value);
       this.checkEnumInitialValue(type.name, value);
+      if (
+        (type.referenceKind ?? "none") === "none" &&
+        type.referenceChain === undefined
+      ) {
+        this.checkStructElementAssignment(type.name, value);
+      }
       // A scalar TYPE's own default copied in is checked (and converted) once, as that default
       if (nested && !this.scalarTypeDefaults.has(value)) {
         this.refuseElementOfOtherKind(type.name, value);
@@ -4383,6 +4394,43 @@ export class TypeChecker {
     if (valueType === undefined) return;
     this.validateAssignment(
       targetType,
+      valueType,
+      {
+        kind: "VariableExpression",
+        sourceSpan: value.sourceSpan,
+        name: "<element>",
+        fieldAccess: [],
+        subscripts: [],
+        isDereference: false,
+      },
+      value,
+    );
+  }
+
+  /** A struct-valued initializer element is checked as the assignment is. */
+  private checkStructElementAssignment(
+    targetName: string,
+    value: Expression,
+  ): void {
+    const target = this.aliasTarget(targetName);
+    if (
+      !(this.isStructType(target) || this.isLibraryStructType(target)) ||
+      this.isUnionType(target)
+    ) {
+      return;
+    }
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    const valueType = this.resolveExprType(value, scope);
+    if (valueType === undefined) return;
+    const source = this.aliasTarget(typeNameUtil(valueType));
+    if (
+      !(this.isStructType(source) || this.isLibraryStructType(source)) ||
+      this.isUnionType(source)
+    ) {
+      return;
+    }
+    this.validateAssignment(
+      this.resolveNamedType(targetName),
       valueType,
       {
         kind: "VariableExpression",
@@ -13657,13 +13705,22 @@ export class TypeChecker {
         for (const name of decl.names) {
           try {
             // A VAR_GLOBAL CONSTANT is a constant here, as in a POU's scope
+            const alias = this.aliasBase(decl.type.name);
+            const type =
+              this.isStructType(alias) ||
+              this.isLibraryStructType(alias) ||
+              this.isUnionType(alias)
+                ? this.accessTypeToIECType(decl.type)
+                : undefined;
+            const typed = type !== undefined ? { type } : {};
             scope.define(
               block.isConstant
-                ? { name, kind: "constant", declaration: decl }
+                ? { name, kind: "constant", declaration: decl, ...typed }
                 : {
                     name,
                     kind: "variable",
                     declaration: decl,
+                    ...typed,
                     isInput: false,
                     isOutput: false,
                     isInOut: false,
@@ -14102,12 +14159,21 @@ export class TypeChecker {
     ) {
       return undefined;
     }
-    const elementary = this.nonTextElementary(type.name);
-    if (elementary === undefined) return undefined;
     const resolved = this.resolveNamedType(type.name);
-    expr.resolvedType =
-      resolved.typeKind === "elementary" ? resolved : elementary;
-    return expr.resolvedType;
+    const aliasBaseName = this.aliasBase(type.name);
+    if (
+      !this.isStructType(aliasBaseName) &&
+      !this.isLibraryStructType(aliasBaseName) &&
+      !this.isEnumerationTypeName(aliasBaseName.toUpperCase())
+    ) {
+      const elementary = this.nonTextElementary(type.name);
+      if (elementary === undefined) return undefined;
+      expr.resolvedType =
+        resolved.typeKind === "elementary" ? resolved : elementary;
+      return expr.resolvedType;
+    }
+    expr.resolvedType = resolved;
+    return resolved;
   }
 
   /** A PROPERTY of an FB of this compile whose type is elementary and no text: its type name. */
@@ -22270,6 +22336,16 @@ export class TypeChecker {
 
     if (this.relaxedEnumConversion(targetType, valueType, value)) return;
 
+    const structCopy = this.structBaseCopy(
+      typeNameUtil(targetType),
+      typeNameUtil(valueType),
+    );
+    if (structCopy !== undefined) {
+      value.structCopyFrom = structCopy.from;
+      value.structCopyTo = structCopy.to;
+      return;
+    }
+
     const related = this.structRelation(
       typeNameUtil(targetType),
       typeNameUtil(valueType),
@@ -22900,6 +22976,23 @@ export class TypeChecker {
   }
 
   /**
+   * A derived STRUCT stored in its base STRUCT (feature struct_extends):
+   * the canonical type names to copy the base fields between; undefined for
+   * any other pair.
+   */
+  private structBaseCopy(
+    targetName: string,
+    sourceName: string,
+  ): { from: string; to: string } | undefined {
+    const target = this.aliasTarget(targetName).toUpperCase();
+    const source = this.aliasTarget(sourceName).toUpperCase();
+    if (target === source || !this.structExtendsAny(source, target)) {
+      return undefined;
+    }
+    return { from: source, to: target };
+  }
+
+  /**
    * Why a value of STRUCT `source` cannot be stored in STRUCT `target` when one
    * extends the other (IEC 61131-3 6.4.4.6: only the same type); else undefined.
    */
@@ -22928,9 +23021,9 @@ export class TypeChecker {
    * a library's recorded base (`TYPE LB EXTENDS LS` in an archive).
    */
   private structExtendsAny(derived: string, base: string): boolean {
-    const target = base.toUpperCase();
+    const target = this.aliasTarget(base).toUpperCase();
     const seen = new Set<string>();
-    let current = derived.toUpperCase();
+    let current = this.aliasTarget(derived).toUpperCase();
     for (;;) {
       if (seen.has(current)) return false;
       seen.add(current);
@@ -22943,7 +23036,7 @@ export class TypeChecker {
         next = decl.extends.name;
       }
       if (next === undefined) return false;
-      current = next.toUpperCase();
+      current = this.aliasTarget(next).toUpperCase();
       if (current === target) return true;
     }
   }
@@ -23027,9 +23120,9 @@ export class TypeChecker {
       const upper = current.toUpperCase();
       if (seen.has(upper)) return current;
       seen.add(upper);
-      const def = this.ast?.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === upper)
+          ?.definition ?? this.libraryAliasDefinition(upper);
       if (
         def?.kind !== "TypeReference" ||
         def.arrayDimensions !== undefined ||
@@ -23259,6 +23352,13 @@ export class TypeChecker {
         !isStruct(this.aliasTarget(source)) ||
         !isStruct(this.aliasTarget(target))
       ) {
+        return;
+      }
+      const structCopy = this.structBaseCopy(target, source);
+      if (structCopy !== undefined) {
+        arg.value.structCopyFrom = structCopy.from;
+        arg.value.structCopyTo = structCopy.to;
+        if (input.inOut) arg.inOutCopy = true;
         return;
       }
       const related = this.structRelation(target, source);
@@ -23891,6 +23991,13 @@ export class TypeChecker {
     }
     if (this.checkReferenceInOut(input, argType, value)) return;
     if (this.checkPointerInOut(input, argType, value)) return;
+    const structCopy = this.structBaseCopy(input.type.name, argType.name);
+    if (structCopy !== undefined) {
+      value.structCopyFrom = structCopy.from;
+      value.structCopyTo = structCopy.to;
+      arg.inOutCopy = true;
+      return;
+    }
     const mismatch = this.inOutTypeMismatch(
       input.type,
       argType,
@@ -26281,6 +26388,15 @@ export class TypeChecker {
     if (ltimeIntoTime) this.ltimeCaptures.add(output);
     this.syntheticOutputs.add(output);
     this.validateAssignment(boundType, paramType, value, output);
+    const captureCopy = this.structBaseCopy(
+      typeNameUtil(boundType),
+      paramType === undefined ? "" : typeNameUtil(paramType),
+    );
+    if (captureCopy !== undefined) {
+      value.structCaptureFrom = captureCopy.from;
+      value.structCaptureTo = captureCopy.to;
+      arg.inOutCopy = true;
+    }
     if (ltimeIntoTime && !this.strict && !this.inOutErrors) {
       arg.ltimeIntoTime = true;
       arg.inOutCopy = true;
@@ -30509,6 +30625,14 @@ export class TypeChecker {
       if (convertsLtime) this.ltimeCaptures.add(output);
       this.syntheticOutputs.add(output);
       this.validateAssignment(boundType, outType, arg.value, output);
+      const captureCopy = this.structBaseCopy(
+        typeNameUtil(boundType),
+        typeNameUtil(outType),
+      );
+      if (captureCopy !== undefined) {
+        arg.value.structCaptureFrom = captureCopy.from;
+        arg.value.structCaptureTo = captureCopy.to;
+      }
     }
   }
 

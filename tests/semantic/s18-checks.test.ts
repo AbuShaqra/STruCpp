@@ -256,7 +256,7 @@ TYPE LB EXTENDS LS : STRUCT b : INT; END_STRUCT END_TYPE`,
   );
   expect(lib.errors).toEqual([]);
 
-  it("names the relation in the assignment refusal", () => {
+  it("copies a derived library STRUCT into its base", () => {
     const result = compile(
       `PROGRAM P
 VAR s : LS; b : LB; END_VAR
@@ -264,8 +264,19 @@ s := b;
 END_PROGRAM`,
       { libraries: [lib.archive], features: ["+struct_extends"] },
     );
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+  });
+
+  it("names the relation in the base-to-derived assignment refusal", () => {
+    const result = compile(
+      `PROGRAM P
+VAR s : LS; b : LB; END_VAR
+b := s;
+END_PROGRAM`,
+      { libraries: [lib.archive], features: ["+struct_extends"] },
+    );
     expect(result.errors.map((e) => e.message)).toEqual([
-      "Cannot assign LB to LS: a structured variable is assignment-compatible only with the same type (LB EXTENDS LS)",
+      "Cannot assign LS to LB: a structured variable is assignment-compatible only with the same type (LB EXTENDS LS)",
     ]);
   });
 });

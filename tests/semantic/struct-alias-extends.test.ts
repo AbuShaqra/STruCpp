@@ -1,7 +1,7 @@
 /**
- * An alias of a STRUCT relates as its target does: assigning or passing an
- * alias of a derived STRUCT where an alias of its base is expected is refused
- * as for the STRUCTs themselves; an alias and its own target stay compatible.
+ * An alias of a STRUCT relates as its target does: an alias of a derived
+ * STRUCT is copied into an alias of its base as for the STRUCTs themselves;
+ * the reverse stays refused and an alias and its own target stay compatible.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -39,12 +39,14 @@ const RELATION =
 describe("STRUCT aliases and EXTENDS", () => {
   for (const [label, options] of MODES) {
     describe(label, () => {
-      it("refuses an alias of the derived STRUCT for an alias of the base", () => {
-        expect(errors("ab := ad;", options)).toEqual([
-          `Cannot assign AD to AB: ${RELATION}`,
-        ]);
-        expect(errors("x := F(ad);", options)).toEqual([
-          `Cannot assign AD to parameter 'p' of type AB: ${RELATION}`,
+      it("copies an alias of the derived STRUCT to an alias of the base", () => {
+        expect(errors("ab := ad;", options)).toEqual([]);
+        expect(errors("x := F(ad);", options)).toEqual([]);
+      });
+
+      it("refuses an alias of the base STRUCT for an alias of the derived", () => {
+        expect(errors("ad := ab;", options)).toEqual([
+          `Cannot assign AB to AD: ${RELATION}`,
         ]);
       });
 

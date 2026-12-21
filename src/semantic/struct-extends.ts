@@ -146,11 +146,41 @@ export function flattenStructExtends(
       return false;
     }
 
-    const baseDecl = byName.get(base.name.toUpperCase());
-    const library =
+    let baseDecl = byName.get(base.name.toUpperCase());
+    let library =
       baseDecl === undefined
         ? libraryStruct(base.name.toUpperCase())
         : undefined;
+    if (
+      baseDecl !== undefined &&
+      baseDecl.definition.kind === "TypeReference" &&
+      baseDecl.definition.arrayDimensions === undefined &&
+      (baseDecl.definition.referenceKind ?? "none") === "none"
+    ) {
+      const seenAlias = new Set<string>([base.name.toUpperCase()]);
+      let current = baseDecl.definition.name.toUpperCase();
+      for (;;) {
+        const local = byName.get(current);
+        if (local === undefined) {
+          const resolved = libraryStruct(current);
+          if (resolved !== undefined) {
+            baseDecl = undefined;
+            library = resolved;
+          }
+          break;
+        }
+        if (
+          local.definition.kind !== "TypeReference" ||
+          local.definition.arrayDimensions !== undefined ||
+          (local.definition.referenceKind ?? "none") !== "none" ||
+          seenAlias.has(current)
+        ) {
+          break;
+        }
+        seenAlias.add(current);
+        current = local.definition.name.toUpperCase();
+      }
+    }
     if (
       library !== undefined &&
       library.definition.kind === "StructDefinition"

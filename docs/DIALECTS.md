@@ -107,7 +107,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `property`                    | `PROPERTY` prototypes in an `INTERFACE`                                                                                                                                                                                                                                                  |
 | `postfix_enum_base`           | an enumeration base type after the value list, `(A, B) DINT`                                                                                                                                                                                                                             |
 | `named_global_lists`          | a global qualified by its list name, `GVL_A.x`                                                                                                                                                                                                                                           |
-| `struct_extends`              | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`                                                                                                                                                                                                                             |
+| `struct_extends`              | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`, and copies member-wise into its base STRUCT                                                                                                                                                                                |
 | `union`                       | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`                                                                                                                                                                                                                                  |
 | `fb_init`                     | init arguments `fb : FB_A(p := 1)`, and FB_init at start-up                                                                                                                                                                                                                              |
 | `trunc_dint`                  | `TRUNC(x)` returns DINT for an LREAL too (not only a REAL)                                                                                                                                                                                                                               |
@@ -716,30 +716,33 @@ END_TYPE
   sets inherited fields too: `c : ST_C := (a1 := 1, b1 := 2, c1 := 0.5);`.
 - The refusal with the feature off is reported at `EXTENDS`; the STRUCT is still given the base's fields,
   so its uses add no second error.
-- IEC 61131-3 Ed. 3 6.4.4.6: two structured variables are assignment-compatible only when they have the same
-  type. So neither `a := b` (derived to base) nor `b := a` is accepted: `Cannot assign ST_B to ST_A: a
-  structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)`. The same holds
-  for an argument bound to a `VAR_INPUT` or `VAR_IN_OUT`, positional or named: `Cannot assign ST_B to
-  parameter 'X' of type ST_A: ...`; an argument of any other STRUCT type is refused there when either
-  type is a derived STRUCT. Some implementations accept derived-to-base assignment; that is not
-  supported here (a possible later feature). Copy fields one by one instead. An alias relates as its target
-  does: with `TYPE AB : ST_A; END_TYPE` and `TYPE AD : ST_B; END_TYPE`, `ab := ad` and passing `ad` for an
-  `AB` input are refused the same way, while an alias and its own target stay compatible.
+- A derived STRUCT value is copied member-wise into its base STRUCT: `a := b` copies ST_B's base fields
+  into `a` (assignment, local/global and CONFIGURATION global initializers, array and structure initializer
+  elements, FB init arguments, `VAR_INPUT`, `VAR_IN_OUT` by copy-in/copy-out in functions, FBs, actions and
+  library functions, function results, `=>` output captures and `SUPER^()` input/output arguments). The
+  reverse (`b := a`) and unrelated STRUCTs stay refused: `Cannot assign ST_A to ST_B: a structured variable
+  is assignment-compatible only with the same type (ST_B EXTENDS ST_A)`; an argument of another STRUCT
+  type is refused the same way when either type is derived. An alias relates as its target does: with
+  `TYPE AB : ST_A; END_TYPE` and `TYPE AD : ST_B; END_TYPE`, `ab := ad` and passing `ad` for an `AB` input
+  copy the base fields, while `ad := ab` stays refused and an alias and its own target stay compatible.
+  Local aliases of library aliases follow to their target too, and the base may extend a library STRUCT
+  (directly or through its aliases) when the archive records its fields.
 - Errors at the base name: `Undefined type 'ST_X' in EXTENDS clause of STRUCT 'ST_B'`; `STRUCT 'ST_B'
   cannot extend 'FB_X', a FUNCTION_BLOCK: the base must be a STRUCT` (also an INTERFACE, FUNCTION,
   PROGRAM, enumeration, alias, ARRAY, subrange or elementary type); `Circular EXTENDS in STRUCT 'ST_A':
   ST_A EXTENDS ST_B EXTENDS ST_A` (reported for each STRUCT of the cycle; a STRUCT extending itself too).
   At a field: `Field 'A1' of STRUCT 'ST_C' is already inherited from 'ST_A'` (names compare
   case-insensitively). At EXTENDS: `EXTENDS on TYPE 'T' needs a STRUCT definition`.
-- Limit: the base must be declared in the compiled sources. A STRUCT from a library is refused (`STRUCT
-  'ST_B' cannot extend 'ST_LIB', a STRUCT from a library: the base must be declared in the compiled
-  sources`), since a library exports its fields' names and types but not their initial values.
+- The base may be declared here or be a library STRUCT whose archive records its fields; the inherited
+  fields start at the library's defaults. A library UNION, a library STRUCT with renamed fields or an
+  archive without its fields is refused as before.
 - A library built from sources that declare a derived STRUCT exports it with all its fields, as a plain
   STRUCT; its consumers need no feature.
 - In C++ the derived STRUCT is a plain struct holding every field, the same as the struct written out in
-  full; it does not derive from the base's C++ struct. Initial values, arrays of it, FB and STRUCT members
-  of its type and the debug table therefore work as for any STRUCT, and the two types stay unrelated in C++
-  too. Inherited fields keep the base declaration's source position, so diagnostics point there.
+  full; it does not derive from the base's C++ struct, and a value converted to the base type is a
+  member-wise copy of the base fields (the generated code copies those fields). Initial values, arrays of
+  it, FB and STRUCT members of its type and the debug table therefore work as for any STRUCT. Inherited
+  fields keep the base declaration's source position, so diagnostics point there.
 
 `union` is in neither the default set nor `iec-3`: IEC 61131-3 Ed. 3 has no UNION (its overlay form is
 `STRUCT OVERLAP` (Table 11), accepted in every dialect and compiled as the UNION of its members). With the feature on, a `TYPE` may be a UNION, whose members

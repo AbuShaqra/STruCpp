@@ -72,6 +72,12 @@ export interface TypedNode extends ASTNode {
    * is an IECVar, not a constant expression, so codegen compares the selector.
    */
   caseCompare?: true;
+  /** Set on a derived STRUCT value stored in a base STRUCT: type names to copy between. */
+  structCopyFrom?: string;
+  structCopyTo?: string;
+  /** Set on an output capture target: derived output STRUCT type -> base target STRUCT type. */
+  structCaptureFrom?: string;
+  structCaptureTo?: string;
 }
 
 // =============================================================================
