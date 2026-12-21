@@ -39,6 +39,8 @@ export interface TestFileBoundOptions {
   globalConstants?: Readonly<Record<string, number>> | undefined;
   /** Source symbols, when the source AST is not handed in. */
   symbolTables?: SymbolTables | undefined;
+  /** Whether list-qualified global-list access is enabled (named_global_lists). */
+  namedGlobalLists?: boolean | undefined;
 }
 
 /** Resolve every pending bound in `testFile`; returns its diagnostics. */
@@ -199,6 +201,7 @@ export function resolveTestFileArrayBounds(
     libraryConstantTable(libraries),
     {
       hiddenConstantIsError: options.iec3 === true || options.strict === true,
+      namedGlobalLists: options.namedGlobalLists ?? true,
       libraryConstantNames: new Set(
         libraries.flatMap((a) =>
           Object.keys(a.globalConstants ?? {}).map((k) => k.toUpperCase()),

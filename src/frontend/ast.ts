@@ -352,6 +352,8 @@ export interface VarBlock extends ASTNode {
   declarations: VarDeclaration[];
   /** Global variable list of a top-level VAR_GLOBAL block (feature named_global_lists). */
   globalListName?: string;
+  /** Set by `{attribute 'qualified_only'}`: its variables are reached only qualified by the list name. */
+  qualifiedOnly?: true;
   /**
    * The RESOURCE that declares this block of a CONFIGURATION. A resource's
    * blocks are kept with the configuration's, so its globals are created and

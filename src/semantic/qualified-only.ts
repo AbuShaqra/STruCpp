@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * `{attribute 'qualified_only'}` on a TYPE enumeration: its members are
- * reached only through their qualified name and not through the unqualified
- * global namespace.
+ * `{attribute 'qualified_only'}` on a TYPE enumeration or a top-level
+ * VAR_GLOBAL block: its members are reached only through their qualified
+ * name and not through the unqualified global namespace.
  */
 
 import type { IToken } from "chevrotain";
@@ -22,6 +22,8 @@ export interface QualifiedOnlyPragma {
   file: string;
   startOffset: number;
   endOffset: number;
+  startLine: number;
+  startColumn: number;
 }
 
 /** The qualified-only attributes among a file's pragma tokens. */
@@ -38,6 +40,8 @@ export function qualifiedOnlyPragmas(
       file,
       startOffset: tok.startOffset,
       endOffset: tok.startOffset + tok.image.length,
+      startLine: tok.startLine ?? 1,
+      startColumn: tok.startColumn ?? 1,
     });
   }
   return out;
@@ -103,15 +107,20 @@ function offsetOf(source: string, line: number, column: number): number {
   return source.length;
 }
 
-/** Mark each TYPE enumeration an attribute immediately precedes with `qualifiedOnly`. */
+/**
+ * Mark each TYPE enumeration or top-level VAR_GLOBAL block an attribute
+ * immediately precedes with `qualifiedOnly`.
+ */
 export function markQualifiedOnly(
   ast: CompilationUnit,
   pragmas: readonly QualifiedOnlyPragma[],
   source: string,
   tokens: ReadonlyArray<IToken> = [],
-): void {
-  if (pragmas.length === 0) return;
+): Set<number> {
+  const applied = new Set<number>();
+  if (pragmas.length === 0) return applied;
   type Candidate = {
+    kind: "type" | "block";
     file: string;
     start: number;
     mark: () => void;
@@ -120,6 +129,7 @@ export function markQualifiedOnly(
   for (const type of ast.types) {
     if (type.inline?.owner !== undefined) continue;
     candidates.push({
+      kind: "type",
       file: type.sourceSpan.file ?? "",
       start: offsetOf(
         source,
@@ -128,6 +138,21 @@ export function markQualifiedOnly(
       ),
       mark: () => {
         type.qualifiedOnly = true;
+      },
+    });
+  }
+  for (const block of ast.globalVarBlocks) {
+    if (block.blockType !== "VAR_GLOBAL") continue;
+    candidates.push({
+      kind: "block",
+      file: block.sourceSpan.file ?? "",
+      start: offsetOf(
+        source,
+        block.sourceSpan.startLine,
+        block.sourceSpan.startCol,
+      ),
+      mark: () => {
+        block.qualifiedOnly = true;
       },
     });
   }
@@ -140,7 +165,8 @@ export function markQualifiedOnly(
     const between = stripTrivia(source.slice(pragma.endOffset, next.start));
     if (between === "") {
       next.mark();
-    } else if (/^TYPE$/i.test(between)) {
+      applied.add(pragma.startOffset);
+    } else if (next.kind === "type" && /^TYPE$/i.test(between)) {
       const endToken = tokens.find(
         (t) =>
           t.startOffset > next.start && t.image.toUpperCase() === "END_TYPE",
@@ -148,13 +174,16 @@ export function markQualifiedOnly(
       const end = endToken?.startOffset ?? Infinity;
       for (const candidate of candidates) {
         if (
+          candidate.kind === "type" &&
           candidate.file === pragma.file &&
           candidate.start >= next.start &&
           candidate.start < end
         ) {
           candidate.mark();
+          applied.add(pragma.startOffset);
         }
       }
     }
   }
+  return applied;
 }
