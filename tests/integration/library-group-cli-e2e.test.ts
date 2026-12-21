@@ -16,14 +16,14 @@ const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
 
 const MUTUAL_PROGRAM = `PROGRAM Main
 VAR
-  a : LibA.T_A;
-  b : LibB.T_B;
-  fa : LibA.FB_A;
-  fb : LibB.FB_B;
+  a : Nsa.T_A;
+  b : Nsb.T_B;
+  fa : Nsa.FB_A;
+  fb : Nsb.FB_B;
   r : INT;
 END_VAR
-a := LibA.F_A(LibB.F_B(5));
-b := LibB.G_B(7);
+a := Nsa.F_A(Nsb.F_B(5));
+b := Nsb.G_B(7);
 fa(v := b);
 fb(v := a);
 r := fa.o + fb.o;
@@ -73,6 +73,8 @@ describe.skipIf(!hasGpp)("multi-library CLI e2e", () => {
     libraries: Array<{
       name: string;
       version?: string;
+      namespace?: string;
+      stNamespace?: string;
       files: Array<[string, string]>;
     }>,
   ): { root: string; manifest: string } => {
@@ -81,6 +83,8 @@ describe.skipIf(!hasGpp)("multi-library CLI e2e", () => {
     const manifestLibraries: Array<{
       name: string;
       version?: string;
+      namespace?: string;
+      stNamespace?: string;
       files: string[];
     }> = [];
     for (const library of libraries) {
@@ -92,6 +96,12 @@ describe.skipIf(!hasGpp)("multi-library CLI e2e", () => {
       manifestLibraries.push({
         name: library.name,
         ...(library.version !== undefined ? { version: library.version } : {}),
+        ...(library.namespace !== undefined
+          ? { namespace: library.namespace }
+          : {}),
+        ...(library.stNamespace !== undefined
+          ? { stNamespace: library.stNamespace }
+          : {}),
         files: library.files.map(([file]) => file),
       });
     }
@@ -155,16 +165,18 @@ int main() { strucpp::Program_MAIN p; p.run(); std::cout << p.R.get(); return 0;
       {
         name: "LibA",
         version: "2.1.0",
+        namespace: "ns_a",
+        stNamespace: "Nsa",
         files: [
           [
             "src/a.st",
             `TYPE T_A : INT; END_TYPE
 FUNCTION F_A : T_A
-VAR_INPUT v : LibB.T_B; END_VAR
-F_A := LibB.F_B(v);
+VAR_INPUT v : Nsb.T_B; END_VAR
+F_A := Nsb.F_B(v);
 END_FUNCTION
 FUNCTION_BLOCK FB_A
-VAR_INPUT v : LibB.T_B; END_VAR
+VAR_INPUT v : Nsb.T_B; END_VAR
 VAR_OUTPUT o : T_A; END_VAR
 o := v;
 END_FUNCTION_BLOCK
@@ -175,24 +187,26 @@ END_FUNCTION_BLOCK
       {
         name: "LibB",
         version: "3.0.0",
+        namespace: "ns_b",
+        stNamespace: "Nsb",
         files: [
           [
             "src/b.st",
             `TYPE T_B : INT; END_TYPE
 FUNCTION F_B : T_B
-VAR_INPUT v : LibA.T_A; END_VAR
+VAR_INPUT v : Nsa.T_A; END_VAR
 F_B := v;
 END_FUNCTION
-FUNCTION G_B : LibA.T_A
-VAR_INPUT v : LibB.T_B; END_VAR
-VAR fb : LibA.FB_A; x : LibA.T_A; END_VAR
-x := LibA.F_A(v);
+FUNCTION G_B : Nsa.T_A
+VAR_INPUT v : Nsb.T_B; END_VAR
+VAR fb : Nsa.FB_A; x : Nsa.T_A; END_VAR
+x := Nsa.F_A(v);
 fb(v := v);
 G_B := fb.o;
 END_FUNCTION
 FUNCTION_BLOCK FB_B
-VAR_INPUT v : LibA.T_A; END_VAR
-VAR_OUTPUT o : LibB.T_B; END_VAR
+VAR_INPUT v : Nsa.T_A; END_VAR
+VAR_OUTPUT o : Nsb.T_B; END_VAR
 o := v;
 END_FUNCTION_BLOCK
 `,
@@ -223,8 +237,27 @@ END_FUNCTION_BLOCK
     ) as StlibArchive;
     expect(a.manifest.name).toBe("LibA");
     expect(b.manifest.name).toBe("LibB");
+    expect(a.manifest.namespace).toBe("ns_a");
+    expect(b.manifest.namespace).toBe("ns_b");
+    expect(a.manifest.stNamespace).toBe("Nsa");
+    expect(b.manifest.stNamespace).toBe("Nsb");
     expect(a.manifest.sourceFiles).toEqual(["src/a.st"]);
     expect(b.manifest.sourceFiles).toEqual(["src/b.st"]);
+    expect(a.manifest.functions.map((f) => f.name)).toEqual(["F_A"]);
+    expect(b.manifest.functions.map((f) => f.name).sort()).toEqual([
+      "F_B",
+      "G_B",
+    ]);
+    expect(a.manifest.functionBlocks.map((f) => f.name)).toEqual(["FB_A"]);
+    expect(b.manifest.functionBlocks.map((f) => f.name)).toEqual(["FB_B"]);
+    expect(a.manifest.types.map((t) => t.name)).toEqual(["T_A"]);
+    expect(b.manifest.types.map((t) => t.name)).toEqual(["T_B"]);
+    expect(new Set(a.chunks.map((chunk) => chunk.name))).toEqual(
+      new Set(["T_A", "F_A", "FB_A"]),
+    );
+    expect(new Set(b.chunks.map((chunk) => chunk.name))).toEqual(
+      new Set(["T_B", "F_B", "G_B", "FB_B"]),
+    );
     expect(a.sources?.map((s) => s.fileName)).toEqual(["src/a.st"]);
     expect(b.sources?.map((s) => s.fileName)).toEqual(["src/b.st"]);
     expect(a.dependencies).toEqual([{ name: "LibB", version: "3.0.0" }]);
@@ -245,6 +278,7 @@ END_FUNCTION_BLOCK
     const { root, manifest } = writeGroup("three-way", [
       {
         name: "LibA",
+        namespace: "ns_a",
         files: [
           [
             "a.st",
@@ -259,6 +293,7 @@ END_FUNCTION
       },
       {
         name: "LibB",
+        namespace: "ns_b",
         files: [
           [
             "b.st",
@@ -273,6 +308,7 @@ END_FUNCTION
       },
       {
         name: "LibC",
+        namespace: "ns_c",
         files: [
           [
             "c.st",
@@ -315,6 +351,29 @@ END_FUNCTION
       "LibA",
       "LibB",
       "LibC",
+    ]);
+    expect(archives.map((archive) => archive.manifest.namespace)).toEqual([
+      "ns_a",
+      "ns_b",
+      "ns_c",
+    ]);
+    expect(archives.map((archive) => archive.manifest.stNamespace)).toEqual([
+      "LibA",
+      "LibB",
+      "LibC",
+    ]);
+    expect(
+      archives.map((archive) => archive.manifest.functions.map((f) => f.name)),
+    ).toEqual([["FA"], ["FB"], ["FC"]]);
+    expect(
+      archives.map((archive) => archive.manifest.types.map((t) => t.name)),
+    ).toEqual([["TA"], ["TB"], ["TC"]]);
+    expect(
+      archives.map((archive) => new Set(archive.chunks.map((c) => c.name))),
+    ).toEqual([
+      new Set(["TA", "FA"]),
+      new Set(["TB", "FB"]),
+      new Set(["TC", "FC"]),
     ]);
     expect(archives[0]?.dependencies).toEqual([
       { name: "LibB", version: "1.0.0" },

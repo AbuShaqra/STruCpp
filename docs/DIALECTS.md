@@ -1027,8 +1027,8 @@ strucpp main.st -o main.cpp --feature +conditional_pragmas -D MODE=fast
   API they are `filePragmaDefines` (the primary source) and `additionalSources[].pragmaDefines`. Inside the
   file, `defined()` and `hasvalue()` see them; `project_defined()` does not. On the same name, a source
   `{define}` wins over a file define, and a file define over a project define (for `hasvalue`). A file
-  define is never a global constant. `--file-define` is refused with `--compile-lib`, and `.stlib` archives
-  record only the project defines (`pragmaDefines`), not file defines.
+  define is never a global constant. `--file-define` is refused with `--compile-lib` and `--compile-libs`,
+  and `.stlib` archives record only the project defines (`pragmaDefines`), not file defines.
 - **Source defines.** `{define NAME}` defines `NAME` with the value `''`; `{define NAME 'text'}` with the
   value `text` (single quotes, no escapes). A source define is in effect from its directive to the end of
   that file, or until `{undefine NAME}`; it never reaches another file. A later `{define}` of the same name
@@ -1362,8 +1362,8 @@ END_STRUCT END_TYPE
   and forcing it writes only that bit (see [RUNTIME.md](RUNTIME.md#bit-leaves-feature-bit_type)).
   Under `STRUCPP_THREADED` a BIT of a CONFIGURATION global is written under the global's lock, as its
   other members are.
-- Not supported yet: a library (`--compile-lib`) that declares a STRUCT with BIT members (`STRUCT 'ST_B' has
-  BIT members: a library cannot export BIT members yet`).
+- Not supported yet: a library (`--compile-lib` or `--compile-libs`) that declares a STRUCT with BIT members
+  (`STRUCT 'ST_B' has BIT members: a library cannot export BIT members yet`).
 
 ## Strict checks a feature relaxes
 
