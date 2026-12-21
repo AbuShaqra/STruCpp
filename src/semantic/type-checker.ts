@@ -5802,7 +5802,16 @@ export class TypeChecker {
     const throughPointer = expr.accessChain.some(
       (s) => s.kind === "dereference",
     );
-    if ((written || this.referenceSources.has(expr)) && !throughPointer) {
+    // A REFERENCE TO is dereferenced implicitly, so its selectors reach the
+    // referenced storage without `^`.
+    const implicitReference =
+      this.callResultReferenceShape(expr.call, scope)?.chain[0] ===
+      "reference_to";
+    if (
+      (written || this.referenceSources.has(expr)) &&
+      !throughPointer &&
+      !implicitReference
+    ) {
       const span = expr.selectorSpan;
       this.addError(
         `A call result cannot ${written ? "be written" : "be bound to a reference"}: it is a temporary value; assign the result to a variable first`,
@@ -5847,8 +5856,30 @@ export class TypeChecker {
     if (selection !== undefined || this.callReturnsAddress(expr.call, scope)) {
       const first = expr.accessChain[0];
       const result = selection ?? this.callResultType(expr.call, scope);
-      // `FP()^`: the POINTER TO / REF_TO result's target, one level, no array
+      const resultShape =
+        result === undefined
+          ? undefined
+          : (() => {
+              const shape =
+                selection !== undefined
+                  ? referenceShapeOf(selection)
+                  : this.referenceShapeOfType(result);
+              if (shape === undefined) return undefined;
+              return shape.chain.length === 0
+                ? this.aliasExpandedShape(shape)
+                : shape;
+            })();
+      // `FR().x`: a REFERENCE TO result is dereferenced implicitly
       if (
+        resultShape?.chain[0] === "reference_to" &&
+        first?.kind !== "dereference"
+      ) {
+        expr.implicitReference = true;
+        currentTypeName = resultShape.base;
+        currentType = this.resolveNamedType(resultShape.base);
+        start = 0;
+      } else if (
+        // `FP()^`: the POINTER TO / REF_TO result's target, one level, no array
         first?.kind === "dereference" &&
         result !== undefined &&
         (result.referenceKind === "pointer_to" ||
@@ -5956,13 +5987,24 @@ export class TypeChecker {
     return type;
   }
 
+  /** The expanded reference shape of a call result, aliases included. */
+  private callResultReferenceShape(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const type = this.callResultType(call, scope);
+    if (type === undefined) return undefined;
+    const shape = this.referenceShapeOfType(type);
+    if (shape === undefined) return undefined;
+    return shape.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
+  }
+
   /** The call's declared result is a REFERENCE TO, REF_TO or POINTER TO. */
   private callReturnsAddress(
     call: FunctionCallExpression | MethodCallExpression,
     scope: Scope,
   ): boolean {
-    const type = this.callResultType(call, scope);
-    return type !== undefined && type.referenceKind !== "none";
+    return (this.callResultReferenceShape(call, scope)?.chain.length ?? 0) > 0;
   }
 
   /**

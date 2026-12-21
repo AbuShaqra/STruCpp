@@ -1101,6 +1101,8 @@ export interface MethodCallExpression extends TypedNode {
  */
 export interface CallResultAccessExpression extends TypedNode {
   kind: "CallResultAccessExpression";
+  /** Set when the call returns a REFERENCE TO, which the selectors dereference implicitly. */
+  implicitReference?: true;
   /** The call whose result is accessed: a function, method or chained call. */
   call: FunctionCallExpression | MethodCallExpression;
   /** The selectors after the call, in source order (fields and subscripts only). */

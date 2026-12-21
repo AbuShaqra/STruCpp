@@ -1,9 +1,10 @@
 /**
  * Member access and subscripts on a call result (feature call_result_access):
  * off in the default set and under iec-3, refused at the selector; with the
- * feature on, type-checked like a variable's access path. A call result is a
- * temporary, so writing to or binding a reference to one is refused in every
- * mode.
+ * feature on, type-checked like a variable's access path. A value call result
+ * is a temporary, so writing to or binding a reference to one is refused in
+ * every mode; a REFERENCE TO result is dereferenced implicitly and may be
+ * written through.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -182,10 +183,53 @@ describe("type checking an access on a call result", () => {
     ]);
   });
 
-  it("refuses a member of a REFERENCE TO result", () => {
-    expect(messages("x := FR().nCode;")).toEqual([
-      "Member access on a call result needs a STRUCT or FUNCTION_BLOCK, not a REFERENCE TO or POINTER TO; assign the result to a variable first",
-    ]);
+  it("reads a member of a REFERENCE TO result implicitly", () => {
+    expect(messages("x := FR().nCode;")).toEqual([]);
+    expect(messages("x := FR().inner.v;")).toEqual([]);
+    expect(messages("FR().nCode := 3;")).toEqual([]);
+    expect(messages("FR().nCode.0 := TRUE;")).toEqual([]);
+    expect(messages("y := TO_DINT(ADR(FR().nCode));")).toEqual([]);
+  });
+
+  it("reads and writes through a REFERENCE TO alias result", () => {
+    const src = `TYPE ST_P : STRUCT nADDR : DINT; bits : WORD; END_STRUCT END_TYPE
+TYPE PR : REFERENCE TO ST_P; END_TYPE
+VAR_GLOBAL gp : ST_P; END_VAR
+FUNCTION FR2 : PR
+FR2 REF= gp;
+END_FUNCTION
+PROGRAM Main
+VAR x : DINT; z : BOOL; END_VAR
+x := FR2().nADDR;
+FR2().nADDR := 5;
+FR2().bits.3 := TRUE;
+END_PROGRAM
+`;
+    const result = compile(src, ON);
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    expect(result.cppCode).toContain("iec_ref((FR2())");
+  });
+
+  it("reads a member of an interface method's REFERENCE TO result", () => {
+    const src = `TYPE ST_Param : STRUCT nADDR : DINT; END_STRUCT END_TYPE
+INTERFACE IDut
+METHOD GetCanParameter : REFERENCE TO ST_Param
+VAR_INPUT name : STRING; END_VAR
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB_Dut IMPLEMENTS IDut
+VAR p : ST_Param; END_VAR
+METHOD GetCanParameter : REFERENCE TO ST_Param
+VAR_INPUT name : STRING; END_VAR
+GetCanParameter REF= p;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR ipDut : IDut; x : DINT; END_VAR
+x := ipDut.GetCanParameter('X').nADDR;
+END_PROGRAM
+`;
+    expect(compile(src, ON).errors.map((e) => e.message)).toEqual([]);
   });
 
   it("types the access: a STRUCT member into an INT is refused", () => {
@@ -357,7 +401,7 @@ x := a.Get().nCode;
 END_PROGRAM
 `;
     expect(compile(src, ON).errors.map((e) => e.message)).toEqual([
-      "Member access on a call result needs a STRUCT or FUNCTION_BLOCK, not a REFERENCE TO or POINTER TO; assign the result to a variable first",
+      "A value of type 'INT' has no member 'nCode'",
     ]);
   });
 });

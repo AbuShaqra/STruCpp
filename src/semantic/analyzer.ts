@@ -6688,9 +6688,10 @@ export class SemanticAnalyzer {
   private isLValue(expr: Expression): boolean {
     return (
       expr.kind === "VariableExpression" ||
-      // `FP()^`, `F().p^.x`: what a returned pointer reaches, not the result
+      // `FP()^`, `F().p^.x`, or a REFERENCE TO result dereferenced implicitly
       (expr.kind === "CallResultAccessExpression" &&
-        expr.accessChain.some((step) => step.kind === "dereference")) ||
+        (expr.implicitReference === true ||
+          expr.accessChain.some((step) => step.kind === "dereference"))) ||
       (expr.kind === "ParenthesizedExpression" &&
         this.isLValue(expr.expression))
     );
