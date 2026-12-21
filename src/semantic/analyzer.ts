@@ -675,6 +675,14 @@ export class SemanticAnalyzer {
   /** Language features enabled for this analysis (the dialect's, or the default set). */
   readonly features: ReadonlySet<string>;
 
+  /** Default `VAR` members of source blocks are externally accessible. */
+  private defaultVarExternalAccess(): boolean {
+    return (
+      this.options.strict !== true &&
+      hasFeature(this.features, FEATURES.default_var_external_access)
+    );
+  }
+
   constructor(
     private readonly options: {
       strict?: boolean;
@@ -687,6 +695,8 @@ export class SemanticAnalyzer {
     this.features =
       options.features ?? options.dialect?.features ?? DEFAULT_FEATURES;
     this.symbolTables = new SymbolTables();
+    this.symbolTables.defaultVarExternalAccess =
+      this.defaultVarExternalAccess();
     this.typeChecker = new TypeChecker(
       this.symbolTables,
       this.stdRegistry,
@@ -716,6 +726,8 @@ export class SemanticAnalyzer {
     // Use provided symbol tables (with library symbols pre-registered) or create new ones
     if (existingSymbolTables) {
       this.symbolTables = existingSymbolTables;
+      this.symbolTables.defaultVarExternalAccess =
+        this.defaultVarExternalAccess();
       this.typeChecker = new TypeChecker(
         this.symbolTables,
         this.stdRegistry,
@@ -1976,8 +1988,10 @@ export class SemanticAnalyzer {
    * refused by checkInstanceAccess and validateProgramMethodCalls). With it
    * on, each reach is checked against the program:
    *
-   *   - VAR_INPUT and VAR are read and written, VAR_OUTPUT and CONSTANT only
-   *     read; VAR_TEMP, VAR_IN_OUT and VAR_EXTERNAL are not reachable
+   *   - VAR_INPUT is read and written, VAR_OUTPUT and CONSTANT only read;
+   *     a plain VAR member is refused as internal by the type checker unless
+   *     default_var_external_access is on and --strict is off; VAR_TEMP,
+   *     VAR_IN_OUT and VAR_EXTERNAL are not reachable
    *   - a method or action must exist and be PUBLIC
    *   - a body call is a statement; `:=` names a VAR_INPUT, `=>` a VAR_OUTPUT
    *
@@ -10470,6 +10484,8 @@ export class SemanticAnalyzer {
     }
     this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
+    sourceSymbolTables.defaultVarExternalAccess =
+      this.defaultVarExternalAccess();
     sourceSymbolTables.getterTestFile = testFile;
     const sourceRef = sourceAst?.functions.find(
       (f) => f.name.toUpperCase() === "REF",

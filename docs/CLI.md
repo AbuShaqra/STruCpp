@@ -369,8 +369,9 @@ With no `--dialect` and no `--dialect-file` the compiler runs with the default f
 `contextual_keyword_names`, `statement_labels`, `permissive_for`,
 `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`,
 `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`,
-`array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare` and
-`fb_input_read` (its behaviour before profiles plus the default vendor syntax). The full
+`array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`,
+`fb_input_read` and `default_var_external_access` (its behaviour before profiles plus the default vendor
+syntax). The full
 feature registry is in [DIALECT_FEATURES.md](DIALECT_FEATURES.md). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,
 `--compile-lib`, `--compile-libs`, `--import-lib`, `--check`); a bad profile prints one `error:` line and exits 1

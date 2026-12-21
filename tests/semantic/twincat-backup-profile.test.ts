@@ -23,6 +23,7 @@ const EXPECTED_FEATURES = [
   "char_integer_compare",
   "conditional_pragmas",
   "contextual_keyword_names",
+  "default_var_external_access",
   "dynamic_memory",
   "empty_array_literals",
   "empty_init_parens",

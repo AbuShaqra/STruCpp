@@ -22,7 +22,7 @@ const messages = (src: string, opts = {}): string[] => {
 
 describe("names in messages as declared", () => {
   const SOURCE = `FUNCTION_BLOCK Fb_Motor
-VAR nCount : INT; END_VAR
+VAR PROTECTED nCount : INT; END_VAR
 METHOD FB_exit : BOOL
 VAR_INPUT bInCopyCode : BOOL; END_VAR
 FB_exit := TRUE;

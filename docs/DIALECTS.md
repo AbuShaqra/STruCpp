@@ -9,7 +9,7 @@ shipped here.
 
 | Given                                       | Features in effect                                          |
 | ------------------------------------------- | ----------------------------------------------------------- |
-| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read` |
+| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access` |
 | `--dialect iec-3`                           | none                                                        |
 | `--dialect <id>`                            | the profile's features plus those it inherits               |
 | one `--dialect-file <path>`, no `--dialect` | that file's profile                                         |
@@ -56,7 +56,7 @@ profile object), so the order the sources are given in never decides which profi
 
 ```bash
 $ strucpp --print-dialect
-{"id":null,"features":["action_arguments","array_of_arrays","bare_self_caret","char_integer_compare","contextual_keyword_names","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","pointer_to","property_header_semicolon","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_inst","void_call_results"]}
+{"id":null,"features":["action_arguments","array_of_arrays","bare_self_caret","char_integer_compare","contextual_keyword_names","default_var_external_access","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","pointer_to","property_header_semicolon","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_inst","void_call_results"]}
 $ strucpp --dialect iec-3 --feature +program_methods --print-dialect
 {"id":"iec-3","features":["program_methods"]}
 ```
@@ -97,62 +97,63 @@ built-in `iec-3` profile. CODESYS-only `conditional_return` is not part of the T
 
 The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(default set)` marker comes from `DEFAULT_PROFILE` in `src/dialect/profiles.ts`. Run `npm run docs:dialect` after changing the registry.
 
-| Feature                     | Enables                                                                                                                                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `program_methods`           | `METHOD` inside a `PROGRAM`; a program reached by name, `P.M()`                                                                                                                                              |
-| `pointer_to`                | `POINTER TO`, `ADR()` and `^` on a pointer (default set)                                                                                                                                                     |
-| `reference_to`              | `REFERENCE TO` (default set)                                                                                                                                                                                 |
-| `ref_assign`                | the reference assignment `REF=` (default set)                                                                                                                                                                |
-| `self_caret`                | `THIS^.member` and `THIS^.M()`                                                                                                                                                                               |
-| `property`                  | `PROPERTY` prototypes in an `INTERFACE`                                                                                                                                                                      |
-| `postfix_enum_base`         | an enumeration base type after the value list, `(A, B) DINT`                                                                                                                                                 |
-| `named_global_lists`        | a global qualified by its list name, `GVL_A.x`                                                                                                                                                               |
-| `struct_extends`            | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`                                                                                                                                                 |
-| `union`                     | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`                                                                                                                                                      |
-| `fb_init`                   | init arguments `fb : FB_A(p := 1)`, and FB_init at start-up                                                                                                                                                  |
-| `trunc_dint`                | `TRUNC(x)` returns DINT for an LREAL too (not only a REAL)                                                                                                                                                   |
-| `interface_zero`            | `itf := 0` stores NULL in an interface variable                                                                                                                                                              |
-| `end_semicolon_optional`    | under `--strict`, `END_IF` and the like need no `;`                                                                                                                                                          |
-| `conditional_pragmas`       | `{IF}`/`{ELSIF}`/`{ELSE}`/`{END_IF}` with `defined()`, `project_defined()`, `hasvalue()`, `AND`/`OR`/`NOT`; defines from `-D` and from `{define}`/`{undefine}` in the source ([below](#conditional-pragmas)) |
-| `vendor_operators`          | the operators `XSIZEOF(x)` ([below](#vendor-operators)), `__POUNAME()`, `__POSITION()` and `BITADR(x)` ([below](#pou-name-position-and-bit-address-operators))                                               |
-| `type_colon_optional`       | `TYPE ST_A STRUCT ... END_STRUCT` without the `:` ([below](#type_colon_optional-and-conditional_return))                                                                                                     |
-| `conditional_return`        | `RETURN (cond);`, a RETURN taken when `cond` is TRUE                                                                                                                                                         |
-| `platform_types`            | the types `__XINT`/`XINT`, `__UXINT`/`UXINT`, `XWORD` and `PVOID` ([below](#platform-types))                                                                                                                 |
-| `bit_type`                  | `BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members))                                                                                                                       |
-| `string_default_80`         | a STRING or WSTRING written without a length holds 80 characters, not 254 ([below](#default-string-length))                                                                                                  |
-| `fb_property`               | `PROPERTY` with GET/SET in a `FUNCTION_BLOCK` (default set)                                                                                                                                                  |
-| `st_actions`                | `ACTION` blocks in a `PROGRAM` or `FUNCTION_BLOCK`, and `ACTION Owner.Name` (default set)                                                                                                                    |
-| `bare_self_caret`           | bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x` (default set)                                                                                                                                      |
-| `enum_dot_qualify`          | an enumeration value written `E.M` (IEC writes `E#M`) (default set)                                                                                                                                          |
-| `struct_compare`            | `=` and `<>` of two STRUCT values, compared field by field (default set)                                                                                                                                     |
-| `dynamic_memory`            | `__NEW(type)` and `__DELETE(p)` (default set)                                                                                                                                                                |
-| `var_inst`                  | `VAR_INST` blocks in a METHOD (default set)                                                                                                                                                                  |
-| `call_result_access`        | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))                                           |
-| `library_namespaces`        | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))                                                        |
-| `inline_array_result`       | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))                                                             |
-| `query_interface`           | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators))                                                                                                                        |
-| `query_pointer`             | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators))                                                                                                                          |
-| `omitted_named_args`        | a named argument written without a value, `F(a := , b := 2)` (default set)                                                                                                                                   |
-| `trailing_call_commas`      | a trailing comma in a call argument list, `F(1, 2,)` (default set)                                                                                                                                           |
-| `empty_init_parens`         | empty init parentheses on an FB instance, `fb : FB_A()` (default set)                                                                                                                                        |
-| `empty_array_literals`      | an empty array literal `[]`, assigned to an ARRAY (default set)                                                                                                                                              |
-| `short_circuit_boolean_ops` | the short-circuit BOOL operators `AND_THEN` and `OR_ELSE` (default set)                                                                                                                                      |
-| `contextual_keyword_names`  | `Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                               |
-| `statement_labels`          | a statement label, `label : statement`, ignored in code generation (default set)                                                                                                                             |
-| `permissive_for`            | TwinCAT permissive `FOR` forms: `FOR i := a TO endVar := endValue DO` (assigns `endVar` before the loop) and `BYTE`, `WORD`, `DWORD` or `LWORD` control variables (default set)                              |
-| `property_header_semicolon` | `PROPERTY P : T;` (a trailing `;` after the property header) (default set)                                                                                                                                   |
-| `trailing_enum_commas`      | `(A, B,)` (a trailing comma in an inline or named enumeration member list) (default set)                                                                                                                     |
-| `set_reset_assignments`     | `S=` and `R=` set/reset assignments (`b S= x`, `b R= x`) (default set)                                                                                                                                       |
-| `enum_integer_ops`          | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic, array indexes and FOR start/end bounds with integers, bit strings or other enumerations (default set)                           |
-| `memory_builtins`           | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                              |
-| `library_inout_arguments`   | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                             |
-| `reference_property_writes` | writes through a GET-only `REFERENCE TO` property (interfaces and function blocks) (default set)                                                                                                             |
-| `generic_inputs`            | a generic `ANY`/`ANY_<type>` input of a user FUNCTION, FUNCTION_BLOCK or METHOD (default set)                                                                                                                |
-| `array_of_arrays`           | an inline `ARRAY` as the element type of an `ARRAY`, `ARRAY[0..1] OF ARRAY[0..2] OF INT` (default set)                                                                                                       |
-| `void_call_results`         | a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output) (default set)                                                                                                          |
-| `action_arguments`          | arguments on an ACTION call, binding its owner block inputs and outputs (default set)                                                                                                                        |
-| `char_integer_compare`      | comparing a `CHAR` with an integer by its character code, `c = 16#41` (default set)                                                                                                                          |
-| `fb_input_read`             | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                    |
+| Feature                       | Enables                                                                                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `program_methods`             | `METHOD` inside a `PROGRAM`; a program reached by name, `P.M()`                                                                                                                                              |
+| `pointer_to`                  | `POINTER TO`, `ADR()` and `^` on a pointer (default set)                                                                                                                                                     |
+| `reference_to`                | `REFERENCE TO` (default set)                                                                                                                                                                                 |
+| `ref_assign`                  | the reference assignment `REF=` (default set)                                                                                                                                                                |
+| `self_caret`                  | `THIS^.member` and `THIS^.M()`                                                                                                                                                                               |
+| `property`                    | `PROPERTY` prototypes in an `INTERFACE`                                                                                                                                                                      |
+| `postfix_enum_base`           | an enumeration base type after the value list, `(A, B) DINT`                                                                                                                                                 |
+| `named_global_lists`          | a global qualified by its list name, `GVL_A.x`                                                                                                                                                               |
+| `struct_extends`              | a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`                                                                                                                                                 |
+| `union`                       | a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`                                                                                                                                                      |
+| `fb_init`                     | init arguments `fb : FB_A(p := 1)`, and FB_init at start-up                                                                                                                                                  |
+| `trunc_dint`                  | `TRUNC(x)` returns DINT for an LREAL too (not only a REAL)                                                                                                                                                   |
+| `interface_zero`              | `itf := 0` stores NULL in an interface variable                                                                                                                                                              |
+| `end_semicolon_optional`      | under `--strict`, `END_IF` and the like need no `;`                                                                                                                                                          |
+| `conditional_pragmas`         | `{IF}`/`{ELSIF}`/`{ELSE}`/`{END_IF}` with `defined()`, `project_defined()`, `hasvalue()`, `AND`/`OR`/`NOT`; defines from `-D` and from `{define}`/`{undefine}` in the source ([below](#conditional-pragmas)) |
+| `vendor_operators`            | the operators `XSIZEOF(x)` ([below](#vendor-operators)), `__POUNAME()`, `__POSITION()` and `BITADR(x)` ([below](#pou-name-position-and-bit-address-operators))                                               |
+| `type_colon_optional`         | `TYPE ST_A STRUCT ... END_STRUCT` without the `:` ([below](#type_colon_optional-and-conditional_return))                                                                                                     |
+| `conditional_return`          | `RETURN (cond);`, a RETURN taken when `cond` is TRUE                                                                                                                                                         |
+| `platform_types`              | the types `__XINT`/`XINT`, `__UXINT`/`UXINT`, `XWORD` and `PVOID` ([below](#platform-types))                                                                                                                 |
+| `bit_type`                    | `BIT` as the type of a STRUCT member, packed into shared bytes ([below](#bit-members))                                                                                                                       |
+| `string_default_80`           | a STRING or WSTRING written without a length holds 80 characters, not 254 ([below](#default-string-length))                                                                                                  |
+| `fb_property`                 | `PROPERTY` with GET/SET in a `FUNCTION_BLOCK` (default set)                                                                                                                                                  |
+| `st_actions`                  | `ACTION` blocks in a `PROGRAM` or `FUNCTION_BLOCK`, and `ACTION Owner.Name` (default set)                                                                                                                    |
+| `bare_self_caret`             | bare `THIS^`, and `SUPER^()`, `SUPER^.M()` and `SUPER^.x` (default set)                                                                                                                                      |
+| `enum_dot_qualify`            | an enumeration value written `E.M` (IEC writes `E#M`) (default set)                                                                                                                                          |
+| `struct_compare`              | `=` and `<>` of two STRUCT values, compared field by field (default set)                                                                                                                                     |
+| `dynamic_memory`              | `__NEW(type)` and `__DELETE(p)` (default set)                                                                                                                                                                |
+| `var_inst`                    | `VAR_INST` blocks in a METHOD (default set)                                                                                                                                                                  |
+| `call_result_access`          | `.member`, `[i]`, a bit `.n` and `^` on the result of a function or method call, `F(1).nCode`, `fb.M()[2].v`, `FP()^.x` ([below](#member-access-on-a-call-result))                                           |
+| `library_namespaces`          | a library's FUNCTIONs, FBs, types, globals and enumeration values named through its namespace, `NS.F(1)`, `t : NS.TON` ([below](#library-namespaces))                                                        |
+| `inline_array_result`         | a FUNCTION result written as an inline ARRAY, `FUNCTION F : ARRAY[0..2] OF INT`, without the warning ([below](#strict-checks-a-feature-relaxes))                                                             |
+| `query_interface`             | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYINTERFACE` ([below](#query-operators))                                                                                                                        |
+| `query_pointer`               | `EXTENDS __SYSTEM.IQueryInterface` and `__QUERYPOINTER` ([below](#query-operators))                                                                                                                          |
+| `omitted_named_args`          | a named argument written without a value, `F(a := , b := 2)` (default set)                                                                                                                                   |
+| `trailing_call_commas`        | a trailing comma in a call argument list, `F(1, 2,)` (default set)                                                                                                                                           |
+| `empty_init_parens`           | empty init parentheses on an FB instance, `fb : FB_A()` (default set)                                                                                                                                        |
+| `empty_array_literals`        | an empty array literal `[]`, assigned to an ARRAY (default set)                                                                                                                                              |
+| `short_circuit_boolean_ops`   | the short-circuit BOOL operators `AND_THEN` and `OR_ELSE` (default set)                                                                                                                                      |
+| `contextual_keyword_names`    | `Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                               |
+| `statement_labels`            | a statement label, `label : statement`, ignored in code generation (default set)                                                                                                                             |
+| `permissive_for`              | TwinCAT permissive `FOR` forms: `FOR i := a TO endVar := endValue DO` (assigns `endVar` before the loop) and `BYTE`, `WORD`, `DWORD` or `LWORD` control variables (default set)                              |
+| `property_header_semicolon`   | `PROPERTY P : T;` (a trailing `;` after the property header) (default set)                                                                                                                                   |
+| `trailing_enum_commas`        | `(A, B,)` (a trailing comma in an inline or named enumeration member list) (default set)                                                                                                                     |
+| `set_reset_assignments`       | `S=` and `R=` set/reset assignments (`b S= x`, `b R= x`) (default set)                                                                                                                                       |
+| `enum_integer_ops`            | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic, array indexes and FOR start/end bounds with integers, bit strings or other enumerations (default set)                           |
+| `memory_builtins`             | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                              |
+| `library_inout_arguments`     | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                             |
+| `reference_property_writes`   | writes through a GET-only `REFERENCE TO` property (interfaces and function blocks) (default set)                                                                                                             |
+| `generic_inputs`              | a generic `ANY`/`ANY_<type>` input of a user FUNCTION, FUNCTION_BLOCK or METHOD (default set)                                                                                                                |
+| `array_of_arrays`             | an inline `ARRAY` as the element type of an `ARRAY`, `ARRAY[0..1] OF ARRAY[0..2] OF INT` (default set)                                                                                                       |
+| `void_call_results`           | a value-less METHOD/ACTION with a VAR_OUTPUT used as an expression (its first output) (default set)                                                                                                          |
+| `action_arguments`            | arguments on an ACTION call, binding its owner block inputs and outputs (default set)                                                                                                                        |
+| `char_integer_compare`        | comparing a `CHAR` with an integer by its character code, `c = 16#41` (default set)                                                                                                                          |
+| `fb_input_read`               | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                    |
+| `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                     |
 
 ### Query operators
 
@@ -215,6 +216,25 @@ result cannot be written: it is a temporary value; assign the result to a variab
 and `REF(F().a)` are `A call result cannot be bound to a reference: ...`. Passed to a VAR_IN_OUT, to a
 REFERENCE TO input or to `ADR` it gets those checks' errors (`must be bound to a variable, not an
 expression` and the like).
+
+## Default VAR access
+
+A `VAR` section written without an access specifier is `PROTECTED` in IEC 61131-3 Ed. 3 (6.6.3.2,
+6.6.5.10, 6.6.7.7), so another POU cannot reach its members; TwinCAT XAE treats a plain `VAR` as public.
+The feature `default_var_external_access` (default set; off in `iec-3`, and refused under `--strict` even
+when forced on) makes default `VAR` members of source FUNCTION_BLOCKs and PROGRAMs reachable from outside:
+reads and writes, member chains, arrays, STRUCT fields, references and pointer dereferences, inherited
+members, calls through an FB member, and FB instance initializers. In a PROGRAM this covers a
+program-typed variable (`p.x`, nested, array and reference paths) and, with `program_methods`, a program
+reached by name (`P.x`, `P.f.v`). Explicit `VAR PUBLIC` keeps working in every profile; explicit
+`VAR PRIVATE`, `VAR PROTECTED` and `VAR INTERNAL` keep their scopes (`PRIVATE` only in the declaring block;
+`PROTECTED` and `INTERNAL` in it and derived blocks). `VAR_TEMP`, `VAR_EXTERNAL` and the `VAR_INPUT`,
+`VAR_OUTPUT` and `VAR_IN_OUT` rules are unchanged, and a `VAR CONSTANT` still refuses writes, including
+in an FB instance initializer. Test files
+keep their rule that the project's own POUs' internal storage is reachable (library blocks stay closed).
+A library archive records only PUBLIC and PRIVATE access, so a library member's default `VAR` cannot be
+told from an explicit `PROTECTED` section: library default `VAR` members remain refused in every profile
+(the archive format is unchanged; declare `VAR PUBLIC` in the library to expose one).
 
 ## Library namespaces
 
@@ -466,6 +486,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `fb.Action(x := 1)` | `action_arguments` | the ACTION argument refusal without the feature |
 | `c = 16#41` (CHAR with integer) | `char_integer_compare` | `Cannot compare CHAR with INT; a CHAR compares only with a CHAR` |
 | reading `fb.i` of a VAR_INPUT outside | `fb_input_read` | `'i' is a VAR_INPUT of FUNCTION_BLOCK 'FB'; from outside it can be written, not read` |
+| external access to a default VAR member of a source FB or PROGRAM | `default_var_external_access` | `'v' is an internal variable of FUNCTION_BLOCK 'FB' and cannot be accessed from outside` (or `... of PROGRAM 'P' ...`) |
 
 When profiles were loaded and some have the feature, the message ends with `(profiles: a, b)`.
 `POINTER TO` and `REFERENCE TO` are refused wherever a type is written, CONFIGURATION `VAR_GLOBAL` blocks
@@ -925,8 +946,10 @@ form stays refused:
 
 The variable rule: a VAR_INPUT is read and written (Ed. 3 6.6.3.4 lets an input be set apart from the call),
 a VAR_OUTPUT is only read (6.6.3.4: outputs are read, not modified, from outside), a plain VAR is read and
-written (unlike a function block instance, whose VAR is internal unless its section is `VAR PUBLIC`), a CONSTANT is only
-read; VAR_TEMP and VAR_EXTERNAL are not reachable, and a VAR_IN_OUT is bound in the call rather than reached as
+written in the default/TwinCAT flavour with `default_var_external_access` (also for a variable of the
+program's type, see [Default VAR access](#default-var-access); without it, under `--dialect iec-3`,
+`--strict` or with the feature off, a plain VAR is internal like a function block's), a CONSTANT is only
+read (a plain `VAR CONSTANT` needs the same feature to be reached); VAR_TEMP and VAR_EXTERNAL are not reachable, and a VAR_IN_OUT is bound in the call rather than reached as
 a member. The same call binding applies to a variable of the program's type (`p(...)`, `THIS.p(...)`, `SUPER.p(...)`, and member, array-element or reference paths such as `h.p(...)`, `a[0].p(...)`, `r^.p(...)`), including the VAR_IN_OUT + CONSTANT positional-slot rules; omitted named arguments claim their parameter slot before positional arguments are bound for PROGRAM, FB, FUNCTION and METHOD calls (also in CONSTANT-input, required-input and THIS/SUPER codegen paths); an omitted named VAR_OUTPUT given with `:=` is refused like a named one; method-chain and bare program calls run the same ADR/address-input and POINTER/REF_TO output capture checks as direct calls; a program-typed or member call also rejects unknown named arguments and extra positional arguments with the bare-call diagnostics (`PROGRAM P has no VAR_INPUT or VAR_IN_OUT 'ZZ'`, `too many arguments in the call of PROGRAM P`), and invoking a program through a non-writable member (such as an FB VAR_OUTPUT, also nested or in an array element) is refused as writing that member; a program body call has no result and is refused as a value or condition (`PROGRAM P has no result: call it as a statement`), including bare program-typed variables and references; accessing `p.io` of a program-typed variable, or any nested program path's `VAR_IN_OUT` through arrays, references, pointer dereferences or STRUCT fields, is refused like a named program's `P.io`, in sources and test files. A write is an assignment, a `REF=` target or a
 `=>` capture. Other errors: `PROGRAM PRG_A has no variable 'X'`, `PROGRAM PRG_A has no method or action 'M'`,
 `VAR_OUTPUT 'Q' of PROGRAM PRG_A is read-only outside PRG_A`, `PROGRAM PRG_A has no result: call it as a

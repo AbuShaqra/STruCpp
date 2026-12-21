@@ -3175,7 +3175,12 @@ function walkConstantPath(
     }
     const member = container?.lookupMember(step.name);
     // Another FB's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT are reachable, and a
-    // PUBLIC CONSTANT member is one the language lets another block write
+    // PUBLIC or externally accessible default-VAR member is open to other blocks
+    const externallyAccessible = (block: VarBlock): boolean =>
+      block.access?.[0] === "PUBLIC" ||
+      (tables.defaultVarExternalAccess &&
+        block.blockType === "VAR" &&
+        (block.access?.length ?? 0) === 0);
     const publicConstant = (): boolean => {
       if (!isConstantSymbol(member)) return false;
       const upper = step.name.toUpperCase();
@@ -3183,7 +3188,7 @@ function walkConstantPath(
       for (let depth = 0; owner !== undefined && depth < 32; depth++) {
         const block = owner.declaration.varBlocks.find(
           (b) =>
-            b.access?.[0] === "PUBLIC" &&
+            externallyAccessible(b) &&
             b.declarations.some((d) =>
               d.names.some((n) => n.toUpperCase() === upper),
             ),
@@ -3200,7 +3205,7 @@ function walkConstantPath(
       for (let depth = 0; owner !== undefined && depth < 32; depth++) {
         const block = owner.declaration.varBlocks.find(
           (b) =>
-            b.access?.[0] === "PUBLIC" &&
+            externallyAccessible(b) &&
             b.declarations.some((d) =>
               d.names.some((n) => n.toUpperCase() === upper),
             ),
@@ -3753,6 +3758,9 @@ export class SymbolTables {
 
   /** The compilation's supplied global constants, which a `STRING(NAME)` length may name. */
   public globalConstants: Readonly<Record<string, number>> = {};
+
+  /** Default `VAR` members of source blocks are externally accessible (feature default_var_external_access). */
+  public defaultVarExternalAccess = true;
 
   /** The resolved library archives, for a `--test` file's analysis. */
   resolvedLibraries: readonly StlibArchive[] = [];

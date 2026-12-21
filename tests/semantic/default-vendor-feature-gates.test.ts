@@ -20,6 +20,7 @@ const NEW_FEATURES = [
   "action_arguments",
   "char_integer_compare",
   "fb_input_read",
+  "default_var_external_access",
 ] as const;
 
 function errorsOf(source: string, opts: CompileOptions = {}): string[] {
@@ -107,6 +108,19 @@ x := f.i;
 END_PROGRAM`,
     message:
       "'i' is a VAR_INPUT of FUNCTION_BLOCK 'FB'; from outside it can be written, not read",
+  },
+  {
+    id: "default_var_external_access",
+    source: `FUNCTION_BLOCK FB
+VAR v : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR f : FB; x : INT; END_VAR
+x := f.v;
+f.v := 1;
+END_PROGRAM`,
+    message:
+      "'v' is an internal variable of FUNCTION_BLOCK 'FB' and cannot be accessed from outside",
   },
 ];
 

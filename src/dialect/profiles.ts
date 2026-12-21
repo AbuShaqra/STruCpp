@@ -53,6 +53,7 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "action_arguments",
   "char_integer_compare",
   "fb_input_read",
+  "default_var_external_access",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */
