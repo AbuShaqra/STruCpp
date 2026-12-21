@@ -8460,6 +8460,26 @@ export class CodeGenerator {
       this.emit(`${indent}${this.bitStore(stmt.target, value)!}`);
       return;
     }
+    if (stmt.target.kind === "CallResultAccessExpression") {
+      const chain = stmt.target.accessChain;
+      const last = chain[chain.length - 1];
+      const callBit =
+        last?.kind === "field"
+          ? this.bitIndexCode(last.name, stmt.target.namedBitIndex === true)
+          : undefined;
+      if (callBit !== undefined) {
+        const base = this.generateCallResultAccess({
+          ...stmt.target,
+          accessChain: chain.slice(0, -1),
+        });
+        const value = this.generateExpression(stmt.value);
+        const tmp = `__gbv_${this.tempVarCounter++}`;
+        this.emit(
+          `${indent}{ auto&& __gbb = ${base}; const bool ${tmp} = static_cast<bool>(${value}); __gbb = (__gbb & ~(1ULL << ${callBit})) | ((${tmp} ? 1ULL : 0ULL) << ${callBit}); }`,
+        );
+        return;
+      }
+    }
 
     // VAR_EXTERNAL scalar write → lock the shared global and set its value via
     // the pointer. (Struct/array/FB-instance external writes go through
@@ -12725,9 +12745,24 @@ export class CodeGenerator {
    * `F(1).n`, `fb.M()[2].a` (feature call_result_access): the selectors are
    * rendered on the call's C++ value, so the call runs once.
    */
+  /** The call written in a reference call-result fault (`FR()`, `GetParam()`). */
+  private callResultName(call: Expression): string {
+    if (call.kind === "FunctionCallExpression") {
+      return `${call.functionName}()`;
+    }
+    if (call.kind === "MethodCallExpression") {
+      return `${call.methodName}()`;
+    }
+    return "call result";
+  }
+
   private generateCallResultAccess(expr: CallResultAccessExpression): string {
     const call = this.generateExpression(expr.call);
     const resultType = expr.call.resolvedType;
+    const implicitReference =
+      expr.implicitReference === true ||
+      (resultType?.typeKind === "reference" &&
+        (resultType as ReferenceType).isImplicitDeref);
     // `FP()^...`: the steps after `^` start at the type the pointer refers to
     const baseType =
       resultType?.typeKind === "reference"
@@ -12735,8 +12770,12 @@ export class CodeGenerator {
         : resultType
           ? typeNameUtil(resultType)
           : undefined;
+    const base =
+      implicitReference && expr.accessChain[0]?.kind !== "dereference"
+        ? this.refTarget(`(${call})`, this.callResultName(expr.call), expr)
+        : `(${call})`;
     return this.generateAccessChain(
-      `(${call})`,
+      base,
       expr.accessChain,
       "",
       baseType,

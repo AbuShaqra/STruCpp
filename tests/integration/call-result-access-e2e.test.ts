@@ -14,9 +14,18 @@ const CLI_PATH = path.resolve(__dirname, "../../dist/node/cli.js");
 
 const PROGRAM = `TYPE ST_I : STRUCT v : DINT; END_STRUCT END_TYPE
 TYPE ST_R : STRUCT nCode : INT; inner : ST_I; END_STRUCT END_TYPE
+TYPE ST_Param : STRUCT nADDR : DINT; flags : WORD; END_STRUCT END_TYPE
+TYPE PRef : REFERENCE TO ST_Param; END_TYPE
 TYPE A3 : ARRAY[1..3] OF ST_I; END_TYPE
 INTERFACE I_Run
 METHOD Run : INT
+END_METHOD
+END_INTERFACE
+INTERFACE IDut
+METHOD GetCanParameter : REFERENCE TO ST_Param
+VAR_INPUT name : STRING; END_VAR
+END_METHOD
+METHOD GetAlias : PRef
 END_METHOD
 END_INTERFACE
 VAR_GLOBAL calls : INT; END_VAR
@@ -47,6 +56,21 @@ VAR_GLOBAL gw : FB_W; END_VAR
 FUNCTION GetI : I_Run
 GetI := gw;
 END_FUNCTION
+FUNCTION_BLOCK FB_Dut IMPLEMENTS IDut
+VAR p : ST_Param; END_VAR
+METHOD GetCanParameter : REFERENCE TO ST_Param
+VAR_INPUT name : STRING; END_VAR
+p.nADDR := p.nADDR + 1;
+GetCanParameter REF= p;
+END_METHOD
+METHOD GetAlias : PRef
+GetAlias REF= p;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gdut : FB_Dut; END_VAR
+FUNCTION GetDut : IDut
+GetDut := gdut;
+END_FUNCTION
 FUNCTION MkFB : FB_W
 calls := calls + 1;
 MkFB.q := 40;
@@ -61,6 +85,9 @@ VAR
   runs : INT;
   fbRun : INT;
   callCount : INT;
+  paramAddr : DINT;
+  aliasBit : BOOL;
+  paramPtr : POINTER TO DINT;
   w : FB_W;
 END_VAR
 field := MkR(4).nCode;
@@ -71,6 +98,14 @@ bit := MkR(2).nCode.1;
 runs := GetI().Run();
 runs := runs + GetI().Run();
 fbRun := MkFB().Run();
+paramAddr := GetDut().GetCanParameter('X').nADDR;
+GetDut().GetCanParameter('Y').nADDR := 9;
+paramAddr := paramAddr + GetDut().GetCanParameter('Z').nADDR;
+paramAddr := paramAddr + GetDut().GetAlias().nADDR;
+paramPtr := ADR(GetDut().GetAlias().nADDR);
+paramAddr := paramAddr + paramPtr^;
+GetDut().GetAlias().flags.3 := TRUE;
+aliasBit := GetDut().GetAlias().flags.3;
 callCount := calls;
 END_PROGRAM
 `;
@@ -86,6 +121,8 @@ int main() {
               << static_cast<long>(prog.BUMPS) << " "
               << (prog.BIT ? 1 : 0) << " " << static_cast<long>(prog.RUNS) << " "
               << static_cast<long>(prog.FBRUN) << " "
+              << static_cast<long>(prog.PARAMADDR) << " "
+              << (prog.ALIASBIT ? 1 : 0) << " "
               << static_cast<long>(prog.CALLCOUNT) << std::endl;
     return 0;
 }
@@ -147,7 +184,12 @@ describe.skipIf(!hasGpp)("member access on a call result end to end", () => {
   }
 
   it("builds and runs with the feature on, evaluating each call once", () => {
-    const compiled = compileWith(["call_result_access"]);
+    const compiled = compileWith([
+      "call_result_access",
+      "reference_to",
+      "ref_assign",
+      "pointer_to",
+    ]);
     expect(compiled.output).toContain("Compilation successful");
     const stdout = compileAndRunStandalone({
       tempDir: compiled.dir,
@@ -164,14 +206,17 @@ describe.skipIf(!hasGpp)("member access on a call result end to end", () => {
       mainCode: MAIN,
     });
     // MkR, MkR, MkA, MkR and MkFB run once each: calls = 5.
-    expect(stdout).toBe("4 500 7 3 1 3 41 5");
+    // GetCanParameter('X') gives 1, 'Y' writes 9, 'Z' increments to 10:
+    // 11, plus the alias read of the same field gives 21, plus ADR through
+    // the alias reads 10: 31; the alias bit write works.
+    expect(stdout).toBe("4 500 7 3 1 3 41 31 1 5");
   });
 
   it("the same profile without the feature refuses the program at the selector", () => {
     const compiled = compileWith([]);
     expect(compiled.status).toBe("failed");
     expect(compiled.output).toContain(
-      "main.st:52:16: error: Member access on a call result needs the feature call_result_access; assign the result to a variable first",
+      "main.st:79:16: error: Member access on a call result needs the feature call_result_access; assign the result to a variable first",
     );
   });
 });
