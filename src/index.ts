@@ -76,6 +76,7 @@ import {
 } from "./frontend/lower-inline-array-elements.js";
 import {
   libraryConstantTable,
+  libraryEnumValueTable,
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
@@ -2362,6 +2363,9 @@ function runPipeline(
                   k.toUpperCase(),
                 ),
               ),
+            ),
+            libraryEnumValues: libraryEnumValueTable(
+              mergedOptions.libraries ?? [],
             ),
             libraryFunctionParams: (() => {
               const map = new Map<

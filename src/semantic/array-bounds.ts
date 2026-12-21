@@ -159,6 +159,48 @@ export function libraryConstantTable(
   return out;
 }
 
+/**
+ * The recorded values of library enumeration members by upper-case name.
+ * `null` means a name is ambiguous or its value is not recorded.
+ */
+export function libraryEnumValueTable(
+  archives: readonly StlibArchive[],
+): Map<string, number | null> {
+  const out = new Map<string, number | null>();
+  const add = (name: string, value: number | undefined): void => {
+    const upper = name.toUpperCase();
+    if (out.has(upper)) {
+      if (out.get(upper) !== value) out.set(upper, null);
+      return;
+    }
+    out.set(upper, value ?? null);
+  };
+  for (const { manifest: m } of archives) {
+    for (const t of m.types ?? []) {
+      if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
+      let next = 0;
+      let known = true;
+      for (const member of t.members) {
+        let value: number | undefined;
+        if (member.value !== undefined) {
+          value = member.value;
+          known = true;
+        } else if (known) {
+          value = next;
+        } else {
+          known = false;
+        }
+        if (value !== undefined) {
+          next = value + 1;
+          known = true;
+        }
+        add(member.name, value);
+      }
+    }
+  }
+  return out;
+}
+
 /** Constants by upper-case name; a lazy entry is evaluated on first use. */
 type Constants = Map<string, number | Expression | null | typeof VARIABLE>;
 
@@ -249,13 +291,43 @@ function exactLiteral(at: Expression, value: bigint): Expression {
   };
 }
 
+interface CollectedEnum {
+  key: string;
+  name: string;
+  named: boolean;
+  def: EnumDefinition;
+}
+
 class BoundResolver {
   private readonly globals: Constants = new Map();
   /** `TYPE.MEMBER` → value. */
   private readonly enumValues = new Map<string, number>();
+  /** `TYPE.MEMBER` fallback values used only for cycle detection. */
+  private readonly enumFallback = new Map<string, number>();
+  /** `TYPE.MEMBER` keys whose value is known (not an ordinal fallback). */
+  private readonly enumKnown = new Set<string>();
   /** Bare member → value, or null when several enumerations declare it. */
   private readonly bareMembers = new Map<string, number | null>();
+  /** Bare member fallback values used only for cycle detection. */
+  private readonly bareFallback = new Map<string, number | null>();
+  /** Bare member names with a known, unambiguous value. */
+  private readonly bareKnown = new Set<string>();
+  /** Use fallback enumeration values while checking fixed-point convergence. */
+  private allowFallbackEnums = false;
   private readonly enumNames = new Set<string>();
+  private readonly enumDefKey = new WeakMap<EnumDefinition, string>();
+  /** Bare member name → upper-case enum keys declaring it. */
+  private readonly enumMemberOwners = new Map<string, Set<string>>();
+  /** `TYPE.MEMBER` key → its declared value expression. */
+  private readonly enumMemberExpr = new Map<string, Expression | undefined>();
+  /** Member keys on a reference cycle (reported as the unsettled enumeration). */
+  private readonly cyclicKeys = new Set<string>();
+  /** Bare library enum member values; null when ambiguous or unknown. */
+  private readonly libraryEnum: ReadonlyMap<string, number | null>;
+  /** The member names of the enumeration whose value is being evaluated. */
+  private enumContext: ReadonlyMap<string, string> | undefined;
+  /** Internal key of the enumeration whose member names `enumContext` holds. */
+  private enumContextKey: string | undefined;
   /** Where an enumeration's values did not settle after every pass (a reference cycle). */
   enumUnsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
   /** Library constants, under the sources' declarations (enumeration values included). */
@@ -279,8 +351,10 @@ class BoundResolver {
       string,
       ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
     > = new Map(),
+    libraryEnum: ReadonlyMap<string, number | null> = new Map(),
   ) {
     this.library = library;
+    this.libraryEnum = libraryEnum;
     for (const [name, value] of Object.entries(supplied)) {
       this.globals.set(name.toUpperCase(), value);
       this.suppliedNames.add(name.toUpperCase());
@@ -292,64 +366,405 @@ class BoundResolver {
       this.globalDecls,
     );
 
-    // Every enum name is known before a value is computed: a forward or
-    // other-file reference resolves on a later pass
+    // Named and inline enumerations, each with a stable internal key.
+    const enums: CollectedEnum[] = [];
+    const seenDefs = new Set<EnumDefinition>();
     for (const type of ast.types) {
-      if (type.definition.kind === "EnumDefinition") {
-        this.enumNames.add(type.name.toUpperCase());
+      if (type.definition.kind !== "EnumDefinition") continue;
+      seenDefs.add(type.definition);
+      enums.push({
+        key: type.name.toUpperCase(),
+        name: type.name,
+        named: true,
+        def: type.definition,
+      });
+    }
+    let inlineCount = 0;
+    walkAST(ast, (node) => {
+      if (node.kind !== "TypeReference") return;
+      const def = (node as TypeReference).inlineDefinition;
+      if (def?.kind !== "EnumDefinition" || seenDefs.has(def)) return;
+      seenDefs.add(def);
+      enums.push({
+        key: `__INLINE_ENUM_${inlineCount++}`,
+        name: "",
+        named: false,
+        def,
+      });
+    });
+    for (const entry of enums) {
+      this.enumDefKey.set(entry.def, entry.key);
+      if (!entry.named) continue;
+      this.enumNames.add(entry.key);
+      for (const member of entry.def.members) {
+        const upper = member.name.toUpperCase();
+        const owners = this.enumMemberOwners.get(upper) ?? new Set<string>();
+        owners.add(entry.key);
+        this.enumMemberOwners.set(upper, owners);
       }
     }
+    for (const entry of enums) {
+      for (const member of entry.def.members) {
+        const upper = member.name.toUpperCase();
+        this.enumMemberExpr.set(`${entry.key}.${upper}`, member.value);
+      }
+    }
+
     // Values may name an enum declared later, another file's or another
-    // member: compute until two passes agree. A reference cycle changes a
-    // value every pass and is reported once the passes run out; each pass
-    // settles one dependency level, so the members bound the depth.
-    const members = ast.types.reduce(
-      (n, t) =>
-        n +
-        (t.definition.kind === "EnumDefinition"
-          ? t.definition.members.length
-          : 0),
-      0,
-    );
+    // member: compute until two passes agree. Each pass settles one
+    // dependency level, so the members bound the depth.
+    const members = enums.reduce((n, e) => n + e.def.members.length, 0);
     const limit = Math.min(1024, Math.max(16, members + 8));
     let changed = true;
     let unsettled: { name: string; span: Expression["sourceSpan"] } | undefined;
     for (let pass = 0; pass < limit && changed; pass++) {
+      const nextValues = new Map<string, number>();
+      const nextFallback = new Map<string, number>();
+      const nextKnown = new Set<string>();
       const bare = new Map<string, number | null>();
+      const bareFallback = new Map<string, number | null>();
+      const bareKnown = new Set<string>();
       changed = false;
-      for (const type of ast.types) {
-        if (type.definition.kind !== "EnumDefinition") continue;
-        const typeUpper = type.name.toUpperCase();
+      for (const entry of enums) {
+        this.enumContextKey = entry.key;
+        this.enumContext = new Map(
+          entry.def.members.map((m) => [
+            m.name.toUpperCase(),
+            `${entry.key}.${m.name.toUpperCase()}`,
+          ]),
+        );
         let next = 0;
-        for (const member of type.definition.members) {
-          // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
-          const exact = member.value ? this.exact(member.value) : undefined;
-          const explicit = member.value
-            ? this.evaluate(member.value)
-            : undefined;
-          const value =
-            exact !== undefined && Number.isSafeInteger(Number(exact))
-              ? Number(exact)
-              : explicit !== undefined && "value" in explicit
-                ? explicit.value
-                : next;
-          next = value + 1;
+        let fallbackNext = 0;
+        let prevKnown = true;
+        for (const member of entry.def.members) {
           const upper = member.name.toUpperCase();
-          const key = `${typeUpper}.${upper}`;
-          if (this.enumValues.get(key) !== value) {
-            changed = true;
-            if (member.value !== undefined) {
-              unsettled = { name: type.name, span: member.value.sourceSpan };
+          const key = `${entry.key}.${upper}`;
+          let value = next;
+          let fallback = fallbackNext;
+          let known = false;
+          if (member.value === undefined) {
+            known = prevKnown;
+            fallback = fallbackNext;
+          } else {
+            // A typed literal is a bit pattern (`SINT#16#FF` is -1), as `exact` reads it
+            const exact = this.exact(member.value);
+            const explicit = this.evaluate(member.value);
+            if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
+              value = Number(exact);
+              known = true;
+            } else if ("value" in explicit) {
+              value = explicit.value;
+              known = true;
+            }
+            // Convergence check follows fallback values through constants.
+            this.allowFallbackEnums = true;
+            const fallbackExact = this.exact(member.value);
+            const fallbackExplicit = this.evaluate(member.value);
+            this.allowFallbackEnums = false;
+            if (
+              fallbackExact !== undefined &&
+              Number.isSafeInteger(Number(fallbackExact))
+            ) {
+              fallback = Number(fallbackExact);
+            } else if ("value" in fallbackExplicit) {
+              fallback = fallbackExplicit.value;
             }
           }
-          this.enumValues.set(key, value);
-          bare.set(upper, bare.has(upper) ? null : value);
+          next = value + 1;
+          fallbackNext = fallback + 1;
+          prevKnown = known;
+          if (known) nextKnown.add(key);
+          nextValues.set(key, value);
+          nextFallback.set(key, fallback);
+          if (this.enumFallback.get(key) !== fallback) {
+            changed = true;
+            if (member.value !== undefined) {
+              unsettled = {
+                name: entry.named ? entry.name : "inline enumeration",
+                span: member.value.sourceSpan,
+              };
+            }
+          }
+          if (entry.named) {
+            const existing = bare.get(upper);
+            if (existing !== undefined) bare.set(upper, null);
+            else bare.set(upper, value);
+            const existingFallback = bareFallback.get(upper);
+            if (existingFallback !== undefined) bareFallback.set(upper, null);
+            else bareFallback.set(upper, fallback);
+            if (known) bareKnown.add(upper);
+          }
+        }
+        this.enumContext = undefined;
+        this.enumContextKey = undefined;
+      }
+      for (const [upper, value] of bare) {
+        if (value === null) {
+          bareKnown.delete(upper);
+          continue;
+        }
+        const owners = this.enumMemberOwners.get(upper);
+        if (owners?.size !== 1) {
+          bareKnown.delete(upper);
+          continue;
+        }
+        const only = [...owners][0]!;
+        if (!nextKnown.has(`${only}.${upper}`)) bareKnown.delete(upper);
+      }
+      if (this.enumValues.size !== nextValues.size) changed = true;
+      for (const [key, value] of nextValues) {
+        if (
+          this.enumValues.get(key) !== value ||
+          this.enumKnown.has(key) !== nextKnown.has(key) ||
+          this.enumFallback.get(key) !== nextFallback.get(key)
+        ) {
+          changed = true;
         }
       }
+      for (const key of this.enumKnown) {
+        if (!nextKnown.has(key)) changed = true;
+      }
+      if (this.bareMembers.size !== bare.size) changed = true;
+      for (const [name, value] of bare) {
+        if (this.bareMembers.get(name) !== value) changed = true;
+        if (this.bareFallback.get(name) !== bareFallback.get(name)) {
+          changed = true;
+        }
+      }
+      for (const name of bareKnown) {
+        if (!this.bareKnown.has(name)) changed = true;
+      }
+      for (const name of this.bareKnown) {
+        if (!bareKnown.has(name)) changed = true;
+      }
+      this.enumValues.clear();
+      for (const [key, value] of nextValues) this.enumValues.set(key, value);
+      this.enumFallback.clear();
+      for (const [key, value] of nextFallback) {
+        this.enumFallback.set(key, value);
+      }
+      this.enumKnown.clear();
+      for (const key of nextKnown) this.enumKnown.add(key);
       this.bareMembers.clear();
       for (const [name, value] of bare) this.bareMembers.set(name, value);
+      this.bareFallback.clear();
+      for (const [name, value] of bareFallback) {
+        this.bareFallback.set(name, value);
+      }
+      this.bareKnown.clear();
+      for (const name of bareKnown) this.bareKnown.add(name);
     }
-    this.enumUnsettled = changed ? unsettled : undefined;
+    this.detectEnumCycles(enums);
+    if (
+      this.enumUnsettled === undefined &&
+      changed &&
+      unsettled !== undefined
+    ) {
+      this.enumUnsettled = unsettled;
+    }
+  }
+
+  /** Record a cycle among enum member values as the unsettled enumeration. */
+  private detectEnumCycles(enums: readonly CollectedEnum[]): void {
+    const graph = new Map<string, Set<string>>();
+    for (const entry of enums) {
+      const ownMembers = new Set(
+        entry.def.members.map((m) => m.name.toUpperCase()),
+      );
+      for (const member of entry.def.members) {
+        if (member.value === undefined) continue;
+        const key = `${entry.key}.${member.name.toUpperCase()}`;
+        const refs = new Set<string>();
+        walkAST(member.value, (node) => {
+          if (node.kind !== "VariableExpression") return;
+          const v = node as VariableExpression;
+          if (v.subscripts.length > 0 || v.isDereference) return;
+          if (v.fieldAccess.length === 1) {
+            const head = v.name.toUpperCase();
+            if (this.enumNames.has(head)) {
+              const target = `${head}.${v.fieldAccess[0]!.toUpperCase()}`;
+              if (this.enumValues.has(target)) refs.add(target);
+            }
+            return;
+          }
+          if (v.fieldAccess.length > 0) return;
+          const upper = v.name.toUpperCase();
+          if (ownMembers.has(upper)) {
+            refs.add(`${entry.key}.${upper}`);
+            return;
+          }
+          const owners = this.enumMemberOwners.get(upper);
+          if (owners?.size === 1) refs.add(`${[...owners][0]!}.${upper}`);
+        });
+        graph.set(key, refs);
+      }
+    }
+    const color = new Map<string, number>();
+    const path: string[] = [];
+    let cycleKey: string | undefined;
+    const visit = (key: string): void => {
+      if (cycleKey !== undefined) return;
+      color.set(key, 1);
+      path.push(key);
+      for (const next of graph.get(key) ?? []) {
+        const state = color.get(next);
+        if (state === 1) {
+          cycleKey = next;
+          const start = path.lastIndexOf(next);
+          if (start >= 0)
+            for (const member of path.slice(start)) this.cyclicKeys.add(member);
+          return;
+        }
+        if (state === undefined) visit(next);
+        if (cycleKey !== undefined) return;
+      }
+      path.pop();
+      color.set(key, 2);
+    };
+    for (const key of graph.keys()) {
+      if (color.has(key)) continue;
+      visit(key);
+      if (cycleKey !== undefined) break;
+    }
+    if (cycleKey === undefined) return;
+    const dot = cycleKey.indexOf(".");
+    const enumKey = cycleKey.slice(0, dot);
+    const memberName = cycleKey.slice(dot + 1);
+    const entry = enums.find((e) => e.key === enumKey);
+    const member = entry?.def.members.find(
+      (m) => m.name.toUpperCase() === memberName,
+    );
+    if (entry === undefined || member === undefined) return;
+    const span = (member.value ?? member).sourceSpan;
+    this.enumUnsettled = {
+      name: entry.named ? entry.name : "inline enumeration",
+      span,
+    };
+  }
+
+  /** The internal key of an enumeration definition (inline included). */
+  enumKeyFor(def: EnumDefinition): string | undefined {
+    return this.enumDefKey.get(def);
+  }
+
+  /** Make the member names of `def` resolve to its own members; undefined clears. */
+  setEnumContext(def: EnumDefinition | undefined): void {
+    if (def === undefined) {
+      this.enumContext = undefined;
+      this.enumContextKey = undefined;
+      return;
+    }
+    const key = this.enumDefKey.get(def);
+    if (key === undefined) return;
+    this.enumContextKey = key;
+    this.enumContext = new Map(
+      def.members.map((m) => [
+        m.name.toUpperCase(),
+        `${key}.${m.name.toUpperCase()}`,
+      ]),
+    );
+  }
+
+  /** The `TYPE.MEMBER` key of a member of `def`. */
+  enumMemberKey(def: EnumDefinition, name: string): string | undefined {
+    const key = this.enumDefKey.get(def);
+    return key === undefined ? undefined : `${key}.${name.toUpperCase()}`;
+  }
+
+  /** The declared value expression of the `TYPE.MEMBER` key. */
+  enumMemberExpression(key: string): Expression | undefined {
+    return this.enumMemberExpr.get(key);
+  }
+
+  /** Update the known value of an enum member folded during checking. */
+  recordEnumMember(def: EnumDefinition, name: string, value: number): void {
+    const key = this.enumDefKey.get(def);
+    if (key === undefined) return;
+    const upper = name.toUpperCase();
+    const memberKey = `${key}.${upper}`;
+    this.enumValues.set(memberKey, value);
+    this.enumKnown.add(memberKey);
+    const owners = this.enumMemberOwners.get(upper);
+    if (owners?.size === 1 && owners.has(key)) {
+      this.bareMembers.set(upper, value);
+      this.bareKnown.add(upper);
+    }
+  }
+
+  /**
+   * How a variable expression names an enum member and whether it has a
+   * known value; undefined when it is no enum member reference.
+   */
+  enumReference(v: VariableExpression):
+    | {
+        known: boolean;
+        value?: number;
+        cyclic?: boolean;
+        own?: boolean;
+        key?: string;
+        library?: true;
+      }
+    | undefined {
+    if (v.subscripts.length > 0 || v.isDereference) return undefined;
+    if (v.fieldAccess.length === 1) {
+      const head = v.name.toUpperCase();
+      if (!this.enumNames.has(head)) return undefined;
+      const key = `${head}.${v.fieldAccess[0]!.toUpperCase()}`;
+      const own = head === this.enumContextKey;
+      if (this.enumKnown.has(key)) {
+        return { known: true, value: this.enumValues.get(key)!, own, key };
+      }
+      return {
+        known: false,
+        cyclic: this.cyclicKeys.has(key),
+        own,
+        key,
+      };
+    }
+    if (v.fieldAccess.length > 0) return undefined;
+    const upper = v.name.toUpperCase();
+    const contextKey = this.enumContext?.get(upper);
+    if (contextKey !== undefined) {
+      return this.enumKnown.has(contextKey)
+        ? {
+            known: true,
+            value: this.enumValues.get(contextKey)!,
+            own: true,
+            key: contextKey,
+          }
+        : {
+            known: false,
+            cyclic: this.cyclicKeys.has(contextKey),
+            own: true,
+            key: contextKey,
+          };
+    }
+    if (this.bareMembers.has(upper)) {
+      const owners = this.enumMemberOwners.get(upper);
+      const only = owners?.size === 1 ? [...owners][0]! : undefined;
+      const key = only === undefined ? undefined : `${only}.${upper}`;
+      const cyclic =
+        owners !== undefined &&
+        [...owners].some((owner) => this.cyclicKeys.has(`${owner}.${upper}`));
+      return this.bareKnown.has(upper)
+        ? {
+            known: true,
+            value: this.bareMembers.get(upper) as number,
+            ...(key !== undefined ? { key } : {}),
+          }
+        : {
+            known: false,
+            ...(cyclic ? { cyclic: true } : {}),
+            ...(key !== undefined ? { key } : {}),
+          };
+    }
+    if (!this.library.has(upper) && this.libraryEnum.has(upper)) {
+      const value = this.libraryEnum.get(upper);
+      return typeof value === "number"
+        ? { known: true, value, library: true }
+        : { known: false, library: true };
+    }
+    return undefined;
   }
 
   /**
@@ -482,9 +897,10 @@ class BoundResolver {
     return entry.shared ? "shared" : "single";
   }
 
-  /** Whether `name` is a bare value of an enumeration of the sources. */
+  /** Whether `name` is a bare value of an enumeration of the sources or libraries. */
   namesEnumValue(name: string): boolean {
-    return this.bareMembers.has(name.toUpperCase());
+    const upper = name.toUpperCase();
+    return this.bareMembers.has(upper) || this.libraryEnum.has(upper);
   }
 
   /** Whether a variable of `name` is in scope (a local or a file-level global), hiding constants. */
@@ -522,6 +938,17 @@ class BoundResolver {
   ): Evaluated {
     const upper = name.toUpperCase();
     if (scope === "library") return this.libraryConstant(upper, true);
+    // An enumeration's own member names win over same-named globals.
+    const contextKey = this.enumContext?.get(upper);
+    if (contextKey !== undefined) {
+      if (this.enumKnown.has(contextKey)) {
+        return { value: this.enumValues.get(contextKey)! };
+      }
+      if (this.allowFallbackEnums && this.enumFallback.has(contextKey)) {
+        return { value: this.enumFallback.get(contextKey)! };
+      }
+      return { unknown: upper };
+    }
     // Each table with the levels its initial values are read in
     const locals = this.locals
       .map((level, i) => ({
@@ -560,7 +987,9 @@ class BoundResolver {
         result = this.evaluate(entry);
         this.locals = outer;
         this.evaluating.delete(entry);
-        if ("value" in result) table.set(upper, result.value);
+        if ("value" in result && !this.allowFallbackEnums) {
+          table.set(upper, result.value);
+        }
       }
       if (!("value" in result)) return { unknown: upper };
       if (hidden) this.hidden.add(upper);
@@ -573,8 +1002,24 @@ class BoundResolver {
         ? this.libraryConstant(upper, false)
         : undefined;
     if (library !== undefined && "value" in library) return library;
+    if (
+      scope === "any" &&
+      !hidden &&
+      !this.bareMembers.has(upper) &&
+      !this.library.has(upper) &&
+      this.libraryEnum.has(upper)
+    ) {
+      const value = this.libraryEnum.get(upper);
+      return typeof value === "number" ? { value } : { unknown: upper };
+    }
     const member = this.bareMembers.get(upper);
-    if (typeof member === "number") return { value: member };
+    if (typeof member === "number") {
+      if (this.bareKnown.has(upper)) return { value: member };
+      if (this.allowFallbackEnums) {
+        const fallback = this.bareFallback.get(upper);
+        if (typeof fallback === "number") return { value: fallback };
+      }
+    }
     return library ?? { unknown: upper };
   }
 
@@ -638,7 +1083,9 @@ class BoundResolver {
         const operand = this.exact(expr.operand, depth + 1);
         if (operand === undefined) return undefined;
         if (expr.operator === "-") return -operand;
-        return expr.operator === "+" ? operand : undefined;
+        if (expr.operator === "+") return operand;
+        if (expr.operator === "NOT") return ~operand;
+        return undefined;
       }
       case "BinaryExpression": {
         const l = this.exact(expr.left, depth + 1);
@@ -655,6 +1102,24 @@ class BoundResolver {
             return r === 0n ? undefined : l / r;
           case "MOD":
             return r === 0n ? 0n : l % r;
+          case "AND":
+            return l & r;
+          case "OR":
+            return l | r;
+          case "XOR":
+            return l ^ r;
+          case "=":
+            return l === r ? 1n : 0n;
+          case "<>":
+            return l !== r ? 1n : 0n;
+          case "<":
+            return l < r ? 1n : 0n;
+          case ">":
+            return l > r ? 1n : 0n;
+          case "<=":
+            return l <= r ? 1n : 0n;
+          case ">=":
+            return l >= r ? 1n : 0n;
           default:
             return undefined;
         }
@@ -699,6 +1164,16 @@ class BoundResolver {
     depth: number,
     scope: "any" | "global" = "any",
   ): bigint | undefined {
+    const contextKey = this.enumContext?.get(upper);
+    if (contextKey !== undefined) {
+      if (this.enumKnown.has(contextKey)) {
+        return BigInt(this.enumValues.get(contextKey)!);
+      }
+      if (this.allowFallbackEnums && this.enumFallback.has(contextKey)) {
+        return BigInt(this.enumFallback.get(contextKey)!);
+      }
+      return undefined;
+    }
     const tables: Array<{
       decls: Declared;
       constants: Constants;
@@ -917,6 +1392,7 @@ class BoundResolver {
         if ("unknown" in operand) return operand;
         if (expr.operator === "-") return { value: -operand.value };
         if (expr.operator === "+") return operand;
+        if (expr.operator === "NOT") return { value: ~operand.value };
         return { unknown: expr.operator };
       }
       case "BinaryExpression": {
@@ -937,6 +1413,24 @@ class BoundResolver {
           case "MOD":
             // Table 29 note e: MOD by 0 is 0
             return { value: r === 0 ? 0 : l % r };
+          case "AND":
+            return { value: l & r };
+          case "OR":
+            return { value: l | r };
+          case "XOR":
+            return { value: l ^ r };
+          case "=":
+            return { value: l === r ? 1 : 0 };
+          case "<>":
+            return { value: l !== r ? 1 : 0 };
+          case "<":
+            return { value: l < r ? 1 : 0 };
+          case ">":
+            return { value: l > r ? 1 : 0 };
+          case "<=":
+            return { value: l <= r ? 1 : 0 };
+          case ">=":
+            return { value: l >= r ? 1 : 0 };
           default:
             return { unknown: expr.operator };
         }
@@ -956,8 +1450,14 @@ class BoundResolver {
         const dotted = `${head}.${member}`;
         if (expr.fieldAccess.length !== 1) return { unknown: dotted };
         if (this.enumNames.has(head)) {
-          const value = this.enumValues.get(dotted);
-          return value === undefined ? { unknown: dotted } : { value };
+          if (this.enumKnown.has(dotted)) {
+            const value = this.enumValues.get(dotted);
+            return value === undefined ? { unknown: dotted } : { value };
+          }
+          if (this.allowFallbackEnums && this.enumFallback.has(dotted)) {
+            return { value: this.enumFallback.get(dotted)! };
+          }
+          return { unknown: dotted };
         }
         // `s.K`: a member of a variable is no constant
         if (this.namesVariable(head)) return { unknown: dotted };
@@ -1055,6 +1555,8 @@ export interface BoundOptions {
     string,
     ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
   >;
+  /** Upper-cased library enumeration member names → recorded values (null when unavailable). */
+  libraryEnumValues?: ReadonlyMap<string, number | null>;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -1134,6 +1636,7 @@ export function resolveArrayBounds(
     supplied,
     libraryConstants,
     options.libraryFunctionParams,
+    options.libraryEnumValues,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -1572,6 +2075,159 @@ export function resolveArrayBounds(
         return undefined;
     }
   };
+  /** Whether `name` is declared by the sources at `scope` (hiding a library name). */
+  const sourceDeclaration = (name: string, scope: Scope): boolean =>
+    localConstant(name, scope) !== undefined ||
+    constantInitializer(name, scope) !== undefined ||
+    resolver.namesVariable(name) ||
+    resolver.namesLocalVariable(name) ||
+    resolver.namesLocal(name) ||
+    resolver.namesSourceGlobal(name);
+  /** Whether `expr` reaches a cyclic member of the enumeration being checked. */
+  const dependsOnEnumCycle = (
+    expr: Expression,
+    scope: Scope,
+    depth = 0,
+    seen: Set<Expression> = new Set(),
+    ownPath: ReadonlySet<string> = new Set(),
+  ): boolean => {
+    if (depth > 32) return false;
+    let cyclic = false;
+    walkAST(expr, (node) => {
+      if (cyclic) return false;
+      if (node.kind !== "VariableExpression") return true;
+      const v = node as VariableExpression;
+      const enumRef = resolver.enumReference(v);
+      if (enumRef !== undefined) {
+        if (!enumRef.known) {
+          if (enumRef.cyclic === true) {
+            cyclic = true;
+            return false;
+          }
+          const key = enumRef.key;
+          if (key !== undefined) {
+            if (ownPath.has(key)) {
+              cyclic = true;
+              return false;
+            }
+            const memberExpr = resolver.enumMemberExpression(key);
+            if (memberExpr !== undefined && !seen.has(memberExpr)) {
+              const nextPath = new Set(ownPath);
+              nextPath.add(key);
+              const nextSeen = new Set(seen);
+              nextSeen.add(memberExpr);
+              if (
+                dependsOnEnumCycle(
+                  memberExpr,
+                  scope,
+                  depth + 1,
+                  nextSeen,
+                  nextPath,
+                )
+              ) {
+                cyclic = true;
+                return false;
+              }
+            }
+          }
+        }
+        return false;
+      }
+      if (
+        v.fieldAccess.length > 0 ||
+        v.subscripts.length > 0 ||
+        v.isDereference
+      ) {
+        return true;
+      }
+      const named = constantInitializer(v.name, scope);
+      if (named === undefined || seen.has(named.initial)) return true;
+      seen.add(named.initial);
+      if (
+        dependsOnEnumCycle(named.initial, named.scope, depth + 1, seen, ownPath)
+      ) {
+        cyclic = true;
+        return false;
+      }
+      return true;
+    });
+    return cyclic;
+  };
+  /** The first source constant/variable in `expr` whose value cannot fold, if any. */
+  const invalidConstantName = (
+    expr: Expression,
+    scope: Scope,
+    depth = 0,
+    seen: Set<Expression> = new Set(),
+  ): string | undefined => {
+    if (depth > 32) return undefined;
+    let bad: string | undefined;
+    walkAST(expr, (node) => {
+      if (bad !== undefined) return false;
+      if (node.kind !== "VariableExpression") return true;
+      const v = node as VariableExpression;
+      let enumRef = resolver.enumReference(v);
+      if (enumRef?.library === true && sourceDeclaration(v.name, scope)) {
+        enumRef = undefined;
+      }
+      if (enumRef !== undefined) {
+        if (!enumRef.known && enumRef.cyclic !== true) {
+          bad =
+            v.fieldAccess.length === 1
+              ? `${v.name}.${v.fieldAccess[0]}`
+              : v.name;
+          return false;
+        }
+        return false;
+      }
+      if (
+        v.fieldAccess.length > 0 ||
+        v.subscripts.length > 0 ||
+        v.isDereference
+      ) {
+        return true;
+      }
+      const local = localConstant(v.name, scope);
+      if (local === null) {
+        bad = v.name;
+        return false;
+      }
+      let initial: Expression | undefined;
+      let initScope: Scope = scope;
+      if (local !== undefined) {
+        if ("value" in local) return true;
+        initial = local.initial;
+        initScope = local.scope;
+      } else {
+        if (
+          resolver.namesVariable(v.name) ||
+          resolver.namesLocalVariable(v.name)
+        ) {
+          bad = v.name;
+          return false;
+        }
+        initial = globalConstantInitializer(v.name);
+        initScope = [];
+        if (initial === undefined) {
+          if (resolver.namesSourceGlobal(v.name)) {
+            bad = v.name;
+            return false;
+          }
+          return true;
+        }
+      }
+      if (seen.has(initial)) return true;
+      seen.add(initial);
+      if (
+        invalidConstantName(initial, initScope, depth + 1, seen) !== undefined
+      ) {
+        bad = v.name;
+        return false;
+      }
+      return true;
+    });
+    return bad;
+  };
   const reportedEnumValue = new Set<string>();
   const checkedEnums = new WeakSet<EnumDefinition>();
   const checkEnum = (
@@ -1582,8 +2238,25 @@ export function resolveArrayBounds(
     // The full-unit walk reaches a POU's enum again with no scope
     if (checkedEnums.has(def)) return;
     checkedEnums.add(def);
+    resolver.setEnumContext(def);
+    let previousResolved: number | undefined = undefined;
+    const fold = (
+      member: EnumDefinition["members"][number],
+      value: number,
+    ): void => {
+      member.value = literal(member.value!, value);
+      resolver.recordEnumMember(def, member.name, value);
+      previousResolved = value;
+    };
     for (const member of def.members) {
-      if (member.value === undefined) continue;
+      if (member.value === undefined) {
+        if (previousResolved !== undefined) {
+          const value: number = previousResolved + 1;
+          resolver.recordEnumMember(def, member.name, value);
+          previousResolved = value;
+        }
+        continue;
+      }
       resolver.usedLibrary = false;
       const result = resolver.evaluate(member.value);
       if (
@@ -1591,7 +2264,7 @@ export function resolveArrayBounds(
         resolver.usedLibrary &&
         Number.isSafeInteger(result.value)
       ) {
-        member.value = literal(member.value, result.value);
+        fold(member, result.value);
         continue;
       }
       // A POU-local variable where the C++ enumerator needs a constant
@@ -1600,6 +2273,17 @@ export function resolveArrayBounds(
         if (localVariable !== undefined) return false;
         if (node.kind !== "VariableExpression") return true;
         const v = node as VariableExpression;
+        let enumRef = resolver.enumReference(v);
+        if (enumRef?.library === true && sourceDeclaration(v.name, scope)) {
+          enumRef = undefined;
+        }
+        if (enumRef !== undefined) {
+          if (!enumRef.known && enumRef.cyclic !== true) {
+            localVariable = v.name;
+            return false;
+          }
+          return true;
+        }
         // `s.K`: a member of a variable is no constant (`GVL.K` names no variable)
         if (v.fieldAccess.length > 0) {
           if (resolver.namesVariable(v.name)) {
@@ -1652,20 +2336,51 @@ export function resolveArrayBounds(
           reportedEnumValue.add(key);
           errors.push(diagnostic(member.value, message));
         }
+        previousResolved = undefined;
+        continue;
+      }
+      const ownKey = resolver.enumMemberKey(def, member.name);
+      const ownPath =
+        ownKey === undefined ? new Set<string>() : new Set([ownKey]);
+      if (dependsOnEnumCycle(member.value, scope, 0, new Set(), ownPath)) {
+        if (resolver.enumUnsettled === undefined) {
+          const nameMatch = /^enumeration '(.+)'$/.exec(where);
+          const enumName = nameMatch?.[1] ?? "inline enumeration";
+          const message = `The value of an enumeration member of '${enumName}' depends on itself: it has no constant value`;
+          const span = member.value.sourceSpan;
+          const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+          if (!reportedEnumValue.has(key)) {
+            reportedEnumValue.add(key);
+            errors.push(diagnostic(member.value, message));
+          }
+        }
+        previousResolved = undefined;
         continue;
       }
       // The exact value, as the enum's own bound table reads it (`SINT#16#FF`
       // is -1, and a sum past 2^53 keeps its digits)
       const exact = resolver.exact(member.value);
       if (exact !== undefined && Number.isSafeInteger(Number(exact))) {
-        member.value = literal(member.value, Number(exact));
+        fold(member, Number(exact));
         continue;
       }
       // A POU-local name is not in scope where the C++ enumerator is emitted:
       // an integer expression of the POU's constants is folded to its value
       const folded = localInteger(member.value, scope);
       if (folded !== undefined && Number.isSafeInteger(folded)) {
-        member.value = literal(member.value, folded);
+        fold(member, folded);
+        continue;
+      }
+      previousResolved = undefined;
+      const invalidName = invalidConstantName(member.value, scope);
+      if (invalidName !== undefined) {
+        const message = `The value of '${member.name}' in ${where} must be a constant expression: '${invalidName}' is not a constant`;
+        const span = member.value.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:${message}`;
+        if (!reportedEnumValue.has(key)) {
+          reportedEnumValue.add(key);
+          errors.push(diagnostic(member.value, message));
+        }
         continue;
       }
       // A shift/rotate call (directly or through a constant) is no C++ constant
@@ -1712,6 +2427,7 @@ export function resolveArrayBounds(
         }
       }
     }
+    resolver.setEnumContext(undefined);
   };
   /** Keep the integer values of `fb`'s constants for a library's manifest (`localConstantValue`). */
   const recordConstants = (
