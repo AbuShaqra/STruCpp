@@ -2487,6 +2487,51 @@ export interface CompileLibrariesResult {
 }
 
 /**
+ * Derive one group archive's `dependencies` from its chunks' cross-library
+ * edges. Edges are deduplicated and sorted case-insensitively by library name;
+ * self-edges and unused archives are omitted. Unknown library names are
+ * reported as hard errors.
+ */
+function deriveGroupDependencies(
+  libraryName: string,
+  chunks: readonly LibraryChunk[],
+  memberVersions: ReadonlyMap<string, { name: string; version: string }>,
+  externalVersions: ReadonlyMap<string, { name: string; version: string }>,
+  errors: LibraryCompileError[],
+): StlibArchive["dependencies"] {
+  const self = libraryName.toUpperCase();
+  const dependencies = new Map<string, { name: string; version: string }>();
+  const reported = new Set<string>();
+  for (const chunk of chunks) {
+    for (const dep of chunk.deps) {
+      const key = dep.library.toUpperCase();
+      if (key === self) continue;
+      const resolved = memberVersions.get(key) ?? externalVersions.get(key);
+      if (resolved === undefined) {
+        const reportKey = `${chunk.kind}:${chunk.name}:${key}`;
+        if (!reported.has(reportKey)) {
+          reported.add(reportKey);
+          errors.push({
+            message:
+              `Library '${libraryName}' chunk '${chunk.name}' depends on ` +
+              `unknown library '${dep.library}' in a multi-library group compile`,
+            library: libraryName,
+          });
+        }
+        continue;
+      }
+      if (!dependencies.has(key)) dependencies.set(key, resolved);
+    }
+  }
+  return [...dependencies.values()].sort((a, b) => {
+    const lowerA = a.name.toLowerCase();
+    const lowerB = b.name.toLowerCase();
+    if (lowerA !== lowerB) return lowerA < lowerB ? -1 : 1;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+}
+
+/**
  * Validate a multi-library group manifest and its source coverage, then
  * compile the group and partition the shared result into one archive per
  * library in manifest order.
@@ -2602,6 +2647,26 @@ export function compileLibraries(
   );
   const archives: StlibArchive[] = [];
   const manifestErrors: LibraryCompileError[] = [];
+  const dependencyErrors: LibraryCompileError[] = [];
+  const memberVersions = new Map(
+    group.libraries.map(
+      (library) =>
+        [
+          library.name.toUpperCase(),
+          { name: library.name, version: library.version },
+        ] as const,
+    ),
+  );
+  const externalVersions = new Map<string, { name: string; version: string }>();
+  for (const dependency of dependencies) {
+    const key = dependency.manifest.name.toUpperCase();
+    if (!externalVersions.has(key)) {
+      externalVersions.set(key, {
+        name: dependency.manifest.name,
+        version: dependency.manifest.version,
+      });
+    }
+  }
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];
     const chunks = groupChunks.chunksByLibrary.get(library.name) ?? [];
@@ -2637,6 +2702,13 @@ export function compileLibraries(
         dialect.features,
       );
     }
+    const archiveDependencies = deriveGroupDependencies(
+      library.name,
+      chunks,
+      memberVersions,
+      externalVersions,
+      dependencyErrors,
+    );
     const archive: StlibArchive = {
       formatVersion: hasAnyInput(builtWithHeaders)
         ? 3
@@ -2645,7 +2717,7 @@ export function compileLibraries(
           : 1,
       manifest: builtWithHeaders,
       chunks,
-      dependencies: [],
+      dependencies: archiveDependencies,
     };
     const persisted = options.noSource
       ? librarySources.filter(
@@ -2674,11 +2746,15 @@ export function compileLibraries(
     }
     archives.push(archive);
   }
-  if (manifestErrors.length > 0 || archives.length !== group.libraries.length) {
+  if (
+    manifestErrors.length > 0 ||
+    dependencyErrors.length > 0 ||
+    archives.length !== group.libraries.length
+  ) {
     return {
       success: false,
       archives: [],
-      errors: manifestErrors,
+      errors: [...manifestErrors, ...dependencyErrors],
       warnings: emittedWarnings,
     };
   }

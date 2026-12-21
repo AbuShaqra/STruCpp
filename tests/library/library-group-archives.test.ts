@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Phase 3 multi-library group compilation: per-library manifests, chunks,
- * chunk dependencies and per-library global FB_init chunks.
+ * Phase 3–4 multi-library group compilation: per-library manifests, chunks,
+ * chunk dependencies, archive dependency metadata and per-library global
+ * FB_init chunks.
  */
 import { describe, it, expect } from "vitest";
-import { compileLibraries, compileStlib } from "../../src/index.js";
+import {
+  compile,
+  compileLibraries,
+  compileStlib,
+  loadStlibFromString,
+} from "../../src/index.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import type { LibraryGroupSourceFile } from "../../src/library/library-group.js";
 
@@ -143,8 +149,8 @@ END_FUNCTION_BLOCK
     expect(b.manifest.types.map((t) => t.name)).toEqual(["T_B"]);
     expect(a.manifest.headers).toEqual([]);
     expect(b.manifest.headers).toEqual([]);
-    expect(a.dependencies).toEqual([]);
-    expect(b.dependencies).toEqual([]);
+    expect(a.dependencies).toEqual([{ name: "LibB", version: "3.0.0" }]);
+    expect(b.dependencies).toEqual([{ name: "LibA", version: "2.1.0" }]);
 
     expect(new Set(chunkNames(a))).toEqual(new Set(["T_A", "F_A", "FB_A"]));
     expect(new Set(chunkNames(b))).toEqual(
@@ -251,6 +257,17 @@ END_FUNCTION
         { library: "LibB", name: "TB" },
       ]),
     );
+    expect(byName.get("LibA")!.dependencies).toEqual([
+      { name: "LibB", version: "1.0.0" },
+      { name: "LibC", version: "1.0.0" },
+    ]);
+    expect(byName.get("LibB")!.dependencies).toEqual([
+      { name: "LibC", version: "1.0.0" },
+    ]);
+    expect(byName.get("LibC")!.dependencies).toEqual([
+      { name: "LibA", version: "1.0.0" },
+      { name: "LibB", version: "1.0.0" },
+    ]);
   });
 
   it("splits per-library global FB_init chunks and manifest metadata", () => {
@@ -527,12 +544,27 @@ END_FUNCTION
       ],
       {
         name: "ExtLib",
-        version: "1.0.0",
+        version: "2.4.0",
         namespace: "ExtLib",
         stNamespace: "ExtNS",
       },
     );
     expect(ext.errors).toEqual([]);
+    const unused = compileStlib(
+      [
+        {
+          fileName: "unused.st",
+          source: "FUNCTION UNUSED_F : INT\nUNUSED_F := 1;\nEND_FUNCTION\n",
+        },
+      ],
+      {
+        name: "UnusedExt",
+        version: "9.9.9",
+        namespace: "UnusedExt",
+        stNamespace: "UnusedNS",
+      },
+    );
+    expect(unused.errors).toEqual([]);
     const result = compileLibraries(
       manifest([{ name: "LibA", files: ["a.st"] }]),
       sources([
@@ -545,12 +577,14 @@ END_FUNCTION
 `,
         ],
       ]),
-      { ...FEATURES, dependencies: [ext.archive] },
+      { ...FEATURES, dependencies: [ext.archive, unused.archive] },
     );
     expect(result.errors).toEqual([]);
     expect(result.success).toBe(true);
     const archive = result.archives[0]!;
-    expect(archive.dependencies).toEqual([]);
+    expect(archive.dependencies).toEqual([
+      { name: "ExtLib", version: "2.4.0" },
+    ]);
     expect(depsOf(archive, "A_F")).toContainEqual({
       library: "ExtLib",
       name: "EXT_F",
@@ -825,6 +859,412 @@ END_FUNCTION
     expect(
       noSource.archives.every((archive) => archive.sources === undefined),
     ).toBe(true);
+  });
+
+  it("omits unused group members and same-library-only dependencies", () => {
+    const result = compileLibraries(
+      manifest([
+        { name: "LibA", files: ["a.st"] },
+        { name: "LibB", files: ["b.st"] },
+        { name: "LibUnused", files: ["u.st"] },
+      ]),
+      sources([
+        [
+          "LibA",
+          "a.st",
+          `TYPE T_A : INT; END_TYPE
+FUNCTION F_A : T_A
+F_A := 1;
+END_FUNCTION
+`,
+        ],
+        [
+          "LibB",
+          "b.st",
+          `FUNCTION F_B : INT
+VAR x : LibA.T_A; END_VAR
+F_B := LibA.F_A();
+END_FUNCTION
+`,
+        ],
+        ["LibUnused", "u.st", "FUNCTION F_U : INT\nF_U := 3;\nEND_FUNCTION\n"],
+      ]),
+      FEATURES,
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    const byName = new Map(
+      result.archives.map((archive) => [archive.manifest.name, archive]),
+    );
+    expect(byName.get("LibA")!.dependencies).toEqual([]);
+    expect(byName.get("LibB")!.dependencies).toEqual([
+      { name: "LibA", version: "1.0.0" },
+    ]);
+    expect(byName.get("LibUnused")!.dependencies).toEqual([]);
+    for (const archive of result.archives) {
+      expect(
+        archive.dependencies.some(
+          (dep) =>
+            dep.name.toUpperCase() === archive.manifest.name.toUpperCase(),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("keeps the first case-variant external archive in dependency metadata", () => {
+    const first = compileStlib(
+      [
+        {
+          fileName: "first.st",
+          source: "FUNCTION EXT_F : INT\nEXT_F := 5;\nEND_FUNCTION\n",
+        },
+      ],
+      {
+        name: "ExtLib",
+        version: "2.4.0",
+        namespace: "ext_lib",
+        stNamespace: "ExtNS",
+      },
+    );
+    const second = compileStlib(
+      [
+        {
+          fileName: "second.st",
+          source: "FUNCTION EXT_F : INT\nEXT_F := 9;\nEND_FUNCTION\n",
+        },
+      ],
+      {
+        name: "extlib",
+        version: "9.0.0",
+        namespace: "ext_lib_second",
+        stNamespace: "ExtNS2",
+      },
+    );
+    expect(first.errors).toEqual([]);
+    expect(second.errors).toEqual([]);
+    const result = compileLibraries(
+      manifest([{ name: "LibA", files: ["a.st"] }]),
+      sources([
+        [
+          "LibA",
+          "a.st",
+          `FUNCTION A_F : INT
+A_F := ExtNS.EXT_F();
+END_FUNCTION
+`,
+        ],
+      ]),
+      { ...FEATURES, dependencies: [first.archive, second.archive] },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    const archive = result.archives[0]!;
+    expect(depsOf(archive, "A_F")).toContainEqual({
+      library: "ExtLib",
+      name: "EXT_F",
+    });
+    expect(depsOf(archive, "A_F").some((dep) => dep.library === "extlib")).toBe(
+      false,
+    );
+    expect(archive.dependencies).toEqual([
+      { name: "ExtLib", version: "2.4.0" },
+    ]);
+  });
+
+  it("sorts dependencies case-insensitively and derives the same metadata in any manifest order", () => {
+    const entries: Array<[string, string, string]> = [
+      [
+        "LibA",
+        "a.st",
+        `TYPE TA : INT; END_TYPE
+FUNCTION FA : INT
+VAR z : LibZ.TZ; m : LibM.TM; END_VAR
+FA := LibM.FM() + LibZ.FZ();
+END_FUNCTION
+`,
+      ],
+      [
+        "LibM",
+        "m.st",
+        `TYPE TM : INT; END_TYPE
+FUNCTION FM : INT
+VAR z : LibZ.TZ; END_VAR
+FM := LibZ.FZ();
+END_FUNCTION
+`,
+      ],
+      [
+        "LibZ",
+        "z.st",
+        `TYPE TZ : INT; END_TYPE
+FUNCTION FZ : INT
+FZ := 1;
+END_FUNCTION
+`,
+      ],
+      ["LibUnused", "u.st", "FUNCTION FU : INT\nFU := 4;\nEND_FUNCTION\n"],
+    ];
+    const filesByLibrary: Record<string, string> = {
+      LibA: "a.st",
+      LibM: "m.st",
+      LibZ: "z.st",
+      LibUnused: "u.st",
+    };
+    const compileOrder = (order: string[]) => {
+      const result = compileLibraries(
+        manifest(
+          order.map((name) => ({ name, files: [filesByLibrary[name]!] })),
+        ),
+        sources(entries),
+        FEATURES,
+      );
+      expect(result.errors).toEqual([]);
+      expect(result.success).toBe(true);
+      return Object.fromEntries(
+        result.archives.map((archive) => [
+          archive.manifest.name,
+          archive.dependencies,
+        ]),
+      );
+    };
+    const expected = {
+      LibA: [
+        { name: "LibM", version: "1.0.0" },
+        { name: "LibZ", version: "1.0.0" },
+      ],
+      LibM: [{ name: "LibZ", version: "1.0.0" }],
+      LibZ: [],
+      LibUnused: [],
+    };
+    expect(compileOrder(["LibA", "LibM", "LibZ", "LibUnused"])).toEqual(
+      expected,
+    );
+    expect(compileOrder(["LibUnused", "LibZ", "LibM", "LibA"])).toEqual(
+      expected,
+    );
+  });
+
+  it("reports unknown chunk dependency libraries as hard diagnostics", () => {
+    const base = compileStlib(
+      [
+        {
+          fileName: "base.st",
+          source: "TYPE ST_BASE : STRUCT x : INT; END_STRUCT END_TYPE\n",
+        },
+      ],
+      {
+        name: "ExtBase",
+        version: "4.2.0",
+        namespace: "ExtBase",
+        stNamespace: "ExtBase",
+      },
+    );
+    expect(base.errors).toEqual([]);
+    const external = JSON.parse(JSON.stringify(base.archive)) as StlibArchive;
+    const baseChunk = external.chunks.find((chunk) => chunk.name === "ST_BASE");
+    expect(baseChunk).toBeDefined();
+    baseChunk!.deps.push({ library: "GhostLib", name: "GHOST" });
+    const result = compileLibraries(
+      manifest([{ name: "LibA", files: ["a.st"] }]),
+      sources([
+        [
+          "LibA",
+          "a.st",
+          "TYPE ST_CHILD EXTENDS ST_BASE : STRUCT y : INT; END_STRUCT END_TYPE\n",
+        ],
+      ]),
+      {
+        features: ["+library_namespaces", "+struct_extends"],
+        dependencies: [external],
+      },
+    );
+    expect(result.success).toBe(false);
+    expect(result.archives).toEqual([]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]?.message).toBe(
+      "Library 'LibA' chunk 'ST_CHILD' depends on unknown library 'GhostLib' in a multi-library group compile",
+    );
+    expect(result.errors[0]?.library).toBe("LibA");
+  });
+
+  it("loads mutually cyclic archives through the loader path and resolves both directions", () => {
+    const result = compileLibraries(
+      manifest([
+        {
+          name: "LibA",
+          version: "2.1.0",
+          namespace: "ns_a",
+          stNamespace: "LibA",
+          files: ["a.st"],
+        },
+        {
+          name: "LibB",
+          version: "3.0.0",
+          namespace: "ns_b",
+          stNamespace: "LibB",
+          files: ["b.st"],
+        },
+      ]),
+      sources([
+        [
+          "LibA",
+          "a.st",
+          `TYPE T_A : INT; END_TYPE
+FUNCTION F_A : T_A
+VAR_INPUT v : LibB.T_B; END_VAR
+F_A := LibB.F_B(v);
+END_FUNCTION
+FUNCTION_BLOCK FB_A
+VAR_INPUT v : LibB.T_B; END_VAR
+VAR_OUTPUT o : T_A; END_VAR
+o := v;
+END_FUNCTION_BLOCK
+`,
+        ],
+        [
+          "LibB",
+          "b.st",
+          `TYPE T_B : INT; END_TYPE
+FUNCTION F_B : T_B
+VAR_INPUT v : LibA.T_A; END_VAR
+F_B := v;
+END_FUNCTION
+FUNCTION G_B : LibA.T_A
+VAR_INPUT v : LibB.T_B; END_VAR
+VAR fb : LibA.FB_A; x : LibA.T_A; END_VAR
+x := LibA.F_A(v);
+fb(v := v);
+G_B := fb.o;
+END_FUNCTION
+FUNCTION_BLOCK FB_B
+VAR_INPUT v : LibA.T_A; END_VAR
+VAR_OUTPUT o : LibB.T_B; END_VAR
+o := v;
+END_FUNCTION_BLOCK
+`,
+        ],
+      ]),
+      FEATURES,
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    const loaded = result.archives.map((archive) =>
+      loadStlibFromString(JSON.stringify(archive), archive.manifest.name),
+    );
+    expect(loaded.map((archive) => archive.dependencies)).toEqual([
+      [{ name: "LibB", version: "3.0.0" }],
+      [{ name: "LibA", version: "2.1.0" }],
+    ]);
+    const program = `PROGRAM Main
+VAR
+  a : LibA.T_A;
+  b : LibB.T_B;
+  fa : LibA.FB_A;
+  fb : LibB.FB_B;
+  r : INT;
+END_VAR
+a := LibA.F_A(LibB.F_B(5));
+b := LibB.G_B(7);
+fa(v := b);
+fb(v := a);
+r := fa.o + fb.o;
+END_PROGRAM
+`;
+    for (const libraries of [loaded, [...loaded].reverse()]) {
+      const compiled = compile(program, {
+        libraries,
+        features: FEATURES.features,
+      });
+      expect(compiled.errors).toEqual([]);
+      expect(compiled.success).toBe(true);
+      expect(compiled.headerCode).toContain("F_A");
+      expect(compiled.headerCode).toContain("G_B");
+      expect(compiled.headerCode).toContain("FB_A");
+      expect(compiled.headerCode).toContain("FB_B");
+    }
+  });
+
+  it("loads three-way cyclic archives through the loader path in any order", () => {
+    const result = compileLibraries(
+      manifest([
+        { name: "LibA", files: ["a.st"] },
+        { name: "LibB", files: ["b.st"] },
+        { name: "LibC", files: ["c.st"] },
+      ]),
+      sources([
+        [
+          "LibA",
+          "a.st",
+          `TYPE TA : INT; END_TYPE
+FUNCTION FA : INT
+VAR x : LibB.TB; END_VAR
+FA := LibB.FB() + LibC.FC();
+END_FUNCTION
+`,
+        ],
+        [
+          "LibB",
+          "b.st",
+          `TYPE TB : INT; END_TYPE
+FUNCTION FB : INT
+VAR x : LibC.TC; END_VAR
+FB := LibC.FC();
+END_FUNCTION
+`,
+        ],
+        [
+          "LibC",
+          "c.st",
+          `TYPE TC : INT; END_TYPE
+FUNCTION FC : INT
+VAR x : LibA.TA; y : LibB.TB; END_VAR
+FC := 1;
+END_FUNCTION
+`,
+        ],
+      ]),
+      FEATURES,
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    expect(result.archives.map((archive) => archive.dependencies)).toEqual([
+      [
+        { name: "LibB", version: "1.0.0" },
+        { name: "LibC", version: "1.0.0" },
+      ],
+      [{ name: "LibC", version: "1.0.0" }],
+      [
+        { name: "LibA", version: "1.0.0" },
+        { name: "LibB", version: "1.0.0" },
+      ],
+    ]);
+    const loaded = result.archives.map((archive) =>
+      loadStlibFromString(JSON.stringify(archive), archive.manifest.name),
+    );
+    const program = `PROGRAM Main
+VAR
+  a : LibA.TA;
+  b : LibB.TB;
+  c : LibC.TC;
+  r : INT;
+END_VAR
+a := LibA.FA();
+b := LibB.FB();
+c := LibC.FC();
+r := a + b + c;
+END_PROGRAM
+`;
+    for (const libraries of [loaded, [...loaded].reverse()]) {
+      const compiled = compile(program, {
+        libraries,
+        features: FEATURES.features,
+      });
+      expect(compiled.errors).toEqual([]);
+      expect(compiled.success).toBe(true);
+      expect(compiled.headerCode).toContain("FA");
+      expect(compiled.headerCode).toContain("FB");
+      expect(compiled.headerCode).toContain("FC");
+    }
   });
 
   it("refuses native sources clearly in group mode", () => {
