@@ -340,7 +340,11 @@ function getterChangesInstance(
     (type.referenceKind === undefined || type.referenceKind === "none") &&
     type.arrayDimensions === undefined &&
     unit.interfaces.some(
-      (i) => i.name.toUpperCase() === type.name.toUpperCase(),
+      (i) =>
+        i.name.toUpperCase() === type.name.toUpperCase() ||
+        i.aliases?.some(
+          (alias) => alias.toUpperCase() === type.name.toUpperCase(),
+        ) === true,
     )
   ) {
     return true;

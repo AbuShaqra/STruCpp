@@ -674,7 +674,7 @@ END_FUNCTION
     ).toBe(true);
   });
 
-  it("refuses duplicate top-level exports with both libraries and locations", () => {
+  it("allows a top-level name exported by two libraries under library-scoped C++ names", () => {
     const result = compileGroup(
       [
         [
@@ -699,21 +699,13 @@ END_FUNCTION
         { name: "LibB", files: ["b.st"] },
       ],
     );
-    expect(result.success).toBe(false);
-    expect(result.errors).toHaveLength(1);
-    const error = result.errors[0]!;
-    expect(error.message).toContain(
-      "Library 'LibB' declares 'Foo', which is already exported by library 'LibA'",
-    );
-    expect(error.message).toContain("a.st:1:1");
-    expect(error.message).toContain("b.st:2:1");
-    expect(error.file).toBe("b.st");
-    expect(error.line).toBe(2);
-    expect(error.column).toBe(1);
-    expect(error.library).toBe("LibB");
+    expect(result.success).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.compileResult.headerCode).toContain("FOO__LIBA");
+    expect(result.compileResult.headerCode).toContain("FOO__LIBB");
   });
 
-  it("suppresses later lowering and semantic diagnostics on duplicate exports", () => {
+  it("keeps reporting semantic diagnostics when two libraries share a name", () => {
     const result = compileGroup(
       [
         [
@@ -746,10 +738,6 @@ END_FUNCTION
       ],
     );
     expect(result.success).toBe(false);
-    expect(result.errors).toHaveLength(1);
-    expect(result.errors[0]?.message).toContain(
-      "Library 'LibB' declares 'Foo'",
-    );
     expect(
       result.errors.some(
         (e) =>
@@ -757,10 +745,13 @@ END_FUNCTION
           e.message.includes("NotDeclared") ||
           e.message.includes("LibMissing"),
       ),
+    ).toBe(true);
+    expect(
+      result.errors.some((e) => e.message.includes("already exports")),
     ).toBe(false);
   });
 
-  it("refuses duplicate top-level globals with location attribution", () => {
+  it("allows duplicate top-level globals across libraries under distinct C++ names", () => {
     const result = compileGroup(
       [
         [
@@ -781,15 +772,48 @@ END_FUNCTION
         { name: "LibB", files: ["b.st"] },
       ],
     );
-    expect(result.success).toBe(false);
-    expect(result.errors).toHaveLength(1);
-    const error = result.errors[0]!;
-    expect(error.message).toContain(
-      "Library 'LibB' declares 'Shared', which is already exported by library 'LibA'",
+    expect(result.success).toBe(true);
+    expect(result.errors).toEqual([]);
+    expect(result.compileResult.headerCode).toContain("SHARED__LIBA");
+    expect(result.compileResult.headerCode).toContain("SHARED__LIBB");
+  });
+
+  it("still refuses duplicate exports within one library with both locations", () => {
+    const result = compileGroup(
+      [
+        [
+          "LibA",
+          "a.st",
+          `FUNCTION Foo : INT
+Foo := 1;
+END_FUNCTION
+FUNCTION Foo : INT
+Foo := 2;
+END_FUNCTION
+`,
+        ],
+        [
+          "LibB",
+          "b.st",
+          `FUNCTION Bar : INT
+Bar := 3;
+END_FUNCTION
+`,
+        ],
+      ],
+      [
+        { name: "LibA", files: ["a.st"] },
+        { name: "LibB", files: ["b.st"] },
+      ],
     );
-    expect(error.file).toBe("b.st");
-    expect(error.line).toBe(2);
-    expect(error.library).toBe("LibB");
+    expect(result.success).toBe(false);
+    const error = result.errors.find((e) =>
+      e.message.includes("already exports"),
+    );
+    expect(error).toBeDefined();
+    expect(error?.message).toContain("Library 'LibA' declares 'Foo'");
+    expect(error?.file).toBe("a.st");
+    expect(error?.library).toBe("LibA");
   });
 
   it("reports a hard diagnostic when a top-level declaration has no owner", () => {

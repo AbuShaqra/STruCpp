@@ -92,11 +92,15 @@ export function libraryCppNames(
   const types = new Map<string, string>();
   const enums = new Set<string>();
   const functions = new Map<string, LibraryFunctionCppName>();
+  const seenTypes = new Set<string>();
+  const seenFunctions = new Set<string>();
   for (const archive of archives) {
     const m = archive.manifest;
     for (const fn of m.functions) {
       const upper = fn.name.toUpperCase();
-      if (fn.cppName !== undefined && !functions.has(upper)) {
+      if (seenFunctions.has(upper)) continue;
+      seenFunctions.add(upper);
+      if (fn.cppName !== undefined) {
         functions.set(upper, {
           library: m.name.toUpperCase(),
           cppName: fn.cppName,
@@ -109,9 +113,9 @@ export function libraryCppNames(
       ...(m.interfaces ?? []),
     ]) {
       const upper = entry.name.toUpperCase();
-      if (entry.cppName !== undefined && !types.has(upper)) {
-        types.set(upper, entry.cppName);
-      }
+      if (seenTypes.has(upper)) continue;
+      seenTypes.add(upper);
+      if (entry.cppName !== undefined) types.set(upper, entry.cppName);
     }
     for (const t of m.types) {
       if (t.cppName !== undefined && t.kind === "enum") {
@@ -310,6 +314,28 @@ class PouRenamer {
   ): void {
     walkAST(node, (n) => {
       this.renameType((n as ASTNode & { resolvedType?: IECType }).resolvedType);
+      const casts = n as ASTNode & {
+        enumTargetCast?: string;
+        enumBaseFrom?: string;
+        enumBaseCast?: string;
+        enumResultCast?: string;
+        enumResultBase?: string;
+      };
+      if (casts.enumTargetCast !== undefined) {
+        casts.enumTargetCast = this.typeName(casts.enumTargetCast);
+      }
+      if (casts.enumBaseFrom !== undefined) {
+        casts.enumBaseFrom = this.typeName(casts.enumBaseFrom);
+      }
+      if (casts.enumBaseCast !== undefined) {
+        casts.enumBaseCast = this.typeName(casts.enumBaseCast);
+      }
+      if (casts.enumResultCast !== undefined) {
+        casts.enumResultCast = this.typeName(casts.enumResultCast);
+      }
+      if (casts.enumResultBase !== undefined) {
+        casts.enumResultBase = this.typeName(casts.enumResultBase);
+      }
       switch (n.kind) {
         case "TypeReference":
           this.renameTypeRef(n as TypeReference);
@@ -342,7 +368,9 @@ class PouRenamer {
           if (v.enumType !== undefined) v.enumType = this.typeName(v.enumType);
           // `E#A` and `E.A` name an enumeration type.
           const upper = v.name.toUpperCase();
-          if (
+          if (v.namesType === true) {
+            v.name = this.typeName(v.name);
+          } else if (
             this.enumTypes.has(upper) &&
             (v.typedLiteral === true || v.fieldAccess.length > 0)
           ) {

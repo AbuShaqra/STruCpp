@@ -166,7 +166,7 @@ export function libraryInterfaceDeclaration(
     ].join("\n"),
   );
   const source = [
-    `INTERFACE ${itf.name}${bases}`,
+    `INTERFACE ${itf.cppName ?? itf.name}${bases}`,
     ...itf.methods.map(methodSource),
     ...properties,
     "END_INTERFACE",
@@ -205,7 +205,7 @@ export function libraryMethodDeclarations(
   if (fb.methods === undefined) return undefined;
   if (fb.methods.length === 0) return [];
   const methods = fb.methods.map(methodSource);
-  const source = `FUNCTION_BLOCK ${fb.name}\n${methods.join("\n")}\nEND_FUNCTION_BLOCK\n`;
+  const source = `FUNCTION_BLOCK ${fb.cppName ?? fb.name}\n${methods.join("\n")}\nEND_FUNCTION_BLOCK\n`;
   try {
     const parsed = parse(source);
     if (parsed.errors.length > 0 || parsed.cst === null) return undefined;

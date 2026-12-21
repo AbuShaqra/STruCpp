@@ -102,6 +102,7 @@ import {
   buildSiblingLibraryNamespaces,
   libraryStNamespace,
   lowerLibraryNamespaces,
+  sourceDeclaredNames,
 } from "./semantic/library-namespaces.js";
 import {
   assignLibraryGroupOwnership,
@@ -111,6 +112,11 @@ import {
   libraryGroupDuplicateExportErrors,
   type LibraryGroupOwnership,
 } from "./library/library-ownership.js";
+import {
+  applySharedDeclarationNames,
+  planSharedDeclarationNames,
+  type SharedDeclarationPlan,
+} from "./library/library-shared-declarations.js";
 import {
   addClashRename,
   clashRenameRefusal,
@@ -1004,6 +1010,23 @@ function renameNeededClashes(
   return [];
 }
 
+/** `diagnostics` with each shared group declaration emitted under its library-scoped C++ name shown by its ST name. */
+function respellSharedDeclarationNames(
+  diagnostics: CompileError[],
+  plan: SharedDeclarationPlan | undefined,
+  spellings: ReadonlyMap<string, string | null> | undefined,
+): void {
+  if (plan === undefined || plan.byEmitted.size === 0) return;
+  const shown = new Map<string, string>();
+  for (const [emitted, entry] of plan.byEmitted) {
+    shown.set(emitted, spellings?.get(entry.name.toUpperCase()) ?? entry.name);
+  }
+  const re = new RegExp(`\\b(${[...shown.keys()].join("|")})\\b`, "g");
+  for (const d of diagnostics) {
+    d.message = d.message.replace(re, (m) => shown.get(m) ?? m);
+  }
+}
+
 /** `diagnostics` with each renamed library declaration shown as `NS.X`. */
 function respellClashRenames(
   diagnostics: CompileError[],
@@ -1047,36 +1070,51 @@ function addLibraryInterfaces(
       ...ast.types,
     ].map((d) => d.name.toUpperCase()),
   );
+  const libraryNameTaken = new Set(taken);
   for (const archive of archives) {
     for (const entry of archive.manifest.interfaces ?? []) {
-      if (taken.has(entry.name.toUpperCase())) continue;
+      const emittedUpper = (entry.cppName ?? entry.name).toUpperCase();
+      if (taken.has(emittedUpper)) continue;
       const decl = libraryInterfaceDeclaration(
         entry,
         archive.manifest.name,
         archive.manifest.stringDefaultLength,
       );
       if (decl === undefined) continue;
-      taken.add(entry.name.toUpperCase());
+      const declaredUpper = entry.name.toUpperCase();
+      if (
+        emittedUpper !== declaredUpper &&
+        !libraryNameTaken.has(declaredUpper)
+      ) {
+        decl.aliases = [entry.name];
+        taken.add(declaredUpper);
+      }
+      taken.add(emittedUpper);
+      libraryNameTaken.add(declaredUpper);
+      libraryNameTaken.add(emittedUpper);
       ast.interfaces.push(decl);
     }
   }
 }
 
-/** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased name: the first one's. */
+/** The `REFERENCE TO ARRAY` alias TYPEs the archives declare, by upper-cased declared and C++ name: the first one's. */
 function libraryReferenceArrayAliases(
   archives: readonly StlibArchive[],
 ): Map<string, TypeReference> {
   const aliases = new Map<string, TypeReference>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
-      const upper = t.name.toUpperCase();
-      if (t.referenceArray === undefined || aliases.has(upper)) continue;
+      if (t.referenceArray === undefined) continue;
       const def = makeTypeRef(
         t.referenceArray,
         archive.manifest.stringDefaultLength,
       );
       def.misplacedReferenceArray = true;
-      aliases.set(upper, def);
+      for (const written of [t.name, t.cppName]) {
+        if (written === undefined) continue;
+        const upper = written.toUpperCase();
+        if (!aliases.has(upper)) aliases.set(upper, def);
+      }
     }
   }
   return aliases;
@@ -1131,7 +1169,7 @@ function libraryShadowErrors(
   return [
     ...clashErrors,
     ...libraryOverrideErrors(shake.overrideConflicts, archives),
-    ...libraryShadowErrorsOnly(ast, archives),
+    ...libraryShadowErrorsOnly(ast, archives, compilingLibrary),
   ];
 }
 
@@ -1188,13 +1226,19 @@ function defaultOwner(
 function libraryShadowErrorsOnly(
   ast: CompilationUnit,
   archives: StlibArchive[],
+  /** A library being compiled: its own declaration wins over a dependency's of the name. */
+  compilingLibrary = false,
 ): CompileError[] {
   const shadowed = userDeclaredNames(ast, archives);
   if (shadowed.size === 0) return [];
+  const ownDeclared = compilingLibrary
+    ? sourceDeclaredNames(ast)
+    : new Set<string>();
   const errors: CompileError[] = [];
   const reported = new Set<string>();
   for (const c of shakeLibraryChunks(ast, archives, shadowed).conflicts) {
     const key = c.name.toUpperCase();
+    if (compilingLibrary && ownDeclared.has(key)) continue;
     if (reported.has(key)) continue;
     reported.add(key);
     const decl = userDeclarationSpan(ast, key);
@@ -1704,6 +1748,8 @@ function runPipeline(
   const clashRenames: ClashRenames = new Map();
   /** Multi-library group ownership, once assigned after the AST merge. */
   let groupOwnership: LibraryGroupOwnership | undefined;
+  /** Shared top-level names of a group compile, under library-scoped C++ names. */
+  let groupSharedPlan: SharedDeclarationPlan | undefined;
   /** A group compile stopped before project model, analysis and codegen. */
   let groupRejected = false;
 
@@ -1978,8 +2024,8 @@ function runPipeline(
     ast = mergeCompilationUnits(units);
     markImplicitParameters(ast, implicitPragmas);
     // A multi-library group compile tags every top-level declaration with its
-    // explicit source owner and refuses cross-library duplicate exports before
-    // any lowering, semantic analysis or code generation.
+    // explicit source owner and refuses duplicate exports within one library
+    // before lowering, semantic analysis or code generation.
     const groupMetadata = mergedOptions.libraryGroup;
     // Before lowering, which adds names of its own: messages name them as declared.
     {
@@ -2066,6 +2112,10 @@ function runPipeline(
           libraryOwnership: groupOwnership,
         };
       }
+      groupSharedPlan = planSharedDeclarationNames(
+        groupOwnership,
+        groupMetadata,
+      );
     }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
@@ -2128,10 +2178,39 @@ function runPipeline(
         groupFileOwner,
       ),
     );
+    const siblingEmittedNames =
+      groupSharedPlan === undefined
+        ? undefined
+        : new Map(
+            [...groupSharedPlan.byLibrary].map(([library, entries]) => {
+              const names = new Map<
+                string,
+                { types?: string; values?: string; functions?: string }
+              >();
+              for (const [upper, plan] of entries) {
+                names.set(upper, {
+                  ...(plan.types !== undefined
+                    ? { types: plan.types.emittedName }
+                    : {}),
+                  ...(plan.globals !== undefined
+                    ? { values: plan.globals.emittedName }
+                    : {}),
+                  ...(plan.functions !== undefined
+                    ? { functions: plan.functions.emittedName }
+                    : {}),
+                });
+              }
+              return [library, names] as const;
+            }),
+          );
     const siblingNamespaces =
       groupMetadata === undefined
         ? undefined
-        : buildSiblingLibraryNamespaces(ast, groupMetadata);
+        : buildSiblingLibraryNamespaces(
+            ast,
+            groupMetadata,
+            siblingEmittedNames,
+          );
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const namespaceErrors = lowerLibraryNamespaces(
@@ -2163,6 +2242,18 @@ function runPipeline(
       );
       mergedOptions.libraries = renamed.archives;
       namespaceErrors.push(...renamed.errors.map(libraryError));
+    }
+    if (
+      groupMetadata !== undefined &&
+      groupSharedPlan !== undefined &&
+      groupSharedPlan.renames.length > 0
+    ) {
+      applySharedDeclarationNames(
+        ast,
+        groupMetadata,
+        groupSharedPlan,
+        mergedOptions.libraries ?? [],
+      );
     }
     // A refused `NS.N` bound is not reported again as no constant
     const refusedAt = new Set(
@@ -2736,6 +2827,11 @@ function runPipeline(
   // Spelled as the caller's archives declare them
   respellClashRenames(errors, clashRenames, options.libraries ?? []);
   respellClashRenames(warnings, clashRenames, options.libraries ?? []);
+  if (ast !== undefined) {
+    const spellings = spellingsOf(ast)?.spellings();
+    respellSharedDeclarationNames(errors, groupSharedPlan, spellings);
+    respellSharedDeclarationNames(warnings, groupSharedPlan, spellings);
+  }
 
   return {
     ast,

@@ -49,9 +49,10 @@ export function libraryStNamespace(archive: StlibArchive): string {
     : stNamespaceOfName(archive.manifest.name);
 }
 
-/** The ST namespace a library name gives: non-identifier characters become `_`. */
+/** The ST namespace a library name gives: non-identifier characters become `_`; a leading digit gets `_`. */
 export function stNamespaceOfName(name: string): string {
-  return name.replace(/[^A-Za-z0-9_]/g, "_");
+  const sanitized = name.replace(/[^A-Za-z0-9_]/g, "_");
+  return /^[0-9]/.test(sanitized) ? `_${sanitized}` : sanitized;
 }
 
 interface NamespaceInfo {
@@ -63,14 +64,29 @@ interface NamespaceInfo {
   names: Set<string>;
   /** Upper-cased enumeration names. */
   enums: Set<string>;
+  /** Upper-cased enumeration name -> upper-cased member names. */
+  enumMembers: Map<string, Set<string>>;
   /** Upper-cased FUNCTION and global names: what a qualified call can name. */
   functions: Set<string>;
   /** Upper-cased names the archive emits under a `cppName`. */
   cppNamed: Set<string>;
+  /** Upper-cased declared type/interface/FB name -> emitted C++ name (`cppName`). */
+  emittedTypeNames: Map<string, string>;
+  /** Upper-cased declared global name -> emitted C++ name (`cppName`). */
+  emittedValueNames: Map<string, string>;
+  /** Upper-cased declared FUNCTION name -> emitted C++ name (`cppName`). */
+  emittedFunctionNames: Map<string, string>;
   /** A sibling library sharing the compile, not an external archive. */
   source?: true;
   /** First declaration span of a sibling library, when known. */
   span?: SourceSpan;
+}
+
+/** Emitted names of one shared declaration, by namespace kind. */
+export interface SiblingEmittedName {
+  types?: string;
+  values?: string;
+  functions?: string;
 }
 
 /** Namespace metadata of one sibling library built from its parsed declarations. */
@@ -81,9 +97,12 @@ export interface SiblingLibraryNamespace {
   declared: ReadonlySet<string>;
   names: ReadonlySet<string>;
   enums: ReadonlySet<string>;
+  enumMembers?: ReadonlyMap<string, ReadonlySet<string>>;
   functions: ReadonlySet<string>;
   nonFunctionNames: ReadonlySet<string>;
   cppNamed?: ReadonlySet<string>;
+  /** Upper-cased declared name -> emitted C++ name, by declaration kind. */
+  emittedNames?: ReadonlyMap<string, SiblingEmittedName>;
   /** Span of the library's first parsed top-level declaration, when it has one. */
   span?: SourceSpan;
 }
@@ -115,6 +134,10 @@ export interface LibraryNamespaceOptions {
 export function buildSiblingLibraryNamespaces(
   ast: CompilationUnit,
   metadata: LibraryGroupCompileMetadata,
+  emittedByLibrary?: ReadonlyMap<
+    string,
+    ReadonlyMap<string, SiblingEmittedName>
+  >,
 ): SiblingLibraryNamespace[] {
   const canonical = new Map<string, string>();
   const ownerByFile = new Map<string, string>();
@@ -129,6 +152,7 @@ export function buildSiblingLibraryNamespaces(
     declared: Set<string>;
     names: Set<string>;
     enums: Set<string>;
+    enumMembers: Map<string, Set<string>>;
     functions: Set<string>;
     nonFunctionNames: Set<string>;
     span?: SourceSpan;
@@ -139,6 +163,7 @@ export function buildSiblingLibraryNamespaces(
       declared: new Set<string>(),
       names: new Set<string>(),
       enums: new Set<string>(),
+      enumMembers: new Map<string, Set<string>>(),
       functions: new Set<string>(),
       nonFunctionNames: new Set<string>(),
     });
@@ -199,7 +224,15 @@ export function buildSiblingLibraryNamespaces(
     if (type.systemType === true) continue;
     add(type, type.name, { names: true, nonFunctionNames: true });
     if (type.definition.kind === "EnumDefinition") {
-      target(type)?.enums.add(type.name.toUpperCase());
+      const targetSet = target(type);
+      if (targetSet !== undefined) {
+        const name = type.name.toUpperCase();
+        targetSet.enums.add(name);
+        targetSet.enumMembers.set(
+          name,
+          new Set(type.definition.members.map((m) => m.name.toUpperCase())),
+        );
+      }
     }
   }
   for (const type of ast.referenceArrayAliases ?? []) {
@@ -229,15 +262,20 @@ export function buildSiblingLibraryNamespaces(
   }
   return metadata.libraries.map((library) => {
     const set = sets.get(library.name.toUpperCase())!;
+    const emitted = emittedByLibrary?.get(library.name.toUpperCase());
     return {
       name: library.name,
       stNamespace: library.stNamespace,
       declared: set.declared,
       names: set.names,
       enums: set.enums,
+      enumMembers: set.enumMembers,
       functions: set.functions,
       nonFunctionNames: set.nonFunctionNames,
       ...(set.span !== undefined ? { span: set.span } : {}),
+      ...(emitted !== undefined && emitted.size > 0
+        ? { emittedNames: emitted }
+        : {}),
     };
   });
 }
@@ -298,12 +336,28 @@ export function lowerLibraryNamespaces(
       spelled: libraryStNamespace(archive),
       names: new Set<string>(),
       enums: new Set<string>(),
+      enumMembers: new Map<string, Set<string>>(),
       functions: new Set<string>(),
       cppNamed: new Set<string>(),
+      emittedTypeNames: new Map<string, string>(),
+      emittedValueNames: new Map<string, string>(),
+      emittedFunctionNames: new Map<string, string>(),
     };
     for (const d of [...m.functions, ...(m.globals ?? [])]) {
       info.functions.add(d.name.toUpperCase());
     }
+    const recordCppName = (
+      d: { name: string; cppName?: string },
+      kind: "type" | "value" | "function",
+    ): void => {
+      const upper = d.name.toUpperCase();
+      if (d.cppName === undefined) return;
+      info.cppNamed.add(upper);
+      if (d.cppName.toUpperCase() === upper) return;
+      if (kind === "type") info.emittedTypeNames.set(upper, d.cppName);
+      else if (kind === "value") info.emittedValueNames.set(upper, d.cppName);
+      else info.emittedFunctionNames.set(upper, d.cppName);
+    };
     for (const d of [
       ...m.functions,
       ...m.functionBlocks,
@@ -317,10 +371,25 @@ export function lowerLibraryNamespaces(
       if (!libraryOwner.has(upper) && m.name !== STD_FUNCTIONS_LIBRARY) {
         libraryOwner.set(upper, m.name);
       }
-      if (d.cppName !== undefined) info.cppNamed.add(upper);
     }
+    for (const d of m.functions) recordCppName(d, "function");
+    for (const d of [
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+    ]) {
+      recordCppName(d, "type");
+    }
+    for (const d of m.globals ?? []) recordCppName(d, "value");
     for (const t of m.types) {
-      if (t.kind === "enum") info.enums.add(t.name.toUpperCase());
+      if (t.kind === "enum") {
+        const upper = t.name.toUpperCase();
+        info.enums.add(upper);
+        info.enumMembers.set(
+          upper,
+          new Set((t.members ?? []).map((m) => m.name.toUpperCase())),
+        );
+      }
     }
     namespaces.set(ns, info);
   }
@@ -345,8 +414,12 @@ export function lowerLibraryNamespaces(
       spelled: sibling.stNamespace,
       names: new Set<string>(),
       enums: new Set<string>(),
+      enumMembers: new Map<string, Set<string>>(),
       functions: new Set<string>(),
       cppNamed: new Set<string>(),
+      emittedTypeNames: new Map<string, string>(),
+      emittedValueNames: new Map<string, string>(),
+      emittedFunctionNames: new Map<string, string>(),
       source: true as const,
       ...(sibling.span !== undefined ? { span: sibling.span } : {}),
     };
@@ -359,7 +432,31 @@ export function lowerLibraryNamespaces(
     for (const name of sibling.functions) info.functions.add(name);
     for (const name of sibling.names) info.names.add(name);
     for (const name of sibling.enums) info.enums.add(name);
+    for (const [name, members] of sibling.enumMembers ?? []) {
+      info.enumMembers.set(name.toUpperCase(), new Set(members));
+    }
     for (const name of sibling.cppNamed ?? []) info.cppNamed.add(name);
+    for (const [name, emitted] of sibling.emittedNames ?? []) {
+      const upper = name.toUpperCase();
+      if (
+        emitted.types !== undefined &&
+        emitted.types.toUpperCase() !== upper
+      ) {
+        info.emittedTypeNames.set(upper, emitted.types);
+      }
+      if (
+        emitted.values !== undefined &&
+        emitted.values.toUpperCase() !== upper
+      ) {
+        info.emittedValueNames.set(upper, emitted.values);
+      }
+      if (
+        emitted.functions !== undefined &&
+        emitted.functions.toUpperCase() !== upper
+      ) {
+        info.emittedFunctionNames.set(upper, emitted.functions);
+      }
+    }
     let declared = declaredByOwner.get(sibling.name.toUpperCase());
     if (declared === undefined) {
       declared = new Set<string>();
@@ -421,6 +518,7 @@ export function lowerLibraryNamespaces(
     name: string,
     span: SourceSpan,
     locals: ReadonlySet<string>,
+    expected: "type" | "call" | "value" = "value",
   ): string | undefined => {
     const nsUpper = ns.toUpperCase();
     const info = namespaces.get(nsUpper);
@@ -446,7 +544,7 @@ export function lowerLibraryNamespaces(
       if (
         options.lowerWhenDisabled === true &&
         info.names.has(upper) &&
-        !ownDeclared.has(upper) &&
+        (groupMode || !ownDeclared.has(upper)) &&
         !locals.has(upper)
       ) {
         return name;
@@ -464,7 +562,10 @@ export function lowerLibraryNamespaces(
     const selfTarget =
       refOwner !== undefined &&
       info.library.toUpperCase() === refOwner.toUpperCase();
-    if (locals.has(upper) || (ownDeclared.has(upper) && !selfTarget)) {
+    if (
+      locals.has(upper) ||
+      (!groupMode && ownDeclared.has(upper) && !selfTarget)
+    ) {
       report(
         `'${written}' names the '${name}' of library ${info.library}, which a declaration of the same name hides here`,
         span,
@@ -483,6 +584,25 @@ export function lowerLibraryNamespaces(
         );
         return undefined;
       }
+    }
+    const recordedEmitted =
+      expected === "type"
+        ? (info.emittedTypeNames.get(upper) ??
+          info.emittedValueNames.get(upper) ??
+          info.emittedFunctionNames.get(upper))
+        : expected === "call"
+          ? (info.emittedFunctionNames.get(upper) ??
+            info.emittedValueNames.get(upper) ??
+            info.emittedTypeNames.get(upper))
+          : (info.emittedValueNames.get(upper) ??
+            info.emittedFunctionNames.get(upper) ??
+            info.emittedTypeNames.get(upper));
+    if (recordedEmitted !== undefined) {
+      renamedDeclarations.set(recordedEmitted, {
+        library: info.library,
+        upper,
+      });
+      return recordedEmitted;
     }
     const used = owner.get(upper);
     // A declaration emitted under its cppName is qualified past a standard function of its name
@@ -562,13 +682,63 @@ export function lowerLibraryNamespaces(
       switch (n.kind) {
         case "FunctionCallExpression": {
           const call = n as FunctionCallExpression;
+          const fnUpper = call.functionName.toUpperCase();
+          if (
+            (fnUpper === "SIZEOF" || fnUpper === "XSIZEOF") &&
+            call.instance === undefined &&
+            call.arguments.length === 1
+          ) {
+            const arg = call.arguments[0]?.value;
+            if (arg?.kind === "VariableExpression") {
+              const v = arg;
+              const first = v.fieldAccess[0];
+              const step = v.accessChain?.[0];
+              if (
+                first !== undefined &&
+                (step === undefined || step.kind === "field")
+              ) {
+                const upper = first.toUpperCase();
+                const reported = errors.length;
+                let bare = resolve(v.name, first, v.sourceSpan, locals, "type");
+                if (bare === undefined && bound && errors.length > reported) {
+                  bare = locals.has(upper) ? first : undefined;
+                }
+                if (bare === undefined) {
+                  const nsUpper = v.name.toUpperCase();
+                  const info = namespaces.get(nsUpper);
+                  if (
+                    info !== undefined &&
+                    !locals.has(nsUpper) &&
+                    !takenForSpan(v.sourceSpan).has(nsUpper)
+                  ) {
+                    v.libraryQualified = info.library;
+                  }
+                } else {
+                  const targetInfo = namespaces.get(v.name.toUpperCase());
+                  v.name = bare;
+                  const library =
+                    renamedDeclarations.get(bare)?.library ?? owner.get(upper);
+                  if (targetInfo?.source !== true && library !== undefined) {
+                    v.libraryQualified = library;
+                  }
+                  v.fieldAccess = v.fieldAccess.slice(1);
+                  if (v.accessChain !== undefined) {
+                    const rest = v.accessChain.slice(1);
+                    if (rest.length > 0) v.accessChain = rest;
+                    else delete v.accessChain;
+                  }
+                }
+                break;
+              }
+            }
+          }
           const dot = call.functionName.indexOf(".");
           if (dot <= 0 || call.functionName.indexOf(".", dot + 1) !== -1) {
             break;
           }
           const ns = call.functionName.slice(0, dot);
           const written = call.functionName.slice(dot + 1);
-          const bare = resolve(ns, written, call.sourceSpan, locals);
+          const bare = resolve(ns, written, call.sourceSpan, locals, "call");
           if (bare !== undefined) {
             const info = namespaces.get(ns.toUpperCase())!;
             // A refused call stays qualified: no check of it follows
@@ -608,12 +778,31 @@ export function lowerLibraryNamespaces(
           if (
             bound &&
             (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
-              declaredForSpan(v.sourceSpan).has(upper))
+              (!groupMode && declaredForSpan(v.sourceSpan).has(upper)))
           ) {
             break;
           }
           const reported = errors.length;
-          let bare = resolve(v.name, first, v.sourceSpan, locals);
+          const qualifierInfo = namespaces.get(v.name.toUpperCase());
+          const memberField =
+            v.fieldAccess[1] ??
+            (v.accessChain?.[1]?.kind === "field"
+              ? v.accessChain[1].name
+              : undefined);
+          const enumDot =
+            qualifierInfo !== undefined &&
+            qualifierInfo.enums.has(upper) &&
+            memberField !== undefined &&
+            qualifierInfo.enumMembers
+              .get(upper)
+              ?.has(memberField.toUpperCase()) === true;
+          let bare = resolve(
+            v.name,
+            first,
+            v.sourceSpan,
+            locals,
+            v.typedLiteral === true || enumDot ? "type" : "value",
+          );
           // A bound refused for a POU's variable of the name is reported once
           if (bare === undefined && bound && errors.length > reported) {
             bare = locals.has(upper) ? first : undefined;
@@ -655,7 +844,7 @@ export function lowerLibraryNamespaces(
               text,
             );
             if (m === null) continue;
-            const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none);
+            const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none, "type");
             if (bare !== undefined) {
               t[key] = `${m[1] ?? ""}${bare}`;
               const info = namespaces.get(m[2]!.toUpperCase());
@@ -702,6 +891,7 @@ export function lowerLibraryNamespaces(
       written.slice(dot + 1),
       span,
       none,
+      "type",
     );
     if (bare !== undefined) return bare;
     return !options.enabled && errors.length > reported
@@ -732,6 +922,7 @@ export function lowerLibraryNamespaces(
       base.name.slice(dot + 1),
       base.sourceSpan,
       none,
+      "type",
     );
     // Reported once: the base then keeps its bare name
     if (bare !== undefined) base.name = bare;

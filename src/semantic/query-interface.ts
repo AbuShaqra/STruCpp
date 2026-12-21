@@ -9,6 +9,18 @@
 
 import type { CompilationUnit, InterfaceDeclaration } from "../frontend/ast.js";
 
+/** True when `iface` is declared under `name` or as a bare alias of it. */
+export function interfaceDeclarationMatches(
+  iface: InterfaceDeclaration,
+  name: string,
+): boolean {
+  const upper = name.toUpperCase();
+  return (
+    iface.name.toUpperCase() === upper ||
+    iface.aliases?.some((alias) => alias.toUpperCase() === upper) === true
+  );
+}
+
 /** The ST base interface that marks an interface as queryable. */
 export const QUERY_INTERFACE_BASE = "__SYSTEM.IQUERYINTERFACE";
 
@@ -31,8 +43,8 @@ export function interfaceIsQueryable(
   if (depth >= 32) return false;
   for (const base of iface.extends ?? []) {
     if (isQueryInterfaceBase(base)) return true;
-    const declared = ast.interfaces.find(
-      (i) => i.name.toUpperCase() === base.toUpperCase(),
+    const declared = ast.interfaces.find((i) =>
+      interfaceDeclarationMatches(i, base),
     );
     if (
       declared !== undefined &&
@@ -49,7 +61,5 @@ export function interfaceNamedIn(
   name: string,
   ast: CompilationUnit,
 ): InterfaceDeclaration | undefined {
-  return ast.interfaces.find(
-    (i) => i.name.toUpperCase() === name.toUpperCase(),
-  );
+  return ast.interfaces.find((i) => interfaceDeclarationMatches(i, name));
 }

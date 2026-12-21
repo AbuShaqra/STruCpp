@@ -77,6 +77,23 @@ export interface AmbiguousNameOptions {
   siblings?: readonly SiblingLibraryNamespace[];
 }
 
+/** True when `archive` records a distinct emitted C++ name for its declaration `upper`. */
+function archiveHasCppName(archive: StlibArchive, upper: string): boolean {
+  const m = archive.manifest;
+  return [
+    ...m.functions,
+    ...m.functionBlocks,
+    ...m.types,
+    ...(m.interfaces ?? []),
+    ...(m.globals ?? []),
+  ].some(
+    (d) =>
+      d.name.toUpperCase() === upper &&
+      d.cppName !== undefined &&
+      d.cppName.toUpperCase() !== upper,
+  );
+}
+
 /**
  * The names more than one library declares, as analysis sees them (bundled
  * replacements and yields applied), in `archives`' load order. With the
@@ -113,10 +130,12 @@ export function ambiguousLibraryNames(
         namespace: libraryStNamespace(archive),
         builtin: m.isBuiltin,
         archive,
-        // Past the first: renamed beside it (clash-renames.ts), not in a library compile
+        // Past the first: renamed beside it (clash-renames.ts), or its archive
+        // already records a cppName of its own
         qualifiable:
           options.namespaces &&
           (first ||
+            archiveHasCppName(archive, upper) ||
             (options.libraryCompile !== true &&
               clashRenameRefusal(archive, upper) === undefined)),
       });

@@ -61,6 +61,16 @@ export class LibraryManifestError extends Error {
   }
 }
 
+/** True when manifest entry `entry` declares `upper` under its ST name or its recorded C++ name. */
+function manifestNameMatches(
+  entry: { name: string; cppName?: string | undefined },
+  upper: string,
+): boolean {
+  return (
+    entry.name.toUpperCase() === upper || entry.cppName?.toUpperCase() === upper
+  );
+}
+
 /** Build a TypeReference AST node from a manifest variable entry. The
  *  reference preserves the metadata downstream consumers (codegen,
  *  debug-table-gen) need to recurse into nested types. */
@@ -670,7 +680,7 @@ function elementaryOf(
     const elementary = ELEMENTARY_TYPES[upper];
     if (elementary !== undefined) return elementary;
     const alias = manifest.types.find(
-      (t) => t.kind === "alias" && t.name.toUpperCase() === upper,
+      (t) => t.kind === "alias" && manifestNameMatches(t, upper),
     );
     if (typeof alias?.baseType !== "string") return undefined;
     upper = alias.baseType.toUpperCase();
@@ -692,7 +702,7 @@ function structAliasOf<T>(
     const upper = entry.baseType.toUpperCase();
     const struct = structTypes.get(upper);
     if (struct !== undefined) return struct;
-    entry = manifest.types.find((x) => x.name.toUpperCase() === upper);
+    entry = manifest.types.find((x) => manifestNameMatches(x, upper));
   }
   return undefined;
 }
@@ -793,6 +803,15 @@ export function registerLibrarySymbols(
       // Skip duplicate symbol errors (first definition wins), re-throw others
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }
+    if (fn.cppName !== undefined && fn.cppName !== fn.name) {
+      const alias: FunctionSymbol = { ...symbol, name: fn.cppName };
+      symbolTables.addLibraryFunction(alias);
+      try {
+        symbolTables.globalScope.defineFromLibrary(alias, manifest.name);
+      } catch (e) {
+        if (!(e instanceof DuplicateSymbolError)) throw e;
+      }
+    }
   }
 
   // For a struct with exported fields, register a real StructType carrying its
@@ -801,7 +820,7 @@ export function registerLibrarySymbols(
   const structTypes = new Map<string, StructType>();
   for (const t of manifest.types) {
     if ((t.kind !== "struct" && t.kind !== "union") || !t.fields) continue;
-    structTypes.set(t.name.toUpperCase(), {
+    const struct: StructType = {
       typeKind: "struct",
       name: t.name,
       fields: new Map<string, IECType>(
@@ -815,18 +834,32 @@ export function registerLibrarySymbols(
             } as ElementaryType),
         ]),
       ),
-    } as StructType);
+    } as StructType;
+    structTypes.set(t.name.toUpperCase(), struct);
+    if (t.cppName !== undefined && t.cppName !== t.name) {
+      structTypes.set(t.cppName.toUpperCase(), {
+        ...struct,
+        name: t.cppName,
+      } as StructType);
+    }
   }
 
   // Enumerations that record their values (archives with `members`)
   const enumTypes = new Map<string, EnumType>();
   for (const t of manifest.types) {
     if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
-    enumTypes.set(t.name.toUpperCase(), {
+    const enumType: EnumType = {
       typeKind: "enum",
       name: t.name,
       values: t.members.map((m) => m.name),
-    } as EnumType);
+    } as EnumType;
+    enumTypes.set(t.name.toUpperCase(), enumType);
+    if (t.cppName !== undefined && t.cppName !== t.name) {
+      enumTypes.set(t.cppName.toUpperCase(), {
+        ...enumType,
+        name: t.cppName,
+      } as EnumType);
+    }
   }
 
   // Register types; a REFERENCE TO ARRAY alias is written inline where used
@@ -848,52 +881,70 @@ export function registerLibrarySymbols(
         sizeBits: 0,
       } as ElementaryType);
 
+    const typeDeclaration: import("../frontend/ast.js").TypeDeclaration = {
+      kind: "TypeDeclaration",
+      sourceSpan: createDefaultSourceSpan(),
+      name: t.name,
+      // A struct with exported fields gets a REAL StructDefinition, not the
+      // self-referential alias the other kinds fall back to.
+      //
+      // Everything that walks a type reads `declaration.definition`: the
+      // debug table recurses into a struct's fields through it, and an
+      // alias that points at itself is what it treats as "opaque library
+      // type, do not descend". That was fine while library structs were
+      // only ever type-checked, and wrong the moment a RETAINed library
+      // block held one — the struct's fields simply never reached the
+      // retain blob, so the instance restored around a hole.
+      definition: buildLibraryTypeDefinition(t, manifest.stringDefaultLength),
+      // A subrange, which a consumer's REFERENCE TO binds as one
+      ...(typeof t.subrangeLow === "string"
+        ? { librarySubrange: true as const }
+        : {}),
+      // The STRUCT it extends, so a consumer's refusal can name the relation
+      ...(typeof t.extends === "string"
+        ? {
+            extends: {
+              kind: "TypeReference" as const,
+              sourceSpan: createDefaultSourceSpan(),
+              name: t.extends,
+              isReference: false,
+              referenceKind: "none" as const,
+            },
+          }
+        : {}),
+    };
+    const typeSymbol: AnySymbol = {
+      name: t.name,
+      kind: "type",
+      declaration: typeDeclaration,
+      resolvedType,
+      ...(Array.isArray(t.fbInitReads)
+        ? { fbInitReads: [...t.fbInitReads] }
+        : {}),
+    } as AnySymbol;
     try {
-      defineLibraryDeclaration(symbolTables, manifest.name, t, {
-        name: t.name,
-        kind: "type",
-        declaration: {
-          kind: "TypeDeclaration",
-          sourceSpan: createDefaultSourceSpan(),
-          name: t.name,
-          // A struct with exported fields gets a REAL StructDefinition, not the
-          // self-referential alias the other kinds fall back to.
-          //
-          // Everything that walks a type reads `declaration.definition`: the
-          // debug table recurses into a struct's fields through it, and an
-          // alias that points at itself is what it treats as "opaque library
-          // type, do not descend". That was fine while library structs were
-          // only ever type-checked, and wrong the moment a RETAINed library
-          // block held one — the struct's fields simply never reached the
-          // retain blob, so the instance restored around a hole.
-          definition: buildLibraryTypeDefinition(
-            t,
-            manifest.stringDefaultLength,
-          ),
-          // A subrange, which a consumer's REFERENCE TO binds as one
-          ...(typeof t.subrangeLow === "string"
-            ? { librarySubrange: true as const }
-            : {}),
-          // The STRUCT it extends, so a consumer's refusal can name the relation
-          ...(typeof t.extends === "string"
-            ? {
-                extends: {
-                  kind: "TypeReference" as const,
-                  sourceSpan: createDefaultSourceSpan(),
-                  name: t.extends,
-                  isReference: false,
-                  referenceKind: "none" as const,
-                },
-              }
-            : {}),
-        },
-        resolvedType,
-        ...(Array.isArray(t.fbInitReads)
-          ? { fbInitReads: [...t.fbInitReads] }
-          : {}),
-      });
+      defineLibraryDeclaration(symbolTables, manifest.name, t, typeSymbol);
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
+    }
+    if (t.cppName !== undefined && t.cppName !== t.name) {
+      const named = resolvedType as IECType & { name?: unknown };
+      const emittedResolvedType: IECType =
+        typeof named.name === "string" &&
+        named.name.toUpperCase() === t.name.toUpperCase()
+          ? ({ ...resolvedType, name: t.cppName } as IECType)
+          : resolvedType;
+      const aliasDeclaration = { ...typeDeclaration, name: t.cppName };
+      try {
+        defineLibraryDeclaration(symbolTables, manifest.name, t, {
+          ...typeSymbol,
+          name: t.cppName,
+          declaration: aliasDeclaration,
+          resolvedType: emittedResolvedType,
+        } as AnySymbol);
+      } catch (e) {
+        if (!(e instanceof DuplicateSymbolError)) throw e;
+      }
     }
     // An enumeration's values are names of the global scope, as a local
     // TYPE's are; a name already taken keeps its symbol.
@@ -931,8 +982,9 @@ export function registerLibrarySymbols(
   // on; it does not widen what the debugger displays, which stays the
   // interface.
   for (const fb of manifest.functionBlocks) {
+    let symbol: FunctionBlockSymbol | undefined;
     try {
-      const symbol: FunctionBlockSymbol = {
+      symbol = {
         name: fb.name,
         kind: "functionBlock",
         declaration: {
@@ -1022,6 +1074,23 @@ export function registerLibrarySymbols(
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }
+    if (
+      symbol !== undefined &&
+      fb.cppName !== undefined &&
+      fb.cppName !== fb.name
+    ) {
+      const alias: FunctionBlockSymbol = {
+        ...symbol,
+        name: fb.cppName,
+        cppName: fb.cppName,
+        declaration: { ...symbol.declaration, name: fb.cppName },
+      };
+      try {
+        defineLibraryDeclaration(symbolTables, manifest.name, fb, alias);
+      } catch (e) {
+        if (!(e instanceof DuplicateSymbolError)) throw e;
+      }
+    }
   }
 
   // Register exported global variables into the shared global scope. Because
@@ -1053,42 +1122,70 @@ export function registerLibrarySymbols(
       ELEMENTARY_TYPES[g.type.toUpperCase()] ??
       symbolTables.lookupType(g.type)?.resolvedType ??
       fallbackType;
+    const recordedInitialValue = (
+      written: string,
+    ): VarDeclaration["initialValue"] =>
+      g.constant === true &&
+      typeof g.value === "number" &&
+      !sharedNames.has(written.toUpperCase())
+        ? {
+            kind: "LiteralExpression" as const,
+            sourceSpan: createDefaultSourceSpan(),
+            literalType: "INT" as const,
+            value: g.value,
+            rawValue: String(g.value),
+          }
+        : undefined;
+    const baseInitialValue = recordedInitialValue(g.name);
+    const globalSymbol: AnySymbol = {
+      name: g.name,
+      kind: "variable",
+      type: varType,
+      declaration: {
+        kind: "VarDeclaration",
+        sourceSpan: createDefaultSourceSpan(),
+        names: [g.name],
+        type: globalType,
+        ...(g.constant === true ? { libraryConstant: true as const } : {}),
+        // An integer constant's recorded value
+        ...(baseInitialValue !== undefined
+          ? { initialValue: baseInitialValue }
+          : {}),
+      },
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: true,
+      isRetain: false,
+      ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
+    } as AnySymbol;
     try {
-      defineLibraryDeclaration(symbolTables, manifest.name, g, {
-        name: g.name,
-        kind: "variable",
-        type: varType,
-        declaration: {
-          kind: "VarDeclaration",
-          sourceSpan: createDefaultSourceSpan(),
-          names: [g.name],
-          type: globalType,
-          ...(g.constant === true ? { libraryConstant: true as const } : {}),
-          // An integer constant's recorded value
-          ...(g.constant === true &&
-          typeof g.value === "number" &&
-          !sharedNames.has(g.name.toUpperCase())
-            ? {
-                initialValue: {
-                  kind: "LiteralExpression" as const,
-                  sourceSpan: createDefaultSourceSpan(),
-                  literalType: "INT" as const,
-                  value: g.value,
-                  rawValue: String(g.value),
-                },
-              }
-            : {}),
-        },
-        isInput: false,
-        isOutput: false,
-        isInOut: false,
-        isExternal: false,
-        isGlobal: true,
-        isRetain: false,
-        ...(g.fbInit === true ? { libraryFbInit: true as const } : {}),
-      });
+      defineLibraryDeclaration(symbolTables, manifest.name, g, globalSymbol);
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
+    }
+    if (g.cppName !== undefined && g.cppName !== g.name) {
+      const aliasDeclaration: VarDeclaration = {
+        ...(globalSymbol as VariableSymbol).declaration,
+        names: [g.cppName],
+      };
+      const aliasInitialValue = recordedInitialValue(g.cppName);
+      if (aliasInitialValue !== undefined) {
+        aliasDeclaration.initialValue = aliasInitialValue;
+      } else {
+        delete aliasDeclaration.initialValue;
+      }
+      const alias: AnySymbol = {
+        ...globalSymbol,
+        name: g.cppName,
+        declaration: aliasDeclaration,
+      } as AnySymbol;
+      try {
+        defineLibraryDeclaration(symbolTables, manifest.name, g, alias);
+      } catch (e) {
+        if (!(e instanceof DuplicateSymbolError)) throw e;
+      }
     }
   }
 }

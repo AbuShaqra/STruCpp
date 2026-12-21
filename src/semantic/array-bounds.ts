@@ -126,19 +126,25 @@ export function libraryConstantTable(
     const constants = new Map<string, number | undefined>();
     for (const g of m.globals ?? []) {
       if (g.constant !== true) continue;
-      const upper = g.name.toUpperCase();
-      constants.set(upper, g.value);
-      constantNames.add(upper);
-      if (g.value !== undefined) recorded.add(upper);
+      for (const written of [g.name, g.cppName]) {
+        if (written === undefined) continue;
+        const upper = written.toUpperCase();
+        if (!constants.has(upper)) constants.set(upper, g.value);
+        constantNames.add(upper);
+        if (g.value !== undefined) recorded.add(upper);
+      }
     }
     // A FUNCTION of the name (iec-std-functions' NEG) gives way to the constant
     for (const d of [...m.functionBlocks, ...m.types, ...(m.globals ?? [])]) {
-      const upper = d.name.toUpperCase();
-      const libraries = declaredBy.get(upper) ?? new Set<string>();
-      libraries.add(m.name);
-      declaredBy.set(upper, libraries);
-      if (!first.has(upper)) {
-        first.set(upper, constants.has(upper) ? constants.get(upper) : null);
+      for (const written of [d.name, d.cppName]) {
+        if (written === undefined) continue;
+        const upper = written.toUpperCase();
+        const libraries = declaredBy.get(upper) ?? new Set<string>();
+        libraries.add(m.name);
+        declaredBy.set(upper, libraries);
+        if (!first.has(upper)) {
+          first.set(upper, constants.has(upper) ? constants.get(upper) : null);
+        }
       }
     }
   }

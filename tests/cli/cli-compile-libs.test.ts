@@ -561,8 +561,8 @@ END_FUNCTION
     expect(readFileSync(join(outDir, "keep.txt"), "utf-8")).toBe("untouched");
   });
 
-  it("reports cross-library duplicate exports with library attribution and writes nothing", () => {
-    const manifestDir = join(dir, "duplicate-export");
+  it("writes archives for a name two libraries export with library attribution", () => {
+    const manifestDir = join(dir, "shared-export");
     mkdirSync(join(manifestDir, "src"), { recursive: true });
     writeFileSync(
       join(manifestDir, "src", "a.st"),
@@ -581,10 +581,45 @@ END_FUNCTION
     });
     const outDir = join(manifestDir, "out");
     const r = run(["--compile-libs", manifest, "-o", outDir]);
+    expect(r.status, r.err).toBe(0);
+    expect(existsSync(join(outDir, "LibA.stlib"))).toBe(true);
+    expect(existsSync(join(outDir, "LibB.stlib"))).toBe(true);
+    const a = JSON.parse(readFileSync(join(outDir, "LibA.stlib"), "utf-8"));
+    const b = JSON.parse(readFileSync(join(outDir, "LibB.stlib"), "utf-8"));
+    expect(a.manifest.functions[0]).toMatchObject({
+      name: "DUP",
+      cppName: "DUP__LIBA",
+    });
+    expect(b.manifest.functions[0]).toMatchObject({
+      name: "DUP",
+      cppName: "DUP__LIBB",
+    });
+    expect(a.chunks[0].name).toBe("DUP__LIBA");
+    expect(b.chunks[0].name).toBe("DUP__LIBB");
+  });
+
+  it("refuses a duplicate export within one library with library attribution and writes nothing", () => {
+    const manifestDir = join(dir, "duplicate-export");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION DUP : INT\nDUP := 1;\nEND_FUNCTION\n",
+    );
+    writeFileSync(
+      join(manifestDir, "src", "b.st"),
+      "FUNCTION DUP : INT\nDUP := 2;\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [{ name: "LibA", files: ["src/a.st", "src/b.st"] }],
+    });
+    const outDir = join(manifestDir, "out");
+    const r = run(["--compile-libs", manifest, "-o", outDir]);
     expect(r.status).toBe(1);
     expect(r.err).toContain(
-      "[LibB] src/b.st:1:1: error: Library 'LibB' declares 'DUP', which is already exported by library 'LibA'",
+      "[LibA] src/b.st:1:1: error: Library 'LibA' declares 'DUP'",
     );
+    expect(r.err).toContain("already exports");
     expect(existsSync(outDir)).toBe(false);
   });
 

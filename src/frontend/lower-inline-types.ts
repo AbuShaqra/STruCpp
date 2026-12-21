@@ -500,7 +500,11 @@ function methodInputs(
       current = resolveAlias(fb.extends, unit);
       continue;
     }
-    const iface = unit.interfaces.find((i) => i.name.toUpperCase() === current);
+    const iface = unit.interfaces.find(
+      (i) =>
+        i.name.toUpperCase() === current ||
+        i.aliases?.some((alias) => alias.toUpperCase() === current) === true,
+    );
     if (iface !== undefined) {
       const method = iface.methods.find((m) => m.name.toUpperCase() === wanted);
       if (method !== undefined) return inputDeclarations(method.varBlocks);

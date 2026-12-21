@@ -41,6 +41,7 @@
 import { isElementaryType } from "../semantic/type-registry.js";
 import type {
   CompilationUnit,
+  InterfaceDeclaration,
   MethodDeclaration,
   TypeReference,
   VarBlock,
@@ -116,9 +117,13 @@ export interface MemberManglingContext {
 export function memberFunctionNamesByFB(
   ast: CompilationUnit,
 ): Map<string, Set<string>> {
-  const interfaces = new Map(
-    ast.interfaces.map((i) => [i.name.toUpperCase(), i]),
-  );
+  const interfaces = new Map<string, InterfaceDeclaration>();
+  for (const iface of ast.interfaces) {
+    interfaces.set(iface.name.toUpperCase(), iface);
+    for (const alias of iface.aliases ?? []) {
+      interfaces.set(alias.toUpperCase(), iface);
+    }
+  }
   const addInterface = (
     names: Set<string>,
     upper: string,

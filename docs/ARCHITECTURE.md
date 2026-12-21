@@ -123,6 +123,7 @@ src/
     library-group.ts         Multi-library group manifest validation and source coverage
     library-group-compiler.ts Shared multi-library group compile and ownership metadata
     library-ownership.ts     Per-library declaration/chunk ownership and diagnostic attribution
+    library-shared-declarations.ts Library-scoped C++ names for names several libraries declare
     library-loader.ts        Load, discover and register library symbols
     library-config.ts        library.json / compileStlib configuration
     library-methods.ts       Library FB method declarations
@@ -346,20 +347,27 @@ compiles all group members together so mutually recursive libraries and sibling 
 pass:
 
 1. `src/library/library-group.ts` validates the strict group manifest (top-level `libraries` array; per-library
-   `name`, optional `version`/`namespace`/`stNamespace`, required `files`; defaults and duplicate name,
-   `stNamespace` and normalized file-path rejection) and checks that supplied sources cover every manifest file
+   `name`, optional `version`/`namespace`/`stNamespace`, required `files`; defaults (sanitized
+   `stNamespace`, leading digit prefixed `_`) and identifier validation, duplicate name, `stNamespace` and
+   normalized file-path rejection) and checks that supplied sources cover every manifest file
    exactly once. Source ownership is explicit (`library` + logical `fileName`), never inferred from paths.
 2. `src/library/library-group-compiler.ts` (`compileLibraryGroup`) flattens every member's logical files into one
    shared `compile()` call with `CompileOptions.libraryGroup` carrying membership and source ownership, plus
    dialect/strict/defines/external archives/`emitChunkMarkers`/`cppNamesAsDeclared`. `src/library/library-ownership.ts`
    tags every top-level declaration (functions, FBs, interfaces, types, globals, programs, configurations, actions,
    hoisted inline elements/enums/subranges, reference-array aliases, input-default `__DEF_*` functions) and every
-   emitted chunk candidate with its owning library, refuses cross-library duplicate top-level exports before
-   semantic analysis/codegen and attributes group diagnostics with `CompileError.library` /
-   `LibraryCompileError.library`. Ownership is refreshed centrally after codegen and propagated into the compile
-   result; any unowned declaration or emitted chunk is a hard diagnostic. Sibling `stNamespace` resolution uses the
-   parsed member declarations and rejects sibling/external or sibling/sibling namespace collisions, and inline-array
-   hoisting keys by owning library.
+   emitted chunk candidate with its owning library, refuses duplicate top-level exports within one library and
+   attributes group diagnostics with `CompileError.library` / `LibraryCompileError.library`.
+   `src/library/library-shared-declarations.ts` plans a library-scoped emitted name (`NAME__<STNS>`) for every
+   FUNCTION, FUNCTION_BLOCK, TYPE, INTERFACE or global name more than one member library declares (cross-library
+   PROGRAM and CONFIGURATION duplicates stay refused; a same-library global beside a TYPE/FB keeps its distinct
+   global name), rewrites each declaration and its own bare references (top-level ACTION bodies keep their owner's
+   member, inherited and library-base shadows), lets namespace lowering map sibling `NS.NAME` to the target's emitted
+   name by reference context (type vs value/function), and qualifies shared `REFERENCE TO ARRAY` aliases and shared
+   constants in consumer bounds by their `cppName` while bare names stay first-loaded. Ownership is refreshed centrally
+   after codegen and propagated into the compile result; any unowned declaration or emitted chunk is a hard
+   diagnostic. Sibling `stNamespace` resolution uses the parsed member declarations and rejects sibling/external or
+   sibling/sibling namespace collisions, and inline-array hoisting keys by owning library.
 3. Per-library global FB_init chunks (`__FB_INIT_GLOBALS_<LIB>`) and all other chunks are emitted once and
    partitioned by `buildGroupChunks` in `src/library/library-chunks.ts`: every chunk belongs to exactly one archive,
    group-member chunk dependency edges resolve to the owning archive name, and case-insensitive emitted chunk key
@@ -368,7 +376,9 @@ pass:
 4. `src/library/library-compiler.ts` (`compileLibraries`) recompiles with `ownCppNames` when names collide with
    the runtime, then builds one manifest per library in manifest order through shared `buildLibraryManifest` (own
    functions/FBs/interfaces/types/reference-array aliases/globals/docs/categories/`sourceFiles`, `headers: []`,
-   matching `cppName`s, `fbInit` only on its own globals) and one archive per library with its own `sources`
+   matching `cppName`s — a declaration sharing its ST name with another member keeps that ST `name` and records its
+   library-scoped emitted name as `cppName` — `fbInit` only on its own globals) and one archive per library with its
+   own `sources`
    (`noSource` honored; native group sources refused), `globalConstants`, `pragmaDefines`, `stringDefaultLength`
    and `formatVersion`. Each archive's `dependencies` are derived from its chunks' cross-library edges: only
    actually referenced group members and loaded external archives, cycles kept, unused group members and unused `-L`

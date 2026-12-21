@@ -38,7 +38,7 @@ describe("validateLibraryGroupManifest", () => {
           name: "My-Lib",
           version: "1.0.0",
           namespace: "My_Lib",
-          stNamespace: "My-Lib",
+          stNamespace: "My_Lib",
           files: ["src/a.st", "src/a_more.st"],
         },
       ],
@@ -155,6 +155,35 @@ describe("validateLibraryGroupManifest", () => {
         ],
       }),
     ).toThrow(/duplicate stNamespace.*LibA|duplicate stNamespace.*"LibA"/);
+  });
+
+  it("rejects a non-identifier explicit stNamespace and sanitized collisions", () => {
+    expect(() => validate(oneLibrary({ stNamespace: "My-Lib" }))).toThrow(
+      /stNamespace.*identifier/i,
+    );
+    expect(() =>
+      validate({
+        libraries: [
+          { name: "My-Lib", files: ["a.st"] },
+          { name: "My_Lib", files: ["b.st"] },
+        ],
+      }),
+    ).toThrow(/duplicate stNamespace/i);
+    expect(
+      validate({
+        libraries: [
+          { name: "Lib-A", files: ["a.st"] },
+          { name: "Lib_B", files: ["b.st"] },
+        ],
+      }).libraries.map((l) => l.stNamespace),
+    ).toEqual(["Lib_A", "Lib_B"]);
+    expect(
+      validate({ libraries: [{ name: "123Lib", files: ["a.st"] }] })
+        .libraries[0]?.stNamespace,
+    ).toBe("_123Lib");
+    expect(() =>
+      validate(oneLibrary({ name: "123Lib", stNamespace: "123Lib" })),
+    ).toThrow(/stNamespace.*identifier/i);
   });
 
   it("rejects bad optional metadata values", () => {

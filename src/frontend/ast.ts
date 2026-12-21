@@ -277,6 +277,8 @@ export interface InterfaceDeclaration extends ASTNode {
   properties: PropertyDeclaration[];
   /** Set on the interface of a library archive, added for analysis: that library's name. Its C++ is the library's. */
   library?: string;
+  /** Bare ST names this emitted library interface also answers to (the first-loaded archive's original name). */
+  aliases?: string[];
 }
 
 /**

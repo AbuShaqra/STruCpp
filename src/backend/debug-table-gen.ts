@@ -488,7 +488,10 @@ export function generateDebugTable(
   // both predicates have to resolve the same way codegen's do.
 
   const interfaceNames = new Set(
-    ast.interfaces.map((i) => i.name.toUpperCase()),
+    ast.interfaces.flatMap((i) => [
+      i.name.toUpperCase(),
+      ...(i.aliases ?? []).map((alias) => alias.toUpperCase()),
+    ]),
   );
 
   /**

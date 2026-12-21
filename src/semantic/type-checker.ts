@@ -4348,7 +4348,9 @@ export class TypeChecker {
     const name = (type as ElementaryType).name;
     if (ELEMENTARY_TYPES[name.toUpperCase()] !== undefined) return type;
     const named = this.symbolTables.lookupType(name)?.resolvedType;
-    return named?.typeKind === "struct" ? named : type;
+    return named?.typeKind === "struct" || named?.typeKind === "enum"
+      ? named
+      : type;
   }
 
   /**
@@ -5245,6 +5247,28 @@ export class TypeChecker {
       }
     }
     let symbol = scope.lookup(expr.name);
+    if (
+      expr.fieldAccess.length === 1 &&
+      expr.subscripts.length === 0 &&
+      !expr.isDereference &&
+      expr.typedLiteral !== true &&
+      expr.enumType === undefined
+    ) {
+      const typeSymbol = this.symbolTables.lookupType(expr.name);
+      const type = typeSymbol?.resolvedType;
+      const member = expr.fieldAccess[0]!.toUpperCase();
+      if (
+        type?.typeKind === "enum" &&
+        (type as EnumType).values.some((v) => v.toUpperCase() === member) &&
+        (symbol === undefined ||
+          symbol.kind === "type" ||
+          (symbol.kind === "variable" &&
+            this.symbolTables.globalScope.definedByLibrary(expr.name)))
+      ) {
+        expr.resolvedType = type;
+        return type;
+      }
+    }
     // `E#Z` / `E.Z` naming no value of the enumeration E (fails g++ otherwise)
     if (
       expr.fieldAccess.length === 1 &&
@@ -12268,7 +12292,7 @@ export class TypeChecker {
     const owner =
       this.ast.functionBlocks.find((f) => f.name.toUpperCase() === upper)
         ?.name ??
-      this.ast.interfaces.find((i) => i.name.toUpperCase() === upper)?.name ??
+      this.interfaceNamed(upper)?.name ??
       upper;
     this.addError(
       `${isFb ? "Function block" : "Interface"} '${owner}' has no method '${methodName}'`,
@@ -12358,7 +12382,7 @@ export class TypeChecker {
     if (this.ast.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
       return "fb";
     }
-    if (this.ast.interfaces.some((i) => i.name.toUpperCase() === upper)) {
+    if (this.interfaceNamed(upper) !== undefined) {
       return "interface";
     }
     return undefined;
@@ -12917,9 +12941,7 @@ export class TypeChecker {
     const isFb = this.ast.functionBlocks.some(
       (f) => f.name.toUpperCase() === upper,
     );
-    const isInterface = this.ast.interfaces.some(
-      (i) => i.name.toUpperCase() === upper,
-    );
+    const isInterface = this.interfaceNamed(upper) !== undefined;
     const libraryFb = this.symbolTables.lookupFunctionBlock(upper);
     const isLibraryFb = libraryFb?.libraryName !== undefined;
     const isPlainValue =
@@ -13107,7 +13129,7 @@ export class TypeChecker {
         ? "missing"
         : this.lookupChainMethod(fb.extends, methodName, depth + 1);
     }
-    const itf = this.ast.interfaces.find((i) => i.name.toUpperCase() === upper);
+    const itf = this.interfaceNamed(upper);
     if (!itf) return undefined;
     const own = itf.methods.find((m) => m.name.toUpperCase() === methodUpper);
     if (own) return own;
@@ -13834,9 +13856,7 @@ export class TypeChecker {
       const fb = this.ast.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
       );
-      const itf = this.ast.interfaces.find(
-        (i) => i.name.toUpperCase() === name,
-      );
+      const itf = this.interfaceNamed(name);
       const found = (fb?.properties ?? itf?.properties ?? []).find(
         (p) => p.name.toUpperCase() === prop,
       );
@@ -13865,9 +13885,7 @@ export class TypeChecker {
       const fb = this.ast.functionBlocks.find(
         (f) => f.name.toUpperCase() === name,
       );
-      const itf = this.ast.interfaces.find(
-        (i) => i.name.toUpperCase() === name,
-      );
+      const itf = this.interfaceNamed(name);
       const found = (fb?.properties ?? itf?.properties ?? []).find(
         (p) => p.name.toUpperCase() === prop,
       );
@@ -14274,9 +14292,7 @@ export class TypeChecker {
       return;
     }
     const ownerUpper = ownerName.toUpperCase();
-    const interfaceDecl = this.ast?.interfaces.find(
-      (i) => i.name.toUpperCase() === ownerUpper,
-    );
+    const interfaceDecl = this.interfaceNamed(ownerUpper);
     this.addError(
       interfaceDecl !== undefined
         ? `Property '${prop.name}' of INTERFACE '${interfaceDecl.name}' has no SET accessor; it cannot be written through the interface.`
@@ -15669,9 +15685,7 @@ export class TypeChecker {
         if (
           (d.type.referenceKind ?? "none") !== "none" ||
           d.type.referenceChain !== undefined ||
-          this.ast?.interfaces.some(
-            (i) => i.name.toUpperCase() === d.type.name.toUpperCase(),
-          ) === true
+          this.interfaceNamed(d.type.name) !== undefined
         ) {
           return false;
         }
@@ -15780,9 +15794,7 @@ export class TypeChecker {
           const t = decl.type;
           if (
             this.declaresReference(t) ||
-            this.ast?.interfaces.some(
-              (i) => i.name.toUpperCase() === t.name.toUpperCase(),
-            ) === true
+            this.interfaceNamed(t.name) !== undefined
           ) {
             return false;
           }
@@ -22201,10 +22213,19 @@ export class TypeChecker {
     return ELEMENTARY_TYPES[base] ?? type;
   }
 
-  /** The interface this compile declares under `name`. */
+  /** The interface this compile declares under `name`, or as a bare alias of its emitted name. */
   private interfaceNamed(name: string): InterfaceDeclaration | undefined {
     const upper = name.toUpperCase();
-    return this.ast?.interfaces.find((i) => i.name.toUpperCase() === upper);
+    return this.ast?.interfaces.find(
+      (i) =>
+        i.name.toUpperCase() === upper ||
+        i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+    );
+  }
+
+  /** The emitted interface name `name` denotes, for comparing aliases and emitted declarations. */
+  private canonicalInterfaceName(name: string): string {
+    return (this.interfaceNamed(name)?.name ?? name).toUpperCase();
   }
 
   /** The interface name when `type` is a plain interface type (not a reference or array). */
@@ -22229,27 +22250,32 @@ export class TypeChecker {
 
   /**
    * Interface `source` is `target` or extends it, directly or through a base.
-   * Undefined when an interface on the way is not declared in this compile.
+   * Unknown or cyclic bases are incompatible.
    */
   private interfaceExtends(
     source: string,
     target: string,
     depth = 0,
-  ): boolean | undefined {
-    if (source.toUpperCase() === target.toUpperCase()) return true;
-    const itf = this.interfaceNamed(source);
-    if (!itf || depth >= 32) return undefined;
-    let unknown = false;
+    seen: ReadonlySet<string> = new Set(),
+  ): boolean {
+    const sourceName = this.canonicalInterfaceName(source);
+    const targetName = this.canonicalInterfaceName(target);
+    if (sourceName === targetName) return true;
+    if (depth >= 32 || seen.has(sourceName)) return false;
+    const itf = this.interfaceNamed(sourceName);
+    if (!itf) return false;
+    const nextSeen = new Set(seen);
+    nextSeen.add(sourceName);
     for (const base of itf.extends ?? []) {
       if (isQueryInterfaceBase(base)) {
-        if (isQueryInterfaceBase(target)) return true;
+        if (isQueryInterfaceBase(targetName)) return true;
         continue;
       }
-      const found = this.interfaceExtends(base, target, depth + 1);
-      if (found === true) return true;
-      if (found === undefined) unknown = true;
+      if (this.interfaceExtends(base, targetName, depth + 1, nextSeen)) {
+        return true;
+      }
     }
-    return unknown ? undefined : false;
+    return false;
   }
 
   /**
@@ -22391,7 +22417,7 @@ export class TypeChecker {
     const sourceName = this.aliasBase(source);
     const upper = sourceName.toUpperCase();
     if (this.interfaceNamed(sourceName)) {
-      return this.interfaceExtends(sourceName, targetName) === false
+      return !this.interfaceExtends(sourceName, targetName)
         ? `: ${source} does not extend ${target}`
         : undefined;
     }
@@ -35069,7 +35095,7 @@ export class TypeChecker {
       seen.add(name);
       const pou =
         this.ast.functionBlocks.find((f) => f.name.toUpperCase() === name) ??
-        this.ast.interfaces.find((i) => i.name.toUpperCase() === name) ??
+        this.interfaceNamed(name) ??
         this.ast.programs.find((p) => p.name.toUpperCase() === name);
       const found = pou?.methods.find((m) => m.name.toUpperCase() === method);
       if (found) return found;
