@@ -715,7 +715,7 @@ VAR r : DINT; m : MS; lb : L1.LB; ls : L1.LS; END_VAR
 ${args}
 END_PROGRAM`;
   it.each(MODES)(
-    "a STRUCT derived from it, or another STRUCT, is refused as with a user base (%s)",
+    "a STRUCT derived from it is copied to the library base; another STRUCT is refused as with a user base (%s)",
     (_mode, options) => {
       const lib = library(LIB, "l1");
       const derived = run(
@@ -726,9 +726,7 @@ END_PROGRAM`;
         options,
         [lib],
       );
-      const why =
-        "Cannot assign MS to parameter 'p' of type LS: a structured variable is assignment-compatible only with the same type (MS EXTENDS LS)";
-      expect(derived.errors).toEqual([why, why]);
+      expect(derived.errors).toEqual([]);
       const other = run(
         SOURCE(
           "TYPE MS : STRUCT c : INT := 7; END_STRUCT; END_TYPE",

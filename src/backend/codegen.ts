@@ -1534,6 +1534,11 @@ export class CodeGenerator {
   private libraryFBLocalTypes: Map<string, string> = new Map();
   /** `TYPE.FIELD` → field type name of a library STRUCT, for member chains (`s.f.M()`). */
   private libraryStructFieldTypes: Map<string, string> = new Map();
+  /** Library STRUCT fields in declaration order, by upper-case type name. */
+  private libraryStructFields: Map<
+    string,
+    Array<{ name: string; type: string }>
+  > = new Map();
   /** `TYPE.FIELD` → the type of a library STRUCT's field (an ARRAY with its shape), for a store's declared type. */
   private libraryStructFieldShapes = new Map<string, AccessType>();
   /** Upper-cased names of the types library manifests declare. */
@@ -3199,6 +3204,12 @@ export class CodeGenerator {
           low: bounds.low,
           high: bounds.high,
         });
+      }
+      if (t.kind === "struct" && t.fields !== undefined) {
+        this.libraryStructFields.set(
+          nameUpper,
+          t.fields.map((f) => ({ name: f.name, type: f.type })),
+        );
       }
       for (const f of t.kind === "struct" ? (t.fields ?? []) : []) {
         this.libraryStructFieldTypes.set(
@@ -8965,6 +8976,7 @@ export class CodeGenerator {
   private compositeGlobalStore(
     target: VariableExpression,
     tmp: string,
+    copyBack?: { from: string; to: string },
   ): string {
     // An index reaching another lock's getter or reference: read here, before
     // this lock is taken, not at the statement start (item 139)
@@ -8984,22 +8996,23 @@ export class CodeGenerator {
         return `const auto ${name} = strucpp::iec_snapshot(${code}); `;
       });
       try {
-        return `[&](){ ${reads.join("")}${this.compositeGlobalStoreCore(target, tmp)} }();`;
+        return `[&](){ ${reads.join("")}${this.compositeGlobalStoreCore(target, tmp, copyBack)} }();`;
       } finally {
         for (const ix of early) this.argumentSnapshots.delete(ix);
       }
     }
-    return this.compositeGlobalStoreCore(target, tmp);
+    return this.compositeGlobalStoreCore(target, tmp, copyBack);
   }
 
   private compositeGlobalStoreCore(
     target: VariableExpression,
     tmp: string,
+    copyBack?: { from: string; to: string },
   ): string {
     // Through a member reference: under its target's lock, not its owner's
     const split = this.sharedMemberReference(target);
     if (split !== undefined) {
-      return this.memberReferenceStore(target, split, tmp);
+      return this.memberReferenceStore(target, split, tmp, copyBack);
     }
     const nameUpper = target.name.toUpperCase();
     const ptr = this.resolveVariableBaseName(target.name);
@@ -9056,6 +9069,11 @@ export class CodeGenerator {
       return this.stringElementStore(target, tmp);
     }
     const lv = this.renderAccessTail(base, target, nameUpper);
+    if (copyBack !== undefined) {
+      return locked(
+        this.structBaseCopyBackStatement(lv, tmp, copyBack.from, copyBack.to),
+      );
+    }
     return locked(`${lv} = ${tmp};`);
   }
 
@@ -9257,12 +9275,18 @@ export class CodeGenerator {
         copyOut: copy.copyOut,
       };
     }
+    const captureFrom = arg.structCaptureFrom;
+    const captureTo = arg.structCaptureTo;
+    const capture = captureFrom !== undefined && captureTo !== undefined;
     const propWrite =
       property === true ? this.detectPropertyWrite(arg) : undefined;
     if (propWrite !== undefined && cppType !== undefined) {
+      const outValue = capture
+        ? this.structBaseCopyExpression(tmp, captureFrom, captureTo)
+        : tmp;
       return {
         declaration: `${cppType} ${tmp};`,
-        copyOut: `${propWrite.objectCode}set_${propWrite.propertyName}(${tmp});`,
+        copyOut: `${propWrite.objectCode}set_${propWrite.propertyName}(${outValue});`,
       };
     }
     const read = this.generateVariableExpression(arg);
@@ -9271,7 +9295,13 @@ export class CodeGenerator {
         ? `TO_LTIME(${read})`
         : arg.unionMember === true
           ? `union_value(${read})`
-          : read;
+          : arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
+            ? this.structBaseCopyExpression(
+                read,
+                arg.structCopyFrom,
+                arg.structCopyTo,
+              )
+            : read;
     const upper = arg.name.toUpperCase();
     // A pointer output into an integer: no copy in, its address copied out.
     if (addressInto !== undefined && cppType !== undefined) {
@@ -9300,7 +9330,14 @@ export class CodeGenerator {
           : copyArg.ltimeIntoTime === true
             ? `LTIME_TO_TIME_VALUE(static_cast<int64_t>(${v}))`
             : v;
-    const out = outOf(tmp);
+    const outRaw = outOf(tmp);
+    const out = capture
+      ? this.structBaseCopyExpression(outRaw, captureFrom, captureTo)
+      : outRaw;
+    const structBack =
+      arg.structCopyFrom !== undefined && arg.structCopyTo !== undefined
+        ? { from: arg.structCopyFrom, to: arg.structCopyTo }
+        : undefined;
     const bitStore = this.bitStore(arg, out);
     // A dereference, a REFERENCE TO or a bit is no lvalue a reference can hold.
     const plainLvalue =
@@ -9310,29 +9347,39 @@ export class CodeGenerator {
       this.scopeRefKind(upper) !== "reference_to";
     const copyOut =
       copyArg.sharedElement === true
-        ? this.compositeGlobalStore(arg, out)
+        ? this.compositeGlobalStore(arg, out, structBack)
         : bitStore !== undefined
           ? bitStore
           : this.compositeExternals.has(upper) ||
               this.indexesExternalString(arg) ||
               this.isLockedLocalReferenceStore(arg)
-            ? this.compositeGlobalStore(arg, out)
+            ? this.compositeGlobalStore(arg, out, structBack)
             : this.programExternals.has(upper) &&
                 arg.fieldAccess.length === 0 &&
                 !this.indexesExternalScalar(arg) &&
                 !arg.isDereference
               ? this.externalScalarStore(arg, out)
-              : `${read} = ${out};`;
+              : structBack !== undefined
+                ? this.structBaseCopyBackStatement(
+                    read,
+                    out,
+                    structBack.from,
+                    structBack.to,
+                  )
+                : `${read} = ${out};`;
     const narrowed = (v: string): string =>
       copyArg.narrowIn !== undefined
         ? `${copyArg.narrowIn}(static_cast<int64_t>(${v}))`
         : v;
     // A temporary of the parameter's type when the argument's type differs.
     const declaration =
-      cppType !== undefined
-        ? `${cppType} ${tmp}; ${tmp} = ${narrowed(copyIn)};`
-        : `auto ${tmp} = ${copyIn};`;
+      capture && cppType !== undefined
+        ? `${cppType} ${tmp};`
+        : cppType !== undefined
+          ? `${cppType} ${tmp}; ${tmp} = ${narrowed(copyIn)};`
+          : `auto ${tmp} = ${copyIn};`;
     if (
+      !capture &&
       once === true &&
       plainLvalue &&
       cppType !== undefined &&
@@ -12619,6 +12666,17 @@ export class CodeGenerator {
     ) {
       code = `strucpp::iec_viewed_result(${code})`;
     }
+    if (
+      expr.structCopyFrom !== undefined &&
+      expr.structCopyTo !== undefined &&
+      !(expr.kind === "VariableExpression" && this.globalInOutTemps.has(expr))
+    ) {
+      code = this.structBaseCopyExpression(
+        code,
+        expr.structCopyFrom,
+        expr.structCopyTo,
+      );
+    }
     if (expr.enumResultCast !== undefined) {
       if (expr.enumResultBase !== undefined) {
         code = `static_cast<${this.typeCodeGen.mapTypeToCpp(expr.enumResultBase)}>(${code})`;
@@ -14834,6 +14892,7 @@ export class CodeGenerator {
     target: VariableExpression,
     split: MemberReferenceSplit,
     value: string,
+    copyBack?: { from: string; to: string },
   ): string {
     const args = this.memberReferenceArgs(target, split);
     const last = split.rest[split.rest.length - 1];
@@ -14845,10 +14904,28 @@ export class CodeGenerator {
           )
         : undefined;
     if (split.rest.length === 0) {
+      if (copyBack !== undefined) {
+        return `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${this.structBaseCopyBackStatement(
+          "(*__glk)",
+          value,
+          copyBack.from,
+          copyBack.to,
+        )} });`;
+      }
       return `strucpp::iec_ref_store(${args}, ${value});`;
     }
     if (bit === undefined) {
-      return `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${this.memberReferenceTail(target, split)} = ${value}; });`;
+      const lv = this.memberReferenceTail(target, split);
+      const store =
+        copyBack !== undefined
+          ? this.structBaseCopyBackStatement(
+              lv,
+              value,
+              copyBack.from,
+              copyBack.to,
+            )
+          : `${lv} = ${value};`;
+      return `strucpp::iec_ref_lock(${args}, [&](auto* __glk){ ${store} });`;
     }
     const tmp = `__gbv_${this.tempVarCounter++}`;
     if (split.rest.length === 1) {
@@ -16930,6 +17007,117 @@ export class CodeGenerator {
       : code;
   }
 
+  /** A STRUCT's fields with their C++ member names, this compile's or a library's. */
+  private structMemberEntries(
+    typeName: string,
+  ): Array<{ name: string; member: string }> | undefined {
+    const seen = new Set<string>();
+    let current = typeName.toUpperCase();
+    while (!seen.has(current)) {
+      seen.add(current);
+      const upper = current;
+      const def = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === upper,
+      )?.definition;
+      if (def?.kind === "StructDefinition") {
+        if (def.isUnion === true) return undefined;
+        return def.fields.flatMap((field) =>
+          field.names.map((name) => ({
+            name: name.toUpperCase(),
+            member:
+              this.bitMemberPath(upper, name) ??
+              (this.needsFieldMangling(name, field.type.name, upper)
+                ? `${name}_`
+                : name),
+          })),
+        );
+      }
+      if (
+        def?.kind === "TypeReference" &&
+        (def.referenceKind ?? "none") === "none" &&
+        def.arrayDimensions === undefined
+      ) {
+        current = def.name.toUpperCase();
+        continue;
+      }
+      break;
+    }
+    const aliasSeen = new Set<string>();
+    while (!aliasSeen.has(current)) {
+      aliasSeen.add(current);
+      const fields = this.libraryStructFields.get(current);
+      if (fields !== undefined) {
+        return fields.map((f) => ({
+          name: f.name.toUpperCase(),
+          member:
+            this.libraryFieldCppNames.get(
+              `${current}.${f.name.toUpperCase()}`,
+            ) ?? f.name,
+        }));
+      }
+      const base = this.libraryAliasBases.get(current);
+      if (base === undefined) break;
+      current = base.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /** Base-field copy pairs from a derived STRUCT to its base STRUCT. */
+  private structCopyPairs(
+    fromType: string,
+    toType: string,
+  ): Array<{ from: string; to: string }> | undefined {
+    const target = this.structMemberEntries(toType);
+    const source = this.structMemberEntries(fromType);
+    if (target === undefined || source === undefined) return undefined;
+    const sourceMembers = new Map(
+      source.map((entry) => [entry.name, entry.member]),
+    );
+    const pairs: Array<{ from: string; to: string }> = [];
+    for (const field of target) {
+      const from = sourceMembers.get(field.name);
+      if (from === undefined) return undefined;
+      pairs.push({ from, to: field.member });
+    }
+    return pairs;
+  }
+
+  /** A derived STRUCT value copied member-wise into its base STRUCT. */
+  private structBaseCopyExpression(
+    code: string,
+    fromType: string,
+    toType: string,
+  ): string {
+    const pairs = this.structCopyPairs(fromType, toType);
+    if (pairs === undefined) return code;
+    const n = this.tempVarCounter++;
+    const src = `__sbc_src${n}`;
+    const dst = `__sbc_dst${n}`;
+    const cppType = this.mapTypeRefToCpp({ name: toType });
+    const copies = pairs
+      .map((pair) => `${dst}.${pair.to} = ${src}.${pair.from};`)
+      .join(" ");
+    return `[](const auto& ${src}) -> ${cppType} { ${cppType} ${dst}{}; ${copies} return ${dst}; }((${code}))`;
+  }
+
+  /** Assign the base fields of a base STRUCT value back into its derived variable. */
+  private structBaseCopyBackStatement(
+    target: string,
+    source: string,
+    fromType: string,
+    toType: string,
+  ): string {
+    const pairs = this.structCopyPairs(fromType, toType);
+    if (pairs === undefined) return `${target} = ${source};`;
+    const n = this.tempVarCounter++;
+    const dst = `__sbb_dst${n}`;
+    const src = `__sbb_src${n}`;
+    const copies = pairs
+      .map((pair) => `${dst}.${pair.from} = ${src}.${pair.to};`)
+      .join(" ");
+    return `[](auto&& ${dst}, const auto& ${src}) { ${copies} }((${target}), (${source}));`;
+  }
+
   /** The fields of STRUCT `typeName` (through aliases), or undefined for any other type. */
   private structFieldsOf(typeName: string): VarDeclaration[] | undefined {
     const seen = new Set<string>();
@@ -17483,7 +17671,16 @@ export class CodeGenerator {
         ) {
           const tmp = `__io_${this.tempVarCounter++}`;
           this.emit(`${inner}decltype(${member})::value_type ${tmp};`);
-          this.emit(`${inner}${tmp} = ${this.generateLvalue(arg.value)};`);
+          const copyIn =
+            arg.value.structCopyFrom !== undefined &&
+            arg.value.structCopyTo !== undefined
+              ? this.structBaseCopyExpression(
+                  this.generateLvalue(arg.value),
+                  arg.value.structCopyFrom,
+                  arg.value.structCopyTo,
+                )
+              : this.generateLvalue(arg.value);
+          this.emit(`${inner}${tmp} = ${copyIn};`);
           this.emit(`${inner}${member}.bind(${tmp});`);
           copyOuts.push({ target: arg.value, source: tmp });
           unbinds.push(`${inner}${member}.unbind();`);
@@ -22678,7 +22875,14 @@ export class CodeGenerator {
           arg.value.kind === "VariableExpression" &&
           arg.value.unionMember === true
             ? `union_value(${read})`
-            : read;
+            : arg.value.structCopyFrom !== undefined &&
+                arg.value.structCopyTo !== undefined
+              ? this.structBaseCopyExpression(
+                  read,
+                  arg.value.structCopyFrom,
+                  arg.value.structCopyTo,
+                )
+              : read;
         // TIME bound to an LTIME in-out (or the reverse): narrowed on the way
         const inOutType = this.fbInOutType(fbTypeName, param);
         const narrowing =
@@ -23283,6 +23487,45 @@ export class CodeGenerator {
     source: string,
     indent: string,
   ): void {
+    if (
+      target.structCaptureFrom !== undefined &&
+      target.structCaptureTo !== undefined
+    ) {
+      source = this.structBaseCopyExpression(
+        source,
+        target.structCaptureFrom,
+        target.structCaptureTo,
+      );
+    }
+    if (
+      target.structCopyFrom !== undefined &&
+      target.structCopyTo !== undefined
+    ) {
+      if (
+        target.kind === "VariableExpression" &&
+        !target.isDereference &&
+        (this.compositeExternals.has(target.name.toUpperCase()) ||
+          this.indexesExternalString(target) ||
+          this.isLockedLocalReferenceStore(target))
+      ) {
+        this.emit(
+          `${indent}${this.compositeGlobalStore(target, source, {
+            from: target.structCopyFrom,
+            to: target.structCopyTo,
+          })}`,
+        );
+        return;
+      }
+      this.emit(
+        `${indent}${this.structBaseCopyBackStatement(
+          this.generateLvalue(target),
+          source,
+          target.structCopyFrom,
+          target.structCopyTo,
+        )}`,
+      );
+      return;
+    }
     // An output or copy-back into a subrange variable is a store too
     source = this.subrangeStore(target, source) ?? source;
     if (

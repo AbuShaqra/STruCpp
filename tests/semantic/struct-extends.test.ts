@@ -2,9 +2,8 @@
  * `TYPE ST_B EXTENDS ST_A : STRUCT ... END_STRUCT END_TYPE`: a STRUCT that
  * inherits the fields of another (feature struct_extends; in neither the
  * default set nor `iec-3`). The derived struct holds the base fields first,
- * then its own. Two structured variables are assignment-compatible only when
- * they have the same type (IEC 61131-3 Ed. 3, 6.4.4.6), so neither
- * derived-to-base nor base-to-derived assignment is accepted.
+ * then its own. A derived value is copied member-wise into its base type; the
+ * reverse and unrelated STRUCTs stay refused.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib, parse } from "../../src/index.js";
@@ -371,7 +370,7 @@ END_TYPE`,
   });
 });
 
-describe("a derived STRUCT is assignment-compatible only with its own type", () => {
+describe("a derived STRUCT copies its base fields into the base type", () => {
   const relation =
     "a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)";
   const decls = `FUNCTION F_IN : INT VAR_INPUT x : ST_A; END_VAR F_IN := x.a1; END_FUNCTION
@@ -389,10 +388,8 @@ END_FUNCTION_BLOCK
     );
   }
   // The program body is on line 14.
-  it("refuses derived-to-base assignment", () => {
-    expect(run("a := b;")).toEqual([
-      `14:6 Cannot assign ST_B to ST_A: ${relation}`,
-    ]);
+  it("copies a derived STRUCT to its base on assignment", () => {
+    expect(run("a := b;")).toEqual([]);
   });
 
   it("refuses base-to-derived assignment", () => {
@@ -401,12 +398,10 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("refuses a derived argument to a VAR_INPUT and a VAR_IN_OUT of the base", () => {
-    expect(run("i := F_IN(x := b); i := F_IO(x := b); i := F_IN(b);")).toEqual([
-      `14:16 Cannot assign ST_B to parameter 'x' of type ST_A: ${relation}`,
-      `14:35 Cannot assign ST_B to parameter 'x' of type ST_A: ${relation}`,
-      `14:49 Cannot assign ST_B to parameter 'x' of type ST_A: ${relation}`,
-    ]);
+  it("passes a derived argument to a VAR_INPUT and a VAR_IN_OUT of the base", () => {
+    expect(run("i := F_IN(x := b); i := F_IO(x := b); i := F_IN(b);")).toEqual(
+      [],
+    );
   });
 
   it("refuses a base argument to a derived VAR_INPUT", () => {
@@ -415,11 +410,8 @@ END_FUNCTION_BLOCK
     ]);
   });
 
-  it("refuses a derived argument to an FB input and a method input", () => {
-    expect(run("u(x := b); i := u.M(y := b);")).toEqual([
-      `14:8 Cannot assign ST_B to parameter 'x' of type ST_A: ${relation}`,
-      `14:26 Cannot assign ST_B to parameter 'y' of type ST_A: ${relation}`,
-    ]);
+  it("passes a derived argument to an FB input and a method input", () => {
+    expect(run("u(x := b); i := u.M(y := b);")).toEqual([]);
   });
 
   it("refuses an unrelated STRUCT argument when either type is derived", () => {

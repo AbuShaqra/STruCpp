@@ -2,7 +2,8 @@
  * An alias of a STRUCT or UNION (`TYPE T_A : ST_A;`) names the same type:
  * assignment both ways, through alias chains, argument passing (VAR_INPUT,
  * VAR_IN_OUT) and initialisers accept it in every dialect. A derived STRUCT
- * (EXTENDS) stays refused as before, also behind an alias.
+ * (EXTENDS) is copied into its base type behind an alias too; the reverse
+ * stays refused.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -110,11 +111,12 @@ describe("STRUCT / UNION alias assignment", () => {
     expect(r.errors.map((e) => e.message)).toEqual([]);
   });
 
-  it("keeps a derived STRUCT refused, directly and behind an alias", () => {
-    expect(errorsIn("s := b; s := tb; t := b; tb := s; b := t;")).toEqual([
-      "Cannot assign ST_B to ST_A: a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)",
-      "Cannot assign T_B to ST_A: a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)",
-      "Cannot assign ST_B to T_A: a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)",
+  it("copies a derived STRUCT to its base directly and behind an alias", () => {
+    expect(errorsIn("s := b; s := tb; t := b; t := tb;")).toEqual([]);
+  });
+
+  it("keeps base-to-derived refused, directly and behind an alias", () => {
+    expect(errorsIn("tb := s; b := t;")).toEqual([
       "Cannot assign ST_A to T_B: a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)",
       "Cannot assign T_A to ST_B: a structured variable is assignment-compatible only with the same type (ST_B EXTENDS ST_A)",
     ]);

@@ -67,9 +67,13 @@ export const FEATURES = Object.freeze(
       constructs: ["Global variable list access"],
     },
     struct_extends: {
-      docs: "a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`",
-      summary: "a STRUCT that inherits another's fields, ST_B EXTENDS ST_A",
-      constructs: ["EXTENDS on a STRUCT"],
+      docs: "a STRUCT that inherits another's fields, `ST_B EXTENDS ST_A`, and copies member-wise into its base STRUCT",
+      summary:
+        "a STRUCT that inherits another's fields and is copied member-wise into its base STRUCT",
+      constructs: [
+        "EXTENDS on a STRUCT",
+        "A derived STRUCT assigned or passed to its base STRUCT",
+      ],
     },
     union: {
       docs: "a UNION type, `TYPE U_A : UNION ... END_UNION END_TYPE`",

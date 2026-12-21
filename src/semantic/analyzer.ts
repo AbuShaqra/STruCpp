@@ -1804,8 +1804,21 @@ export class SemanticAnalyzer {
       ) {
         return undefined;
       }
-      const decl = this.symbolTables.lookupType(upper)?.declaration;
-      const def = decl?.definition;
+      const seen = new Set<string>();
+      let current = upper;
+      let decl = this.symbolTables.lookupType(current)?.declaration;
+      let def = decl?.definition;
+      while (
+        def?.kind === "TypeReference" &&
+        def.arrayDimensions === undefined &&
+        (def.referenceKind ?? "none") === "none" &&
+        !seen.has(current)
+      ) {
+        seen.add(current);
+        current = def.name.toUpperCase();
+        decl = this.symbolTables.lookupType(current)?.declaration;
+        def = decl?.definition;
+      }
       if (
         def?.kind !== "StructDefinition" ||
         def.isUnion === true ||

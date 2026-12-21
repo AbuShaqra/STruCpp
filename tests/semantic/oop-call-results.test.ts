@@ -562,13 +562,17 @@ FUNCTION F : FB_A VAR_INPUT r : FB_D; END_VAR F := r; END_FUNCTION
     ]);
   });
 
-  it("stays an error in every mode for a derived STRUCT (it does not build)", () => {
+  it("copies a derived STRUCT into a base result and input in every mode", () => {
     const src = `TYPE ST : STRUCT a : INT; END_STRUCT END_TYPE
 TYPE ST3 EXTENDS ST : STRUCT b : INT; END_STRUCT END_TYPE
 FUNCTION G : ST VAR_INPUT r : ST3; END_VAR G := r; END_FUNCTION
 `;
-    expect(errorsOf(src, { features: ["+struct_extends"] })).toEqual([
-      "Cannot assign ST3 to ST: a structured variable is assignment-compatible only with the same type (ST3 EXTENDS ST)",
-    ]);
+    for (const options of [
+      { features: ["+struct_extends"] },
+      { dialect: "iec-3" as const, features: ["+struct_extends"] },
+      { strict: true, features: ["+struct_extends"] },
+    ]) {
+      expect(errorsOf(src, options), JSON.stringify(options)).toEqual([]);
+    }
   });
 });
