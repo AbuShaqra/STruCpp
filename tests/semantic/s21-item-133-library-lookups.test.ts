@@ -22,7 +22,6 @@ const library = (
     name,
     version: "1.0.0",
     namespace: name,
-    stNamespace: name,
     dependencies,
   });
   expect(r.errors).toEqual([]);

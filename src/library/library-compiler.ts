@@ -21,6 +21,10 @@ import type {
   LibraryGroupOwnership,
   LibraryTopLevelKind,
 } from "./library-ownership.js";
+import {
+  libraryDeclaredNameOf,
+  libraryDeclaredNamesOf,
+} from "./library-shared-declarations.js";
 import { compile } from "../index.js";
 import {
   globalConstantValues,
@@ -77,6 +81,7 @@ import type {
   LibraryVarType,
 } from "./library-manifest.js";
 import type {
+  ASTNode,
   ArrayDefinition,
   CompilationUnit,
   InterfaceDeclaration,
@@ -451,7 +456,8 @@ function dependencyTypeAlias(
   const upper = name.toUpperCase();
   for (const archive of dependencies) {
     const t = archive.manifest.types.find(
-      (x) => x.name.toUpperCase() === upper,
+      (x) =>
+        x.name.toUpperCase() === upper || x.cppName?.toUpperCase() === upper,
     );
     if (t !== undefined) return t.kind === "alias" ? t : undefined;
   }
@@ -1302,9 +1308,17 @@ function buildLibraryManifest(
   const globalCppNames = globalCppNamesOf(input.emittedAst);
   const withCppName = <T extends { name: string; cppName?: string }>(
     entry: T,
+    node?: ASTNode & { name: string },
   ): T => {
-    const cppName = input.renamed.get(entry.name.toUpperCase());
-    if (cppName !== undefined) entry.cppName = cppName;
+    if (node === undefined) {
+      const cppName = input.renamed.get(entry.name.toUpperCase());
+      if (cppName !== undefined) entry.cppName = cppName;
+      return entry;
+    }
+    const declared = libraryDeclaredNameOf(node) ?? node.name;
+    const cppName = input.renamed.get(node.name.toUpperCase()) ?? node.name;
+    entry.name = declared;
+    if (cppName !== declared) entry.cppName = cppName;
     return entry;
   };
 
@@ -1353,29 +1367,32 @@ function buildLibraryManifest(
       .map((fn) =>
         tagDocumentation(
           tagCategory(
-            withCppName({
-              name: fn.name,
-              returnType: fn.returnType.name,
-              ...returnShape(fn.returnType),
-              ...recordedEffects(
-                input.result.pouEffects,
-                fn.name.toUpperCase(),
-              ),
-              parameters: fn.varBlocks.flatMap((block) => {
-                const direction = parameterDirection(block.blockType);
-                // VAR / VAR_TEMP are the function's locals, not parameters.
-                if (direction === undefined) return [];
-                return block.declarations.flatMap((decl) =>
-                  decl.names.map((name) =>
-                    functionParameterEntry(
-                      declaredParameterName(name),
-                      direction,
-                      decl,
+            withCppName(
+              {
+                name: fn.name,
+                returnType: fn.returnType.name,
+                ...returnShape(fn.returnType),
+                ...recordedEffects(
+                  input.result.pouEffects,
+                  fn.name.toUpperCase(),
+                ),
+                parameters: fn.varBlocks.flatMap((block) => {
+                  const direction = parameterDirection(block.blockType);
+                  // VAR / VAR_TEMP are the function's locals, not parameters.
+                  if (direction === undefined) return [];
+                  return block.declarations.flatMap((decl) =>
+                    decl.names.map((name) =>
+                      functionParameterEntry(
+                        declaredParameterName(name),
+                        direction,
+                        decl,
+                      ),
                     ),
-                  ),
-                );
-              }),
-            }),
+                  );
+                }),
+              },
+              fn,
+            ),
             catByName,
           ),
           docByName,
@@ -1387,46 +1404,49 @@ function buildLibraryManifest(
         .map((fb) =>
           tagDocumentation(
             tagCategory(
-              withCppName({
-                ...buildFBEntry(fb, manglingCtx(fb), declaredParameterName),
-                ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
-                  ? { inoutByReference: true as const }
-                  : {}),
-                // Not the methods that hold an accessor's body: they are not callable.
-                methods: fb.methods
-                  .filter((m) => m.fromAccessor !== true)
-                  .map((m) => ({
-                    ...serializeMethod(
-                      m,
-                      methodCppName(fb.name, m.name),
-                      declaredParameterName,
-                    ),
-                    ...recordedEffects(
-                      input.result.pouEffects,
-                      `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
-                    ),
-                  })),
-                // The block's own VAR members, declared the same way the
-                // interface arrays above are. A RETAINed instance retains these
-                // too; without them a retained TON keeps Q and ET and loses the
-                // state that makes them mean anything.
-                properties: fb.properties.map(serializeProperty),
-                ...serializeTemps(fb),
-                ...fbInitFields(input.result.fbInitBlocks, fb.name),
-                ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
-                ...(fb.implements !== undefined && fb.implements.length > 0
-                  ? { implements: [...fb.implements] }
-                  : {}),
-                locals: fb.varBlocks
-                  .filter((b) => b.blockType === "VAR")
-                  .flatMap((b) =>
-                    b.declarations.flatMap((d) =>
-                      d.names.map((n) =>
-                        serializeLocal(n, d, b, manglingCtx(fb)),
+              withCppName(
+                {
+                  ...buildFBEntry(fb, manglingCtx(fb), declaredParameterName),
+                  ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
+                    ? { inoutByReference: true as const }
+                    : {}),
+                  // Not the methods that hold an accessor's body: they are not callable.
+                  methods: fb.methods
+                    .filter((m) => m.fromAccessor !== true)
+                    .map((m) => ({
+                      ...serializeMethod(
+                        m,
+                        methodCppName(fb.name, m.name),
+                        declaredParameterName,
+                      ),
+                      ...recordedEffects(
+                        input.result.pouEffects,
+                        `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+                      ),
+                    })),
+                  // The block's own VAR members, declared the same way the
+                  // interface arrays above are. A RETAINed instance retains these
+                  // too; without them a retained TON keeps Q and ET and loses the
+                  // state that makes them mean anything.
+                  properties: fb.properties.map(serializeProperty),
+                  ...serializeTemps(fb),
+                  ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                  ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+                  ...(fb.implements !== undefined && fb.implements.length > 0
+                    ? { implements: [...fb.implements] }
+                    : {}),
+                  locals: fb.varBlocks
+                    .filter((b) => b.blockType === "VAR")
+                    .flatMap((b) =>
+                      b.declarations.flatMap((d) =>
+                        d.names.map((n) =>
+                          serializeLocal(n, d, b, manglingCtx(fb)),
+                        ),
                       ),
                     ),
-                  ),
-              }),
+                },
+                fb,
+              ),
               catByName,
             ),
             docByName,
@@ -1446,7 +1466,10 @@ function buildLibraryManifest(
               : t.definition.kind === "EnumDefinition"
                 ? "enum"
                 : "alias";
-          const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+          const entry: LibraryTypeEntry = withCppName(
+            { name: t.name, kind },
+            t,
+          );
           // What creating one reads of the globals with FB_init work (fbInitReads)
           const reads = input.result.fbInitBlocks?.get(
             t.name.toUpperCase(),
@@ -1647,11 +1670,14 @@ function buildLibraryManifest(
             ? [
                 tagDocumentation(
                   tagCategory(
-                    {
-                      name: t.name,
-                      kind: "alias" as const,
-                      referenceArray: serializeVarType(t.name, t.definition),
-                    },
+                    withCppName(
+                      {
+                        name: t.name,
+                        kind: "alias" as const,
+                        referenceArray: serializeVarType(t.name, t.definition),
+                      },
+                      t,
+                    ),
                     catByName,
                   ),
                   docByName,
@@ -1669,22 +1695,25 @@ function buildLibraryManifest(
           interfaces: exportedInterfaces.map((itf) =>
             tagDocumentation(
               tagCategory(
-                withCppName({
-                  name: itf.name,
-                  ...(itf.extends !== undefined && itf.extends.length > 0
-                    ? { extends: [...itf.extends] }
-                    : {}),
-                  methods: itf.methods.map((m) =>
-                    serializeMethod(
-                      m,
-                      methodCppName(itf.name, m.name),
-                      declaredParameterName,
+                withCppName(
+                  {
+                    name: itf.name,
+                    ...(itf.extends !== undefined && itf.extends.length > 0
+                      ? { extends: [...itf.extends] }
+                      : {}),
+                    methods: itf.methods.map((m) =>
+                      serializeMethod(
+                        m,
+                        methodCppName(itf.name, m.name),
+                        declaredParameterName,
+                      ),
                     ),
-                  ),
-                  ...(itf.properties.length > 0
-                    ? { properties: itf.properties.map(serializeProperty) }
-                    : {}),
-                }),
+                    ...(itf.properties.length > 0
+                      ? { properties: itf.properties.map(serializeProperty) }
+                      : {}),
+                  },
+                  itf,
+                ),
                 catByName,
               ),
               docByName,
@@ -1700,14 +1729,23 @@ function buildLibraryManifest(
             decl.type,
           );
           const shape = serializeVarType("", decl.type);
-          return decl.names.map((name) => {
+          const declaredNames = libraryDeclaredNamesOf(decl) ?? decl.names;
+          return decl.names.map((name, index) => {
             const value = block.isConstant
               ? constantValues.get(name.toUpperCase())
               : undefined;
+            const originalName = declaredNames[index] ?? name;
+            const emittedName =
+              globalCppNames.get(name.toUpperCase()) ??
+              (RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase())
+                ? `${name}_`
+                : name);
+            const cppName =
+              emittedName !== originalName ? { cppName: emittedName } : {};
             return tagCategory(
               {
-                name,
-                ...globalManifestCppName(name, globalCppNames),
+                name: originalName,
+                ...cppName,
                 type: decl.type.name,
                 ...((decl.type.referenceKind ?? "none") !== "none"
                   ? { referenceKind: decl.type.referenceKind }
@@ -2004,6 +2042,22 @@ export function compileLibrary(
     strict?: boolean;
   } & LibraryDialectOptions,
 ): LibraryCompileResult {
+  if (
+    options.stNamespace !== undefined &&
+    !/^[A-Za-z_][A-Za-z0-9_]*$/.test(options.stNamespace)
+  ) {
+    return {
+      success: false,
+      manifest: emptyManifest(options),
+      headerCode: "",
+      cppCode: "",
+      errors: [
+        {
+          message: `Invalid stNamespace '${options.stNamespace}': must be an identifier`,
+        },
+      ],
+    };
+  }
   const dependencies = dedupeStlibArchives(options.dependencies ?? []);
 
   // Native (C/C++, Python) sources are transported, not compiled: their ST
@@ -2209,21 +2263,6 @@ export function compileLibrary(
     errors: [],
     warnings,
   };
-}
-
-/**
- * The manifest's `cppName` for the library global `name`: the name its C++
- * has when that is not the declared one (`Sqrt` → `Sqrt_`, or `Sqrt__` when a
- * global `Sqrt_` is declared too).
- */
-function globalManifestCppName(
-  name: string,
-  globalCppNames: ReadonlyMap<string, string>,
-): { cppName?: string } {
-  const cpp =
-    globalCppNames.get(name.toUpperCase()) ??
-    (RUNTIME_NAMESPACE_NAMES.has(name.toUpperCase()) ? `${name}_` : undefined);
-  return cpp !== undefined ? { cppName: cpp } : {};
 }
 
 /** The INTERFACEs `ast` declares itself: not those a dependency's archive gave it. */

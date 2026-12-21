@@ -128,9 +128,11 @@ function logicalFilePathKey(value: string): string {
   return absolute ? `/${joined}` : joined;
 }
 
+const ST_NAMESPACE_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /**
  * Validate a parsed multi-library group manifest, filling defaults:
- * `version` "1.0.0", `namespace` sanitized name, `stNamespace` name.
+ * `version` "1.0.0", `namespace` and `stNamespace` sanitized names.
  * Throws with a source-labeled message on any schema or duplicate error.
  */
 export function validateLibraryGroupManifest(
@@ -186,15 +188,23 @@ export function validateLibraryGroupManifest(
             where,
             sourceLabel,
           );
+    const defaultStNamespace = name.replace(/[^A-Za-z0-9_]/g, "_");
     const stNamespace =
       entry.stNamespace === undefined
-        ? name
+        ? /^[0-9]/.test(defaultStNamespace)
+          ? `_${defaultStNamespace}`
+          : defaultStNamespace
         : requireNonEmptyString(
             entry.stNamespace,
             "stNamespace",
             where,
             sourceLabel,
           );
+    if (!ST_NAMESPACE_RE.test(stNamespace)) {
+      throw new Error(
+        `${sourceLabel}: ${where}: "stNamespace" must be an identifier (got "${stNamespace}")`,
+      );
+    }
     const stNamespaceKey = stNamespace.toUpperCase();
     const priorNamespace = stNamespaces.get(stNamespaceKey);
     if (priorNamespace !== undefined) {

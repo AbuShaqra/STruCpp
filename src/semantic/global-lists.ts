@@ -116,7 +116,7 @@ function declaredNames(ast: CompilationUnit): Set<string> {
     ...ast.programs.map((p) => p.name),
     ...ast.functions.map((f) => f.name),
     ...ast.functionBlocks.map((f) => f.name),
-    ...ast.interfaces.map((i) => i.name),
+    ...ast.interfaces.flatMap((i) => [i.name, ...(i.aliases ?? [])]),
     ...ast.types.map((t) => t.name),
     ...ast.globalVarBlocks.flatMap((b) =>
       b.declarations.flatMap((d) => d.names),

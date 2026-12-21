@@ -202,7 +202,13 @@ export function testAnyInputErrors(
     method: string,
   ): MethodDeclaration | undefined => {
     const resolved = resolveType(typeName);
-    const itf = ast?.interfaces.find((i) => upper(i.name) === upper(resolved));
+    const matchesIface = (
+      i: { name: string; aliases?: string[] },
+      name: string,
+    ): boolean =>
+      upper(i.name) === upper(name) ||
+      i.aliases?.some((alias) => upper(alias) === upper(name)) === true;
+    const itf = ast?.interfaces.find((i) => matchesIface(i, resolved));
     if (itf !== undefined) {
       // Its own METHODs, then those of the INTERFACEs it extends
       const queue = [itf];
@@ -212,9 +218,7 @@ export function testAnyInputErrors(
         );
         if (hit !== undefined) return hit;
         for (const base of queue[k]!.extends ?? []) {
-          const next = ast?.interfaces.find(
-            (i) => upper(i.name) === upper(base),
-          );
+          const next = ast?.interfaces.find((i) => matchesIface(i, base));
           if (next !== undefined && !queue.includes(next)) queue.push(next);
         }
       }

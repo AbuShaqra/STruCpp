@@ -220,6 +220,9 @@ export class CallReadTracer {
     for (const f of ast.functions) this.functions.set(f.name.toUpperCase(), f);
     for (const i of ast.interfaces) {
       this.interfaces.set(i.name.toUpperCase(), i);
+      for (const alias of i.aliases ?? []) {
+        this.interfaces.set(alias.toUpperCase(), i);
+      }
     }
     for (const t of ast.types) {
       const def = t.definition;
@@ -237,6 +240,10 @@ export class CallReadTracer {
       }
       for (const i of fb.implements ?? []) {
         this.implemented.add(i.toUpperCase());
+        const declared = this.interfaces.get(i.toUpperCase());
+        if (declared !== undefined) {
+          this.implemented.add(declared.name.toUpperCase());
+        }
       }
     }
   }

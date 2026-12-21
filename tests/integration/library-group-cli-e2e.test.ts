@@ -274,6 +274,57 @@ END_FUNCTION_BLOCK
     expect(buildAndRun(root, outDir, "mutual_main", MUTUAL_PROGRAM)).toBe("12");
   }, 60000);
 
+  it("writes archives for shared FUNCTION names and runs a program loaded with -L", () => {
+    const { root, manifest } = writeGroup("shared", [
+      {
+        name: "LibA",
+        stNamespace: "Nsa",
+        files: [
+          [
+            "a.st",
+            `FUNCTION F_Shared : INT
+F_Shared := 10;
+END_FUNCTION
+`,
+          ],
+        ],
+      },
+      {
+        name: "LibB",
+        stNamespace: "Nsb",
+        files: [
+          [
+            "b.st",
+            `FUNCTION F_Shared : INT
+F_Shared := 20;
+END_FUNCTION
+`,
+          ],
+        ],
+      },
+    ]);
+    const outDir = path.join(root, "out");
+    const built = runCli(
+      [
+        "--compile-libs",
+        manifest,
+        "-o",
+        outDir,
+        "--feature",
+        "+library_namespaces",
+        "--no-default-libs",
+      ],
+      root,
+    );
+    expect(built.status, built.stderr).toBe(0);
+    const program = `PROGRAM Main
+VAR r : INT; END_VAR
+r := Nsa.F_Shared() + Nsb.F_Shared() + F_Shared();
+END_PROGRAM
+`;
+    expect(buildAndRun(root, outDir, "shared_main", program)).toBe("40");
+  }, 60000);
+
   it("writes three cyclic archives and runs a program loaded with -L", () => {
     const { root, manifest } = writeGroup("three-way", [
       {

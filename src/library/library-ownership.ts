@@ -401,37 +401,79 @@ function locationOf(owner: LibraryDeclarationOwner): string {
 }
 
 /**
- * Refuse a name two member libraries export at top level. Same-library
- * duplicate names stay for semantic analysis to report as before.
+ * Refuse a name one member library exports more than once at top level.
+ * A name several member libraries declare is allowed (each archive owns its
+ * own declaration under a library-scoped C++ name); same-library duplicates
+ * stay refused.
  */
 export function libraryGroupDuplicateExportErrors(
   ownership: LibraryGroupOwnership,
 ): CompileError[] {
-  const errors: CompileError[] = [];
-  const firstByName = new Map<string, LibraryDeclarationOwner>();
+  const byLibraryName = new Map<string, LibraryDeclarationOwner[]>();
+  const byName = new Map<string, LibraryDeclarationOwner[]>();
   for (const declaration of ownership.declarations) {
     if (!DUPLICATE_EXPORT_KINDS.has(declaration.kind)) continue;
-    const key = declaration.name.toUpperCase();
-    const first = firstByName.get(key);
-    if (first === undefined) {
-      firstByName.set(key, declaration);
+    const upper = declaration.name.toUpperCase();
+    const key = `${declaration.library.toUpperCase()}\u0000${upper}`;
+    const list = byLibraryName.get(key) ?? [];
+    list.push(declaration);
+    byLibraryName.set(key, list);
+    const all = byName.get(upper) ?? [];
+    all.push(declaration);
+    byName.set(upper, all);
+  }
+  const errors: CompileError[] = [];
+  for (const list of byLibraryName.values()) {
+    if (list.length < 2) continue;
+    // Global type/value namespace separation lets one library declare a global
+    // beside a TYPE or FUNCTION_BLOCK of the same name.
+    if (
+      list.length === 2 &&
+      list.some((d) => d.kind === "global") &&
+      list.some((d) => d.kind === "type" || d.kind === "functionBlock")
+    ) {
       continue;
     }
-    if (first.library.toUpperCase() === declaration.library.toUpperCase()) {
+    const first = list[0]!;
+    for (const declaration of list.slice(1)) {
+      errors.push({
+        message:
+          `Library '${declaration.library}' declares '${declaration.name}', which it already exports ` +
+          `(${locationOf(first)}); the conflicting declaration is at ${locationOf(declaration)}`,
+        line: declaration.line,
+        column: declaration.column,
+        severity: "error",
+        ...(declaration.fileName !== undefined
+          ? { file: declaration.fileName }
+          : {}),
+        library: declaration.library,
+      });
+    }
+  }
+  // PROGRAM and CONFIGURATION names are not part of the shared-declaration
+  // model: a cross-library duplicate of either keeps the earlier refusal.
+  for (const list of byName.values()) {
+    if (!list.some((d) => d.kind === "program" || d.kind === "configuration")) {
       continue;
     }
-    errors.push({
-      message:
-        `Library '${declaration.library}' declares '${declaration.name}', which is already exported by library '${first.library}' ` +
-        `(${locationOf(first)}); the conflicting declaration is at ${locationOf(declaration)}`,
-      line: declaration.line,
-      column: declaration.column,
-      severity: "error",
-      ...(declaration.fileName !== undefined
-        ? { file: declaration.fileName }
-        : {}),
-      library: declaration.library,
-    });
+    const first = list[0]!;
+    for (const declaration of list.slice(1)) {
+      if (declaration.library.toUpperCase() === first.library.toUpperCase()) {
+        continue;
+      }
+      errors.push({
+        message:
+          `Library '${declaration.library}' declares '${declaration.name}', which is already exported by library '${first.library}' ` +
+          `(${locationOf(first)}); the conflicting declaration is at ${locationOf(declaration)}`,
+        line: declaration.line,
+        column: declaration.column,
+        severity: "error",
+        ...(declaration.fileName !== undefined
+          ? { file: declaration.fileName }
+          : {}),
+        library: declaration.library,
+      });
+    }
   }
   return errors;
 }

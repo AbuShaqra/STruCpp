@@ -3267,26 +3267,33 @@ export class CodeGenerator {
     this.methodArchives = [...this.methodArchives, ...archives];
     for (const archive of archives) {
       for (const g of archive.manifest.globals ?? []) {
-        const upper = g.name.toUpperCase();
-        this.libraryGlobalNames.add(upper);
-        // The first library's, as the name resolves
-        if (this.libraryGlobalTypes.has(upper)) continue;
-        this.libraryGlobalTypes.set(upper, {
-          name: g.type,
-          referenceKind: g.referenceKind ?? "none",
-          ...(g.referenceChain !== undefined
-            ? { referenceChain: g.referenceChain }
-            : {}),
-          ...(g.arrayDimensions !== undefined && g.elementTypeName !== undefined
-            ? {
-                arrayDimensions: g.arrayDimensions,
-                elementTypeName: g.elementTypeName,
-                ...(g.elementReferenceChain !== undefined
-                  ? { elementReferenceChain: g.elementReferenceChain }
-                  : {}),
-              }
-            : {}),
-        });
+        const names = [g.name];
+        if (g.cppName !== undefined && g.cppName !== g.name) {
+          names.push(g.cppName);
+        }
+        for (const name of names) {
+          const upper = name.toUpperCase();
+          this.libraryGlobalNames.add(upper);
+          // The first library's, as the name resolves
+          if (this.libraryGlobalTypes.has(upper)) continue;
+          this.libraryGlobalTypes.set(upper, {
+            name: g.type,
+            referenceKind: g.referenceKind ?? "none",
+            ...(g.referenceChain !== undefined
+              ? { referenceChain: g.referenceChain }
+              : {}),
+            ...(g.arrayDimensions !== undefined &&
+            g.elementTypeName !== undefined
+              ? {
+                  arrayDimensions: g.arrayDimensions,
+                  elementTypeName: g.elementTypeName,
+                  ...(g.elementReferenceChain !== undefined
+                    ? { elementReferenceChain: g.elementReferenceChain }
+                    : {}),
+                }
+              : {}),
+          });
+        }
       }
     }
     this.methodRenaming = undefined;

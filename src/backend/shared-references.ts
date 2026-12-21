@@ -233,7 +233,13 @@ function resolveTypeByName(
   if (ast.functionBlocks.some((f) => f.name.toUpperCase() === upper)) {
     return { kind: "fb", name: upper };
   }
-  if (ast.interfaces.some((i) => i.name.toUpperCase() === upper)) {
+  if (
+    ast.interfaces.some(
+      (i) =>
+        i.name.toUpperCase() === upper ||
+        i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+    )
+  ) {
     return { kind: "interface", name: upper };
   }
   if (ast.programs.some((p) => p.name.toUpperCase() === upper)) {
@@ -819,7 +825,11 @@ function interfaceMethod(
   const upper = ifaceName.toUpperCase();
   if (seen.has(upper)) return undefined;
   seen.add(upper);
-  const iface = ast.interfaces.find((i) => i.name.toUpperCase() === upper);
+  const iface = ast.interfaces.find(
+    (i) =>
+      i.name.toUpperCase() === upper ||
+      i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+  );
   if (iface === undefined) return undefined;
   const method = iface.methods.find(
     (m) => m.name.toUpperCase() === methodName.toUpperCase(),
@@ -838,14 +848,28 @@ function interfaceExtends(
   target: string,
   seen: Set<string> = new Set(),
 ): boolean {
-  const upper = child.toUpperCase();
-  if (upper === target.toUpperCase()) return true;
+  const iface = ast.interfaces.find(
+    (i) =>
+      i.name.toUpperCase() === child.toUpperCase() ||
+      i.aliases?.some(
+        (alias) => alias.toUpperCase() === child.toUpperCase(),
+      ) === true,
+  );
+  const targetIface = ast.interfaces.find(
+    (i) =>
+      i.name.toUpperCase() === target.toUpperCase() ||
+      i.aliases?.some(
+        (alias) => alias.toUpperCase() === target.toUpperCase(),
+      ) === true,
+  );
+  const upper = (iface?.name ?? child).toUpperCase();
+  const targetName = (targetIface?.name ?? target).toUpperCase();
+  if (upper === targetName) return true;
   if (seen.has(upper)) return false;
   seen.add(upper);
-  const iface = ast.interfaces.find((i) => i.name.toUpperCase() === upper);
   if (iface === undefined) return false;
   return (iface.extends ?? []).some((base) =>
-    interfaceExtends(ast, base, target, seen),
+    interfaceExtends(ast, base, targetName, seen),
   );
 }
 

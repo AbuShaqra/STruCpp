@@ -1004,7 +1004,12 @@ export class SemanticAnalyzer {
       const methodUpper = conflict.method.toUpperCase();
       const decl =
         ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerUpper) ??
-        ast.interfaces.find((i) => i.name.toUpperCase() === ownerUpper);
+        ast.interfaces.find(
+          (i) =>
+            i.name.toUpperCase() === ownerUpper ||
+            i.aliases?.some((alias) => alias.toUpperCase() === ownerUpper) ===
+              true,
+        );
       const own = decl?.methods.find(
         (m) => m.name.toUpperCase() === methodUpper,
       );
@@ -1648,8 +1653,15 @@ export class SemanticAnalyzer {
 
   /** Copy the base fields into each derived STRUCT (see struct-extends.ts). */
   private flattenStructTypes(ast: CompilationUnit): void {
-    const named = (list: readonly { name: string }[], upper: string): boolean =>
-      list.some((d) => d.name.toUpperCase() === upper);
+    const named = (
+      list: readonly { name: string; aliases?: string[] }[],
+      upper: string,
+    ): boolean =>
+      list.some(
+        (d) =>
+          d.name.toUpperCase() === upper ||
+          d.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+      );
     const describe = (upper: string): string | undefined => {
       if (named(ast.functionBlocks, upper)) return "a FUNCTION_BLOCK";
       if (named(ast.interfaces, upper)) return "an INTERFACE";
@@ -2523,27 +2535,29 @@ export class SemanticAnalyzer {
 
     // Register interface declarations as types (so they can be used in IMPLEMENTS and var types)
     for (const ifaceDecl of ast.interfaces) {
-      try {
-        const resolvedType: ElementaryType = {
-          typeKind: "elementary",
-          name: ifaceDecl.name,
-          sizeBits: 0,
-        };
-        this.symbolTables.globalScope.defineOrReplace({
-          name: ifaceDecl.name,
-          kind: "type",
-          declaration:
-            undefined as unknown as import("../frontend/ast.js").TypeDeclaration,
-          resolvedType,
-        });
-      } catch (err) {
-        if (err instanceof Error) {
-          this.addError(
-            err.message,
-            ifaceDecl.sourceSpan.startLine,
-            ifaceDecl.sourceSpan.startCol,
-            ifaceDecl.sourceSpan.file,
-          );
+      for (const name of [ifaceDecl.name, ...(ifaceDecl.aliases ?? [])]) {
+        try {
+          const resolvedType: ElementaryType = {
+            typeKind: "elementary",
+            name: ifaceDecl.name,
+            sizeBits: 0,
+          };
+          this.symbolTables.globalScope.defineOrReplace({
+            name,
+            kind: "type",
+            declaration:
+              undefined as unknown as import("../frontend/ast.js").TypeDeclaration,
+            resolvedType,
+          });
+        } catch (err) {
+          if (err instanceof Error) {
+            this.addError(
+              err.message,
+              ifaceDecl.sourceSpan.startLine,
+              ifaceDecl.sourceSpan.startCol,
+              ifaceDecl.sourceSpan.file,
+            );
+          }
         }
       }
     }
@@ -5311,12 +5325,15 @@ export class SemanticAnalyzer {
     const ifaceMap = new Map<string, Set<string>>();
     const ifaceDecls = new Map<string, InterfaceDeclaration>();
     for (const iface of ast.interfaces) {
-      ifaceDecls.set(iface.name.toUpperCase(), iface);
       const methodNames = new Set<string>();
       for (const m of iface.methods) {
         methodNames.add(m.name.toUpperCase());
       }
-      ifaceMap.set(iface.name.toUpperCase(), methodNames);
+      for (const name of [iface.name, ...(iface.aliases ?? [])]) {
+        const upper = name.toUpperCase();
+        ifaceDecls.set(upper, iface);
+        ifaceMap.set(upper, methodNames);
+      }
     }
 
     // A PROGRAM has no base and no derived types: nothing to override.
@@ -5930,7 +5947,9 @@ export class SemanticAnalyzer {
     if (hasFeature(this.features, FEATURES.property)) {
       const ifaceDecls = new Map<string, InterfaceDeclaration>();
       for (const iface of ast.interfaces) {
-        ifaceDecls.set(iface.name.toUpperCase(), iface);
+        for (const name of [iface.name, ...(iface.aliases ?? [])]) {
+          ifaceDecls.set(name.toUpperCase(), iface);
+        }
       }
       for (const iface of ast.interfaces) {
         const props = this.collectInterfaceProperties(iface.name, ifaceDecls);
@@ -8853,7 +8872,12 @@ export class SemanticAnalyzer {
     const typesByName = new Map(
       ast.types.map((t) => [t.name.toUpperCase(), t]),
     );
-    const interfaces = new Set(ast.interfaces.map((i) => i.name.toUpperCase()));
+    const interfaces = new Set(
+      ast.interfaces.flatMap((i) => [
+        i.name.toUpperCase(),
+        ...(i.aliases ?? []).map((alias) => alias.toUpperCase()),
+      ]),
+    );
     const registry = new TypeRegistry();
     registry.registerTypes(ast.types);
     const dependsOn = (from: string, target: string): boolean => {
@@ -8914,9 +8938,13 @@ export class SemanticAnalyzer {
       this.symbolTables.lookupFunctionBlock(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     // An INTERFACE is measured as its reference, which needs no class
-    const unitTypes = new Set(
-      [...ast.types, ...ast.interfaces].map((t) => t.name.toUpperCase()),
-    );
+    const unitTypes = new Set([
+      ...ast.types.map((t) => t.name.toUpperCase()),
+      ...ast.interfaces.flatMap((i) => [
+        i.name.toUpperCase(),
+        ...(i.aliases ?? []).map((alias) => alias.toUpperCase()),
+      ]),
+    ]);
     const blocks = [
       ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),
@@ -8994,7 +9022,13 @@ export class SemanticAnalyzer {
       hit.kind !== "function" &&
       hit.kind !== "enumValue"
     ) {
-      return false;
+      // In a library namespace-separated type/value pair, SIZEOF(T) measures
+      // the library type; a source variable/member of the name still wins.
+      const libraryTypeAndGlobal =
+        hit.kind === "variable" &&
+        this.symbolTables.globalScope.definedByLibrary(upper) &&
+        this.namesAType(upper);
+      if (!libraryTypeAndGlobal) return false;
     }
     if (this.isContextName(upper, ctx)) return false;
     if (this.mayInheritLibraryMember(upper, ctx)) return false;
@@ -9098,8 +9132,14 @@ export class SemanticAnalyzer {
     const kind = this.symbolTables.globalScope.lookupTypeLike(upper)?.kind;
     if (kind === "type" || kind === "functionBlock") return true;
     const unit = this.undeclaredUnit;
-    const named = (list: readonly { name: string }[]): boolean =>
-      list.some((d) => d.name.toUpperCase() === upper);
+    const named = (
+      list: readonly { name: string; aliases?: string[] }[],
+    ): boolean =>
+      list.some(
+        (d) =>
+          d.name.toUpperCase() === upper ||
+          d.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+      );
     return (
       unit !== undefined &&
       (named(unit.types) ||
@@ -10020,7 +10060,11 @@ export class SemanticAnalyzer {
           return false;
         }
       }
-      const iface = ast?.interfaces.find((i) => i.name.toUpperCase() === upper);
+      const iface = ast?.interfaces.find(
+        (i) =>
+          i.name.toUpperCase() === upper ||
+          i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
+      );
       if (iface !== undefined) {
         return (
           iface.methods.some((m) => m.name.toUpperCase() === fu) ||

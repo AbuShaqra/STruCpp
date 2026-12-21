@@ -1493,7 +1493,9 @@ function walkConstantPath(
     if (resolved?.typeKind === "elementary" && context.ast !== undefined) {
       const upper = (resolved as ElementaryType).name.toUpperCase();
       const iface = context.ast.interfaces.find(
-        (i) => i.name.toUpperCase() === upper,
+        (i) =>
+          i.name.toUpperCase() === upper ||
+          i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
       );
       if (iface !== undefined) return { interface: iface };
     }
@@ -1578,8 +1580,12 @@ function walkConstantPath(
       );
       if (found !== undefined) return found;
       for (const base of current.extends ?? []) {
+        const baseUpper = base.toUpperCase();
         const resolved = context.ast?.interfaces.find(
-          (i) => i.name.toUpperCase() === base.toUpperCase(),
+          (i) =>
+            i.name.toUpperCase() === baseUpper ||
+            i.aliases?.some((alias) => alias.toUpperCase() === baseUpper) ===
+              true,
         );
         if (resolved !== undefined) pending.push(resolved);
       }

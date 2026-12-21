@@ -161,7 +161,7 @@ strucpp --compile-lib math.st -o libs/ --lib-name math-utils
 strucpp --compile-lib src/mylib/ -o libs/ --lib-name my-lib    # Directory input
 ```
 
-Directories are scanned recursively for `.st` files. Produces a single `<lib-name>.stlib` JSON archive. Library compilation (`--compile-lib` and `--compile-libs`) uses only explicit `-L` paths (bundled libs are not auto-added to avoid self-referencing).
+Directories are scanned recursively for `.st` files. Produces a single `<lib-name>.stlib` JSON archive. Library compilation (`--compile-lib` and `--compile-libs`) uses only explicit `-L` paths (bundled libs are not auto-added to avoid self-referencing). `--lib-st-namespace` must be an identifier; without it the ST namespace is the library name sanitized to `[A-Za-z0-9_]` with a leading `_` when it would start with a digit.
 
 ### Compile Libraries
 
@@ -206,7 +206,9 @@ The manifest shape and validation rules are strict:
 - `version` defaults to `"1.0.0"`.
 - `namespace` (C++ namespace metadata) defaults to the library `name` with every character outside
   `A-Za-z0-9_` replaced by `_`.
-- `stNamespace` defaults to the library `name`; duplicate `stNamespace` values are rejected
+- `stNamespace` defaults to the library `name` with every character outside `A-Za-z0-9_`
+  replaced by `_` and a leading `_` added when it would start with a digit; an explicit value must be
+  an identifier (`[A-Za-z_][A-Za-z0-9_]*`), and duplicate `stNamespace` values are rejected
   case-insensitively across the group.
 - The group manifest has no `dependencies` field. External dependency archives are loaded from
   explicit `-L` paths, and each produced archive's `dependencies` metadata is derived from actual
@@ -240,6 +242,15 @@ metadata. Cross-library ST references qualify the target library by its `stNames
 refusals from a group compile name the owning library and logical file, for example
 `[LibA] src/a.st:4:8: error: Undeclared variable 'missing_name'`. Single-library `--compile-lib`
 output and diagnostics are unchanged and carry no `[library]` prefix.
+
+Two or more member libraries may declare the same top-level name (FUNCTION, FUNCTION_BLOCK, TYPE,
+INTERFACE or global); a duplicate within one library is still refused. Each member keeps its own
+declaration in its manifest under the ST name with an added `cppName` (`NAME__<STNS>`, using its
+upper-cased `stNamespace`, with trailing `_` on collision), and its chunks are emitted under that
+C++ name; cross-library references lower to the target archive's emitted name. The archive manifest
+uses the existing optional `cppName` field (no shape change). A consumer loading the archives resolves
+`NS.NAME` to that library's declaration in either load order, while a bare `NAME` keeps the existing
+first-loaded resolution and ambiguity warning. Each archive also works alone, by bare or qualified name.
 
 The `.stlib` archive format and manifest shape are unchanged. Its `dependencies` array is
 actual-reference metadata derived from the chunks' cross-library chunk dependency edges: only
@@ -296,7 +307,7 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `--lib-name <name>`       | Library name (required for `--compile-lib` and `--import-lib`)                                                                                                         |
 | `--lib-version <ver>`     | Library version (default: `1.0.0`)                                                                                                                                     |
 | `--lib-namespace <ns>`    | C++ namespace (default: sanitized lib name)                                                                                                                            |
-| `--lib-st-namespace <ns>` | ST namespace that qualifies the library's names with the feature `library_namespaces` (default: the lib name, each character other than a letter, digit or `_` as `_`) |
+| `--lib-st-namespace <ns>` | ST namespace that qualifies the library's names with the feature `library_namespaces` (default: the lib name sanitized, leading digit prefixed `_`; explicit value must be an identifier) |
 | `--no-source`             | Omit ST source from `.stlib` archive (all archives with `--compile-libs`)                                                                                               |
 
 ### Compilation
@@ -468,7 +479,10 @@ With `--feature +library_namespaces` the program names each library's declaratio
 may also need both (`lib_a.FB_S` beside `lib_b.FB_S`, or through a library POU using its own): the first loaded
 library's keeps its name, which a bare `FB_S` still names, and each other library's is renamed in C++ (`FB_S__LIB_B`),
 along with its library's own uses of it, so both build side by side. This covers FUNCTIONs, FUNCTION_BLOCKs and
-TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's. A bare
+TYPEs; a global or an INTERFACE two libraries declare still cannot be qualified past the first one's when
+renamed at load time. Archives that already record a distinct `cppName` for each declaration — including
+every archive from `--compile-libs` with a shared declaration name — need no load-time rename and can
+qualify FUNCTIONs, FUNCTION_BLOCKs, TYPEs, INTERFACEs and globals past the first library's. A bare
 `FB_S` warns, once per POU (and per TEST of a `--test` file), in every mode, `--strict` included:
 
 ```

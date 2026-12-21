@@ -37,6 +37,8 @@ interface Globals {
   types: Map<string, string>;
   /** Upper-case names of the unit's FUNCTIONs. */
   functions: Set<string>;
+  /** Upper-case enumeration type names -> their upper-case member names. */
+  enumMembers: Map<string, Set<string>>;
 }
 
 function collect(blocks: readonly VarBlock[], into: Globals): void {
@@ -94,6 +96,20 @@ class Folder {
       case "VariableExpression": {
         const bit = this.bitOfConstant(expr, field);
         if (bit !== undefined) return bit;
+        if (
+          expr.subscripts.length === 0 &&
+          !expr.isDereference &&
+          expr.fieldAccess.length === 1
+        ) {
+          const root = expr.name.toUpperCase();
+          const member = expr.fieldAccess[0]!.toUpperCase();
+          if (
+            !this.shadowed.has(root) &&
+            this.globals.enumMembers.get(root)?.has(member) === true
+          ) {
+            return expr;
+          }
+        }
         const name = globalName(expr, this.globals);
         if (name === undefined) {
           // A global variable reached through a member or element (`lh.q`)
@@ -397,7 +413,15 @@ export function foldStructFieldDefaults(
     lists: new Set(),
     types: new Map(),
     functions: new Set(unit.functions.map((f) => f.name.toUpperCase())),
+    enumMembers: new Map<string, Set<string>>(),
   };
+  for (const type of unit.types) {
+    if (type.definition.kind !== "EnumDefinition") continue;
+    globals.enumMembers.set(
+      type.name.toUpperCase(),
+      new Set(type.definition.members.map((m) => m.name.toUpperCase())),
+    );
+  }
   collect(unit.globalVarBlocks, globals);
   for (const config of unit.configurations) collect(config.varBlocks, globals);
   // A library's non-constant global named by a field default is no constant
@@ -411,6 +435,13 @@ export function foldStructFieldDefaults(
     for (const entry of archive.manifest.types) {
       const upper = entry.name.toUpperCase();
       if (!libraryTypes.has(upper)) libraryTypes.set(upper, entry);
+      if (entry.kind === "enum" && Array.isArray(entry.members)) {
+        const members = new Set(entry.members.map((m) => m.name.toUpperCase()));
+        globals.enumMembers.set(upper, members);
+        if (entry.cppName !== undefined && entry.cppName !== entry.name) {
+          globals.enumMembers.set(entry.cppName.toUpperCase(), members);
+        }
+      }
     }
     for (const entry of archive.manifest.globals ?? []) {
       const upper = entry.name.toUpperCase();

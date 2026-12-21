@@ -275,19 +275,50 @@ Every other library's declaration the program needs is renamed `F_X__NS` (NS its
 its manifest and C++ chunks, with the names C++ derives from a TYPE (`IEC_X`, a subrange's `X_MIN`, `X_MAX`)
 and the references to it in the chunks of every library that depends on it, so each library's own calls reach
 its own declaration; a member of the name (`s.F_X` of another library's STRUCT) is kept. Diagnostics show it as
-`NS.F_X`. A program needing no such pair compiles as before. Not renamed, and refused as below: a global or an
-INTERFACE two libraries declare, a declaration its archive emits under a C++ name of its own, and one beside a
-standard function of its name. A library being compiled renames nothing: its archive would record the new
-names, so there `NS.X` past the first library's is refused (`a library being compiled can use only the first
-library's declaration of a name two libraries declare`). Refused too when a library or the sources already
-declare the name `X__NS` it would take. Refused with an error of its own: a library with a
+`NS.F_X`. A program needing no such pair compiles as before. Not renamed, and refused as below when renamed at
+load time: a global or an INTERFACE two libraries declare, a declaration its archive emits under a C++ name of
+its own, and one beside a standard function of its name. A library being compiled renames nothing: its archive
+would record the new names, so there `NS.X` past the first library's is refused (`a library being compiled can use
+only the first library's declaration of a name two libraries declare`). Refused too when a library or the sources
+already declare the name `X__NS` it would take. Refused with an error of its own: a library with a
 member (a block's own or inherited variable, METHOD or PROPERTY, a STRUCT field, an enumeration value) named
 like a renamed declaration, and a library needing two libraries' declarations of one name.
 
+Archives that already record a distinct `cppName` for a declaration (an archive from `--compile-libs` whose
+library shares the ST name with another member, or one whose declaration was renamed beside the runtime) are
+qualified directly to that name and need no load-time rename. This covers FUNCTIONs, FUNCTION_BLOCKs, TYPEs,
+INTERFACEs and globals, in either archive load order; a bare name remains the first loaded library's declaration
+and warns as above, listing every qualifying form that works. Each such archive also works alone. Within a group
+compile the same rule emits every member's copy as `NAME__<STNS>` (its upper-cased `stNamespace`; a same-library
+global beside a TYPE/FB gets its distinct trailing-underscore C++ name), keeps the ST `name` in each manifest beside
+`cppName`, and resolves sibling `NS.NAME` to the target's emitted name by context (`NS.T` in a type position, `NS.T`
+as a value or `NS.F(...)` as a call). Type contexts win over a same-name global: a typed literal `E#M`, an enum dot
+literal `E.M` whose member belongs to the shared enumeration, a group source `SIZEOF`/`XSIZEOF(T)`, and consumer
+`SIZEOF`/`XSIZEOF(T)` (bare or qualified) measure or name the type's emitted name; a non-type-context `T.x` (a
+non-enum type or a field that is not an enum member) remains the global; a typed literal `E#M` is type context even
+when a local or member has the type's name. Rewriting keeps local and inherited FB member names (own and base-chain
+members, source or library base, including top-level ACTION owners and bodies; PROGRAM owners use the program's
+members too) from being taken for shared globals/functions, rewrites `VAR_EXTERNAL` bindings to the shared global,
+preserves local constants in `STRING`/`WSTRING` lengths in functions, FBs, methods and GET/SET accessors (property
+types use their enclosing block scope, not accessor locals), keeps struct field names shadowing only initializers
+(not field type lengths or array bounds), and rewrites shared global constants inside `ARRAY` bounds, including a
+qualified sibling shared constant past an own declaration in variable, STRUCT-field and TYPE bounds. A shared
+`REFERENCE TO ARRAY` alias TYPE is qualified in consumers by its `cppName`, and consumer `ARRAY` bounds resolve
+qualified shared global constants through the archive `cppName` in either load order; bare aliases and constants
+keep first-loaded resolution. Bare enum-dot struct field defaults resolve the enum type beside a same-name library
+global. Interfaces from different libraries with the same ST name
+remain distinct (`Nsa.I` is not assignable to `Nsb.I`); a bare interface name is the first-loaded archive's
+interface, and a legacy first-loaded archive without `cppName` keeps that bare name when a shared archive is loaded
+beside it. Limit: a legacy archive without `cppName` loaded _after_ a shared archive cannot be qualified
+(`Nsl.I` is refused as a name two libraries declare); load the legacy archive first when both interfaces are
+needed. Duplicate exports within one library are still refused, and cross-library duplicate PROGRAM/CONFIGURATION
+names stay refused.
+
 The namespace is the manifest's `stNamespace`, given when the library is compiled (`--lib-st-namespace`,
-`library.json`'s `stNamespace`, `compileStlib`'s `stNamespace`); without one, and for an archive written
-before the field existed, it is the library's name with every character other than a letter, a digit or `_`
-as `_` (`oscat-basic` is `oscat_basic`, `iec-standard-fb` is `iec_standard_fb`).
+`library.json`'s `stNamespace`, `compileStlib`'s `stNamespace`); an explicit value must be an identifier. Without
+one, and for an archive written before the field existed, it is the library's name with every character other than
+a letter, a digit or `_` as `_`, prefixed with `_` when it would start with a digit (`oscat-basic` is
+`oscat_basic`, `iec-standard-fb` is `iec_standard_fb`, `123-lib` is `_123_lib`).
 
 A name that is a variable of the POU, a member, method, property or action a function block has or
 inherits (from a library base too), a global, a global variable list, a POU or a type of the sources, or a
