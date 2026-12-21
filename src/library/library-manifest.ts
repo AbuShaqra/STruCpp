@@ -702,7 +702,12 @@ export interface StlibArchive {
    *  bare name). Present, possibly empty, exactly when the dialect had the
    *  feature `conditional_pragmas`; a rebuild from `sources` needs the same. */
   pragmaDefines?: Record<string, string>;
-  /** Reserved for future library-to-library dependency resolution */
+  /**
+   * Library archives this archive depends on. `compileStlib` records the
+   * `dependencies` passed to it in order. Group compiles derive them from
+   * chunk cross-library edges, including cycles, and sort them
+   * case-insensitively by name with no duplicates.
+   */
   dependencies: Array<{ name: string; version: string }>;
 }
 
