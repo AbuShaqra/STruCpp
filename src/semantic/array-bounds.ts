@@ -317,6 +317,10 @@ class BoundResolver {
   /** Use fallback enumeration values while checking fixed-point convergence. */
   private allowFallbackEnums = false;
   private readonly enumNames = new Set<string>();
+  /** Upper-case names of the global variable lists of the unit. */
+  private readonly globalListNames = new Set<string>();
+  /** Internal `LIST__NAME` names of qualified-only globals, hidden from bare references. */
+  private readonly hiddenInternalNames = new Set<string>();
   private readonly enumDefKey = new WeakMap<EnumDefinition, string>();
   /** Bare member name → upper-case enum keys declaring it. */
   private readonly enumMemberOwners = new Map<string, Set<string>>();
@@ -354,9 +358,24 @@ class BoundResolver {
       ReadonlyArray<ReadonlyArray<{ type: string; direction: string }>>
     > = new Map(),
     libraryEnum: ReadonlyMap<string, number | null> = new Map(),
+    private readonly namedGlobalLists = true,
   ) {
     this.library = library;
     this.libraryEnum = libraryEnum;
+    for (const block of ast.globalVarBlocks) {
+      if (block.globalListName !== undefined) {
+        this.globalListNames.add(block.globalListName.toUpperCase());
+      }
+      if (block.qualifiedOnly !== true) continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          this.hiddenInternalNames.add(name.toUpperCase());
+        }
+        for (const internal of Object.keys(decl.listRenames ?? {})) {
+          this.hiddenInternalNames.add(internal.toUpperCase());
+        }
+      }
+    }
     for (const [name, value] of Object.entries(supplied)) {
       this.globals.set(name.toUpperCase(), value);
       this.suppliedNames.add(name.toUpperCase());
@@ -901,6 +920,16 @@ class BoundResolver {
     return entry.shared ? "shared" : "single";
   }
 
+  /** Whether `name` is the name of a global variable list of the unit. */
+  namesGlobalList(name: string): boolean {
+    return this.globalListNames.has(name.toUpperCase());
+  }
+
+  /** Whether `name` is the internal symbol of a qualified-only global. */
+  isQualifiedOnlyInternal(name: string): boolean {
+    return this.hiddenInternalNames.has(name.toUpperCase());
+  }
+
   /** Whether `name` is a bare value of an enumeration of the sources or libraries. */
   namesEnumValue(name: string): boolean {
     const upper = name.toUpperCase();
@@ -939,6 +968,7 @@ class BoundResolver {
   private constant(
     name: string,
     scope: "any" | "global" | "library" = "any",
+    allowHidden = false,
   ): Evaluated {
     const upper = name.toUpperCase();
     if (scope === "library") return this.libraryConstant(upper, true);
@@ -970,6 +1000,13 @@ class BoundResolver {
     for (const { table, levels } of scope === "global"
       ? [globals, ...locals]
       : [...locals, globals]) {
+      if (
+        !allowHidden &&
+        table === this.globals &&
+        this.hiddenInternalNames.has(upper)
+      ) {
+        continue;
+      }
       const entry = table.get(upper);
       if (entry === undefined) continue;
       if (entry === VARIABLE) {
@@ -1149,11 +1186,16 @@ class BoundResolver {
           !this.namesVariable(expr.name)
         ) {
           // `LIST.K`: a constant of a global variable list, global scope
-          return this.exactConstant(
-            expr.fieldAccess[0]!.toUpperCase(),
-            depth,
-            "global",
-          );
+          const head = expr.name.toUpperCase();
+          const member = expr.fieldAccess[0]!.toUpperCase();
+          if (this.globalListNames.has(head)) {
+            if (!this.namedGlobalLists) return undefined;
+            const internal = `${head}__${member}`;
+            if (this.globals.has(internal)) {
+              return this.exactConstant(internal, depth, "global", true);
+            }
+          }
+          return this.exactConstant(member, depth, "global");
         }
         return safe(this.evaluate(expr));
       }
@@ -1167,6 +1209,7 @@ class BoundResolver {
     upper: string,
     depth: number,
     scope: "any" | "global" = "any",
+    allowHidden = false,
   ): bigint | undefined {
     const contextKey = this.enumContext?.get(upper);
     if (contextKey !== undefined) {
@@ -1198,6 +1241,13 @@ class BoundResolver {
       levels: [],
     });
     for (const { decls, constants, levels, externals } of tables) {
+      if (
+        !allowHidden &&
+        decls === this.globalDecls &&
+        this.hiddenInternalNames.has(upper)
+      ) {
+        continue;
+      }
       const decl = decls.get(upper);
       if (decl === VARIABLE) continue;
       if (decl === undefined) {
@@ -1217,7 +1267,7 @@ class BoundResolver {
       return this.exactDeclaration(decl, levels, depth);
     }
     // A supplied, library or enumeration value: the double recorded for it
-    return safe(this.constant(upper, scope));
+    return safe(this.constant(upper, scope, allowHidden));
   }
 
   /** The exact value of `decl`'s initializer, read in `levels`. */
@@ -1466,6 +1516,13 @@ class BoundResolver {
         // `s.K`: a member of a variable is no constant
         if (this.namesVariable(head)) return { unknown: dotted };
         // `LIST.K`: a constant of a global variable list
+        if (this.globalListNames.has(head)) {
+          if (!this.namedGlobalLists) return { unknown: dotted };
+          const internal = `${head}__${member}`;
+          if (this.globals.has(internal)) {
+            return this.constant(internal, "global", true);
+          }
+        }
         const listed = this.constant(member, "global");
         return "value" in listed ? listed : { unknown: dotted };
       }
@@ -1561,6 +1618,8 @@ export interface BoundOptions {
   >;
   /** Upper-cased library enumeration member names → recorded values (null when unavailable). */
   libraryEnumValues?: ReadonlyMap<string, number | null>;
+  /** Whether list-qualified global-list access is enabled (named_global_lists). */
+  namedGlobalLists?: boolean;
   /**
    * A library FUNCTION_BLOCK's member names, base and declaring library, by
    * upper-case name; `fromLibrary` is the library naming the block whose base
@@ -1641,6 +1700,7 @@ export function resolveArrayBounds(
     libraryConstants,
     options.libraryFunctionParams,
     options.libraryEnumValues,
+    options.namedGlobalLists ?? true,
   );
   const sharedNote = (name: string): string =>
     `'${name}' is declared by more than one library, so it carries no value here`;
@@ -2185,6 +2245,14 @@ export function resolveArrayBounds(
         return false;
       }
       if (
+        v.fieldAccess.length > 0 &&
+        resolver.namesGlobalList(v.name) &&
+        resolver.exact(v) === undefined
+      ) {
+        bad = [v.name, ...v.fieldAccess].join(".");
+        return false;
+      }
+      if (
         v.fieldAccess.length > 0 ||
         v.subscripts.length > 0 ||
         v.isDereference
@@ -2284,6 +2352,20 @@ export function resolveArrayBounds(
         if (enumRef !== undefined) {
           if (!enumRef.known && enumRef.cyclic !== true) {
             localVariable = v.name;
+            return false;
+          }
+          return true;
+        }
+        if (
+          resolver.isQualifiedOnlyInternal(v.name) &&
+          localConstant(v.name, scope) === undefined
+        ) {
+          localVariable = v.name;
+          return false;
+        }
+        if (v.fieldAccess.length > 0 && resolver.namesGlobalList(v.name)) {
+          if (resolver.exact(v) === undefined) {
+            localVariable = [v.name, ...v.fieldAccess].join(".");
             return false;
           }
           return true;

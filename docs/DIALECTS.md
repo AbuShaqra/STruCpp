@@ -154,7 +154,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `char_integer_compare`        | comparing a `CHAR` with an integer by its character code, `c = 16#41` (default set)                                                                                                                          |
 | `fb_input_read`               | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                    |
 | `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                     |
-| `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration (default set)                                                                                                                                |
+| `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block (default set)                                                                                                        |
 
 ### Query operators
 

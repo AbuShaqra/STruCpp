@@ -660,6 +660,8 @@ export class SemanticAnalyzer {
   private globalLists: GlobalLists | undefined;
   /** Internal name of a renamed or aliased list global → `LIST.NAME`. */
   private globalListDisplayNames = new Map<string, string>();
+  /** Internal `LIST__NAME` identifiers of qualified-only globals. */
+  private qualifiedOnlyInternalNames = new Set<string>();
   /** Type names reported undefined: `T.M` of one is not also an undeclared `T`. */
   private undefinedTypes = new Set<string>();
   /** Names a reported global-list error left unresolved: not reported again as undeclared. */
@@ -836,6 +838,15 @@ export class SemanticAnalyzer {
       }
     }
     this.prepareGlobalLists(ast);
+    this.qualifiedOnlyInternalNames.clear();
+    for (const block of ast.globalVarBlocks) {
+      if (block.qualifiedOnly !== true) continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          this.qualifiedOnlyInternalNames.add(name.toUpperCase());
+        }
+      }
+    }
     this.buildSymbolTables(ast);
 
     this.validateTypeReferences(ast);
@@ -1313,6 +1324,107 @@ export class SemanticAnalyzer {
     this.forEachVarBlocks(ast, (blocks, scope, ctx) => {
       resolver.rewriteDeclarations(blocks, listScope(scope, ctx));
     });
+    for (const config of ast.configurations) {
+      resolver.rewriteDeclarations(
+        config.varBlocks,
+        listScope(globalScope, {}),
+      );
+    }
+    // A configuration initial value must not name a qualified-only global
+    // unqualified (its bare symbol was renamed away).
+    const qualifiedOnlyNames = new Map<string, string>();
+    for (const list of lists.lists.values()) {
+      if (list.qualifiedOnly !== true) continue;
+      for (const upper of list.variables.keys()) {
+        qualifiedOnlyNames.set(upper, list.name);
+      }
+    }
+    if (qualifiedOnlyNames.size > 0) {
+      const configDeclared = new Set<string>();
+      for (const config of ast.configurations) {
+        for (const block of config.varBlocks) {
+          for (const decl of block.declarations) {
+            for (const n of decl.names) configDeclared.add(n.toUpperCase());
+          }
+        }
+      }
+      for (const config of ast.configurations) {
+        for (const block of config.varBlocks) {
+          for (const decl of block.declarations) {
+            const values = [
+              ...(decl.initialValue !== undefined ? [decl.initialValue] : []),
+              ...(decl.fbInitArguments ?? []).map((a) => a.value),
+            ];
+            for (const value of values) {
+              walkAST(value, (node) => {
+                if (node.kind !== "VariableExpression") return;
+                const v = node as VariableExpression;
+                if (v.globalList !== undefined) return;
+                const upper = v.name.toUpperCase();
+                if (
+                  !qualifiedOnlyNames.has(upper) ||
+                  configDeclared.has(upper) ||
+                  globalScope.lookup(upper) !== undefined
+                ) {
+                  return;
+                }
+                this.addError(
+                  `Undeclared variable '${v.name}'`,
+                  v.sourceSpan.startLine,
+                  v.sourceSpan.startCol,
+                  v.sourceSpan.file,
+                );
+              });
+            }
+          }
+        }
+      }
+    }
+    // A bare internal `LIST__NAME` must not reach a qualified-only global.
+    const internalNames = new Set<string>();
+    for (const block of ast.globalVarBlocks) {
+      if (block.blockType !== "VAR_GLOBAL" || block.qualifiedOnly !== true) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (const name of decl.names) internalNames.add(name.toUpperCase());
+      }
+    }
+    if (internalNames.size > 0) {
+      const reportInternal = (value: Expression | undefined): void => {
+        if (value === undefined) return;
+        walkAST(value, (node) => {
+          if (node.kind !== "VariableExpression") return;
+          const v = node as VariableExpression;
+          if (v.globalList !== undefined) return;
+          if (!internalNames.has(v.name.toUpperCase())) return;
+          this.addError(
+            `Undeclared variable '${v.name}'`,
+            v.sourceSpan.startLine,
+            v.sourceSpan.startCol,
+            v.sourceSpan.file,
+          );
+        });
+      };
+      for (const block of ast.globalVarBlocks) {
+        for (const decl of block.declarations) {
+          reportInternal(decl.initialValue);
+          for (const arg of decl.fbInitArguments ?? []) {
+            reportInternal(arg.value);
+          }
+        }
+      }
+      for (const config of ast.configurations) {
+        for (const block of config.varBlocks) {
+          for (const decl of block.declarations) {
+            reportInternal(decl.initialValue);
+            for (const arg of decl.fbInitArguments ?? []) {
+              reportInternal(arg.value);
+            }
+          }
+        }
+      }
+    }
     // VAR_EXTERNAL cannot name a global two lists declare.
     const pous = [...ast.programs, ...ast.functions, ...ast.functionBlocks];
     for (const pou of pous) {
@@ -9657,6 +9769,7 @@ export class SemanticAnalyzer {
       case "VariableExpression":
         if (expr.enumType !== undefined) break;
         if (
+          expr.globalList === undefined &&
           expr.libraryQualified === undefined &&
           !this.listRefused.has(expr) &&
           !this.qualifiesUndefinedType(expr)
@@ -10444,6 +10557,19 @@ export class SemanticAnalyzer {
     sourceSpan: { startLine: number; startCol: number; file?: string },
   ): void {
     const upper = name.toUpperCase();
+    if (this.qualifiedOnlyInternalNames.has(upper)) {
+      const hit = scope.lookup(upper);
+      const globalLocal = this.symbolTables.globalScope.lookupLocal(upper);
+      if (hit === undefined || hit === globalLocal) {
+        this.addError(
+          `Undeclared variable '${name}'`,
+          sourceSpan.startLine,
+          sourceSpan.startCol,
+          sourceSpan.file,
+        );
+        return;
+      }
+    }
 
     // 1. Scope chain lookup (local → parent → globalScope).
     //    `enumValue` hits are deliberately ignored here — the symbol
@@ -10541,6 +10667,18 @@ export class SemanticAnalyzer {
     }
     this.validateKeywordNameFeatureNames(testDeclaredNames);
     this.symbolTables = sourceSymbolTables;
+    this.qualifiedOnlyInternalNames.clear();
+    for (const block of sourceAst?.globalVarBlocks ?? []) {
+      if (block.qualifiedOnly !== true) continue;
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          this.qualifiedOnlyInternalNames.add(name.toUpperCase());
+        }
+        for (const internal of Object.keys(decl.listRenames ?? {})) {
+          this.qualifiedOnlyInternalNames.add(internal.toUpperCase());
+        }
+      }
+    }
     sourceSymbolTables.defaultVarExternalAccess =
       this.defaultVarExternalAccess();
     sourceSymbolTables.getterTestFile = testFile;
@@ -10679,6 +10817,10 @@ export class SemanticAnalyzer {
         strict: this.options.strict === true,
         globalConstants: sourceSymbolTables.globalConstants,
         symbolTables: sourceSymbolTables,
+        namedGlobalLists: hasFeature(
+          this.features,
+          FEATURES.named_global_lists,
+        ),
       },
     )) {
       if (diagnostic.severity === "warning") this.warnings.push(diagnostic);
@@ -10925,6 +11067,8 @@ export class SemanticAnalyzer {
       return true;
     });
     sourceSymbolTables.getterTestFile = undefined;
+    this.displayGlobalListNames(errors);
+    this.displayGlobalListNames(this.warnings);
     return {
       errors,
       warnings: [...this.warnings],
@@ -10943,6 +11087,13 @@ export class SemanticAnalyzer {
   ): void {
     const lists = recoverGlobalLists(sourceAst);
     if (lists.lists.size === 0) return;
+    for (const list of lists.lists.values()) {
+      for (const [upper, declared] of list.variables) {
+        if (declared.toUpperCase() !== upper) {
+          this.globalListDisplayNames.set(declared, `${list.name}.${upper}`);
+        }
+      }
+    }
     const enabled = hasFeature(this.features, FEATURES.named_global_lists);
     const resolver = new GlobalListResolver(lists, enabled, (d) =>
       this.reportGlobalList(d),

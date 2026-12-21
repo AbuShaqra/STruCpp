@@ -39,6 +39,8 @@ interface Globals {
   functions: Set<string>;
   /** Upper-case enumeration type names -> their upper-case member names. */
   enumMembers: Map<string, Set<string>>;
+  /** Internal `LIST__NAME` identifiers of qualified-only globals. */
+  hiddenInternal: Set<string>;
 }
 
 function collect(blocks: readonly VarBlock[], into: Globals): void {
@@ -67,6 +69,7 @@ function collect(blocks: readonly VarBlock[], into: Globals): void {
 function globalName(
   expr: VariableExpression,
   globals: Globals,
+  namedGlobalLists: boolean,
 ): string | undefined {
   if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
   if (expr.fieldAccess.length === 0) return expr.name.toUpperCase();
@@ -74,7 +77,13 @@ function globalName(
     expr.fieldAccess.length === 1 &&
     globals.lists.has(expr.name.toUpperCase())
   ) {
-    return (expr.fieldAccess[0] ?? "").toUpperCase();
+    if (!namedGlobalLists) return undefined;
+    const list = expr.name.toUpperCase();
+    const member = (expr.fieldAccess[0] ?? "").toUpperCase();
+    const internal = `${list}__${member}`;
+    return globals.constants.has(internal) || globals.variables.has(internal)
+      ? internal
+      : member;
   }
   return undefined;
 }
@@ -88,12 +97,28 @@ class Folder {
     private readonly globals: Globals,
     private readonly supplied: Readonly<Record<string, number>>,
     private readonly errors: CompileError[],
+    private readonly namedGlobalLists = true,
   ) {}
 
   /** `expr` with every global constant it names replaced by its value. */
   fold(expr: Expression, field: string): Expression {
     switch (expr.kind) {
       case "VariableExpression": {
+        if (
+          this.globals.hiddenInternal.has(expr.name.toUpperCase()) &&
+          !this.shadowed.has(expr.name.toUpperCase())
+        ) {
+          this.errors.push({
+            message: `The default of STRUCT field '${field}' must be a constant expression: '${expr.name}' is not a constant`,
+            line: expr.sourceSpan.startLine,
+            column: expr.sourceSpan.startCol,
+            severity: "error",
+            ...(expr.sourceSpan.file !== undefined
+              ? { file: expr.sourceSpan.file }
+              : {}),
+          });
+          return expr;
+        }
         const bit = this.bitOfConstant(expr, field);
         if (bit !== undefined) return bit;
         if (
@@ -109,8 +134,21 @@ class Folder {
           ) {
             return expr;
           }
+          if (!this.namedGlobalLists && this.globals.lists.has(root)) {
+            const path = `${expr.name}.${expr.fieldAccess[0]}`;
+            this.errors.push({
+              message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a global variable list, which needs the feature named_global_lists`,
+              line: expr.sourceSpan.startLine,
+              column: expr.sourceSpan.startCol,
+              severity: "error",
+              ...(expr.sourceSpan.file !== undefined
+                ? { file: expr.sourceSpan.file }
+                : {}),
+            });
+            return expr;
+          }
         }
-        const name = globalName(expr, this.globals);
+        const name = globalName(expr, this.globals, this.namedGlobalLists);
         if (name === undefined) {
           // A global variable reached through a member or element (`lh.q`)
           const root = expr.name.toUpperCase();
@@ -203,7 +241,7 @@ class Folder {
       fieldAccess: expr.fieldAccess.slice(0, -1),
     };
     delete owner.accessChain;
-    const name = globalName(owner, this.globals);
+    const name = globalName(owner, this.globals, this.namedGlobalLists);
     if (name === undefined || !this.globals.constants.has(name)) {
       return undefined;
     }
@@ -292,8 +330,12 @@ class Folder {
       return literal;
     }
     if (this.globals.variables.has(name)) {
+      const written =
+        at.fieldAccess.length > 0
+          ? [at.name, ...at.fieldAccess].join(".")
+          : name;
       this.errors.push({
-        message: `The default of STRUCT field '${field}' must be a constant expression: '${name}' is a global variable, not a constant`,
+        message: `The default of STRUCT field '${field}' must be a constant expression: '${written}' is a global variable, not a constant`,
         line: at.sourceSpan.startLine,
         column: at.sourceSpan.startCol,
         severity: "error",
@@ -406,6 +448,7 @@ export function foldStructFieldDefaults(
   unit: CompilationUnit,
   supplied: Readonly<Record<string, number>> = {},
   libraries: readonly StlibArchive[] = [],
+  namedGlobalLists = true,
 ): CompileError[] {
   const globals: Globals = {
     constants: new Map(),
@@ -414,7 +457,19 @@ export function foldStructFieldDefaults(
     types: new Map(),
     functions: new Set(unit.functions.map((f) => f.name.toUpperCase())),
     enumMembers: new Map<string, Set<string>>(),
+    hiddenInternal: new Set<string>(),
   };
+  for (const block of unit.globalVarBlocks) {
+    if (block.qualifiedOnly !== true) continue;
+    for (const decl of block.declarations) {
+      for (const name of decl.names) {
+        globals.hiddenInternal.add(name.toUpperCase());
+      }
+      for (const internal of Object.keys(decl.listRenames ?? {})) {
+        globals.hiddenInternal.add(internal.toUpperCase());
+      }
+    }
+  }
   for (const type of unit.types) {
     if (type.definition.kind !== "EnumDefinition") continue;
     globals.enumMembers.set(
@@ -451,7 +506,7 @@ export function foldStructFieldDefaults(
     }
   }
   const errors: CompileError[] = [];
-  const folder = new Folder(globals, supplied, errors);
+  const folder = new Folder(globals, supplied, errors, namedGlobalLists);
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     // A default may name another field of the STRUCT (own or inherited,

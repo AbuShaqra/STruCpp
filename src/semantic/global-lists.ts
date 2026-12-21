@@ -80,6 +80,8 @@ export interface GlobalList {
   variables: Map<string, string>;
   /** File of its first block, when known. */
   file: string | undefined;
+  /** True when a block of the list carries `{attribute 'qualified_only'}`. */
+  qualifiedOnly?: boolean;
 }
 
 /**
@@ -138,28 +140,53 @@ export function prepareGlobalLists(
   const lists = new Map<string, GlobalList>();
   const declaredBy = new Map<string, Set<string>>();
   const reported = new Set<string>();
+  const duplicates = new Map<string, number>();
+  const duplicateQualified = new Map<string, boolean>();
   const blocks = listBlocks(ast);
   for (const [block, name] of blocks) {
     const key = name.toUpperCase();
     const file = block.sourceSpan.file || undefined;
     let list = lists.get(key);
     if (!list) {
-      list = { name, variables: new Map(), file };
+      list = {
+        name,
+        variables: new Map(),
+        file,
+        ...(block.qualifiedOnly === true ? { qualifiedOnly: true } : {}),
+      };
       lists.set(key, list);
-    } else if (list.file !== file) {
-      const dupKey = `${key}\u0000${file ?? ""}`;
-      if (enabled && !reported.has(dupKey)) {
-        reported.add(dupKey);
-        report({
-          message: `Global variable list '${name}' is declared in both '${list.file ?? "?"}' and '${file ?? "?"}'; give one of them another list name`,
-          span: block.sourceSpan,
-          featureRefusal: false,
-        });
+    } else {
+      if (block.qualifiedOnly === true) list.qualifiedOnly = true;
+      if (list.file !== file) {
+        const dupKey = `${key}\u0000${file ?? ""}`;
+        if (enabled && !reported.has(dupKey)) {
+          reported.add(dupKey);
+          report({
+            message: `Global variable list '${name}' is declared in both '${list.file ?? "?"}' and '${file ?? "?"}'; give one of them another list name`,
+            span: block.sourceSpan,
+            featureRefusal: false,
+          });
+        }
       }
     }
     for (const decl of block.declarations) {
       for (const varName of decl.names) {
-        const upper = varName.toUpperCase();
+        const original = decl.listRenames?.[varName.toUpperCase()] ?? varName;
+        const upper = original.toUpperCase();
+        const dupKey = `${key}:${upper}`;
+        const count = (duplicates.get(dupKey) ?? 0) + 1;
+        duplicates.set(dupKey, count);
+        if (block.qualifiedOnly === true) duplicateQualified.set(dupKey, true);
+        if (count > 1) {
+          if (duplicateQualified.get(dupKey) === true) {
+            report({
+              message: `Symbol '${original}' already defined in scope 'global'`,
+              span: decl.sourceSpan,
+              featureRefusal: false,
+            });
+          }
+          continue;
+        }
         list.variables.set(upper, varName);
         const owners = declaredBy.get(upper) ?? new Set<string>();
         owners.add(list.name.toUpperCase());
@@ -170,23 +197,28 @@ export function prepareGlobalLists(
 
   const ambiguous = new Map<string, string[]>();
   const clashing = new Set<string>();
-  if (!enabled) return { lists, ambiguous, clashing };
-  for (const [upper, owners] of declaredBy) {
-    if (owners.size < 2) continue;
-    ambiguous.set(
-      upper,
-      [...owners].map((o) => lists.get(o)?.name ?? o),
-    );
+  if (enabled) {
+    for (const [upper, owners] of declaredBy) {
+      if (owners.size < 2) continue;
+      ambiguous.set(
+        upper,
+        [...owners].map((o) => lists.get(o)?.name ?? o),
+      );
+    }
   }
-  if (ambiguous.size === 0) return { lists, ambiguous, clashing };
   const taken = declaredNames(ast);
   for (const [block, name] of blocks) {
     const list = lists.get(name.toUpperCase());
     for (const decl of block.declarations) {
       decl.names = decl.names.map((varName) => {
-        const upper = varName.toUpperCase();
-        if (!ambiguous.has(upper)) return varName;
-        const renamed = listQualifiedName(name, varName);
+        const original = decl.listRenames?.[varName.toUpperCase()] ?? varName;
+        if (decl.listRenames?.[varName.toUpperCase()] !== undefined) {
+          return varName;
+        }
+        const upper = original.toUpperCase();
+        const ambiguousName = enabled && ambiguous.has(upper);
+        if (!ambiguousName && block.qualifiedOnly !== true) return varName;
+        const renamed = listQualifiedName(name, original);
         if (taken.has(renamed)) {
           clashing.add(renamed);
           report({
@@ -196,12 +228,85 @@ export function prepareGlobalLists(
           });
         }
         list?.variables.set(upper, renamed);
-        decl.listRenames = { ...decl.listRenames, [renamed]: varName };
+        decl.listRenames = { ...decl.listRenames, [renamed]: original };
         return renamed;
       });
     }
   }
   return { lists, ambiguous, clashing };
+}
+
+/**
+ * Rename the declarations of qualified-only top-level VAR_GLOBAL blocks to
+ * their internal `LIST__NAME` names before pre-analysis passes read them.
+ * Returns diagnostics for blocks whose list name is not an identifier.
+ */
+function sourceSpelling(
+  sources: ReadonlyMap<string, string> | undefined,
+  span:
+    | {
+        file?: string | undefined;
+        startLine: number;
+        startCol: number;
+        endLine: number;
+        endCol: number;
+      }
+    | undefined,
+): string | undefined {
+  if (sources === undefined || span === undefined) return undefined;
+  const text = sources.get(span.file ?? "");
+  if (text === undefined) return undefined;
+  const lines = text.split(/\r?\n/);
+  const line = lines[span.startLine - 1];
+  if (line === undefined) return undefined;
+  const spelling = line.slice(span.startCol - 1, span.endCol).trim();
+  return isGlobalListName(spelling) ? spelling : undefined;
+}
+
+export function renameQualifiedOnlyGlobals(
+  ast: CompilationUnit,
+  sources?: ReadonlyMap<string, string>,
+): GlobalListDiagnostic[] {
+  const diagnostics: GlobalListDiagnostic[] = [];
+  const seen = new Set<string>();
+  const used = new Set<string>();
+  for (const block of ast.globalVarBlocks) {
+    if (block.blockType !== "VAR_GLOBAL" || block.qualifiedOnly !== true) {
+      continue;
+    }
+    const listName = block.globalListName;
+    if (listName === undefined || !isGlobalListName(listName)) {
+      diagnostics.push({
+        message: `The global variable list '${listName ?? ""}' uses {attribute 'qualified_only'} but its list name is not an identifier; set a valid name with --global-list <file>=<name> or the globalListName option`,
+        span: block.sourceSpan,
+        featureRefusal: false,
+      });
+      continue;
+    }
+    for (const decl of block.declarations) {
+      const names: string[] = [];
+      decl.names.forEach((varName, index) => {
+        if (decl.listRenames?.[varName.toUpperCase()] !== undefined) {
+          names.push(varName);
+          return;
+        }
+        const key = `${listName.toUpperCase()}:${varName.toUpperCase()}`;
+        seen.add(key);
+        const base = listQualifiedName(listName, varName);
+        let renamed = base;
+        for (let n = 2; used.has(renamed); n++) {
+          renamed = `${base}__${n}`;
+        }
+        used.add(renamed);
+        const spelling =
+          sourceSpelling(sources, decl.nameSpans?.[index]) ?? varName;
+        decl.listRenames = { ...decl.listRenames, [renamed]: spelling };
+        names.push(renamed);
+      });
+      decl.names = names;
+    }
+  }
+  return diagnostics;
 }
 
 /**
@@ -220,8 +325,11 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
         name,
         variables: new Map(),
         file: block.sourceSpan.file || undefined,
+        ...(block.qualifiedOnly === true ? { qualifiedOnly: true } : {}),
       };
       lists.set(key, list);
+    } else if (block.qualifiedOnly === true) {
+      list.qualifiedOnly = true;
     }
     for (const decl of block.declarations) {
       for (const varName of decl.names) {
@@ -317,9 +425,19 @@ export class GlobalListResolver {
     });
   }
 
-  /** Report a VAR_EXTERNAL of a name two or more lists declare. */
+  /** Report a VAR_EXTERNAL of a name a list declares only qualified or two lists declare. */
   checkExternal(name: string, span: SourceSpan): void {
-    const owners = this.lists.ambiguous.get(name.toUpperCase());
+    const upper = name.toUpperCase();
+    for (const list of this.lists.lists.values()) {
+      if (list.qualifiedOnly !== true || !list.variables.has(upper)) continue;
+      this.report({
+        message: `VAR_EXTERNAL '${name}' names a variable of qualified-only global variable list '${list.name}'; access it as ${list.name}.${name} instead`,
+        span,
+        featureRefusal: false,
+      });
+      return;
+    }
+    const owners = this.lists.ambiguous.get(upper);
     if (!owners) return;
     this.report({
       message: `VAR_EXTERNAL '${name}' is ambiguous: it is declared in lists ${owners.join(" and ")}; access it as ${owners.map((o) => `${o}.${name}`).join(" or ")} instead`,
@@ -514,7 +632,7 @@ export class GlobalListResolver {
         span,
         featureRefusal: true,
       });
-      return member;
+      return list.variables.get(member.toUpperCase()) ?? member;
     }
     const declared = list.variables.get(member.toUpperCase());
     if (declared === undefined) {

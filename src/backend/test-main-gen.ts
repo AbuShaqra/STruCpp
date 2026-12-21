@@ -259,6 +259,10 @@ function emitTestMain(
             iec3: tf.dialect?.id === IEC_PROFILE.id,
             globalConstants: options.symbolTables?.globalConstants,
             symbolTables: options.symbolTables,
+            namedGlobalLists: hasFeature(
+              tf.dialect?.features,
+              FEATURES.named_global_lists,
+            ),
           },
         );
         boundErrors.push(

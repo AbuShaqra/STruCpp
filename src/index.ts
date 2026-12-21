@@ -38,6 +38,7 @@ import {
   defaultGlobalListName,
   isGlobalListName,
   nameGlobalLists,
+  renameQualifiedOnlyGlobals,
 } from "./semantic/global-lists.js";
 import {
   CodeGenerator,
@@ -80,7 +81,6 @@ import {
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
 import {
-  isQualifiedOnlyAttribute,
   markQualifiedOnly,
   qualifiedOnlyPragmas,
 } from "./semantic/qualified-only.js";
@@ -1879,9 +1879,30 @@ function runPipeline(
       parseResult.pragmas,
       effectiveSource,
       mergedOptions.fileName,
-      (text) => qualifiedOnlyEnabled && isQualifiedOnlyAttribute(text),
     ),
   );
+  const dropAppliedQualifiedOnlyWarnings = (
+    pragmas: ReturnType<typeof qualifiedOnlyPragmas>,
+    applied: ReadonlySet<number>,
+    file: string | undefined,
+  ): void => {
+    if (pragmas.length === 0 || applied.size === 0) return;
+    const drop = new Set(
+      pragmas
+        .filter((p) => applied.has(p.startOffset))
+        .map((p) => `${p.startLine}:${p.startColumn}`),
+    );
+    for (let i = warnings.length - 1; i >= 0; i--) {
+      const w = warnings[i]!;
+      if (
+        w.file === file &&
+        w.message.startsWith("Pragma ignored:") &&
+        drop.has(`${w.line}:${w.column}`)
+      ) {
+        warnings.splice(i, 1);
+      }
+    }
+  };
   /** True when a file's parse recovered: analysis sees a repaired tree. */
   let recovered = false;
   /** File name → its lexer and parse errors. */
@@ -1924,15 +1945,21 @@ function runPipeline(
     const primaryFileName = mergedOptions.fileName ?? "main.st";
     const primaryAst = buildAST(parseResult.cst, primaryFileName);
     if (qualifiedOnlyEnabled) {
-      markQualifiedOnly(
+      const qualifiedPragmas = qualifiedOnlyPragmas(
+        parseResult.pragmas,
+        effectiveSource,
+        primaryFileName,
+      );
+      const applied = markQualifiedOnly(
         primaryAst,
-        qualifiedOnlyPragmas(
-          parseResult.pragmas,
-          effectiveSource,
-          primaryFileName,
-        ),
+        qualifiedPragmas,
         effectiveSource,
         parseResult.tokens,
+      );
+      dropAppliedQualifiedOnlyWarnings(
+        qualifiedPragmas,
+        applied,
+        mergedOptions.fileName,
       );
     }
     nameGlobalLists(
@@ -1997,7 +2024,6 @@ function runPipeline(
             addlParseResult.pragmas,
             effectiveAddlSource,
             addlSource.fileName,
-            (text) => qualifiedOnlyEnabled && isQualifiedOnlyAttribute(text),
           ),
         );
         if (addlParseResult.errors.length > 0) {
@@ -2014,15 +2040,21 @@ function runPipeline(
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
             if (qualifiedOnlyEnabled) {
-              markQualifiedOnly(
+              const qualifiedPragmas = qualifiedOnlyPragmas(
+                addlParseResult.pragmas,
+                effectiveAddlSource,
+                addlSource.fileName,
+              );
+              const applied = markQualifiedOnly(
                 addlAst,
-                qualifiedOnlyPragmas(
-                  addlParseResult.pragmas,
-                  effectiveAddlSource,
-                  addlSource.fileName,
-                ),
+                qualifiedPragmas,
                 effectiveAddlSource,
                 addlParseResult.tokens,
+              );
+              dropAppliedQualifiedOnlyWarnings(
+                qualifiedPragmas,
+                applied,
+                addlSource.fileName,
               );
             }
             nameGlobalLists(
@@ -2060,6 +2092,18 @@ function runPipeline(
 
     ast = mergeCompilationUnits(units);
     markImplicitParameters(ast, implicitPragmas);
+    if (qualifiedOnlyEnabled) {
+      for (const d of renameQualifiedOnlyGlobals(ast, sourcesByFile)) {
+        if (d.featureRefusal) continue;
+        errors.push({
+          message: d.message,
+          line: d.span.startLine,
+          column: d.span.startCol,
+          severity: "error",
+          ...(d.span.file !== undefined ? { file: d.span.file } : {}),
+        });
+      }
+    }
     // A multi-library group compile tags every top-level declaration with its
     // explicit source owner and refuses duplicate exports within one library
     // before lowering, semantic analysis or code generation.
@@ -2393,6 +2437,10 @@ function runPipeline(
           libraryConstantTable(mergedOptions.libraries ?? []),
           {
             hiddenConstantIsError: iec3Rules || mergedOptions.strict === true,
+            namedGlobalLists: hasFeature(
+              dialect.features,
+              FEATURES.named_global_lists,
+            ),
             libraryConstantNames: new Set(
               (mergedOptions.libraries ?? []).flatMap((a) =>
                 Object.keys(a.globalConstants ?? {}).map((k) =>
@@ -2448,6 +2496,7 @@ function runPipeline(
         ast,
         mergedOptions.globalConstants ?? {},
         mergedOptions.libraries ?? [],
+        hasFeature(dialect.features, FEATURES.named_global_lists),
       ),
       ...lowerActions(ast),
       // After the actions are methods, before any pass reads a member's name

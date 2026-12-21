@@ -1193,11 +1193,49 @@ export class ProjectModelBuilder {
    * validated later by {@link validateExternalReferences}, once every
    * configuration has been processed.
    */
+  /** The qualified-only list and member a VAR_EXTERNAL name refers to, if any. */
+  private qualifiedOnlyTarget(
+    name: string,
+  ): { list: string; member: string } | undefined {
+    const upper = name.toUpperCase();
+    for (const block of this.unit?.globalVarBlocks ?? []) {
+      if (block.qualifiedOnly !== true) continue;
+      for (const decl of block.declarations) {
+        const matchedName = decl.names.some((n) => n.toUpperCase() === upper);
+        const original = Object.entries(decl.listRenames ?? {}).find(
+          ([internal]) => internal.toUpperCase() === upper,
+        )?.[1];
+        const originalValue = Object.entries(decl.listRenames ?? {}).find(
+          ([, original]) => original.toUpperCase() === upper,
+        )?.[1];
+        const matchedOriginal = originalValue !== undefined;
+        if (!matchedName && !matchedOriginal) continue;
+        if (block.globalListName === undefined) continue;
+        return {
+          list: block.globalListName,
+          member: (matchedName ? original : originalValue) ?? name,
+        };
+      }
+    }
+    return undefined;
+  }
+
   private addVarExternal(
     varExternal: VarExternalDeclaration[],
     ext: VarExternalDeclaration,
     ownerLabel: string,
   ): void {
+    const qualified = this.qualifiedOnlyTarget(ext.name);
+    if (qualified !== undefined) {
+      const span = ext.sourceSpan;
+      this.addError(
+        `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} names a variable of qualified-only global variable list '${qualified.list}'; access it as ${qualified.list}.${qualified.member} instead`,
+        span?.startLine ?? 0,
+        span?.startCol ?? 0,
+        span?.file,
+      );
+      return;
+    }
     const key = ext.name.toUpperCase();
     const fileScope = this.fileScopeGlobals.get(key);
     if (!fileScope) {
@@ -1413,6 +1451,16 @@ export class ProjectModelBuilder {
     for (const ext of externals) {
       const globalVar = globalVarMap.get(ext.name.toUpperCase());
       const span = ext.sourceSpan;
+      const qualified = this.qualifiedOnlyTarget(ext.name);
+      if (qualified !== undefined) {
+        this.addError(
+          `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} names a variable of qualified-only global variable list '${qualified.list}'; access it as ${qualified.list}.${qualified.member} instead`,
+          span?.startLine ?? 0,
+          span?.startCol ?? 0,
+          span?.file,
+        );
+        continue;
+      }
 
       if (!globalVar) {
         this.addError(
