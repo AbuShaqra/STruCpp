@@ -236,10 +236,13 @@ export const FEATURES = Object.freeze(
       constructs: ["Statement label"],
     },
     permissive_for: {
-      docs: "the `FOR i := a TO endVar := endValue DO` form, which assigns `endVar` before the loop",
+      docs: "TwinCAT permissive `FOR` forms: `FOR i := a TO endVar := endValue DO` (assigns `endVar` before the loop) and `BYTE`, `WORD`, `DWORD` or `LWORD` control variables",
       summary:
-        "the FOR form TO endVar := endValue, which assigns the end variable",
-      constructs: ["TO endVar := endValue"],
+        "permissive FOR forms: TO endVar := endValue and bit-string control variables",
+      constructs: [
+        "TO endVar := endValue",
+        "A bit-string FOR control variable",
+      ],
     },
     property_header_semicolon: {
       docs: "`PROPERTY P : T;` (a trailing `;` after the property header)",
@@ -257,17 +260,24 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic and array indexes with integers, bit strings or other enumerations",
+      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic, array indexes and FOR start/end bounds with integers, bit strings or other enumerations",
       summary:
-        "enumeration assignments, comparisons, arithmetic and array indexes with integers, bit strings or another enumeration",
+        "enumeration assignments, comparisons, arithmetic, array indexes and FOR bounds with integers, bit strings or another enumeration",
       constructs: [
         "Enumeration with integer, bit string or another enumeration",
+        "An enumeration as a FOR start or end bound",
       ],
     },
     memory_builtins: {
-      docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins",
-      summary: "the MEMSET, MEMMOVE and MEMCMP memory built-ins",
-      constructs: ["MEMSET", "MEMMOVE", "MEMCMP"],
+      docs: "the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2`",
+      summary:
+        "the MEMSET, MEMMOVE and MEMCMP memory built-ins and read-only ADR(constant) memory operands",
+      constructs: [
+        "MEMSET",
+        "MEMMOVE",
+        "MEMCMP",
+        "ADR of a constant passed to a read-only memory built-in operand (MEMCPY SRC, MEMMOVE SRCADDR, MEMCMP PBUF1/PBUF2)",
+      ],
     },
     library_inout_arguments: {
       docs: "literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy",

@@ -7,7 +7,9 @@
  *   VAR_EXTERNAL CONSTANT, even when it is only read.
  * - ADR(), REF_LINK() and REF() of a constant (a VAR CONSTANT, a VAR_GLOBAL
  *   or VAR_EXTERNAL CONSTANT, a library's constant), or of an element or
- *   member of one, are refused.
+ *   member of one, are refused, except ADR(constant) passed directly to a
+ *   read-only memory built-in operand (MEMCPY SRC, MEMMOVE SRCADDR, MEMCMP
+ *   PBUF1/PBUF2) under memory_builtins.
  * - A library's constant is written by no assignment, `=>`, FOR, REF= or
  *   VAR_IN_OUT, as a source constant is not; a METHOD, ACTION or PROPERTY
  *   body and a FOR loop variable are checked as a POU body is.

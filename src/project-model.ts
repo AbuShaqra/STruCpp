@@ -91,6 +91,8 @@ export interface ProjectVarDeclaration {
   initialValue?: Expression;
   isConstant: boolean;
   isRetain: boolean;
+  /** True for a VAR_IN_OUT parameter or program member (passed by reference). */
+  isInOut?: true;
   address?: string;
   /** For inline ARRAY types (typeName like __INLINE_ARRAY_<T>) — bounds carried
    *  through so codegen can reconstruct Array1D<T, L, U>. Without this, a
@@ -275,6 +277,7 @@ export function toProjectVarDeclaration(
     typeName: decl.type.name,
     isConstant: block.isConstant,
     isRetain: block.isRetain,
+    ...(block.blockType === "VAR_IN_OUT" ? { isInOut: true as const } : {}),
     ...(decl.initialValue !== undefined
       ? { initialValue: decl.initialValue }
       : {}),

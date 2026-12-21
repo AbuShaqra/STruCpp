@@ -56,6 +56,7 @@ import {
   completeTestInitializer,
 } from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
+import { claimedArgumentSlots } from "./call-arguments.js";
 import {
   ANY_ARGUMENT_CALL,
   ANY_TYPE_NAME,
@@ -2080,7 +2081,9 @@ export class SemanticAnalyzer {
           continue;
         }
         const inputs = prog.varBlocks
-          .filter((b) => b.blockType === "VAR_INPUT")
+          .filter(
+            (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+          )
           .flatMap((b) =>
             b.declarations.flatMap((d) =>
               d.names.map((name) => ({
@@ -2089,25 +2092,16 @@ export class SemanticAnalyzer {
               })),
             ),
           );
-        const claimed = new Set(
-          reach.arguments.flatMap((arg) => {
-            const name = arg.name?.toUpperCase();
-            if (
-              name === undefined ||
-              name === "EN" ||
-              name === "ENO" ||
-              arg.isOutput
-            ) {
-              return [];
-            }
-            return [name];
-          }),
+        const allArgs = [...reach.arguments, ...(reach.omittedArguments ?? [])];
+        const claimed = claimedArgumentSlots(
+          reach.arguments,
+          reach.omittedArguments,
         );
         const free = inputs.filter(
           (input) => !claimed.has(input.name.toUpperCase()),
         );
         let positional = 0;
-        for (const arg of reach.arguments) {
+        for (const arg of allArgs) {
           const name = arg.name?.toUpperCase();
           if (name === "EN" || name === "ENO") continue;
           if (name === undefined) {
@@ -2121,15 +2115,27 @@ export class SemanticAnalyzer {
             continue;
           }
           const found = member(prog, name);
-          const wanted = arg.isOutput ? "VAR_OUTPUT" : "VAR_INPUT";
-          if (!arg.isOutput && found?.block.blockType === "VAR_OUTPUT") {
+          if (arg.isOutput) {
+            if (found?.block.blockType !== "VAR_OUTPUT") {
+              error(`PROGRAM ${P} has no VAR_OUTPUT '${arg.name}'`, reach.span);
+            }
+            continue;
+          }
+          if (found?.block.blockType === "VAR_OUTPUT") {
             error(
               `'${arg.name}' is a VAR_OUTPUT of PROGRAM '${P}': capture it with '=>'`,
               reach.span,
             );
-          } else if (found?.block.blockType !== wanted) {
-            error(`PROGRAM ${P} has no ${wanted} '${arg.name}'`, reach.span);
-          } else if (!arg.isOutput && found.block.isConstant) {
+          } else if (
+            found === undefined ||
+            (found.block.blockType !== "VAR_INPUT" &&
+              found.block.blockType !== "VAR_IN_OUT")
+          ) {
+            error(
+              `PROGRAM ${P} has no VAR_INPUT or VAR_IN_OUT '${arg.name}'`,
+              reach.span,
+            );
+          } else if (found.block.isConstant && arg.omitted !== true) {
             error(
               `Cannot assign to CONSTANT variable '${P}.${found.decl.names.find((n) => n.toUpperCase() === name) ?? arg.name}'`,
               reach.span,
@@ -6876,7 +6882,8 @@ export class SemanticAnalyzer {
     const required = inputParams.filter((p) => !p.optional);
     if (required.length === 0) return;
 
-    // Slots claimed by name; remaining positional args fill the rest in order.
+    // Slots claimed by name (omitted placeholders included); remaining
+    // positional args fill the rest in order.
     const satisfied = new Set<string>();
     const positional: Argument[] = [];
     for (const arg of userArgs) {
@@ -6884,10 +6891,11 @@ export class SemanticAnalyzer {
       if (arg.name !== undefined) satisfied.add(arg.name.toUpperCase());
       else positional.push(arg);
     }
+    const claimed = claimedArgumentSlots(userArgs, expr.omittedArguments);
     let pi = 0;
     for (const p of inputParams) {
+      if (satisfied.has(p.name) || claimed.has(p.name)) continue;
       if (pi >= positional.length) break;
-      if (satisfied.has(p.name)) continue;
       satisfied.add(p.name);
       pi++;
     }
@@ -11237,30 +11245,61 @@ export class SemanticAnalyzer {
         }
       });
     }
+    type TestTypeShape = {
+      name: string;
+      refs: number;
+      /** Element shape when this type is an array. */
+      element?: TestTypeShape;
+    };
     const refCount = (t: TypeReference): number => {
       const chain = t.referenceChain ?? [t.referenceKind ?? "none"];
       return chain.filter((k) => k === "pointer_to" || k === "ref_to").length;
     };
-    const testTypeInfo = (
-      t: TypeReference | undefined,
-    ): { name: string | undefined; refs: number } => {
-      if (t === undefined) return { name: undefined, refs: 0 };
-      let name = t.name;
-      let refs = refCount(t);
-      for (let depth = 0; sourceAst !== undefined && depth < 32; depth++) {
-        const def = sourceAst.types.find(
-          (td) => td.name.toUpperCase() === name.toUpperCase(),
-        )?.definition;
-        if (
-          def?.kind !== "TypeReference" ||
-          def.arrayDimensions !== undefined
-        ) {
-          break;
+    const chainRefs = (chain: readonly string[] | undefined): number =>
+      (chain ?? []).filter((k) => k === "pointer_to" || k === "ref_to").length;
+    const shapeFromName = (
+      name: string,
+      refs: number,
+      depth: number,
+    ): TestTypeShape => {
+      if (depth > 32) return { name, refs };
+      const def = sourceAst?.types.find(
+        (td) => td.name.toUpperCase() === name.toUpperCase(),
+      )?.definition;
+      if (def?.kind === "ArrayDefinition") {
+        const element = shapeFromTypeRef(def.elementType, depth + 1);
+        return element === undefined ? { name, refs } : { name, refs, element };
+      }
+      if (def?.kind === "TypeReference") {
+        if (def.arrayDimensions !== undefined) {
+          const base = shapeFromTypeRef(def, depth + 1);
+          return base === undefined
+            ? { name, refs }
+            : { ...base, name, refs: refs + base.refs };
         }
-        refs += refCount(def);
-        name = def.name;
+        return shapeFromName(def.name, refs + refCount(def), depth + 1);
       }
       return { name, refs };
+    };
+    const shapeFromTypeRef = (
+      t: TypeReference | undefined,
+      depth = 0,
+    ): TestTypeShape | undefined => {
+      if (t === undefined || depth > 32) return undefined;
+      if (t.arrayDimensions !== undefined) {
+        const elemName =
+          t.elementTypeName ?? t.name.replace(/^__INLINE_ARRAY_/i, "");
+        const base = shapeFromName(elemName, 0, depth + 1);
+        return {
+          name: t.name,
+          refs: refCount(t),
+          element: {
+            ...base,
+            refs: base.refs + chainRefs(t.elementReferenceChain),
+          },
+        };
+      }
+      return shapeFromName(t.name, refCount(t), depth);
     };
     for (const stmt of roots) {
       walkAST(stmt, (node) => {
@@ -11270,26 +11309,54 @@ export class SemanticAnalyzer {
         const steps =
           expr.accessChain ??
           expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-        let typeName: string | undefined;
-        let refs = 0;
-        let first = 0;
-        if (sym?.kind === "variable" || sym?.kind === "constant") {
-          const info = testTypeInfo(sym.declaration?.type);
-          typeName = info.name;
-          refs = info.refs;
-          const program =
-            typeName === undefined
-              ? undefined
-              : this.symbolTables.lookupProgram(typeName);
+        const rootShape: TestTypeShape | undefined =
+          sym?.kind === "variable" || sym?.kind === "constant"
+            ? shapeFromTypeRef(sym.declaration?.type)
+            : sym?.kind === "program"
+              ? { name: sym.declaration.name, refs: 0 }
+              : undefined;
+        if (rootShape === undefined) return;
+        let shape: TestTypeShape = rootShape;
+        let typeName: string = shape.name;
+        let refs = shape.refs;
+        const applyShape = (next: TestTypeShape): void => {
+          shape = next;
+          typeName = next.name;
+          refs = next.refs;
+        };
+        // The path as the MOCK names it: a program's member is part of it (`m.x`, `MAIN.x`)
+        const path = [expr.name.toUpperCase()];
+        for (const step of steps) {
+          if (step.kind === "dereference") {
+            if (refs === 0) return;
+            refs--;
+            shape = { ...shape, refs };
+            continue;
+          }
+          if (refs > 0) return;
+          if (step.kind === "subscript") {
+            // An element is no instance a MOCK names
+            if (sourceAst === undefined) return;
+            let next = shape.element;
+            if (next === undefined) {
+              const elemName = resolveArrayElementType(typeName, sourceAst);
+              next =
+                elemName === undefined
+                  ? undefined
+                  : shapeFromName(elemName, 0, 0);
+            }
+            if (next === undefined) return;
+            applyShape(next);
+            path.push("[]");
+            continue;
+          }
+          const program = this.symbolTables.lookupProgram(typeName);
           if (program?.kind === "program") {
-            // `p.x` of `p : MAIN`: a member of that instance, as `MAIN.x`
-            const head = steps[0];
-            if (head?.kind !== "field") return;
-            const member = programMember(program.declaration, head.name);
+            const member = programMember(program.declaration, step.name);
             const span = expr.sourceSpan;
             if (member === undefined) {
               this.addError(
-                `PROGRAM ${program.declaration.name} has no variable '${head.name}'`,
+                `PROGRAM ${program.declaration.name} has no variable '${step.name}'`,
                 span.startLine,
                 span.startCol,
                 span.file,
@@ -11298,44 +11365,40 @@ export class SemanticAnalyzer {
             }
             if (member.blockType === "VAR_EXTERNAL") {
               this.addError(
-                `'${head.name}' is a VAR_EXTERNAL of PROGRAM ${program.declaration.name}; a test names the global itself`,
+                `'${step.name}' is a VAR_EXTERNAL of PROGRAM ${program.declaration.name}; a test names the global itself`,
                 span.startLine,
                 span.startCol,
                 span.file,
               );
               return;
             }
-            typeName = member.type;
-            refs = 0;
-            first = 1;
-          }
-        } else if (sym?.kind === "program") {
-          // `MAIN.x`: any member of the program's one instance (checkInstanceAccess)
-          const head = steps[0];
-          if (head?.kind !== "field") return;
-          typeName = programMember(sym.declaration, head.name)?.type;
-          first = 1;
-        } else {
-          return;
-        }
-        // The path as the MOCK names it: a program's member is part of it (`m.x`, `MAIN.x`)
-        const path = [expr.name.toUpperCase()];
-        for (const step of steps.slice(0, first)) {
-          if (step.kind === "field") path.push(step.name.toUpperCase());
-        }
-        for (const step of steps.slice(first)) {
-          if (typeName === undefined) return;
-          if (step.kind === "dereference") {
-            if (refs === 0) return;
-            refs--;
+            if (member.blockType === "VAR_IN_OUT") {
+              this.addError(
+                `'${step.name}' is a VAR_IN_OUT of PROGRAM '${program.declaration.name}'; from outside it is bound in the call, not accessed through the instance`,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+              return;
+            }
+            path.push(step.name.toUpperCase());
+            applyShape(shapeFromName(member.type, 0, 0));
             continue;
           }
-          if (refs > 0) return;
-          if (step.kind === "subscript") {
-            // An element is no instance a MOCK names
-            if (sourceAst === undefined) return;
-            typeName = resolveArrayElementType(typeName, sourceAst);
-            path.push("[]");
+          const struct = sourceAst?.types.find(
+            (t) => t.name.toUpperCase() === typeName.toUpperCase(),
+          )?.definition;
+          if (struct?.kind === "StructDefinition") {
+            const field = struct.fields.find((decl) =>
+              decl.names.some(
+                (name) => name.toUpperCase() === step.name.toUpperCase(),
+              ),
+            );
+            if (field === undefined) return;
+            const info = shapeFromTypeRef(field.type);
+            if (info === undefined) return;
+            path.push(step.name.toUpperCase());
+            applyShape(info);
             continue;
           }
           const fb = this.symbolTables.lookupFunctionBlock(typeName);
@@ -11375,7 +11438,11 @@ export class SemanticAnalyzer {
             );
             return;
           }
-          typeName = found.type;
+          applyShape(
+            found.typeRef !== undefined
+              ? (shapeFromTypeRef(found.typeRef) ?? shape)
+              : shapeFromName(found.type, 0, 0),
+          );
         }
       });
     }
@@ -12355,6 +12422,8 @@ function testMemberOf(
       /** The owner is a library block: its storage never opens to a test. */
       library?: boolean;
       type: string;
+      /** The member's full declared type, carrying array/reference shapes. */
+      typeRef?: TypeReference;
     }
   | undefined {
   const upper = member.toUpperCase();
@@ -12386,6 +12455,7 @@ function testMemberOf(
         owner: fb.name,
         kind,
         type: decl.type.name,
+        typeRef: decl.type,
         ...(access !== undefined ? { access } : {}),
         ...(fb.libraryName !== undefined ? { library: true } : {}),
       };
@@ -12406,6 +12476,7 @@ function testMemberOf(
         owner: fb.name,
         kind: lib.kind,
         type: lib.hit.declaration.type.name,
+        typeRef: lib.hit.declaration.type,
         ...(lib.hit.access !== undefined ? { access: lib.hit.access } : {}),
         ...(fb.libraryName !== undefined ? { library: true } : {}),
       };

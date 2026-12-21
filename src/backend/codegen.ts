@@ -87,6 +87,7 @@ import {
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
 import { programsReachedByName } from "../semantic/program-access.js";
+import { claimedArgumentSlots } from "../semantic/call-arguments.js";
 import {
   FB_INIT,
   FB_INIT_FLAGS,
@@ -332,10 +333,11 @@ interface LibraryFieldShape {
   referenceChain?: ReferenceKind[];
 }
 
-/** One class-like header entry, in dependency order: a user function block
- *  or a late struct (a user STRUCT holding a function block by value). */
+/** One class-like header entry, in dependency order: a user function block,
+ *  a program, or a late struct (a user STRUCT holding a function block by value). */
 type HeaderClassNode =
   | { kind: "functionBlock"; fb: CompilationUnit["functionBlocks"][0] }
+  | { kind: "program"; program: CompilationUnit["programs"][0] }
   | { kind: "type"; type: TypeDeclaration };
 
 /** A library FB member as read from its manifest. */
@@ -3894,6 +3896,7 @@ export class CodeGenerator {
           this.lateTypeNames.has(t.name.toUpperCase()),
       ),
       ast.types,
+      ast.programs,
     );
     this.sortedFBs = this.sortedHeaderClasses.flatMap((node) =>
       node.kind === "functionBlock" ? [node.fb] : [],
@@ -4212,13 +4215,51 @@ export class CodeGenerator {
         }
         continue;
       }
+      if (node.kind === "program") {
+        const astProg = node.program;
+        const modelProg = this.projectModel?.programs.get(
+          astProg.name.toUpperCase(),
+        );
+        if (this.projectModel && modelProg === undefined) continue;
+        // PROGRAM members are renamed by no FB's member functions.
+        this.currentFBInterfaceMethods = new Set();
+        this.currentFBImplementedMethods = new Set();
+        this.emitHeaderChunkMarker(
+          "begin",
+          "functionBlock",
+          `Program_${astProg.name}`,
+        );
+        if (modelProg !== undefined) {
+          this.generateProgramHeaderFromModel(modelProg);
+        } else {
+          this.generateProgramHeaderDeclaration(astProg);
+        }
+        this.emitInputDefaultPrototypes(astProg.methods);
+        if (
+          !this.programSharedInstanceWaitsForGlobals(
+            astProg.name,
+            modelProg?.varExternal ?? [],
+            ast,
+          )
+        ) {
+          this.emitSharedProgramInstance(
+            astProg.name,
+            modelProg?.varExternal ?? [],
+          );
+        }
+        this.emitHeaderChunkMarker(
+          "end",
+          "functionBlock",
+          `Program_${astProg.name}`,
+        );
+        continue;
+      }
       const fb = node.fb;
       this.emitHeaderChunkMarker("begin", "functionBlock", fb.name);
       this.generateFBHeaderDeclaration(fb);
       this.emitInputDefaultPrototypes(fb.methods);
       this.emitHeaderChunkMarker("end", "functionBlock", fb.name);
     }
-    // The PROGRAM classes below rename by no FB's member functions
     this.currentFBInterfaceMethods = new Set();
     this.currentFBImplementedMethods = new Set();
 
@@ -4227,42 +4268,16 @@ export class CodeGenerator {
     this.emitGlobalSegment(ast, 2);
     this.emitFbInitSegment(ast, 2);
 
-    // Generate program class declarations
-    if (this.projectModel) {
-      // Use project model for enhanced generation with VAR_EXTERNAL support
-      for (const prog of this.projectModel.programs.values()) {
-        this.emitHeaderChunkMarker(
-          "begin",
-          "functionBlock",
-          `Program_${prog.name}`,
-        );
-        this.generateProgramHeaderFromModel(prog);
-        this.emitInputDefaultPrototypes(
-          ast.programs.find((p) => p.name === prog.name)?.methods ?? [],
-        );
-        this.emitSharedProgramInstance(prog.name, prog.varExternal);
-        this.emitHeaderChunkMarker(
-          "end",
-          "functionBlock",
-          `Program_${prog.name}`,
-        );
-      }
-    } else {
-      // Fallback to AST-based generation
-      for (const prog of ast.programs) {
-        this.emitHeaderChunkMarker(
-          "begin",
-          "functionBlock",
-          `Program_${prog.name}`,
-        );
-        this.generateProgramHeaderDeclaration(prog);
-        this.emitInputDefaultPrototypes(prog.methods);
-        this.emitSharedProgramInstance(prog.name, []);
-        this.emitHeaderChunkMarker(
-          "end",
-          "functionBlock",
-          `Program_${prog.name}`,
-        );
+    // Shared instances of PROGRAMs whose VAR_EXTERNALs bind file-scope globals,
+    // once those globals are declared.
+    for (const node of this.sortedHeaderClasses) {
+      if (node.kind !== "program") continue;
+      const name = node.program.name;
+      const modelProg = this.projectModel?.programs.get(name.toUpperCase());
+      if (this.projectModel && modelProg === undefined) continue;
+      const externals = modelProg?.varExternal ?? [];
+      if (this.programSharedInstanceWaitsForGlobals(name, externals, ast)) {
+        this.emitSharedProgramInstance(name, externals);
       }
     }
 
@@ -5262,7 +5277,13 @@ export class CodeGenerator {
     // Generate member variables and collect located variables
     for (const block of prog.varBlocks) {
       for (const decl of block.declarations) {
-        const cppType = this.mapTypeRefToCpp(decl.type);
+        const baseType = this.mapTypeRefToCpp(decl.type);
+        // A by-reference VAR_IN_OUT holds the caller's variable (IEC_INOUT).
+        const cppType =
+          block.blockType === "VAR_IN_OUT" &&
+          this.inOutTypeKind(decl.type) === "ref"
+            ? `IEC_INOUT<${baseType}>`
+            : baseType;
         for (const name of decl.names) {
           const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
           this.emitHeaderLineDirective(decl.sourceSpan.startLine);
@@ -6133,6 +6154,7 @@ export class CodeGenerator {
       this.emit(`Program_${prog.name}::Program_${prog.name}() {`);
       this.emit("    // Initialize variables");
       for (const block of prog.varBlocks) {
+        if (block.blockType === "VAR_IN_OUT") continue;
         for (const decl of block.declarations) {
           if (decl.initialValue !== undefined) {
             const initExpr = this.generateInitializer(
@@ -6718,7 +6740,7 @@ export class CodeGenerator {
         // like __INLINE_ARRAY_<T> and the bounds live alongside on the
         // ProjectVarDeclaration) get expanded to Array1D<T, L, U>. Going
         // through mapVarTypeToCpp directly would emit IEC___INLINE_ARRAY_<T>.
-        const cppType = this.mapTypeRefToCpp({
+        const baseCppType = this.mapTypeRefToCpp({
           name: decl.typeName,
           ...(decl.maxLength !== undefined
             ? { maxLength: decl.maxLength }
@@ -6742,6 +6764,10 @@ export class CodeGenerator {
             ? { referenceChain: decl.referenceChain }
             : {}),
         });
+        const cppType =
+          decl.isInOut === true && !VLA_TYPE_NAME.test(decl.typeName)
+            ? `IEC_INOUT<${baseCppType}>`
+            : baseCppType;
         const memberName = this.mangleMemberIfNeeded(decl.name, decl.typeName);
         // Map variable ST line → header member line
         const stLine = varSourceLines.get(decl.name);
@@ -6750,8 +6776,9 @@ export class CodeGenerator {
         }
         const memberLine = this.currentHeaderLine;
         const init =
-          decl.initialValue === undefined
-            ? this.scalarTypeInit({
+          decl.isInOut === true || decl.initialValue !== undefined
+            ? ""
+            : this.scalarTypeInit({
                 name: decl.typeName,
                 ...(decl.referenceKind !== undefined
                   ? { referenceKind: decl.referenceKind }
@@ -6759,8 +6786,7 @@ export class CodeGenerator {
                 ...(decl.arrayDimensions !== undefined
                   ? { arrayDimensions: decl.arrayDimensions }
                   : {}),
-              })
-            : "";
+              });
         if (decl.address) {
           this.emitHeader(
             `    ${constQualifier}${cppType} ${memberName}${init};  // AT ${decl.address}`,
@@ -6960,6 +6986,7 @@ export class CodeGenerator {
       // Members typed as the body sees them (a REFERENCE TO member read through)
       const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
+        if (decl.isInOut === true) continue;
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
           // Name the member as `generateProgramHeaderFromModel` declared it —
@@ -6997,6 +7024,7 @@ export class CodeGenerator {
       const inits: string[] = [];
       const restore = this.withProgramMemberTypes(astProg);
       for (const decl of prog.varDeclarations) {
+        if (decl.isInOut === true) continue;
         const initVal = this.projectVarInitializer(decl);
         if (initVal) {
           // Name the member as `generateProgramHeaderFromModel` declared it —
@@ -7610,6 +7638,23 @@ export class CodeGenerator {
       this.ast?.programs.find((p) => p.name.toUpperCase() === upper)?.name ??
       upper
     );
+  }
+
+  /** A reached PROGRAM's shared instance waits when its VAR_EXTERNAL binds a file-scope global. */
+  private programSharedInstanceWaitsForGlobals(
+    programName: string,
+    externals: readonly { name: string }[],
+    ast: CompilationUnit,
+  ): boolean {
+    if (!this.reachedPrograms.has(programName.toUpperCase())) return false;
+    if (externals.length === 0) return false;
+    const fileGlobals = new Set<string>();
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) fileGlobals.add(name.toUpperCase());
+      }
+    }
+    return externals.some((ext) => fileGlobals.has(ext.name.toUpperCase()));
   }
 
   /**
@@ -10721,11 +10766,7 @@ export class CodeGenerator {
         }
       }
     }
-    const claimed = new Set(
-      call.arguments
-        .filter((a) => a.name !== undefined)
-        .map((a) => a.name!.toUpperCase()),
-    );
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
     const free = params.filter((p) => !claimed.has(p.name));
     let positional = 0;
     const out = new Map<
@@ -11103,11 +11144,7 @@ export class CodeGenerator {
     }
     // Bind as bindArgumentsByName does: named by name, positional to the
     // unclaimed parameters in declaration order.
-    const claimed = new Set(
-      call.arguments
-        .filter((a) => a.name !== undefined)
-        .map((a) => a.name!.toUpperCase()),
-    );
+    const claimed = claimedArgumentSlots(call.arguments, call.omittedArguments);
     const free = params.filter((p) => !claimed.has(p.name));
     let positional = 0;
     const result: InOutCopyArg[] = [];
@@ -14931,11 +14968,7 @@ export class CodeGenerator {
         fbType === undefined ? undefined : this.fbInOutNames(fbType);
       const params =
         fbType === undefined ? [] : this.fbPositionalParams(fbType);
-      const named = new Set(
-        call.arguments.flatMap((a) =>
-          a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
-        ),
-      );
+      const named = claimedArgumentSlots(call.arguments, call.omittedArguments);
       const free = (params ?? []).filter((p) => !named.has(p.toUpperCase()));
       let positional = 0;
       for (const a of call.arguments) {
@@ -17245,6 +17278,7 @@ export class CodeGenerator {
           expr.arguments,
           expr.sourceSpan,
           defaultCall,
+          expr.omittedArguments,
         ),
       (args) => {
         const list = args.join(", ");
@@ -17360,9 +17394,12 @@ export class CodeGenerator {
       (this.knownProgramTypes.has(ownerType.toUpperCase())
         ? this.programInputNames(ownerType)
         : this.fbPositionalParams(ownerType)) ?? [];
+    const actionClaimed = claimedArgumentSlots(
+      filteredArgs,
+      expr.omittedArguments,
+    );
     const positionalParams = allPositional.filter(
-      (p) =>
-        !filteredArgs.some((a) => a.name?.toUpperCase() === p.toUpperCase()),
+      (p) => !actionClaimed.has(p.toUpperCase()),
     );
     let positional = 0;
     for (const arg of filteredArgs) {
@@ -18618,6 +18655,7 @@ export class CodeGenerator {
         code,
         def.receiver?.call?.temps ?? this.pendingCallTemps,
       ),
+      expr.omittedArguments,
     );
     return `${receiver}.${cppName}(${args.join(", ")})`;
   }
@@ -18658,6 +18696,7 @@ export class CodeGenerator {
         receiver,
         def.receiver.call?.temps ?? this.pendingCallTemps,
       ),
+      expr.omittedArguments,
     );
     const hidden = this.hiddenMethodOwner(ownerType, methodName);
     return hidden !== undefined
@@ -18959,6 +18998,7 @@ export class CodeGenerator {
               owner !== undefined
                 ? this.defaultCallContext(owner, "(*this)")
                 : undefined,
+              expr.omittedArguments,
             ),
           (args) =>
             hiddenOwner !== undefined
@@ -18985,6 +19025,7 @@ export class CodeGenerator {
               expr.arguments,
               expr.sourceSpan,
               this.defaultCallContext(ownerType, "(*this)"),
+              expr.omittedArguments,
             ),
           (args) => `${owner}::${resolvedMethod}(${args.join(", ")})`,
         );
@@ -19055,6 +19096,7 @@ export class CodeGenerator {
               expr.arguments,
               expr.sourceSpan,
               defaultCall,
+              expr.omittedArguments,
             ),
           (args) =>
             hiddenOwner !== undefined
@@ -19106,6 +19148,7 @@ export class CodeGenerator {
             owner !== undefined
               ? this.defaultCallContext(owner, "(*this)")
               : undefined,
+            expr.omittedArguments,
           ),
         (bound) =>
           hiddenOwner !== undefined
@@ -19474,7 +19517,9 @@ export class CodeGenerator {
     }
 
     // 3. Check for named arguments that may need reordering
-    const hasNamedArgs = expr.arguments.some((arg) => arg.name !== undefined);
+    const hasNamedArgs =
+      expr.arguments.some((arg) => arg.name !== undefined) ||
+      (expr.omittedArguments !== undefined && expr.omittedArguments.length > 0);
     if (hasNamedArgs && this.ast) {
       const reordered = this.reorderNamedArguments(expr);
       if (reordered) {
@@ -19502,6 +19547,7 @@ export class CodeGenerator {
           owner !== undefined
             ? this.defaultCallContext(owner, "(*this)")
             : undefined,
+          expr.omittedArguments,
         );
         return `${expr.functionName}(${bound.join(", ")})`;
       }
@@ -19631,6 +19677,8 @@ export class CodeGenerator {
       expr.arguments,
       `function '${expr.functionName}'`,
       expr.sourceSpan,
+      undefined,
+      expr.omittedArguments,
     );
   }
 
@@ -19825,15 +19873,21 @@ export class CodeGenerator {
     callArgs: Argument[],
     callSpan: SourceSpan,
     defaultCall?: CallDefaultContext,
+    omitted?: readonly Argument[],
   ): string[] {
     const method = this.findMethodDeclaration(ownerType, methodName);
-    if (method && callArgs.some((a) => a.name !== undefined)) {
+    if (
+      method &&
+      (callArgs.some((a) => a.name !== undefined) ||
+        (omitted !== undefined && omitted.length > 0))
+    ) {
       return this.bindArgumentsByName(
         method.varBlocks,
         callArgs,
         `method '${method.name}'`,
         callSpan,
         defaultCall,
+        omitted,
       );
     }
     const paramDecls = method
@@ -20032,6 +20086,7 @@ export class CodeGenerator {
     calleeLabel: string,
     callSpan: SourceSpan,
     defaultCall?: CallDefaultContext,
+    omitted?: readonly Argument[],
   ): string[] {
     type Param = {
       name: string;
@@ -20071,7 +20126,7 @@ export class CodeGenerator {
       string,
       { expr: string; isOutput: boolean; value: Expression }
     >();
-    const claimedSlots = new Set<string>();
+    const claimedSlots = claimedArgumentSlots(callArgs, omitted);
     const generateParamValue = (
       arg: Argument,
       param: Param | undefined,
@@ -20636,6 +20691,21 @@ export class CodeGenerator {
   ): "ref" | "view" | "legacy" | undefined {
     const upper = name.toUpperCase();
     let current = fbType?.toUpperCase();
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === current,
+    );
+    if (program !== undefined) {
+      for (const block of program.varBlocks) {
+        const decl = block.declarations.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (!decl) continue;
+        return block.blockType === "VAR_IN_OUT"
+          ? this.inOutTypeKind(decl.type)
+          : undefined;
+      }
+      return undefined;
+    }
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner: string = current;
       const fb = this.ast?.functionBlocks.find(
@@ -21475,9 +21545,24 @@ export class CodeGenerator {
         this.currentFBName !== undefined &&
         this.knownFBTypes.has(this.currentFBName.toUpperCase()) &&
         this.currentFBVarBlocks.includes(block);
+      const programName =
+        this.currentProgramName ??
+        (this.currentFBName !== undefined &&
+        this.knownProgramTypes.has(this.currentFBName.toUpperCase())
+          ? this.currentFBName
+          : undefined);
+      const programInOut =
+        block.blockType === "VAR_IN_OUT" &&
+        programName !== undefined &&
+        this.ast?.programs
+          .find((p) => p.name.toUpperCase() === programName.toUpperCase())
+          ?.varBlocks.includes(block) === true;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          if (fbInOut && this.inOutTypeKind(decl.type) === "ref") {
+          if (
+            (fbInOut || programInOut) &&
+            this.inOutTypeKind(decl.type) === "ref"
+          ) {
             this.scopeInOutRefs.add(name.toUpperCase());
           } else {
             this.scopeInOutRefs.delete(name.toUpperCase());
@@ -21563,17 +21648,26 @@ export class CodeGenerator {
     fbs: CompilationUnit["functionBlocks"],
     lateTypes: readonly TypeDeclaration[] = [],
     allTypes: readonly TypeDeclaration[] = [],
+    programs: readonly CompilationUnit["programs"][number][] = [],
   ): HeaderClassNode[] {
     const nodes: HeaderClassNode[] = [
       ...fbs.map((fb): HeaderClassNode => ({ kind: "functionBlock", fb })),
       ...lateTypes.map((type): HeaderClassNode => ({ kind: "type", type })),
+      ...programs.map(
+        (program): HeaderClassNode => ({ kind: "program", program }),
+      ),
     ];
     if (nodes.length <= 1) return nodes;
 
-    // Build key → node mapping. Keys carry the kind so an FB and a TYPE of
-    // the same name stay apart; a name resolves to an FB first.
+    // Build key → node mapping. Keys carry the kind so an FB, PROGRAM and TYPE
+    // of the same name stay apart; a name resolves to an FB, then a PROGRAM.
     const nodeName = (n: HeaderClassNode): string =>
-      (n.kind === "functionBlock" ? n.fb.name : n.type.name).toUpperCase();
+      (n.kind === "functionBlock"
+        ? n.fb.name
+        : n.kind === "program"
+          ? n.program.name
+          : n.type.name
+      ).toUpperCase();
     const keyOf = (n: HeaderClassNode): string => `${n.kind}:${nodeName(n)}`;
     const nodeMap = new Map<string, HeaderClassNode>();
     for (const n of nodes) nodeMap.set(keyOf(n), n);
@@ -21581,6 +21675,7 @@ export class CodeGenerator {
       const upper = typeName.toUpperCase();
       if (nodeMap.has(`functionBlock:${upper}`))
         return `functionBlock:${upper}`;
+      if (nodeMap.has(`program:${upper}`)) return `program:${upper}`;
       if (nodeMap.has(`type:${upper}`)) return `type:${upper}`;
       return undefined;
     };
@@ -21637,6 +21732,27 @@ export class CodeGenerator {
         }
         // Also check EXTENDS (parent FB must come first)
         addDep(n.fb.extends);
+      } else if (n.kind === "program") {
+        const instBlocks = n.program.methods.flatMap((m) =>
+          m.varBlocks.filter((b) => b.blockType === "VAR_INST"),
+        );
+        for (const block of [...n.program.varBlocks, ...instBlocks]) {
+          if (
+            heldOnly &&
+            (block.blockType === "VAR_IN_OUT" ||
+              block.blockType === "VAR_EXTERNAL")
+          ) {
+            continue;
+          }
+          for (const decl of block.declarations) {
+            if (heldOnly) {
+              typeNamesHeldByValue(decl.type).forEach(addDep);
+              continue;
+            }
+            addDep(decl.type.name);
+            addDep(decl.type.elementTypeName);
+          }
+        }
       } else {
         for (const held of typeNamesHeldByTypeDefinition(n.type.definition)) {
           addDep(held);
@@ -21897,6 +22013,9 @@ export class CodeGenerator {
       sourceSpan: call.sourceSpan,
       functionName: object.name,
       arguments: call.arguments,
+      ...(call.omittedArguments !== undefined
+        ? { omittedArguments: call.omittedArguments }
+        : {}),
       instance,
     };
   }
@@ -21951,6 +22070,9 @@ export class CodeGenerator {
       sourceSpan: call.sourceSpan,
       functionName: prefix,
       arguments: call.arguments,
+      ...(call.omittedArguments !== undefined
+        ? { omittedArguments: call.omittedArguments }
+        : {}),
       instance,
       ...(call.selfCaret === true ? { selfCaret: true as const } : {}),
       ...(call.bareCaret === true ? { bareCaret: true as const } : {}),
@@ -22337,10 +22459,9 @@ export class CodeGenerator {
 
     // Bind each argument to its parameter (named or positional) before the
     // call: an input is assigned, an in-out refers to the argument.
-    const namedParams = new Set(
-      filteredArgs.flatMap((a) =>
-        a.name === undefined || a.isOutput ? [] : [a.name.toUpperCase()],
-      ),
+    const namedParams = claimedArgumentSlots(
+      filteredArgs,
+      call.omittedArguments,
     );
     const freeParams = positionalParams?.filter(
       (p) => !namedParams.has(p.toUpperCase()),
@@ -22366,7 +22487,7 @@ export class CodeGenerator {
     // An in-out passed by copy (another type, a UNION member) binds a
     // temporary that must outlive the call: the call then sits in a block.
     const kindOf = (param: string): ReturnType<CodeGenerator["inOutKind"]> =>
-      programType === undefined ? this.inOutKind(fbTypeName, param) : undefined;
+      this.inOutKind(fbTypeName, param);
     const byCopy = (b: { arg: Argument; param: string }): boolean =>
       kindOf(b.param) === "ref" &&
       (b.arg.inOutCopy === true ||
@@ -22660,6 +22781,19 @@ export class CodeGenerator {
   ): TypeReference | undefined {
     const upper = param.toUpperCase();
     let current = fbTypeName?.toUpperCase();
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === current,
+    );
+    if (program !== undefined) {
+      for (const block of program.varBlocks) {
+        if (block.blockType !== "VAR_IN_OUT") continue;
+        const decl = block.declarations.find((d) =>
+          d.names.some((n) => n.toUpperCase() === upper),
+        );
+        if (decl) return decl.type;
+      }
+      return undefined;
+    }
     for (let depth = 0; current !== undefined && depth < 32; depth++) {
       const owner = current;
       const fb = this.ast?.functionBlocks.find(
@@ -22920,13 +23054,30 @@ export class CodeGenerator {
     });
   }
 
-  /** VAR_INPUT names of a PROGRAM, in declaration order (positional call arguments). */
+  /** VAR_INPUT and VAR_IN_OUT names of a PROGRAM, in declaration order. */
   private programInputNames(program: string): string[] {
     const upper = program.toUpperCase();
     const prog = this.ast?.programs.find((p) => p.name.toUpperCase() === upper);
     return (prog?.varBlocks ?? [])
-      .filter((b) => b.blockType === "VAR_INPUT")
+      .filter(
+        (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+      )
       .flatMap((b) => b.declarations.flatMap((d) => d.names));
+  }
+
+  /** A literal 0, NULL or `asNull` value bound to a REFERENCE TO input: unbound. */
+  private isNullReferenceArgument(value: Expression | undefined): boolean {
+    while (value?.kind === "ParenthesizedExpression") {
+      value = value.expression;
+    }
+    return (
+      value?.kind === "LiteralExpression" &&
+      (value.literalType === "NULL" ||
+        value.asNull === true ||
+        (value.literalType === "INT" &&
+          value.typePrefix === undefined &&
+          value.value === 0))
+    );
   }
 
   /**
@@ -22945,6 +23096,7 @@ export class CodeGenerator {
     while (value?.kind === "ParenthesizedExpression") {
       value = value.expression;
     }
+    if (this.isNullReferenceArgument(value)) return `${refCpp}()`;
     if (value?.kind === "RefExpression") {
       return this.referenceInputArgument(
         value.operand,

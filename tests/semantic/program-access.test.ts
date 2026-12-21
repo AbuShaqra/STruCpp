@@ -140,7 +140,7 @@ VAR b : BOOL; x : INT; END_VAR
 END_PROGRAM
 `;
     expect(lines(compile(src, ON))).toEqual([
-      "20:3: PROGRAM PRG_A has no VAR_INPUT 'cnt'",
+      "20:3: PROGRAM PRG_A has no VAR_INPUT or VAR_IN_OUT 'cnt'",
       "21:3: PROGRAM PRG_A has no VAR_OUTPUT 'inp'",
       "22:3: too many arguments in the call of PROGRAM PRG_A",
       "23:8: PROGRAM PRG_A has no result: call it as a statement",

@@ -139,12 +139,12 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `short_circuit_boolean_ops` | the short-circuit BOOL operators `AND_THEN` and `OR_ELSE` (default set)                                                                                                                                      |
 | `contextual_keyword_names`  | `Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                               |
 | `statement_labels`          | a statement label, `label : statement`, ignored in code generation (default set)                                                                                                                             |
-| `permissive_for`            | the `FOR i := a TO endVar := endValue DO` form, which assigns `endVar` before the loop (default set)                                                                                                         |
+| `permissive_for`            | TwinCAT permissive `FOR` forms: `FOR i := a TO endVar := endValue DO` (assigns `endVar` before the loop) and `BYTE`, `WORD`, `DWORD` or `LWORD` control variables (default set)                              |
 | `property_header_semicolon` | `PROPERTY P : T;` (a trailing `;` after the property header) (default set)                                                                                                                                   |
 | `trailing_enum_commas`      | `(A, B,)` (a trailing comma in an inline or named enumeration member list) (default set)                                                                                                                     |
 | `set_reset_assignments`     | `S=` and `R=` set/reset assignments (`b S= x`, `b R= x`) (default set)                                                                                                                                       |
-| `enum_integer_ops`          | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic and array indexes with integers, bit strings or other enumerations (default set)                                                 |
-| `memory_builtins`           | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins (default set)                                                                                                                                          |
+| `enum_integer_ops`          | TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic, array indexes and FOR start/end bounds with integers, bit strings or other enumerations (default set)                           |
+| `memory_builtins`           | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                              |
 | `library_inout_arguments`   | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                             |
 | `reference_property_writes` | writes through a GET-only `REFERENCE TO` property (interfaces and function blocks) (default set)                                                                                                             |
 | `generic_inputs`            | a generic `ANY`/`ANY_<type>` input of a user FUNCTION, FUNCTION_BLOCK or METHOD (default set)                                                                                                                |
@@ -504,7 +504,9 @@ A `REFERENCE TO` VAR_INPUT is bound to its argument at the call. Where `referenc
 arguments are errors: an expression (`REFERENCE TO input 'R' needs a variable to refer to, not an
 expression`), a constant (`... not a constant`), a variable of another type, a REF_TO or a subrange
 (`REFERENCE TO INT cannot refer to a DINT variable`; for a subrange the message adds that writes through the
-reference would not be checked against the subrange). A variable of an alias of the referenced type passes
+reference would not be checked against the subrange). In the default/TwinCAT flavour with `reference_to` on
+and not `--strict`, a literal `0` or `NULL` argument leaves the input unbound (`__ISVALIDREF` is FALSE);
+`--strict` and `--dialect iec-3` treat it as an expression error. A variable of an alias of the referenced type passes
 the check, and compile refuses it as not supported yet (`binding a REFERENCE TO INT to a variable of alias
 type 'MYINT' is not supported yet`), as it does for `r REF= x` with `x` of an alias type.
 
@@ -919,12 +921,13 @@ form stays refused:
 | ----------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `PRG_A.M(...)`          | calls method or action `M`; a PRIVATE or PROTECTED one is refused        | `the methods and actions of PROGRAM PRG_A can be called only inside PRG_A`          |
 | `PRG_A.x`               | reads `x`; writes it when `x` is a VAR_INPUT or a VAR                    | `Cannot access members of program 'PRG_A' directly — declare a variable ...`       |
-| `PRG_A(inp := 1, q => v)` | runs the body (as a statement): `:=` sets a VAR_INPUT, `=>` reads a VAR_OUTPUT, positional arguments fill the VAR_INPUTs in order | `a call of PROGRAM PRG_A from another POU needs the feature program_methods` |
+| `PRG_A(inp := 1, io := v, q => v2)` | runs the body (as a statement): `:=` sets a VAR_INPUT or binds a VAR_IN_OUT by reference with the FB call rules (type-checked; constants and literals refused; named or positional free-slot order, omitted in-out warning), `=>` reads a VAR_OUTPUT, positional arguments fill VAR_INPUT/VAR_IN_OUT slots in order | `a call of PROGRAM PRG_A from another POU needs the feature program_methods` |
 
 The variable rule: a VAR_INPUT is read and written (Ed. 3 6.6.3.4 lets an input be set apart from the call),
 a VAR_OUTPUT is only read (6.6.3.4: outputs are read, not modified, from outside), a plain VAR is read and
 written (unlike a function block instance, whose VAR is internal unless its section is `VAR PUBLIC`), a CONSTANT is only
-read; VAR_TEMP, VAR_IN_OUT and VAR_EXTERNAL are not reachable. A write is an assignment, a `REF=` target or a
+read; VAR_TEMP and VAR_EXTERNAL are not reachable, and a VAR_IN_OUT is bound in the call rather than reached as
+a member. The same call binding applies to a variable of the program's type (`p(...)`, `THIS.p(...)`, `SUPER.p(...)`, and member, array-element or reference paths such as `h.p(...)`, `a[0].p(...)`, `r^.p(...)`), including the VAR_IN_OUT + CONSTANT positional-slot rules; omitted named arguments claim their parameter slot before positional arguments are bound for PROGRAM, FB, FUNCTION and METHOD calls (also in CONSTANT-input, required-input and THIS/SUPER codegen paths); an omitted named VAR_OUTPUT given with `:=` is refused like a named one; method-chain and bare program calls run the same ADR/address-input and POINTER/REF_TO output capture checks as direct calls; a program-typed or member call also rejects unknown named arguments and extra positional arguments with the bare-call diagnostics (`PROGRAM P has no VAR_INPUT or VAR_IN_OUT 'ZZ'`, `too many arguments in the call of PROGRAM P`), and invoking a program through a non-writable member (such as an FB VAR_OUTPUT, also nested or in an array element) is refused as writing that member; a program body call has no result and is refused as a value or condition (`PROGRAM P has no result: call it as a statement`), including bare program-typed variables and references; accessing `p.io` of a program-typed variable, or any nested program path's `VAR_IN_OUT` through arrays, references, pointer dereferences or STRUCT fields, is refused like a named program's `P.io`, in sources and test files. A write is an assignment, a `REF=` target or a
 `=>` capture. Other errors: `PROGRAM PRG_A has no variable 'X'`, `PROGRAM PRG_A has no method or action 'M'`,
 `VAR_OUTPUT 'Q' of PROGRAM PRG_A is read-only outside PRG_A`, `PROGRAM PRG_A has no result: call it as a
 statement`. A local variable named `PRG_A` shadows the program. A program calling its own body
