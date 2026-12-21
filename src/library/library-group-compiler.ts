@@ -3,14 +3,16 @@
 /**
  * Shared compilation of a multi-library group: all member sources compile in
  * one `compile()` call with explicit source ownership, sibling namespace
- * resolution and per-declaration/per-chunk ownership. Archive partitioning and
- * writing are phase 3 work.
+ * resolution and per-declaration/per-chunk ownership. Archive writing and CLI
+ * file output remain for later phases.
  */
 
 import { compile } from "../index.js";
 import type { CompileError, CompileOptions, CompileResult } from "../types.js";
 import type { LibraryCompileError } from "./library-manifest.js";
 import type { CompileLibrariesOptions } from "./library-compiler.js";
+import { nativeLanguageFor } from "./native-sources.js";
+import { structBitMemberErrors } from "./library-utils.js";
 import {
   libraryGroupCompileMetadata,
   validateLibraryGroupSources,
@@ -28,6 +30,12 @@ import {
 // Keep the compiler's exported type names available from this module too.
 export type { LibraryGroupSourceFile } from "./library-group.js";
 
+/** Internal options for compiling a multi-library group. */
+export type LibraryGroupCompileOptions = CompileLibrariesOptions & {
+  /** C++ names for declarations that cannot keep their declared name. */
+  ownCppNames?: Readonly<Record<string, string>>;
+};
+
 /** Result of the shared multi-library group compile. */
 export interface LibraryGroupCompileResult {
   success: boolean;
@@ -37,7 +45,7 @@ export interface LibraryGroupCompileResult {
   compileResult: CompileResult;
   /** Alias of {@link compileResult}. */
   raw: CompileResult;
-  /** Ownership API for phase 3 chunk/manifest partitioning. */
+  /** Ownership API for archive partitioning. */
   ownership: LibraryGroupOwnership;
   /** Explicit logical source file -> owning library name. */
   fileOwners: ReadonlyMap<string, string>;
@@ -103,7 +111,7 @@ function compileOptionsForGroup(
   primary: LibraryGroupSourceFile,
   additional: readonly LibraryGroupSourceFile[],
   metadata: LibraryGroupCompileMetadata,
-  options: CompileLibrariesOptions,
+  options: LibraryGroupCompileOptions,
 ): Partial<CompileOptions> {
   const compileOpts: Partial<CompileOptions> = {
     fileName: primary.fileName,
@@ -130,6 +138,9 @@ function compileOptionsForGroup(
   if (options.globalConstants) {
     compileOpts.globalConstants = options.globalConstants;
   }
+  if (options.ownCppNames !== undefined) {
+    compileOpts.ownCppNames = options.ownCppNames;
+  }
   return compileOpts;
 }
 
@@ -141,7 +152,7 @@ function compileOptionsForGroup(
 export function compileLibraryGroup(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  options: CompileLibrariesOptions = {},
+  options: LibraryGroupCompileOptions = {},
 ): LibraryGroupCompileResult {
   const validation = validateLibraryGroupSources(manifest, sources);
   if (validation.manifest === undefined || validation.errors.length > 0) {
@@ -180,6 +191,34 @@ export function compileLibraryGroup(
       );
       if (source !== undefined) ordered.push(source);
     }
+  }
+  const nativeFile = ordered.find(
+    (source) => nativeLanguageFor(source.fileName) !== null,
+  );
+  if (nativeFile !== undefined) {
+    const metadataForNative = libraryGroupCompileMetadata(group);
+    const ownership = emptyOwnership(metadataForNative);
+    const raw = emptyCompileResult();
+    return {
+      success: false,
+      manifest: group,
+      compileResult: raw,
+      raw,
+      ownership,
+      fileOwners: ownership.sourceOwners,
+      declarations: [],
+      chunks: [],
+      errors: [
+        {
+          message:
+            `native source file '${nativeFile.fileName}' of library ` +
+            `'${nativeFile.library}' is not supported in a multi-library group compile`,
+          file: nativeFile.fileName,
+          library: nativeFile.library,
+        },
+      ],
+      warnings: [],
+    };
   }
   if (ordered.length === 0) {
     const ownership = emptyOwnership(metadata);
@@ -223,6 +262,15 @@ export function compileLibraryGroup(
     ownership = emptyOwnership(metadata);
   }
 
+  if (compileResult.success && compileResult.ast !== undefined) {
+    const bitErrors = structBitMemberErrors(compileResult.ast, (file) =>
+      ownership.ownerOfFile(file),
+    );
+    if (bitErrors.length > 0) {
+      compileResult.success = false;
+      compileResult.errors.push(...bitErrors);
+    }
+  }
   const errors = compileResult.errors.map((error) =>
     toGroupError(error, ownership),
   );

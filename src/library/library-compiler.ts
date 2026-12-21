@@ -9,6 +9,7 @@
 
 import { writtenInitializer } from "../frontend/type-defaults.js";
 import type {
+  LibraryChunk,
   LibraryCompileError,
   LibraryCompileResult,
   LibraryEffects,
@@ -16,6 +17,10 @@ import type {
   StlibCompileResult,
   StlibArchive,
 } from "./library-manifest.js";
+import type {
+  LibraryGroupOwnership,
+  LibraryTopLevelKind,
+} from "./library-ownership.js";
 import { compile } from "../index.js";
 import {
   globalConstantValues,
@@ -25,15 +30,13 @@ import { spellingsOf } from "../semantic/declared-spellings.js";
 import type { CompileError, CompileResult } from "../types.js";
 import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
-import { buildChunks } from "./library-chunks.js";
-import {
-  validateLibraryGroupSources,
-  type LibraryGroupSourceFile,
-} from "./library-group.js";
+import { buildChunks, buildGroupChunks } from "./library-chunks.js";
+import type { LibraryGroupSourceFile } from "./library-group.js";
+import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import { exactIntegerValue, untypedIntegerConstant } from "../literal-utils.js";
-import { headerSubrangeLow } from "./library-utils.js";
+import { headerSubrangeLow, structBitMemberErrors } from "./library-utils.js";
 import { enumDefaultName } from "../backend/type-codegen.js";
 import { isInputDefaultFunction } from "../semantic/lower-input-defaults.js";
 import { stNamespaceOfName } from "../semantic/library-namespaces.js";
@@ -1136,7 +1139,11 @@ const POU_HEADER_RE =
  * Chevrotain re-parse per source).
  */
 function buildCategoryByPouName(
-  sources: Array<{ source: string; fileName: string; category?: string }>,
+  sources: ReadonlyArray<{
+    source: string;
+    fileName: string;
+    category?: string;
+  }>,
 ): Map<string, string> {
   // Manifest entry names come from the parser, which uppercases POU
   // identifiers. Source-text names preserve original casing (CODESYS
@@ -1177,7 +1184,7 @@ function buildCategoryByPouName(
  * OSCAT's `FT_Profile` → manifest `FT_PROFILE`.
  */
 function buildDocByPouName(
-  sources: Array<{
+  sources: ReadonlyArray<{
     source: string;
     fileName: string;
     documentation?: string;
@@ -1225,6 +1232,519 @@ function tagDocumentation<T extends { name: string; documentation?: string }>(
   const doc = docByName.get(entry.name);
   if (doc) entry.documentation = doc;
   return entry;
+}
+
+/** Inputs for building one library manifest from a shared or single compile. */
+interface LibraryManifestBuildInput {
+  identity: {
+    name: string;
+    version: string;
+    namespace: string;
+    stNamespace: string;
+  };
+  /** AST with declared names (and group ownership tags). */
+  ast: CompilationUnit;
+  /** AST as emitted (C++ names after runtime-collision renaming). */
+  emittedAst: CompilationUnit;
+  renamed: ReadonlyMap<string, string>;
+  result: Pick<CompileResult, "pouEffects" | "fbInitBlocks" | "fbInitGlobals">;
+  chunks: readonly LibraryChunk[];
+  dependencies: readonly StlibArchive[];
+  sources: ReadonlyArray<{
+    source: string;
+    fileName: string;
+    category?: string;
+    documentation?: string;
+  }>;
+  globalConstants?: Record<string, number>;
+  nativeFunctionBlocks?: readonly LibraryFBEntry[];
+  /** Group compile: restrict exported declarations to this owning library. */
+  scope?: { library: string; ownership: LibraryGroupOwnership };
+}
+
+/** Build the manifest of one library from a compile result and AST. */
+function buildLibraryManifest(
+  input: LibraryManifestBuildInput,
+): LibraryManifest {
+  const ast = input.ast;
+  const catByName = buildCategoryByPouName(input.sources);
+  const docByName = buildDocByPouName(input.sources);
+  const scope = input.scope;
+  const wantedLibrary = scope?.library.toUpperCase();
+  const ownerOfDeclaration = (
+    kind: LibraryTopLevelKind,
+    name: string,
+    tagged: string | undefined,
+  ): string | undefined =>
+    tagged ?? scope?.ownership.ownerOfDeclaration(kind, name);
+  const owns = (
+    kind: LibraryTopLevelKind,
+    name: string,
+    tagged?: string,
+  ): boolean => {
+    if (scope === undefined) return true;
+    return (
+      ownerOfDeclaration(kind, name, tagged)?.toUpperCase() === wantedLibrary
+    );
+  };
+  const ownsGlobal = (decl: VarDeclaration, block: VarBlock): boolean => {
+    if (scope === undefined) return true;
+    const owner =
+      decl.libraryOwner ??
+      block.libraryOwner ??
+      scope.ownership.ownerOfDeclaration("global", decl.names[0] ?? "");
+    return owner?.toUpperCase() === wantedLibrary;
+  };
+  const exportedInterfaces = ownInterfaces(ast).filter((itf) =>
+    owns("interface", itf.name, itf.libraryOwner),
+  );
+  // The globals' C++ names as the emitted code spells them
+  const globalCppNames = globalCppNamesOf(input.emittedAst);
+  const withCppName = <T extends { name: string; cppName?: string }>(
+    entry: T,
+  ): T => {
+    const cppName = input.renamed.get(entry.name.toUpperCase());
+    if (cppName !== undefined) entry.cppName = cppName;
+    return entry;
+  };
+
+  const headerFileName = `${input.identity.name}.hpp`;
+
+  // METHOD C++ names, as codegen gave them in the emitted compile
+  const methodNames = methodRenamingOf(input.emittedAst, input.dependencies);
+  const methodCppName = (owner: string, method: string): string =>
+    methodNames.cppName(
+      input.renamed.get(owner.toUpperCase()) ?? owner,
+      method,
+      method,
+    );
+
+  // Mangling inputs, computed once against this compilation unit. Members are
+  // named as emitted, against the C++ names of renamed types.
+  const userTypes = userDefinedTypeNames(ast);
+  const shadowingNames = typeShadowingMemberNames(input.emittedAst);
+  const memberFunctions = memberFunctionNamesByFB(input.emittedAst);
+  const cppTypeName = (n: string): string =>
+    input.renamed.get(n.toUpperCase()) ?? n;
+  const manglingCtx = (
+    fb: FunctionBlockDeclaration,
+  ): MemberManglingContext => ({
+    isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+    memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
+    shadowingNames,
+    collisions: collisionsIn(input.emittedAst, fb.name),
+    ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+  });
+
+  const declaredParameterName = (name: string): string =>
+    spellingsOf(ast)?.spellings().get(name.toUpperCase()) ?? name;
+  // An integer constant's value, for consumers' bounds and labels
+  const constantValues = globalConstantValues(ast, input.globalConstants ?? {});
+  return {
+    name: input.identity.name,
+    version: input.identity.version,
+    parameterShapes: true,
+    stringLengthsRecorded: true,
+    namespace: input.identity.namespace,
+    stNamespace:
+      input.identity.stNamespace ?? stNamespaceOfName(input.identity.name),
+    functions: ast.functions
+      .filter((fn) => owns("function", fn.name, fn.libraryOwner))
+      .map((fn) =>
+        tagDocumentation(
+          tagCategory(
+            withCppName({
+              name: fn.name,
+              returnType: fn.returnType.name,
+              ...returnShape(fn.returnType),
+              ...recordedEffects(
+                input.result.pouEffects,
+                fn.name.toUpperCase(),
+              ),
+              parameters: fn.varBlocks.flatMap((block) => {
+                const direction = parameterDirection(block.blockType);
+                // VAR / VAR_TEMP are the function's locals, not parameters.
+                if (direction === undefined) return [];
+                return block.declarations.flatMap((decl) =>
+                  decl.names.map((name) =>
+                    functionParameterEntry(
+                      declaredParameterName(name),
+                      direction,
+                      decl,
+                    ),
+                  ),
+                );
+              }),
+            }),
+            catByName,
+          ),
+          docByName,
+        ),
+      ),
+    functionBlocks: [
+      ...ast.functionBlocks
+        .filter((fb) => owns("functionBlock", fb.name, fb.libraryOwner))
+        .map((fb) =>
+          tagDocumentation(
+            tagCategory(
+              withCppName({
+                ...buildFBEntry(fb, manglingCtx(fb), declaredParameterName),
+                ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
+                  ? { inoutByReference: true as const }
+                  : {}),
+                // Not the methods that hold an accessor's body: they are not callable.
+                methods: fb.methods
+                  .filter((m) => m.fromAccessor !== true)
+                  .map((m) => ({
+                    ...serializeMethod(
+                      m,
+                      methodCppName(fb.name, m.name),
+                      declaredParameterName,
+                    ),
+                    ...recordedEffects(
+                      input.result.pouEffects,
+                      `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
+                    ),
+                  })),
+                // The block's own VAR members, declared the same way the
+                // interface arrays above are. A RETAINed instance retains these
+                // too; without them a retained TON keeps Q and ET and loses the
+                // state that makes them mean anything.
+                properties: fb.properties.map(serializeProperty),
+                ...serializeTemps(fb),
+                ...fbInitFields(input.result.fbInitBlocks, fb.name),
+                ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
+                ...(fb.implements !== undefined && fb.implements.length > 0
+                  ? { implements: [...fb.implements] }
+                  : {}),
+                locals: fb.varBlocks
+                  .filter((b) => b.blockType === "VAR")
+                  .flatMap((b) =>
+                    b.declarations.flatMap((d) =>
+                      d.names.map((n) =>
+                        serializeLocal(n, d, b, manglingCtx(fb)),
+                      ),
+                    ),
+                  ),
+              }),
+              catByName,
+            ),
+            docByName,
+          ),
+        ),
+      ...(input.nativeFunctionBlocks ?? []),
+    ],
+    types: [
+      ...libraryOwnTypes(ast)
+        .filter((t) => owns("type", t.name, t.libraryOwner))
+        .map((t) => {
+          const kind: "struct" | "union" | "enum" | "alias" =
+            t.definition.kind === "StructDefinition"
+              ? t.definition.isUnion === true
+                ? "union"
+                : "struct"
+              : t.definition.kind === "EnumDefinition"
+                ? "enum"
+                : "alias";
+          const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
+          // What creating one reads of the globals with FB_init work (fbInitReads)
+          const reads = input.result.fbInitBlocks?.get(
+            t.name.toUpperCase(),
+          )?.reads;
+          if (reads !== undefined) entry.fbInitReads = [...reads];
+          // Export struct (and UNION) member fields so consumers can type
+          // `x.field` access on a dependency struct.
+          if (t.definition.kind === "StructDefinition") {
+            if (t.extends !== undefined) entry.extends = t.extends.name;
+            // Each field with its ARRAY and reference shape, as an FB member's
+            entry.fields = t.definition.fields.flatMap((decl) =>
+              decl.names.map((name) => {
+                const field = serializeVarType(name, decl.type);
+                // Renamed as its STRUCT declares it (a member named like a type)
+                const cppName = mangledMemberName(name, decl.type.name, {
+                  isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
+                  shadowingNames,
+                  collisions: collisionsIn(input.emittedAst, t.name),
+                  ...(input.renamed.size > 0 ? { cppTypeName } : {}),
+                });
+                if (cppName !== name) field.cppName = cppName;
+                return field;
+              }),
+            );
+          }
+          if (t.definition.kind === "EnumDefinition") {
+            const members = enumMembers(t.definition);
+            if (members !== undefined) entry.members = members;
+            const defaultMember = enumDefaultName(t);
+            if (defaultMember !== undefined)
+              entry.defaultMember = defaultMember;
+            if (t.definition.baseType !== undefined) {
+              entry.baseType = t.definition.baseType.name;
+            }
+          }
+          if (t.definition.kind === "ArrayDefinition") {
+            Object.assign(entry, arrayAliasShape(t.definition, ast));
+          }
+          if (
+            t.definition.kind === "TypeReference" &&
+            t.definition.arrayDimensions !== undefined &&
+            t.definition.elementTypeName !== undefined
+          ) {
+            entry.arrayDimensions = t.definition.arrayDimensions;
+            entry.elementTypeName = t.definition.elementTypeName;
+            if (t.definition.elementReferenceChain !== undefined) {
+              entry.elementReferenceChain = [
+                ...t.definition.elementReferenceChain,
+              ];
+            }
+            if (t.definition.elementMaxLength !== undefined) {
+              entry.elementMaxLength = t.definition.elementMaxLength;
+            }
+            if (
+              t.definition.referenceKind !== undefined &&
+              t.definition.referenceKind !== "none"
+            ) {
+              entry.referenceKind = t.definition.referenceKind;
+            }
+          }
+          Object.assign(entry, aliasBase(t.definition));
+          if (t.definition.kind === "SubrangeDefinition") {
+            // Its base, so a consumer resolves the subrange to an elementary type
+            entry.baseType = t.definition.baseType.name;
+            // A bound of literals (`1 + 1`) folds, as the header's `_MIN` does
+            const low =
+              exactIntegerValue(t.definition.lowerBound) ??
+              untypedIntegerConstant(t.definition.lowerBound)?.value ??
+              headerSubrangeLow(
+                input.chunks.find(
+                  (c) =>
+                    c.kind === "type" &&
+                    c.name.toUpperCase() ===
+                      (entry.cppName ?? t.name).toUpperCase(),
+                )?.header,
+                entry.cppName ?? t.name,
+              );
+            if (low !== undefined) entry.subrangeLow = low.toString();
+            // A subrange's own default (`INT(4..8) := 6`), where its variables start
+            const constant = (name: string) =>
+              libraryConstantText(name, ast, 0);
+            if (t.defaultValue !== undefined) {
+              const inline =
+                t.defaultValue.kind === "VariableExpression" &&
+                t.defaultValue.fieldAccess.length === 0 &&
+                t.defaultValue.subscripts.length === 0 &&
+                !t.defaultValue.isDereference
+                  ? constant(t.defaultValue.name)
+                  : undefined;
+              const global =
+                inline === undefined && isGlobalReference(t.defaultValue, ast);
+              const folded = global
+                ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
+                : undefined;
+              const text =
+                global && folded === undefined
+                  ? undefined
+                  : serializeInitialValue(folded ?? t.defaultValue, constant);
+              if (text !== undefined) entry.defaultValue = text;
+            }
+          }
+          // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
+          if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
+            // The list as written: a consumer gives its other elements their default
+            const written = writtenInitializer(t.defaultValue);
+            const constant = (name: string) =>
+              libraryConstantText(name, ast, 0);
+            const global = isGlobalReference(written, ast);
+            const folded = global
+              ? foldLiteralValue(written, ast, new Set(), true)
+              : undefined;
+            const effective = folded ?? written;
+            let text: string | undefined;
+            if (!global || folded !== undefined) {
+              // An LTIME leaf of a TIME ARRAY (nested or through an alias) is
+              // converted, as the library's own variables are
+              const elementType =
+                t.definition.kind === "ArrayDefinition"
+                  ? t.definition.elementType.name
+                  : undefined;
+              if (
+                effective.kind === "ArrayLiteralExpression" &&
+                elementType !== undefined &&
+                isTimeArrayElementType(elementType, ast, input.dependencies)
+              ) {
+                text = serializeTimeArrayValue(effective, constant, ast);
+              } else {
+                text = serializeInitialValue(effective, constant);
+              }
+            }
+            if (text !== undefined) entry.defaultValue = text;
+          }
+          // An alias TYPE's own default, so a consumer's variables start at it
+          if (t.definition.kind === "TypeReference" && t.defaultValue) {
+            // The list as written: a consumer gives its other elements their default
+            const written = writtenInitializer(t.defaultValue);
+            const constant = (name: string) =>
+              libraryConstantText(name, ast, 0);
+            // A global or member path is folded to its literal value: the
+            // library's unqualified name would let a consumer read its own
+            // object of that name instead.
+            const enumText = isGlobalReference(written, ast)
+              ? undefined
+              : enumAliasDefault(t.definition.name, written, ast);
+            const inline =
+              enumText === undefined &&
+              written.kind === "VariableExpression" &&
+              written.fieldAccess.length === 0 &&
+              written.subscripts.length === 0 &&
+              !written.isDereference
+                ? constant(written.name)
+                : undefined;
+            const global =
+              enumText === undefined &&
+              inline === undefined &&
+              isGlobalReference(written, ast);
+            const folded = global
+              ? foldLiteralValue(written, ast, new Set(), true)
+              : undefined;
+            let text: string | undefined;
+            if (global) {
+              text =
+                folded === undefined
+                  ? undefined
+                  : serializeInitialValue(folded, constant);
+            } else {
+              text =
+                enumText ?? inline ?? serializeInitialValue(written, constant);
+            }
+            const effective = folded ?? written;
+            // An alias of a TIME ARRAY is wrapped at each LTIME leaf, as a
+            // direct ARRAY OF TIME is
+            if (
+              text !== undefined &&
+              effective.kind === "ArrayLiteralExpression" &&
+              isTimeArrayType(t.definition.name, ast, input.dependencies)
+            ) {
+              text = serializeTimeArrayValue(effective, constant, ast);
+            }
+            // An LTIME default of a TIME alias is converted, as the library's own
+            // variables are
+            if (
+              text !== undefined &&
+              isLtimeDefault(effective, ast) &&
+              aliasElementary(t.definition.name, ast) === "TIME"
+            ) {
+              text = `LTIME_TO_TIME(${text})`;
+            }
+            if (text !== undefined) entry.defaultValue = text;
+          }
+          return tagDocumentation(tagCategory(entry, catByName), docByName);
+        }),
+      // REFERENCE TO ARRAY aliases, lowered to the inline form where used
+      ...(ast.referenceArrayAliases ?? [])
+        .filter((t) => owns("type", t.name, t.libraryOwner))
+        .flatMap((t) =>
+          t.definition.kind === "TypeReference"
+            ? [
+                tagDocumentation(
+                  tagCategory(
+                    {
+                      name: t.name,
+                      kind: "alias" as const,
+                      referenceArray: serializeVarType(t.name, t.definition),
+                    },
+                    catByName,
+                  ),
+                  docByName,
+                ),
+              ]
+            : [],
+        ),
+    ],
+    // Exported VAR_GLOBAL variables — their storage is emitted as inlineGlobal
+    // chunks; this list lets consumers' analyzers resolve the symbols. Every
+    // importing program merges all libraries' globals into one global scope.
+    // The library's own INTERFACEs, not those of a dependency
+    ...(exportedInterfaces.length > 0
+      ? {
+          interfaces: exportedInterfaces.map((itf) =>
+            tagDocumentation(
+              tagCategory(
+                withCppName({
+                  name: itf.name,
+                  ...(itf.extends !== undefined && itf.extends.length > 0
+                    ? { extends: [...itf.extends] }
+                    : {}),
+                  methods: itf.methods.map((m) =>
+                    serializeMethod(
+                      m,
+                      methodCppName(itf.name, m.name),
+                      declaredParameterName,
+                    ),
+                  ),
+                  ...(itf.properties.length > 0
+                    ? { properties: itf.properties.map(serializeProperty) }
+                    : {}),
+                }),
+                catByName,
+              ),
+              docByName,
+            ),
+          ),
+        }
+      : {}),
+    globals: ast.globalVarBlocks.flatMap((block) =>
+      block.declarations
+        .filter((decl) => ownsGlobal(decl, block))
+        .flatMap((decl) => {
+          const { maxLength, elementMaxLength } = writtenStringLengths(
+            decl.type,
+          );
+          const shape = serializeVarType("", decl.type);
+          return decl.names.map((name) => {
+            const value = block.isConstant
+              ? constantValues.get(name.toUpperCase())
+              : undefined;
+            return tagCategory(
+              {
+                name,
+                ...globalManifestCppName(name, globalCppNames),
+                type: decl.type.name,
+                ...((decl.type.referenceKind ?? "none") !== "none"
+                  ? { referenceKind: decl.type.referenceKind }
+                  : {}),
+                ...(decl.type.referenceChain !== undefined &&
+                decl.type.referenceChain.length > 1
+                  ? { referenceChain: [...decl.type.referenceChain] }
+                  : {}),
+                ...(maxLength !== undefined ? { maxLength } : {}),
+                ...(shape.arrayDimensions !== undefined &&
+                shape.elementTypeName !== undefined
+                  ? {
+                      arrayDimensions: shape.arrayDimensions,
+                      elementTypeName: shape.elementTypeName,
+                      ...(shape.elementReferenceChain !== undefined
+                        ? { elementReferenceChain: shape.elementReferenceChain }
+                        : {}),
+                      ...(elementMaxLength !== undefined
+                        ? { elementMaxLength }
+                        : {}),
+                    }
+                  : {}),
+                ...(block.isConstant ? { constant: true } : {}),
+                ...(value !== undefined ? { value } : {}),
+                ...(input.result.fbInitGlobals?.has(name.toUpperCase()) === true
+                  ? { fbInit: true as const }
+                  : {}),
+              },
+              catByName,
+            );
+          });
+        }),
+    ),
+    headers: [headerFileName],
+    isBuiltin: false,
+    sourceFiles: input.sources.map((s) => s.fileName),
+  };
 }
 
 /**
@@ -1474,8 +1994,6 @@ export function compileLibrary(
   } & LibraryDialectOptions,
 ): LibraryCompileResult {
   const dependencies = dedupeStlibArchives(options.dependencies ?? []);
-  const catByName = buildCategoryByPouName(sources);
-  const docByName = buildDocByPouName(sources);
 
   // Native (C/C++, Python) sources are transported, not compiled: their ST
   // header yields a manifest entry and their body rides in `sources`. Only
@@ -1573,22 +2091,11 @@ export function compileLibrary(
   const result = compile(primarySource.source, compileOpts);
   const warnings = result.warnings.map(toLibraryError);
   // A STRUCT with BIT members (feature bit_type) is not exported yet.
-  if (result.success) {
-    for (const t of result.ast?.types ?? []) {
-      const def = t.definition;
-      const bit =
-        def.kind === "StructDefinition"
-          ? def.fields.find((f) => f.type.bit)
-          : undefined;
-      if (bit === undefined) continue;
+  if (result.success && result.ast !== undefined) {
+    const bitErrors = structBitMemberErrors(result.ast);
+    if (bitErrors.length > 0) {
       result.success = false;
-      result.errors.push({
-        message: `STRUCT '${t.name.toUpperCase()}' has BIT members: a library cannot export BIT members yet`,
-        line: bit.sourceSpan.startLine,
-        column: bit.sourceSpan.startCol,
-        severity: "error",
-        ...(bit.sourceSpan.file ? { file: bit.sourceSpan.file } : {}),
-      });
+      result.errors.push(...bitErrors);
     }
   }
 
@@ -1636,48 +2143,7 @@ export function compileLibrary(
       warnings,
     };
   }
-  // The globals' C++ names as the emitted code spells them
-  const globalCppNames = globalCppNamesOf(emitted.ast);
-  const withCppName = <T extends { name: string; cppName?: string }>(
-    entry: T,
-  ): T => {
-    const cppName = renamed.get(entry.name.toUpperCase());
-    if (cppName !== undefined) entry.cppName = cppName;
-    return entry;
-  };
-
-  const headerFileName = `${options.name}.hpp`;
-
-  // METHOD C++ names, as codegen gave them in the emitted compile
-  const methodNames = methodRenamingOf(emitted.ast, dependencies);
-  const methodCppName = (owner: string, method: string): string =>
-    methodNames.cppName(
-      renamed.get(owner.toUpperCase()) ?? owner,
-      method,
-      method,
-    );
-
-  // Mangling inputs, computed once against THIS compilation unit — the only
-  // place that knows which of its type names are user-defined and which
-  // member functions each block's class has. See serializeLocal(). The
-  // members are named as emitted: against the C++ names of renamed types.
-  const userTypes = userDefinedTypeNames(ast);
-  const shadowingNames = typeShadowingMemberNames(emitted.ast);
-  const memberFunctions = memberFunctionNamesByFB(emitted.ast);
-  const cppTypeName = (n: string): string => renamed.get(n.toUpperCase()) ?? n;
-  const manglingCtx = (
-    fb: FunctionBlockDeclaration,
-  ): MemberManglingContext => ({
-    isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
-    memberFunctions: memberFunctions.get(cppTypeName(fb.name).toUpperCase()),
-    shadowingNames,
-    collisions: collisionsIn(emitted.ast, fb.name),
-    ...(renamed.size > 0 ? { cppTypeName } : {}),
-  });
-
-  // Slice emitted code into per-symbol chunks via the boundary
-  // markers; the cleaned (marker-stripped) text replaces the original
-  // `headerCode`/`cppCode` so downstream consumers see no markers.
+  // Slice emitted code into per-symbol chunks via the boundary markers.
   const { chunks, cleanHeader, cleanCpp } = buildChunks(
     emitted.headerCode,
     emitted.cppCode,
@@ -1688,396 +2154,25 @@ export function compileLibrary(
     emitted.fbInitGlobals,
   );
 
-  const declaredParameterName = (name: string): string =>
-    spellingsOf(ast)?.spellings().get(name.toUpperCase()) ?? name;
-  // An integer constant's value, for consumers' bounds and labels
-  const constantValues = globalConstantValues(
+  const builtManifest = buildLibraryManifest({
+    identity: {
+      name: options.name,
+      version: options.version,
+      namespace: options.namespace,
+      stNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
+    },
     ast,
-    options.globalConstants ?? {},
-  );
-  const builtManifest: LibraryManifest = {
-    name: options.name,
-    version: options.version,
-    parameterShapes: true,
-    stringLengthsRecorded: true,
-    namespace: options.namespace,
-    stNamespace: options.stNamespace ?? stNamespaceOfName(options.name),
-    functions: ast.functions.map((fn) =>
-      tagDocumentation(
-        tagCategory(
-          withCppName({
-            name: fn.name,
-            returnType: fn.returnType.name,
-            ...returnShape(fn.returnType),
-            ...recordedEffects(result.pouEffects, fn.name.toUpperCase()),
-            parameters: fn.varBlocks.flatMap((block) => {
-              const direction = parameterDirection(block.blockType);
-              // VAR / VAR_TEMP are the function's locals, not parameters.
-              if (direction === undefined) return [];
-              return block.declarations.flatMap((decl) =>
-                decl.names.map((name) =>
-                  functionParameterEntry(
-                    declaredParameterName(name),
-                    direction,
-                    decl,
-                  ),
-                ),
-              );
-            }),
-          }),
-          catByName,
-        ),
-        docByName,
-      ),
-    ),
-    functionBlocks: [
-      ...ast.functionBlocks.map((fb) =>
-        tagDocumentation(
-          tagCategory(
-            withCppName({
-              ...buildFBEntry(fb, manglingCtx(fb), declaredParameterName),
-              ...(fb.varBlocks.some((b) => b.blockType === "VAR_IN_OUT")
-                ? { inoutByReference: true as const }
-                : {}),
-              // Not the methods that hold an accessor's body: they are not callable.
-              methods: fb.methods
-                .filter((m) => m.fromAccessor !== true)
-                .map((m) => ({
-                  ...serializeMethod(
-                    m,
-                    methodCppName(fb.name, m.name),
-                    declaredParameterName,
-                  ),
-                  ...recordedEffects(
-                    result.pouEffects,
-                    `${fb.name.toUpperCase()}.${m.name.toUpperCase()}`,
-                  ),
-                })),
-              // The block's own VAR members, declared the same way the
-              // interface arrays above are. A RETAINed instance retains these
-              // too; without them a retained TON keeps Q and ET and loses the
-              // state that makes them mean anything.
-              properties: fb.properties.map(serializeProperty),
-              ...serializeTemps(fb),
-              ...fbInitFields(result.fbInitBlocks, fb.name),
-              ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
-              ...(fb.implements !== undefined && fb.implements.length > 0
-                ? { implements: [...fb.implements] }
-                : {}),
-              locals: fb.varBlocks
-                .filter((b) => b.blockType === "VAR")
-                .flatMap((b) =>
-                  b.declarations.flatMap((d) =>
-                    d.names.map((n) =>
-                      serializeLocal(n, d, b, manglingCtx(fb)),
-                    ),
-                  ),
-                ),
-            }),
-            catByName,
-          ),
-          docByName,
-        ),
-      ),
-      ...nativeEntries.functionBlocks,
-    ],
-    types: [
-      ...libraryOwnTypes(ast).map((t) => {
-        const kind: "struct" | "union" | "enum" | "alias" =
-          t.definition.kind === "StructDefinition"
-            ? t.definition.isUnion === true
-              ? "union"
-              : "struct"
-            : t.definition.kind === "EnumDefinition"
-              ? "enum"
-              : "alias";
-        const entry: LibraryTypeEntry = withCppName({ name: t.name, kind });
-        // What creating one reads of the globals with FB_init work (fbInitReads)
-        const reads = result.fbInitBlocks?.get(t.name.toUpperCase())?.reads;
-        if (reads !== undefined) entry.fbInitReads = [...reads];
-        // Export struct (and UNION) member fields so consumers can type
-        // `x.field` access on a dependency struct.
-        if (t.definition.kind === "StructDefinition") {
-          if (t.extends !== undefined) entry.extends = t.extends.name;
-          // Each field with its ARRAY and reference shape, as an FB member's
-          entry.fields = t.definition.fields.flatMap((decl) =>
-            decl.names.map((name) => {
-              const field = serializeVarType(name, decl.type);
-              // Renamed as its STRUCT declares it (a member named like a type)
-              const cppName = mangledMemberName(name, decl.type.name, {
-                isUserDefinedType: (n) => userTypes.has(n.toUpperCase()),
-                shadowingNames,
-                collisions: collisionsIn(emitted.ast, t.name),
-                ...(renamed.size > 0 ? { cppTypeName } : {}),
-              });
-              if (cppName !== name) field.cppName = cppName;
-              return field;
-            }),
-          );
-        }
-        if (t.definition.kind === "EnumDefinition") {
-          const members = enumMembers(t.definition);
-          if (members !== undefined) entry.members = members;
-          const defaultMember = enumDefaultName(t);
-          if (defaultMember !== undefined) entry.defaultMember = defaultMember;
-          if (t.definition.baseType !== undefined) {
-            entry.baseType = t.definition.baseType.name;
-          }
-        }
-        if (t.definition.kind === "ArrayDefinition") {
-          Object.assign(entry, arrayAliasShape(t.definition, ast));
-        }
-        if (
-          t.definition.kind === "TypeReference" &&
-          t.definition.arrayDimensions !== undefined &&
-          t.definition.elementTypeName !== undefined
-        ) {
-          entry.arrayDimensions = t.definition.arrayDimensions;
-          entry.elementTypeName = t.definition.elementTypeName;
-          if (t.definition.elementReferenceChain !== undefined) {
-            entry.elementReferenceChain = [
-              ...t.definition.elementReferenceChain,
-            ];
-          }
-          if (t.definition.elementMaxLength !== undefined) {
-            entry.elementMaxLength = t.definition.elementMaxLength;
-          }
-          if (
-            t.definition.referenceKind !== undefined &&
-            t.definition.referenceKind !== "none"
-          ) {
-            entry.referenceKind = t.definition.referenceKind;
-          }
-        }
-        Object.assign(entry, aliasBase(t.definition));
-        if (t.definition.kind === "SubrangeDefinition") {
-          // Its base, so a consumer resolves the subrange to an elementary type
-          entry.baseType = t.definition.baseType.name;
-          // A bound of literals (`1 + 1`) folds, as the header's `_MIN` does
-          const low =
-            exactIntegerValue(t.definition.lowerBound) ??
-            untypedIntegerConstant(t.definition.lowerBound)?.value ??
-            headerSubrangeLow(
-              chunks.find(
-                (c) =>
-                  c.kind === "type" &&
-                  c.name.toUpperCase() ===
-                    (entry.cppName ?? t.name).toUpperCase(),
-              )?.header,
-              entry.cppName ?? t.name,
-            );
-          if (low !== undefined) entry.subrangeLow = low.toString();
-          // A subrange's own default (`INT(4..8) := 6`), where its variables start
-          const constant = (name: string) => libraryConstantText(name, ast, 0);
-          if (t.defaultValue !== undefined) {
-            const inline =
-              t.defaultValue.kind === "VariableExpression" &&
-              t.defaultValue.fieldAccess.length === 0 &&
-              t.defaultValue.subscripts.length === 0 &&
-              !t.defaultValue.isDereference
-                ? constant(t.defaultValue.name)
-                : undefined;
-            const global =
-              inline === undefined && isGlobalReference(t.defaultValue, ast);
-            const folded = global
-              ? foldLiteralValue(t.defaultValue, ast, new Set(), true)
-              : undefined;
-            const text =
-              global && folded === undefined
-                ? undefined
-                : serializeInitialValue(folded ?? t.defaultValue, constant);
-            if (text !== undefined) entry.defaultValue = text;
-          }
-        }
-        // An ARRAY TYPE's own default (`ARRAY[0..1] OF INT := [11, 12]`)
-        if (t.definition.kind === "ArrayDefinition" && t.defaultValue) {
-          // The list as written: a consumer gives its other elements their default
-          const written = writtenInitializer(t.defaultValue);
-          const constant = (name: string) => libraryConstantText(name, ast, 0);
-          const global = isGlobalReference(written, ast);
-          const folded = global
-            ? foldLiteralValue(written, ast, new Set(), true)
-            : undefined;
-          const effective = folded ?? written;
-          let text: string | undefined;
-          if (!global || folded !== undefined) {
-            // An LTIME leaf of a TIME ARRAY (nested or through an alias) is
-            // converted, as the library's own variables are
-            const elementType =
-              t.definition.kind === "ArrayDefinition"
-                ? t.definition.elementType.name
-                : undefined;
-            if (
-              effective.kind === "ArrayLiteralExpression" &&
-              elementType !== undefined &&
-              isTimeArrayElementType(elementType, ast, dependencies)
-            ) {
-              text = serializeTimeArrayValue(effective, constant, ast);
-            } else {
-              text = serializeInitialValue(effective, constant);
-            }
-          }
-          if (text !== undefined) entry.defaultValue = text;
-        }
-        // An alias TYPE's own default, so a consumer's variables start at it
-        if (t.definition.kind === "TypeReference" && t.defaultValue) {
-          // The list as written: a consumer gives its other elements their default
-          const written = writtenInitializer(t.defaultValue);
-          const constant = (name: string) => libraryConstantText(name, ast, 0);
-          // A global or member path is folded to its literal value: the
-          // library's unqualified name would let a consumer read its own
-          // object of that name instead.
-          const enumText = isGlobalReference(written, ast)
-            ? undefined
-            : enumAliasDefault(t.definition.name, written, ast);
-          const inline =
-            enumText === undefined &&
-            written.kind === "VariableExpression" &&
-            written.fieldAccess.length === 0 &&
-            written.subscripts.length === 0 &&
-            !written.isDereference
-              ? constant(written.name)
-              : undefined;
-          const global =
-            enumText === undefined &&
-            inline === undefined &&
-            isGlobalReference(written, ast);
-          const folded = global
-            ? foldLiteralValue(written, ast, new Set(), true)
-            : undefined;
-          let text: string | undefined;
-          if (global) {
-            text =
-              folded === undefined
-                ? undefined
-                : serializeInitialValue(folded, constant);
-          } else {
-            text =
-              enumText ?? inline ?? serializeInitialValue(written, constant);
-          }
-          const effective = folded ?? written;
-          // An alias of a TIME ARRAY is wrapped at each LTIME leaf, as a
-          // direct ARRAY OF TIME is
-          if (
-            text !== undefined &&
-            effective.kind === "ArrayLiteralExpression" &&
-            isTimeArrayType(t.definition.name, ast, dependencies)
-          ) {
-            text = serializeTimeArrayValue(effective, constant, ast);
-          }
-          // An LTIME default of a TIME alias is converted, as the library's own
-          // variables are
-          if (
-            text !== undefined &&
-            isLtimeDefault(effective, ast) &&
-            aliasElementary(t.definition.name, ast) === "TIME"
-          ) {
-            text = `LTIME_TO_TIME(${text})`;
-          }
-          if (text !== undefined) entry.defaultValue = text;
-        }
-        return tagDocumentation(tagCategory(entry, catByName), docByName);
-      }),
-      // REFERENCE TO ARRAY aliases, lowered to the inline form where used
-      ...(ast.referenceArrayAliases ?? []).flatMap((t) =>
-        t.definition.kind === "TypeReference"
-          ? [
-              tagDocumentation(
-                tagCategory(
-                  {
-                    name: t.name,
-                    kind: "alias" as const,
-                    referenceArray: serializeVarType(t.name, t.definition),
-                  },
-                  catByName,
-                ),
-                docByName,
-              ),
-            ]
-          : [],
-      ),
-    ],
-    // Exported VAR_GLOBAL variables — their storage is emitted as inlineGlobal
-    // chunks; this list lets consumers' analyzers resolve the symbols. Every
-    // importing program merges all libraries' globals into one global scope.
-    // The library's own INTERFACEs, not those of a dependency
-    ...(ownInterfaces(ast).length > 0
-      ? {
-          interfaces: ownInterfaces(ast).map((itf) =>
-            tagDocumentation(
-              tagCategory(
-                withCppName({
-                  name: itf.name,
-                  ...(itf.extends !== undefined && itf.extends.length > 0
-                    ? { extends: [...itf.extends] }
-                    : {}),
-                  methods: itf.methods.map((m) =>
-                    serializeMethod(
-                      m,
-                      methodCppName(itf.name, m.name),
-                      declaredParameterName,
-                    ),
-                  ),
-                  ...(itf.properties.length > 0
-                    ? { properties: itf.properties.map(serializeProperty) }
-                    : {}),
-                }),
-                catByName,
-              ),
-              docByName,
-            ),
-          ),
-        }
+    emittedAst: emitted.ast,
+    renamed,
+    result,
+    chunks,
+    dependencies,
+    sources,
+    ...(options.globalConstants !== undefined
+      ? { globalConstants: options.globalConstants }
       : {}),
-    globals: ast.globalVarBlocks.flatMap((block) =>
-      block.declarations.flatMap((decl) => {
-        const { maxLength, elementMaxLength } = writtenStringLengths(decl.type);
-        const shape = serializeVarType("", decl.type);
-        return decl.names.map((name) => {
-          const value = block.isConstant
-            ? constantValues.get(name.toUpperCase())
-            : undefined;
-          return tagCategory(
-            {
-              name,
-              ...globalManifestCppName(name, globalCppNames),
-              type: decl.type.name,
-              ...((decl.type.referenceKind ?? "none") !== "none"
-                ? { referenceKind: decl.type.referenceKind }
-                : {}),
-              ...(decl.type.referenceChain !== undefined &&
-              decl.type.referenceChain.length > 1
-                ? { referenceChain: [...decl.type.referenceChain] }
-                : {}),
-              ...(maxLength !== undefined ? { maxLength } : {}),
-              ...(shape.arrayDimensions !== undefined &&
-              shape.elementTypeName !== undefined
-                ? {
-                    arrayDimensions: shape.arrayDimensions,
-                    elementTypeName: shape.elementTypeName,
-                    ...(shape.elementReferenceChain !== undefined
-                      ? { elementReferenceChain: shape.elementReferenceChain }
-                      : {}),
-                    ...(elementMaxLength !== undefined
-                      ? { elementMaxLength }
-                      : {}),
-                  }
-                : {}),
-              ...(block.isConstant ? { constant: true } : {}),
-              ...(value !== undefined ? { value } : {}),
-              ...(result.fbInitGlobals?.has(name.toUpperCase()) === true
-                ? { fbInit: true as const }
-                : {}),
-            },
-            catByName,
-          );
-        });
-      }),
-    ),
-    headers: [headerFileName],
-    isBuiltin: false,
-    sourceFiles: sources.map((s) => s.fileName),
-  };
+    nativeFunctionBlocks: nativeEntries.functionBlocks,
+  });
 
   // Guard AFTER both lists are assembled: the ST symbols and the native ones
   // come from separate compiles, so this is the first point where a collision
@@ -2388,29 +2483,209 @@ export interface CompileLibrariesResult {
   /** Compiled archives in manifest order (empty on failure). */
   archives: StlibArchive[];
   errors: LibraryCompileError[];
-  warnings?: LibraryCompileError[];
+  warnings: LibraryCompileError[];
 }
 
 /**
  * Validate a multi-library group manifest and its source coverage, then
- * compile the group. Shared compilation is not implemented yet: a valid
- * request returns a failure and no archives.
+ * compile the group and partition the shared result into one archive per
+ * library in manifest order.
  */
 export function compileLibraries(
   manifest: unknown,
   sources: readonly LibraryGroupSourceFile[],
-  _options: CompileLibrariesOptions = {},
+  options: CompileLibrariesOptions = {},
 ): CompileLibrariesResult {
-  const failure = (errors: LibraryCompileError[]): CompileLibrariesResult => ({
-    success: false,
-    archives: [],
-    errors,
-  });
-  const validation = validateLibraryGroupSources(manifest, sources);
-  if (validation.manifest === undefined || validation.errors.length > 0) {
-    return failure(validation.errors);
+  const dependencies = dedupeStlibArchives(options.dependencies ?? []);
+  const initial = compileLibraryGroup(manifest, sources, options);
+  const initialWarnings = initial.warnings;
+  if (initial.manifest === undefined || !initial.success) {
+    return {
+      success: false,
+      archives: [],
+      errors: initial.errors,
+      warnings: initialWarnings,
+    };
   }
-  return failure([
-    { message: "multi-library compilation is not implemented yet" },
-  ]);
+  const declaredAst = initial.compileResult.ast;
+  if (declaredAst === undefined) {
+    return {
+      success: false,
+      archives: [],
+      errors: initial.errors,
+      warnings: initialWarnings,
+    };
+  }
+  const renamed = runtimeCollidingNames(
+    declaredAst,
+    initial.compileResult.cppCode,
+    dependencies,
+  );
+  const emitted =
+    renamed.size > 0
+      ? compileLibraryGroup(manifest, sources, {
+          ...options,
+          ownCppNames: Object.fromEntries(renamed),
+        })
+      : initial;
+  const emittedWarnings = emitted.warnings;
+  if (!emitted.success || emitted.compileResult.ast === undefined) {
+    return {
+      success: false,
+      archives: [],
+      errors: emitted.errors,
+      warnings: emittedWarnings,
+    };
+  }
+  const group = emitted.manifest ?? initial.manifest;
+  const emittedAst = emitted.compileResult.ast;
+  const emittedResult = emitted.compileResult;
+  const ownership = emitted.ownership;
+  const sourceByKey = new Map(
+    sources.map((source) => [
+      `${source.library.toUpperCase()}\u0000${source.fileName}`,
+      source,
+    ]),
+  );
+  const sourcesByLibrary = new Map<string, LibraryGroupSourceFile[]>();
+  for (const library of group.libraries) {
+    const list: LibraryGroupSourceFile[] = [];
+    for (const fileName of library.files) {
+      const source = sourceByKey.get(
+        `${library.name.toUpperCase()}\u0000${fileName}`,
+      );
+      if (source !== undefined) list.push(source);
+    }
+    sourcesByLibrary.set(library.name, list);
+  }
+  const fbInitByLibrary = new Map<string, Set<string>>();
+  if (emittedResult.fbInitGlobals !== undefined) {
+    for (const declaration of ownership.declarations) {
+      if (declaration.kind !== "global") continue;
+      const upper = declaration.name.toUpperCase();
+      if (!emittedResult.fbInitGlobals.has(upper)) continue;
+      const library = declaration.library;
+      const set = fbInitByLibrary.get(library) ?? new Set<string>();
+      set.add(upper);
+      fbInitByLibrary.set(library, set);
+    }
+  }
+  const groupChunks = buildGroupChunks(
+    emittedResult.headerCode,
+    emittedResult.cppCode,
+    "\n",
+    emittedAst,
+    group.libraries.map((library) => library.name),
+    ownership,
+    dependencies,
+    fbInitByLibrary,
+  );
+  if (groupChunks.errors.length > 0) {
+    return {
+      success: false,
+      archives: [],
+      errors: groupChunks.errors.map(toLibraryError),
+      warnings: emittedWarnings,
+    };
+  }
+  const dialect = resolveDialect(
+    {
+      ...(options.dialect !== undefined ? { dialect: options.dialect } : {}),
+      ...(options.dialectFiles ? { dialectFiles: options.dialectFiles } : {}),
+      ...(options.dialectPath ? { dialectPath: options.dialectPath } : {}),
+      ...(options.features ? { features: options.features } : {}),
+    },
+    options.dialectIO?.readFile,
+    options.dialectIO?.listDir,
+    options.dialectIO?.realPath,
+    options.dialectIO?.foldCase,
+  );
+  const archives: StlibArchive[] = [];
+  const manifestErrors: LibraryCompileError[] = [];
+  for (const library of group.libraries) {
+    const librarySources = sourcesByLibrary.get(library.name) ?? [];
+    const chunks = groupChunks.chunksByLibrary.get(library.name) ?? [];
+    const builtManifest = buildLibraryManifest({
+      identity: {
+        name: library.name,
+        version: library.version,
+        namespace: library.namespace,
+        stNamespace: library.stNamespace,
+      },
+      ast: declaredAst,
+      emittedAst,
+      renamed,
+      result: initial.compileResult,
+      chunks,
+      dependencies,
+      sources: librarySources,
+      ...(options.globalConstants !== undefined
+        ? { globalConstants: options.globalConstants }
+        : {}),
+      scope: { library: library.name, ownership: initial.ownership },
+    });
+    const duplicates = findDuplicateExports(builtManifest);
+    if (duplicates.length > 0) {
+      for (const message of duplicates) {
+        manifestErrors.push({ message, library: library.name });
+      }
+      continue;
+    }
+    const builtWithHeaders = { ...builtManifest, headers: [] as string[] };
+    if (hasFeature(dialect.features, FEATURES.string_default_80)) {
+      builtWithHeaders.stringDefaultLength = defaultStringLength(
+        dialect.features,
+      );
+    }
+    const archive: StlibArchive = {
+      formatVersion: hasAnyInput(builtWithHeaders)
+        ? 3
+        : libraryGlobalCppNames([{ manifest: builtWithHeaders }]).size > 0
+          ? 2
+          : 1,
+      manifest: builtWithHeaders,
+      chunks,
+      dependencies: [],
+    };
+    const persisted = options.noSource
+      ? librarySources.filter(
+          (source) => nativeLanguageFor(source.fileName) !== null,
+        )
+      : librarySources;
+    if (persisted.length > 0) {
+      archive.sources = persisted.map((source) => {
+        const entry: {
+          fileName: string;
+          source: string;
+          category?: string;
+        } = { fileName: source.fileName, source: source.source };
+        if (source.category) entry.category = source.category;
+        return entry;
+      });
+    }
+    if (
+      options.globalConstants &&
+      Object.keys(options.globalConstants).length > 0
+    ) {
+      archive.globalConstants = options.globalConstants;
+    }
+    if (hasFeature(dialect.features, FEATURES.conditional_pragmas)) {
+      archive.pragmaDefines = { ...(options.pragmaDefines ?? {}) };
+    }
+    archives.push(archive);
+  }
+  if (manifestErrors.length > 0 || archives.length !== group.libraries.length) {
+    return {
+      success: false,
+      archives: [],
+      errors: manifestErrors,
+      warnings: emittedWarnings,
+    };
+  }
+  return {
+    success: true,
+    archives,
+    errors: [],
+    warnings: emittedWarnings,
+  };
 }

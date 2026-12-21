@@ -2,7 +2,8 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * `--compile-libs <manifest.json>`: manifest validation, source resolution,
- * flag conflicts and the Phase 1 not-implemented result.
+ * flag conflicts and successful compilation reporting the output directory
+ * (archive file writing is deferred to Phase 5).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "child_process";
@@ -153,9 +154,9 @@ describe("--compile-libs", () => {
   it("defaults the output directory to cwd when -o is omitted", () => {
     const manifest = validGroup("default-output");
     const r = run(["--compile-libs", manifest], dir);
-    expect(r.status).toBe(1);
+    expect(r.status, r.err).toBe(0);
     const out = `${r.out}${r.err}`;
-    expect(out).toContain("multi-library compilation is not implemented yet");
+    expect(out).toContain(`Output directory: ${dir}`);
     expect(readdirSync(dir).filter((name) => name.endsWith(".stlib"))).toEqual(
       [],
     );
@@ -201,9 +202,9 @@ describe("--compile-libs", () => {
     const r = run(["--compile-libs", manifest]);
     expect(r.status).toBe(1);
     const out = `${r.out}${r.err}`;
+    expect(out).toContain("Error: Cannot read source file");
     expect(out).toContain("src/missing.st");
     expect(out).toContain("LibA");
-    expect(out).not.toContain("not implemented yet");
   });
 
   it("reports an unreadable source file", () => {
@@ -216,12 +217,12 @@ describe("--compile-libs", () => {
     const r = run(["--compile-libs", manifest]);
     expect(r.status).toBe(1);
     const out = `${r.out}${r.err}`;
+    expect(out).toContain("Error: Cannot read source file");
     expect(out).toContain("blocked.st");
     expect(out).toContain("LibA");
-    expect(out).not.toContain("not implemented yet");
   });
 
-  it("resolves relative files from the manifest folder and reaches the stub", () => {
+  it("resolves relative files from the manifest folder and succeeds", () => {
     const root = join(dir, "valid");
     const manifestDir = join(root, "manifests");
     mkdirSync(join(manifestDir, "src"), { recursive: true });
@@ -257,10 +258,10 @@ describe("--compile-libs", () => {
 
     const outDir = join(root, "out");
     const r = run(["--compile-libs", manifest, "-o", outDir], dir);
-    expect(r.status).toBe(1);
+    expect(r.status, r.err).toBe(0);
     const out = `${r.out}${r.err}`;
-    expect(out).toContain("Library compilation failed");
-    expect(out).toContain("multi-library compilation is not implemented yet");
+    expect(out).toContain(`Output directory: ${outDir}`);
+    expect(out).not.toContain("Library compilation failed");
     const written = existsSync(outDir) ? readdirSync(outDir) : [];
     expect(written).toEqual([]);
   });
@@ -296,10 +297,10 @@ describe("--compile-libs", () => {
       ],
       dir,
     );
-    expect(r.status).toBe(1);
+    expect(r.status, r.err).toBe(0);
     const out = `${r.out}${r.err}`;
     expect(out).not.toContain("cannot be combined");
-    expect(out).toContain("multi-library compilation is not implemented yet");
+    expect(out).toContain("Output directory:");
   });
 
   it("--help documents --compile-libs", () => {

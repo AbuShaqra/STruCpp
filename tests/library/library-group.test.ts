@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * Multi-library group manifest parsing/validation and the compileLibraries
- * Phase 1 stub.
+ * Multi-library group manifest parsing/validation and compileLibraries
+ * archive partitioning.
  */
 import { describe, it, expect } from "vitest";
 import {
@@ -221,18 +221,20 @@ describe("compileLibraries", () => {
     expect(result.errors[0]?.message).toMatch(/libraries/);
   });
 
-  it("returns the not-implemented failure for a valid group", () => {
+  it("compiles a valid group into one archive per library", () => {
     const result = compileLibraries(manifest, [
       {
         library: "LibA",
         fileName: "src/a.st",
-        source: "FUNCTION F : INT\nEND_FUNCTION\n",
+        source: "FUNCTION F : INT\nF := 1;\nEND_FUNCTION\n",
       },
     ]);
-    expect(result.success).toBe(false);
-    expect(result.archives).toEqual([]);
-    expect(result.errors.map((e) => e.message)).toEqual([
-      "multi-library compilation is not implemented yet",
+    expect(result.errors).toEqual([]);
+    expect(result.success).toBe(true);
+    expect(result.archives).toHaveLength(1);
+    expect(result.archives[0]?.manifest.name).toBe("LibA");
+    expect(result.archives[0]?.manifest.functions.map((f) => f.name)).toEqual([
+      "F",
     ]);
   });
 

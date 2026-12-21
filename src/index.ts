@@ -2860,6 +2860,7 @@ function refreshGroupOwnershipAfterCodegen(
   ast: CompilationUnit,
   headerCode: string,
   cppCode: string,
+  fbInitGlobalsLibraries?: readonly string[],
 ): { ownership?: LibraryOwnershipIndex; errors: CompileError[] } {
   const metadata = pipeline.mergedOptions.libraryGroup;
   if (metadata === undefined) return { errors: [] };
@@ -2873,6 +2874,12 @@ function refreshGroupOwnershipAfterCodegen(
     headerCode,
     cppCode,
     "\n",
+    {
+      ast,
+      ...(fbInitGlobalsLibraries !== undefined
+        ? { fbInitGlobalsLibraries }
+        : {}),
+    },
   );
   errors.push(...chunkResult.errors);
   const ownership = new LibraryOwnershipIndex(
@@ -2992,6 +2999,7 @@ export function compile(
     pipeline.ast,
     codeResult.headerCode,
     codeResult.cppCode,
+    codeResult.libraryGlobalsFbInitLibraries,
   );
   if (refreshedOwnership.ownership !== undefined) {
     pipeline.libraryOwnership = refreshedOwnership.ownership;
@@ -3220,6 +3228,14 @@ function generateCode(
     ...(pipeline.fbInit ? { fbInit: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }
+      : {}),
+    ...(pipeline.mergedOptions.libraryGroup !== undefined
+      ? {
+          libraryGroupLibraries:
+            pipeline.mergedOptions.libraryGroup.libraries.map(
+              (library) => library.name,
+            ),
+        }
       : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
     // A declaration emitted under another C++ name faults under its own
