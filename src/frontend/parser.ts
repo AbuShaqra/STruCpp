@@ -334,7 +334,7 @@ export class STParser extends CstParser {
     "interfaceMethodDeclaration",
     () => {
       this.CONSUME(tokens.METHOD);
-      this.CONSUME(tokens.Identifier);
+      this.SUBRULE(this.identifierOrKeyword);
       // Optional return type; an inline ARRAY result as a FUNCTION's
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
@@ -399,7 +399,7 @@ export class STParser extends CstParser {
         });
       },
     });
-    this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
     // Optional return type; an inline ARRAY result as a FUNCTION's
     this.OPTION3(() => {
       this.CONSUME(tokens.Colon);
@@ -480,7 +480,7 @@ export class STParser extends CstParser {
         this.SUBRULE(this.internalVisibility);
       },
     });
-    this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Colon);
     this.SUBRULE(this.dataType);
     // TwinCAT accepts a trailing semicolon after the property header.

@@ -1,8 +1,7 @@
 # HPR Venice FKT Sensordeckel — Toolkit Error Fix Plan
 
-Status: **plan only** — queued next; implementation starts after the six-phase multi-library
-compilation work (Phase 6 implementation complete on `feature/multi-library-compile-phase-6`)
-merges into `development`.
+Status: **in progress** — multi-library compilation (all six phases) is complete on `development`.
+Phase B1 (contextual keyword method names) is implemented; the rest of the plan is pending.
 
 ## Source material and reproduction
 

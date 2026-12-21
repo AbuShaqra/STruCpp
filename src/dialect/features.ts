@@ -225,9 +225,9 @@ export const FEATURES = Object.freeze(
       constructs: ["AND_THEN", "OR_ELSE"],
     },
     contextual_keyword_names: {
-      docs: "`Task`, `Ref`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names",
+      docs: "`Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names",
       summary:
-        "Task, Ref, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
+        "Task, Ref, ON, OVERRIDE, AND_THEN and OR_ELSE used as ordinary names",
       constructs: ["Keyword used as a name"],
     },
     statement_labels: {
