@@ -242,24 +242,38 @@ export class CallReadTracer {
   }
 
   /** What creating the global `decl`, named `self`, reads through code. */
-  globalReads(decl: VarDeclaration, self: string): CallReads {
-    const start = `g:${self}`;
+  globalReads(
+    decl: VarDeclaration,
+    self: string,
+    /** `creation` leaves out the FB_init arguments; `arguments` only walks them. */
+    part: "all" | "creation" | "arguments" = "all",
+  ): CallReads {
+    const start = `g:${part}:${self}`;
     this.builders.set(start, () => {
       const unit = this.newUnit();
+      const creation = part !== "arguments";
+      const args = part !== "creation";
       const ctx = this.withStores({ blocks: [], writes: new Set() }, [
-        ...(decl.initialValue ? [decl.initialValue] : []),
-        ...(decl.fbInitArguments ?? []).map((a) => a.value),
+        ...(creation && decl.initialValue ? [decl.initialValue] : []),
+        ...(args ? (decl.fbInitArguments ?? []).map((a) => a.value) : []),
       ]);
       // An interface bound to an instance (`itf : I := inst`) reads nothing
       if (
+        creation &&
         decl.initialValue &&
         !this.bindsInterface(this.tyOf(decl.type), decl.initialValue)
       ) {
         this.walk(decl.initialValue, ctx, unit);
       }
-      for (const a of decl.fbInitArguments ?? []) this.walk(a.value, ctx, unit);
-      for (const key of this.typeUnits(this.tyOf(decl.type))) {
-        unit.runs.add(key);
+      if (args) {
+        for (const a of decl.fbInitArguments ?? []) {
+          this.walk(a.value, ctx, unit);
+        }
+      }
+      if (creation) {
+        for (const key of this.typeUnits(this.tyOf(decl.type))) {
+          unit.runs.add(key);
+        }
       }
       return unit;
     });

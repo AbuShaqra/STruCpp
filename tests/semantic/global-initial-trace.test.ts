@@ -465,16 +465,17 @@ GetV := v;
 END_METHOD
 END_FUNCTION_BLOCK
 `;
-  it("refuses reading an instance whose FB_init has work", () => {
+  it("accepts reading an earlier instance whose FB_init has work", () => {
     const r = compile(
       `${FB}VAR_GLOBAL lb : FB_B; lv : INT := lb.GetV(); pb : POINTER TO FB_B := ADR(lb); END_VAR
 PROGRAM Main END_PROGRAM
 `,
       { features: ["+fb_init"] },
     );
-    expect(located(r)).toEqual([
-      "11:35 The initial value of global 'lv' reads 'lb' before its FB_init runs (right after the globals created with it); assign 'lv' in a program instead",
-    ]);
+    expect(located(r)).toEqual([]);
+    const init = r.headerCode.indexOf("__fb_init_segment2");
+    expect(init).toBeGreaterThan(0);
+    expect(r.headerCode.indexOf("inline IEC_INT LV =")).toBeGreaterThan(init);
   });
 
   it("accepts it without the feature (FB_init is then a plain method)", () => {
@@ -609,7 +610,7 @@ METHOD Get : INT
 Get := n;
 END_METHOD
 END_FUNCTION_BLOCK
-VAR_GLOBAL inst : FBK; g : INT := inst.Get(); END_VAR
+VAR_GLOBAL g : INT := inst.Get(); inst : FBK; END_VAR
 PROGRAM Main
 VAR_EXTERNAL g : INT; END_VAR
 VAR O1 : INT; END_VAR
@@ -620,7 +621,7 @@ END_PROGRAM
         ),
       ),
     ).toEqual([
-      "13:35 The initial value of global 'g' reads 'inst' before its FB_init runs (right after the globals created with it); assign 'g' in a program instead",
+      "13:23 The initial value of global 'g' reads 'inst' before its FB_init runs (right after the globals created with it); assign 'g' in a program instead",
     ]);
   });
 
@@ -790,7 +791,7 @@ METHOD Get : INT
 Get := n;
 END_METHOD
 END_FUNCTION_BLOCK
-VAR_GLOBAL inst : FBK; g : INT := inst.Get(); gx : INT; END_VAR
+VAR_GLOBAL g : INT := inst.Get(); inst : FBK; gx : INT; END_VAR
 PROGRAM Main END_PROGRAM
 `;
     for (const decl of [

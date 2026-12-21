@@ -101,8 +101,8 @@ ${fbInit}
 END_METHOD
 END_FUNCTION_BLOCK
 VAR_GLOBAL
-  ga : FB_A;
   gv : INT := ga.m;
+  ga : FB_A;
 END_VAR
 PROGRAM Main
 VAR_EXTERNAL gv : INT; END_VAR
@@ -450,8 +450,8 @@ END_PROGRAM
 describe("review follow-ups", () => {
   const FBINIT = (fb: string): string => `${fb}
 VAR_GLOBAL
-  ga : FB_A;
   gv : INT := ga.m;
+  ga : FB_A;
 END_VAR
 PROGRAM Main
 VAR_EXTERNAL gv : INT; ga : FB_A; END_VAR

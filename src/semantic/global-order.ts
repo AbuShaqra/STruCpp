@@ -47,6 +47,8 @@ export interface GlobalItem {
 export interface GlobalOrder {
   /** Every global, each after the globals its initial value names. */
   order: GlobalItem[];
+  /** Declaration position of each global, for earlier/later FB_init checks (upper-case keys). */
+  declarationIndex: Map<string, number>;
   /** The globals named by each global's initial value (upper-case keys). */
   dependencies: Map<string, string[]>;
   /** Each dependency cycle, as the upper-case names along it (first not repeated). */
@@ -68,6 +70,14 @@ export interface GlobalOrder {
    * `dependencies`.
    */
   reads: Map<string, string[]>;
+  /** What creating each global reads (upper-case), without its FB_init arguments. */
+  creationReads: Map<string, string[]>;
+  /** What each global's FB_init arguments read (upper-case), without address operands. */
+  initArgumentReads: Map<string, string[]>;
+  /** The globals each global's FB_init arguments name, address operands included (upper-case). */
+  initArgumentGlobals: Map<string, string[]>;
+  /** The globals each global's FB_init work reads (upper-case), through the code it calls. */
+  fbInitReads: Map<string, string[]>;
   /**
    * Globals (upper-case) created after the PROGRAM instances: their creation
    * uses one, directly or through the globals it needs, or their FB_init
@@ -158,6 +168,25 @@ function lateUsers(
     }
   }
   return late;
+}
+
+/** The globals `decl`'s FB_init arguments name, address operands included, by upper-case name. */
+function initArgumentNames(
+  decl: VarDeclaration,
+  owner: ReadonlyMap<string, string>,
+  enumMembers: ReadonlyMap<string, ReadonlySet<string>>,
+): string[] {
+  const names: string[] = [];
+  for (const arg of decl.fbInitArguments ?? []) {
+    walkAST(arg.value, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const v = node as VariableExpression;
+      if (isEnumLiteralReference(v, enumMembers)) return;
+      const g = owner.get(v.name.toUpperCase());
+      if (g !== undefined && !names.includes(g)) names.push(g);
+    });
+  }
+  return names;
 }
 
 /** The file-level globals, each after the globals its initial value names. */
@@ -293,8 +322,16 @@ export function orderGlobalBlocks(
     (pous === undefined
       ? new Map<string, Set<string>>()
       : enumMemberSets(pous));
+  const declarationIndex = new Map<string, number>();
+  items.forEach((item, index) => {
+    const upper = item.name.toUpperCase();
+    if (!declarationIndex.has(upper)) declarationIndex.set(upper, index);
+  });
   const dependencies = new Map<string, string[]>();
   const readsOf = new Map<string, string[]>();
+  const creationReads = new Map<string, string[]>();
+  const initArgumentReads = new Map<string, string[]>();
+  const initArgumentGlobals = new Map<string, string[]>();
   const unresolved = new Map<string, { node: ASTNode; reason: string }>();
   const programs = new Set<string>();
   const writesOf = new Map<string, ReadonlySet<string>>();
@@ -311,6 +348,16 @@ export function orderGlobalBlocks(
       // Code reading the global itself while creating it is a cycle
       const reads = tracer.globalReads(item.decl, self);
       readsOf.set(self, [...reads.globals]);
+      creationReads.set(self, [
+        ...tracer.globalReads(item.decl, self, "creation").globals,
+      ]);
+      initArgumentReads.set(self, [
+        ...tracer.globalReads(item.decl, self, "arguments").globals,
+      ]);
+      initArgumentGlobals.set(
+        self,
+        initArgumentNames(item.decl, owner, enumMembers),
+      );
       writesOf.set(self, reads.writes ?? new Set());
       for (const g of reads.globals) {
         if (g.startsWith("PROGRAM ")) programs.add(g);
@@ -450,12 +497,19 @@ export function orderGlobalBlocks(
   for (const item of items) visit(item.name.toUpperCase());
   return {
     order,
+    declarationIndex,
     dependencies,
     // A cycle through a PROGRAM instance is reported as that instance
     cycles: cycles.filter((c) => !c.some((n) => unplaceable.has(n))),
     duplicates,
     unresolved,
     reads: readsOf,
+    creationReads,
+    initArgumentReads,
+    initArgumentGlobals,
+    fbInitReads: new Map(
+      [...initReadsOf].map(([key, reads]) => [key, [...reads]]),
+    ),
     programUsers: late,
     fbInitStoreReads,
   };

@@ -1647,10 +1647,18 @@ export class CodeGenerator {
     CompilationUnit["functionBlocks"][0]
   >();
 
-  /** A library compile: the upper-case globals whose FB_init it runs (emitLibraryGlobalFbInit). */
+  /** A library compile: the upper-case globals whose FB_init or deferred initializer it runs (emitLibraryGlobalFbInit). */
   private fbInitGlobals = new Set<string>();
-  /** A library compile: the FB_init work of its global instances, in declaration order. */
-  private libraryGlobalFbInitLines = new Map<string, string[]>();
+  /** A library compile: each global's start-up lines (FB_init work and deferred initializer assignment). */
+  private libraryGlobalFbInitLines = new Map<
+    string,
+    Array<{
+      name: string;
+      lines: string[];
+      deferred: boolean;
+      before: string[];
+    }>
+  >();
   /** Libraries whose synthesized global FB_init chunk was emitted. */
   private emittedLibraryGlobalsFbInitLibraries: string[] = [];
 
@@ -4262,6 +4270,11 @@ export class CodeGenerator {
     // then the FB_init of those of them that are instances
     this.emitGlobalSegment(ast, 3);
     this.emitFbInitSegment(ast, 3);
+    const { maxStage } = this.planGlobals(ast);
+    for (let at = 4; at <= maxStage; at++) {
+      this.emitGlobalSegment(ast, at);
+      this.emitFbInitSegment(ast, at);
+    }
     this.emitLibraryGlobalsFbInit();
 
     // Generate function declarations
@@ -4411,6 +4424,12 @@ export class CodeGenerator {
     order: AllGlobalsOrder["order"];
     configurationOf: AllGlobalsOrder["configurationOf"];
     segment: Map<string, number>;
+    fbInitReads: Map<string, string[]>;
+    creationReads: Map<string, string[]>;
+    initArgumentReads: Map<string, string[]>;
+    initArgumentGlobals: Map<string, string[]>;
+    deferredLibraryGlobals: Set<string>;
+    maxStage: number;
   };
 
   /** Upper-cased names of this compile's own globals, file-level and CONFIGURATION. */
@@ -4462,8 +4481,16 @@ export class CodeGenerator {
           (this.libraryTypeNames.has(upper) && !ownTypes.has(upper))
         );
       });
-    const { order, dependencies, configurationOf, programUsers } =
-      orderAllGlobals(ast, this.fbInitPlan !== undefined);
+    const {
+      order,
+      dependencies,
+      configurationOf,
+      programUsers,
+      fbInitReads,
+      creationReads,
+      initArgumentReads,
+      initArgumentGlobals,
+    } = orderAllGlobals(ast, this.fbInitPlan !== undefined);
     // A global naming a library type, or reading a library global, emitted
     // after segment 0 waits for it (segment 1 follows the library chunks).
     const declaredGlobals = this.programGlobalNames(ast);
@@ -4501,7 +4528,66 @@ export class CodeGenerator {
       if (programUsers.has(upper)) at = 3;
       segment.set(upper, at);
     }
-    this.globalPlan = { ast, order, configurationOf, segment };
+    // An earlier instance's FB_init runs at the end of its stage, so a later
+    // creation reading its state waits for the next stage; an FB_init whose
+    // arguments or body name a global waits for that global to be created.
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const item of order) {
+        const upper = item.name.toUpperCase();
+        let at = segment.get(upper) ?? 0;
+        for (const d of dependencies.get(upper) ?? []) {
+          at = Math.max(
+            at,
+            d.startsWith("PROGRAM ") ? 3 : (segment.get(d) ?? 0),
+          );
+        }
+        for (const ref of [
+          ...(initArgumentGlobals.get(upper) ?? []),
+          ...(fbInitReads.get(upper) ?? []),
+        ]) {
+          const known = segment.get(ref.toUpperCase());
+          if (known !== undefined) at = Math.max(at, known);
+        }
+        for (const before of item.decl.fbInitBeforeGlobals ?? []) {
+          const known = segment.get(before.toUpperCase());
+          if (known !== undefined) at = Math.max(at, known + 1);
+        }
+        if (at !== segment.get(upper)) {
+          segment.set(upper, at);
+          changed = true;
+        }
+      }
+    }
+    const deferredLibraryGlobals = new Set<string>();
+    for (let changed = true; changed; ) {
+      changed = false;
+      for (const item of order) {
+        const upper = item.name.toUpperCase();
+        if (deferredLibraryGlobals.has(upper)) continue;
+        const direct = (item.decl.fbInitBeforeGlobals?.length ?? 0) > 0;
+        const readsDeferred = (creationReads.get(upper) ?? []).some((read) =>
+          deferredLibraryGlobals.has(read.toUpperCase()),
+        );
+        if (direct || readsDeferred) {
+          deferredLibraryGlobals.add(upper);
+          changed = true;
+        }
+      }
+    }
+    const maxStage = Math.max(3, ...segment.values());
+    this.globalPlan = {
+      ast,
+      order,
+      configurationOf,
+      segment,
+      fbInitReads,
+      creationReads,
+      initArgumentReads,
+      initArgumentGlobals,
+      deferredLibraryGlobals,
+      maxStage,
+    };
     return this.globalPlan;
   }
 
@@ -4580,6 +4666,87 @@ export class CodeGenerator {
     if (listed || configured) this.emitHeader("");
   }
 
+  /** The C++ initial-value expression of a global declaration. */
+  private globalInitializerExpression(
+    decl: VarDeclaration,
+    cppType: string,
+  ): string {
+    if (decl.initialValue === undefined) return "";
+    // A global REFERENCE TO read in the value: its target, checked. A
+    // never-bound one in a value taking an address or a size keeps the
+    // reference, as before (ADR(r) of it is its own storage)
+    const savedRefKinds = this.currentScopeVarRefKinds;
+    const savedTypeRefs = this.currentScopeVarTypeRefs;
+    this.currentScopeVarRefKinds = new Map();
+    this.currentScopeVarTypeRefs = new Map();
+    let addresses = false;
+    walkAST(decl.initialValue, (node) => {
+      if (node.kind === "RefExpression") addresses = true;
+      if (
+        node.kind === "FunctionCallExpression" &&
+        /^(ADR|REF|SIZEOF|XSIZEOF|__ISVALIDREF|ISVALIDREF)$/i.test(
+          (node as FunctionCallExpression).functionName,
+        )
+      ) {
+        addresses = true;
+      }
+    });
+    for (const b of this.ast?.globalVarBlocks ?? []) {
+      for (const d of b.declarations) {
+        if (d.type.referenceKind !== "reference_to") continue;
+        if (addresses && d.initialValue === undefined) continue;
+        for (const n of d.names) {
+          if (this.enumMemberToType.has(n.toUpperCase())) continue;
+          this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");
+          this.currentScopeVarTypeRefs.set(n.toUpperCase(), d.type);
+        }
+      }
+    }
+    try {
+      return this.generateInitializer(
+        decl.initialValue,
+        cppType,
+        decl.type.name,
+        decl.type,
+      );
+    } finally {
+      this.currentScopeVarRefKinds = savedRefKinds;
+      this.currentScopeVarTypeRefs = savedTypeRefs;
+    }
+  }
+
+  /** Record a library global's deferred initial-value assignment in its global start-up function. */
+  private recordLibraryDeferredInit(
+    name: string,
+    line: string,
+    library: string | undefined,
+  ): void {
+    if (
+      !this.fbInitPlan ||
+      this.options.emitChunkMarkers !== true ||
+      library === undefined
+    ) {
+      return;
+    }
+    const list = this.libraryGlobalFbInitLines.get(library) ?? [];
+    const upper = name.toUpperCase();
+    let event = list.find((e) => e.name === upper);
+    if (event === undefined) {
+      event = { name: upper, lines: [], deferred: false, before: [] };
+      list.push(event);
+    }
+    event.lines.push(line);
+    event.deferred = true;
+    const decl = this.ast?.globalVarBlocks
+      .flatMap((b) => b.declarations)
+      .find((d) => d.names.some((n) => n.toUpperCase() === upper));
+    event.before = (decl?.fbInitBeforeGlobals ?? []).map((n) =>
+      n.toUpperCase(),
+    );
+    this.libraryGlobalFbInitLines.set(library, list);
+    this.fbInitGlobals.add(upper);
+  }
+
   /** One file-level global, as an `inline` header object. */
   private emitListGlobal({ block, decl, name }: GlobalItem): void {
     const constQualifier = block.isConstant ? "const " : "";
@@ -4588,54 +4755,49 @@ export class CodeGenerator {
     // their address into PROGMEM, which needs a constant.
     this.emitHeaderChunkMarker("begin", "inlineGlobal", name);
     const cppName = globalCppName(name);
-    if (decl.initialValue) {
-      // A global REFERENCE TO read in the value: its target, checked. A
-      // never-bound one in a value taking an address or a size keeps the
-      // reference, as before (ADR(r) of it is its own storage)
-      const savedRefKinds = this.currentScopeVarRefKinds;
-      const savedTypeRefs = this.currentScopeVarTypeRefs;
-      this.currentScopeVarRefKinds = new Map();
-      this.currentScopeVarTypeRefs = new Map();
-      let addresses = false;
-      walkAST(decl.initialValue, (node) => {
-        if (node.kind === "RefExpression") addresses = true;
-        if (
-          node.kind === "FunctionCallExpression" &&
-          /^(ADR|REF|SIZEOF|XSIZEOF|__ISVALIDREF|ISVALIDREF)$/i.test(
-            (node as FunctionCallExpression).functionName,
-          )
-        ) {
-          addresses = true;
-        }
+    const library =
+      decl.libraryOwner ?? block.libraryOwner ?? this.options.libraryName;
+    // In a library, a value that reads an earlier instance's state (directly
+    // or through another deferred global) is assigned by the library's
+    // start-up function after that FB_init.
+    const libraryDeferred =
+      this.options.emitChunkMarkers === true &&
+      this.fbInitPlan !== undefined &&
+      this.globalPlan?.deferredLibraryGlobals.has(name.toUpperCase()) === true;
+    if (
+      block.isConstant === true &&
+      libraryDeferred &&
+      decl.names[0] === name
+    ) {
+      const span = decl.sourceSpan;
+      this.codegenErrors.push({
+        message: `The CONSTANT global '${name}' reads an earlier FB instance's state, which a library's start-up function initializes only after its globals are created; remove CONSTANT or assign it in a program`,
+        line: span.startLine,
+        column: span.startCol,
+        ...(span.file !== undefined && span.file !== ""
+          ? { file: span.file }
+          : {}),
       });
-      for (const b of this.ast?.globalVarBlocks ?? []) {
-        for (const d of b.declarations) {
-          if (d.type.referenceKind !== "reference_to") continue;
-          if (addresses && d.initialValue === undefined) continue;
-          for (const n of d.names) {
-            if (this.enumMemberToType.has(n.toUpperCase())) continue;
-            this.currentScopeVarRefKinds.set(n.toUpperCase(), "reference_to");
-            this.currentScopeVarTypeRefs.set(n.toUpperCase(), d.type);
-          }
-        }
-      }
-      let initExpr: string;
-      try {
-        initExpr = this.generateInitializer(
-          decl.initialValue,
-          cppType,
-          decl.type.name,
-          decl.type,
-        );
-      } finally {
-        this.currentScopeVarRefKinds = savedRefKinds;
-        this.currentScopeVarTypeRefs = savedTypeRefs;
-      }
+    }
+    const deferred = libraryDeferred && block.isConstant !== true;
+    if (decl.initialValue && !deferred) {
+      const initExpr = this.globalInitializerExpression(decl, cppType);
       this.emitHeader(
         `${constQualifier}inline ${cppType} ${cppName} = ${initExpr};`,
       );
     } else {
       this.emitHeader(`${constQualifier}inline ${cppType} ${cppName}{};`);
+      if (deferred) {
+        const initExpr =
+          decl.initialValue !== undefined
+            ? this.globalInitializerExpression(decl, cppType)
+            : `${cppType}{}`;
+        this.recordLibraryDeferredInit(
+          name,
+          `${cppName} = ${initExpr};`,
+          library,
+        );
+      }
     }
     // List-qualified names of this global (named_global_lists), as references.
     for (const a of decl.listAliases ?? []) {
@@ -4644,12 +4806,7 @@ export class CodeGenerator {
         `${constQualifier}inline ${cppType}& ${a.alias} = ${cppName};`,
       );
     }
-    this.emitLibraryGlobalFbInit(
-      decl,
-      name,
-      cppName,
-      decl.libraryOwner ?? block.libraryOwner ?? this.options.libraryName,
-    );
+    this.emitLibraryGlobalFbInit(decl, name, cppName, library);
     this.emitHeaderChunkMarker("end", "inlineGlobal", name);
   }
 
@@ -7127,8 +7284,8 @@ export class CodeGenerator {
 
   /**
    * Header: the start-up work (FB_init) of the global instances created in
-   * segment `at` (see planGlobals), in declaration order, run once right
-   * after them: each runs once the instance exists, before any later global.
+   * stage `at` (see planGlobals), in declaration order, run once right after
+   * them so a later stage's globals see their initialized state.
    */
   private emitFbInitSegment(ast: CompilationUnit, at: number): void {
     // A library's globals: its own function (emitLibraryGlobalsFbInit), which the program runs
@@ -7169,35 +7326,94 @@ export class CodeGenerator {
     if (library === undefined) return;
     const lines = this.fbInitInstanceLines(decl, cppName);
     if (lines.length === 0) return;
-    this.fbInitGlobals.add(name.toUpperCase());
+    const upper = name.toUpperCase();
+    this.fbInitGlobals.add(upper);
     const list = this.libraryGlobalFbInitLines.get(library) ?? [];
-    list.push(...lines);
+    let event = list.find((e) => e.name === upper);
+    if (event === undefined) {
+      event = { name: upper, lines: [], deferred: false, before: [] };
+      list.push(event);
+    }
+    event.lines.push(...lines);
     this.libraryGlobalFbInitLines.set(library, list);
   }
 
   /**
-   * A library compile: the function, in its own chunk, that runs the FB_init
-   * work of the library's global instances in declaration order. A program
-   * calls it from its start-up segment once every global exists, so an init
-   * argument may name a later global.
+   * Order one library's start-up events after the earlier events their
+   * FB_init reads or deferred initializer assignments need; independent
+   * events keep their insertion order.
+   */
+  private libraryGlobalFbInitOrder(
+    events: ReadonlyArray<{
+      name: string;
+      lines: string[];
+      deferred: boolean;
+      before: string[];
+    }>,
+  ): string[] {
+    const at = new Map(events.map((e, i) => [e.name, i] as const));
+    const reads = this.globalPlan?.fbInitReads ?? new Map<string, string[]>();
+    const creation =
+      this.globalPlan?.creationReads ?? new Map<string, string[]>();
+    const argumentReads =
+      this.globalPlan?.initArgumentReads ?? new Map<string, string[]>();
+    const argumentGlobals =
+      this.globalPlan?.initArgumentGlobals ?? new Map<string, string[]>();
+    const deferred = this.globalPlan?.deferredLibraryGlobals ?? new Set();
+    const after: number[][] = events.map(() => []);
+    const add = (dep: string, i: number): void => {
+      const from = at.get(dep.toUpperCase());
+      if (from !== undefined && from !== i) after[i]!.push(from);
+    };
+    events.forEach((event, i) => {
+      if (event.deferred) {
+        for (const before of event.before) add(before, i);
+        for (const read of creation.get(event.name) ?? []) add(read, i);
+      }
+      for (const read of reads.get(event.name) ?? []) add(read, i);
+      for (const read of argumentReads.get(event.name) ?? []) {
+        if (deferred.has(read.toUpperCase())) add(read, i);
+      }
+      for (const read of argumentGlobals.get(event.name) ?? []) {
+        if (deferred.has(read.toUpperCase())) add(read, i);
+      }
+    });
+    const lines: string[] = [];
+    const done = new Set<number>();
+    const visiting = new Set<number>();
+    const visit = (i: number): void => {
+      if (done.has(i) || visiting.has(i)) return;
+      visiting.add(i);
+      for (const dep of after[i] ?? []) visit(dep);
+      visiting.delete(i);
+      done.add(i);
+      lines.push(...events[i]!.lines);
+    };
+    events.forEach((_, i) => visit(i));
+    return lines;
+  }
+
+  /**
+   * A library compile: emit the function chunk that runs the library's global
+   * FB_init work and deferred initializer assignments in event order. A
+   * program calls it from its start-up segment once every global exists.
    */
   private emitLibraryGlobalsFbInit(): void {
     if (this.libraryGlobalFbInitLines.size === 0) return;
+    const emit = (library: string): void => {
+      const events = this.libraryGlobalFbInitLines.get(library);
+      if (events === undefined || events.length === 0) return;
+      const lines = this.libraryGlobalFbInitOrder(events);
+      if (lines.length > 0) this.emitLibraryGlobalsFbInitChunk(library, lines);
+    };
     const group = this.options.libraryGroupLibraries;
     if (group !== undefined && group.length > 0) {
-      for (const library of group) {
-        const lines = this.libraryGlobalFbInitLines.get(library);
-        if (lines !== undefined && lines.length > 0) {
-          this.emitLibraryGlobalsFbInitChunk(library, lines);
-        }
-      }
+      for (const library of group) emit(library);
       return;
     }
     const library = this.options.libraryName;
     if (library === undefined) return;
-    const lines = this.libraryGlobalFbInitLines.get(library);
-    if (lines === undefined || lines.length === 0) return;
-    this.emitLibraryGlobalsFbInitChunk(library, lines);
+    emit(library);
   }
 
   /** One library's global FB_init function chunk. */
