@@ -260,11 +260,12 @@ export const FEATURES = Object.freeze(
       constructs: ["S=", "R="],
     },
     enum_integer_ops: {
-      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic, array indexes and FOR start/end bounds with integers, bit strings or other enumerations",
+      docs: "TwinCAT/CODESYS enumeration semantics: assignments, comparisons, arithmetic and bitwise operations, array indexes and FOR start/end bounds with integers, bit strings or other enumerations; different enumerations compare but are not arithmetically or bitwise combined",
       summary:
-        "enumeration assignments, comparisons, arithmetic, array indexes and FOR bounds with integers, bit strings or another enumeration",
+        "enumeration assignments, comparisons (also between enumerations), arithmetic and bitwise operations with integers or bit strings, array indexes and FOR bounds with integers, bit strings or other enumerations",
       constructs: [
         "Enumeration with integer, bit string or another enumeration",
+        "An enumeration with a bitwise AND, OR or XOR operand",
         "An enumeration as a FOR start or end bound",
       ],
     },

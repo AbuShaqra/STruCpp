@@ -3296,6 +3296,7 @@ export class TypeChecker {
         this.checkCharInitialValue(t.name, t.defaultValue);
         if (t.definition.arrayDimensions === undefined) {
           this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
+          this.checkEnumElementAssignment(t.name, t.defaultValue);
         }
       }
       if (t.defaultValue) {
@@ -3396,6 +3397,7 @@ export class TypeChecker {
       if (nested && !this.scalarTypeDefaults.has(value)) {
         this.refuseElementOfOtherKind(type.name, value);
       }
+      if (nested) this.checkEnumElementAssignment(type.name, value);
       // An array or structure initializer's element: fit and real powers
       const elementType = this.resolveNamedType(type.name);
       this.warnConstantOverflow(elementType, value);
@@ -4217,6 +4219,181 @@ export class TypeChecker {
     const type = ELEMENTARY_TYPES[resultType];
     if (type !== undefined) call.resolvedType = type;
     Object.assign(node, call);
+  }
+
+  /**
+   * Whether `value` reads an enumeration value or a variable or constant of
+   * an enumeration type.
+   */
+  private isEnumValueType(type: IECType | undefined): boolean {
+    if (type === undefined) return false;
+    if (type.typeKind === "enum") return true;
+    const name = typeNameUtil(type).toUpperCase();
+    return (
+      this.isEnumerationTypeName(name) ||
+      this.isEnumerationTypeName(this.aliasBase(name)) ||
+      this.symbolTables.lookupType(name)?.resolvedType?.typeKind === "enum"
+    );
+  }
+
+  /**
+   * Whether `value` reads an enumeration value or a variable or constant of
+   * an enumeration type.
+   */
+  private readsEnumValue(value: Expression, scope: Scope): boolean {
+    let found = false;
+    walkAST(value, (node) => {
+      if (found) return false;
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        const fn = this.symbolTables.lookupFunction(call.functionName);
+        const method =
+          fn === undefined && call.functionName.includes(".")
+            ? this.dottedMethodAnywhere(call.functionName, scope)
+            : undefined;
+        const returnType =
+          fn !== undefined
+            ? fn.returnType
+            : method !== undefined
+              ? this.methodReturnType(method)
+              : undefined;
+        if (this.isEnumValueType(returnType)) {
+          found = true;
+          return false;
+        }
+        return true;
+      }
+      if (node.kind === "MethodCallExpression") {
+        const call = node as MethodCallExpression;
+        const owner =
+          call.object.kind === "VariableExpression"
+            ? (this.accessedType(call.object, scope)?.name ??
+              (call.object.name.toUpperCase() === "THIS"
+                ? this.currentFBName
+                : undefined))
+            : undefined;
+        const method =
+          owner === undefined
+            ? undefined
+            : this.findMethodDeclaration(owner, call.methodName);
+        const type =
+          method === undefined ? undefined : this.methodReturnType(method);
+        if (this.isEnumValueType(type)) {
+          found = true;
+          return false;
+        }
+        return true;
+      }
+      if (node.kind !== "VariableExpression") return true;
+      const v = node as VariableExpression;
+      if (v.enumType !== undefined) {
+        found = true;
+        return false;
+      }
+      if (
+        v.fieldAccess.length === 1 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference &&
+        (this.isEnumerationTypeName(v.name.toUpperCase()) ||
+          this.isEnumerationTypeName(this.aliasBase(v.name.toUpperCase())) ||
+          this.symbolTables.lookupType(v.name)?.resolvedType?.typeKind ===
+            "enum")
+      ) {
+        found = true;
+        return false;
+      }
+      if (
+        v.fieldAccess.length === 0 &&
+        v.subscripts.length === 0 &&
+        !v.isDereference &&
+        v.accessChain === undefined
+      ) {
+        const sym = scope.lookup(v.name);
+        if (
+          sym?.kind === "enumValue" ||
+          ((sym?.kind === "variable" || sym?.kind === "constant") &&
+            sym.type?.typeKind === "enum")
+        ) {
+          found = true;
+          return false;
+        }
+      }
+      const symbol = scope.lookup(v.name);
+      const declared =
+        symbol?.kind === "variable"
+          ? (symbol.declaration as VarDeclaration | undefined)?.type
+          : undefined;
+      const access =
+        declared === undefined
+          ? this.accessedType(v, scope)
+          : resolveAccessType(declared, v, this.memberOrPropertyLookup);
+      if (
+        access !== undefined &&
+        (access.referenceKind ?? "none") === "none" &&
+        access.referenceChain === undefined &&
+        access.arrayDimensions === undefined &&
+        this.isEnumValueType(this.resolveNamedType(this.aliasBase(access.name)))
+      ) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    return found;
+  }
+
+  /** A METHOD of source FB `owner` or an EXTENDS base, by name. */
+  private findMethodDeclaration(
+    owner: string,
+    methodName: string,
+  ): MethodDeclaration | undefined {
+    if (!this.ast) return undefined;
+    const target = methodName.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = owner.toUpperCase();
+    while (current !== undefined && !seen.has(current)) {
+      seen.add(current);
+      const fb = this.ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === current,
+      );
+      if (fb === undefined) return undefined;
+      const method = fb.methods.find((m) => m.name.toUpperCase() === target);
+      if (method !== undefined) return method;
+      current = fb.extends?.toUpperCase();
+    }
+    return undefined;
+  }
+
+  /**
+   * An initializer element of an elementary type that reads an enumeration is
+   * checked as the assignment is, with the conversions and feature gates.
+   */
+  private checkEnumElementAssignment(
+    targetName: string,
+    value: Expression,
+  ): void {
+    const targetType =
+      ELEMENTARY_TYPES[
+        canonicalElementaryName(this.subrangeBase(this.aliasBase(targetName)))
+      ];
+    if (targetType === undefined) return;
+    const scope = this.initializerScope ?? this.symbolTables.globalScope;
+    if (!this.readsEnumValue(value, scope)) return;
+    const valueType = this.resolveExprType(value, scope);
+    if (valueType === undefined) return;
+    this.validateAssignment(
+      targetType,
+      valueType,
+      {
+        kind: "VariableExpression",
+        sourceSpan: value.sourceSpan,
+        name: "<element>",
+        fieldAccess: [],
+        subscripts: [],
+        isDereference: false,
+      },
+      value,
+    );
   }
 
   /**
@@ -9529,7 +9706,9 @@ export class TypeChecker {
   private enumBaseElementary(type: IECType): ElementaryType | undefined {
     const base = this.enumBaseName(type);
     if (base === undefined) return undefined;
-    const canonical = canonicalElementaryName(this.elementaryAliasName(base));
+    const canonical = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase(base)),
+    );
     return ELEMENTARY_TYPES[canonical];
   }
 
@@ -9610,8 +9789,9 @@ export class TypeChecker {
   }
 
   /**
-   * TwinCAT/CODESYS: arithmetic on an enum and comparison with an integer are
-   * checked in the enum's base integer type (refused under iec-3/--strict).
+   * TwinCAT/CODESYS: arithmetic and bitwise operations on an enum and
+   * comparison with an integer are checked in the enum's base integer type
+   * (refused under iec-3/--strict).
    */
   private relaxedEnumBinary(
     expr: BinaryExpression,
@@ -9626,8 +9806,9 @@ export class TypeChecker {
     if (!leftEnum && !rightEnum) return undefined;
     const op = expr.operator;
     const arithmetic = ["+", "-", "*", "/", "MOD", "**"].includes(op);
+    const bitwise = ["AND", "OR", "XOR"].includes(op);
     const comparison = COMPARISON_OPS.has(op);
-    if (!arithmetic && !comparison) return undefined;
+    if (!arithmetic && !bitwise && !comparison) return undefined;
     const numeric = (t: IECType): boolean =>
       this.integerOrBitBase(t) !== undefined;
     if (comparison) {
@@ -9664,7 +9845,7 @@ export class TypeChecker {
       : rightType;
     if (rightEnum && right === undefined) return undefined;
     let resultEnum: IECType | undefined;
-    if (arithmetic) {
+    if (arithmetic || bitwise) {
       const enumTypes = [
         ...(leftEnum ? [leftType] : []),
         ...(rightEnum ? [rightType] : []),
@@ -9685,6 +9866,66 @@ export class TypeChecker {
       right: right ?? rightType,
       ...(resultEnum !== undefined ? { resultEnum } : {}),
     };
+  }
+
+  /**
+   * Functional AND, OR, XOR and NOT with enumeration operands under
+   * enum_integer_ops, checked and cast as the infix operators and unary NOT.
+   * Returns the result type, null when refused, undefined when not applicable.
+   */
+  private relaxedEnumBitwiseCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): IECType | null | undefined {
+    if (!["AND", "OR", "XOR", "NOT"].includes(nameUpper)) return undefined;
+    if (this.unboundStdFunctionCalls.has(expr)) return undefined;
+    const args = stripEnEno([...expr.arguments]);
+    if (args.some((a) => a.isOutput)) return undefined;
+    const types = args.map((a) => a.value.resolvedType);
+    if (types.some((t) => t === undefined)) return undefined;
+    const defined = types as IECType[];
+    const enumTypes = defined.filter((t) => t.typeKind === "enum");
+    if (enumTypes.length === 0) return undefined;
+    const first = enumTypes[0]!;
+    if (nameUpper === "NOT" ? args.length !== 1 : args.length < 2) {
+      return null;
+    }
+    if (this.strict || !hasFeature(this.features, FEATURES.enum_integer_ops)) {
+      this.addError(
+        enumOperatorMessage(nameUpper, first),
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return null;
+    }
+    const sameEnum = enumTypes.every(
+      (t) =>
+        typeNameUtil(t).toUpperCase() === typeNameUtil(first).toUpperCase(),
+    );
+    const numericOthers = defined.every(
+      (t) => t.typeKind === "enum" || this.integerOrBitBase(t) !== undefined,
+    );
+    if (!sameEnum || !numericOthers) {
+      this.addError(
+        enumOperatorMessage(nameUpper, first),
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return null;
+    }
+    for (let i = 0; i < args.length; i++) {
+      const type = defined[i]!;
+      if (type.typeKind !== "enum") continue;
+      if (this.castEnumOperand(args[i]!.value, type) === undefined) return null;
+    }
+    const baseName =
+      this.enumBaseElementary(first)?.name ?? this.enumBaseName(first);
+    expr.enumResultCast = typeNameUtil(first).toUpperCase();
+    if (baseName !== undefined) expr.enumResultBase = baseName.toUpperCase();
+    expr.resolvedType = first;
+    return first;
   }
 
   /**
@@ -11399,6 +11640,18 @@ export class TypeChecker {
     this.checkDottedMethodCall(expr, scope);
     this.checkMethodCallArgumentNames(expr, scope);
     this.checkFunctionCallArgumentNames(expr, scope);
+    const bitwiseCallName = expr.functionName.toUpperCase();
+    if (
+      ["AND", "OR", "XOR", "NOT"].includes(bitwiseCallName) &&
+      this.isStandardFunctionCall(expr, scope)
+    ) {
+      const relaxedEnum = this.relaxedEnumBitwiseCall(expr, bitwiseCallName);
+      if (relaxedEnum !== undefined) {
+        if (relaxedEnum === null) return undefined;
+        expr.resolvedType = relaxedEnum;
+        return relaxedEnum;
+      }
+    }
     const inputs =
       this.callInputs(expr, scope) ??
       this.dottedMethodInputs(expr.functionName, scope);

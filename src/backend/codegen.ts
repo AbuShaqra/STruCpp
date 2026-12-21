@@ -18270,8 +18270,11 @@ export class CodeGenerator {
   ): boolean {
     if (!["AND", "OR", "XOR"].includes(name.toUpperCase())) return false;
     const type = expr.resolvedType;
-    const typeName =
-      type?.typeKind === "elementary" ? typeNameUtil(type).toUpperCase() : "";
+    const rawTypeName =
+      type?.typeKind === "elementary"
+        ? typeNameUtil(type).toUpperCase()
+        : (expr.enumResultBase?.toUpperCase() ?? "");
+    const typeName = this.elementaryAliasBase(rawTypeName) ?? rawTypeName;
     if (
       INTEGER_RANGES[typeName] === undefined &&
       !["BYTE", "WORD", "DWORD", "LWORD"].includes(typeName)
