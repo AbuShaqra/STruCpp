@@ -21,7 +21,11 @@ import type { StlibArchive } from "../library/library-manifest.js";
 import type { SymbolTables } from "./symbol-table.js";
 import type { VarDeclaration } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
-import { libraryConstantTable, resolveArrayBounds } from "./array-bounds.js";
+import {
+  libraryConstantTable,
+  libraryEnumValueTable,
+  resolveArrayBounds,
+} from "./array-bounds.js";
 import {
   testCaseContainer,
   testSetupContainer,
@@ -200,6 +204,7 @@ export function resolveTestFileArrayBounds(
           Object.keys(a.globalConstants ?? {}).map((k) => k.toUpperCase()),
         ),
       ),
+      libraryEnumValues: libraryEnumValueTable(libraries),
     },
   );
   testFile.boundsResolved = true;
