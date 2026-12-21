@@ -77,7 +77,7 @@ It runs the same parse and semantic analysis as compile mode, with the same libr
 `-L`), `-D` defines, `--strict` and dialect flags (`--dialect`, `--dialect-file`, `--dialect-path`,
 `--feature`). It accepts several input files. Each diagnostic names its file by the path given on the
 command line. It cannot be combined with `-o`, `--build`, `--test`, `--compile-lib`,
-`--decompile-lib` or `--import-lib`.
+`--compile-libs`, `--decompile-lib` or `--import-lib`.
 
 | Exit code | Meaning                                                                  |
 | --------- | ------------------------------------------------------------------------ |
@@ -161,7 +161,93 @@ strucpp --compile-lib math.st -o libs/ --lib-name math-utils
 strucpp --compile-lib src/mylib/ -o libs/ --lib-name my-lib    # Directory input
 ```
 
-Directories are scanned recursively for `.st` files. Produces a single `<lib-name>.stlib` JSON archive. Library mode uses only explicit `-L` paths (bundled libs are not auto-added to avoid self-referencing).
+Directories are scanned recursively for `.st` files. Produces a single `<lib-name>.stlib` JSON archive. Library compilation (`--compile-lib` and `--compile-libs`) uses only explicit `-L` paths (bundled libs are not auto-added to avoid self-referencing).
+
+### Compile Libraries
+
+Compile a group of libraries together in one invocation, including libraries that reference each other
+cyclically:
+
+```bash
+strucpp --compile-libs libs.json -o libs/
+```
+
+The input is a JSON group manifest, not a `.stlib` archive manifest:
+
+```json
+{
+  "libraries": [
+    {
+      "name": "LibA",
+      "version": "1.2.3",
+      "namespace": "lib_a",
+      "stNamespace": "LibA",
+      "files": ["src/a.st", "src/a_more.st"]
+    },
+    {
+      "name": "LibB",
+      "files": ["src/b.st"]
+    }
+  ]
+}
+```
+
+The manifest shape and validation rules are strict:
+
+- The top level must be an object with a non-empty `libraries` array and no other fields.
+- Each library entry is an object with only `name`, `version`, `namespace`, `stNamespace` and `files`.
+  Unknown fields are rejected.
+- `name` is required, non-empty, and must be unique across the group case-insensitively.
+- `files` is a required non-empty array of non-empty file paths. Each entry must name a file (not a
+  directory), and every file path must be unique across the whole group after folding `/` and `\`
+  separators and `.`/`..` segments.
+- Relative `files` paths are resolved from the directory containing the manifest; absolute paths are
+  used as-is.
+- `version` defaults to `"1.0.0"`.
+- `namespace` (C++ namespace metadata) defaults to the library `name` with every character outside
+  `A-Za-z0-9_` replaced by `_`.
+- `stNamespace` defaults to the library `name`; duplicate `stNamespace` values are rejected
+  case-insensitively across the group.
+- The group manifest has no `dependencies` field. External dependency archives are loaded from
+  explicit `-L` paths, and each produced archive's `dependencies` metadata is derived from actual
+  cross-library references in its chunks (below).
+
+Supported options are `-o`/`--output <dir>` (default: current directory), `-L`/`--lib-path <dir>`
+(repeatable; supplies external `.stlib` archives; an unreadable path warns and is skipped),
+`--no-source`, `--strict`, `-D`/`--define`, `--pragma-define`, and the dialect flags (`--dialect`,
+`--dialect-file`, `--dialect-path`, `--feature`). Bundled libraries are not added automatically;
+`--no-default-libs` is accepted and has no further effect in this mode. Native (C/C++, Python) source
+files are refused in a group compile. `--compile-libs` cannot be combined with `--compile-lib`, `--lib-name`,
+`--lib-version`, `--lib-namespace`, `--lib-st-namespace`, positional input files, `--test`, `--check`,
+`--decompile-lib`, `--import-lib`, `--list-tests`, `--build`, `--builtin`, `--file-define` or
+`--global-list`.
+
+On success it writes one archive per library, in manifest order, as `<out-dir>/<name>.stlib`, creating
+the output directory recursively if needed, and prints `Output directory:`, one
+`Library archive written to <path>` line per archive, and `Library compilation successful!`.
+
+Compilation is all-or-nothing over the group: the archives are written only after the whole group
+compiles successfully. On a compile failure the command exits 1, prints `Library compilation failed:`
+with the diagnostics, creates no output directory, leaves an existing output directory untouched, and
+writes no `.stlib` files. Write failures also exit 1 (`Error: Cannot create output directory:` or
+`Error: Cannot write library archive:`). Manifest read/parse/validation and source read errors exit 1
+with an `Error:` message.
+
+Each produced archive contains only its own library's declarations, manifest entries, chunks,
+`sourceFiles` and `sources` (omitted with `--no-source`), with its own `namespace` and `stNamespace`
+metadata. Cross-library ST references qualify the target library by its `stNamespace` under the feature
+`library_namespaces`; sibling namespaces are resolved during the shared group compile. Diagnostics and
+refusals from a group compile name the owning library and logical file, for example
+`[LibA] src/a.st:4:8: error: Undeclared variable 'missing_name'`. Single-library `--compile-lib`
+output and diagnostics are unchanged and carry no `[library]` prefix.
+
+The `.stlib` archive format and manifest shape are unchanged. Its `dependencies` array is
+actual-reference metadata derived from the chunks' cross-library chunk dependency edges: only
+referenced group members and loaded external `-L` archives are listed, self-edges are omitted, unused
+group members and unused external `-L` archives are omitted, cycles are preserved, entries are
+deduplicated and sorted case-insensitively by name, and versions come from the group manifest entry or
+the loaded external archive manifest. Single-library `--compile-lib` keeps its prior dependency
+behavior and records the archives passed with `-L` in order.
 
 ### Decompile Library
 
@@ -206,11 +292,12 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `-L, --lib-path <dir>`    | Add library search path (repeatable)                                                                                                                                   |
 | `--no-default-libs`       | Do not auto-add bundled `libs/` directory                                                                                                                              |
+| `--compile-libs <manifest.json>` | Compile every library listed in a multi-library group manifest into separate `.stlib` archives in the `-o` directory (default: current directory)                |
 | `--lib-name <name>`       | Library name (required for `--compile-lib` and `--import-lib`)                                                                                                         |
 | `--lib-version <ver>`     | Library version (default: `1.0.0`)                                                                                                                                     |
 | `--lib-namespace <ns>`    | C++ namespace (default: sanitized lib name)                                                                                                                            |
 | `--lib-st-namespace <ns>` | ST namespace that qualifies the library's names with the feature `library_namespaces` (default: the lib name, each character other than a letter, digit or `_` as `_`) |
-| `--no-source`             | Omit ST source from `.stlib` archive                                                                                                                                   |
+| `--no-source`             | Omit ST source from `.stlib` archive (all archives with `--compile-libs`)                                                                                               |
 
 ### Compilation
 
@@ -224,12 +311,12 @@ C++ diagnostic in code after a body points at the generated line, not at the bod
 | `--list-tests`                      | With `--test <file>`: list the TEST cases (name and line) without g++ or execution; `--json` gives the machine-readable form                                                                                                                                                                                                                     |
 | `-D NAME[=VALUE]`                   | Define a conditional-pragma name (`--define`, `-DNAME`; repeatable; the name is case-sensitive in `defined()`, and `{undefine}` in a source cannot remove it); an integer VALUE also defines a global constant (emits `constexpr size_t`). A name that is not an identifier is a usage error. See [DIALECTS.md](DIALECTS.md#conditional-pragmas) |
 | `--pragma-define NAME[=VALUE]`      | Define a conditional-pragma name only (repeatable): whatever VALUE is, no global constant. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                                                                                                                                                                                    |
-| `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                                       |
+| `--file-define <file>=NAME[=VALUE]` | Define a conditional-pragma name for input `<file>` only, on top of the project defines (repeatable; not with `--compile-lib` or `--compile-libs`): seen by `defined()` and `hasvalue()` in that file (over a project define of the same name), not by `project_defined()`. See [DIALECTS.md](DIALECTS.md#conditional-pragmas)                              |
 | `-d, --debug`                       | Enable debug output                                                                                                                                                                                                                                                                                                                              |
 | `--strict`                          | Reject code that strict IEC compilers (matiec) reject; below                                                                                                                                                                                                                                                                                     |
 
 `--strict` applies in every mode that compiles ST (compile, build, `--test`, `--compile-lib`,
-`--import-lib`) and reports each problem at its ST line. It rejects:
+`--compile-libs`, `--import-lib`) and reports each problem at its ST line. It rejects:
 
 - implicit conversions other than those of IEC Ed. 3 Figures 11 and 12 (narrowing, signed to
   unsigned, lossy integer/REAL conversions, BOOL to or from a number, a bit string to or from an
@@ -286,7 +373,7 @@ With no `--dialect` and no `--dialect-file` the compiler runs with the default f
 `fb_input_read` (its behaviour before profiles plus the default vendor syntax). The full
 feature registry is in [DIALECT_FEATURES.md](DIALECT_FEATURES.md). `--dialect iec-3`
 enables no feature; `--dialect iec` is refused with an error naming `iec-3`. The flags apply in every mode that compiles ST (compile, build, `--test`,
-`--compile-lib`, `--import-lib`, `--check`); a bad profile prints one `error:` line and exits 1
+`--compile-lib`, `--compile-libs`, `--import-lib`, `--check`); a bad profile prints one `error:` line and exits 1
 (2 with `--check`). A profile may not take the id `iec-3` unless it is the built-in profile itself, the ids
 `iec` and `default` are reserved, a profile id
 loaded from two different files is an error naming both (one file reached twice is one source), and a broken `--dialect-path` profile that is not selected is only warned about (see
@@ -319,7 +406,7 @@ strucpp main.st -o main.cpp --feature -pointer_to
 
 ## Library Search Order
 
-When compiling (not in `--compile-lib` mode):
+When compiling (not in `--compile-lib` or `--compile-libs` mode):
 
 1. Bundled `libs/` directory next to the `strucpp` binary (auto-discovered, unless `--no-default-libs`)
 2. Paths from `-L` flags, in order specified
@@ -405,8 +492,10 @@ Compilation failed:
 ```
 
 All errors include file, line, column, severity, and message. Compilation aborts on errors but continues on warnings.
-Warnings are printed when compilation fails too, and in `--test` (the sources' and the test files') and
-`--compile-lib` runs.
+Warnings are printed when compilation fails too, and in `--test` (the sources' and the test files'),
+`--compile-lib` and `--compile-libs` runs. Group diagnostics and warnings are prefixed with
+`[<library>] ` before the file and position, for example
+`[LibA] src/a.st:4:8: error: Undeclared variable 'missing_name'`; single-library output is unchanged.
 
 Lexer errors (a character that starts no token) carry the real line and column, and parsing continues
 after them, so the rest of the file is still checked. A file with a lexer error never compiles.
@@ -461,6 +550,9 @@ strucpp program.st -o program.cpp --build
 
 # Compile a library from a directory of ST files
 strucpp --compile-lib src/mylib/ -o libs/ --lib-name my-lib --lib-version 2.0.0
+
+# Compile a mutually recursive group of libraries from a manifest
+strucpp --compile-libs libs.json -o libs/
 
 # Run tests
 strucpp counter.st --test test_counter.st

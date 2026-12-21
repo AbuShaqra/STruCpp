@@ -119,12 +119,15 @@ src/
 
   library/
     library-manifest.ts      StlibArchive and LibraryManifest interfaces
-    library-compiler.ts      Compile ST sources into .stlib archives
+    library-compiler.ts      Compile ST sources into .stlib archives (single and group)
+    library-group.ts         Multi-library group manifest validation and source coverage
+    library-group-compiler.ts Shared multi-library group compile and ownership metadata
+    library-ownership.ts     Per-library declaration/chunk ownership and diagnostic attribution
     library-loader.ts        Load, discover and register library symbols
     library-config.ts        library.json / compileStlib configuration
     library-methods.ts       Library FB method declarations
     library-base.ts          Library base-block lookup
-    library-chunks.ts        C++ chunk handling
+    library-chunks.ts        C++ chunk slicing, group partitioning and chunk deps
     override-library.ts      Library declaration replacement rules
     clash-renames.ts         Per-library clash renaming
     native-sources.ts        Native source embedding
@@ -334,8 +337,51 @@ variable.
 
 `compileStlib()` compiles ST sources into a `.stlib` archive: parse -> codegen -> extract manifest from AST ->
 bundle C++ output + optional sources. Dependencies are flattened (transitive closure) and their C++ preambles
-are stripped to avoid duplication when consumers load them separately. Each function block entry lists its
-methods (`methods`: name, return type, parameters in C++ order with input defaults, visibility), so a consumer
+are stripped to avoid duplication when consumers load them separately. The single-library path is preserved for
+`--compile-lib` and CODESYS import (`importCodesysLibraryFromBytes()`, with the Node-only file wrapper
+`importCodesysLibraryFromFile()`), and the archive format described below is unchanged.
+
+Multi-library group compilation (`--compile-libs` and the public `compileLibraryGroup` / `compileLibraries` APIs)
+compiles all group members together so mutually recursive libraries and sibling ST namespaces resolve in one
+pass:
+
+1. `src/library/library-group.ts` validates the strict group manifest (top-level `libraries` array; per-library
+   `name`, optional `version`/`namespace`/`stNamespace`, required `files`; defaults and duplicate name,
+   `stNamespace` and normalized file-path rejection) and checks that supplied sources cover every manifest file
+   exactly once. Source ownership is explicit (`library` + logical `fileName`), never inferred from paths.
+2. `src/library/library-group-compiler.ts` (`compileLibraryGroup`) flattens every member's logical files into one
+   shared `compile()` call with `CompileOptions.libraryGroup` carrying membership and source ownership, plus
+   dialect/strict/defines/external archives/`emitChunkMarkers`/`cppNamesAsDeclared`. `src/library/library-ownership.ts`
+   tags every top-level declaration (functions, FBs, interfaces, types, globals, programs, configurations, actions,
+   hoisted inline elements/enums/subranges, reference-array aliases, input-default `__DEF_*` functions) and every
+   emitted chunk candidate with its owning library, refuses cross-library duplicate top-level exports before
+   semantic analysis/codegen and attributes group diagnostics with `CompileError.library` /
+   `LibraryCompileError.library`. Ownership is refreshed centrally after codegen and propagated into the compile
+   result; any unowned declaration or emitted chunk is a hard diagnostic. Sibling `stNamespace` resolution uses the
+   parsed member declarations and rejects sibling/external or sibling/sibling namespace collisions, and inline-array
+   hoisting keys by owning library.
+3. Per-library global FB_init chunks (`__FB_INIT_GLOBALS_<LIB>`) and all other chunks are emitted once and
+   partitioned by `buildGroupChunks` in `src/library/library-chunks.ts`: every chunk belongs to exactly one archive,
+   group-member chunk dependency edges resolve to the owning archive name, and case-insensitive emitted chunk key
+   collisions (including `PROGRAM` vs `FUNCTION_BLOCK Program_*` and synthesized vs user globals FB_init) are
+   refused with both libraries named.
+4. `src/library/library-compiler.ts` (`compileLibraries`) recompiles with `ownCppNames` when names collide with
+   the runtime, then builds one manifest per library in manifest order through shared `buildLibraryManifest` (own
+   functions/FBs/interfaces/types/reference-array aliases/globals/docs/categories/`sourceFiles`, `headers: []`,
+   matching `cppName`s, `fbInit` only on its own globals) and one archive per library with its own `sources`
+   (`noSource` honored; native group sources refused), `globalConstants`, `pragmaDefines`, `stringDefaultLength`
+   and `formatVersion`. Each archive's `dependencies` are derived from its chunks' cross-library edges: only
+   actually referenced group members and loaded external archives, cycles kept, unused group members and unused `-L`
+   archives omitted, sorted case-insensitively by name with versions from the group manifest or external archive;
+   an edge naming an unknown library is a hard diagnostic. On any error `compileLibraries` returns no archives.
+5. The CLI `--compile-libs <manifest.json> [-o <dir>]` mode validates the manifest, resolves files relative to the
+   manifest folder, loads external archives only from explicit `-L` paths and writes `<out-dir>/<name>.stlib` for
+   every archive only after the whole group compiles successfully. Group diagnostics are prefixed with
+   `[<library>] `; single-library `--compile-lib` output and diagnostics are unchanged. See [CLI.md](CLI.md).
+
+The single-library and group archive manifests share the same per-entry metadata. Each function block
+entry lists its methods (`methods`: name, return type, parameters in C++ order with input defaults,
+visibility), so a consumer
 binds `inst.M(...)` arguments by name and fills omitted inputs; an archive built before that has no `methods`,
 and its method calls pass their arguments through as written. It also lists the block's properties
 (`properties`: name, type, whether it has GET and SET, and its visibility when not PUBLIC; absent reads as
@@ -370,9 +416,10 @@ them as default lengths, as before.
 
 ### CODESYS Import
 
-`importCodesysLibrary()` converts CODESYS V2.3 (.lib, binary) and V3 (.library, ZIP) files into `.stlib`
-archives. Format detection is automatic. The V2.3 parser extracts POU declarations from the binary format; the
-V3 parser reads object-file records from the ZIP structure.
+`importCodesysLibraryFromBytes()` (with the Node-only file wrapper `importCodesysLibraryFromFile()`)
+converts CODESYS V2.3 (.lib, binary) and V3 (.library, ZIP) files into `.stlib` archives. Format detection
+is automatic. The V2.3 parser extracts POU declarations from the binary format; the V3 parser reads
+object-file records from the ZIP structure.
 
 Integer `VAR_GLOBAL CONSTANT` blocks imported from a CODESYS library are promoted to the archive's
 `globalConstants` map rather than emitted as ST sources. `compile()` registers those values as compile-time
@@ -390,6 +437,7 @@ strucpp input.st -o output.cpp           # Compile ST to C++
 strucpp --check main.st --json           # Parse/analyse only (JSON diagnostics)
 strucpp input.st --build                 # Compile + build interactive REPL binary
 strucpp --compile-lib *.st -o dir        # Compile ST library to .stlib
+strucpp --compile-libs libs.json -o dir  # Compile a group of libraries to .stlib
 strucpp --test test.st source.st         # Run ST test suite against source
 strucpp --decompile-lib lib.stlib -o dir # Extract ST sources from .stlib
 strucpp --import-lib codesys.lib -o dir  # Convert CODESYS library to .stlib
@@ -397,9 +445,9 @@ strucpp --import-lib codesys.lib -o dir  # Convert CODESYS library to .stlib
 
 Key flags include `-L <dir>` (library search path), `-D NAME[=VALUE]` (conditional-pragma define; an integer
 VALUE is also a global constant), `--pragma-define`, `--file-define`, `--no-default-libs`, `--cxx-flags`,
-`--no-source`, `--strict`, `--json`, `--list-tests`, `--build`, `--dialect`, `--dialect-file`,
-`--dialect-path`, `--feature`, `--print-dialect` and `--global-list`. See [CLI.md](CLI.md) for the full
-reference.
+`--no-source`, `--strict`, `--json`, `--list-tests`, `--build`, `--compile-libs`, `--dialect`,
+`--dialect-file`, `--dialect-path`, `--feature`, `--print-dialect` and `--global-list`. See [CLI.md](CLI.md)
+for the full reference.
 
 ## Testing
 

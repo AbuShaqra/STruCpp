@@ -324,6 +324,93 @@ describe("--compile-libs", () => {
     expect(libB.dependencies).toEqual([]);
   });
 
+  it("derives dependency metadata from used -L archives and omits unused ones", () => {
+    const root = join(dir, "external-deps");
+    const extSrcDir = join(root, "ext-src");
+    mkdirSync(extSrcDir, { recursive: true });
+    const extSrc = join(extSrcDir, "ext.st");
+    writeFileSync(extSrc, "FUNCTION EXT_F : INT\nEXT_F := 5;\nEND_FUNCTION\n");
+    const unusedSrc = join(extSrcDir, "unused.st");
+    writeFileSync(
+      unusedSrc,
+      "FUNCTION UNUSED_F : INT\nUNUSED_F := 1;\nEND_FUNCTION\n",
+    );
+    const libDir = join(root, "external-libs");
+    const extBuild = run([
+      "--compile-lib",
+      extSrc,
+      "-o",
+      libDir,
+      "--lib-name",
+      "ExtLib",
+      "--lib-version",
+      "2.4.0",
+      "--lib-namespace",
+      "ExtLib",
+      "--lib-st-namespace",
+      "ExtNS",
+    ]);
+    expect(extBuild.status, extBuild.err).toBe(0);
+    const unusedBuild = run([
+      "--compile-lib",
+      unusedSrc,
+      "-o",
+      libDir,
+      "--lib-name",
+      "UnusedExt",
+      "--lib-version",
+      "9.9.9",
+      "--lib-namespace",
+      "UnusedExt",
+      "--lib-st-namespace",
+      "UnusedNS",
+    ]);
+    expect(unusedBuild.status, unusedBuild.err).toBe(0);
+
+    const manifestDir = join(root, "group");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION A_F : INT\nA_F := ExtNS.EXT_F();\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [{ name: "LibA", files: ["src/a.st"] }],
+    });
+    const outDir = join(root, "out");
+    const r = run(
+      [
+        "--compile-libs",
+        manifest,
+        "-o",
+        outDir,
+        "-L",
+        libDir,
+        "--feature",
+        "+library_namespaces",
+      ],
+      dir,
+    );
+    expect(r.status, r.err).toBe(0);
+    const archive = JSON.parse(
+      readFileSync(join(outDir, "LibA.stlib"), "utf-8"),
+    ) as {
+      dependencies: Array<{ name: string; version: string }>;
+      chunks: Array<{
+        name: string;
+        deps: Array<{ library: string; name: string }>;
+      }>;
+    };
+    expect(archive.dependencies).toEqual([
+      { name: "ExtLib", version: "2.4.0" },
+    ]);
+    expect(archive.dependencies.some((d) => d.name === "UnusedExt")).toBe(
+      false,
+    );
+    const chunk = archive.chunks.find((c) => c.name === "A_F");
+    expect(chunk?.deps).toContainEqual({ library: "ExtLib", name: "EXT_F" });
+  });
+
   it("accepts the allowed options and absolute source paths", () => {
     const manifestDir = join(dir, "allowed");
     mkdirSync(manifestDir, { recursive: true });
@@ -416,6 +503,37 @@ END_FUNCTION
     expect(r.err.match(/: error:/g) ?? []).toHaveLength(1);
     expect(r.err.toLowerCase()).not.toContain("cycle");
     expect(r.err).not.toContain("depends on unknown library");
+    expect(existsSync(outDir)).toBe(false);
+    expect(
+      readdirSync(manifestDir).filter((name) => name.endsWith(".stlib")),
+    ).toEqual([]);
+  });
+
+  it("writes nothing when a later library in the group fails", () => {
+    const manifestDir = join(dir, "later-failure");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION F_A : INT\nF_A := 1;\nEND_FUNCTION\n",
+    );
+    writeFileSync(
+      join(manifestDir, "src", "b.st"),
+      "FUNCTION F_B : INT\nF_B := missing_name;\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [
+        { name: "LibA", files: ["src/a.st"] },
+        { name: "LibB", files: ["src/b.st"] },
+      ],
+    });
+    const outDir = join(manifestDir, "out");
+    const r = run(["--compile-libs", manifest, "-o", outDir]);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain(
+      "[LibB] src/b.st:2:8: error: Undeclared variable 'missing_name'",
+    );
+    expect(r.err).not.toContain("Library archive written");
     expect(existsSync(outDir)).toBe(false);
     expect(
       readdirSync(manifestDir).filter((name) => name.endsWith(".stlib")),
@@ -542,5 +660,32 @@ END_FUNCTION
     ) as { manifest: { name: string; version: string } };
     expect(archive.manifest.name).toBe("math-lib");
     expect(archive.manifest.version).toBe("1.0.0");
+  });
+
+  it("keeps single-library --compile-lib diagnostics unprefixed", () => {
+    const libDir = join(dir, "single-diagnostics");
+    mkdirSync(libDir, { recursive: true });
+    const source = join(libDir, "bad.st");
+    writeFileSync(
+      source,
+      "FUNCTION Bad : INT\nBad := missing_name;\nEND_FUNCTION\n",
+    );
+    const outDir = join(libDir, "out");
+    const r = run([
+      "--compile-lib",
+      source,
+      "-o",
+      outDir,
+      "--lib-name",
+      "bad-lib",
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain("Library compilation failed");
+    expect(r.err).toContain(
+      "bad.st:2:8: error: Undeclared variable 'missing_name'",
+    );
+    expect(r.err).not.toContain("[bad-lib]");
+    expect(r.out).not.toContain("Library archive written");
+    expect(existsSync(join(outDir, "bad-lib.stlib"))).toBe(false);
   });
 });
