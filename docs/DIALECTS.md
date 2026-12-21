@@ -137,7 +137,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `empty_init_parens`         | empty init parentheses on an FB instance, `fb : FB_A()` (default set)                                                                                                                                        |
 | `empty_array_literals`      | an empty array literal `[]`, assigned to an ARRAY (default set)                                                                                                                                              |
 | `short_circuit_boolean_ops` | the short-circuit BOOL operators `AND_THEN` and `OR_ELSE` (default set)                                                                                                                                      |
-| `contextual_keyword_names`  | `Task`, `Ref`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                                     |
+| `contextual_keyword_names`  | `Task`, `Ref`, `ON`, `OVERRIDE`, `AND_THEN` and `OR_ELSE` used as ordinary names (default set)                                                                                                               |
 | `statement_labels`          | a statement label, `label : statement`, ignored in code generation (default set)                                                                                                                             |
 | `permissive_for`            | the `FOR i := a TO endVar := endValue DO` form, which assigns `endVar` before the loop (default set)                                                                                                         |
 | `property_header_semicolon` | `PROPERTY P : T;` (a trailing `;` after the property header) (default set)                                                                                                                                   |
@@ -454,7 +454,7 @@ When a feature is off the compile fails with an error at the construct's own lin
 | `fb : FB_A()` (empty init parentheses) | `empty_init_parens` | `Empty init parentheses needs the feature empty_init_parens` (at `(`) |
 | `a := []` (empty array literal) | `empty_array_literals` | `An empty array literal needs the feature empty_array_literals` (at `[]`) |
 | `a AND_THEN b`, `a OR_ELSE b` | `short_circuit_boolean_ops` | `AND_THEN needs the feature short_circuit_boolean_ops` or `OR_ELSE needs the feature short_circuit_boolean_ops` |
-| a keyword used as a name (`TASK`, `REF`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`) | `contextual_keyword_names` | `Keyword 'TASK' used as a name needs the feature contextual_keyword_names` (at the declaration) |
+| a keyword used as a name (`TASK`, `REF`, `ON`, `OVERRIDE`, `AND_THEN`, `OR_ELSE`) | `contextual_keyword_names` | `Keyword 'TASK' used as a name needs the feature contextual_keyword_names` (at the declaration) |
 | `label : statement` | `statement_labels` | `Statement label needs the feature statement_labels` (at the label) |
 | `FOR i := a TO endVar := endValue DO` | `permissive_for` | `TO endVar := endValue needs the feature permissive_for` (at the end target) |
 | `PROPERTY P : T;` | `property_header_semicolon` | `Trailing ';' after a PROPERTY header needs the feature property_header_semicolon` |
@@ -1027,8 +1027,8 @@ strucpp main.st -o main.cpp --feature +conditional_pragmas -D MODE=fast
   API they are `filePragmaDefines` (the primary source) and `additionalSources[].pragmaDefines`. Inside the
   file, `defined()` and `hasvalue()` see them; `project_defined()` does not. On the same name, a source
   `{define}` wins over a file define, and a file define over a project define (for `hasvalue`). A file
-  define is never a global constant. `--file-define` is refused with `--compile-lib`, and `.stlib` archives
-  record only the project defines (`pragmaDefines`), not file defines.
+  define is never a global constant. `--file-define` is refused with `--compile-lib` and `--compile-libs`,
+  and `.stlib` archives record only the project defines (`pragmaDefines`), not file defines.
 - **Source defines.** `{define NAME}` defines `NAME` with the value `''`; `{define NAME 'text'}` with the
   value `text` (single quotes, no escapes). A source define is in effect from its directive to the end of
   that file, or until `{undefine NAME}`; it never reaches another file. A later `{define}` of the same name
@@ -1362,8 +1362,8 @@ END_STRUCT END_TYPE
   and forcing it writes only that bit (see [RUNTIME.md](RUNTIME.md#bit-leaves-feature-bit_type)).
   Under `STRUCPP_THREADED` a BIT of a CONFIGURATION global is written under the global's lock, as its
   other members are.
-- Not supported yet: a library (`--compile-lib`) that declares a STRUCT with BIT members (`STRUCT 'ST_B' has
-  BIT members: a library cannot export BIT members yet`).
+- Not supported yet: a library (`--compile-lib` or `--compile-libs`) that declares a STRUCT with BIT members
+  (`STRUCT 'ST_B' has BIT members: a library cannot export BIT members yet`).
 
 ## Strict checks a feature relaxes
 

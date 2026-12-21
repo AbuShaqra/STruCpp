@@ -422,7 +422,7 @@ export function renameClashingDeclarations(
       deps: c.deps.map((d) => {
         const upper = d.name.toUpperCase();
         return from.get(upper) === d.library
-          ? { library: d.library, name: names.get(upper)! }
+          ? { ...d, library: d.library, name: names.get(upper)! }
           : d;
       }),
     }));

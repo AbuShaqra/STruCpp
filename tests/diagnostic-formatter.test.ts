@@ -132,6 +132,36 @@ describe("diagnostic-formatter", () => {
     expect(out).toContain("main.st:99:1: error: stale line");
   });
 
+  it("prefixes the header with the owning library only when present", () => {
+    const map = buildSourceMap([{ fileName: "a.st", source: program }]);
+    const withLibrary = formatDiagnostic(
+      {
+        message: "Undeclared variable",
+        file: "a.st",
+        line: 6,
+        column: 10,
+        severity: "error",
+        library: "LibA",
+      },
+      map,
+    );
+    expect(withLibrary).toContain(
+      "[LibA] a.st:6:10: error: Undeclared variable",
+    );
+    const withoutLibrary = formatDiagnostic(
+      {
+        message: "Undeclared variable",
+        file: "a.st",
+        line: 6,
+        column: 10,
+        severity: "error",
+      },
+      map,
+    );
+    expect(withoutLibrary).toContain("a.st:6:10: error: Undeclared variable");
+    expect(withoutLibrary).not.toContain("[LibA]");
+  });
+
   it("renders a warning header", () => {
     const out = formatDiagnostic(
       {

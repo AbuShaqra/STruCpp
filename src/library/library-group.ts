@@ -5,6 +5,8 @@
  * defaults and validation. Pure module: no filesystem access.
  */
 
+import type { LibraryCompileError } from "./library-manifest.js";
+
 /** One library entry of a multi-library group manifest. */
 export interface LibraryGroupLibrary {
   name: string;
@@ -17,6 +19,37 @@ export interface LibraryGroupLibrary {
 /** Validated multi-library group manifest with defaults filled in. */
 export interface LibraryGroupManifest {
   libraries: LibraryGroupLibrary[];
+}
+
+/** Source text for one file of one library in a multi-library compile. */
+export interface LibraryGroupSourceFile {
+  /** Library name from the manifest; matched case-insensitively. */
+  library: string;
+  /** Logical file name from the manifest's `files` list. */
+  fileName: string;
+  source: string;
+  category?: string;
+  documentation?: string;
+}
+
+/** Explicit owner of one logical source file in a shared group compile. */
+export interface LibraryGroupSourceOwner {
+  fileName: string;
+  library: string;
+}
+
+/** Membership metadata passed through CompileOptions for a shared group compile. */
+export interface LibraryGroupCompileMetadata {
+  /** Member libraries in manifest order. */
+  libraries: readonly LibraryGroupLibrary[];
+  /** Explicit logical file -> owning library mapping (never inferred from a path). */
+  sourceOwners: readonly LibraryGroupSourceOwner[];
+}
+
+/** Result of validating a group manifest and its source coverage. */
+export interface LibraryGroupValidation {
+  manifest?: LibraryGroupManifest;
+  errors: LibraryCompileError[];
 }
 
 const GROUP_FIELDS: ReadonlySet<string> = new Set(["libraries"]);
@@ -120,6 +153,7 @@ export function validateLibraryGroupManifest(
 
   const libraries: LibraryGroupLibrary[] = [];
   const names = new Map<string, string>();
+  const stNamespaces = new Map<string, string>();
   const files = new Map<string, { library: string; file: string }>();
   for (let index = 0; index < raw.libraries.length; index++) {
     const entry: unknown = raw.libraries[index];
@@ -161,6 +195,14 @@ export function validateLibraryGroupManifest(
             where,
             sourceLabel,
           );
+    const stNamespaceKey = stNamespace.toUpperCase();
+    const priorNamespace = stNamespaces.get(stNamespaceKey);
+    if (priorNamespace !== undefined) {
+      throw new Error(
+        `${sourceLabel}: ${where}: duplicate stNamespace "${stNamespace}" (already declared by library "${priorNamespace}")`,
+      );
+    }
+    stNamespaces.set(stNamespaceKey, name);
 
     if (entry.files === undefined) {
       throw new Error(
@@ -222,4 +264,75 @@ export function parseLibraryGroupManifest(
     throw new Error(`${sourceLabel}: invalid JSON — ${message}`);
   }
   return validateLibraryGroupManifest(raw, sourceLabel);
+}
+
+/**
+ * Validate a group manifest and check that `sources` covers every listed
+ * file exactly once, keeping the Phase 1 error messages unchanged.
+ */
+export function validateLibraryGroupSources(
+  manifest: unknown,
+  sources: readonly LibraryGroupSourceFile[],
+): LibraryGroupValidation {
+  let group: LibraryGroupManifest;
+  try {
+    group = validateLibraryGroupManifest(manifest, "library group manifest");
+  } catch (error: unknown) {
+    return {
+      errors: [
+        { message: error instanceof Error ? error.message : String(error) },
+      ],
+    };
+  }
+
+  const errors: LibraryCompileError[] = [];
+  const expected = new Map<string, { library: string; fileName: string }>();
+  for (const library of group.libraries) {
+    for (const fileName of library.files) {
+      expected.set(`${library.name.toUpperCase()}\0${fileName}`, {
+        library: library.name,
+        fileName,
+      });
+    }
+  }
+  const seen = new Set<string>();
+  for (const source of sources) {
+    const key = `${source.library.toUpperCase()}\0${source.fileName}`;
+    const entry = expected.get(key);
+    if (entry === undefined) {
+      errors.push({
+        message: `source file "${source.fileName}" is not listed for library "${source.library}"`,
+      });
+      continue;
+    }
+    if (seen.has(key)) {
+      errors.push({
+        message: `duplicate source for library "${entry.library}" file "${entry.fileName}"`,
+      });
+      continue;
+    }
+    seen.add(key);
+  }
+  for (const [key, entry] of expected) {
+    if (!seen.has(key)) {
+      errors.push({
+        message: `missing source for library "${entry.library}" file "${entry.fileName}"`,
+      });
+    }
+  }
+  if (errors.length > 0) return { errors };
+  return { manifest: group, errors: [] };
+}
+
+/** Build the explicit group compile metadata for a validated manifest. */
+export function libraryGroupCompileMetadata(
+  manifest: LibraryGroupManifest,
+): LibraryGroupCompileMetadata {
+  const sourceOwners: LibraryGroupSourceOwner[] = [];
+  for (const library of manifest.libraries) {
+    for (const fileName of library.files) {
+      sourceOwners.push({ fileName, library: library.name });
+    }
+  }
+  return { libraries: manifest.libraries, sourceOwners };
 }

@@ -136,9 +136,7 @@ END_PROGRAM`);
 
   it("still reports two user declarations of one name", () => {
     const r = build(`
-FUNCTION_BLOCK speed
-END_FUNCTION_BLOCK
-VAR_GLOBAL speed : INT; END_VAR
+VAR_GLOBAL speed : INT; speed : INT; END_VAR
 PROGRAM P
 END_PROGRAM`);
     expect(messages(r).some((m) => /SPEED/i.test(m))).toBe(true);

@@ -99,9 +99,18 @@ import {
 } from "./semantic/implicit-parameters.js";
 import { lowerPouOperators } from "./semantic/vendor-pou-operators.js";
 import {
+  buildSiblingLibraryNamespaces,
   libraryStNamespace,
   lowerLibraryNamespaces,
 } from "./semantic/library-namespaces.js";
+import {
+  assignLibraryGroupOwnership,
+  attributeLibraryGroupDiagnostics,
+  collectLibraryChunkOwnership,
+  LibraryOwnershipIndex,
+  libraryGroupDuplicateExportErrors,
+  type LibraryGroupOwnership,
+} from "./library/library-ownership.js";
 import {
   addClashRename,
   clashRenameRefusal,
@@ -305,11 +314,14 @@ function collectUsedSymbols(
   // or needing a bundled declaration a user library replaces incompatibly.
   if (includeEverything) {
     const all = new Map<string, Set<string>>();
-    const byKey = new Map<string, LibraryChunk>();
+    const byKey = new Map<string, LibraryChunk[]>();
     for (const archive of archives) {
       const names = new Set<string>();
       for (const c of archive.chunks ?? []) {
-        byKey.set(`${archive.manifest.name}:${c.name}`, c);
+        const key = `${archive.manifest.name}:${c.name}`;
+        const list = byKey.get(key) ?? [];
+        list.push(c);
+        byKey.set(key, list);
         names.add(c.name);
       }
       all.set(archive.manifest.name, names);
@@ -417,22 +429,22 @@ function userDeclaredNames(
  */
 function needsShadowedChunk(
   chunk: LibraryChunk,
-  byKey: Map<string, LibraryChunk>,
+  byKey: Map<string, LibraryChunk[]>,
   shadowed: Set<string>,
   blocked: { has(key: string): boolean } = new Set<string>(),
 ): boolean {
-  const seen = new Set<string>();
+  const seen = new Set<LibraryChunk>();
   const stack = [chunk];
   while (stack.length > 0) {
     const cur = stack.pop()!;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
     if (shadowed.has(cur.name.toUpperCase())) return true;
     for (const dep of cur.deps) {
       const key = `${dep.library}:${dep.name}`;
       if (blocked.has(key)) return true;
-      const next = byKey.get(key);
-      if (next && !seen.has(key)) {
-        seen.add(key);
-        stack.push(next);
+      for (const next of byKey.get(key) ?? []) {
+        if (!seen.has(next)) stack.push(next);
       }
     }
   }
@@ -500,7 +512,11 @@ function shakeLibraryChunks(
   >();
   // Per-library chunk-name lookup so the dep BFS can resolve chunks
   // it already named when the consumer didn't reference them directly.
-  const chunkByKey = new Map<string, { library: string; chunk: string }>();
+  // One key can name a TYPE/FB chunk and an inline global chunk (Global type/value namespace separation).
+  const chunkByKey = new Map<
+    string,
+    Array<{ library: string; chunk: string; kind: LibraryChunk["kind"] }>
+  >();
   // A name used as a TYPE may be a library's enum value elsewhere: the type's
   // own chunk is the one a type reference needs
   const typeIndex = new Map<
@@ -525,7 +541,11 @@ function shakeLibraryChunks(
       ) {
         typeIndex.set(chunk.name.toUpperCase(), { ...entry, kind: chunk.kind });
       }
-      chunkByKey.set(`${libName}:${chunk.name}`, entry);
+      const key = `${libName}:${chunk.name}`;
+      chunkByKey.set(key, [
+        ...(chunkByKey.get(key) ?? []),
+        { ...entry, kind: chunk.kind },
+      ]);
     }
     // A declaration emitted under its `cppName` is also reached by its declared name.
     const m = archive.manifest;
@@ -727,8 +747,17 @@ function shakeLibraryChunks(
     if (shadowed.has(name)) return;
     const entry = symbolIndex.get(name);
     if (!entry) return;
-    if (asVariable && entry.kind !== "inlineGlobal" && entry.kind !== "type") {
-      return;
+    if (asVariable) {
+      const chunks = chunkByKey.get(`${entry.library}:${entry.chunk}`) ?? [
+        entry,
+      ];
+      if (
+        !chunks.some(
+          (chunk) => chunk.kind === "inlineGlobal" || chunk.kind === "type",
+        )
+      ) {
+        return;
+      }
     }
     const key = `${entry.library}:${entry.chunk}`;
     if (!reachable.has(key)) {
@@ -793,52 +822,54 @@ function shakeLibraryChunks(
     }
   }
 
-  // Build a fast lookup from "<library>:<chunk>" → chunk object so
-  // the BFS can read each chunk's pre-computed deps without rescanning.
+  // Build a fast lookup from "<library>:<chunk>" → chunk objects so
+  // the BFS can read every chunk's pre-computed deps under one name.
   const chunkLookup = new Map<
     string,
-    {
+    Array<{
       archive: StlibArchive;
       chunk: NonNullable<StlibArchive["chunks"]>[number];
-    }
+    }>
   >();
   for (const archive of archives) {
     for (const chunk of archive.chunks ?? []) {
-      chunkLookup.set(`${archive.manifest.name}:${chunk.name}`, {
-        archive,
-        chunk,
-      });
+      const key = `${archive.manifest.name}:${chunk.name}`;
+      chunkLookup.set(key, [
+        ...(chunkLookup.get(key) ?? []),
+        { archive, chunk },
+      ]);
     }
   }
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
-    const lookup = chunkLookup.get(`${cur.library}:${cur.chunk}`);
-    if (!lookup) continue;
-    for (const dep of lookup.chunk.deps) {
-      const depKey = `${dep.library}:${dep.name}`;
-      if (reachable.has(depKey)) continue;
-      const mismatch = blocked.get(depKey);
-      if (mismatch !== undefined) {
-        overrideConflicts.push({
-          mismatch,
-          needer: cur.chunk,
-          neederLibrary: cur.library,
-        });
-        continue;
+    const lookups = chunkLookup.get(`${cur.library}:${cur.chunk}`) ?? [];
+    for (const lookup of lookups) {
+      for (const dep of lookup.chunk.deps) {
+        const depKey = `${dep.library}:${dep.name}`;
+        if (reachable.has(depKey)) continue;
+        const mismatch = blocked.get(depKey);
+        if (mismatch !== undefined) {
+          overrideConflicts.push({
+            mismatch,
+            needer: cur.chunk,
+            neederLibrary: cur.library,
+          });
+          continue;
+        }
+        const targets = chunkByKey.get(depKey);
+        if (!targets || targets.length === 0) continue;
+        if (shadowed.has(dep.name.toUpperCase())) {
+          conflicts.push({
+            name: dep.name,
+            library: dep.library,
+            needer: cur.chunk,
+          });
+          continue;
+        }
+        reachable.add(depKey);
+        queue.push({ library: dep.library, chunk: dep.name });
       }
-      const target = chunkByKey.get(depKey);
-      if (!target) continue;
-      if (shadowed.has(dep.name.toUpperCase())) {
-        conflicts.push({
-          name: dep.name,
-          library: dep.library,
-          needer: cur.chunk,
-        });
-        continue;
-      }
-      reachable.add(depKey);
-      queue.push(target);
     }
   }
 
@@ -1628,6 +1659,8 @@ interface PipelineResult {
   ilOrigins?: OperandOrigins;
   /** Bundled declarations a user library replaces incompatibly (see override-library.ts). */
   blockedOverrides?: ReadonlyMap<string, OverrideMismatch>;
+  /** Multi-library group ownership assigned before analysis and codegen. */
+  libraryOwnership?: LibraryGroupOwnership;
 }
 
 /** `diagnostics`' errors; each warning among them goes to `warnings`. */
@@ -1669,6 +1702,10 @@ function runPipeline(
   let namespaceLibraries: StlibArchive[] = [];
   /** Library declarations renamed past another library's of their name. */
   const clashRenames: ClashRenames = new Map();
+  /** Multi-library group ownership, once assigned after the AST merge. */
+  let groupOwnership: LibraryGroupOwnership | undefined;
+  /** A group compile stopped before project model, analysis and codegen. */
+  let groupRejected = false;
 
   let dialect: ResolvedDialect;
   let fbInit = false;
@@ -1940,6 +1977,10 @@ function runPipeline(
 
     ast = mergeCompilationUnits(units);
     markImplicitParameters(ast, implicitPragmas);
+    // A multi-library group compile tags every top-level declaration with its
+    // explicit source owner and refuses cross-library duplicate exports before
+    // any lowering, semantic analysis or code generation.
+    const groupMetadata = mergedOptions.libraryGroup;
     // Before lowering, which adds names of its own: messages name them as declared.
     {
       // The names a library declares (POUs, types, globals) keep the library's spelling,
@@ -2002,6 +2043,30 @@ function runPipeline(
         libraryPous,
       );
     }
+    if (groupMetadata !== undefined) {
+      const assigned = assignLibraryGroupOwnership(ast, groupMetadata);
+      groupOwnership = assigned.ownership;
+      const duplicateErrors = libraryGroupDuplicateExportErrors(
+        assigned.ownership,
+      );
+      const groupErrors = [...assigned.errors, ...duplicateErrors];
+      if (groupErrors.length > 0) {
+        respellDiagnostics(groupErrors, spellingsOf(ast), sourcesByFile);
+        errors.push(...groupErrors);
+        return {
+          ast,
+          projectModel,
+          symbolTables,
+          errors,
+          warnings,
+          allArchives,
+          mergedOptions,
+          fbInit,
+          stringDefaultLength,
+          libraryOwnership: groupOwnership,
+        };
+      }
+    }
     // Before lowering, which adds names of its own: only names as written.
     if (iec3Rules) {
       const spelling = iec3IdentifierErrors(
@@ -2024,6 +2089,10 @@ function runPipeline(
     // Actions first, so lowerInlineTypes qualifies inline enum members in
     // action bodies as it does in the owner's methods.
     const locateSuperArgument = sourceNameLocator(sourcesByFile);
+    const siblingNamespacesForWarnings =
+      groupMetadata === undefined
+        ? undefined
+        : buildSiblingLibraryNamespaces(ast, groupMetadata);
     // A bare name two libraries declare is the first's: warned, before the
     // lowerings make `NS.X` bare and hoist an array of arrays' element out of
     // its POU (each use is seen in its own POU, with its locals)
@@ -2034,6 +2103,9 @@ function runPipeline(
         {
           namespaces: hasFeature(dialect.features, FEATURES.library_namespaces),
           libraryCompile: mergedOptions.cppNamesAsDeclared === true,
+          ...(siblingNamespacesForWarnings !== undefined
+            ? { siblings: siblingNamespacesForWarnings }
+            : {}),
         },
         locateSuperArgument,
       ),
@@ -2042,14 +2114,24 @@ function runPipeline(
     for (const archive of mergedOptions.libraries ?? []) {
       registerLibraryElementTypes(archive.manifest.types);
     }
+    const groupFileOwner =
+      groupOwnership === undefined
+        ? undefined
+        : (file: string | undefined): string | undefined =>
+            groupOwnership?.ownerOfFile(file);
     errors.push(
       ...lowerInlineArrayElements(
         ast,
         iec3Rules,
         mergedOptions.libraryName ?? "",
         hasFeature(dialect.features, FEATURES.array_of_arrays),
+        groupFileOwner,
       ),
     );
+    const siblingNamespaces =
+      groupMetadata === undefined
+        ? undefined
+        : buildSiblingLibraryNamespaces(ast, groupMetadata);
     // First: a qualified library name is its bare name for every pass after.
     namespaceLibraries = [...(mergedOptions.libraries ?? [])];
     const namespaceErrors = lowerLibraryNamespaces(
@@ -2065,6 +2147,12 @@ function runPipeline(
             construct,
             profilesWithFeature(dialect, FEATURES.library_namespaces),
           ),
+        ...(siblingNamespaces !== undefined
+          ? { siblings: siblingNamespaces }
+          : {}),
+        ...(groupOwnership !== undefined
+          ? { sourceOwners: groupOwnership.sourceOwners }
+          : {}),
       },
     );
     // A library declaration named past another library's of its name is renamed
@@ -2329,6 +2417,20 @@ function runPipeline(
     applyTypeDefaults(ast, libraryTypeDefaults(mergedOptions.libraries ?? []));
     errors.push(...loweringErrors);
     echoed.push(...loweringErrors);
+    if (groupMetadata !== undefined) {
+      const reassigned = assignLibraryGroupOwnership(ast, groupMetadata);
+      groupOwnership = reassigned.ownership;
+      const duplicateErrors = libraryGroupDuplicateExportErrors(
+        reassigned.ownership,
+      );
+      const groupErrors = [...reassigned.errors, ...duplicateErrors];
+      if (groupErrors.length > 0) {
+        respellDiagnostics(groupErrors, spellingsOf(ast), sourcesByFile);
+        errors.push(...groupErrors);
+        echoed.push(...groupErrors);
+        groupRejected = true;
+      }
+    }
   } catch (e) {
     errors.push({
       message: `AST building failed: ${e instanceof Error ? e.message : String(e)}`,
@@ -2351,6 +2453,23 @@ function runPipeline(
     }
     // In analyze mode, AST building failure is non-fatal — continue with
     // whatever partial ast is available (may be undefined)
+  }
+
+  if (groupRejected) {
+    return {
+      ast,
+      projectModel,
+      symbolTables,
+      errors,
+      warnings,
+      allArchives,
+      mergedOptions,
+      fbInit,
+      stringDefaultLength,
+      ...(groupOwnership !== undefined
+        ? { libraryOwnership: groupOwnership }
+        : {}),
+    };
   }
 
   // Phase 3: Build project model and validate
@@ -2631,6 +2750,9 @@ function runPipeline(
     blankedByFile,
     ilOrigins,
     blockedOverrides: overridden.blocked,
+    ...(groupOwnership !== undefined
+      ? { libraryOwnership: groupOwnership }
+      : {}),
   };
 }
 
@@ -2751,11 +2873,58 @@ function integerLiteralExpression(text: string): Expression {
     : literal;
 }
 
+/**
+ * Refresh group ownership after code generation: input-default lowering may
+ * have added top-level functions, and emitted chunk markers are now known.
+ */
+function refreshGroupOwnershipAfterCodegen(
+  pipeline: PipelineResult,
+  ast: CompilationUnit,
+  headerCode: string,
+  cppCode: string,
+  fbInitGlobalsLibraries?: readonly string[],
+): { ownership?: LibraryOwnershipIndex; errors: CompileError[] } {
+  const metadata = pipeline.mergedOptions.libraryGroup;
+  if (metadata === undefined) return { errors: [] };
+  const assigned = assignLibraryGroupOwnership(ast, metadata);
+  const errors: CompileError[] = [
+    ...assigned.errors,
+    ...libraryGroupDuplicateExportErrors(assigned.ownership),
+  ];
+  const chunkResult = collectLibraryChunkOwnership(
+    assigned.ownership,
+    headerCode,
+    cppCode,
+    "\n",
+    {
+      ast,
+      ...(fbInitGlobalsLibraries !== undefined
+        ? { fbInitGlobalsLibraries }
+        : {}),
+    },
+  );
+  errors.push(...chunkResult.errors);
+  const ownership = new LibraryOwnershipIndex(
+    assigned.ownership.libraries,
+    assigned.ownership.sourceOwners,
+    assigned.ownership.declarations,
+    chunkResult.chunks,
+  );
+  respellDiagnostics(errors, spellingsOf(ast));
+  attributeLibraryGroupDiagnostics(errors, ownership);
+  return { ownership, errors };
+}
+
 export function compile(
   source: string,
   options: Partial<CompileOptions> = {},
 ): CompileResult {
   const pipeline = runPipeline(source, options, false);
+  attributeLibraryGroupDiagnostics(pipeline.errors, pipeline.libraryOwnership);
+  attributeLibraryGroupDiagnostics(
+    pipeline.warnings,
+    pipeline.libraryOwnership,
+  );
 
   if (pipeline.errors.length > 0 || !pipeline.ast) {
     return {
@@ -2767,6 +2936,9 @@ export function compile(
       headerLineMap: new Map(),
       errors: pipeline.errors,
       warnings: pipeline.warnings,
+      ...(pipeline.libraryOwnership !== undefined
+        ? { libraryOwnership: pipeline.libraryOwnership }
+        : {}),
     };
   }
 
@@ -2776,6 +2948,10 @@ export function compile(
   if (generated.loweringErrors !== undefined) {
     moveToIlOperands(generated.loweringErrors, ilOrigins, primaryFile);
     respellDiagnostics(generated.loweringErrors, spellingsOf(pipeline.ast));
+    attributeLibraryGroupDiagnostics(
+      generated.loweringErrors,
+      pipeline.libraryOwnership,
+    );
     return {
       success: false,
       cppFiles: [],
@@ -2785,6 +2961,9 @@ export function compile(
       headerLineMap: new Map(),
       errors: generated.loweringErrors,
       warnings: pipeline.warnings,
+      ...(pipeline.libraryOwnership !== undefined
+        ? { libraryOwnership: pipeline.libraryOwnership }
+        : {}),
     };
   }
   const { codeResult, pouDisplayNames } = generated;
@@ -2798,6 +2977,7 @@ export function compile(
     }));
     moveToIlOperands(errors, ilOrigins, primaryFile);
     respellDiagnostics(errors, spellingsOf(pipeline.ast));
+    attributeLibraryGroupDiagnostics(errors, pipeline.libraryOwnership);
     return {
       success: false,
       cppFiles: [],
@@ -2807,6 +2987,9 @@ export function compile(
       headerLineMap: new Map(),
       errors,
       warnings: pipeline.warnings,
+      ...(pipeline.libraryOwnership !== undefined
+        ? { libraryOwnership: pipeline.libraryOwnership }
+        : {}),
     };
   }
 
@@ -2828,6 +3011,36 @@ export function compile(
   pipeline.warnings.push(...codegenWarnings);
 
   respellDiagnostics(pipeline.warnings, spellingsOf(pipeline.ast));
+  attributeLibraryGroupDiagnostics(
+    pipeline.warnings,
+    pipeline.libraryOwnership,
+  );
+
+  const refreshedOwnership = refreshGroupOwnershipAfterCodegen(
+    pipeline,
+    pipeline.ast,
+    codeResult.headerCode,
+    codeResult.cppCode,
+    codeResult.libraryGlobalsFbInitLibraries,
+  );
+  if (refreshedOwnership.ownership !== undefined) {
+    pipeline.libraryOwnership = refreshedOwnership.ownership;
+  }
+  if (refreshedOwnership.errors.length > 0) {
+    return {
+      success: false,
+      cppFiles: [],
+      cppCode: "",
+      headerCode: "",
+      lineMap: new Map(),
+      headerLineMap: new Map(),
+      errors: refreshedOwnership.errors,
+      warnings: pipeline.warnings,
+      ...(pipeline.libraryOwnership !== undefined
+        ? { libraryOwnership: pipeline.libraryOwnership }
+        : {}),
+    };
+  }
 
   // Emit debugger pointer tables + editor manifest. This is best-effort:
   // if projectModel or symbolTables are missing (malformed input), we still
@@ -2912,6 +3125,9 @@ export function compile(
     ...(pipeline.symbolTables ? { symbolTables: pipeline.symbolTables } : {}),
     ...(pipeline.allArchives.length > 0
       ? { resolvedLibraries: pipeline.allArchives }
+      : {}),
+    ...(pipeline.libraryOwnership !== undefined
+      ? { libraryOwnership: pipeline.libraryOwnership }
       : {}),
     ...(debugTableCpp !== undefined ? { debugTableCpp } : {}),
     ...(debugMap !== undefined ? { debugMap } : {}),
@@ -3034,6 +3250,14 @@ function generateCode(
     ...(pipeline.fbInit ? { fbInit: true } : {}),
     ...(pipeline.mergedOptions.libraryName !== undefined
       ? { libraryName: pipeline.mergedOptions.libraryName }
+      : {}),
+    ...(pipeline.mergedOptions.libraryGroup !== undefined
+      ? {
+          libraryGroupLibraries:
+            pipeline.mergedOptions.libraryGroup.libraries.map(
+              (library) => library.name,
+            ),
+        }
       : {}),
     ...(pipeline.mergedOptions.threaded === true ? { threaded: true } : {}),
     // A declaration emitted under another C++ name faults under its own
@@ -3158,6 +3382,11 @@ export function analyze(
   options: Partial<CompileOptions> = {},
 ): AnalysisResult {
   const pipeline = runPipeline(source, options, true);
+  attributeLibraryGroupDiagnostics(pipeline.errors, pipeline.libraryOwnership);
+  attributeLibraryGroupDiagnostics(
+    pipeline.warnings,
+    pipeline.libraryOwnership,
+  );
   // Code generation finds a shared global's in-out or address use; run it
   // when tasks may race, so the analysis gives the warnings the build would.
   if (
@@ -3195,6 +3424,7 @@ export function analyze(
       pipeline.blankedByFile ?? new Map(),
     );
     respellDiagnostics(racy, spellingsOf(pipeline.ast));
+    attributeLibraryGroupDiagnostics(racy, pipeline.libraryOwnership);
     pipeline.warnings.push(...racy);
   }
 
@@ -3463,19 +3693,39 @@ export {
   compileLibraries,
   compileStlib,
 } from "./library/library-compiler.js";
+export { compileLibraryGroup } from "./library/library-group-compiler.js";
 export type {
   CompileLibrariesOptions,
   CompileLibrariesResult,
-  LibraryGroupSourceFile,
 } from "./library/library-compiler.js";
+export type { LibraryGroupCompileResult } from "./library/library-group-compiler.js";
 export {
+  libraryGroupCompileMetadata,
   parseLibraryGroupManifest,
   validateLibraryGroupManifest,
+  validateLibraryGroupSources,
 } from "./library/library-group.js";
+export {
+  assignLibraryGroupOwnership,
+  attributeLibraryGroupDiagnostics,
+  collectLibraryChunkOwnership,
+  LibraryOwnershipIndex,
+  libraryGroupDuplicateExportErrors,
+} from "./library/library-ownership.js";
 export type {
+  LibraryGroupCompileMetadata,
   LibraryGroupLibrary,
   LibraryGroupManifest,
+  LibraryGroupSourceFile,
+  LibraryGroupSourceOwner,
 } from "./library/library-group.js";
+export type {
+  LibraryChunkKind,
+  LibraryChunkOwnership,
+  LibraryDeclarationOwner,
+  LibraryGroupOwnership,
+  LibraryTopLevelKind,
+} from "./library/library-ownership.js";
 export {
   loadLibraryManifest,
   loadStlibArchive,

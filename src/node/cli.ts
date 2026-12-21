@@ -214,6 +214,7 @@ function toDiagnostic(
     column: err.column ?? 1,
     severity,
     ...(err.file ? { file: err.file } : {}),
+    ...(err.library ? { library: err.library } : {}),
   };
 }
 
@@ -1190,7 +1191,30 @@ function compileLibrariesMode(options: CLIOptions): void {
     process.exit(1);
   }
   printDiagnostics(warnings, sources, "warn");
+  try {
+    if (!existsSync(outputDir)) {
+      mkdirSync(outputDir, { recursive: true });
+    }
+  } catch (e) {
+    console.error(
+      `Error: Cannot create output directory: ${outputDir}: ${e instanceof Error ? e.message : String(e)}`,
+    );
+    process.exit(1);
+  }
   console.log(`Output directory: ${outputDir}`);
+  for (const archive of result.archives) {
+    const stlibPath = resolve(outputDir, `${archive.manifest.name}.stlib`);
+    try {
+      writeFileSync(stlibPath, JSON.stringify(archive, null, 2), "utf-8");
+    } catch (e) {
+      console.error(
+        `Error: Cannot write library archive: ${stlibPath}: ${e instanceof Error ? e.message : String(e)}`,
+      );
+      process.exit(1);
+    }
+    console.log(`Library archive written to ${stlibPath}`);
+  }
+  console.log("Library compilation successful!");
 }
 
 /** A validated test run: sources compiled, test files parsed and analysed. */

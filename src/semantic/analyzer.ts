@@ -1469,9 +1469,9 @@ export class SemanticAnalyzer {
       expr.fieldAccess[0] ??
       expr.accessChain?.find((step) => step.kind === "field")?.name;
     if (member === undefined) return;
-    const sym = this.symbolTables.globalScope.lookup(expr.name);
+    const sym = this.symbolTables.lookupType(expr.name);
     if (
-      sym?.kind !== "type" ||
+      sym === undefined ||
       sym.resolvedType?.typeKind !== "enum" ||
       (sym.declaration as TypeDeclaration | undefined)?.inline
     ) {
@@ -1718,6 +1718,7 @@ export class SemanticAnalyzer {
           prop.sourceSpan,
         );
         if (!hasFeature(this.features, FEATURES.property)) continue;
+        if (prop.name === "") continue;
         const span = prop.sourceSpan;
         if (prop.getter === undefined && prop.setter === undefined) {
           this.addError(
@@ -1845,7 +1846,7 @@ export class SemanticAnalyzer {
    */
   private validateConfigurationGlobalsHoldNoFB(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.globalScope.lookup(name)?.kind === "functionBlock";
+      this.symbolTables.lookupFunctionBlock(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     for (const config of ast.configurations) {
       for (const block of config.varBlocks) {
@@ -2271,8 +2272,8 @@ export class SemanticAnalyzer {
    * or fall back to a generic elementary type for unknown/user-defined types.
    */
   private resolveVarType(typeName: string): EnumType | ElementaryType {
-    const typeSymbol = this.symbolTables.globalScope.lookup(typeName);
-    return typeSymbol?.kind === "type" && typeSymbol.resolvedType
+    const typeSymbol = this.symbolTables.lookupType(typeName);
+    return typeSymbol?.resolvedType
       ? (typeSymbol.resolvedType as EnumType | ElementaryType)
       : { typeKind: "elementary" as const, name: typeName, sizeBits: 0 };
   }
@@ -2297,8 +2298,8 @@ export class SemanticAnalyzer {
       const upper = def.name.toUpperCase();
       const own = ast.types.find((t) => t.name.toUpperCase() === upper);
       if (own === undefined) {
-        const sym = this.symbolTables.globalScope.lookup(upper);
-        return sym?.kind === "type" &&
+        const sym = this.symbolTables.lookupType(upper);
+        return sym !== undefined &&
           this.symbolTables.globalScope.definedByLibrary(upper) &&
           sym.resolvedType?.typeKind === "enum"
           ? (sym.resolvedType as EnumType)
@@ -6404,7 +6405,9 @@ export class SemanticAnalyzer {
       if (type === undefined) return false;
       const info = this.instanceTypeInfo(type);
       if (info.pointerLike) return false;
-      const kind = this.symbolTables.globalScope.lookup(info.base)?.kind;
+      const kind = this.symbolTables.globalScope.lookupTypeLike(
+        info.base,
+      )?.kind;
       return kind === "functionBlock" || kind === "program";
     };
     if (varTypeMap.has(upper)) return isBlock(varTypeMap.get(upper));
@@ -6449,8 +6452,8 @@ export class SemanticAnalyzer {
     const has = (methods: readonly { name: string }[] | undefined): boolean =>
       methods?.some((m) => m.name.toUpperCase() === upper) === true;
     if (ctx.programName !== undefined) {
-      const prog = this.symbolTables.globalScope.lookup(ctx.programName);
-      return prog?.kind === "program" && has(prog.declaration.methods);
+      const prog = this.symbolTables.lookupProgram(ctx.programName);
+      return prog !== undefined && has(prog.declaration.methods);
     }
     const seen = new Set<FunctionBlockSymbol>();
     let fb =
@@ -6628,10 +6631,9 @@ export class SemanticAnalyzer {
         if (call.functionName.toUpperCase() !== "ADR" || call.instance) return;
         if (this.hasOwnMethod("ADR", this.callOwner)) return;
         if (this.isVisibleVariable("ADR", varTypeMap)) return;
-        const sym = this.symbolTables.globalScope.lookup("ADR");
-        if (sym?.kind === "program") return;
+        if (this.symbolTables.lookupProgram("ADR") !== undefined) return;
         if (
-          sym?.kind === "function" &&
+          this.symbolTables.lookupFunction("ADR") !== undefined &&
           !this.symbolTables.globalScope.definedByLibrary("ADR")
         ) {
           return;
@@ -6683,17 +6685,17 @@ export class SemanticAnalyzer {
 
     // Look up in std function registry; a user or library function named
     // like a typed truncation (TRUNC_INT) keeps its own signature.
-    const sym = this.symbolTables.globalScope.lookup(nameUpper);
     // A PROGRAM of the name is invoked, not a standard function.
-    if (sym?.kind === "program") return;
+    if (this.symbolTables.lookupProgram(nameUpper) !== undefined) return;
     // A user FUNCTION named like a standard function or operator is called.
+    const userFunctionSym = this.symbolTables.lookupFunction(nameUpper);
     const userFunction =
-      sym?.kind === "function" &&
+      userFunctionSym !== undefined &&
       !this.symbolTables.globalScope.definedByLibrary(nameUpper);
     const desc = userFunction
       ? undefined
       : (this.stdRegistry.lookup(nameUpper) ??
-        (sym?.kind === "function"
+        (userFunctionSym !== undefined
           ? undefined
           : this.stdRegistry.resolveTypedTrunc(nameUpper)));
     // A library FUNCTION of the name that only these arguments fit is called.
@@ -6749,10 +6751,10 @@ export class SemanticAnalyzer {
       // user functions). Function-block invocations resolve to a variable,
       // not a function, so their optional inputs never reach this path.
       // Each misnamed argument (reported by the type checks) may be one missing input.
-      if (sym?.kind === "function" && !countsOnly) {
+      if (userFunctionSym !== undefined && !countsOnly) {
         this.checkRequiredFunctionInputs(
           expr,
-          sym,
+          userFunctionSym,
           userArgs,
           this.typeChecker.misnamedArgumentCount(expr),
         );
@@ -8824,7 +8826,7 @@ export class SemanticAnalyzer {
    */
   private validateStructDefaultSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.globalScope.lookup(name)?.kind === "functionBlock";
+      this.symbolTables.lookupFunctionBlock(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     const typesByName = new Map(
       ast.types.map((t) => [t.name.toUpperCase(), t]),
@@ -8887,7 +8889,7 @@ export class SemanticAnalyzer {
    */
   private validateGlobalSizeofs(ast: CompilationUnit): void {
     const isFunctionBlock = (name: string): boolean =>
-      this.symbolTables.globalScope.lookup(name)?.kind === "functionBlock";
+      this.symbolTables.lookupFunctionBlock(name) !== undefined;
     const lateTypes = typesHoldingFunctionBlocks(ast.types, isFunctionBlock);
     // An INTERFACE is measured as its reference, which needs no class
     const unitTypes = new Set(
@@ -9011,9 +9013,9 @@ export class SemanticAnalyzer {
   private inheritsMember(upper: string, ctx: UndeclaredVarContext): boolean {
     const own =
       ctx.fbName !== undefined
-        ? this.symbolTables.globalScope.lookup(ctx.fbName)
+        ? this.symbolTables.lookupFunctionBlock(ctx.fbName)
         : undefined;
-    if (own?.kind !== "functionBlock") return false;
+    if (own === undefined) return false;
     const seen = new Set<FunctionBlockSymbol>([own]);
     let fb = this.symbolTables.lookupFunctionBlockBase(own);
     while (fb !== undefined && !seen.has(fb)) {
@@ -9864,8 +9866,8 @@ export class SemanticAnalyzer {
     span: { startLine: number; startCol: number; file?: string },
   ): void {
     if (ctx.fbName === undefined) return;
-    const own = this.symbolTables.globalScope.lookup(ctx.fbName);
-    if (own?.kind !== "functionBlock") return;
+    const own = this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    if (own === undefined) return;
     if (this.symbolTables.getFBScope(ctx.fbName)?.lookupLocal(upper)) return;
     if (
       own.declaration.properties.some((p) => p.name.toUpperCase() === upper)
@@ -10030,8 +10032,8 @@ export class SemanticAnalyzer {
     field: string,
   ): boolean {
     if (ctx.fbName === undefined) return false;
-    const found = this.symbolTables.globalScope.lookup(ctx.fbName);
-    if (found?.kind !== "functionBlock") return false;
+    const found = this.symbolTables.lookupFunctionBlock(ctx.fbName);
+    if (found === undefined) return false;
     let sym: FunctionBlockSymbol | undefined = found;
     const seen = new Set<FunctionBlockSymbol>();
     while (sym !== undefined && !seen.has(sym)) {
@@ -10096,8 +10098,8 @@ export class SemanticAnalyzer {
     const has = (methods: readonly { name: string }[] | undefined): boolean =>
       (methods ?? []).some((m) => m.name.toUpperCase() === "REF");
     if (ctx.programName !== undefined) {
-      const prog = this.symbolTables.globalScope.lookup(ctx.programName);
-      if (prog?.kind === "program" && has(prog.declaration.methods)) {
+      const prog = this.symbolTables.lookupProgram(ctx.programName);
+      if (prog !== undefined && has(prog.declaration.methods)) {
         return true;
       }
     }
@@ -10105,10 +10107,8 @@ export class SemanticAnalyzer {
     let fbName = ctx.fbName;
     while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
       seen.add(fbName.toUpperCase());
-      const sym =
-        this.symbolTables.lookupFunctionBlock(fbName) ??
-        this.symbolTables.globalScope.lookup(fbName);
-      if (sym?.kind !== "functionBlock") break;
+      const sym = this.symbolTables.lookupFunctionBlock(fbName);
+      if (sym === undefined) break;
       if (has(sym.declaration.methods) || has(sym.libraryMethods?.())) {
         return true;
       }
@@ -10124,8 +10124,8 @@ export class SemanticAnalyzer {
    */
   private isContextName(upper: string, ctx: UndeclaredVarContext): boolean {
     if (ctx.fbName) {
-      const fbSym = this.symbolTables.globalScope.lookup(ctx.fbName);
-      if (fbSym?.kind === "functionBlock") {
+      const fbSym = this.symbolTables.lookupFunctionBlock(ctx.fbName);
+      if (fbSym !== undefined) {
         // A PROPERTY of the block or of a base, read or written bare
         if (
           fbSym.declaration.properties.some(
@@ -10184,8 +10184,8 @@ export class SemanticAnalyzer {
     const has = (methods: readonly { name: string }[]): boolean =>
       methods.some((m) => m.name.toUpperCase() === upper);
     if (ctx.programName !== undefined) {
-      const prog = this.symbolTables.globalScope.lookup(ctx.programName);
-      if (prog?.kind === "program" && has(prog.declaration.methods)) {
+      const prog = this.symbolTables.lookupProgram(ctx.programName);
+      if (prog !== undefined && has(prog.declaration.methods)) {
         return true;
       }
     }
@@ -10193,9 +10193,9 @@ export class SemanticAnalyzer {
     let fbName = ctx.fbName;
     while (fbName !== undefined && !seen.has(fbName.toUpperCase())) {
       seen.add(fbName.toUpperCase());
-      const fb = this.symbolTables.globalScope.lookup(fbName);
+      const fb = this.symbolTables.lookupFunctionBlock(fbName);
       // A library or unresolved block: its methods are not known here
-      if (fb?.kind !== "functionBlock" || fb.libraryName !== undefined) {
+      if (fb === undefined || fb.libraryName !== undefined) {
         return true;
       }
       if (has(fb.declaration.methods)) return true;
@@ -10267,7 +10267,7 @@ export class SemanticAnalyzer {
         const typeSymbol =
           typeName === undefined
             ? undefined
-            : (this.symbolTables.globalScope.lookup(typeName) ??
+            : (this.symbolTables.globalScope.lookupTypeLike(typeName) ??
               this.symbolTables.lookupFunctionBlock(typeName));
         const callable =
           type !== undefined &&
@@ -10509,7 +10509,7 @@ export class SemanticAnalyzer {
     this.errors.push(...namespaceErrors);
     const systemNameErrors = lowerTestFileSystemNames(
       testFile,
-      sourceSymbolTables.globalScope.lookup(ANY_TYPE_NAME)?.kind === "type",
+      sourceSymbolTables.lookupType(ANY_TYPE_NAME) !== undefined,
     );
     const parameterNameErrors = lowerTestFileParameterNames(
       testFile,
@@ -10535,7 +10535,7 @@ export class SemanticAnalyzer {
 
     // A platform type lowered by the test parser that the sources declare.
     restoreDeclaredPlatformTypes(testFile, (name) => {
-      const kind = sourceSymbolTables.globalScope.lookup(name)?.kind;
+      const kind = sourceSymbolTables.globalScope.lookupTypeLike(name)?.kind;
       return kind === "type" || kind === "functionBlock" || kind === "program";
     });
     // Operators lower here, where the source declarations that shadow them are known.
@@ -11280,7 +11280,7 @@ export class SemanticAnalyzer {
           const program =
             typeName === undefined
               ? undefined
-              : this.symbolTables.globalScope.lookup(typeName);
+              : this.symbolTables.lookupProgram(typeName);
           if (program?.kind === "program") {
             // `p.x` of `p : MAIN`: a member of that instance, as `MAIN.x`
             const head = steps[0];
@@ -11448,7 +11448,7 @@ export class SemanticAnalyzer {
         ? sym
         : (sym?.kind === "variable" || sym?.kind === "constant") &&
             sym.declaration?.type?.name !== undefined
-          ? this.symbolTables.globalScope.lookup(sym.declaration.type.name)
+          ? this.symbolTables.lookupProgram(sym.declaration.type.name)
           : undefined;
     if (program?.kind === "program") {
       if (rest.length === 0 || rest[0] === "[]") return;

@@ -9,6 +9,7 @@ import {
   Scope,
   SymbolTables,
   DuplicateSymbolError,
+  type FunctionBlockSymbol,
   type VariableSymbol,
   type TypeSymbol,
 } from '../../src/semantic/symbol-table.js';
@@ -222,5 +223,79 @@ describe('SymbolTables', () => {
       expect(scope).toBeDefined();
       expect(scope.name).toBe('Counter');
     });
+  });
+});
+
+describe('global type/value namespace separation (Global type/value namespace separation)', () => {
+  const globalScope = (): Scope => new Scope('global', undefined, true);
+  const variable = (name: string): VariableSymbol => ({
+    name,
+    kind: 'variable',
+    declaration: undefined as never,
+    isInput: false,
+    isOutput: false,
+    isInOut: false,
+    isExternal: false,
+    isGlobal: true,
+    isRetain: false,
+  });
+  const typeSymbol = (name: string): TypeSymbol => ({
+    name,
+    kind: 'type',
+    declaration: undefined as never,
+    resolvedType: { typeKind: 'elementary', name, sizeBits: 0 },
+  });
+  const fbSymbol = (name: string): FunctionBlockSymbol => ({
+    name,
+    kind: 'functionBlock',
+    declaration: undefined as never,
+    inputs: [],
+    outputs: [],
+    inouts: [],
+    locals: [],
+  });
+
+  it('keeps the variable in lookup and the type in lookupTypeLike', () => {
+    const scope = globalScope();
+    const type = typeSymbol('E_MODE');
+    const value = variable('e_mode');
+    scope.define(type);
+    scope.define(value);
+    expect(scope.lookup('e_mode')).toBe(value);
+    expect(scope.lookupTypeLike('E_MODE')).toBe(type);
+    expect(scope.getAllSymbols()).toEqual([value, type]);
+  });
+
+  it('allows an FB and a global variable to share a name', () => {
+    const scope = globalScope();
+    const fb = fbSymbol('FB_PANEL');
+    const value = variable('fb_panel');
+    scope.define(fb);
+    scope.define(value);
+    expect(scope.lookup('fb_panel')).toBe(value);
+    expect(scope.lookupTypeLike('FB_PANEL')).toBe(fb);
+  });
+
+  it('finds a parent scope type beside its same-named value', () => {
+    const parent = globalScope();
+    const type = typeSymbol('E_MODE');
+    const value = variable('e_mode');
+    parent.define(type);
+    parent.define(value);
+    const child = new Scope('child', parent);
+    expect(child.lookup('e_mode')).toBe(value);
+    expect(child.lookupTypeLike('E_MODE')).toBe(type);
+  });
+
+  it('still rejects two globals, two types and an FB/type clash', () => {
+    const scope = globalScope();
+    scope.define(variable('g'));
+    expect(() => scope.define(variable('G'))).toThrow(DuplicateSymbolError);
+    scope.define(typeSymbol('T'));
+    expect(() => scope.define(typeSymbol('t'))).toThrow(DuplicateSymbolError);
+    scope.define(fbSymbol('Clash'));
+    expect(() => scope.define(typeSymbol('CLASH'))).toThrow(
+      DuplicateSymbolError,
+    );
   });
 });

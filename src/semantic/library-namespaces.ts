@@ -29,6 +29,7 @@ import type {
 } from "../frontend/ast.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import { STD_FUNCTIONS_LIBRARY } from "../library/library-manifest.js";
+import type { LibraryGroupCompileMetadata } from "../library/library-group.js";
 import { LibraryBlockResolver } from "../library/library-base.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { walkAST } from "../ast-utils.js";
@@ -66,6 +67,25 @@ interface NamespaceInfo {
   functions: Set<string>;
   /** Upper-cased names the archive emits under a `cppName`. */
   cppNamed: Set<string>;
+  /** A sibling library sharing the compile, not an external archive. */
+  source?: true;
+  /** First declaration span of a sibling library, when known. */
+  span?: SourceSpan;
+}
+
+/** Namespace metadata of one sibling library built from its parsed declarations. */
+export interface SiblingLibraryNamespace {
+  name: string;
+  stNamespace: string;
+  /** Upper-cased top-level names the library declares, including lists. */
+  declared: ReadonlySet<string>;
+  names: ReadonlySet<string>;
+  enums: ReadonlySet<string>;
+  functions: ReadonlySet<string>;
+  nonFunctionNames: ReadonlySet<string>;
+  cppNamed?: ReadonlySet<string>;
+  /** Span of the library's first parsed top-level declaration, when it has one. */
+  span?: SourceSpan;
 }
 
 export interface LibraryNamespaceOptions {
@@ -82,6 +102,144 @@ export interface LibraryNamespaceOptions {
    * archive must not record renamed names), such a name is refused.
    */
   clashRenames?: ClashRenames;
+  /** Sibling libraries sharing a multi-library group compile. */
+  siblings?: readonly SiblingLibraryNamespace[];
+  /** Explicit logical source file -> owning library for a group compile. */
+  sourceOwners?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Namespace metadata for each sibling library of a group compile, built from
+ * the parsed top-level declarations owned by that library.
+ */
+export function buildSiblingLibraryNamespaces(
+  ast: CompilationUnit,
+  metadata: LibraryGroupCompileMetadata,
+): SiblingLibraryNamespace[] {
+  const canonical = new Map<string, string>();
+  const ownerByFile = new Map<string, string>();
+  for (const library of metadata.libraries) {
+    canonical.set(library.name.toUpperCase(), library.name);
+  }
+  for (const entry of metadata.sourceOwners) {
+    const library = canonical.get(entry.library.toUpperCase());
+    if (library !== undefined) ownerByFile.set(entry.fileName, library);
+  }
+  interface SiblingSets {
+    declared: Set<string>;
+    names: Set<string>;
+    enums: Set<string>;
+    functions: Set<string>;
+    nonFunctionNames: Set<string>;
+    span?: SourceSpan;
+  }
+  const sets = new Map<string, SiblingSets>();
+  for (const library of metadata.libraries) {
+    sets.set(library.name.toUpperCase(), {
+      declared: new Set<string>(),
+      names: new Set<string>(),
+      enums: new Set<string>(),
+      functions: new Set<string>(),
+      nonFunctionNames: new Set<string>(),
+    });
+  }
+  const ownerOf = (node: {
+    libraryOwner?: string;
+    sourceSpan: SourceSpan;
+  }): string | undefined => {
+    const tagged =
+      node.libraryOwner !== undefined
+        ? canonical.get(node.libraryOwner.toUpperCase())
+        : undefined;
+    if (tagged !== undefined) return tagged;
+    return node.sourceSpan.file !== undefined
+      ? ownerByFile.get(node.sourceSpan.file)
+      : undefined;
+  };
+  const target = (node: {
+    libraryOwner?: string;
+    sourceSpan: SourceSpan;
+  }): SiblingSets | undefined => {
+    const library = ownerOf(node);
+    return library === undefined ? undefined : sets.get(library.toUpperCase());
+  };
+  const add = (
+    node: { libraryOwner?: string; sourceSpan: SourceSpan },
+    name: string,
+    parts: {
+      declared?: boolean;
+      names?: boolean;
+      functions?: boolean;
+      nonFunctionNames?: boolean;
+    },
+  ): void => {
+    const set = target(node);
+    if (set === undefined) return;
+    if (set.span === undefined) set.span = node.sourceSpan;
+    const upper = name.toUpperCase();
+    if (parts.declared !== false) set.declared.add(upper);
+    if (parts.names === true) set.names.add(upper);
+    if (parts.functions === true) set.functions.add(upper);
+    if (parts.nonFunctionNames === true) set.nonFunctionNames.add(upper);
+  };
+  for (const program of ast.programs) {
+    add(program, program.name, { declared: true });
+  }
+  for (const fn of ast.functions) {
+    add(fn, fn.name, { names: true, functions: true });
+  }
+  for (const fb of ast.functionBlocks) {
+    add(fb, fb.name, { names: true, nonFunctionNames: true });
+  }
+  for (const iface of ast.interfaces) {
+    if (iface.library !== undefined) continue;
+    add(iface, iface.name, { names: true, nonFunctionNames: true });
+  }
+  for (const type of ast.types) {
+    if (type.systemType === true) continue;
+    add(type, type.name, { names: true, nonFunctionNames: true });
+    if (type.definition.kind === "EnumDefinition") {
+      target(type)?.enums.add(type.name.toUpperCase());
+    }
+  }
+  for (const type of ast.referenceArrayAliases ?? []) {
+    add(type, type.name, { names: true, nonFunctionNames: true });
+  }
+  for (const block of ast.globalVarBlocks) {
+    if (block.globalListName !== undefined) {
+      add(block, block.globalListName, { declared: true });
+    }
+    for (const decl of block.declarations) {
+      for (const name of decl.names) {
+        add(decl, name, {
+          names: true,
+          functions: true,
+          nonFunctionNames: true,
+        });
+      }
+    }
+  }
+  for (const config of ast.configurations) {
+    add(config, config.name, { declared: true });
+    for (const block of config.varBlocks) {
+      for (const decl of block.declarations) {
+        for (const name of decl.names) add(decl, name, { declared: true });
+      }
+    }
+  }
+  return metadata.libraries.map((library) => {
+    const set = sets.get(library.name.toUpperCase())!;
+    return {
+      name: library.name,
+      stNamespace: library.stNamespace,
+      declared: set.declared,
+      names: set.names,
+      enums: set.enums,
+      functions: set.functions,
+      nonFunctionNames: set.nonFunctionNames,
+      ...(set.span !== undefined ? { span: set.span } : {}),
+    };
+  });
 }
 
 /**
@@ -96,12 +254,34 @@ export function lowerLibraryNamespaces(
   options: LibraryNamespaceOptions,
 ): CompileError[] {
   const namespaces = new Map<string, NamespaceInfo>();
+  const collidedNamespaces = new Set<string>();
+  const errors: CompileError[] = [];
+  const pushDiagnostic = (message: string, span?: SourceSpan): void => {
+    errors.push({
+      message,
+      line: span?.startLine ?? 0,
+      column: span?.startCol ?? 0,
+      ...(span?.file !== undefined && span.file !== ""
+        ? { file: span.file }
+        : {}),
+      severity: "error",
+    });
+  };
+  const spanAt = (span: SourceSpan | undefined): string => {
+    if (span === undefined) return "";
+    const file =
+      span.file !== undefined && span.file !== "" ? `${span.file}:` : "";
+    return ` declared at ${file}${span.startLine}:${span.startCol}`;
+  };
   /** Each upper-cased name → the library whose declaration is used (the first). */
   const owner = new Map<string, string>();
   /** The same, among the libraries other than the standard functions'. */
   const libraryOwner = new Map<string, string>();
-  /** Upper-cased names some library declares as other than a FUNCTION. */
+  /** Upper-cased names some archive declares as other than a FUNCTION. */
   const nonFunctionNames = new Set<string>();
+  /** Upper-cased names a sibling library declares -> its library name. */
+  const sourceOwnerByName = new Map<string, string>();
+  const declaredByOwner = new Map<string, Set<string>>();
   for (const archive of archives) {
     const ns = libraryStNamespace(archive).toUpperCase();
     const m = archive.manifest;
@@ -144,26 +324,92 @@ export function lowerLibraryNamespaces(
     }
     namespaces.set(ns, info);
   }
+  for (const sibling of options.siblings ?? []) {
+    const ns = sibling.stNamespace.toUpperCase();
+    const existing = namespaces.get(ns);
+    if (
+      existing !== undefined &&
+      existing.library.toUpperCase() !== sibling.name.toUpperCase()
+    ) {
+      collidedNamespaces.add(ns);
+      pushDiagnostic(
+        `Library '${sibling.name}' declares stNamespace '${sibling.stNamespace}'${spanAt(sibling.span)}, ` +
+          `which collides with library '${existing.library}' (stNamespace '${existing.spelled}'${spanAt(existing.span)}) ` +
+          `in this multi-library group; rename one of them`,
+        sibling.span,
+      );
+      continue;
+    }
+    const info = existing ?? {
+      library: sibling.name,
+      spelled: sibling.stNamespace,
+      names: new Set<string>(),
+      enums: new Set<string>(),
+      functions: new Set<string>(),
+      cppNamed: new Set<string>(),
+      source: true as const,
+      ...(sibling.span !== undefined ? { span: sibling.span } : {}),
+    };
+    if (existing !== undefined) {
+      info.source = true;
+      if (info.span === undefined && sibling.span !== undefined) {
+        info.span = sibling.span;
+      }
+    }
+    for (const name of sibling.functions) info.functions.add(name);
+    for (const name of sibling.names) info.names.add(name);
+    for (const name of sibling.enums) info.enums.add(name);
+    for (const name of sibling.cppNamed ?? []) info.cppNamed.add(name);
+    let declared = declaredByOwner.get(sibling.name.toUpperCase());
+    if (declared === undefined) {
+      declared = new Set<string>();
+      declaredByOwner.set(sibling.name.toUpperCase(), declared);
+    }
+    for (const name of sibling.declared) {
+      declared.add(name);
+      if (!sourceOwnerByName.has(name)) {
+        sourceOwnerByName.set(name, sibling.name);
+      }
+    }
+    for (const name of sibling.names) {
+      owner.set(name, sibling.name);
+      if (sibling.name !== STD_FUNCTIONS_LIBRARY) {
+        libraryOwner.set(name, sibling.name);
+      }
+    }
+    namespaces.set(ns, info);
+  }
   if (namespaces.size === 0) return [];
 
   // Names a qualifier could otherwise be: the sources' and every library's,
   // but a library FUNCTION's (a FUNCTION has no members: `LN.NEG`)
   const declared = sourceDeclaredNames(ast);
   const taken = new Set([...declared, ...nonFunctionNames]);
-  const errors: CompileError[] = [];
+  const groupMode =
+    options.siblings !== undefined || options.sourceOwners !== undefined;
+  const emptyNames: ReadonlySet<string> = new Set();
+  const ownerOfSpan = (span: SourceSpan): string | undefined =>
+    span.file !== undefined
+      ? options.sourceOwners?.get(span.file)?.toUpperCase()
+      : undefined;
+  const declaredForSpan = (span: SourceSpan): ReadonlySet<string> => {
+    if (!groupMode) return declared;
+    const library = ownerOfSpan(span);
+    return library === undefined
+      ? declared
+      : (declaredByOwner.get(library) ?? emptyNames);
+  };
+  const takenForSpan = (span: SourceSpan): ReadonlySet<string> => {
+    if (!groupMode) return taken;
+    return new Set([...declaredForSpan(span), ...nonFunctionNames]);
+  };
   /** Each renamed name → the library and upper-cased name it was lowered from. */
   const renamedDeclarations = new Map<
     string,
     { library: string; upper: string }
   >();
   const report = (message: string, span: SourceSpan): void => {
-    errors.push({
-      message,
-      line: span.startLine,
-      column: span.startCol,
-      ...(span.file !== undefined ? { file: span.file } : {}),
-      severity: "error",
-    });
+    pushDiagnostic(message, span);
   };
 
   /**
@@ -178,7 +424,14 @@ export function lowerLibraryNamespaces(
   ): string | undefined => {
     const nsUpper = ns.toUpperCase();
     const info = namespaces.get(nsUpper);
-    if (info === undefined || locals.has(nsUpper) || taken.has(nsUpper)) {
+    const ownDeclared = declaredForSpan(span);
+    const takenHere = groupMode ? takenForSpan(span) : taken;
+    if (
+      info === undefined ||
+      collidedNamespaces.has(nsUpper) ||
+      locals.has(nsUpper) ||
+      takenHere.has(nsUpper)
+    ) {
       return undefined;
     }
     const upper = name.toUpperCase();
@@ -193,7 +446,7 @@ export function lowerLibraryNamespaces(
       if (
         options.lowerWhenDisabled === true &&
         info.names.has(upper) &&
-        !declared.has(upper) &&
+        !ownDeclared.has(upper) &&
         !locals.has(upper)
       ) {
         return name;
@@ -207,12 +460,29 @@ export function lowerLibraryNamespaces(
       );
       return undefined;
     }
-    if (declared.has(upper) || locals.has(upper)) {
+    const refOwner = ownerOfSpan(span);
+    const selfTarget =
+      refOwner !== undefined &&
+      info.library.toUpperCase() === refOwner.toUpperCase();
+    if (locals.has(upper) || (ownDeclared.has(upper) && !selfTarget)) {
       report(
         `'${written}' names the '${name}' of library ${info.library}, which a declaration of the same name hides here`,
         span,
       );
       return undefined;
+    }
+    if (groupMode && info.source !== true) {
+      const siblingOwner = sourceOwnerByName.get(upper);
+      if (
+        siblingOwner !== undefined &&
+        siblingOwner.toUpperCase() !== (refOwner ?? "")
+      ) {
+        report(
+          `'${written}' names the '${name}' of library ${info.library}, but sibling library ${siblingOwner} declares '${name}' in this group`,
+          span,
+        );
+        return undefined;
+      }
     }
     const used = owner.get(upper);
     // A declaration emitted under its cppName is qualified past a standard function of its name
@@ -238,7 +508,7 @@ export function lowerLibraryNamespaces(
       // Its new name taken: refused here, so analysis never binds it to the other declaration
       const takenBy = renamable
         ? (clashRenameTakenBy(archives, upper, info.library) ??
-          (declared.has(clashRenamedName(upper, info.library))
+          (ownDeclared.has(clashRenamedName(upper, info.library))
             ? "the sources"
             : undefined))
         : undefined;
@@ -310,14 +580,14 @@ export function lowerLibraryNamespaces(
               break;
             }
             call.functionName = bare;
-            call.namespaceLibrary = info.library;
+            if (info.source !== true) call.namespaceLibrary = info.library;
           } else {
             const nsUpper = ns.toUpperCase();
             const info = namespaces.get(nsUpper);
             if (
               info !== undefined &&
               !locals.has(nsUpper) &&
-              !taken.has(nsUpper)
+              !takenForSpan(call.sourceSpan).has(nsUpper)
             ) {
               call.namespaceLibrary = info.library;
             }
@@ -338,7 +608,7 @@ export function lowerLibraryNamespaces(
           if (
             bound &&
             (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
-              declared.has(upper))
+              declaredForSpan(v.sourceSpan).has(upper))
           ) {
             break;
           }
@@ -354,16 +624,19 @@ export function lowerLibraryNamespaces(
             if (
               info !== undefined &&
               !locals.has(nsUpper) &&
-              !taken.has(nsUpper)
+              !takenForSpan(v.sourceSpan).has(nsUpper)
             ) {
               v.libraryQualified = info.library;
             }
             break;
           }
+          const targetInfo = namespaces.get(v.name.toUpperCase());
           v.name = bare;
           const library =
             renamedDeclarations.get(bare)?.library ?? owner.get(upper);
-          if (library !== undefined) v.libraryQualified = library;
+          if (targetInfo?.source !== true && library !== undefined) {
+            v.libraryQualified = library;
+          }
           v.fieldAccess = v.fieldAccess.slice(1);
           if (v.accessChain !== undefined) {
             const rest = v.accessChain.slice(1);
@@ -390,11 +663,16 @@ export function lowerLibraryNamespaces(
                 renamedDeclarations.get(bare)?.library ??
                 info?.library ??
                 owner.get(m[3]!.toUpperCase());
-              if (library !== undefined) t.libraryQualified = library;
+              if (info?.source !== true && library !== undefined) {
+                t.libraryQualified = library;
+              }
             } else {
               const nsUpper = m[2]!.toUpperCase();
               const info = namespaces.get(nsUpper);
-              if (info !== undefined && !taken.has(nsUpper)) {
+              if (
+                info !== undefined &&
+                !takenForSpan(t.sourceSpan).has(nsUpper)
+              ) {
                 t.libraryQualified = info.library;
               }
             }

@@ -174,6 +174,9 @@ export interface CompileOptions {
    * compiler sets it to emit the declarations its manifest records a `cppName` for.
    */
   ownCppNames?: Readonly<Record<string, string>>;
+
+  /** Multi-library group membership and explicit logical-file ownership. */
+  libraryGroup?: import("./library/library-group.js").LibraryGroupCompileMetadata;
 }
 
 /**
@@ -205,6 +208,9 @@ export interface CompileError {
 
   /** Optional source file path */
   file?: string;
+
+  /** Owning library of a multi-library group diagnostic. */
+  library?: string;
 
   /** Optional error code */
   code?: string;
@@ -354,6 +360,9 @@ export interface CompileResult {
 
   /** Resolved library archives (stdlib + user) used during compilation */
   resolvedLibraries?: import("./library/library-manifest.js").StlibArchive[];
+
+  /** Declaration and chunk ownership of a multi-library group compile. */
+  libraryOwnership?: import("./library/library-ownership.js").LibraryGroupOwnership;
 
   /**
    * Per-project debugger pointer-table C++ source. Write to

@@ -522,6 +522,9 @@ export interface CodeGenOptions {
   /** With emitChunkMarkers (a library compile): the library's name. */
   libraryName?: string;
 
+  /** With emitChunkMarkers in a group compile: the member library names in manifest order. */
+  libraryGroupLibraries?: readonly string[];
+
   /** The C++ is built with STRUCPP_THREADED (see CompileOptions.threaded). */
   threaded?: boolean;
 
@@ -836,6 +839,9 @@ export interface CodeGenResult {
   /** With emitChunkMarkers and feature fb_init: the upper-case globals whose FB_init the library runs (libraryGlobalsFbInitName). */
   fbInitGlobals?: Set<string>;
 
+  /** With emitChunkMarkers: libraries whose synthesized global FB_init chunk was emitted, in order. */
+  libraryGlobalsFbInitLibraries?: string[];
+
   /** Warnings emitted during code generation */
   warnings: Array<{
     message: string;
@@ -977,6 +983,59 @@ function libraryChunkForward(chunk: LibraryChunk): string | undefined {
     "m",
   ).exec(chunk.header)?.[1];
   return key === undefined ? undefined : `${key} ${chunk.name};`;
+}
+
+/** `<library>/<kind>:<NAME>`: library chunks of a TYPE and an inline global may share a name. */
+function libraryChunkKey(
+  library: string,
+  chunk: Pick<LibraryChunk, "kind" | "name">,
+): string {
+  return `${library}/${chunk.kind}:${chunk.name.toUpperCase()}`;
+}
+
+/** Upper-cased archive and chunk names → the library's chunks, for dependency keys. */
+function indexLibraryChunks(
+  archives: readonly StlibArchive[],
+): Map<string, { library: string; chunks: Map<string, LibraryChunk[]> }> {
+  const index = new Map<
+    string,
+    { library: string; chunks: Map<string, LibraryChunk[]> }
+  >();
+  for (const archive of archives) {
+    const chunks = new Map<string, LibraryChunk[]>();
+    for (const chunk of archive.chunks ?? []) {
+      const upper = chunk.name.toUpperCase();
+      const list = chunks.get(upper) ?? [];
+      list.push(chunk);
+      chunks.set(upper, list);
+    }
+    index.set(archive.manifest.name.toUpperCase(), {
+      library: archive.manifest.name,
+      chunks,
+    });
+  }
+  return index;
+}
+
+/** The chunk keys `dep` can name in the indexed archives. */
+function libraryDependencyChunkKeys(
+  index: ReadonlyMap<
+    string,
+    { library: string; chunks: Map<string, LibraryChunk[]> }
+  >,
+  dep: { library: string; name: string; kind?: LibraryChunk["kind"] },
+): string[] {
+  const entry = index.get(dep.library.toUpperCase());
+  const matching = entry?.chunks.get(dep.name.toUpperCase());
+  if (entry === undefined || matching === undefined || matching.length === 0) {
+    return [];
+  }
+  let chosen = matching;
+  if (dep.kind !== undefined) {
+    const exact = matching.filter((c) => c.kind === dep.kind);
+    if (exact.length > 0) chosen = exact;
+  }
+  return chosen.map((chunk) => libraryChunkKey(entry.library, chunk));
 }
 
 /** The C++ wrappers that hold an address: what they name need only be declared. */
@@ -1591,7 +1650,9 @@ export class CodeGenerator {
   /** A library compile: the upper-case globals whose FB_init it runs (emitLibraryGlobalFbInit). */
   private fbInitGlobals = new Set<string>();
   /** A library compile: the FB_init work of its global instances, in declaration order. */
-  private libraryGlobalFbInitLines: string[] = [];
+  private libraryGlobalFbInitLines = new Map<string, string[]>();
+  /** Libraries whose synthesized global FB_init chunk was emitted. */
+  private emittedLibraryGlobalsFbInitLibraries: string[] = [];
 
   /** Each library TYPE's definition by upper-case name, for the FB_init plan (arrays and STRUCTs of blocks). */
   private libraryTypeDefinitions = new Map<
@@ -1653,10 +1714,11 @@ export class CodeGenerator {
 
   /** Fill `earlyCapableLibraryChunks` from the archives' chunks. */
   private collectEarlyCapableLibraryTypes(archives: StlibArchive[]): void {
+    const index = indexLibraryChunks(archives);
     const chunks = new Map<string, LibraryChunk>();
     for (const archive of archives) {
       for (const c of archive.chunks ?? []) {
-        chunks.set(`${archive.manifest.name}/${c.name}`, c);
+        chunks.set(libraryChunkKey(archive.manifest.name, c), c);
       }
     }
     const verdict = new Map<string, boolean>();
@@ -1672,15 +1734,18 @@ export class CodeGenerator {
         return false;
       }
       verdict.set(key, false); // a cycle is not early
-      const ok = chunk.deps.every((d) =>
-        typesOnly(`${d.library}/${d.name}`, depth + 1),
-      );
+      const ok = chunk.deps.every((d) => {
+        const deps = libraryDependencyChunkKeys(index, d);
+        return (
+          deps.length > 0 && deps.every((dep) => typesOnly(dep, depth + 1))
+        );
+      });
       verdict.set(key, ok);
       return ok;
     };
     for (const archive of archives) {
       for (const c of archive.chunks ?? []) {
-        const key = `${archive.manifest.name}/${c.name}`;
+        const key = libraryChunkKey(archive.manifest.name, c);
         if (typesOnly(key, 0)) {
           this.earlyCapableLibraryChunks.add(key);
           if (c.kind === "type") {
@@ -1690,14 +1755,12 @@ export class CodeGenerator {
           this.lateLibraryTypes.add(c.name.toUpperCase());
         }
       }
-      // A global's chunk is named by its C++ name
       for (const g of archive.manifest.globals ?? []) {
-        const chunk = (g.cppName ?? g.name).toUpperCase();
-        if (
-          !this.earlyCapableLibraryChunks.has(
-            `${archive.manifest.name}/${chunk}`,
-          )
-        ) {
+        const key = libraryChunkKey(archive.manifest.name, {
+          kind: "inlineGlobal",
+          name: g.name,
+        });
+        if (!this.earlyCapableLibraryChunks.has(key)) {
           this.lateLibraryGlobals.add(g.name.toUpperCase());
         }
       }
@@ -1709,13 +1772,16 @@ export class CodeGenerator {
    * depends on, across libraries too; ties keep archive and chunk order.
    */
   private orderEarlyLibraryTypeChunks(): void {
+    const index = indexLibraryChunks(
+      this.libraryEmissions.map((e) => e.archive),
+    );
     const byKey = new Map<
       string,
       { archive: StlibArchive; chunk: LibraryChunk }
     >();
     for (const { archive, reachable } of this.libraryEmissions) {
       for (const chunk of archive.chunks ?? []) {
-        const key = `${archive.manifest.name}/${chunk.name}`;
+        const key = libraryChunkKey(archive.manifest.name, chunk);
         if (
           reachable.has(chunk.name) &&
           chunk.header.length > 0 &&
@@ -1730,7 +1796,9 @@ export class CodeGenerator {
       const entry = byKey.get(key);
       if (entry === undefined || done.has(key)) return;
       done.add(key);
-      for (const d of entry.chunk.deps) visit(`${d.library}/${d.name}`);
+      for (const d of entry.chunk.deps) {
+        for (const dep of libraryDependencyChunkKeys(index, d)) visit(dep);
+      }
       this.earlyLibraryTypeOrder.push(entry);
       this.earlyLibraryTypeChunks.add(key);
     };
@@ -1770,8 +1838,12 @@ export class CodeGenerator {
     }
     if (named.size === 0) return;
     const chunks = new Map<string, LibraryChunk>();
-    for (const { archive, chunks: own } of this.lateLibraryChunkBlocks()) {
-      for (const c of own) chunks.set(`${archive.manifest.name}/${c.name}`, c);
+    const lateBlocks = this.lateLibraryChunkBlocks();
+    const index = indexLibraryChunks(lateBlocks.map((b) => b.archive));
+    for (const { archive, chunks: own } of lateBlocks) {
+      for (const c of own) {
+        chunks.set(libraryChunkKey(archive.manifest.name, c), c);
+      }
     }
     const lines: string[] = [];
     const aliases: string[] = [];
@@ -1788,7 +1860,9 @@ export class CodeGenerator {
         return;
       }
       if (chunk.kind !== "type") return;
-      for (const d of chunk.deps) visit(`${d.library}/${d.name}`);
+      for (const d of chunk.deps) {
+        for (const dep of libraryDependencyChunkKeys(index, d)) visit(dep);
+      }
       this.earlyLibraryTypeChunks.add(key);
       aliases.push(...chunk.header.split("\n"));
     };
@@ -1808,6 +1882,9 @@ export class CodeGenerator {
     archive: StlibArchive;
     chunks: LibraryChunk[];
   }> {
+    const index = indexLibraryChunks(
+      this.libraryEmissions.map((e) => e.archive),
+    );
     const byKey = new Map<
       string,
       { archive: StlibArchive; chunk: LibraryChunk; index: number }
@@ -1815,7 +1892,7 @@ export class CodeGenerator {
     const allChunks = new Map<string, LibraryChunk>();
     for (const { archive, reachable } of this.libraryEmissions) {
       (archive.chunks ?? []).forEach((chunk, index) => {
-        const key = `${archive.manifest.name}/${chunk.name}`;
+        const key = libraryChunkKey(archive.manifest.name, chunk);
         allChunks.set(key, chunk);
         if (
           chunk.header.length > 0 &&
@@ -1837,18 +1914,21 @@ export class CodeGenerator {
     ): void => {
       if (seen.has(chunk)) return;
       seen.add(chunk);
+      const ownKey = libraryChunkKey(library, chunk);
       const held = libraryNamesHeld(chunk);
       for (const d of chunk.deps) {
         if (!held.has(d.name)) continue;
-        const dep = `${d.library}/${d.name}`;
-        const target = allChunks.get(dep);
-        if (target === undefined) continue;
-        visit(dep, d.library === library ? at : Infinity);
-        if (
-          target.kind === "type" &&
-          libraryChunkForward(target) === undefined
-        ) {
-          completeHeld(target, library, at, seen);
+        for (const dep of libraryDependencyChunkKeys(index, d)) {
+          if (dep === ownKey) continue;
+          const target = allChunks.get(dep);
+          if (target === undefined) continue;
+          visit(dep, d.library === library ? at : Infinity);
+          if (
+            target.kind === "type" &&
+            libraryChunkForward(target) === undefined
+          ) {
+            completeHeld(target, library, at, seen);
+          }
         }
       }
     };
@@ -1869,25 +1949,27 @@ export class CodeGenerator {
       }
       let words: Set<string> | undefined;
       for (const d of entry.chunk.deps) {
-        const dep = `${d.library}/${d.name}`;
-        if (d.library !== entry.archive.manifest.name) {
-          visit(dep);
-          continue;
+        for (const dep of libraryDependencyChunkKeys(index, d)) {
+          if (dep === key) continue;
+          if (d.library !== entry.archive.manifest.name) {
+            visit(dep);
+            continue;
+          }
+          const target = byKey.get(dep);
+          if (target === undefined) continue;
+          if (target.index < at) {
+            visit(dep);
+            continue;
+          }
+          if (
+            target.chunk.kind === "inlineGlobal" ||
+            libraryChunkForward(target.chunk) !== undefined
+          ) {
+            continue;
+          }
+          words ??= headerWords(entry.chunk);
+          if (words.has(target.chunk.name.toUpperCase())) visit(dep, at);
         }
-        const target = byKey.get(dep);
-        if (target === undefined) continue;
-        if (target.index < at) {
-          visit(dep);
-          continue;
-        }
-        if (
-          target.chunk.kind === "inlineGlobal" ||
-          libraryChunkForward(target.chunk) !== undefined
-        ) {
-          continue;
-        }
-        words ??= headerWords(entry.chunk);
-        if (words.has(target.chunk.name.toUpperCase())) visit(dep, at);
       }
       const last = blocks[blocks.length - 1];
       if (last !== undefined && last.archive === entry.archive) {
@@ -1908,6 +1990,7 @@ export class CodeGenerator {
   private lateChunksNamedBefore(
     blocks: ReadonlyArray<{ archive: StlibArchive; chunks: LibraryChunk[] }>,
   ): string[][] {
+    const index = indexLibraryChunks(blocks.map((b) => b.archive));
     const placed = new Map<
       string,
       { at: number; block: number; line: string; functionBlock: boolean }
@@ -1916,7 +1999,7 @@ export class CodeGenerator {
     blocks.forEach(({ archive, chunks }, block) => {
       for (const chunk of chunks) {
         const line = libraryChunkForward(chunk) ?? "";
-        placed.set(`${archive.manifest.name}/${chunk.name}`, {
+        placed.set(libraryChunkKey(archive.manifest.name, chunk), {
           at: count++,
           block,
           line,
@@ -1928,15 +2011,17 @@ export class CodeGenerator {
     return blocks.map(({ archive, chunks }, block) => {
       const lines: string[] = [];
       for (const chunk of chunks) {
-        const own = placed.get(`${archive.manifest.name}/${chunk.name}`)!;
+        const own = placed.get(libraryChunkKey(archive.manifest.name, chunk))!;
         for (const d of chunk.deps) {
-          const target = placed.get(`${d.library}/${d.name}`);
-          if (target === undefined || target.line === "") continue;
-          if (target.at <= own.at || declared.has(target.line)) continue;
-          // The block's own FBs are declared at its start
-          if (target.block === block && target.functionBlock) continue;
-          declared.add(target.line);
-          lines.push(target.line);
+          for (const dep of libraryDependencyChunkKeys(index, d)) {
+            const target = placed.get(dep);
+            if (target === undefined || target.line === "") continue;
+            if (target.at <= own.at || declared.has(target.line)) continue;
+            // The block's own FBs are declared at its start
+            if (target.block === block && target.functionBlock) continue;
+            declared.add(target.line);
+            lines.push(target.line);
+          }
         }
       }
       return lines;
@@ -3602,7 +3687,8 @@ export class CodeGenerator {
     this.codegenWarnings = [];
     this.codegenErrors = [];
     this.fbInitGlobals = new Set();
-    this.libraryGlobalFbInitLines = [];
+    this.libraryGlobalFbInitLines = new Map();
+    this.emittedLibraryGlobalsFbInitLibraries = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
     this.sharedReferences =
@@ -3832,6 +3918,13 @@ export class CodeGenerator {
       ...(pouEffects !== undefined ? { pouEffects } : {}),
       ...(fbInitBlocks !== undefined
         ? { fbInitBlocks, fbInitGlobals: new Set(this.fbInitGlobals) }
+        : {}),
+      ...(this.emittedLibraryGlobalsFbInitLibraries.length > 0
+        ? {
+            libraryGlobalsFbInitLibraries: [
+              ...this.emittedLibraryGlobalsFbInitLibraries,
+            ],
+          }
         : {}),
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
@@ -4551,7 +4644,12 @@ export class CodeGenerator {
         `${constQualifier}inline ${cppType}& ${a.alias} = ${cppName};`,
       );
     }
-    this.emitLibraryGlobalFbInit(decl, name, cppName);
+    this.emitLibraryGlobalFbInit(
+      decl,
+      name,
+      cppName,
+      decl.libraryOwner ?? block.libraryOwner ?? this.options.libraryName,
+    );
     this.emitHeaderChunkMarker("end", "inlineGlobal", name);
   }
 
@@ -4680,8 +4778,8 @@ export class CodeGenerator {
         current = own.extends;
         continue;
       }
-      const sym = this._symbolTables?.globalScope.lookup(upper);
-      if (sym?.kind !== "functionBlock") break;
+      const sym = this._symbolTables?.lookupFunctionBlock(upper);
+      if (sym === undefined) break;
       library = sym;
       current = undefined;
     }
@@ -7065,12 +7163,16 @@ export class CodeGenerator {
     decl: VarDeclaration,
     name: string,
     cppName: string,
+    library: string | undefined,
   ): void {
     if (!this.fbInitPlan || this.options.emitChunkMarkers !== true) return;
+    if (library === undefined) return;
     const lines = this.fbInitInstanceLines(decl, cppName);
     if (lines.length === 0) return;
     this.fbInitGlobals.add(name.toUpperCase());
-    this.libraryGlobalFbInitLines.push(...lines);
+    const list = this.libraryGlobalFbInitLines.get(library) ?? [];
+    list.push(...lines);
+    this.libraryGlobalFbInitLines.set(library, list);
   }
 
   /**
@@ -7080,17 +7182,37 @@ export class CodeGenerator {
    * argument may name a later global.
    */
   private emitLibraryGlobalsFbInit(): void {
-    const library = this.options.libraryName;
-    if (this.libraryGlobalFbInitLines.length === 0 || library === undefined) {
+    if (this.libraryGlobalFbInitLines.size === 0) return;
+    const group = this.options.libraryGroupLibraries;
+    if (group !== undefined && group.length > 0) {
+      for (const library of group) {
+        const lines = this.libraryGlobalFbInitLines.get(library);
+        if (lines !== undefined && lines.length > 0) {
+          this.emitLibraryGlobalsFbInitChunk(library, lines);
+        }
+      }
       return;
     }
+    const library = this.options.libraryName;
+    if (library === undefined) return;
+    const lines = this.libraryGlobalFbInitLines.get(library);
+    if (lines === undefined || lines.length === 0) return;
+    this.emitLibraryGlobalsFbInitChunk(library, lines);
+  }
+
+  /** One library's global FB_init function chunk. */
+  private emitLibraryGlobalsFbInitChunk(
+    library: string,
+    lines: readonly string[],
+  ): void {
+    this.emittedLibraryGlobalsFbInitLibraries.push(library);
     const name = libraryGlobalsFbInitName(library);
     this.emitHeaderChunkMarker("begin", "function", name);
     this.emitHeader(
       "// Start-up FB_init of this library's global instances; the program's start-up runs it",
     );
     this.emitHeader(`inline void ${name}() {`);
-    for (const line of this.libraryGlobalFbInitLines) {
+    for (const line of lines) {
       this.emitHeader(`    ${line}`);
     }
     this.emitHeader("}");

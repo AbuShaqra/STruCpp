@@ -572,6 +572,10 @@ export interface LibraryChunkDep {
   /** Referenced symbol's uppercase name (matches `LibraryChunk.name`
    *  in the target archive). */
   name: string;
+  /** Target chunk kind when the target library also has a chunk of
+   *  another kind under `name` (a type/FB and an inline global); absent
+   *  in older archives, where the name is unambiguous or resolved by all. */
+  kind?: LibraryChunk["kind"];
 }
 
 /**
@@ -625,6 +629,8 @@ export interface LibraryCompileError {
   file?: string;
   line?: number;
   column?: number;
+  /** Owning library of a multi-library group diagnostic. */
+  library?: string;
 }
 
 /**
@@ -700,7 +706,12 @@ export interface StlibArchive {
    *  bare name). Present, possibly empty, exactly when the dialect had the
    *  feature `conditional_pragmas`; a rebuild from `sources` needs the same. */
   pragmaDefines?: Record<string, string>;
-  /** Reserved for future library-to-library dependency resolution */
+  /**
+   * Library archives this archive depends on. `compileStlib` records the
+   * `dependencies` passed to it in order. Group compiles derive them from
+   * chunk cross-library edges, including cycles, and sort them
+   * case-insensitively by name with no duplicates.
+   */
   dependencies: Array<{ name: string; version: string }>;
 }
 

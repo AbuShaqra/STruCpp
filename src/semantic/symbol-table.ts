@@ -456,8 +456,8 @@ function referenceKindOf(
   depth = 0,
 ): ReferenceKind {
   if (type.referenceKind !== "none" || depth > 16) return type.referenceKind;
-  const symbol = tables.globalScope.lookup(type.name);
-  if (symbol?.kind !== "type") return "none";
+  const symbol = tables.lookupType(type.name);
+  if (symbol === undefined) return "none";
   const definition = symbol.declaration?.definition;
   return definition?.kind === "TypeReference"
     ? referenceKindOf(definition, tables, depth + 1)
@@ -1482,7 +1482,7 @@ function walkConstantPath(
   const named = (name: string, depth: number): PathContainer => {
     const scope = tables.getFBScope(name) ?? tables.getProgramScope(name);
     if (scope !== undefined) return { scope };
-    const sym = tables.globalScope.lookup(name);
+    const sym = tables.globalScope.lookupTypeLike(name);
     if (sym?.kind === "functionBlock") {
       return sym.libraryName !== undefined
         ? { libraryFb: true, library: sym }
@@ -3442,8 +3442,8 @@ export class DuplicateSymbolError extends Error {
  */
 export class Scope {
   private symbols: Map<string, AnySymbol> = new Map();
-  /** Symbols registered by a library; a user declaration may replace them. */
-  private librarySymbols: WeakSet<AnySymbol> = new WeakSet();
+  /** Symbols registered by a library, with the library that registered each. */
+  private librarySymbols: WeakMap<AnySymbol, string> = new WeakMap();
 
   /** A type-like or value-like symbol whose name the other kind took first. */
   private alternate: Map<string, AnySymbol> = new Map();
@@ -3451,6 +3451,8 @@ export class Scope {
   constructor(
     public readonly name: string,
     public readonly parent?: Scope,
+    /** Global scope: a value and a TYPE/FB may share a name. */
+    private readonly separateTypeValueNames = false,
   ) {}
 
   /** The scope of the base FB, for an FB scope whose block EXTENDS one. */
@@ -3532,16 +3534,70 @@ export class Scope {
     return this.inheritedScope?.lookupInheritedStorage(upper, depth + 1);
   }
 
+  /** Whether a global value and a TYPE/FB may share a name. */
+  private canShareTypeValue(
+    existing: AnySymbol,
+    symbol: AnySymbol,
+    libraryName: string | undefined,
+  ): boolean {
+    if (!this.separateTypeValueNames) return false;
+    const existingSpace = symbolSpace(existing);
+    const symbolSpaceName = symbolSpace(symbol);
+    if (
+      !(
+        (existingSpace === "type" && symbolSpaceName === "value") ||
+        (existingSpace === "value" && symbolSpaceName === "type")
+      )
+    ) {
+      return false;
+    }
+    const existingLibrary = this.librarySymbols.get(existing);
+    if (existingLibrary === undefined || libraryName === undefined) {
+      return existingLibrary === undefined && libraryName === undefined;
+    }
+    return (
+      existingLibrary !== "" &&
+      existingLibrary.toUpperCase() === libraryName.toUpperCase()
+    );
+  }
+
+  /** Insert `symbol` in the slot its space leaves free in this scope. */
+  private addSymbol(symbol: AnySymbol, libraryName?: string): void {
+    const upper = symbol.name.toUpperCase();
+    const existing = this.symbols.get(upper);
+    if (existing === undefined) {
+      this.symbols.set(upper, symbol);
+      if (libraryName !== undefined) {
+        this.librarySymbols.set(symbol, libraryName);
+      }
+      return;
+    }
+    if (
+      !this.alternate.has(upper) &&
+      this.canShareTypeValue(existing, symbol, libraryName)
+    ) {
+      // The value keeps the plain lookup: expressions name the global
+      // variable, type references use lookupTypeLike.
+      if (symbolSpace(symbol) === "value") {
+        this.alternate.set(upper, existing);
+        this.symbols.set(upper, symbol);
+      } else {
+        this.alternate.set(upper, symbol);
+      }
+      if (libraryName !== undefined) {
+        this.librarySymbols.set(symbol, libraryName);
+      }
+      return;
+    }
+    throw new DuplicateSymbolError(symbol.name, this.name);
+  }
+
   /**
    * Define a symbol in this scope.
    * @throws DuplicateSymbolError if symbol already exists in this scope
    */
   define(symbol: AnySymbol): void {
-    const normalizedName = symbol.name.toUpperCase();
-    if (this.symbols.has(normalizedName)) {
-      throw new DuplicateSymbolError(symbol.name, this.name);
-    }
-    this.symbols.set(normalizedName, symbol);
+    this.addSymbol(symbol);
   }
 
   /**
@@ -3549,14 +3605,14 @@ export class Scope {
    * name replace it instead of clashing with it (see `definedByLibrary`).
    * @throws DuplicateSymbolError if symbol already exists in this scope
    */
-  defineFromLibrary(symbol: AnySymbol): void {
+  defineFromLibrary(symbol: AnySymbol, libraryName = ""): void {
     const upper = symbol.name.toUpperCase();
     const existing = this.symbols.get(upper);
     // A library's TYPE and another library's value (an enum member) may share
     // a name (`Float` and `TYPE FLOAT`): the first keeps the plain lookup,
     // the other is still found by kind (lookupTypeLike)
-    // Only an enumeration value and a type share a name (item 137): a
-    // FUNCTION or global of the name keeps hiding the type, as it did
+    // Only an enumeration value and a type share a name (item 137), and a
+    // global with a type/FB of its own library (Global type/value namespace separation)
     if (
       existing !== undefined &&
       isTypeLikeSymbol(existing) !== isTypeLikeSymbol(symbol) &&
@@ -3564,32 +3620,50 @@ export class Scope {
       !this.alternate.has(upper)
     ) {
       this.alternate.set(upper, symbol);
-      this.librarySymbols.add(symbol);
+      this.librarySymbols.set(symbol, libraryName);
       return;
     }
-    this.define(symbol);
-    this.librarySymbols.add(symbol);
+    this.addSymbol(symbol, libraryName);
   }
 
-  /** A TYPE, FUNCTION_BLOCK or PROGRAM of `name`, also one a same-named value hides. */
-  lookupTypeLike(name: string): AnySymbol | undefined {
+  /** A TYPE, FUNCTION_BLOCK or PROGRAM defined in this scope, also one a local value hides. */
+  lookupTypeLikeLocal(name: string): AnySymbol | undefined {
     const upper = name.toUpperCase();
-    const symbol = this.lookup(upper);
-    if (symbol !== undefined) {
-      if (isTypeLikeSymbol(symbol)) return symbol;
-      // A user declaration of the name hides every library symbol of it
-      if (!this.librarySymbols.has(symbol)) return undefined;
-    }
+    const symbol = this.symbols.get(upper);
+    if (symbol !== undefined && isTypeLikeSymbol(symbol)) return symbol;
     const alternate = this.alternate.get(upper);
     return alternate !== undefined && isTypeLikeSymbol(alternate)
       ? alternate
       : undefined;
   }
 
+  /** A TYPE, FUNCTION_BLOCK or PROGRAM of `name`, also one a same-named value hides. */
+  lookupTypeLike(name: string): AnySymbol | undefined {
+    const upper = name.toUpperCase();
+    if (!this.symbols.has(upper) && !this.alternate.has(upper)) {
+      return this.parent?.lookupTypeLike(upper);
+    }
+    const symbol = this.symbols.get(upper);
+    if (symbol !== undefined && isTypeLikeSymbol(symbol)) return symbol;
+    const alternate = this.alternate.get(upper);
+    if (alternate === undefined || !isTypeLikeSymbol(alternate)) {
+      return undefined;
+    }
+    // A user declaration of the name hides every library symbol of it
+    if (
+      symbol !== undefined &&
+      !this.librarySymbols.has(symbol) &&
+      this.librarySymbols.has(alternate)
+    ) {
+      return undefined;
+    }
+    return alternate;
+  }
+
   /** Define a library symbol in place of the one of its name. */
-  replaceFromLibrary(symbol: AnySymbol): void {
+  replaceFromLibrary(symbol: AnySymbol, libraryName = ""): void {
     this.symbols.set(symbol.name.toUpperCase(), symbol);
-    this.librarySymbols.add(symbol);
+    this.librarySymbols.set(symbol, libraryName);
   }
 
   /**
@@ -3780,7 +3854,7 @@ export class SymbolTables {
   }
 
   constructor() {
-    this.globalScope = new Scope("global");
+    this.globalScope = new Scope("global", undefined, true);
     this.initializeBuiltinTypes();
   }
 
@@ -4084,4 +4158,13 @@ function isTypeLikeSymbol(symbol: AnySymbol): boolean {
     symbol.kind === "functionBlock" ||
     symbol.kind === "program"
   );
+}
+
+/** The naming space of a symbol: TYPE/FB, global variable/constant, or all others. */
+function symbolSpace(symbol: AnySymbol): "type" | "value" | "other" {
+  if (symbol.kind === "type" || symbol.kind === "functionBlock") {
+    return "type";
+  }
+  if (symbol.kind === "variable" || symbol.kind === "constant") return "value";
+  return "other";
 }

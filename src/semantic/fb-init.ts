@@ -527,7 +527,7 @@ export function fbInitArgumentScope(
         : fbInitInput(method, name.toUpperCase());
       if (!decl) continue;
       const typeName = decl.type.name;
-      const named = symbolTables.globalScope.lookup(typeName);
+      const named = symbolTables.lookupType(typeName);
       const placeholder: ElementaryType = {
         typeKind: "elementary",
         name: typeName,

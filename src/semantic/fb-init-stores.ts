@@ -33,6 +33,65 @@ export interface GlobalAccess {
 /** Calls whose argument is not read as a value. */
 const NOT_READ = new Set(["ADR", "REF", "SIZEOF", "XSIZEOF", "__ISVALIDREF"]);
 
+/** Upper-cased enumeration type names (aliases included) → their member names. */
+export function enumMemberSets(ast: CompilationUnit): Map<string, Set<string>> {
+  const members = new Map<string, Set<string>>();
+  for (const t of ast.types) {
+    if (t.definition.kind === "EnumDefinition") {
+      members.set(
+        t.name.toUpperCase(),
+        new Set(t.definition.members.map((m) => m.name.toUpperCase())),
+      );
+    }
+  }
+  for (let depth = 0; depth < 16; depth++) {
+    let added = false;
+    for (const t of ast.types) {
+      if (
+        t.definition.kind !== "TypeReference" ||
+        t.definition.arrayDimensions !== undefined ||
+        (t.definition.referenceKind ?? "none") !== "none"
+      ) {
+        continue;
+      }
+      const base = members.get(t.definition.name.toUpperCase());
+      const upper = t.name.toUpperCase();
+      if (base !== undefined && !members.has(upper)) {
+        members.set(upper, base);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return members;
+}
+
+/** `v` is an enumeration literal (`E#M`, `E.M`), a `SIZEOF` type operand or a settled enumerator. */
+export function isEnumLiteralReference(
+  v: VariableExpression,
+  enumMembers: ReadonlyMap<string, ReadonlySet<string>>,
+): boolean {
+  if (
+    v.typedLiteral === true ||
+    v.namesType === true ||
+    v.enumType !== undefined
+  ) {
+    return true;
+  }
+  if (
+    v.subscripts.length > 0 ||
+    v.isDereference ||
+    v.fieldAccess.length !== 1
+  ) {
+    return false;
+  }
+  return (
+    enumMembers
+      .get(v.name.toUpperCase())
+      ?.has(v.fieldAccess[0]!.toUpperCase()) === true
+  );
+}
+
 /** The path of `v` after its root; undefined through a dereference. */
 export function accessPath(v: VariableExpression): string[] | undefined {
   const steps: AccessStep[] = v.accessChain ?? [
@@ -104,6 +163,7 @@ export function pathsMaybeOverlap(
 export function initialValueReads(
   decl: VarDeclaration,
   owner: ReadonlyMap<string, string>,
+  enumMembers: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): GlobalAccess[] {
   const out: GlobalAccess[] = [];
   const roots: Expression[] = [
@@ -122,6 +182,7 @@ export function initialValueReads(
       }
       if (node.kind !== "VariableExpression") return true;
       const v = node as VariableExpression;
+      if (isEnumLiteralReference(v, enumMembers)) return true;
       const global = owner.get(v.name.toUpperCase());
       const path = global === undefined ? undefined : accessPath(v);
       if (global !== undefined && path !== undefined) {
