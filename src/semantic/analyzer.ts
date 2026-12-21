@@ -1718,6 +1718,7 @@ export class SemanticAnalyzer {
           prop.sourceSpan,
         );
         if (!hasFeature(this.features, FEATURES.property)) continue;
+        if (prop.name === "") continue;
         const span = prop.sourceSpan;
         if (prop.getter === undefined && prop.setter === undefined) {
           this.addError(

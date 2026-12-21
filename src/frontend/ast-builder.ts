@@ -350,37 +350,22 @@ function getNodeStartOffset(node: CstNode): number {
 }
 
 /**
+ * The token inside an identifierOrKeyword CST node: an Identifier or a
+ * contextual keyword token.
+ */
+function getIdentifierOrKeywordToken(node: CstNode): IToken | undefined {
+  for (const items of Object.values(node.children as CstChildren)) {
+    const token = getFirstToken(items);
+    if (token) return token;
+  }
+  return undefined;
+}
+
+/**
  * Extract the identifier string from an identifierOrKeyword CST node.
- * The node contains either an Identifier token or one of the contextual keyword tokens
- * (ON, OVERRIDE, ABSTRACT, FINAL, ...).
  */
 function getIdentifierOrKeywordImage(node: CstNode): string {
-  const children = node.children as CstChildren;
-  // Check Identifier first (most common case)
-  const identToken = getFirstToken(children.Identifier);
-  if (identToken) return identToken.image;
-  // Check each contextual keyword token
-  for (const key of [
-    "ON",
-    "OVERRIDE",
-    "TASK",
-    "REF",
-    "ABSTRACT",
-    "FINAL",
-    "CONTINUE",
-    "ACTION",
-    "AND",
-    "AND_THEN",
-    "OR",
-    "OR_ELSE",
-    "XOR",
-    "NOT",
-    "MOD",
-  ]) {
-    const kwToken = getFirstToken(children[key]);
-    if (kwToken) return kwToken.image;
-  }
-  return "";
+  return getIdentifierOrKeywordToken(node)?.image ?? "";
 }
 
 /**
@@ -788,7 +773,10 @@ export class ASTBuilder {
    */
   buildInterfaceMethodDeclaration(node: CstNode): MethodDeclaration {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
+    const nameNode = getFirstNode(children.identifierOrKeyword);
+    const nameToken = nameNode
+      ? getIdentifierOrKeywordToken(nameNode)
+      : undefined;
     const name = nameToken?.image ?? "";
 
     // Optional return type; an inline ARRAY result as a FUNCTION's
@@ -826,8 +814,10 @@ export class ASTBuilder {
    */
   buildMethodDeclaration(node: CstNode): MethodDeclaration {
     const children = node.children as CstChildren;
-    const identifierTokens = getAllTokens(children.Identifier);
-    const nameToken = identifierTokens[identifierTokens.length - 1];
+    const nameNode = getFirstNode(children.identifierOrKeyword);
+    const nameToken = nameNode
+      ? getIdentifierOrKeywordToken(nameNode)
+      : undefined;
     const name = nameToken?.image ?? "";
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
@@ -928,8 +918,10 @@ export class ASTBuilder {
    */
   buildPropertyDeclaration(node: CstNode): PropertyDeclaration {
     const children = node.children as CstChildren;
-    const identifierTokens = getAllTokens(children.Identifier);
-    const nameToken = identifierTokens[identifierTokens.length - 1];
+    const nameNode = getFirstNode(children.identifierOrKeyword);
+    const nameToken = nameNode
+      ? getIdentifierOrKeywordToken(nameNode)
+      : undefined;
     const name = nameToken?.image ?? "";
 
     // Visibility modifier; INTERNAL is treated as PROTECTED (no namespaces)
