@@ -788,7 +788,7 @@ export function registerLibrarySymbols(
     }
     symbolTables.addLibraryFunction(symbol);
     try {
-      symbolTables.globalScope.defineFromLibrary(symbol);
+      symbolTables.globalScope.defineFromLibrary(symbol, manifest.name);
     } catch (e) {
       // Skip duplicate symbol errors (first definition wins), re-throw others
       if (!(e instanceof DuplicateSymbolError)) throw e;
@@ -849,7 +849,7 @@ export function registerLibrarySymbols(
       } as ElementaryType);
 
     try {
-      defineLibraryDeclaration(symbolTables, t, {
+      defineLibraryDeclaration(symbolTables, manifest.name, t, {
         name: t.name,
         kind: "type",
         declaration: {
@@ -904,12 +904,15 @@ export function registerLibrarySymbols(
         const value = typeof m.value === "number" ? m.value : next;
         next = value + 1;
         try {
-          symbolTables.globalScope.defineFromLibrary({
-            name: m.name,
-            kind: "enumValue",
-            enumType: t.name,
-            value,
-          });
+          symbolTables.globalScope.defineFromLibrary(
+            {
+              name: m.name,
+              kind: "enumValue",
+              enumType: t.name,
+              value,
+            },
+            manifest.name,
+          );
         } catch (e) {
           if (!(e instanceof DuplicateSymbolError)) throw e;
         }
@@ -1015,7 +1018,7 @@ export function registerLibrarySymbols(
       const baseLibrary = baseLibraries.get(fb.name.toUpperCase());
       if (baseLibrary !== undefined) symbol.libraryBaseLibrary = baseLibrary;
       symbolTables.addLibraryFunctionBlock(symbol);
-      defineLibraryDeclaration(symbolTables, fb, symbol);
+      defineLibraryDeclaration(symbolTables, manifest.name, fb, symbol);
     } catch (e) {
       if (!(e instanceof DuplicateSymbolError)) throw e;
     }
@@ -1041,13 +1044,17 @@ export function registerLibrarySymbols(
     };
     applyStringLengths(globalType, g);
     applyStringDefaultLength(globalType, manifest.stringDefaultLength);
-    const varType: ElementaryType = ELEMENTARY_TYPES[g.type.toUpperCase()] ?? {
+    const fallbackType: ElementaryType = {
       typeKind: "elementary",
       name: g.type,
       sizeBits: 0,
     };
+    const varType: IECType =
+      ELEMENTARY_TYPES[g.type.toUpperCase()] ??
+      symbolTables.lookupType(g.type)?.resolvedType ??
+      fallbackType;
     try {
-      defineLibraryDeclaration(symbolTables, g, {
+      defineLibraryDeclaration(symbolTables, manifest.name, g, {
         name: g.name,
         kind: "variable",
         type: varType,
@@ -1094,6 +1101,7 @@ export function registerLibrarySymbols(
  */
 function defineLibraryDeclaration(
   symbolTables: SymbolTables,
+  libraryName: string,
   entry: { cppName?: string },
   symbol: AnySymbol,
 ): void {
@@ -1103,10 +1111,10 @@ function defineLibraryDeclaration(
     existing?.kind === "function" &&
     existing.libraryName === STD_FUNCTIONS_LIBRARY
   ) {
-    symbolTables.globalScope.replaceFromLibrary(symbol);
+    symbolTables.globalScope.replaceFromLibrary(symbol, libraryName);
     return;
   }
-  symbolTables.globalScope.defineFromLibrary(symbol);
+  symbolTables.globalScope.defineFromLibrary(symbol, libraryName);
 }
 
 /** The C++ wrappers of a POINTER TO and a REF_TO level, as codegen spells a parameter's type. */

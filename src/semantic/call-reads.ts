@@ -49,7 +49,12 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import { walkAST } from "../ast-utils.js";
-import { type GlobalAccess, accessPath } from "./fb-init-stores.js";
+import {
+  type GlobalAccess,
+  accessPath,
+  enumMemberSets,
+  isEnumLiteralReference,
+} from "./fb-init-stores.js";
 import {
   PointerFlow,
   type PointerScope,
@@ -172,6 +177,8 @@ export class CallReadTracer {
   private readonly creationCode: ASTNode[] = [];
   /** Globals (upper-case) that code may store into, bind or take the address of. */
   private settable?: Set<string>;
+  /** Upper-cased enumeration type names → their member names. */
+  private readonly enumMembers: ReadonlyMap<string, ReadonlySet<string>>;
 
   constructor(
     ast: CompilationUnit,
@@ -181,6 +188,7 @@ export class CallReadTracer {
     private readonly globals: ReadonlyMap<string, VarDeclaration>,
   ) {
     this.flow = new PointerFlow(ast, owner, globals);
+    this.enumMembers = enumMemberSets(ast);
     // A PROGRAM no such code names runs after every global exists
     this.creationCode.push(
       ...ast.functions,
@@ -691,7 +699,9 @@ export class CallReadTracer {
         return this.address((node as RefExpression).operand, ctx, unit);
       }
       if (node.kind === "VariableExpression") {
-        this.receiverOf(node as VariableExpression, ctx, unit);
+        const v = node as VariableExpression;
+        if (isEnumLiteralReference(v, this.enumMembers)) return false;
+        this.receiverOf(v, ctx, unit);
       } else if (node.kind === "FunctionCallExpression") {
         const call = node as FunctionCallExpression;
         const upper = call.functionName.toUpperCase();
@@ -739,6 +749,7 @@ export class CallReadTracer {
       if (node.kind === "VariableExpression") {
         // A pointer (or an address held as an integer): what it may point to
         const v = node as VariableExpression;
+        if (isEnumLiteralReference(v, this.enumMembers)) return false;
         for (const g of this.targetsOf(v.name.toUpperCase(), ctx)) {
           unit.writes.add(g);
         }
@@ -750,6 +761,7 @@ export class CallReadTracer {
 
   /** A raw store into the variable access `v` (the operand of an ADR). */
   private storeAt(v: VariableExpression, ctx: Context, unit: Unit): void {
+    if (isEnumLiteralReference(v, this.enumMembers)) return;
     const steps = stepsOf(v);
     const upper = v.name.toUpperCase();
     const deref = steps.findIndex((s) => s.kind === "dereference");
@@ -794,6 +806,7 @@ export class CallReadTracer {
       return false;
     }
     const v = operand;
+    if (isEnumLiteralReference(v, this.enumMembers)) return false;
     // ADR(p^) reads the pointer p, not what it points to
     if (stepsOf(v).some((s) => s.kind === "dereference")) {
       const resolved = this.resolve(v.name.toUpperCase(), ctx);
@@ -820,6 +833,9 @@ export class CallReadTracer {
     ctx: Context,
     unit: Unit,
   ): Receiver {
+    if (isEnumLiteralReference(v, this.enumMembers)) {
+      return { ty: undefined, dynamic: false };
+    }
     const upper = v.name.toUpperCase();
     const self = upper === "THIS" || upper === "SUPER";
     // THIS^ is the instance itself
@@ -1539,6 +1555,7 @@ export class CallReadTracer {
       const settable = new Set<string>();
       const add = (e: Expression): void => {
         if (e.kind !== "VariableExpression") return;
+        if (isEnumLiteralReference(e, this.enumMembers)) return;
         const g = this.owner.get(e.name.toUpperCase());
         if (g !== undefined) settable.add(g);
       };

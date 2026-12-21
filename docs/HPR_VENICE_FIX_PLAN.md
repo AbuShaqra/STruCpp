@@ -1,7 +1,8 @@
 # HPR Venice FKT Sensordeckel — Toolkit Error Fix Plan
 
 Status: **in progress** — multi-library compilation (all six phases) is complete on `development`.
-Phase B1 (contextual keyword method names) is implemented; the rest of the plan is pending.
+Phase B1 (contextual keyword method names) is merged; Phase B2 (global type/value namespace
+separation) is merged; the rest of the plan is pending.
 
 ## Source material and reproduction
 
@@ -96,12 +97,27 @@ Owner: `tc-toolkit-stubs` / Toolkit stub generator.
   the `contextual_keyword_names` feature and existing reserved-keyword behaviour.
 - Likely areas: `src/frontend/parser.ts`, keyword metadata, parser/semantic/integration tests.
 
-#### Phase B2: Global type/value namespace separation (removes 3 errors)
+#### Phase B2: Global type/value namespace separation (removes 3 errors) — merged
 
 - Allow a global variable/instance to share its upper-cased name with a type, while preserving
   correct lookup priority for type references and value expressions.
 - Audit generated C++ names for collisions and library manifest output.
-- Likely areas: `src/semantic/symbol-table.ts`, `src/semantic/analyzer.ts`, `src/backend/codegen.ts`.
+- Implemented (2026-12-21): global scope keeps a value and a TYPE/FB of one name in separate
+  namespaces (`Scope` alternate: `lookup` returns the value, `lookupTypeLike` the type, parent
+  scopes included); analyzer type positions use typed lookups; colliding globals get a
+  trailing-underscore `cppName` (recorded in library manifests), including runtime collisions;
+  library chunks/manifests allow a library's own global beside its TYPE/FB, consumer chunk
+  reachability walks every chunk sharing a name, `LibraryChunkDep` records an optional target
+  `kind` for ambiguous same-name type/FB + global deps (codegen orders/classifies by kind, with a
+  conservative fallback for older archives), and read/order tracers skip typed literals,
+  type-qualified enum members and `SIZEOF(type)`. Native blocks plus ST globals remain refused.
+- Tests: `tests/semantic/hpr-b2-global-type-names.test.ts` 5,
+  `tests/backend/hpr-b2-global-cpp-names.test.ts` 2,
+  `tests/library/hpr-b2-library-global-type-name.test.ts` 6,
+  `tests/integration/hpr-b2-global-type-names-e2e.test.ts` 6,
+  `tests/semantic/symbol-table.test.ts` 17; stale duplicate-expectation cases updated in
+  `tests/library/library-name-shadowing.test.ts` (two globals) and
+  `tests/library/native-blocks.test.ts` (native FB + global still refused).
 
 #### Phase B3: Declaration-order global `FB_init` initialization (removes 8 errors)
 

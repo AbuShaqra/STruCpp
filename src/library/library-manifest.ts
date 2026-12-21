@@ -572,6 +572,10 @@ export interface LibraryChunkDep {
   /** Referenced symbol's uppercase name (matches `LibraryChunk.name`
    *  in the target archive). */
   name: string;
+  /** Target chunk kind when the target library also has a chunk of
+   *  another kind under `name` (a type/FB and an inline global); absent
+   *  in older archives, where the name is unambiguous or resolved by all. */
+  kind?: LibraryChunk["kind"];
 }
 
 /**

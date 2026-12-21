@@ -350,6 +350,16 @@ describe("duplicate exports", () => {
     expect(res.manifest.functionBlocks).toEqual([]);
   });
 
+  it("allows a global and a function block of the same name (HPR B2)", () => {
+    const res = build([["a.st", FB("FOO") + GV("FOO")]]);
+    expect(res.success).toBe(true);
+    expect(res.errors).toEqual([]);
+    expect(res.manifest.functionBlocks.map((fb) => fb.name)).toEqual(["FOO"]);
+    expect(res.manifest.globals).toEqual([
+      expect.objectContaining({ name: "FOO", cppName: "FOO_" }),
+    ]);
+  });
+
   it("rejects a duplicate in an all-native library too", () => {
     // Both headers share one synthetic translation unit, so the front end's own
     // duplicate detection fires first here — the message differs, the refusal

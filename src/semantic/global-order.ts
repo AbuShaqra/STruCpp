@@ -31,7 +31,9 @@ import { CallReadTracer } from "./call-reads.js";
 import { programsReachedByName } from "./program-access.js";
 import {
   certainFbInitStores,
+  enumMemberSets,
   initialValueReads,
+  isEnumLiteralReference,
   pathsOverlap,
 } from "./fb-init-stores.js";
 
@@ -90,6 +92,7 @@ export interface AllGlobalsOrder extends GlobalOrder {
 function namedGlobals(
   decl: VarDeclaration,
   owner: ReadonlyMap<string, string>,
+  enumMembers: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
 ): string[] {
   const names: string[] = [];
   if (!decl.initialValue) return names;
@@ -115,12 +118,10 @@ function namedGlobals(
             ? methodObject.name
             : undefined;
     if (name === undefined) return;
-    // A name settled as an enumerator names no global
-    if (
-      node.kind === "VariableExpression" &&
-      (node as VariableExpression).enumType !== undefined
-    ) {
-      return;
+    // An enumeration literal or `SIZEOF(type)` names no global
+    if (node.kind === "VariableExpression") {
+      const v = node as VariableExpression;
+      if (isEnumLiteralReference(v, enumMembers)) return;
     }
     const target = owner.get(name.toUpperCase());
     if (target !== undefined && !names.includes(target)) names.push(target);
@@ -161,7 +162,12 @@ function lateUsers(
 
 /** The file-level globals, each after the globals its initial value names. */
 export function orderGlobals(ast: CompilationUnit): GlobalOrder {
-  return orderGlobalBlocks(ast.globalVarBlocks);
+  return orderGlobalBlocks(
+    ast.globalVarBlocks,
+    undefined,
+    undefined,
+    enumMemberSets(ast),
+  );
 }
 
 /**
@@ -219,8 +225,14 @@ function configurationBlocks(config: ConfigurationDeclaration): VarBlock[] {
  */
 export function orderConfigurationGlobals(
   config: ConfigurationDeclaration,
+  ast?: CompilationUnit,
 ): GlobalOrder {
-  return orderGlobalBlocks(configurationBlocks(config));
+  return orderGlobalBlocks(
+    configurationBlocks(config),
+    undefined,
+    undefined,
+    ast === undefined ? undefined : enumMemberSets(ast),
+  );
 }
 
 /** `blocks`' globals, each after the globals of `blocks` its initial value names. */
@@ -233,6 +245,8 @@ export function orderGlobalBlocks(
    * the FB_init work of a file-level global stores is created after it.
    */
   configured?: ReadonlySet<string>,
+  /** Enumeration type names → members, for `E.M` literals beside globals. */
+  givenEnumMembers?: ReadonlyMap<string, ReadonlySet<string>>,
 ): GlobalOrder {
   const items: GlobalItem[] = [];
   // Every name a global is reached by (its own, its list aliases) → the global.
@@ -274,6 +288,11 @@ export function orderGlobalBlocks(
           owner,
           new Map(items.map((i) => [i.name.toUpperCase(), i.decl])),
         );
+  const enumMembers =
+    givenEnumMembers ??
+    (pous === undefined
+      ? new Map<string, Set<string>>()
+      : enumMemberSets(pous));
   const dependencies = new Map<string, string[]>();
   const readsOf = new Map<string, string[]>();
   const unresolved = new Map<string, { node: ASTNode; reason: string }>();
@@ -285,7 +304,9 @@ export function orderGlobalBlocks(
   const allInitWrites = new Map<string, ReadonlySet<string>>();
   for (const item of items) {
     const self = item.name.toUpperCase();
-    const named = namedGlobals(item.decl, owner).filter((n) => n !== self);
+    const named = namedGlobals(item.decl, owner, enumMembers).filter(
+      (n) => n !== self,
+    );
     if (tracer !== undefined) {
       // Code reading the global itself while creating it is a cycle
       const reads = tracer.globalReads(item.decl, self);
@@ -393,7 +414,11 @@ export function orderGlobalBlocks(
         byName.get(writer)!.decl,
         owner,
       );
-      const reads = initialValueReads(byName.get(reader)!.decl, owner);
+      const reads = initialValueReads(
+        byName.get(reader)!.decl,
+        owner,
+        enumMembers,
+      );
       const hit = reads.find((r) =>
         stores.some(
           (w) => w.global === r.global && pathsOverlap(w.path, r.path),

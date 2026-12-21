@@ -562,7 +562,12 @@ export function withLibraryOverrides(
     for (const d of chunk.deps) {
       const to = rebound.get(`${d.library}:${d.name}`);
       if (to === undefined) deps.push(d);
-      else if (to !== null) deps.push(to);
+      else if (to !== null) {
+        deps.push({
+          ...to,
+          ...(d.kind !== undefined ? { kind: d.kind } : {}),
+        });
+      }
     }
     return { ...chunk, deps };
   };

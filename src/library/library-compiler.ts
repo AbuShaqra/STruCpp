@@ -1964,6 +1964,17 @@ function findDuplicateExports(manifest: LibraryManifest): string[] {
   const messages: string[] = [];
   for (const [name, kinds] of kindsByName) {
     if (kinds.length < 2) continue;
+    // A global and its own library's type/FB may share a name (HPR B2):
+    // consumers resolve the type in declarations and the global in expressions.
+    const global = kinds.indexOf("global variable");
+    const other = global < 0 ? undefined : kinds[1 - global];
+    if (
+      kinds.length === 2 &&
+      other !== undefined &&
+      (other === "type" || other === "function block")
+    ) {
+      continue;
+    }
     messages.push(
       `"${name}" is exported ${kinds.length} times by this library (as ${kinds.join(", ")}). ` +
         "A library exports one symbol per name — rename or remove one of them.",

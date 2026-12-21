@@ -25,6 +25,7 @@ import { CallReadTracer, type ValueRead } from "./call-reads.js";
 import {
   type GlobalAccess,
   certainFbInitStores,
+  enumMemberSets,
   initialValueReads,
   pathsMaybeOverlap,
   pathsOverlap,
@@ -239,7 +240,7 @@ export function staleFbInitReads(
     ) {
       continue;
     }
-    const valueReads = initialValueReads(item.decl, owner);
+    const valueReads = initialValueReads(item.decl, owner, enumMemberSets(ast));
     for (const writer of writers) {
       const stored = certainFbInitStores(ast, writer.decl, owner);
       const hit = valueReads.find((r) =>

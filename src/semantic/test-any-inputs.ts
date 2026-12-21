@@ -114,7 +114,8 @@ export function testAnyInputErrors(
   // A POU or type name, which a test variable of the same name (`h : H`) hides
   let global = scope;
   while (global.parent !== undefined) global = global.parent;
-  const pouOf = (name: string): AnySymbol | undefined => global.lookup(name);
+  const pouOf = (name: string): AnySymbol | undefined =>
+    global.lookupTypeLike(name);
 
   // `typeName` with its aliases followed (`TYPE FAL : FBA;`), an ARRAY
   // type's to its element

@@ -468,12 +468,12 @@ const globalNamesByUnit = new WeakMap<
 
 /**
  * The C++ names of `ast`'s own globals whose C++ name a library declaration
- * of another name, or a library global, already has, or whose runtime rename
- * (`Sqrt` → `Sqrt_`) another declaration has, by upper-cased name: the name
- * with more trailing underscores. `ownPous` are the C++ names
- * {@link ownCppNames} gave. `libraryGlobals` (see {@link libraryGlobalCppNames})
- * are included unless an own global of that name hides one. Recorded for
- * {@link globalCppNamesOf}.
+ * of another name, a library global, an own type or FB, or the runtime
+ * (`Sqrt` → `Sqrt_`) already has, or whose rename another declaration has,
+ * by upper-cased name: the name with more trailing underscores. `ownPous` are
+ * the C++ names {@link ownCppNames} gave. `libraryGlobals` (see
+ * {@link libraryGlobalCppNames}) are included unless an own global of that
+ * name hides one. Recorded for {@link globalCppNamesOf}.
  */
 export function ownGlobalCppNames(
   ast: CompilationUnit,
@@ -490,11 +490,7 @@ export function ownGlobalCppNames(
   const names = new Map<string, string>(
     [...libraryGlobals].filter(([upper]) => !own.has(upper)),
   );
-  const taken = new Set<string>([
-    ...RUNTIME_NAMESPACE_NAMES,
-    ...libraryCppNames.keys(),
-    ...libraryCppNames.values(),
-    ...globals.map((g) => g.toUpperCase()),
+  const declaredNames = new Set<string>([
     ...[
       ...ast.functions,
       ...ast.functionBlocks,
@@ -503,6 +499,13 @@ export function ownGlobalCppNames(
     ].map((d) => d.name.toUpperCase()),
     ...[...ownPous.values()].map((n) => n.toUpperCase()),
   ]);
+  const taken = new Set<string>([
+    ...RUNTIME_NAMESPACE_NAMES,
+    ...libraryCppNames.keys(),
+    ...libraryCppNames.values(),
+    ...globals.map((g) => g.toUpperCase()),
+    ...declaredNames,
+  ]);
   for (const g of globals) {
     const upper = g.toUpperCase();
     if (names.has(upper)) continue;
@@ -510,8 +513,13 @@ export function ownGlobalCppNames(
     let cpp = runtime ? `${g}_` : g;
     const library = libraryCppNames.get(cpp.toUpperCase());
     const libraryClash = library !== undefined && library !== upper;
-    // `Sqrt` → `Sqrt_` keeps that name unless another declaration has it
-    if (!libraryClash && !(runtime && taken.has(cpp.toUpperCase()))) {
+    const declarationClash = declaredNames.has(cpp.toUpperCase());
+    // A global named like its unit's type/FB takes a trailing underscore
+    if (
+      !libraryClash &&
+      !declarationClash &&
+      !(runtime && taken.has(cpp.toUpperCase()))
+    ) {
       continue;
     }
     while (taken.has(cpp.toUpperCase())) cpp += "_";
@@ -589,8 +597,11 @@ export function renameRuntimeCollidingPous(
 
   // Symbols stay reachable under the declared name, and gain the new one.
   if (symbolTables) {
-    for (const [upper, cpp] of [...types, ...functions]) {
-      const sym = symbolTables.globalScope.lookupLocal(upper);
+    for (const [upper, cpp] of new Map([...types, ...functions])) {
+      const sym =
+        functions.get(upper) === cpp
+          ? symbolTables.lookupFunction(upper)
+          : symbolTables.globalScope.lookupTypeLikeLocal(upper);
       if (sym) symbolTables.globalScope.defineOrReplace({ ...sym, name: cpp });
     }
     // A library FUNCTION's own symbol, not the standard function a call may keep

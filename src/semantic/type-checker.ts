@@ -1579,7 +1579,7 @@ export class TypeChecker {
       }
       const owner = this.aliasBase(type);
       // A PROGRAM type's members (`p.x` of `p : MAIN`) are the analyzer's
-      if (this.symbolTables.globalScope.lookup(owner)?.kind === "program") {
+      if (this.symbolTables.lookupProgram(owner) !== undefined) {
         return;
       }
       if (
@@ -11498,10 +11498,9 @@ export class TypeChecker {
 
     // Check if it's a standard function even without the registry
     // (the function might be known via the symbol table from library loading)
-    const globalSymbol = this.symbolTables.globalScope.lookup(
-      expr.functionName,
-    );
-    if (globalSymbol?.kind === "functionBlock") {
+    if (
+      this.symbolTables.lookupFunctionBlock(expr.functionName) !== undefined
+    ) {
       return undefined; // FB invocation, no direct return type
     }
 
@@ -13818,7 +13817,7 @@ export class TypeChecker {
         [topLevel, []] as const,
         // A CONFIGURATION global also sees the top-level globals
         ...ast.configurations.map(
-          (c) => [orderConfigurationGlobals(c), topLevel.order] as const,
+          (c) => [orderConfigurationGlobals(c, ast), topLevel.order] as const,
         ),
       ]) {
         this.refuseDependentGlobalInitials(ordered, outer);
@@ -18457,7 +18456,7 @@ export class TypeChecker {
     if (ELEMENTARY_TYPES[canonicalElementaryName(base)] !== undefined) {
       return { name: base, kind: "elementary" };
     }
-    if (this.symbolTables.globalScope.lookup(base)?.kind === "functionBlock") {
+    if (this.symbolTables.lookupFunctionBlock(base) !== undefined) {
       return { name: base, kind: "functionBlock" };
     }
     const sym = this.symbolTables.lookupType(base);
@@ -32495,7 +32494,7 @@ export class TypeChecker {
             : undefined;
         }
         return expr.fieldAccess.length === 1 &&
-          this.symbolTables.globalScope.lookup(expr.name)?.kind === "type"
+          this.symbolTables.lookupType(expr.name) !== undefined
           ? expr.fieldAccess[0]!.toUpperCase()
           : undefined;
       }

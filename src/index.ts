@@ -314,11 +314,14 @@ function collectUsedSymbols(
   // or needing a bundled declaration a user library replaces incompatibly.
   if (includeEverything) {
     const all = new Map<string, Set<string>>();
-    const byKey = new Map<string, LibraryChunk>();
+    const byKey = new Map<string, LibraryChunk[]>();
     for (const archive of archives) {
       const names = new Set<string>();
       for (const c of archive.chunks ?? []) {
-        byKey.set(`${archive.manifest.name}:${c.name}`, c);
+        const key = `${archive.manifest.name}:${c.name}`;
+        const list = byKey.get(key) ?? [];
+        list.push(c);
+        byKey.set(key, list);
         names.add(c.name);
       }
       all.set(archive.manifest.name, names);
@@ -426,22 +429,22 @@ function userDeclaredNames(
  */
 function needsShadowedChunk(
   chunk: LibraryChunk,
-  byKey: Map<string, LibraryChunk>,
+  byKey: Map<string, LibraryChunk[]>,
   shadowed: Set<string>,
   blocked: { has(key: string): boolean } = new Set<string>(),
 ): boolean {
-  const seen = new Set<string>();
+  const seen = new Set<LibraryChunk>();
   const stack = [chunk];
   while (stack.length > 0) {
     const cur = stack.pop()!;
+    if (seen.has(cur)) continue;
+    seen.add(cur);
     if (shadowed.has(cur.name.toUpperCase())) return true;
     for (const dep of cur.deps) {
       const key = `${dep.library}:${dep.name}`;
       if (blocked.has(key)) return true;
-      const next = byKey.get(key);
-      if (next && !seen.has(key)) {
-        seen.add(key);
-        stack.push(next);
+      for (const next of byKey.get(key) ?? []) {
+        if (!seen.has(next)) stack.push(next);
       }
     }
   }
@@ -509,7 +512,11 @@ function shakeLibraryChunks(
   >();
   // Per-library chunk-name lookup so the dep BFS can resolve chunks
   // it already named when the consumer didn't reference them directly.
-  const chunkByKey = new Map<string, { library: string; chunk: string }>();
+  // One key can name a TYPE/FB chunk and an inline global chunk (HPR B2).
+  const chunkByKey = new Map<
+    string,
+    Array<{ library: string; chunk: string; kind: LibraryChunk["kind"] }>
+  >();
   // A name used as a TYPE may be a library's enum value elsewhere: the type's
   // own chunk is the one a type reference needs
   const typeIndex = new Map<
@@ -534,7 +541,11 @@ function shakeLibraryChunks(
       ) {
         typeIndex.set(chunk.name.toUpperCase(), { ...entry, kind: chunk.kind });
       }
-      chunkByKey.set(`${libName}:${chunk.name}`, entry);
+      const key = `${libName}:${chunk.name}`;
+      chunkByKey.set(key, [
+        ...(chunkByKey.get(key) ?? []),
+        { ...entry, kind: chunk.kind },
+      ]);
     }
     // A declaration emitted under its `cppName` is also reached by its declared name.
     const m = archive.manifest;
@@ -736,8 +747,17 @@ function shakeLibraryChunks(
     if (shadowed.has(name)) return;
     const entry = symbolIndex.get(name);
     if (!entry) return;
-    if (asVariable && entry.kind !== "inlineGlobal" && entry.kind !== "type") {
-      return;
+    if (asVariable) {
+      const chunks = chunkByKey.get(`${entry.library}:${entry.chunk}`) ?? [
+        entry,
+      ];
+      if (
+        !chunks.some(
+          (chunk) => chunk.kind === "inlineGlobal" || chunk.kind === "type",
+        )
+      ) {
+        return;
+      }
     }
     const key = `${entry.library}:${entry.chunk}`;
     if (!reachable.has(key)) {
@@ -802,52 +822,54 @@ function shakeLibraryChunks(
     }
   }
 
-  // Build a fast lookup from "<library>:<chunk>" → chunk object so
-  // the BFS can read each chunk's pre-computed deps without rescanning.
+  // Build a fast lookup from "<library>:<chunk>" → chunk objects so
+  // the BFS can read every chunk's pre-computed deps under one name.
   const chunkLookup = new Map<
     string,
-    {
+    Array<{
       archive: StlibArchive;
       chunk: NonNullable<StlibArchive["chunks"]>[number];
-    }
+    }>
   >();
   for (const archive of archives) {
     for (const chunk of archive.chunks ?? []) {
-      chunkLookup.set(`${archive.manifest.name}:${chunk.name}`, {
-        archive,
-        chunk,
-      });
+      const key = `${archive.manifest.name}:${chunk.name}`;
+      chunkLookup.set(key, [
+        ...(chunkLookup.get(key) ?? []),
+        { archive, chunk },
+      ]);
     }
   }
 
   while (queue.length > 0) {
     const cur = queue.shift()!;
-    const lookup = chunkLookup.get(`${cur.library}:${cur.chunk}`);
-    if (!lookup) continue;
-    for (const dep of lookup.chunk.deps) {
-      const depKey = `${dep.library}:${dep.name}`;
-      if (reachable.has(depKey)) continue;
-      const mismatch = blocked.get(depKey);
-      if (mismatch !== undefined) {
-        overrideConflicts.push({
-          mismatch,
-          needer: cur.chunk,
-          neederLibrary: cur.library,
-        });
-        continue;
+    const lookups = chunkLookup.get(`${cur.library}:${cur.chunk}`) ?? [];
+    for (const lookup of lookups) {
+      for (const dep of lookup.chunk.deps) {
+        const depKey = `${dep.library}:${dep.name}`;
+        if (reachable.has(depKey)) continue;
+        const mismatch = blocked.get(depKey);
+        if (mismatch !== undefined) {
+          overrideConflicts.push({
+            mismatch,
+            needer: cur.chunk,
+            neederLibrary: cur.library,
+          });
+          continue;
+        }
+        const targets = chunkByKey.get(depKey);
+        if (!targets || targets.length === 0) continue;
+        if (shadowed.has(dep.name.toUpperCase())) {
+          conflicts.push({
+            name: dep.name,
+            library: dep.library,
+            needer: cur.chunk,
+          });
+          continue;
+        }
+        reachable.add(depKey);
+        queue.push({ library: dep.library, chunk: dep.name });
       }
-      const target = chunkByKey.get(depKey);
-      if (!target) continue;
-      if (shadowed.has(dep.name.toUpperCase())) {
-        conflicts.push({
-          name: dep.name,
-          library: dep.library,
-          needer: cur.chunk,
-        });
-        continue;
-      }
-      reachable.add(depKey);
-      queue.push(target);
     }
   }
 

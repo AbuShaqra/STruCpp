@@ -821,32 +821,144 @@ function computeChunkDeps(
   referenced.variables.delete(name.toUpperCase());
   referenced.addresses.delete(name.toUpperCase());
 
-  // Map referenced names → (library, name) deps.  Names with no known
+  // The kinds of the chunks that `library:name` names: a library may have a
+  // TYPE/FB and an inline global of one name, and a dep must say which it
+  // means when both exist.
+  const chunkKinds = new Map<string, Set<LibraryChunk["kind"]>>();
+  const recordKind = (
+    library: string | undefined,
+    member: string,
+    kind: LibraryChunk["kind"],
+  ): void => {
+    if (library === undefined) return;
+    const key = `${library.toUpperCase()}:${member.toUpperCase()}`;
+    const kinds = chunkKinds.get(key) ?? new Set<LibraryChunk["kind"]>();
+    kinds.add(kind);
+    chunkKinds.set(key, kinds);
+  };
+  const typeOwner = (member: string): string | undefined =>
+    ownership.types.get(member.toUpperCase()) ??
+    ownership.names.get(member.toUpperCase());
+  for (const t of ast.types) recordKind(typeOwner(t.name), t.name, "type");
+  for (const t of ast.referenceArrayAliases ?? []) {
+    recordKind(typeOwner(t.name), t.name, "type");
+  }
+  for (const itf of ast.interfaces) {
+    if (itf.library === undefined) {
+      recordKind(typeOwner(itf.name), itf.name, "type");
+    }
+  }
+  for (const fb of ast.functionBlocks) {
+    recordKind(typeOwner(fb.name), fb.name, "functionBlock");
+  }
+  for (const fn of ast.functions) {
+    recordKind(ownership.names.get(fn.name.toUpperCase()), fn.name, "function");
+  }
+  for (const block of ast.globalVarBlocks) {
+    for (const decl of block.declarations) {
+      for (const member of decl.names) {
+        recordKind(
+          ownership.variables.get(member.toUpperCase()) ??
+            ownership.names.get(member.toUpperCase()),
+          member,
+          "inlineGlobal",
+        );
+      }
+    }
+  }
+  for (const dep of dependencies) {
+    for (const chunk of dep.chunks ?? []) {
+      recordKind(dep.manifest.name, chunk.name, chunk.kind);
+    }
+  }
+  const depKind = (
+    library: string,
+    depName: string,
+    category: "type" | "call" | "value" | "address",
+  ): LibraryChunk["kind"] | undefined => {
+    const kinds = chunkKinds.get(
+      `${library.toUpperCase()}:${depName.toUpperCase()}`,
+    );
+    if (kinds === undefined || kinds.size <= 1) return undefined;
+    const order: LibraryChunk["kind"][] =
+      category === "type"
+        ? ["type", "functionBlock", "function", "inlineGlobal"]
+        : category === "call"
+          ? ["inlineGlobal", "function", "functionBlock", "type"]
+          : category === "value"
+            ? ["inlineGlobal", "type", "functionBlock", "function"]
+            : ["function", "inlineGlobal", "functionBlock", "type"];
+    return order.find((kind) => kinds.has(kind));
+  };
+
+  // Map referenced names → (library, name, kind?) deps.  Names with no known
   // owner are intentionally dropped: they're either compiler built-ins,
   // helper functions the codegen injects (which always link), or
   // user-defined names that don't exist in any library (an error the
   // semantic phase already caught).
   const deps: LibraryChunkDep[] = [];
-  const add = (library: string | undefined, depName: string): void => {
+  const add = (
+    library: string | undefined,
+    depName: string,
+    kind?: LibraryChunk["kind"],
+  ): void => {
     if (library === undefined) return;
-    if (!deps.some((d) => d.library === library && d.name === depName)) {
-      deps.push({ library, name: depName });
+    if (
+      !deps.some(
+        (d) =>
+          d.library === library &&
+          d.name === depName &&
+          (d.kind ?? "") === (kind ?? ""),
+      )
+    ) {
+      deps.push({
+        library,
+        name: depName,
+        ...(kind !== undefined ? { kind } : {}),
+      });
     }
   };
   for (const n of referenced.types) {
-    add(ownership.types.get(n) ?? ownership.names.get(n), n);
+    const library = ownership.types.get(n) ?? ownership.names.get(n);
+    add(
+      library,
+      n,
+      library === undefined ? undefined : depKind(library, n, "type"),
+    );
   }
-  for (const n of referenced.names) add(ownership.names.get(n), n);
-  for (const n of referenced.variables) add(ownership.variables.get(n), n);
+  for (const n of referenced.names) {
+    const library = ownership.names.get(n);
+    add(
+      library,
+      n,
+      library === undefined ? undefined : depKind(library, n, "call"),
+    );
+  }
+  for (const n of referenced.variables) {
+    const library = ownership.variables.get(n);
+    add(
+      library,
+      n,
+      library === undefined ? undefined : depKind(library, n, "value"),
+    );
+  }
   for (const n of referenced.addresses) {
-    add(ownership.variables.get(n) ?? ownership.names.get(n), n);
+    const library = ownership.variables.get(n) ?? ownership.names.get(n);
+    add(
+      library,
+      n,
+      library === undefined ? undefined : depKind(library, n, "address"),
+    );
   }
-  for (const dep of inherited) add(dep.library, dep.name);
+  for (const dep of inherited) add(dep.library, dep.name, dep.kind);
   // Stable ordering so two builds of the same library produce
   // byte-identical archives.
   deps.sort((a, b) => {
     if (a.library !== b.library) return a.library < b.library ? -1 : 1;
-    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+    if (a.name !== b.name) return a.name < b.name ? -1 : 1;
+    const ak = a.kind ?? "";
+    const bk = b.kind ?? "";
+    return ak < bk ? -1 : ak > bk ? 1 : 0;
   });
   return deps;
 }
