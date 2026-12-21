@@ -79,6 +79,11 @@ import {
   libraryEnumValueTable,
   resolveArrayBounds,
 } from "./semantic/array-bounds.js";
+import {
+  isQualifiedOnlyAttribute,
+  markQualifiedOnly,
+  qualifiedOnlyPragmas,
+} from "./semantic/qualified-only.js";
 import { foldStructFieldDefaults } from "./semantic/struct-defaults.js";
 import { lowerActions } from "./semantic/lower-actions.js";
 import {
@@ -591,7 +596,7 @@ function shakeLibraryChunks(
   const enumMembers = new Set<string>();
   for (const archive of archives) {
     for (const t of archive.manifest.types) {
-      if (t.kind !== "enum") continue;
+      if (t.kind !== "enum" || t.qualifiedOnly === true) continue;
       for (const m of t.members ?? []) enumMembers.add(m.name.toUpperCase());
     }
   }
@@ -610,6 +615,7 @@ function shakeLibraryChunks(
       if (!enumTypeOwners.has(typeName)) {
         enumTypeOwners.set(typeName, archive.manifest.name);
       }
+      if (t.qualifiedOnly === true) continue;
       for (const m of t.members ?? []) {
         const key = m.name.toUpperCase();
         const owners = enumOwners.get(key) ?? [];
@@ -1791,6 +1797,10 @@ function runPipeline(
   }
   fbInit = hasFeature(dialect.features, FEATURES.fb_init);
   stringDefaultLength = defaultStringLength(dialect.features);
+  const qualifiedOnlyEnabled = hasFeature(
+    dialect.features,
+    FEATURES.qualified_only_attribute,
+  );
 
   /** The rules of the built-in iec-3 profile itself (not of one extending it). */
   const iec3Rules = dialect.id === IEC_PROFILE.id;
@@ -1869,6 +1879,7 @@ function runPipeline(
       parseResult.pragmas,
       effectiveSource,
       mergedOptions.fileName,
+      (text) => qualifiedOnlyEnabled && isQualifiedOnlyAttribute(text),
     ),
   );
   /** True when a file's parse recovered: analysis sees a repaired tree. */
@@ -1912,6 +1923,18 @@ function runPipeline(
   try {
     const primaryFileName = mergedOptions.fileName ?? "main.st";
     const primaryAst = buildAST(parseResult.cst, primaryFileName);
+    if (qualifiedOnlyEnabled) {
+      markQualifiedOnly(
+        primaryAst,
+        qualifiedOnlyPragmas(
+          parseResult.pragmas,
+          effectiveSource,
+          primaryFileName,
+        ),
+        effectiveSource,
+        parseResult.tokens,
+      );
+    }
     nameGlobalLists(
       primaryAst,
       mergedOptions.globalListName ?? defaultGlobalListName(primaryFileName),
@@ -1974,6 +1997,7 @@ function runPipeline(
             addlParseResult.pragmas,
             effectiveAddlSource,
             addlSource.fileName,
+            (text) => qualifiedOnlyEnabled && isQualifiedOnlyAttribute(text),
           ),
         );
         if (addlParseResult.errors.length > 0) {
@@ -1989,6 +2013,18 @@ function runPipeline(
         if (addlParseResult.cst) {
           try {
             const addlAst = buildAST(addlParseResult.cst, addlSource.fileName);
+            if (qualifiedOnlyEnabled) {
+              markQualifiedOnly(
+                addlAst,
+                qualifiedOnlyPragmas(
+                  addlParseResult.pragmas,
+                  effectiveAddlSource,
+                  addlSource.fileName,
+                ),
+                effectiveAddlSource,
+                addlParseResult.tokens,
+              );
+            }
             nameGlobalLists(
               addlAst,
               addlSource.globalListName ??

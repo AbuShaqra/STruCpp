@@ -3128,6 +3128,7 @@ export class CodeGenerator {
     types: Array<{
       name: string;
       kind: string;
+      qualifiedOnly?: boolean;
       fields?: Array<{
         name: string;
         type: string;
@@ -3249,7 +3250,7 @@ export class CodeGenerator {
             nameUpper,
             new Set(members.map((m) => m.toUpperCase())),
           );
-          if (members.length > 0) {
+          if (members.length > 0 && t.qualifiedOnly !== true) {
             this.libraryEnums.push({ name: t.name, members });
           }
         }
@@ -3824,7 +3825,7 @@ export class CodeGenerator {
         const memberNames = td.definition.members.map((m) => m.name);
         const members = new Set(memberNames.map((m) => m.toUpperCase()));
         this.enumTypeMembers.set(td.name.toUpperCase(), members);
-        if (td.inline?.owner === undefined) {
+        if (td.inline?.owner === undefined && td.qualifiedOnly !== true) {
           enumDescriptors.push({ name: td.name, members: memberNames });
         }
       } else {
@@ -24448,7 +24449,7 @@ export class CodeGenerator {
     const globals = this.fileScopeGlobalNames();
     const enumMembers = new Set(
       (this.ast?.types ?? []).flatMap((t) =>
-        t.definition.kind === "EnumDefinition"
+        t.definition.kind === "EnumDefinition" && t.qualifiedOnly !== true
           ? t.definition.members.map((m) => m.name.toUpperCase())
           : [],
       ),

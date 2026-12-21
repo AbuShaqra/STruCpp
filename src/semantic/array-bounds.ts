@@ -178,6 +178,7 @@ export function libraryEnumValueTable(
   for (const { manifest: m } of archives) {
     for (const t of m.types ?? []) {
       if (t.kind !== "enum" || !Array.isArray(t.members)) continue;
+      if (t.qualifiedOnly === true) continue;
       let next = 0;
       let known = true;
       for (const member of t.members) {
@@ -295,6 +296,7 @@ interface CollectedEnum {
   key: string;
   name: string;
   named: boolean;
+  qualifiedOnly: boolean;
   def: EnumDefinition;
 }
 
@@ -376,6 +378,7 @@ class BoundResolver {
         key: type.name.toUpperCase(),
         name: type.name,
         named: true,
+        qualifiedOnly: type.qualifiedOnly === true,
         def: type.definition,
       });
     }
@@ -389,13 +392,14 @@ class BoundResolver {
         key: `__INLINE_ENUM_${inlineCount++}`,
         name: "",
         named: false,
+        qualifiedOnly: false,
         def,
       });
     });
     for (const entry of enums) {
       this.enumDefKey.set(entry.def, entry.key);
-      if (!entry.named) continue;
-      this.enumNames.add(entry.key);
+      if (entry.named) this.enumNames.add(entry.key);
+      if (!entry.named || entry.qualifiedOnly) continue;
       for (const member of entry.def.members) {
         const upper = member.name.toUpperCase();
         const owners = this.enumMemberOwners.get(upper) ?? new Set<string>();
@@ -485,7 +489,7 @@ class BoundResolver {
               };
             }
           }
-          if (entry.named) {
+          if (entry.named && !entry.qualifiedOnly) {
             const existing = bare.get(upper);
             if (existing !== undefined) bare.set(upper, null);
             else bare.set(upper, value);

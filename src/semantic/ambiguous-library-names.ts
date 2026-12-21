@@ -22,6 +22,7 @@ import type {
   FunctionCallExpression,
   MockFunctionStatement,
   TestFile,
+  TypeDeclaration,
   TypeReference,
   VarBlock,
   EnumDefinition,
@@ -361,6 +362,12 @@ function enumValueNames(nodes: readonly ASTNode[]): Set<string> {
   const names = new Set<string>();
   for (const node of nodes) {
     walkAST(node, (n) => {
+      if (
+        n.kind === "TypeDeclaration" &&
+        (n as TypeDeclaration).qualifiedOnly === true
+      ) {
+        return false;
+      }
       if (n.kind === "EnumDefinition") {
         for (const m of (n as EnumDefinition).members) {
           names.add(m.name.toUpperCase());
@@ -371,6 +378,7 @@ function enumValueNames(nodes: readonly ASTNode[]): Set<string> {
           for (const m of inline.members) names.add(m.name.toUpperCase());
         }
       }
+      return true;
     });
   }
   return names;

@@ -3399,10 +3399,29 @@ export function isEnumValueNameIn(
   const upper = name.toUpperCase();
   const named = (values: readonly string[]): boolean =>
     values.some((v) => v.toUpperCase() === upper);
+  const qualifiedOnlyEnum = (sym: AnySymbol, type: EnumType): boolean => {
+    if (
+      ((sym as TypeSymbol).declaration as TypeDeclaration | undefined)
+        ?.qualifiedOnly === true
+    ) {
+      return true;
+    }
+    const enumName = type.name.toUpperCase();
+    const enumSym = globalScope.lookupTypeLike(enumName);
+    if (
+      (enumSym as TypeSymbol | undefined)?.declaration?.qualifiedOnly === true
+    ) {
+      return true;
+    }
+    return types.some(
+      (t) => t.name.toUpperCase() === enumName && t.qualifiedOnly === true,
+    );
+  };
   if (
     types.some(
       (t) =>
         t.definition.kind === "EnumDefinition" &&
+        t.qualifiedOnly !== true &&
         named(t.definition.members.map((m) => m.name)),
     )
   ) {
@@ -3414,6 +3433,7 @@ export function isEnumValueNameIn(
       (sym) =>
         sym.kind === "type" &&
         sym.resolvedType?.typeKind === "enum" &&
+        !qualifiedOnlyEnum(sym, sym.resolvedType as EnumType) &&
         named((sym.resolvedType as EnumType).values),
     );
 }

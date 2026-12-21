@@ -402,6 +402,8 @@ export interface LibraryTypeEntry {
   /** The values of an enumeration in declaration order, each with its
    *  explicit integer value when written; absent in older archives. */
   members?: Array<{ name: string; value?: number }>;
+  /** Set by `{attribute 'qualified_only'}`: the members are reached only qualified. */
+  qualifiedOnly?: true;
   /** The value an enumeration declares as its default (`:= T2`); absent
    *  without one and in older archives. */
   defaultMember?: string;

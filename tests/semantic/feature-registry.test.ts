@@ -74,6 +74,7 @@ const EXPECTED_FEATURE_IDS = [
   "char_integer_compare",
   "fb_input_read",
   "default_var_external_access",
+  "qualified_only_attribute",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -97,6 +98,7 @@ const DEFAULT_FEATURE_IDS = [
   "permissive_for",
   "pointer_to",
   "property_header_semicolon",
+  "qualified_only_attribute",
   "ref_assign",
   "reference_property_writes",
   "reference_to",

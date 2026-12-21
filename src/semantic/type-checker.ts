@@ -52,6 +52,7 @@ import type {
   FunctionCallExpression,
   MethodCallExpression,
   Argument,
+  TypeDeclaration,
   TypeReference,
   IECType,
   ElementaryType,
@@ -5213,6 +5214,7 @@ export class TypeChecker {
     const owners = (this.ast?.types ?? []).filter(
       (t) =>
         t.definition.kind === "EnumDefinition" &&
+        t.qualifiedOnly !== true &&
         t.definition.members.some(
           (m) => m.name.toUpperCase() === expr.name.toUpperCase(),
         ),
@@ -18599,6 +18601,13 @@ export class TypeChecker {
       if (sym.resolvedType?.typeKind === "enum") {
         const type = sym.resolvedType as EnumType;
         if (
+          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
+            true ||
+          this.isQualifiedOnlyEnumType(type.name)
+        ) {
+          return;
+        }
+        if (
           (this.symbolTables.globalScope.definedByLibrary(type.name) ||
             this.isLibraryValueName(upper)) &&
           type.values.some((v) => v.toUpperCase() === upper)
@@ -18915,6 +18924,7 @@ export class TypeChecker {
     return (this.ast?.types ?? []).find(
       (t) =>
         t.definition.kind === "EnumDefinition" &&
+        t.qualifiedOnly !== true &&
         t.definition.members.some((m) => m.name.toUpperCase() === upper),
     )?.name;
   }
@@ -18945,9 +18955,15 @@ export class TypeChecker {
       const sym = this.symbolTables.lookupType(current);
       if (sym === undefined) return false;
       if (sym.resolvedType?.typeKind === "enum") {
-        return (sym.resolvedType as EnumType).values.some(
-          (v) => v.toUpperCase() === upper,
-        );
+        const type = sym.resolvedType as EnumType;
+        if (
+          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
+            true ||
+          this.isQualifiedOnlyEnumType(type.name)
+        ) {
+          return false;
+        }
+        return type.values.some((v) => v.toUpperCase() === upper);
       }
       const def = sym.declaration?.definition;
       if (
@@ -18959,6 +18975,41 @@ export class TypeChecker {
         return false;
       }
       current = def.name.toUpperCase();
+    }
+    return false;
+  }
+
+  /** Whether enumeration TYPE `typeName` (through aliases) is qualified-only. */
+  private isQualifiedOnlyEnumType(typeName: string): boolean {
+    const upper = typeName.toUpperCase();
+    const local = this.ast?.types.find((t) => t.name.toUpperCase() === upper);
+    if (local?.qualifiedOnly === true) return true;
+    const sym = this.symbolTables.lookupType(upper);
+    if (sym?.declaration?.qualifiedOnly === true) {
+      return true;
+    }
+    let current = upper;
+    const seen = new Set<string>();
+    for (let depth = 0; depth < 32 && !seen.has(current); depth++) {
+      seen.add(current);
+      const def =
+        this.ast?.types.find((t) => t.name.toUpperCase() === current)
+          ?.definition ??
+        this.symbolTables.lookupType(current)?.declaration?.definition;
+      if (def?.kind !== "TypeReference") return false;
+      if (def.arrayDimensions !== undefined || def.referenceKind !== "none") {
+        return false;
+      }
+      const next = def.name.toUpperCase();
+      const nextLocal = this.ast?.types.find(
+        (t) => t.name.toUpperCase() === next,
+      );
+      if (nextLocal?.qualifiedOnly === true) return true;
+      const nextSym = this.symbolTables.lookupType(next);
+      if (nextSym?.declaration?.qualifiedOnly === true) {
+        return true;
+      }
+      current = next;
     }
     return false;
   }

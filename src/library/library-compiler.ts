@@ -1498,6 +1498,7 @@ function buildLibraryManifest(
           if (t.definition.kind === "EnumDefinition") {
             const members = enumMembers(t.definition);
             if (members !== undefined) entry.members = members;
+            if (t.qualifiedOnly === true) entry.qualifiedOnly = true;
             const defaultMember = enumDefaultName(t);
             if (defaultMember !== undefined)
               entry.defaultMember = defaultMember;

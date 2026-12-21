@@ -253,7 +253,7 @@ export class TestCodeGenerator extends CodeGenerator {
         const memberNames = td.definition.members.map((m) => m.name);
         const members = new Set(memberNames.map((m) => m.toUpperCase()));
         this.enumTypeMembers.set(td.name.toUpperCase(), members);
-        if (td.inline?.owner === undefined) {
+        if (td.inline?.owner === undefined && td.qualifiedOnly !== true) {
           enumDescriptors.push({ name: td.name, members: memberNames });
         }
       }
