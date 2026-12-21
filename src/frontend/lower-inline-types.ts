@@ -698,6 +698,7 @@ function globalEnumMembers(
   const map = new Map<string, string[]>();
   for (const type of types) {
     if (type.inline?.owner !== undefined) continue;
+    if (type.qualifiedOnly === true) continue;
     for (const member of enumMembers(type)) {
       const key = member.toUpperCase();
       map.set(key, [...(map.get(key) ?? []), type.name]);

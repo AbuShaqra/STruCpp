@@ -9,7 +9,7 @@ shipped here.
 
 | Given                                       | Features in effect                                          |
 | ------------------------------------------- | ----------------------------------------------------------- |
-| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access` |
+| no `--dialect`, no `--dialect-file`         | the default set: `pointer_to`, `reference_to`, `ref_assign`, `fb_property`, `st_actions`, `bare_self_caret`, `enum_dot_qualify`, `struct_compare`, `dynamic_memory`, `var_inst`, `omitted_named_args`, `trailing_call_commas`, `empty_init_parens`, `empty_array_literals`, `short_circuit_boolean_ops`, `contextual_keyword_names`, `statement_labels`, `permissive_for`, `property_header_semicolon`, `trailing_enum_commas`, `set_reset_assignments`, `enum_integer_ops`, `memory_builtins`, `library_inout_arguments`, `reference_property_writes`, `generic_inputs`, `array_of_arrays`, `void_call_results`, `action_arguments`, `char_integer_compare`, `fb_input_read`, `default_var_external_access`, `qualified_only_attribute` |
 | `--dialect iec-3`                           | none                                                        |
 | `--dialect <id>`                            | the profile's features plus those it inherits               |
 | one `--dialect-file <path>`, no `--dialect` | that file's profile                                         |
@@ -56,7 +56,7 @@ profile object), so the order the sources are given in never decides which profi
 
 ```bash
 $ strucpp --print-dialect
-{"id":null,"features":["action_arguments","array_of_arrays","bare_self_caret","char_integer_compare","contextual_keyword_names","default_var_external_access","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","pointer_to","property_header_semicolon","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_inst","void_call_results"]}
+{"id":null,"features":["action_arguments","array_of_arrays","bare_self_caret","char_integer_compare","contextual_keyword_names","default_var_external_access","dynamic_memory","empty_array_literals","empty_init_parens","enum_dot_qualify","enum_integer_ops","fb_input_read","fb_property","generic_inputs","library_inout_arguments","memory_builtins","omitted_named_args","permissive_for","pointer_to","property_header_semicolon","qualified_only_attribute","ref_assign","reference_property_writes","reference_to","set_reset_assignments","short_circuit_boolean_ops","st_actions","statement_labels","struct_compare","trailing_call_commas","trailing_enum_commas","var_inst","void_call_results"]}
 $ strucpp --dialect iec-3 --feature +program_methods --print-dialect
 {"id":"iec-3","features":["program_methods"]}
 ```
@@ -154,6 +154,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `char_integer_compare`        | comparing a `CHAR` with an integer by its character code, `c = 16#41` (default set)                                                                                                                          |
 | `fb_input_read`               | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block (default set)                                                                                                                                    |
 | `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                     |
+| `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration (default set)                                                                                                                                |
 
 ### Query operators
 

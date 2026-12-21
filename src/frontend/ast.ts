@@ -458,6 +458,8 @@ export interface TypeDeclaration extends ASTNode {
   extends?: TypeReference;
   /** The EXTENDS keyword of {@link extends}. */
   extendsKeywordSpan?: SourceSpan;
+  /** Set by `{attribute 'qualified_only'}`: an enumeration's members are reached only qualified. */
+  qualifiedOnly?: true;
   /** Set on a TYPE hoisted from an inline enumeration or subrange. */
   inline?: InlineTypeOrigin;
   /** Set on a TYPE hoisted from the element of an array of arrays: the element as written. */

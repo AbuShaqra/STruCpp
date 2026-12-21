@@ -1130,6 +1130,7 @@ export function sourceNamesOverLibraryEnums(ast: CompilationUnit): Set<string> {
   }
   for (const t of ast.types) {
     if (t.definition.kind !== "EnumDefinition") continue;
+    if (t.qualifiedOnly === true) continue;
     for (const m of t.definition.members) names.add(m.name.toUpperCase());
   }
   for (const b of [

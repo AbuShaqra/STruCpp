@@ -2383,7 +2383,8 @@ export class SemanticAnalyzer {
         // An inline enumeration's members belong to its POU, not the global scope.
         if (
           typeDecl.definition.kind === "EnumDefinition" &&
-          typeDecl.inline?.owner === undefined
+          typeDecl.inline?.owner === undefined &&
+          typeDecl.qualifiedOnly !== true
         ) {
           typeDecl.definition.members.forEach((member, index) => {
             // Only a library enumeration's value of the name gives way
@@ -2429,7 +2430,8 @@ export class SemanticAnalyzer {
           .filter(
             (t) =>
               t.definition.kind === "EnumDefinition" &&
-              t.inline?.owner === undefined,
+              t.inline?.owner === undefined &&
+              t.qualifiedOnly !== true,
           )
           .map((t) => ({
             name: t.name,
@@ -2445,6 +2447,8 @@ export class SemanticAnalyzer {
         // the enumeration itself, not an alias of it
         (sym.resolvedType as EnumType).name.toUpperCase() ===
           sym.name.toUpperCase() &&
+        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !==
+          true &&
         !ownTypes.has(sym.name.toUpperCase()) &&
         this.symbolTables.globalScope.definedByLibrary(sym.name)
           ? [
@@ -9241,6 +9245,14 @@ export class SemanticAnalyzer {
       if (!sym) return undefined;
       if (sym.resolvedType?.typeKind === "enum") {
         const type = sym.resolvedType as EnumType;
+        const enumDecl = this.symbolTables.lookupType(type.name)?.declaration;
+        if (
+          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
+            true ||
+          enumDecl?.qualifiedOnly === true
+        ) {
+          return undefined;
+        }
         return this.symbolTables.globalScope.definedByLibrary(type.name) &&
           type.values.some((v) => v.toUpperCase() === member)
           ? type.name
@@ -10592,7 +10604,8 @@ export class SemanticAnalyzer {
         sym.kind === "type" &&
         sym.resolvedType?.typeKind === "enum" &&
         (sym.declaration as TypeDeclaration | undefined)?.inline?.owner ===
-          undefined
+          undefined &&
+        (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly !== true
       ) {
         const enumType = sym.resolvedType as EnumType;
         // An alias of an enumeration adds no values of its own

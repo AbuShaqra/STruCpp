@@ -82,6 +82,7 @@ export function enumeratorInitialNames(
       const def: TypeDefinition | undefined = td?.definition;
       switch (def?.kind) {
         case "EnumDefinition":
+          if (td?.qualifiedOnly === true) return undefined;
           return {
             enumType: current.name.toUpperCase(),
             members: new Set(def.members.map((m) => m.name.toUpperCase())),
@@ -237,7 +238,11 @@ export function enumNameClashes(
 ): EnumNameClash[] {
   const members = new Map<string, Enumerator[]>();
   for (const td of ast.types) {
-    if (td.definition.kind !== "EnumDefinition" || td.inline !== undefined) {
+    if (
+      td.definition.kind !== "EnumDefinition" ||
+      td.inline !== undefined ||
+      td.qualifiedOnly === true
+    ) {
       continue;
     }
     for (const m of td.definition.members) {

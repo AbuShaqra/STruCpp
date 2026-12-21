@@ -332,6 +332,7 @@ export class TypeCodeGenerator {
    */
   useTypeScope(types: readonly TypeDeclaration[]): void {
     const enums = types.filter((t) => t.definition.kind === "EnumDefinition");
+    // Qualified-only enumeration members are not bare values of the type scope.
     // An alias of an enumeration is declared with the enumeration's wrapper.
     const own = new Set(types.map((t) => t.name.toUpperCase()));
     this.knownEnumNames = new Set([
@@ -342,7 +343,9 @@ export class TypeCodeGenerator {
     ]);
     this.enumMemberToType = buildEnumMemberMap(
       enums
-        .filter((t) => t.inline?.owner === undefined)
+        .filter(
+          (t) => t.inline?.owner === undefined && t.qualifiedOnly !== true,
+        )
         .map((t) => ({
           name: t.name,
           members: (

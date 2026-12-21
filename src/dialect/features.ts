@@ -326,6 +326,11 @@ export const FEATURES = Object.freeze(
         "external access to default VAR members of a source FUNCTION_BLOCK or PROGRAM",
       constructs: ["External access to a default VAR member"],
     },
+    qualified_only_attribute: {
+      docs: "the `{attribute 'qualified_only'}` pragma on a TYPE enumeration",
+      summary: "{attribute 'qualified_only'} on an enumeration TYPE",
+      constructs: ["{attribute 'qualified_only'}"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

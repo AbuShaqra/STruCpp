@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 Autonomy®
+/**
+ * `{attribute 'qualified_only'}` on a TYPE enumeration: its members are
+ * reached only through their qualified name and not through the unqualified
+ * global namespace.
+ */
+
+import type { IToken } from "chevrotain";
+import type { CompilationUnit } from "../frontend/ast.js";
+import { pragmaSourceText } from "../frontend/lexer.js";
+
+const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
+
+/** True when `text` is an `{attribute 'qualified_only'}` pragma. */
+export function isQualifiedOnlyAttribute(text: string): boolean {
+  return QUALIFIED_ONLY.test(text);
+}
+
+/** One qualified-only attribute position in a source file. */
+export interface QualifiedOnlyPragma {
+  file: string;
+  startOffset: number;
+  endOffset: number;
+}
+
+/** The qualified-only attributes among a file's pragma tokens. */
+export function qualifiedOnlyPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  const out: QualifiedOnlyPragma[] = [];
+  for (const tok of pragmas) {
+    const text = pragmaSourceText(tok, source);
+    if (!isQualifiedOnlyAttribute(text)) continue;
+    out.push({
+      file,
+      startOffset: tok.startOffset,
+      endOffset: tok.startOffset + tok.image.length,
+    });
+  }
+  return out;
+}
+
+/**
+ * Strip whitespace, IEC comments (nested `(* ... *)` included), C comments,
+ * line comments and intervening pragmas from text between a pragma and a
+ * declaration.
+ */
+function stripTrivia(text: string): string {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith("(*", i)) {
+      let depth = 1;
+      i += 2;
+      while (i < text.length && depth > 0) {
+        if (text.startsWith("(*", i)) {
+          depth++;
+          i += 2;
+        } else if (text.startsWith("*)", i)) {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (text.startsWith("/*", i)) {
+      const end = text.indexOf("*/", i + 2);
+      i = end < 0 ? text.length : end + 2;
+      continue;
+    }
+    if (text.startsWith("//", i)) {
+      const end = text.indexOf("\n", i + 2);
+      i = end < 0 ? text.length : end + 1;
+      continue;
+    }
+    if (text.charAt(i) === "{") {
+      const end = text.indexOf("}", i + 1);
+      i = end < 0 ? text.length : end + 1;
+      continue;
+    }
+    if (/\s/.test(text.charAt(i))) {
+      i++;
+      continue;
+    }
+    out += text.charAt(i);
+    i++;
+  }
+  return out;
+}
+
+/** Absolute offset of a 1-based line and column in `source`. */
+function offsetOf(source: string, line: number, column: number): number {
+  let currentLine = 1;
+  for (let i = 0; i < source.length; i++) {
+    if (currentLine === line) return i + column - 1;
+    if (source.charAt(i) === "\n") currentLine++;
+  }
+  return source.length;
+}
+
+/** Mark each TYPE enumeration an attribute immediately precedes with `qualifiedOnly`. */
+export function markQualifiedOnly(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+  tokens: ReadonlyArray<IToken> = [],
+): void {
+  if (pragmas.length === 0) return;
+  type Candidate = {
+    file: string;
+    start: number;
+    mark: () => void;
+  };
+  const candidates: Candidate[] = [];
+  for (const type of ast.types) {
+    if (type.inline?.owner !== undefined) continue;
+    candidates.push({
+      file: type.sourceSpan.file ?? "",
+      start: offsetOf(
+        source,
+        type.sourceSpan.startLine,
+        type.sourceSpan.startCol,
+      ),
+      mark: () => {
+        type.qualifiedOnly = true;
+      },
+    });
+  }
+  candidates.sort((a, b) => a.start - b.start);
+  for (const pragma of pragmas) {
+    const next = candidates.find(
+      (c) => c.file === pragma.file && c.start >= pragma.endOffset,
+    );
+    if (next === undefined) continue;
+    const between = stripTrivia(source.slice(pragma.endOffset, next.start));
+    if (between === "") {
+      next.mark();
+    } else if (/^TYPE$/i.test(between)) {
+      const endToken = tokens.find(
+        (t) =>
+          t.startOffset > next.start && t.image.toUpperCase() === "END_TYPE",
+      );
+      const end = endToken?.startOffset ?? Infinity;
+      for (const candidate of candidates) {
+        if (
+          candidate.file === pragma.file &&
+          candidate.start >= next.start &&
+          candidate.start < end
+        ) {
+          candidate.mark();
+        }
+      }
+    }
+  }
+}

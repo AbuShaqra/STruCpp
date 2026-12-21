@@ -48,6 +48,7 @@ const EXPECTED_FEATURES = [
   "program_methods",
   "property",
   "property_header_semicolon",
+  "qualified_only_attribute",
   "query_interface",
   "query_pointer",
   "ref_assign",

@@ -123,12 +123,14 @@ export function pragmaWarnings(
   pragmas: ReadonlyArray<IToken>,
   source: string,
   file?: string,
+  recognized?: (text: string) => boolean,
 ): CompileError[] {
   const out: CompileError[] = [];
   for (const tok of pragmas) {
     const text = pragmaSourceText(tok, source);
     // Conditional pragmas are already lexer errors.
     if (isConditionalPragma(text)) continue;
+    if (recognized?.(text) === true) continue;
     const entry: CompileError = {
       message: `Pragma ignored: ${shortPragmaText(text)}`,
       line: tok.startLine ?? 1,

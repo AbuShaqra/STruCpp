@@ -37,7 +37,7 @@ future profile-declared capability framework is described in
 ## Feature list
 
 <!-- DIALECT_FEATURE_REGISTRY_START -->
-Generated from `FEATURES` in `src/dialect/features.ts` (55 features; 32 in the default set). `Default set` is `yes` when `DEFAULT_PROFILE` in `src/dialect/profiles.ts` includes the id. Run `npm run docs:dialect` after changing the registry.
+Generated from `FEATURES` in `src/dialect/features.ts` (56 features; 33 in the default set). `Default set` is `yes` when `DEFAULT_PROFILE` in `src/dialect/profiles.ts` includes the id. Run `npm run docs:dialect` after changing the registry.
 
 | Feature                       | Default set | Enables                                                                                                                                                                                                                 | Constructs                                                                                                                                         |
 | ----------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -96,6 +96,7 @@ Generated from `FEATURES` in `src/dialect/features.ts` (55 features; 32 in the d
 | `char_integer_compare`        | yes         | comparing a `CHAR` with an integer by its character code, `c = 16#41`                                                                                                                                                   | `CHAR compared with an integer`                                                                                                                    |
 | `fb_input_read`               | yes         | reading a FUNCTION_BLOCK `VAR_INPUT` from outside the block                                                                                                                                                             | `Reading an FB VAR_INPUT from outside`                                                                                                             |
 | `default_var_external_access` | yes         | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it                                                                              | `External access to a default VAR member`                                                                                                          |
+| `qualified_only_attribute`    | yes         | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration                                                                                                                                                         | `{attribute 'qualified_only'}`                                                                                                                     |
 <!-- DIALECT_FEATURE_REGISTRY_END -->
 
 ## Keyword features

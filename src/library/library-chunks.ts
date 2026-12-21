@@ -667,7 +667,9 @@ function computeChunkDeps(
       t.definition.members.map((m) => m.name.toUpperCase()),
     );
     enumMembersOf.set(t.name.toUpperCase(), members);
-    for (const m of members) enumOwnerOf.set(m, t.name.toUpperCase());
+    if (t.qualifiedOnly !== true) {
+      for (const m of members) enumOwnerOf.set(m, t.name.toUpperCase());
+    }
   }
   // A name this library declares shadows a dependency's enum member
   const ownDeclared = new Set<string>();
@@ -693,6 +695,7 @@ function computeChunkDeps(
         (t.members ?? []).map((m) => m.name.toUpperCase()),
       );
       if (!enumMembersOf.has(typeUpper)) enumMembersOf.set(typeUpper, members);
+      if (t.qualifiedOnly === true) continue;
       for (const upper of members) {
         if (!ownDeclared.has(upper) && !enumOwnerOf.has(upper)) {
           enumOwnerOf.set(upper, typeUpper);

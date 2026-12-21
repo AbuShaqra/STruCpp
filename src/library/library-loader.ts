@@ -885,6 +885,7 @@ export function registerLibrarySymbols(
       kind: "TypeDeclaration",
       sourceSpan: createDefaultSourceSpan(),
       name: t.name,
+      ...(t.qualifiedOnly === true ? { qualifiedOnly: true as const } : {}),
       // A struct with exported fields gets a REAL StructDefinition, not the
       // self-referential alias the other kinds fall back to.
       //
@@ -947,8 +948,13 @@ export function registerLibrarySymbols(
       }
     }
     // An enumeration's values are names of the global scope, as a local
-    // TYPE's are; a name already taken keeps its symbol.
-    if (t.kind === "enum" && Array.isArray(t.members)) {
+    // TYPE's are; a name already taken keeps its symbol. A qualified-only
+    // enumeration's values stay out of the bare namespace.
+    if (
+      t.kind === "enum" &&
+      Array.isArray(t.members) &&
+      t.qualifiedOnly !== true
+    ) {
       // A value without one written follows the one before it.
       let next = 0;
       t.members.forEach((m) => {
