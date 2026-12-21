@@ -145,8 +145,10 @@ export function formatDiagnostic(
       ? error.bodyLine
       : error.line;
 
+  const libraryPrefix =
+    error.library !== undefined ? `[${error.library}] ` : "";
   const header =
-    `${palette.bold}${fileLabel}:${displayLine}:${error.column}:${palette.reset} ` +
+    `${palette.bold}${libraryPrefix}${fileLabel}:${displayLine}:${error.column}:${palette.reset} ` +
     `${sevColor}${palette.bold}${error.severity}:${palette.reset} ` +
     `${error.message}` +
     (error.code ? ` [${error.code}]` : "");

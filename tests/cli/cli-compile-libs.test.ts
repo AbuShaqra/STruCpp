@@ -2,11 +2,10 @@
 // Copyright (c) 2026 Autonomy®
 /**
  * `--compile-libs <manifest.json>`: manifest validation, source resolution,
- * flag conflicts and successful compilation reporting the output directory
- * (archive file writing is deferred to Phase 5).
+ * flag conflicts, archive file writing and diagnostic attribution.
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { execFileSync } from "child_process";
+import { spawnSync } from "child_process";
 import {
   existsSync,
   mkdirSync,
@@ -28,22 +27,16 @@ function run(
   args: string[],
   cwd: string = dir,
 ): { status: number; out: string; err: string } {
-  try {
-    const stdout = execFileSync("node", [CLI_PATH, ...args], {
-      encoding: "utf-8",
-      timeout: 30000,
-      cwd,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    return { status: 0, out: stdout, err: "" };
-  } catch (err: unknown) {
-    const e = err as { status?: number; stdout?: string; stderr?: string };
-    return {
-      status: e.status ?? -1,
-      out: e.stdout ?? "",
-      err: e.stderr ?? "",
-    };
-  }
+  const result = spawnSync("node", [CLI_PATH, ...args], {
+    encoding: "utf-8",
+    timeout: 30000,
+    cwd,
+  });
+  return {
+    status: result.status ?? -1,
+    out: result.stdout ?? "",
+    err: result.stderr ?? "",
+  };
 }
 
 function writeJson(path: string, content: unknown): void {
@@ -153,13 +146,20 @@ describe("--compile-libs", () => {
 
   it("defaults the output directory to cwd when -o is omitted", () => {
     const manifest = validGroup("default-output");
-    const r = run(["--compile-libs", manifest], dir);
+    const cwd = join(dir, "default-output-cwd");
+    mkdirSync(cwd, { recursive: true });
+    const r = run(["--compile-libs", manifest], cwd);
     expect(r.status, r.err).toBe(0);
     const out = `${r.out}${r.err}`;
-    expect(out).toContain(`Output directory: ${dir}`);
-    expect(readdirSync(dir).filter((name) => name.endsWith(".stlib"))).toEqual(
-      [],
+    expect(out).toContain(`Output directory: ${cwd}`);
+    expect(out).toContain(
+      `Library archive written to ${join(cwd, "LibA.stlib")}`,
     );
+    expect(out).toContain("Library compilation successful!");
+    const archive = JSON.parse(
+      readFileSync(join(cwd, "LibA.stlib"), "utf-8"),
+    ) as { manifest: { name: string } };
+    expect(archive.manifest.name).toBe("LibA");
   });
 
   it("reports a missing manifest", () => {
@@ -261,9 +261,67 @@ describe("--compile-libs", () => {
     expect(r.status, r.err).toBe(0);
     const out = `${r.out}${r.err}`;
     expect(out).toContain(`Output directory: ${outDir}`);
+    expect(out).toContain(
+      `Library archive written to ${join(outDir, "LibA.stlib")}`,
+    );
+    expect(out).toContain(
+      `Library archive written to ${join(outDir, "LibB.stlib")}`,
+    );
+    expect(out).toContain("Library compilation successful!");
     expect(out).not.toContain("Library compilation failed");
-    const written = existsSync(outDir) ? readdirSync(outDir) : [];
-    expect(written).toEqual([]);
+    expect(readdirSync(outDir).sort()).toEqual(["LibA.stlib", "LibB.stlib"]);
+
+    const libA = JSON.parse(
+      readFileSync(join(outDir, "LibA.stlib"), "utf-8"),
+    ) as {
+      manifest: {
+        name: string;
+        version: string;
+        namespace: string;
+        stNamespace: string;
+        functions: Array<{ name: string }>;
+        sourceFiles: string[];
+      };
+      chunks: Array<{ name: string }>;
+      sources?: Array<{ fileName: string }>;
+      dependencies: unknown[];
+    };
+    const libB = JSON.parse(
+      readFileSync(join(outDir, "LibB.stlib"), "utf-8"),
+    ) as {
+      manifest: {
+        name: string;
+        version: string;
+        functions: Array<{ name: string }>;
+        sourceFiles: string[];
+      };
+      chunks: Array<{ name: string }>;
+      sources?: Array<{ fileName: string }>;
+      dependencies: unknown[];
+    };
+    expect(libA.manifest).toMatchObject({
+      name: "LibA",
+      version: "1.2.3",
+      namespace: "lib_a",
+      stNamespace: "LibA",
+      sourceFiles: ["src/a.st", "src/a_more.st"],
+    });
+    expect(libA.manifest.functions.map((f) => f.name)).toEqual(["FA", "FB"]);
+    expect(libA.chunks.map((c) => c.name).sort()).toEqual(["FA", "FB"]);
+    expect(libA.sources?.map((s) => s.fileName)).toEqual([
+      "src/a.st",
+      "src/a_more.st",
+    ]);
+    expect(libA.dependencies).toEqual([]);
+    expect(libB.manifest).toMatchObject({
+      name: "LibB",
+      version: "1.0.0",
+      sourceFiles: ["other/a.st"],
+    });
+    expect(libB.manifest.functions.map((f) => f.name)).toEqual(["FC"]);
+    expect(libB.chunks.map((c) => c.name)).toEqual(["FC"]);
+    expect(libB.sources?.map((s) => s.fileName)).toEqual(["other/a.st"]);
+    expect(libB.dependencies).toEqual([]);
   });
 
   it("accepts the allowed options and absolute source paths", () => {
@@ -301,6 +359,157 @@ describe("--compile-libs", () => {
     const out = `${r.out}${r.err}`;
     expect(out).not.toContain("cannot be combined");
     expect(out).toContain("Output directory:");
+    const archive = JSON.parse(
+      readFileSync(join(manifestDir, "out", "LibA.stlib"), "utf-8"),
+    ) as {
+      sources?: unknown;
+      globalConstants?: Record<string, number>;
+    };
+    expect(archive.sources).toBeUndefined();
+    expect(archive.globalConstants).toEqual({ FEAT: 1 });
+  });
+
+  it("writes no archives and creates no output directory on compile failure", () => {
+    const manifestDir = join(dir, "failed-compile");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      `TYPE T_A : INT; END_TYPE
+FUNCTION F_A : T_A
+VAR_INPUT v : LibB.T_B; END_VAR
+F_A := missing_name;
+END_FUNCTION
+`,
+    );
+    writeFileSync(
+      join(manifestDir, "src", "b.st"),
+      `TYPE T_B : INT; END_TYPE
+FUNCTION F_B : T_B
+VAR_INPUT v : LibA.T_A; END_VAR
+F_B := v;
+END_FUNCTION
+`,
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [
+        { name: "LibA", files: ["src/a.st"] },
+        { name: "LibB", files: ["src/b.st"] },
+      ],
+    });
+
+    const outDir = join(manifestDir, "out");
+    const r = run([
+      "--compile-libs",
+      manifest,
+      "-o",
+      outDir,
+      "--feature",
+      "+library_namespaces",
+      "--no-default-libs",
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain("Library compilation failed");
+    expect(r.err).toContain(
+      "[LibA] src/a.st:4:8: error: Undeclared variable 'missing_name'",
+    );
+    expect(r.err.match(/: error:/g) ?? []).toHaveLength(1);
+    expect(r.err.toLowerCase()).not.toContain("cycle");
+    expect(r.err).not.toContain("depends on unknown library");
+    expect(existsSync(outDir)).toBe(false);
+    expect(
+      readdirSync(manifestDir).filter((name) => name.endsWith(".stlib")),
+    ).toEqual([]);
+  });
+
+  it("leaves an existing output directory untouched on compile failure", () => {
+    const manifestDir = join(dir, "failed-existing-out");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION F : INT\nF := missing_name;\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [{ name: "LibA", files: ["src/a.st"] }],
+    });
+    const outDir = join(manifestDir, "out");
+    mkdirSync(outDir, { recursive: true });
+    writeFileSync(join(outDir, "keep.txt"), "untouched", "utf-8");
+
+    const r = run(["--compile-libs", manifest, "-o", outDir]);
+    expect(r.status).toBe(1);
+    expect(readdirSync(outDir)).toEqual(["keep.txt"]);
+    expect(readFileSync(join(outDir, "keep.txt"), "utf-8")).toBe("untouched");
+  });
+
+  it("reports cross-library duplicate exports with library attribution and writes nothing", () => {
+    const manifestDir = join(dir, "duplicate-export");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION DUP : INT\nDUP := 1;\nEND_FUNCTION\n",
+    );
+    writeFileSync(
+      join(manifestDir, "src", "b.st"),
+      "FUNCTION DUP : INT\nDUP := 2;\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [
+        { name: "LibA", files: ["src/a.st"] },
+        { name: "LibB", files: ["src/b.st"] },
+      ],
+    });
+    const outDir = join(manifestDir, "out");
+    const r = run(["--compile-libs", manifest, "-o", outDir]);
+    expect(r.status).toBe(1);
+    expect(r.err).toContain(
+      "[LibB] src/b.st:1:1: error: Library 'LibB' declares 'DUP', which is already exported by library 'LibA'",
+    );
+    expect(existsSync(outDir)).toBe(false);
+  });
+
+  it("reports warnings with the owning library and still writes archives", () => {
+    const manifestDir = join(dir, "warning-attribution");
+    mkdirSync(join(manifestDir, "src"), { recursive: true });
+    writeFileSync(
+      join(manifestDir, "src", "a.st"),
+      "FUNCTION F : INT\nVAR CONSTANT K : INT; END_VAR\nF := 1;\nEND_FUNCTION\n",
+    );
+    const manifest = join(manifestDir, "group.json");
+    writeJson(manifest, {
+      libraries: [{ name: "LibA", files: ["src/a.st"] }],
+    });
+    const outDir = join(manifestDir, "out");
+    const r = run(["--compile-libs", manifest, "-o", outDir]);
+    expect(r.status, r.err).toBe(0);
+    expect(r.err).toContain("[LibA] src/a.st:2:14: warning:");
+    expect(r.err).toContain("CONSTANT variable 'K' has no initializer");
+    expect(existsSync(join(outDir, "LibA.stlib"))).toBe(true);
+  });
+
+  it("reports output path write failures with a non-zero exit", () => {
+    const manifest = validGroup("write-failure");
+    const blocker = join(dir, "write-failure-blocker");
+    writeFileSync(blocker, "not a directory", "utf-8");
+
+    const cannotCreate = run([
+      "--compile-libs",
+      manifest,
+      "-o",
+      join(blocker, "out"),
+    ]);
+    expect(cannotCreate.status).toBe(1);
+    expect(cannotCreate.err).toContain(
+      `Error: Cannot create output directory: ${join(blocker, "out")}`,
+    );
+
+    const cannotWrite = run(["--compile-libs", manifest, "-o", blocker]);
+    expect(cannotWrite.status).toBe(1);
+    expect(cannotWrite.err).toContain(
+      `Error: Cannot write library archive: ${join(blocker, "LibA.stlib")}`,
+    );
   });
 
   it("--help documents --compile-libs", () => {

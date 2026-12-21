@@ -3,8 +3,7 @@
 /**
  * Shared compilation of a multi-library group: all member sources compile in
  * one `compile()` call with explicit source ownership, sibling namespace
- * resolution and per-declaration/per-chunk ownership. Archive writing and CLI
- * file output remain for later phases.
+ * resolution and per-declaration/per-chunk ownership.
  */
 
 import { compile } from "../index.js";
