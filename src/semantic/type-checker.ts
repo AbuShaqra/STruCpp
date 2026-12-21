@@ -25,6 +25,7 @@ import {
 } from "./any-inputs.js";
 import type { TypeConstraint } from "./std-function-registry.js";
 import { IEC_DEFAULT_STRING_LENGTH } from "./string-default-length.js";
+import { claimedArgumentSlots } from "./call-arguments.js";
 import { arrayTypeDefaults } from "../frontend/type-defaults.js";
 import { RUNTIME_CALLABLE_NAMES } from "./runtime-functions.js";
 import { exactTimeLiteralNanoseconds } from "../project-model.js";
@@ -638,10 +639,9 @@ function callParametersOfBlocks(blocks: readonly VarBlock[]): CallParameter[] {
 function bindCallArguments(
   params: readonly CallParameter[],
   args: readonly Argument[],
+  omitted?: readonly Argument[],
 ): Map<Argument, CallParameter> {
-  const claimed = new Set(
-    args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
-  );
+  const claimed = claimedArgumentSlots(args, omitted);
   const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
   const bound = new Map<Argument, CallParameter>();
   let k = 0;
@@ -1509,6 +1509,7 @@ export class TypeChecker {
           params.filter((p) => p.output).map((p) => p.name.toUpperCase()),
         ),
         expr.arguments,
+        expr.omittedArguments,
       );
     }
     this.checkMemberFbOutputBindings(expr, owner, scope);
@@ -1659,6 +1660,7 @@ export class TypeChecker {
         } else if (node.kind === "FunctionCallExpression") {
           const call = node as FunctionCallExpression;
           this.refuseNarrowAddressArguments(call, scope);
+          this.markReadOnlyConstantAddressArguments(call, scope);
           this.refuseConstantAddressArgument(call, scope);
           this.checkTestCallArguments(call, scope);
         } else if (node.kind === "RefExpression") {
@@ -2888,6 +2890,31 @@ export class TypeChecker {
   ): void {
     const upper = member.toUpperCase();
     if (upper === "EN" || upper === "ENO") return;
+    const program = this.ast?.programs.find(
+      (p) => p.name.toUpperCase() === this.aliasBase(typeName).toUpperCase(),
+    );
+    if (program !== undefined) {
+      const inOut = program.varBlocks.some(
+        (block) =>
+          block.blockType === "VAR_IN_OUT" &&
+          block.declarations.some((decl) =>
+            decl.names.some((name) => name.toUpperCase() === upper),
+          ),
+      );
+      if (inOut) {
+        const span = expr.sourceSpan;
+        const key = `${span.file ?? ""}:${span.startLine}:${span.startCol}:internal:${upper}`;
+        if (this.unknownMemberReported.has(key)) return;
+        this.unknownMemberReported.add(key);
+        this.addError(
+          `'${member}' is a VAR_IN_OUT of PROGRAM '${program.name}'; from outside it is bound in the call, not accessed through the instance`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
+    }
     const owner = this.internalMemberOwner(this.aliasBase(typeName), member);
     if (owner === undefined) {
       this.refuseHiddenProperty(
@@ -11142,6 +11169,7 @@ export class TypeChecker {
         this.thisOperandAsAddress(unparenthesized(arg.value));
       }
     }
+    this.markReadOnlyConstantAddressArguments(expr, scope);
     // Resolve argument expressions
     for (const arg of expr.arguments) {
       if (arg.isOutput) {
@@ -11154,7 +11182,11 @@ export class TypeChecker {
     const callBinding =
       callParams === undefined
         ? undefined
-        : bindCallArguments(callParams, stripEnEno([...expr.arguments]));
+        : bindCallArguments(
+            callParams,
+            stripEnEno([...expr.arguments]),
+            expr.omittedArguments,
+          );
     this.refusePositionalOutputPropertyStores(
       callBinding,
       expr.arguments,
@@ -11300,6 +11332,20 @@ export class TypeChecker {
     }
 
     if (this.refuseUncallable(expr, scope)) return undefined;
+    const calledProgram = this.programCallDeclaration(expr, scope);
+    if (calledProgram !== undefined) {
+      const sym =
+        expr.instance === undefined && !expr.functionName.includes(".")
+          ? scope.lookup(expr.functionName)
+          : undefined;
+      // A bare program name in an expression is reported by the analyzer.
+      if (sym?.kind !== "program") {
+        this.validateProgramCallSignature(expr, calledProgram);
+        this.refuseProgramCallMemberWrite(expr, scope);
+        this.refuseProgramCallValue(expr, calledProgram);
+      }
+      return undefined;
+    }
     // An FB instance in scope is invoked (no return value)
     if (!expr.instance && this.calledInstance(expr.functionName, scope)) {
       this.refuseInstanceCallValue(expr, scope);
@@ -11590,6 +11636,19 @@ export class TypeChecker {
       this.resolveExprType(arg.value, scope);
     }
 
+    if (expr.object.kind === "VariableExpression") {
+      const objOwner = this.memberChainOwner(expr.object, scope);
+      const programCall = this.programMemberCallDeclaration(expr, objOwner);
+      if (programCall !== undefined) {
+        expr.fbInstanceCall = true;
+        this.refuseProgramCallMemberWrite(expr, scope);
+        this.validateProgramCallSignature(expr, programCall);
+        this.validateProgramCallArguments(expr, programCall, scope);
+        this.refuseProgramCallValue(expr, programCall);
+        return undefined;
+      }
+    }
+
     // `F().M()`, `a.M().N()`, `F().b.M()`: the receiver is a call result.
     const resultOwner = this.callResultType(expr.object, scope);
     if (
@@ -11628,6 +11687,7 @@ export class TypeChecker {
           this.callMethodParametersOf(owner.name, expr.methodName),
           expr.arguments,
           scope,
+          expr.omittedArguments,
         );
       }
       this.checkMemberFbOutputBindings(expr, owner?.name, scope);
@@ -11638,7 +11698,11 @@ export class TypeChecker {
       const chainBinding =
         chainParams === undefined
           ? undefined
-          : bindCallArguments(chainParams, stripEnEno([...expr.arguments]));
+          : bindCallArguments(
+              chainParams,
+              stripEnEno([...expr.arguments]),
+              expr.omittedArguments,
+            );
       this.refusePositionalOutputPropertyStores(
         chainBinding,
         expr.arguments,
@@ -11724,7 +11788,11 @@ export class TypeChecker {
     const methodBinding =
       methodParams === undefined
         ? undefined
-        : bindCallArguments(methodParams, stripEnEno([...expr.arguments]));
+        : bindCallArguments(
+            methodParams,
+            stripEnEno([...expr.arguments]),
+            expr.omittedArguments,
+          );
     this.refusePositionalOutputPropertyStores(
       methodBinding,
       expr.arguments,
@@ -16796,7 +16864,7 @@ export class TypeChecker {
   }
 
   /** A TYPE alias (through aliases) of a REFERENCE TO. */
-  private isReferenceToAlias(type: TypeReference): boolean {
+  private isReferenceToAlias(type: AccessType): boolean {
     if ((type.referenceKind ?? "none") !== "none") return false;
     let name = type.name.toUpperCase();
     for (let depth = 0; depth < 16; depth++) {
@@ -18041,14 +18109,30 @@ export class TypeChecker {
     }
     if (!this.ast) return;
     const fbType = this.calledFbType(expr, scope);
+    const program =
+      fbType === undefined
+        ? this.programCallDeclaration(expr, scope)
+        : undefined;
+    const callType = fbType ?? program?.name;
     const params =
-      fbType !== undefined
+      callType !== undefined
         ? undefined
         : (this.calledFunctionParameters(expr.functionName) ??
           methodParams ??
           this.libraryMethodParameters(expr, scope));
-    this.refusePositionalOutputValues(args, params, expr.functionName);
-    this.capturePointerOutputs(args, params, fbType, scope);
+    this.refusePositionalOutputValues(
+      args,
+      params,
+      expr.functionName,
+      expr.omittedArguments,
+    );
+    this.capturePointerOutputs(
+      args,
+      params,
+      callType,
+      scope,
+      expr.omittedArguments,
+    );
   }
 
   /**
@@ -18060,13 +18144,12 @@ export class TypeChecker {
     args: readonly Argument[],
     params: OutputParams | undefined,
     callee: string,
+    omitted?: readonly Argument[],
   ): void {
     if (params === undefined || !args.some((a) => a.name === undefined)) {
       return;
     }
-    const claimed = new Set(
-      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
-    );
+    const claimed = claimedArgumentSlots(args, omitted);
     const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
     let index = 0;
     for (const arg of args) {
@@ -18110,6 +18193,7 @@ export class TypeChecker {
     this.refuseNamedOutputInputs(
       new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
       expr.arguments,
+      expr.omittedArguments,
     );
     const inputs = params
       .filter((p) => !p.output)
@@ -18125,6 +18209,7 @@ export class TypeChecker {
       params,
       undefined,
       scope,
+      expr.omittedArguments,
     );
     if (library !== undefined) {
       this.refuseLibraryArrayArguments(
@@ -18147,15 +18232,12 @@ export class TypeChecker {
     params: OutputParams | undefined,
     fbType: string | undefined,
     scope: Scope,
+    omitted?: readonly Argument[],
   ): void {
     if (!this.ast) return;
     const positionalOutputs = new Map<Argument, string>();
     if (params !== undefined && args.some((a) => a.name === undefined)) {
-      const claimed = new Set(
-        args.flatMap((a) =>
-          a.name === undefined ? [] : [a.name.toUpperCase()],
-        ),
-      );
+      const claimed = claimedArgumentSlots(args, omitted);
       const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
       let index = 0;
       for (const arg of args) {
@@ -19357,19 +19439,40 @@ export class TypeChecker {
         const stepType = stmt.step
           ? this.resolveExprType(stmt.step, scope)
           : undefined;
-        // An enumeration bound does not fit the integer control variable.
-        const bounds: Array<[Expression | undefined, IECType | undefined]> = [
-          [stmt.start, startType],
-          [stmt.end, endType],
-          [stmt.step, stepType],
+        // Validate control variable type
+        const controlSym = scope.lookup(stmt.controlVariable);
+        const controlType =
+          controlSym?.kind === "variable" || controlSym?.kind === "constant"
+            ? controlSym.type
+            : undefined;
+        // An enumeration bound does not fit the integer control variable,
+        // except under enum_integer_ops where start and end cast to its base.
+        const relaxEnumBound =
+          !this.strict && hasFeature(this.features, FEATURES.enum_integer_ops);
+        const bounds: Array<
+          [
+            "start" | "end" | "step",
+            Expression | undefined,
+            IECType | undefined,
+          ]
+        > = [
+          ["start", stmt.start, startType],
+          ["end", stmt.end, endType],
+          ["step", stmt.step, stepType],
         ];
-        for (const [bound, boundType] of bounds) {
+        for (const [label, bound, boundType] of bounds) {
           if (bound === undefined || boundType?.typeKind !== "enum") continue;
-          const control = scope.lookup(stmt.controlVariable);
-          const controlType =
-            control?.kind === "variable" || control?.kind === "constant"
-              ? control.type
-              : undefined;
+          if (relaxEnumBound && label !== "step") {
+            const base =
+              controlType === undefined
+                ? undefined
+                : this.integerOrBitBase(controlType);
+            if (base !== undefined) {
+              bound.enumBaseCast = base.toUpperCase();
+              bound.enumBaseFrom = typeNameUtil(boundType).toUpperCase();
+              continue;
+            }
+          }
           this.addError(
             `Cannot assign ${typeNameUtil(boundType)} to ${controlType ? typeNameUtil(controlType) : "the control variable"}`,
             bound.sourceSpan.startLine,
@@ -19377,9 +19480,6 @@ export class TypeChecker {
             bound.sourceSpan.file,
           );
         }
-
-        // Validate control variable type
-        const controlSym = scope.lookup(stmt.controlVariable);
         // Start, end and step are stored in the control variable.
         const addressBound = new Set<Expression>();
         const controlDeclared =
@@ -19438,7 +19538,12 @@ export class TypeChecker {
           } else if (
             level === "none" &&
             ctrlType &&
-            !_isTypeInCategory(ctrlType, "ANY_INT")
+            !_isTypeInCategory(ctrlType, "ANY_INT") &&
+            !(
+              !this.strict &&
+              hasFeature(this.features, FEATURES.permissive_for) &&
+              this.isBitStringTarget(ctrlType)
+            )
           ) {
             this.addError(
               `FOR control variable '${stmt.controlVariable}' must be an integer type, got ${typeNameUtil(ctrlType)}`,
@@ -19463,7 +19568,10 @@ export class TypeChecker {
           if (
             level === "none" &&
             ctrlType &&
-            _isTypeInCategory(ctrlType, "ANY_INT")
+            (_isTypeInCategory(ctrlType, "ANY_INT") ||
+              (!this.strict &&
+                hasFeature(this.features, FEATURES.permissive_for) &&
+                this.isBitStringTarget(ctrlType)))
           ) {
             for (const [label, bound, boundType] of [
               ["start", stmt.start, startType],
@@ -22712,6 +22820,16 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
+      const value = arg.value;
+      if (
+        !this.strict &&
+        hasFeature(this.features, FEATURES.reference_to) &&
+        (input.type.referenceKind === "reference_to" ||
+          this.isReferenceToAlias(input.type)) &&
+        this.isNullReferenceArgument(value)
+      ) {
+        return;
+      }
       // A value, not a variable, for a REFERENCE TO ARRAY: nothing to refer to
       if (
         REFERENCE_VALUE_KINDS.has(arg.value.kind) &&
@@ -22744,7 +22862,6 @@ export class TypeChecker {
       }
       const target = referenceShapeOf(input.type);
       if (target?.chain[0] !== "reference_to") return;
-      const value = arg.value;
       if (value.kind === "VariableExpression") {
         delete value.aliasReferenceBinding;
       }
@@ -22952,6 +23069,7 @@ export class TypeChecker {
   ): boolean {
     if (expr.instance !== undefined) return true;
     if (this.ownMethod(expr.functionName)) return false;
+    if (this.programCallDeclaration(expr, scope) !== undefined) return true;
     if (this.calledInstance(expr.functionName, scope)) return true;
     if (this.findUserFunction(expr.functionName)) return false;
     return scope.lookup(expr.functionName)?.kind === "variable";
@@ -24037,10 +24155,49 @@ export class TypeChecker {
     return info.root ? value.name : info.path;
   }
 
+  /** `ADR(const)` arguments whose only use is a read-only memory built-in operand. */
+  private readonly readOnlyConstantAddresses =
+    new WeakSet<FunctionCallExpression>();
+
+  /**
+   * Mark `ADR(const)` passed directly to a read-only address parameter of a
+   * memory built-in: MEMCMP's PBUF1/PBUF2, MEMMOVE's SRCADDR, MEMCPY's SRC.
+   * Writable operands and every other call keep the constant address refusal.
+   */
+  private markReadOnlyConstantAddressArguments(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): void {
+    if (!hasFeature(this.features, FEATURES.memory_builtins)) return;
+    const builtin = this.memoryBuiltinBindings(expr, scope);
+    if (builtin === undefined) return;
+    const readOnly =
+      builtin.fn === "MEMCMP"
+        ? ["PBUF1", "PBUF2"]
+        : builtin.fn === "MEMMOVE"
+          ? ["SRCADDR"]
+          : builtin.fn === "MEMCPY"
+            ? ["SRC"]
+            : [];
+    for (const param of readOnly) {
+      const arg = builtin.bound.get(param);
+      if (arg === undefined) continue;
+      const value = unparenthesized(arg.value);
+      if (
+        value.kind === "FunctionCallExpression" &&
+        value.functionName.toUpperCase() === "ADR" &&
+        this.findUserFunction("ADR") === undefined
+      ) {
+        this.readOnlyConstantAddresses.add(value);
+      }
+    }
+  }
+
   /**
    * `ADR(kc)`, `REF_LINK(kc)` of a constant (or an element or member of
    * one): a write through the address would change it. An error in every
-   * mode; `REF(kc)` is refused at the RefExpression.
+   * mode except `ADR(kc)` passed to a read-only memory built-in operand;
+   * `REF(kc)` is refused at the RefExpression.
    */
   private refuseConstantAddressArgument(
     expr: FunctionCallExpression,
@@ -24055,6 +24212,7 @@ export class TypeChecker {
     ) {
       return;
     }
+    if (name === "ADR" && this.readOnlyConstantAddresses.has(expr)) return;
     this.refuseConstantAddress(args[0]!.value, `${name}()`, scope);
   }
 
@@ -24069,10 +24227,9 @@ export class TypeChecker {
           scope,
         );
       } else if (node.kind === "FunctionCallExpression") {
-        this.refuseConstantAddressArgument(
-          node as FunctionCallExpression,
-          scope,
-        );
+        const call = node as FunctionCallExpression;
+        this.markReadOnlyConstantAddressArguments(call, scope);
+        this.refuseConstantAddressArgument(call, scope);
       }
     });
   }
@@ -24425,6 +24582,7 @@ export class TypeChecker {
               dotted.filter((p) => p.output).map((p) => p.name.toUpperCase()),
             ),
             expr.arguments,
+            expr.omittedArguments,
           );
         }
       }
@@ -24432,7 +24590,7 @@ export class TypeChecker {
       if (this.calledInstance(expr.functionName, scope)) return;
       params = this.calledFunctionParameters(expr.functionName);
     }
-    this.bindOutputs(params, expr.arguments, scope);
+    this.bindOutputs(params, expr.arguments, scope, expr.omittedArguments);
   }
 
   /** `obj.M(o => v)` (a method call on an array element or member): see checkOutputBindings. */
@@ -24449,6 +24607,7 @@ export class TypeChecker {
       ),
       expr.arguments,
       scope,
+      expr.omittedArguments,
     );
   }
 
@@ -24525,8 +24684,9 @@ export class TypeChecker {
   private refuseNamedOutputInputs(
     outputs: ReadonlySet<string>,
     args: readonly Argument[],
+    omitted?: readonly Argument[],
   ): void {
-    for (const arg of args) {
+    for (const arg of [...args, ...(omitted ?? [])]) {
       if (arg.name === undefined || arg.isOutput) continue;
       const upper = arg.name.toUpperCase();
       if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
@@ -24542,18 +24702,16 @@ export class TypeChecker {
     params: OutputParams | undefined,
     args: readonly Argument[],
     scope: Scope,
+    omitted?: readonly Argument[],
   ): void {
     if (params === undefined || !params.some((p) => p.output)) return;
     this.refuseNamedOutputInputs(
       new Set(params.filter((p) => p.output).map((p) => p.name.toUpperCase())),
       args,
+      omitted,
     );
     const expr = { arguments: args };
-    const claimed = new Set(
-      expr.arguments.flatMap((a) =>
-        a.name === undefined ? [] : [a.name.toUpperCase()],
-      ),
-    );
+    const claimed = claimedArgumentSlots(expr.arguments, omitted);
     const free = params.filter((p) => !claimed.has(p.name.toUpperCase()));
     let positional = 0;
     for (const arg of expr.arguments) {
@@ -27208,7 +27366,7 @@ export class TypeChecker {
       .map((p) => ({ name: p.name, type: p.type, inOut: p.inOut }));
   }
 
-  /** Mark an untyped `0` bound to a POINTER TO input as NULL. */
+  /** Mark an untyped `0` bound to a POINTER TO or REFERENCE TO input as NULL. */
   private markPointerZeroArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
@@ -27219,14 +27377,26 @@ export class TypeChecker {
       if (arg.isOutput) return;
       const input = boundArgumentInput(inputs, arg, i, binding);
       if (!input || input.inOut) return;
+      const shape = referenceShapeOf(input.type)?.chain[0];
       if (
-        referenceShapeOf(input.type)?.chain[0] !== "pointer_to" &&
-        !this.isPointerAlias(input.type)
+        shape !== "pointer_to" &&
+        shape !== "reference_to" &&
+        !this.isPointerAlias(input.type) &&
+        !this.isReferenceToAlias(input.type)
       ) {
         return;
       }
       if (isUntypedZero(arg.value)) arg.value.asNull = true;
     });
+  }
+
+  /** A literal `0` or `NULL` bound to a REFERENCE TO input: an unbound reference. */
+  private isNullReferenceArgument(value: Expression): boolean {
+    const inner = unparenthesized(value);
+    return (
+      inner.kind === "LiteralExpression" &&
+      (inner.literalType === "NULL" || isUntypedZero(inner))
+    );
   }
 
   /**
@@ -28682,11 +28852,17 @@ export class TypeChecker {
     return { chain: ["ref_to"], base: display, arrayKey: identity };
   }
 
-  /** A declared type's reference shape, inline REF_TO ARRAY included. */
+  /** A declared type's reference shape, inline REF_TO/REFERENCE TO ARRAY included. */
   private referenceShapeOfType(type: AccessType): ReferenceShape | undefined {
     const shape = referenceShapeOf(type);
     if (shape !== undefined && shape.chain.length > 0) return shape;
-    return this.inlineArrayReferenceShape(type) ?? shape;
+    return (
+      this.inlineArrayReferenceShape(type) ??
+      (type.referenceKind === "reference_to"
+        ? this.referenceArrayShape(type)
+        : undefined) ??
+      shape
+    );
   }
 
   /**
@@ -28949,6 +29125,8 @@ export class TypeChecker {
       ? undefined
       : this.findUserFunction(expr.functionName);
     if (fn) return fromBlocks(fn.varBlocks);
+    const program = this.programCallDeclaration(expr, scope);
+    if (program !== undefined) return this.fbInputsOf(program.name);
     const libraryInputs = this.libraryReferenceFunctionInputs(expr, scope);
     if (libraryInputs) return libraryInputs;
     const sym = scope.lookup(expr.functionName);
@@ -28956,6 +29134,318 @@ export class TypeChecker {
     const declared = sym.declaration as VarDeclaration | undefined;
     if (!declared) return undefined;
     return this.fbInputsOf(declared.type.name);
+  }
+
+  /**
+   * The PROGRAM a call invokes: a bare `P(...)` reached by name (with
+   * program_methods on) or a variable, member, array element or reference of a
+   * PROGRAM type; undefined otherwise.
+   */
+  private programCallDeclaration(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): ProgramDeclaration | undefined {
+    if (expr.instance === undefined && !expr.functionName.includes(".")) {
+      const sym = scope.lookup(expr.functionName);
+      if (sym?.kind === "program") {
+        if (!hasFeature(this.features, FEATURES.program_methods)) {
+          return undefined;
+        }
+        return this.ast?.programs.find(
+          (p) => p.name.toUpperCase() === sym.name.toUpperCase(),
+        );
+      }
+    }
+    return this.calledProgramType(expr, scope);
+  }
+
+  /** A PROGRAM's VAR_INPUT and VAR_IN_OUT, in the positional order codegen binds. */
+  private programCallParameters(program: ProgramDeclaration): CallParameter[] {
+    return callParametersOfBlocks(
+      program.varBlocks.filter(
+        (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+      ),
+    );
+  }
+
+  /** A `obj.member(...)` call whose member is a PROGRAM-typed variable, not a method. */
+  private programMemberCallDeclaration(
+    expr: MethodCallExpression,
+    owner: AccessType | undefined,
+  ): ProgramDeclaration | undefined {
+    if (owner === undefined || !this.ast) return undefined;
+    const ownMethod = this.lookupChainMethod(
+      owner.name.toUpperCase(),
+      expr.methodName,
+    );
+    const member =
+      owner.referenceKind === "none" &&
+      (ownMethod === undefined || ownMethod === "missing") &&
+      !this.libraryChainHasMethod(owner.name, expr.methodName)
+        ? this.lookupMember(owner.name, expr.methodName)
+        : undefined;
+    if (
+      member === undefined ||
+      (member.type.referenceKind ?? "none") !== "none" ||
+      member.type.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const upper = this.aliasBase(member.type.name).toUpperCase();
+    return this.ast.programs.find((p) => p.name.toUpperCase() === upper);
+  }
+
+  /**
+   * Named-argument and positional-arity checks for a PROGRAM body call,
+   * matching the analyzer's bare-program diagnostics.
+   */
+  private validateProgramCallSignature(
+    call: FunctionCallExpression | MethodCallExpression,
+    program: ProgramDeclaration,
+  ): void {
+    const members = new Map<string, string>();
+    const inputs: string[] = [];
+    for (const block of program.varBlocks) {
+      if (
+        block.blockType !== "VAR_INPUT" &&
+        block.blockType !== "VAR_IN_OUT" &&
+        block.blockType !== "VAR_OUTPUT"
+      ) {
+        continue;
+      }
+      for (const decl of block.declarations) {
+        for (const name of decl.names) {
+          const upper = name.toUpperCase();
+          members.set(upper, block.blockType);
+          if (block.blockType !== "VAR_OUTPUT") inputs.push(upper);
+        }
+      }
+    }
+    const allArgs = this.withOmittedArguments(
+      call.arguments,
+      call.omittedArguments,
+    );
+    const args = stripEnEno([...call.arguments]);
+    const claimed = claimedArgumentSlots(args, call.omittedArguments);
+    const free = inputs.filter((name) => !claimed.has(name));
+    for (const arg of allArgs) {
+      if (arg.name === undefined) continue;
+      const upper = arg.name.toUpperCase();
+      if (upper === "EN" || upper === "ENO") continue;
+      const kind = members.get(upper);
+      if (arg.isOutput) {
+        if (kind !== "VAR_OUTPUT") {
+          this.addError(
+            `PROGRAM ${program.name} has no VAR_OUTPUT '${arg.name}'`,
+            arg.sourceSpan.startLine,
+            arg.sourceSpan.startCol,
+            arg.sourceSpan.file,
+          );
+        }
+      } else if (kind === "VAR_OUTPUT") {
+        // The existing output-binding check names a VAR_OUTPUT given with :=.
+      } else if (kind !== "VAR_INPUT" && kind !== "VAR_IN_OUT") {
+        this.addError(
+          `PROGRAM ${program.name} has no VAR_INPUT or VAR_IN_OUT '${arg.name}'`,
+          arg.sourceSpan.startLine,
+          arg.sourceSpan.startCol,
+          arg.sourceSpan.file,
+        );
+      }
+    }
+    const positional = args.filter((arg) => arg.name === undefined).length;
+    if (positional > free.length) {
+      const span = call.sourceSpan;
+      this.addError(
+        `too many arguments in the call of PROGRAM ${program.name}`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    }
+  }
+
+  /** The access steps of a variable expression, in source order. */
+  private variableAccessSteps(expr: VariableExpression): AccessStep[] {
+    if (expr.accessChain !== undefined) return [...expr.accessChain];
+    return [
+      ...(expr.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: expr.subscripts }]
+        : []),
+      ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+      ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
+    ];
+  }
+
+  /**
+   * Invoking a program through an FB member requires write/execute access to
+   * every member on the receiver path (nested members and array elements
+   * included). Returns the final receiver type.
+   */
+  private refuseProgramCallReceiverWrite(
+    root: VariableExpression,
+    steps: readonly AccessStep[],
+    call: { sourceSpan: SourceSpan },
+    scope: Scope,
+  ): AccessType | undefined {
+    const pathFor = (prefix: readonly AccessStep[]): VariableExpression => ({
+      kind: "VariableExpression",
+      sourceSpan: root.sourceSpan,
+      name: root.name,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+      ...(prefix.length > 0 ? { accessChain: [...prefix] } : {}),
+    });
+    let owner = this.memberChainOwner(pathFor([]), scope);
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!;
+      if (step.kind === "field" && owner !== undefined) {
+        this.refuseInternalMember(
+          owner.name,
+          step.name,
+          call,
+          this.currentFBName,
+          true,
+        );
+      }
+      owner = this.memberChainOwner(pathFor(steps.slice(0, i + 1)), scope);
+    }
+    return owner;
+  }
+
+  /** Invoking a program through an FB member requires write/execute access to that member. */
+  private refuseProgramCallMemberWrite(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): void {
+    if (call.kind === "MethodCallExpression") {
+      if (call.object.kind !== "VariableExpression") return;
+      const owner = this.refuseProgramCallReceiverWrite(
+        call.object,
+        this.variableAccessSteps(call.object),
+        call,
+        scope,
+      );
+      if (owner !== undefined) {
+        this.refuseInternalMember(
+          owner.name,
+          call.methodName,
+          call,
+          this.currentFBName,
+          true,
+        );
+      }
+      return;
+    }
+    if (call.instance !== undefined) {
+      if (call.instance.kind !== "VariableExpression") return;
+      this.refuseProgramCallReceiverWrite(
+        call.instance,
+        this.variableAccessSteps(call.instance),
+        call,
+        scope,
+      );
+      return;
+    }
+    if (!call.functionName.includes(".")) return;
+    const parts = call.functionName.split(".");
+    const member = parts[parts.length - 1]!;
+    const root: VariableExpression = {
+      kind: "VariableExpression",
+      sourceSpan: call.sourceSpan,
+      name: parts[0]!,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+    };
+    const steps: AccessStep[] = parts
+      .slice(1, -1)
+      .map((name) => ({ kind: "field" as const, name }));
+    const owner = this.refuseProgramCallReceiverWrite(root, steps, call, scope);
+    if (owner !== undefined) {
+      this.refuseInternalMember(
+        owner.name,
+        member,
+        call,
+        this.currentFBName,
+        true,
+      );
+    }
+  }
+
+  /** The receiver text of a Program call for its CONSTANT diagnostics. */
+  private programCallReceiver(
+    call: FunctionCallExpression | MethodCallExpression,
+  ): string {
+    if (call.kind === "MethodCallExpression") {
+      return call.object.kind === "VariableExpression"
+        ? `${this.chainText(call.object)}.${call.methodName}`
+        : call.methodName;
+    }
+    return this.callReceiverText(call);
+  }
+
+  /** Type-check a PROGRAM-typed member call (`a[0].p(...)`, `h.q.p(...)`). */
+  private validateProgramCallArguments(
+    call: MethodCallExpression,
+    program: ProgramDeclaration,
+    scope: Scope,
+  ): void {
+    const inputs = this.fbInputsOf(program.name);
+    const args = [...call.arguments];
+    const binding = bindCallArguments(
+      this.programCallParameters(program),
+      stripEnEno(args).filter((a) => !a.isOutput),
+      call.omittedArguments,
+    );
+    this.wrapAnyArguments(args, inputs, program.name, binding);
+    this.adaptCharArguments(inputs, args, binding);
+    this.validateInterfaceArguments(inputs, args, binding);
+    this.markPointerZeroArguments(inputs, args, binding);
+    this.refuseIntegerPointerArguments(inputs, args, scope, binding);
+    this.refuseInstanceArguments(inputs, args, scope, binding);
+    this.validateStructArguments(inputs, args, binding);
+    this.validateEnumArguments(inputs, args, binding);
+    this.validateReferenceToArguments(inputs, args, scope, binding);
+    this.validateInOutArguments(inputs, args, scope, true, call, binding);
+    this.checkStrictArguments(inputs, args, scope, false, binding);
+    if (inputs !== undefined) {
+      stripEnEno(args).forEach((arg, i) => {
+        if (arg.isOutput) return;
+        const input = boundArgumentInput(inputs, arg, i, binding);
+        if (input === undefined) return;
+        const shape = this.referenceShapeOfType(input.type);
+        if (shape !== undefined) {
+          this.validateReferenceValue(shape, arg.value, scope);
+        }
+        if (input.inOut || input.type.name === "") return;
+        if (this.refuseInterfaceAddress(input.type, arg.value, scope)) return;
+        this.refuseMisalignedPointerStore(input.type, arg.value, scope);
+        if ((input.type.referenceKind ?? "none") !== "none") return;
+        this.checkAddressStore(input.type.name, arg.value, scope);
+      });
+      this.capturePointerOutputs(
+        stripEnEno(args),
+        undefined,
+        program.name,
+        scope,
+        call.omittedArguments,
+      );
+    }
+    this.refuseConstantProgramInputsFor(
+      program,
+      call,
+      this.programCallReceiver(call),
+    );
+    this.refuseNamedOutputInputs(
+      this.programOutputNames(program),
+      args,
+      call.omittedArguments,
+    );
+    if (args.some((a) => a.isOutput)) {
+      this.checkFbOutputs(program.name, args, scope, true);
+    }
   }
 
   /**
@@ -28980,6 +29470,8 @@ export class TypeChecker {
       }
       return callParametersOfBlocks(ownMethod.varBlocks);
     }
+    const program = this.programCallDeclaration(expr, scope);
+    if (program !== undefined) return this.programCallParameters(program);
     const dotted = this.dottedCallParameters(expr.functionName, scope);
     if (dotted !== undefined) return dotted;
     const instance = this.calledInstance(expr.functionName, scope)
@@ -29121,35 +29613,35 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): Map<Argument, CallParameter> | undefined {
+    const program = this.programCallDeclaration(expr, scope);
+    if (program !== undefined) {
+      const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
+      return bindCallArguments(
+        this.programCallParameters(program),
+        args,
+        expr.omittedArguments,
+      );
+    }
     // An FB invocation: positional arguments fill VAR_INPUT and VAR_IN_OUT
     // slots in declaration order, and a named argument does not take one
     const fbParams = this.fbPositionalParameters(
       this.calledFbType(expr, scope),
     );
     if (fbParams !== undefined) {
-      const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
-      const named = new Set(
-        args.flatMap((a) =>
-          a.name === undefined ? [] : [a.name.toUpperCase()],
-        ),
+      return bindCallArguments(
+        fbParams,
+        stripEnEno([...expr.arguments]).filter((a) => !a.isOutput),
+        expr.omittedArguments,
       );
-      const free = fbParams.filter((p) => !named.has(p.name.toUpperCase()));
-      const binding = new Map<Argument, CallParameter>();
-      let k = 0;
-      for (const arg of args) {
-        const name = arg.name?.toUpperCase();
-        const param =
-          name === undefined
-            ? free[k++]
-            : fbParams.find((p) => p.name.toUpperCase() === name);
-        if (param !== undefined) binding.set(arg, param);
-      }
-      return binding;
     }
     const params = this.callParameters(expr, scope);
     return params === undefined
       ? undefined
-      : bindCallArguments(params, stripEnEno([...expr.arguments]));
+      : bindCallArguments(
+          params,
+          stripEnEno([...expr.arguments]),
+          expr.omittedArguments,
+        );
   }
 
   /**
@@ -29191,9 +29683,13 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const hasOutput = expr.arguments.some((a) => a.isOutput);
+    const allArgs = this.withOmittedArguments(
+      expr.arguments,
+      expr.omittedArguments,
+    );
     if (
       !hasOutput &&
-      !expr.arguments.some((a) => a.name !== undefined && !a.isOutput)
+      !allArgs.some((a) => a.name !== undefined && !a.isOutput)
     ) {
       return;
     }
@@ -29202,6 +29698,7 @@ export class TypeChecker {
       this.refuseNamedOutputInputs(
         new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
         expr.arguments,
+        expr.omittedArguments,
       );
     }
     const program = this.calledProgramType(expr, scope);
@@ -29209,11 +29706,24 @@ export class TypeChecker {
       this.refuseNamedOutputInputs(
         this.programOutputNames(program),
         expr.arguments,
+        expr.omittedArguments,
       );
     }
+    // A bare program name's argument names and directions are the analyzer's.
+    const bareProgram =
+      program === undefined &&
+      expr.instance === undefined &&
+      !expr.functionName.includes(".") &&
+      scope.lookup(expr.functionName)?.kind === "program"
+        ? this.programCallDeclaration(expr, scope)
+        : undefined;
     if (!hasOutput) return;
     if (fbType === undefined) {
-      if (scope.lookup(expr.functionName)?.kind === "program") {
+      const checkedProgram = program ?? bareProgram;
+      if (checkedProgram !== undefined) {
+        this.refuseConstantOutputTargets(expr.arguments, scope);
+        this.checkFbOutputs(checkedProgram.name, expr.arguments, scope, true);
+      } else if (scope.lookup(expr.functionName)?.kind === "program") {
         this.refuseConstantOutputTargets(expr.arguments, scope);
       }
       return;
@@ -29238,42 +29748,66 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): ProgramDeclaration | undefined {
-    let typeName: string | undefined;
+    let accessed: AccessType | undefined;
     if (expr.instance !== undefined) {
       const inst = expr.instance;
       if (inst.kind !== "VariableExpression") return undefined;
       const upper = inst.name.toUpperCase();
-      if (upper === "THIS" || upper === "SUPER") return undefined;
-      const sym = scope.lookup(inst.name);
-      const declared =
-        (sym?.kind === "variable"
-          ? (sym.declaration as VarDeclaration | undefined)?.type
-          : undefined) ?? this.inheritedMemberType(inst.name);
-      if (declared === undefined) return undefined;
-      const accessed = resolveAccessType(declared, inst, this.accessLookup);
+      if (upper === "THIS" || upper === "SUPER") {
+        accessed = this.memberChainOwner(inst, scope);
+      } else {
+        const sym = scope.lookup(inst.name);
+        const declared =
+          (sym?.kind === "variable"
+            ? (sym.declaration as VarDeclaration | undefined)?.type
+            : undefined) ?? this.inheritedMemberType(inst.name);
+        if (declared === undefined) return undefined;
+        accessed = resolveAccessType(declared, inst, this.accessLookup);
+      }
       if (accessed === undefined || accessed.arrayDimensions !== undefined) {
         return undefined;
       }
-      typeName = accessed.name;
     } else {
       const parts = expr.functionName.split(".");
-      const sym = scope.lookup(parts[0]!);
-      const declared =
-        sym?.kind === "variable"
-          ? (sym.declaration as VarDeclaration | undefined)?.type
-          : undefined;
-      if (declared === undefined) return undefined;
-      let current: string | undefined = declared.name;
-      for (let i = 1; i < parts.length && current !== undefined; i++) {
-        current = this.resolveFieldTypeAnywhere(
-          this.aliasBase(current),
-          parts[i]!,
-        );
+      const path: VariableExpression = {
+        kind: "VariableExpression",
+        sourceSpan: expr.sourceSpan,
+        name: parts[0]!,
+        subscripts: [],
+        fieldAccess: parts.slice(1),
+        isDereference: false,
+        ...(parts.length > 1
+          ? {
+              accessChain: parts
+                .slice(1)
+                .map((name) => ({ kind: "field" as const, name })),
+            }
+          : {}),
+      };
+      accessed = this.memberChainOwner(path, scope);
+      if (accessed === undefined) {
+        const sym = scope.lookup(parts[0]!);
+        const declared =
+          sym?.kind === "variable"
+            ? (sym.declaration as VarDeclaration | undefined)?.type
+            : this.inheritedMemberType(parts[0]!);
+        if (declared === undefined) return undefined;
+        let current: string | undefined = declared.name;
+        for (let i = 1; i < parts.length && current !== undefined; i++) {
+          current = this.resolveFieldTypeAnywhere(
+            this.aliasBase(current),
+            parts[i]!,
+          );
+        }
+        if (current !== undefined) {
+          accessed = { name: current, referenceKind: "none" };
+        }
       }
-      typeName = current;
     }
-    if (typeName === undefined) return undefined;
-    const upper = this.aliasBase(typeName).toUpperCase();
+    if (accessed === undefined || accessed.arrayDimensions !== undefined) {
+      return undefined;
+    }
+    const upper = this.aliasBase(accessed.name).toUpperCase();
     return this.ast?.programs.find((p) => p.name.toUpperCase() === upper);
   }
 
@@ -29314,22 +29848,45 @@ export class TypeChecker {
   ): void {
     const program = this.calledProgramType(expr, scope);
     if (program === undefined) return;
+    this.refuseConstantProgramInputsFor(
+      program,
+      expr,
+      this.callReceiverText(expr),
+    );
+  }
+
+  /**
+   * A call of PROGRAM `program` whose positional or named argument lands on a
+   * VAR_INPUT CONSTANT; VAR_IN_OUT slots take positional arguments too.
+   */
+  private refuseConstantProgramInputsFor(
+    program: ProgramDeclaration,
+    call: {
+      arguments: readonly Argument[];
+      omittedArguments?: readonly Argument[];
+      sourceSpan: SourceSpan;
+    },
+    receiver: string,
+  ): void {
     const inputs: Array<{ name: string; constant: boolean }> = [];
     for (const block of program.varBlocks) {
-      if (block.blockType !== "VAR_INPUT") continue;
+      if (block.blockType !== "VAR_INPUT" && block.blockType !== "VAR_IN_OUT") {
+        continue;
+      }
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          inputs.push({ name, constant: block.isConstant === true });
+          inputs.push({
+            name,
+            constant:
+              block.blockType === "VAR_INPUT" && block.isConstant === true,
+          });
         }
       }
     }
     if (inputs.length === 0) return;
-    const args = stripEnEno([...expr.arguments]).filter((a) => !a.isOutput);
-    const named = new Set(
-      args.flatMap((a) => (a.name === undefined ? [] : [a.name.toUpperCase()])),
-    );
+    const args = stripEnEno([...call.arguments]).filter((a) => !a.isOutput);
+    const named = claimedArgumentSlots(args, call.omittedArguments);
     const free = inputs.filter((i) => !named.has(i.name.toUpperCase()));
-    const receiver = this.callReceiverText(expr);
     let positional = 0;
     for (const arg of args) {
       const input =
@@ -29337,7 +29894,7 @@ export class TypeChecker {
           ? inputs.find((i) => i.name.toUpperCase() === arg.name!.toUpperCase())
           : free[positional++];
       if (input?.constant !== true) continue;
-      const span = expr.sourceSpan;
+      const span = call.sourceSpan;
       this.addError(
         `Cannot assign to CONSTANT variable '${receiver}.${input.name}'`,
         span.startLine,
@@ -29386,6 +29943,7 @@ export class TypeChecker {
     this.refuseNamedOutputInputs(
       new Set(this.fbOutputsOf(fbType).map((o) => o.name.toUpperCase())),
       expr.arguments,
+      expr.omittedArguments,
     );
     if (!expr.arguments.some((a) => a.isOutput)) return;
     this.checkFbOutputs(fbType, expr.arguments, scope, true);
@@ -30222,6 +30780,27 @@ export class TypeChecker {
       expr.sourceSpan.file,
     );
   }
+  /** PROGRAM body calls used as a value or condition (no result). */
+  private checkedProgramCallValues = new WeakSet<
+    FunctionCallExpression | MethodCallExpression
+  >();
+
+  /** A PROGRAM call has no result: call it as a statement. */
+  private refuseProgramCallValue(
+    expr: FunctionCallExpression | MethodCallExpression,
+    program: ProgramDeclaration,
+  ): void {
+    if (this.statementCalls.has(expr)) return;
+    if (this.checkedProgramCallValues.has(expr)) return;
+    this.checkedProgramCallValues.add(expr);
+    this.addError(
+      `PROGRAM ${program.name} has no result: call it as a statement`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   /** Calls already checked by refuseInstanceCallValue. */
   private checkedInstanceCallValues = new WeakSet<FunctionCallExpression>();
 

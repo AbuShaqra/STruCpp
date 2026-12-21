@@ -203,8 +203,8 @@ END_PROGRAM
   });
 
   // Recheck 4 accepted these reads; S20 item 96 refuses ADR of a constant
-  // in every form (user ruling, 2026-12-09)
-  it("refuses ADR of constants, also for reading (S20 item 96)", () => {
+  // in every form (user ruling, 2026-12-09), except a read-only memory builtin operand.
+  it("refuses ADR of constants except read-only memory built-in operands (S20 item 96)", () => {
     const src = `TYPE ST_E : STRUCT a : INT; b : INT; END_STRUCT; END_TYPE
 VAR_GLOBAL CONSTANT
   tab : ARRAY[0..1] OF ST_E := [(a := 10, b := 11), (a := 20, b := 21)];
@@ -228,6 +228,7 @@ END_VAR
 pe := ADR(arr[1]);
 pt := ADR(tab[1]);
 n := MEMCPY(ADR(copy), ADR(arr), SIZEOF(arr));
+n := MEMCPY(ADR(arr), ADR(copy), SIZEOF(copy));
 END_PROGRAM
 `;
     const r = compile(src, {
@@ -242,7 +243,7 @@ END_PROGRAM
       msg(15, 29, "k"),
       msg(21, 11, "arr"),
       msg(22, 11, "tab"),
-      msg(23, 28, "arr"),
+      msg(24, 17, "arr"),
       msg(7, 32, "kk"),
     ]);
   });

@@ -1,8 +1,9 @@
 /**
  * An enumeration value (`E#M`, `E.M` or a bare member) has its enumeration's
  * type, as an enumeration variable does, so it is not an integer: it cannot
- * be assigned to one, computed with, compared with one, or bound a FOR loop.
- * TO_INT and the other conversions give its number.
+ * be assigned to one, computed with, compared with one, or used as a FOR step.
+ * Under `enum_integer_ops` (default/vendor, not iec-3/--strict) enum FOR start
+ * and end bounds are cast to the control type. TO_INT gives its number.
  */
 
 import { describe, it, expect } from "vitest";
@@ -157,12 +158,21 @@ describe("an enumeration value is not an integer", () => {
   it.each([
     ["FOR i := E2#A TO E2#B DO dd := dd + 1; END_FOR;", 2],
     ["FOR i := 0 TO E2#B DO dd := dd + 1; END_FOR;", 1],
-    ["FOR i := 0 TO 3 BY E2#B DO dd := dd + 1; END_FOR;", 1],
     ["FOR i := en TO 3 DO dd := dd + 1; END_FOR;", 1],
-  ])("refuses the FOR bounds of %s", (body, count) => {
-    expect(errorsFor(body)).toEqual(
-      Array.from({ length: count }, () => "Cannot assign E2 to INT"),
-    );
+  ])(
+    "allows the enum FOR start/end bounds of %s only outside iec-3",
+    (body, count) => {
+      expect(errorsFor(body)).toEqual([]);
+      expect(errorsFor(body, "iec-3")).toEqual(
+        Array.from({ length: count }, () => "Cannot assign E2 to INT"),
+      );
+    },
+  );
+
+  it("still refuses an enum FOR step bound", () => {
+    expect(
+      errorsFor("FOR i := 0 TO 3 BY E2#B DO dd := dd + 1; END_FOR;"),
+    ).toEqual(["Cannot assign E2 to INT"]);
   });
 
   it("refuses MAX and MIN of enumerations under iec-3; one enumeration's values are a vendor form", () => {

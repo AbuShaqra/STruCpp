@@ -58,6 +58,7 @@ export type ProgramReach =
       /** False when the body call is written inside an expression. */
       statement: boolean;
       arguments: Argument[];
+      omittedArguments?: Argument[];
       span: SourceSpan;
     };
 
@@ -241,6 +242,9 @@ export function findProgramReaches(ast: CompilationUnit): ProgramReach[] {
                   program,
                   statement: statementCalls.has(call),
                   arguments: call.arguments,
+                  ...(call.omittedArguments !== undefined
+                    ? { omittedArguments: call.omittedArguments }
+                    : {}),
                   span: call.sourceSpan,
                 });
               }
