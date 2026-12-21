@@ -67,6 +67,7 @@ const EXPECTED_FEATURES = [
   "trunc_dint",
   "type_colon_optional",
   "union",
+  "var_in_out_constant",
   "var_inst",
   "vendor_operators",
   "void_call_results",

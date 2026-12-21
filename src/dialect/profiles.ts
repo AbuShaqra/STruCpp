@@ -55,6 +55,7 @@ const DEFAULT_PROFILE_FEATURE_IDS = [
   "fb_input_read",
   "default_var_external_access",
   "qualified_only_attribute",
+  "var_in_out_constant",
 ] as const satisfies readonly FeatureId[];
 
 /** The profile whose features apply when no dialect is selected. */

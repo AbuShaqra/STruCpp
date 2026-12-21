@@ -98,6 +98,8 @@ export interface VariableSymbol extends BaseSymbol {
   access?: "PUBLIC" | "PRIVATE";
   /** A library's global instance whose FB_init the program's start-up runs (manifest `fbInit`). */
   libraryFbInit?: true;
+  /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference to the caller's storage. */
+  isInOutConstant?: true;
 }
 
 /**
@@ -239,7 +241,20 @@ export function isConstantSymbol(sym: AnySymbol | undefined): boolean {
     sym?.kind === "constant" ||
     // A result or PROPERTY value symbol may carry no declaration
     (sym?.kind === "variable" &&
-      (sym.declaration as VarDeclaration | undefined)?.libraryConstant === true)
+      ((sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
+        true ||
+        sym.isInOutConstant === true))
+  );
+}
+
+/** Whether `sym` is a `VAR_IN_OUT CONSTANT` parameter. */
+export function isInOutConstantSymbol(sym: AnySymbol | undefined): boolean {
+  return (
+    sym?.kind === "variable" &&
+    (sym.isInOutConstant === true ||
+      (sym.isInOut === true &&
+        (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
+          true))
   );
 }
 
@@ -389,7 +404,9 @@ export function constantReboundAt(
 interface WalkedPath {
   path: string;
   end: PathContainer;
-  constant?: (ConstantMember & { root: boolean }) | undefined;
+  constant?:
+    | (ConstantMember & { root: boolean; readOnlyInOut?: true })
+    | undefined;
   /** The path's last step (or its root, with no step) is declared REFERENCE TO. */
   reference?: boolean;
 }
@@ -2617,7 +2634,14 @@ function walkConstantPath(
           (rebind && steps.length === 0 && rootKind === "ref_to"));
       const bound = rebind && steps.length === 0 && reference;
       if (isConstantSymbol(sym) && (rootKind !== "reference_to" || bound)) {
-        constant = { path, member: sym, root: true };
+        constant = {
+          path,
+          member: sym,
+          root: true,
+          ...(isInOutConstantSymbol(sym)
+            ? { readOnlyInOut: true as const }
+            : {}),
+        };
       }
       if (e.isDereference && e.accessChain === undefined) {
         const pointee = at.pointee;
@@ -3360,7 +3384,7 @@ export function constantWriteTarget(
   ownFb: string | undefined,
   internals = false,
   ast?: CompilationUnit,
-): { path: string; root: boolean } | undefined {
+): { path: string; root: boolean; readOnlyInOut?: true } | undefined {
   const walked = walkConstantPath(
     expr,
     scope,
@@ -3376,7 +3400,13 @@ export function constantWriteTarget(
   const constant = walked?.constant;
   return constant === undefined
     ? undefined
-    : { path: constant.path, root: constant.root };
+    : {
+        path: constant.path,
+        root: constant.root,
+        ...(constant.readOnlyInOut === true
+          ? { readOnlyInOut: true as const }
+          : {}),
+      };
 }
 
 /** `sym`'s name as its declaration spells it, else `fallback`. */

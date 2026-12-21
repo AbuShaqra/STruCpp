@@ -93,6 +93,8 @@ export interface LibraryFunctionEntry {
     /** An input declared `ANY` or `ANY_<type>` (its `type`): the function
      *  takes a `__SYSTEM.AnyType` descriptor of the argument. */
     anyInput?: true;
+    /** A `VAR_IN_OUT CONSTANT` parameter: a read-only reference. */
+    readOnly?: true;
   }>;
   /** Set by the loader on an older archive's function whose C++ prototype
    *  gave every parameter's shape and STRING length; never written. */
@@ -161,7 +163,7 @@ export interface LibraryVarType {
    * 224 function blocks, 7,639 leaves — it is currently emitted zero times.
    */
   cppName?: string;
-  /** The declaring block was `VAR CONSTANT`: read-only in every instance. */
+  /** The declaring block was `VAR CONSTANT`, or the parameter `VAR_IN_OUT CONSTANT`: read-only. */
   readOnly?: true;
   /**
    * An integer `VAR CONSTANT`'s value, when its initial value folds to one (a

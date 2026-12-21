@@ -87,6 +87,7 @@ import {
   constantWriteTarget,
   isConstantSymbol,
   isEnumValueNameIn,
+  isInOutConstantSymbol,
 } from "./symbol-table.js";
 import type { StdFunctionRegistry } from "./std-function-registry.js";
 import { conversionFunctionFor } from "./std-function-registry.js";
@@ -504,6 +505,8 @@ interface CallInput {
   name: string;
   type: AccessType;
   inOut: boolean;
+  /** A `VAR_IN_OUT CONSTANT`: bound read-only, a value through a temporary when not a variable. */
+  readOnly?: true;
   /** Its place among all of the POU's VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT, as a positional argument binds it. */
   position?: number;
   /** From a library manifest, which omits a REF_TO STRING / WSTRING target's length. */
@@ -577,6 +580,9 @@ function callInputsOfBlocks(blocks: readonly VarBlock[]): CallInput[] {
             name,
             type: d.type,
             inOut: b.blockType === "VAR_IN_OUT",
+            ...(b.blockType === "VAR_IN_OUT" && b.isConstant
+              ? { readOnly: true as const }
+              : {}),
             position,
           });
         }
@@ -621,6 +627,9 @@ function callParametersOfBlocks(blocks: readonly VarBlock[]): CallParameter[] {
                   name,
                   type: d.type,
                   inOut: b.blockType === "VAR_IN_OUT",
+                  ...(b.blockType === "VAR_IN_OUT" && b.isConstant
+                    ? { readOnly: true as const }
+                    : {}),
                   position,
                 },
               }),
@@ -22635,6 +22644,16 @@ export class TypeChecker {
     return ELEMENTARY_TYPES[base] ?? type;
   }
 
+  /** Whether interface `name` or one it extends comes from a library archive. */
+  private interfaceFromLibrary(name: string, depth = 0): boolean {
+    const itf = this.interfaceNamed(name);
+    if (itf === undefined || depth > 32) return false;
+    if (itf.library !== undefined) return true;
+    return (itf.extends ?? []).some((base) =>
+      this.interfaceFromLibrary(base, depth + 1),
+    );
+  }
+
   /** The interface this compile declares under `name`, or as a bare alias of its emitted name. */
   private interfaceNamed(name: string): InterfaceDeclaration | undefined {
     const upper = name.toUpperCase();
@@ -23867,6 +23886,10 @@ export class TypeChecker {
         }
       }
     }
+    if (input.readOnly === true) {
+      this.validateReadOnlyInOutArgument(input, arg, scope);
+      return;
+    }
     if (
       input.library === true &&
       !this.strict &&
@@ -24047,6 +24070,283 @@ export class TypeChecker {
       value,
     );
     arg.inOutCopy = true;
+  }
+
+  /**
+   * A VAR_IN_OUT CONSTANT is read-only: the caller's variable binds by
+   * reference when it has the parameter's type, and anything else (a literal,
+   * an expression, a constant, another type) is copied into a temporary for
+   * the call without any copy-back.
+   */
+  private validateReadOnlyInOutArgument(
+    input: CallInput,
+    arg: Argument,
+    scope: Scope,
+  ): void {
+    if (
+      input.library === true &&
+      !hasFeature(this.features, FEATURES.var_in_out_constant)
+    ) {
+      const span = arg.value.sourceSpan;
+      this.addError(
+        this.featureMessage(
+          FEATURES.var_in_out_constant,
+          "VAR_IN_OUT CONSTANT",
+        ),
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+    const value = arg.value;
+    const byTemp = (): void => {
+      arg.inOutTemp = true;
+      delete arg.inOutCopy;
+      delete arg.inOutBindsTarget;
+      this.validateReadOnlyInOutTemp(input, value, scope);
+    };
+    if (value.kind !== "VariableExpression") {
+      byTemp();
+      return;
+    }
+    const steps =
+      value.accessChain?.map((s) => (s.kind === "field" ? s.name : "")) ??
+      value.fieldAccess;
+    if (/^\d+$/.test(steps[steps.length - 1] ?? "")) {
+      byTemp();
+      return;
+    }
+    if (this.hidesGlobalAsOwnProperty(value)) {
+      byTemp();
+      return;
+    }
+    const upper = value.name.toUpperCase();
+    const sym =
+      upper === "THIS" || upper === "SUPER"
+        ? this.selfAccessSymbol(value)
+        : scope.lookup(value.name);
+    if (sym === undefined) {
+      if (value.resolvedType?.typeKind === "enum") byTemp();
+      return;
+    }
+    if (sym.kind !== "variable") {
+      byTemp();
+      return;
+    }
+    const constant = this.writeTargetInfo(value, scope);
+    if (constant !== undefined && constant.readOnlyInOut !== true) {
+      byTemp();
+      return;
+    }
+    const declared = sym.declaration as VarDeclaration | undefined;
+    if (!declared) {
+      byTemp();
+      return;
+    }
+    const argType = this.hasMemberAccess(value)
+      ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
+      : declared.type;
+    if (!argType) {
+      byTemp();
+      return;
+    }
+    const errorsBefore = this.errors.length;
+    this.refuseArrayBinding(
+      `VAR_IN_OUT '${input.name}'`,
+      input.type,
+      value,
+      scope,
+      true,
+    );
+    if (this.errors.length > errorsBefore) return;
+    if (
+      value.structCopyFrom !== undefined &&
+      value.structCopyTo !== undefined
+    ) {
+      byTemp();
+      return;
+    }
+    if (
+      (input.type.referenceKind ?? "none") !== "none" ||
+      (argType.referenceKind ?? "none") !== "none" ||
+      this.stringElementLengthsDiffer(input.type, argType)
+    ) {
+      byTemp();
+      return;
+    }
+    const mismatch = this.inOutTypeMismatch(
+      input.type,
+      argType,
+      input.fromLibrary === true,
+      this.hasMemberAccess(value) ||
+        this.symbolTables.globalScope.definedByLibrary(value.name),
+    );
+    if (mismatch === undefined) {
+      delete value.inOutPointee;
+      const base = this.aliasBase(argType.name).toUpperCase();
+      if (
+        this.endsWithDereference(value) &&
+        argType.arrayDimensions === undefined &&
+        ((argType.name.toUpperCase() === base &&
+          ELEMENTARY_TYPES[base] !== undefined) ||
+          this.resolveNamedType(argType.name).typeKind === "enum")
+      ) {
+        value.inOutPointee = true;
+      }
+      return;
+    }
+    byTemp();
+  }
+
+  /** Type-check a value passed to a VAR_IN_OUT CONSTANT through a temporary. */
+  private validateReadOnlyInOutTemp(
+    input: CallInput,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const literal = unparenthesized(value);
+    if (
+      literal.kind === "ArrayLiteralExpression" &&
+      (input.type.referenceKind ?? "none") === "none"
+    ) {
+      this.validateReadOnlyArrayLiteral(input, literal, scope);
+    }
+    const valueType = value.resolvedType ?? this.resolveExprType(value, scope);
+    const targetType = this.resolveNamedType(input.type.name);
+    if (
+      valueType !== undefined &&
+      targetType !== undefined &&
+      this.isStructType(this.aliasTarget(input.type.name)) &&
+      this.isStructType(this.aliasTarget(typeNameUtil(valueType)))
+    ) {
+      return;
+    }
+    this.validateLibraryInOutTemp(input, value, scope);
+    if (valueType?.typeKind === "enum" && targetType !== undefined) {
+      const target: VariableExpression = {
+        kind: "VariableExpression",
+        sourceSpan: value.sourceSpan,
+        name: input.name,
+        subscripts: [],
+        fieldAccess: [],
+        isDereference: false,
+        resolvedType: targetType,
+      };
+      this.validateAssignment(targetType, valueType, target, value);
+    }
+  }
+
+  /** Validate an array literal passed to a read-only in-out: its shape and elements. */
+  private validateReadOnlyArrayLiteral(
+    input: CallInput,
+    list: ArrayLiteralExpression,
+    scope: Scope,
+  ): void {
+    const validate = (type: AccessType, lst: ArrayLiteralExpression): void => {
+      const shape = this.bindingShapeOf(type);
+      if (shape?.kind !== "array") return;
+      const span = lst.sourceSpan;
+      if (shape.dims === undefined) {
+        if (
+          lst.elements.length === 0 ||
+          lst.fill === true ||
+          lst.fillRest !== undefined
+        ) {
+          this.addError(
+            `VAR_IN_OUT '${input.name}' cannot take this array literal: an ARRAY[*] parameter has no fixed bounds; store the values in an array variable first`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return;
+        }
+      }
+      if (shape.dims !== undefined && shape.dims.length > 0) {
+        const capacity = shape.dims[0]!.end - shape.dims[0]!.start + 1;
+        if (
+          lst.fill !== true &&
+          lst.fillRest === undefined &&
+          lst.elements.length > capacity
+        ) {
+          this.addError(
+            `VAR_IN_OUT '${input.name}' cannot take an array literal with ${lst.elements.length} elements: the parameter has ${capacity}`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+          return;
+        }
+      }
+      const element =
+        this.initializerElementType(type) ??
+        (shape.base === undefined
+          ? undefined
+          : {
+              name: shape.base,
+              referenceKind: shape.chain[0] ?? "none",
+              ...(shape.chain.length > 1
+                ? { referenceChain: [...shape.chain] }
+                : {}),
+              ...(input.type.elementMaxLength !== undefined
+                ? { maxLength: input.type.elementMaxLength }
+                : {}),
+            });
+      if (element === undefined) return;
+      const elementShape = this.bindingShapeOf(element);
+      const nestedType: AccessType | undefined =
+        shape.dims !== undefined && shape.dims.length > 1
+          ? {
+              name: `__INLINE_ARRAY_${shape.base ?? type.name}`,
+              referenceKind: "none",
+              arrayDimensions: shape.dims.slice(1).map((d) => ({ ...d })),
+              elementTypeName:
+                shape.base ?? type.elementTypeName ?? element.name,
+              ...(shape.chain.length > 0
+                ? { elementReferenceChain: [...shape.chain] }
+                : {}),
+              ...(input.type.elementMaxLength !== undefined
+                ? { elementMaxLength: input.type.elementMaxLength }
+                : {}),
+            }
+          : elementShape?.kind === "array"
+            ? element
+            : undefined;
+      const validateElement = (e: Expression): void => {
+        const targetType = this.accessTypeToIECType(element);
+        const valueType = this.resolveExprType(e, scope);
+        if (targetType === undefined) return;
+        const target: VariableExpression = {
+          kind: "VariableExpression",
+          sourceSpan: e.sourceSpan,
+          name: input.name,
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+          resolvedType: targetType,
+        };
+        this.validateAssignment(targetType, valueType, target, e);
+      };
+      for (const e of lst.elements) {
+        if (e.kind === "ArrayLiteralExpression") {
+          if (nestedType !== undefined) {
+            validate(nestedType, e);
+          } else {
+            const es = e.sourceSpan;
+            this.addError(
+              `Cannot assign an ARRAY literal to a scalar element of VAR_IN_OUT '${input.name}'`,
+              es.startLine,
+              es.startCol,
+              es.file,
+            );
+          }
+          continue;
+        }
+        validateElement(e);
+      }
+      if (lst.fillRest !== undefined) validateElement(lst.fillRest);
+    };
+    validate(input.type, list);
   }
 
   /**
@@ -24677,7 +24977,7 @@ export class TypeChecker {
   private writeTargetInfo(
     expr: Expression,
     scope: Scope,
-  ): { path: string; root: boolean } | undefined {
+  ): { path: string; root: boolean; readOnlyInOut?: true } | undefined {
     const e = unparenthesized(expr);
     if (e.kind !== "VariableExpression") return undefined;
     if (this.hidesGlobalAsOwnProperty(e)) return undefined;
@@ -24789,6 +25089,14 @@ export class TypeChecker {
       return;
     }
     if (name === "ADR" && this.readOnlyConstantAddresses.has(expr)) return;
+    // `ADR()` of a VAR_IN_OUT CONSTANT is the caller's storage: read-only in the callee,
+    // but its address is a normal operand; REF()/REF_LINK() stay refused.
+    if (
+      name === "ADR" &&
+      this.writeTargetInfo(args[0]!.value, scope)?.readOnlyInOut === true
+    ) {
+      return;
+    }
     this.refuseConstantAddress(args[0]!.value, `${name}()`, scope);
   }
 
@@ -30084,6 +30392,9 @@ export class TypeChecker {
             name: p.name,
             type: declared,
             inOut: p.isInOut === true,
+            ...(p.isInOut === true && isInOutConstantSymbol(p)
+              ? { readOnly: true as const }
+              : {}),
             lengthUnrecorded: true,
             fromLibrary: fn.stringLengthsRecorded !== true,
             library: true,
@@ -30146,6 +30457,9 @@ export class TypeChecker {
                 name: member.name,
                 type,
                 inOut,
+                ...(inOut && isInOutConstantSymbol(member)
+                  ? { readOnly: true as const }
+                  : {}),
                 position: position - 1,
                 fromLibrary:
                   base.stringLengthsRecorded !== true &&
@@ -30180,6 +30494,9 @@ export class TypeChecker {
                 name,
                 type: decl.type,
                 inOut: block.blockType === "VAR_IN_OUT",
+                ...(block.blockType === "VAR_IN_OUT" && block.isConstant
+                  ? { readOnly: true as const }
+                  : {}),
                 position: position - 1,
               },
             });
@@ -30768,6 +31085,9 @@ export class TypeChecker {
               name,
               type: d.type,
               inOut: b.blockType === "VAR_IN_OUT",
+              ...(b.blockType === "VAR_IN_OUT" && b.isConstant
+                ? { readOnly: true as const }
+                : {}),
             })),
           ),
         );
@@ -30822,6 +31142,9 @@ export class TypeChecker {
         name: m.name,
         type: m.declaration.type,
         inOut,
+        ...(inOut && isInOutConstantSymbol(m)
+          ? { readOnly: true as const }
+          : {}),
         fromLibrary:
           libraryFb.stringLengthsRecorded !== true &&
           libraryFb.inOutLengthsRecovered !== true,
@@ -30864,6 +31187,9 @@ export class TypeChecker {
               name: p.name,
               type,
               inOut: p.isInOut,
+              ...(p.isInOut === true && isInOutConstantSymbol(p)
+                ? { readOnly: true as const }
+                : {}),
               lengthUnrecorded: true,
               fromLibrary: fn.stringLengthsRecorded !== true,
               library: true,
@@ -30930,6 +31256,9 @@ export class TypeChecker {
                 name: p.name,
                 type,
                 inOut: p.isInOut,
+                ...(p.isInOut === true && isInOutConstantSymbol(p)
+                  ? { readOnly: true as const }
+                  : {}),
                 lengthUnrecorded: true,
                 fromLibrary: fn.stringLengthsRecorded !== true,
                 library: true,
@@ -35198,7 +35527,16 @@ export class TypeChecker {
     const method = itf.methods.find(
       (m) => m.name.toUpperCase() === methodName.toUpperCase(),
     );
-    if (method) return callInputsOfBlocks(method.varBlocks);
+    if (method) {
+      const inputs = callInputsOfBlocks(method.varBlocks);
+      return this.interfaceFromLibrary(typeName)
+        ? inputs.map((input) =>
+            input.readOnly === true && input.library !== true
+              ? { ...input, library: true as const }
+              : input,
+          )
+        : inputs;
+    }
     for (const base of itf.extends ?? []) {
       const found = this.interfaceMethodInputs(base, methodName, depth + 1);
       if (found) return found;
@@ -35445,7 +35783,15 @@ export class TypeChecker {
         : callParametersOfBlocks(method.varBlocks);
     const local = this.lookupChainMethod(upper, methodName);
     if (typeof local === "object") {
-      return actionParams(local);
+      const params = actionParams(local);
+      if (this.interfaceFromLibrary(upper)) {
+        return params?.map((param) =>
+          param.input?.readOnly === true && param.input.library !== true
+            ? { ...param, input: { ...param.input, library: true as const } }
+            : param,
+        );
+      }
+      return params;
     }
     const prog = this.ast.programs.find((p) => p.name.toUpperCase() === upper);
     if (prog !== undefined) {
@@ -35498,6 +35844,9 @@ export class TypeChecker {
                       name,
                       type: decl.type,
                       inOut: block.blockType === "VAR_IN_OUT",
+                      ...(block.blockType === "VAR_IN_OUT" && block.isConstant
+                        ? { readOnly: true as const }
+                        : {}),
                       position: index,
                     },
                   }),
