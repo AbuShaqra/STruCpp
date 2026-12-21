@@ -2897,7 +2897,7 @@ export class SemanticAnalyzer {
         for (const name of decl.names) {
           try {
             const varType = this.resolveVarType(decl.type.name);
-            if (block.isConstant) {
+            if (block.isConstant && block.blockType !== "VAR_IN_OUT") {
               scope.define({
                 name,
                 kind: "constant",
@@ -2920,6 +2920,9 @@ export class SemanticAnalyzer {
                 isGlobal: block.blockType === "VAR_GLOBAL",
                 isRetain: block.isRetain,
                 address: decl.address,
+                ...(block.isConstant && block.blockType === "VAR_IN_OUT"
+                  ? { isInOutConstant: true as const }
+                  : {}),
               });
 
               // Track located variables for validation.
@@ -5242,8 +5245,12 @@ export class SemanticAnalyzer {
     // ---- CONSTANT ---------------------------------------------------------
     if (block.isConstant) {
       // CONSTANT requires initializer, except VAR_INPUT (the caller provides
-      // the value) and VAR_EXTERNAL (it names a global, which has the value)
-      if (blockType !== "VAR_INPUT" && blockType !== "VAR_EXTERNAL") {
+      // the value), VAR_IN_OUT (bound by the call) and VAR_EXTERNAL
+      if (
+        blockType !== "VAR_INPUT" &&
+        blockType !== "VAR_IN_OUT" &&
+        blockType !== "VAR_EXTERNAL"
+      ) {
         for (const decl of block.declarations) {
           if (!decl.initialValue) {
             const names = decl.names.join(", ");
@@ -5265,11 +5272,10 @@ export class SemanticAnalyzer {
           block.sourceSpan.file,
         );
       } else if (blockType === "VAR_IN_OUT") {
-        this.addError(
-          "VAR_IN_OUT cannot be CONSTANT",
-          block.sourceSpan.startLine,
-          block.sourceSpan.startCol,
-          block.sourceSpan.file,
+        this.requireFeature(
+          FEATURES.var_in_out_constant,
+          "VAR_IN_OUT CONSTANT",
+          block.sourceSpan,
         );
       }
     }
@@ -8088,6 +8094,17 @@ export class SemanticAnalyzer {
             method.returnType,
             `METHOD '${method.name}' of INTERFACE '${iface.name}' return type`,
           );
+        }
+        if (iface.library === undefined) {
+          for (const block of method.varBlocks) {
+            if (block.isConstant && block.blockType === "VAR_IN_OUT") {
+              this.requireFeature(
+                FEATURES.var_in_out_constant,
+                "VAR_IN_OUT CONSTANT",
+                block.sourceSpan,
+              );
+            }
+          }
         }
         validateVarBlocks(
           method.varBlocks,
@@ -11939,11 +11956,10 @@ export class SemanticAnalyzer {
             block.sourceSpan.file,
           );
         } else if (block.blockType === "VAR_IN_OUT") {
-          this.addError(
-            "VAR_IN_OUT cannot be CONSTANT",
-            block.sourceSpan.startLine,
-            block.sourceSpan.startCol,
-            block.sourceSpan.file,
+          this.requireFeature(
+            FEATURES.var_in_out_constant,
+            "VAR_IN_OUT CONSTANT",
+            block.sourceSpan,
           );
         }
       }
@@ -11953,6 +11969,7 @@ export class SemanticAnalyzer {
         if (
           block.isConstant &&
           block.blockType !== "VAR_INPUT" &&
+          block.blockType !== "VAR_IN_OUT" &&
           block.blockType !== "VAR_EXTERNAL" &&
           decl.initialValue === undefined
         ) {
@@ -11976,7 +11993,7 @@ export class SemanticAnalyzer {
       for (const decl of block.declarations) {
         for (const varName of decl.names) {
           try {
-            if (block.isConstant) {
+            if (block.isConstant && block.blockType !== "VAR_IN_OUT") {
               scope.define({
                 name: varName,
                 kind: "constant",
@@ -11989,10 +12006,13 @@ export class SemanticAnalyzer {
                 declaration: decl,
                 isInput: false,
                 isOutput: false,
-                isInOut: false,
+                isInOut: block.blockType === "VAR_IN_OUT",
                 isExternal: false,
                 isGlobal: false,
                 isRetain: false,
+                ...(block.isConstant && block.blockType === "VAR_IN_OUT"
+                  ? { isInOutConstant: true as const }
+                  : {}),
               });
             }
           } catch {

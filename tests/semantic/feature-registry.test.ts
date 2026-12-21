@@ -75,6 +75,7 @@ const EXPECTED_FEATURE_IDS = [
   "fb_input_read",
   "default_var_external_access",
   "qualified_only_attribute",
+  "var_in_out_constant",
 ];
 
 const DEFAULT_FEATURE_IDS = [
@@ -109,6 +110,7 @@ const DEFAULT_FEATURE_IDS = [
   "struct_compare",
   "trailing_call_commas",
   "trailing_enum_commas",
+  "var_in_out_constant",
   "var_inst",
   "void_call_results",
 ];

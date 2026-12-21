@@ -128,12 +128,22 @@ function lowerAnyParameters(
   }
 }
 
+/** `VAR_IN_OUT` with its read-only qualifier when the manifest records one. */
+function parameterBlock(p: {
+  direction: "input" | "output" | "inout";
+  readOnly?: true;
+}): string {
+  return p.direction === "inout" && p.readOnly === true
+    ? "VAR_IN_OUT CONSTANT"
+    : BLOCK_OF[p.direction];
+}
+
 /** The ST text of a method prototype from its manifest entry. */
 function methodSource(m: LibraryMethodEntry): string {
   const ret = m.returnType ? ` : ${typeText(m.returnType)}` : "";
   const params = m.parameters.map(
     (p) =>
-      `${BLOCK_OF[p.direction]} ${p.name} : ${typeText(p)}` +
+      `${parameterBlock(p)} ${p.name} : ${typeText(p)}` +
       `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
   );
   return [
@@ -244,7 +254,7 @@ export function libraryFunctionDeclaration(
   // only REFERENCE TO), so a POINTER TO STRING(n) is not read as a STRING.
   const params = fn.parameters.map(
     (p) =>
-      `${blockOf[p.direction]} ${p.name} : ${typeText(p)}` +
+      `${p.direction === "inout" && p.readOnly === true ? "VAR_IN_OUT CONSTANT" : blockOf[p.direction]} ${p.name} : ${typeText(p)}` +
       `${p.initialValue !== undefined ? ` := ${p.initialValue}` : ""}; END_VAR`,
   );
   const source = [

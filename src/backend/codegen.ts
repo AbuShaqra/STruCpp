@@ -6753,7 +6753,8 @@ export class CodeGenerator {
     if (prog.varDeclarations.length > 0) {
       this.emitHeader("    // Local variables");
       for (const decl of prog.varDeclarations) {
-        const constQualifier = decl.isConstant ? "const " : "";
+        const constQualifier =
+          decl.isConstant && decl.isInOut !== true ? "const " : "";
 
         // Use mapTypeRefToCpp so inline ARRAY types (where typeName looks
         // like __INLINE_ARRAY_<T> and the bounds live alongside on the
@@ -17706,6 +17707,18 @@ export class CodeGenerator {
         continue;
       }
       if (kind === "view") {
+        if (arg.inOutTemp === true) {
+          const tmp = `__io_${this.tempVarCounter++}`;
+          const type = this.inOutTypeRef(ownerType, name);
+          const decl =
+            type !== undefined
+              ? this.vlaBackingDeclaration(tmp, arg.value, type)
+              : `auto ${tmp} = ${this.generateExpression(arg.value)};`;
+          this.emit(`${inner}${decl}`);
+          this.emit(`${inner}${member} = ${tmp};`);
+          unbinds.push(`${inner}${member} = decltype(${member})();`);
+          continue;
+        }
         this.emit(
           `${inner}${member} = ${this.inOutBindTarget(arg.value, name, expr)};`,
         );
@@ -18213,6 +18226,7 @@ export class CodeGenerator {
     const exprCount = argExprs.length;
     for (let i = 0; i < args.length && i < paramTypes.length; i++) {
       if (i >= exprCount) break; // padded temp vars have no expr to infer from
+      if (argExprs[i]?.inOutTemp === true) continue; // the temp already has the parameter type
       const expr = argExprs[i]!.value;
       const argType = this.inferExprType(expr);
       if (!argType) continue;
@@ -20100,11 +20114,59 @@ export class CodeGenerator {
     return params;
   }
 
-  /** A temporary copy of an expression passed to a library VAR_IN_OUT. */
+  /** A local backing array for an ARRAY[*] in-out argument whose storage must outlive the call. */
+  private vlaBackingDeclaration(
+    name: string,
+    value: Expression,
+    type: TypeShape,
+  ): string {
+    let inner = value;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    const vla = VLA_TYPE_NAME.exec(type.name);
+    if (
+      vla !== null &&
+      vla[1] === "1" &&
+      inner.kind === "ArrayLiteralExpression" &&
+      inner.fill !== true &&
+      inner.fillRest === undefined &&
+      inner.elements.length > 0
+    ) {
+      const elem = vla[2]!.toUpperCase();
+      const element =
+        elem === "STRING" || elem === "WSTRING"
+          ? this.typeCodeGen.mapStructFieldTypeToCpp(
+              elem,
+              type.elementMaxLength,
+            )
+          : this.mapVarTypeToCpp(vla[2]!);
+      return `Array1D<${element}, 0, ${inner.elements.length - 1}> ${name} = ${this.generateExpression(inner)};`;
+    }
+    return `auto ${name} = ${this.generateExpression(value)};`;
+  }
+
+  /** A temporary copy of an expression passed to a library or read-only VAR_IN_OUT. */
   private tempInOutArgument(value: Expression, type: TypeReference): string {
+    if (VLA_TYPE_NAME.test(type.name) && this.pendingCallTemps !== undefined) {
+      const name = `__carg_${this.tempVarCounter++}`;
+      this.pendingCallTemps.push(this.vlaBackingDeclaration(name, value, type));
+      return name;
+    }
     const code = this.generateExpression(value);
     const cppType = this.inOutParamType(type);
     return this.callTemp(cppType, code) ?? code;
+  }
+
+  /** The declared type of a user or library FB's VAR_IN_OUT `param`, through its bases. */
+  private inOutTypeRef(
+    fbTypeName: string | undefined,
+    param: string,
+  ): TypeShape | undefined {
+    const own = this.fbInOutType(fbTypeName, param);
+    if (own !== undefined || fbTypeName === undefined) return own;
+    const key = `${fbTypeName.toUpperCase()}.${param.toUpperCase()}`;
+    const name = this.libraryFBFieldTypes.get(key);
+    const shape = this.libraryFBFieldTypeRefs.get(key);
+    return name === undefined ? undefined : { ...(shape ?? {}), name };
   }
 
   /**
@@ -22790,6 +22852,16 @@ export class CodeGenerator {
           `${indent}${member} = ${this.generateExpression(arg.value)};`,
         );
         copyOuts.push({ target: arg.value, source: member });
+      } else if (kind === "view" && arg.inOutTemp === true) {
+        const tmp = `__io_${this.tempVarCounter++}`;
+        const type = this.inOutTypeRef(fbTypeName, param);
+        const decl =
+          type !== undefined
+            ? this.vlaBackingDeclaration(tmp, arg.value, type)
+            : `auto ${tmp} = ${this.generateExpression(arg.value)};`;
+        this.emit(`${indent}${decl}`);
+        this.emit(`${indent}${member} = ${tmp};`);
+        unbinds.push(`${member} = decltype(${member})();`);
       } else if (kind === "view" && viewHeld(binding)) {
         const tmp = `__io_${this.tempVarCounter++}`;
         const target = this.inOutBindTarget(arg.value, param, call);

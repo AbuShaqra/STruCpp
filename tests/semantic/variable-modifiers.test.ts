@@ -119,7 +119,7 @@ describe("Phase 2.6 - Variable Modifiers", () => {
       ).toBe(true);
     });
 
-    it("should error when VAR_IN_OUT is CONSTANT", () => {
+    it("should allow VAR_IN_OUT is CONSTANT", () => {
       const source = `
         FUNCTION_BLOCK TestFB
           VAR_IN_OUT CONSTANT
@@ -128,13 +128,7 @@ describe("Phase 2.6 - Variable Modifiers", () => {
         END_FUNCTION_BLOCK
       `;
       const result = compile(source);
-      expect(result.success).toBe(false);
-      expect(
-        result.errors.some(
-          (e) =>
-            e.message.includes("VAR_IN_OUT") && e.message.includes("CONSTANT"),
-        ),
-      ).toBe(true);
+      expect(result.success).toBe(true);
     });
 
     it("should allow VAR_INPUT CONSTANT", () => {

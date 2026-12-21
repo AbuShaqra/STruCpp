@@ -57,7 +57,8 @@
     "char_integer_compare",
     "fb_input_read",
     "default_var_external_access",
-    "qualified_only_attribute"
+    "qualified_only_attribute",
+    "var_in_out_constant"
   ],
   "semantics": {}
 }

@@ -443,6 +443,9 @@ function makeVarSymbol(
     isInput: direction === "input",
     isOutput: direction === "output",
     isInOut: direction === "inout",
+    ...(v.readOnly === true && direction === "inout"
+      ? { isInOutConstant: true as const }
+      : {}),
     isExternal: false,
     isGlobal: false,
     // A `VAR RETAIN` inside the library is retained in every instance of the
@@ -772,6 +775,7 @@ export function registerLibrarySymbols(
             // kept as the constraint (makeTypeRef, any-inputs.ts)
             type: p.type,
             ...(p.anyInput === true ? { anyInput: true as const } : {}),
+            ...(p.readOnly === true ? { readOnly: true as const } : {}),
             ...(p.referenceKind ? { referenceKind: p.referenceKind } : {}),
             // Older archives have none of these but a recovered `referenceChain`.
             ...parameterShapeOf(p),

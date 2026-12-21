@@ -337,6 +337,11 @@ export const FEATURES = Object.freeze(
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
     },
+    var_in_out_constant: {
+      docs: "`VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it",
+      summary: "VAR_IN_OUT CONSTANT read-only reference parameters",
+      constructs: ["VAR_IN_OUT CONSTANT", "ADR of a VAR_IN_OUT CONSTANT"],
+    },
   } as const satisfies Record<string, FeatureSpec>),
 );
 

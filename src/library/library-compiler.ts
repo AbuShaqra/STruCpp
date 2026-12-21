@@ -710,6 +710,7 @@ export function functionParameterEntry(
   name: string,
   direction: "input" | "output" | "inout",
   decl: Pick<VarDeclaration, "type" | "initialValue" | "defaultAtCall">,
+  readOnly = false,
 ): LibraryFunctionEntry["parameters"][number] {
   const initialValue =
     decl.initialValue !== undefined &&
@@ -728,6 +729,7 @@ export function functionParameterEntry(
     type: generic ?? decl.type.name,
     direction,
     ...(generic !== undefined ? { anyInput: true as const } : {}),
+    ...(readOnly && direction === "inout" ? { readOnly: true as const } : {}),
     ...parameterStringLengths(direction, decl.type),
     // Present ⇒ optional input (default supplied); absent ⇒
     // mandatory. Preserved from user ST and CODESYS-imported ST.
@@ -1072,6 +1074,9 @@ function serializeMethod(
       return decl.names.map((name) => ({
         ...serializeVarType(declaredName?.(name) ?? name, decl.type),
         direction,
+        ...(block.isConstant && direction === "inout"
+          ? { readOnly: true as const }
+          : {}),
         ...(initialValue !== undefined ? { initialValue } : {}),
         ...lengths,
       }));
@@ -1386,6 +1391,7 @@ function buildLibraryManifest(
                         declaredParameterName(name),
                         direction,
                         decl,
+                        block.isConstant,
                       ),
                     ),
                   );
@@ -1823,6 +1829,7 @@ function buildFBEntry(
     name: string;
     varBlocks: Array<{
       blockType: string;
+      isConstant?: boolean;
       declarations: Array<{ names: string[]; type: TypeReference }>;
     }>;
   },
@@ -1840,6 +1847,9 @@ function buildFBEntry(
             const cppName =
               ctx === undefined ? n : mangledMemberName(n, d.type.name, ctx);
             if (cppName !== n) entry.cppName = cppName;
+            if (blockType === "VAR_IN_OUT" && b.isConstant === true) {
+              entry.readOnly = true;
+            }
             return entry;
           }),
         ),
