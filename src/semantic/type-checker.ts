@@ -3368,15 +3368,26 @@ export class TypeChecker {
           }
         }
       }
-      if (
-        t.defaultValue &&
-        t.definition.kind === "ArrayDefinition" &&
-        t.defaultValue.kind === "ArrayLiteralExpression"
-      ) {
-        this.checkArrayTypeDefaultEnum(
-          { name: t.name, referenceKind: "none" },
-          t.defaultValue,
-        );
+      if (t.defaultValue) {
+        const arrayDefaultType: AccessType =
+          t.definition.kind === "TypeReference"
+            ? {
+                ...t.definition,
+                referenceKind: t.definition.referenceKind ?? "none",
+              }
+            : { name: t.name, referenceKind: "none" };
+        if (this.bindingShapeOf(arrayDefaultType)?.kind === "array") {
+          if (t.defaultValue.kind === "ArrayLiteralExpression") {
+            this.checkArrayTypeDefaultEnum(arrayDefaultType, t.defaultValue);
+          } else {
+            this.checkArrayValue(
+              undefined,
+              arrayDefaultType,
+              t.defaultValue,
+              this.symbolTables.globalScope,
+            );
+          }
+        }
       }
       if (t.defaultValue) {
         this.typeInitializerNots(
@@ -3468,6 +3479,15 @@ export class TypeChecker {
         }
         value.fillRest = this.ltimeElementIntoTime(element, value.fillRest);
       }
+      return;
+    }
+    if (this.bindingShapeOf(type)?.kind === "array") {
+      this.checkArrayValue(
+        undefined,
+        type,
+        value,
+        this.initializerScope ?? this.symbolTables.globalScope,
+      );
       return;
     }
     if (
@@ -4580,19 +4600,42 @@ export class TypeChecker {
     depth = 0,
   ): void {
     if (depth > 32) return;
+    const element = this.initializerElementType(type);
+    if (element === undefined) return;
+    const elementIsArray = this.bindingShapeOf(element)?.kind === "array";
+    const visit = (e: Expression, nested: number): void => {
+      if (elementIsArray) {
+        this.checkArrayTypeDefaultEnum(element, e, nested + 1);
+      } else {
+        this.checkArrayTypeDefaultElement(element, e, nested + 1);
+      }
+    };
     if (value.kind === "ArrayLiteralExpression") {
-      const element = this.initializerElementType(type);
-      if (element === undefined) return;
+      for (const e of value.elements) visit(e, depth);
+      if (value.fillRest !== undefined) visit(value.fillRest, depth);
+      return;
+    }
+    visit(value, depth);
+  }
+
+  /** A scalar element of an ARRAY TYPE's default literal, at any row depth. */
+  private checkArrayTypeDefaultElement(
+    element: AccessType,
+    value: Expression,
+    depth: number,
+  ): void {
+    if (depth > 32) return;
+    if (value.kind === "ArrayLiteralExpression") {
       for (const e of value.elements) {
-        this.checkArrayTypeDefaultEnum(element, e, depth + 1);
+        this.checkArrayTypeDefaultElement(element, e, depth + 1);
       }
       if (value.fillRest !== undefined) {
-        this.checkArrayTypeDefaultEnum(element, value.fillRest, depth + 1);
+        this.checkArrayTypeDefaultElement(element, value.fillRest, depth + 1);
       }
       return;
     }
-    if (this.resolveNamedType(type.name).typeKind === "enum") {
-      this.checkEnumInitialValue(type.name, value);
+    if (this.resolveNamedType(element.name).typeKind === "enum") {
+      this.checkEnumInitialValue(element.name, value);
     }
   }
 

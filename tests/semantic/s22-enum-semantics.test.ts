@@ -208,6 +208,101 @@ END_PROGRAM
     }
   });
 
+  it("refuses whole-array variable initializers between arrays of distinct enumerations", () => {
+    const source = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+TYPE A1 : ARRAY[0..1] OF E1; END_TYPE
+TYPE A2 : ARRAY[0..1] OF E2; END_TYPE
+TYPE S : STRUCT a : A1; END_STRUCT END_TYPE
+FUNCTION FE : A2
+FE[0] := E2#X;
+FE[1] := E2#Y;
+END_FUNCTION
+PROGRAM Main
+VAR
+  arr2 : A2;
+  arr1 : A1 := arr2;
+  s : S := (a := arr2);
+  r : A1 := FE();
+END_VAR
+END_PROGRAM
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(
+        Array.from(
+          { length: 3 },
+          () =>
+            "Cannot store ARRAY[0..1] OF E2 in a variable of type ARRAY[0..1] OF E1",
+        ),
+      );
+    }
+  });
+
+  it("checks named-array type-alias defaults and nested row literals", () => {
+    const types = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+`;
+    const named = (defaultValue: string): string =>
+      `${types}TYPE AA : ARRAY[0..1] OF E1; END_TYPE
+TYPE EA : AA := ${defaultValue}; END_TYPE
+PROGRAM Main END_PROGRAM
+`;
+    const rows = (defaultValue: string): string =>
+      `${types}TYPE EA : ARRAY[0..1, 0..1] OF E1 := ${defaultValue}; END_TYPE
+PROGRAM Main END_PROGRAM
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      expect(
+        compile(named("[E2#Y]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign E2 to E1"]);
+      expect(
+        compile(named("[E1#B]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors,
+        JSON.stringify(options),
+      ).toEqual([]);
+      expect(
+        compile(rows("[[E2#Y]]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign E2 to E1"]);
+    }
+    const built = compileStlib(
+      [
+        {
+          fileName: "L.st",
+          source: `${types}TYPE AA : ARRAY[0..1] OF E1; END_TYPE
+TYPE EA : AA := [E2#Y]; END_TYPE`,
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "l" },
+    );
+    expect(built.errors.map((e) => e.message)).toEqual([
+      "Cannot assign E2 to E1",
+    ]);
+  });
+
   it("checks array type-alias defaults element by element", () => {
     const types = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
 TYPE E2 : INT (X := 0, Y := 1); END_TYPE
