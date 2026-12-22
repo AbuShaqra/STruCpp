@@ -116,6 +116,32 @@ describe("doubled semicolon in a declaration", () => {
     });
   }
 
+  it("reports one error at the extra ; for a PROPERTY header", () => {
+    const error = {
+      message:
+        "Unexpected extra ';' after a property header; remove the duplicate ';'",
+      line: 2,
+      column: 18,
+      severity: "error",
+    };
+    for (const extras of [";;", ";;;"]) {
+      const source = `FUNCTION_BLOCK FB
+PROPERTY P : INT${extras}
+GET
+P := 1;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main END_PROGRAM
+`;
+      expect(parse(source).errors, extras).toEqual([error]);
+      expect(
+        compile(source, { headerFileName: "generated.hpp" }).errors,
+        extras,
+      ).toEqual([error]);
+    }
+  });
+
   it("reports one error for several extra semicolons and keeps parsing", () => {
     const source = `PROGRAM Main
 VAR x : INT;;; y : INT;
