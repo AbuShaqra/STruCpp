@@ -2678,19 +2678,28 @@ export class TypeChecker {
       const declared = deref
         ? this.expandReferenceAliases(declaredBase)
         : declaredBase;
-      if (!declared) return undefined;
-      const type = this.hasMemberAccess(expr)
-        ? resolveAccessType(declared, expr, this.accessLookup)
-        : declared;
+      let type: AccessType | undefined;
+      if (declared !== undefined) {
+        type = this.hasMemberAccess(expr)
+          ? resolveAccessType(declared, expr, this.memberOrPropertyLookup)
+          : declared;
+      } else if (!deref) {
+        type = this.accessedDeclaredType(expr, scope);
+      }
+      if (!type) return undefined;
+      const resolved =
+        (type.referenceKind ?? "none") === "reference_to" &&
+        (type.referenceChain?.length ?? 1) === 1
+          ? dereferenced(type)
+          : type;
       if (
-        !type ||
-        type.referenceKind !== "none" ||
-        type.referenceChain !== undefined
+        (resolved.referenceKind ?? "none") !== "none" ||
+        resolved.referenceChain !== undefined
       ) {
         return undefined;
       }
-      if (type.arrayDimensions !== undefined) return "array";
-      const upper = this.aliasBase(type.name);
+      if (resolved.arrayDimensions !== undefined) return "array";
+      const upper = this.aliasBase(resolved.name);
       if (this.isArrayTypeName(upper)) return "array";
       if (/^__(INLINE_ARRAY_|VLA_)/.test(upper)) return "array";
       const def = this.ast.types.find(
@@ -18311,6 +18320,49 @@ export class TypeChecker {
   }
 
   /**
+   * The declared type a variable access reaches, resolving members and
+   * PROPERTYs of function blocks and interfaces (`fb.P`, `THIS^.P`, `s.fb.P`,
+   * a bare PROPERTY in the enclosing block).
+   */
+  private accessedDeclaredType(
+    target: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (target.kind !== "VariableExpression") return undefined;
+    const nameUpper = target.name.toUpperCase();
+    if (this.currentFBName !== undefined && nameUpper === "THIS") {
+      return resolveAccessType(
+        { name: this.currentFBName, referenceKind: "none" },
+        target,
+        this.memberOrPropertyLookup,
+      );
+    }
+    if (this.currentFBName !== undefined && nameUpper === "SUPER") {
+      const base = this.fbExtends(this.currentFBName);
+      return base === undefined
+        ? undefined
+        : resolveAccessType(
+            { name: base, referenceKind: "none" },
+            target,
+            this.memberOrPropertyLookup,
+          );
+    }
+    const direct = this.accessedType(
+      target,
+      scope,
+      this.memberOrPropertyLookup,
+    );
+    if (direct !== undefined) return direct;
+    if (this.currentFBName === undefined) return undefined;
+    const own =
+      this.inheritedMemberType(target.name) ??
+      this.fbPropertyType(this.currentFBName, target.name);
+    return own === undefined
+      ? undefined
+      : resolveAccessType(own, target, this.memberOrPropertyLookup);
+  }
+
+  /**
    * `p := v.pvalue` of a `__SYSTEM.AnyType` `v` (an ANY input) into any
    * POINTER TO: the descriptor's address is the value's, of whatever type its
    * type class names, so it is not checked as a POINTER TO BYTE.
@@ -19722,7 +19774,7 @@ export class TypeChecker {
           break;
         }
         {
-          const declared = this.accessedType(stmt.target, scope);
+          const declared = this.accessedDeclaredType(stmt.target, scope);
           if (
             declared !== undefined &&
             this.checkArrayValue(undefined, declared, stmt.value, scope)
@@ -23500,7 +23552,7 @@ export class TypeChecker {
     if (want === undefined || want.dims.some((d) => d === null)) {
       return undefined;
     }
-    const declared = this.accessedType(source, scope);
+    const declared = this.accessedDeclaredType(source, scope);
     if (declared === undefined) return undefined;
     const kind = declared.referenceKind ?? "none";
     const have =
@@ -25913,8 +25965,13 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): boolean {
-    if ((target.referenceKind ?? "none") !== "none") return false;
-    const expected = this.bindingShapeOf(target);
+    const targetType =
+      (target.referenceKind ?? "none") === "reference_to" &&
+      (target.referenceChain?.length ?? 1) === 1
+        ? dereferenced(target)
+        : target;
+    if ((targetType.referenceKind ?? "none") !== "none") return false;
+    const expected = this.bindingShapeOf(targetType);
     if (expected?.kind !== "array" || expected.dims === undefined) return false;
     let arg: AccessType | undefined;
     // A whole ARRAY a pointer or reference reaches must be the target's type
@@ -25941,12 +25998,20 @@ export class TypeChecker {
           : undefined;
     } else {
       if (bare.kind !== "VariableExpression") return false;
-      arg = this.accessedType(bare, scope);
+      arg = this.accessedDeclaredType(bare, scope);
     }
     if (arg === undefined) return false;
-    const levels = arg.referenceChain ?? [arg.referenceKind ?? "none"];
+    const valueType =
+      (arg.referenceKind ?? "none") === "reference_to" &&
+      (arg.referenceChain?.length ?? 1) === 1 &&
+      this.bindingShapeOf(dereferenced(arg))?.kind === "array"
+        ? dereferenced(arg)
+        : arg;
+    const levels = valueType.referenceChain ?? [
+      valueType.referenceKind ?? "none",
+    ];
     if (levels.some((k) => k !== "none")) return false;
-    const actual = this.bindingShapeOf(arg);
+    const actual = this.bindingShapeOf(valueType);
     if (actual?.kind !== "array" || actual.dims === undefined) return false;
     const describe = (shape: typeof expected): string =>
       `ARRAY[${shape.dims!.map((d) => `${d.start}..${d.end}`).join(", ")}] OF ${describeReferenceShape({ chain: shape.chain, base: shape.base })}`;

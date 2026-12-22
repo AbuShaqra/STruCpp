@@ -306,5 +306,51 @@ int main() {
       // r1=7, r2=8, r3=178, r4=8
       expect(stdout).toBe("7 8 178 8");
     });
+
+    it("evaluates the indexed object of a property bit write once", () => {
+      const r = compile(
+        `VAR_GLOBAL cnt : INT := 0; END_VAR
+FUNCTION Next : INT
+cnt := cnt + 1;
+Next := cnt - 1;
+END_FUNCTION
+FUNCTION_BLOCK ES
+VAR PUBLIC v : INT := 0; END_VAR
+PROPERTY P : REFERENCE TO INT
+GET P REF= v; END_GET
+SET v := P; END_SET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR es : ARRAY[0..1] OF ES; r1, r2, r3 : INT; END_VAR
+es[Next()].P.0 := TRUE;
+r1 := cnt;
+r2 := es[0].v;
+r3 := es[1].v;
+END_PROGRAM
+`,
+        { headerFileName: "generated.hpp" },
+      );
+      expect(r.errors).toEqual([]);
+      const stdout = compileAndRunStandalone({
+        tempDir,
+        pchPath,
+        headerCode: r.headerCode,
+        cppCode: r.cppCode,
+        timeout: 15000,
+        testName: "prop_bit_write_once",
+        mainCode: `#include <iostream>
+int main() {
+    strucpp::Program_MAIN m;
+    m.run();
+    std::cout << TO_DINT(m.R1) << " " << TO_DINT(m.R2) << " "
+              << TO_DINT(m.R3) << std::endl;
+    return 0;
+}
+`,
+      });
+      // r1=1 (one Next() call), r2=1 (bit 0 set), r3=0
+      expect(stdout).toBe("1 1 0");
+    });
   },
 );

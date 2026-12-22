@@ -9498,8 +9498,13 @@ export class CodeGenerator {
           : `decltype(${get})`;
       if (once && propWrite.objectCode.endsWith(".")) {
         const get = `__bo.get_${name}()`;
+        const boundWrite: PropertyWriteTarget = {
+          ...propWrite,
+          objectCode: "__bo.",
+          objectExpr: "__bo",
+        };
         const set = this.propertySetterCall(
-          propWrite,
+          boundWrite,
           `static_cast<${valueType(get)}>(${bit(get)})`,
         );
         return `{ auto&& __bo = ${propWrite.objectCode.slice(0, -1)}; ${set}; }`;

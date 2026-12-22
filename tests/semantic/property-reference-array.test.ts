@@ -225,6 +225,63 @@ END_PROGRAM`,
     expect(r.cppCode).toContain("strucpp::ref_bind(");
   });
 
+  it("checks whole-array bounds and element compatibility through a property", () => {
+    expect(
+      errorsOf(`${FB}
+PROGRAM Main
+VAR fb : FB; other : ARRAY[0..3] OF INT; END_VAR
+fb.P := other;
+other := fb.P;
+END_PROGRAM`),
+    ).toEqual([
+      "Cannot store ARRAY[0..3] OF INT in a variable of type ARRAY[0..2] OF INT; the bounds differ",
+      "Cannot store ARRAY[0..2] OF INT in a variable of type ARRAY[0..3] OF INT; the bounds differ",
+    ]);
+    expect(
+      errorsOf(`${FB}
+FUNCTION F : INT
+VAR_INPUT x : REFERENCE TO ARRAY[0..3] OF INT; END_VAR
+F := x[0];
+END_FUNCTION
+FUNCTION G : INT
+VAR_INPUT x : ARRAY[0..3] OF INT; END_VAR
+G := x[0];
+END_FUNCTION
+PROGRAM Main
+VAR fb : FB; r : INT; END_VAR
+r := F(fb.P);
+r := G(fb.P);
+fb.P := 5;
+r := fb.P;
+END_PROGRAM`),
+    ).toEqual([
+      "REFERENCE TO ARRAY[0..3] OF INT cannot refer to an ARRAY[0..2] OF INT variable",
+      "Cannot store ARRAY[0..2] OF INT in input 'x' of type ARRAY[0..3] OF INT; the bounds differ",
+      "Cannot assign a single value to an array",
+      "Cannot assign an array to a single value",
+    ]);
+    const narrowing = compile(
+      `${FB}
+PROGRAM Main
+VAR fb : FB; d : ARRAY[0..2] OF DINT; END_VAR
+fb.P := d;
+END_PROGRAM`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(narrowing.errors).toEqual([]);
+    expect(narrowing.warnings.map((e) => e.message)).toEqual([
+      "Implicit narrowing conversion of each element: ARRAY[0..2] OF DINT stored in a variable of type ARRAY[0..2] OF INT",
+    ]);
+    expect(
+      errorsOf(`${FB}
+PROGRAM Main
+VAR fb : FB; a : ARRAY[0..2] OF INT; r : INT; END_VAR
+fb.P := a;
+a := fb.P;
+END_PROGRAM`),
+    ).toEqual([]);
+  });
+
   it("keeps REF_TO ARRAY, ARRAY[*] and misplaced forms refused", () => {
     expect(
       errorsOf(`FUNCTION_BLOCK FB
@@ -268,6 +325,29 @@ END_FUNCTION
 PROGRAM Main END_PROGRAM`),
     ).toEqual([
       "REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in FUNCTION 'Bad' return type",
+    ]);
+    expect(
+      errorsOf(`TYPE VA : ARRAY[*] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+PROPERTY P : REFERENCE TO VA
+GET END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main END_PROGRAM`),
+    ).toEqual([
+      "REFERENCE TO ARRAY[*] is not supported in PROPERTY 'P' of 'FB'; declare a VAR_IN_OUT ARRAY[*] instead",
+    ]);
+    expect(
+      errorsOf(`TYPE RT : REF_TO ARRAY[0..2] OF INT; END_TYPE
+FUNCTION_BLOCK FB
+VAR arr : ARRAY[0..2] OF INT := [1, 2, 3]; END_VAR
+PROPERTY P : RT
+GET P := REF(arr); END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main END_PROGRAM`),
+    ).toEqual([
+      "REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element in PROPERTY 'P' of 'FB'",
     ]);
   });
 
