@@ -691,6 +691,7 @@ END_PROGRAM
   access to that global. STRUCT field defaults, CONFIGURATION entries and `--test` files do not take the
   qualified form.
 - Unqualified access keeps working: qualifying is not enforced.
+- A leading dot (` .x `, ` .GVL_A.x `) is not accepted: it is a parse error in every dialect, with the feature on or off.
 - A list name is consulted last. When the name before the dot is anything else in that body (a local,
   member or global variable, a POU, a type, an enum value, a function or method name, THIS/SUPER), that
   wins and the access means what it meant before. So a variable `GVL_A : ST_Pair` makes `GVL_A.x` its field.
