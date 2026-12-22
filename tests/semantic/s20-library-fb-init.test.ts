@@ -325,7 +325,7 @@ PROGRAM Main VAR x : INT; END_VAR x := pg; END_PROGRAM`;
       `The initial value of global '${g}' reads 'lg' before its FB_init runs (after the globals of the program are created); assign '${g}' in a program instead`;
     const r = compile(src, { libraries: [L1], features: ["+fb_init"] });
     const structDefault =
-      "The default of STRUCT field 'ST.a' must be a constant expression: 'lg' is a global variable, not a constant";
+      "The default of STRUCT field 'ST.a' must be a constant expression: 'lg.q' is a global variable, not a constant";
     expect(r.errors.map((e) => e.message)).toEqual([
       structDefault,
       ...["pg", "ps", "pa", "px", "cg", "rg"].map(message),

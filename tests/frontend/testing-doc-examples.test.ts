@@ -8,10 +8,9 @@ import * as fs from "fs";
 import * as path from "path";
 import { parseTestFile } from "../../src/testing/test-parser.js";
 
-const DOC = fs.readFileSync(
-  path.join(__dirname, "../../docs/TESTING.md"),
-  "utf8",
-);
+const DOC = fs
+  .readFileSync(path.join(__dirname, "../../docs/TESTING.md"), "utf8")
+  .replace(/\r\n?/g, "\n");
 
 /** Every fenced block that holds a TEST block. */
 const examples = [...DOC.matchAll(/```[a-z]*\n([\s\S]*?)```/g)]
