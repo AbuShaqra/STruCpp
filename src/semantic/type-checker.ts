@@ -25678,14 +25678,19 @@ export class TypeChecker {
       );
   }
 
-  /** A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are captured with `=>`. */
+  /**
+   * A named input assignment `o := v` bound to a VAR_OUTPUT: outputs are
+   * captured with `=>`. An omitted `Q :=` / `Q := ,` is an unconnected output.
+   */
   private refuseNamedOutputInputs(
     outputs: ReadonlySet<string>,
     args: readonly Argument[],
     omitted?: readonly Argument[],
   ): void {
     for (const arg of [...args, ...(omitted ?? [])]) {
-      if (arg.name === undefined || arg.isOutput) continue;
+      if (arg.name === undefined || arg.isOutput || arg.omitted === true) {
+        continue;
+      }
       const upper = arg.name.toUpperCase();
       if (upper === "EN" || upper === "ENO" || !outputs.has(upper)) continue;
       this.addStrictErrorAt(

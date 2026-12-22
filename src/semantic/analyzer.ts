@@ -2273,10 +2273,12 @@ export class SemanticAnalyzer {
             continue;
           }
           if (found?.block.blockType === "VAR_OUTPUT") {
-            error(
-              `'${arg.name}' is a VAR_OUTPUT of PROGRAM '${P}': capture it with '=>'`,
-              reach.span,
-            );
+            if (arg.omitted !== true) {
+              error(
+                `'${arg.name}' is a VAR_OUTPUT of PROGRAM '${P}': capture it with '=>'`,
+                reach.span,
+              );
+            }
           } else if (
             found === undefined ||
             (found.block.blockType !== "VAR_INPUT" &&
