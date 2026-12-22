@@ -274,6 +274,26 @@ export class TypeCodeGenerator {
       this.bitInitFieldType(fieldName, owner),
     arrayElementTypeName: (typeName: string | undefined) =>
       this.bitInitElementType(typeName),
+    arrayElementIsInterface: (typeName: string | undefined): boolean => {
+      const element = this.bitInitElementType(typeName);
+      return (
+        element !== undefined &&
+        this.options.isInterfaceType?.(element) === true
+      );
+    },
+    emitArrayInterface: (
+      value: Expression,
+      elementCppType: string | undefined,
+    ): string | undefined => {
+      if (elementCppType === undefined) return undefined;
+      if (
+        value.kind === "LiteralExpression" &&
+        (value.literalType === "NULL" || value.asNull === true)
+      ) {
+        return `static_cast<${elementCppType}>(IEC_NULL)`;
+      }
+      return `static_cast<${elementCppType}>(${this.expressionToCpp(value)})`;
+    },
     typeCppName: (typeName: string): string | undefined => {
       const known = this.options.structCppName?.(typeName);
       if (known !== undefined) return known;

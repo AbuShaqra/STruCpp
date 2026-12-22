@@ -7740,13 +7740,28 @@ export class CodeGenerator {
 
   /** One CONFIGURATION global's file-scope storage. */
   private emitConfigurationGlobal(gvar: ProjectVarDeclaration): void {
-    const cppType = this.mapTypeRefToCpp(this.projectVarToTypeRef(gvar));
+    const typeRef = this.projectVarToTypeRef(gvar);
+    const cppType = this.mapTypeRefToCpp(typeRef);
     // GlobalVar's initialising constructor is a template
     // (`template<typename T> explicit GlobalVar(T)`), so a bare braced list
-    // has nothing to deduce from — name the type for aggregate initialisers
-    // (array literals) and pass everything else straight through.
+    // has nothing to deduce from - name the type for aggregate initialisers
+    // (array literals) and pass everything else straight through. A direct
+    // interface initializer is wrapped first: the by-value constructor
+    // parameter would otherwise bind the interface to that local copy.
     const rawInit = this.projectVarInitializer(gvar) ?? "";
-    const initVal = rawInit.startsWith("{") ? `${cppType}${rawInit}` : rawInit;
+    const directInterface =
+      rawInit !== "" &&
+      (typeRef.referenceKind ?? "none") === "none" &&
+      typeRef.arrayDimensions === undefined &&
+      this.isInterfaceType(typeRef.name);
+    const initVal =
+      rawInit === ""
+        ? ""
+        : directInterface
+          ? `static_cast<${cppType}>(${rawInit})`
+          : rawInit.startsWith("{")
+            ? `${cppType}${rawInit}`
+            : rawInit;
     // Must stay a real object — generated_debug.cpp takes `&name` into PROGMEM.
     this.emitHeader(
       `inline GlobalVar<${cppType}> ${globalCppName(gvar.name)}{${initVal}};`,
@@ -24775,12 +24790,21 @@ export class CodeGenerator {
         undefined,
         declaredType,
       );
+    const interfaceArrayValue =
+      value.kind === "ArrayLiteralExpression" &&
+      this.isInterfaceArrayElement(
+        stTypeName,
+        undefined,
+        undefined,
+        declaredType,
+      );
     if (
       value.kind === "ArrayLiteralExpression" &&
       value.fillRest !== undefined &&
       cppType !== "" &&
       !isStructInitializerValue(value) &&
       !referenceArrayValue &&
+      !interfaceArrayValue &&
       !needsTypedArrayInit(value)
     ) {
       return headInitializerCpp(
@@ -24792,6 +24816,7 @@ export class CodeGenerator {
     if (
       !isStructInitializerValue(value) &&
       !referenceArrayValue &&
+      !interfaceArrayValue &&
       !(cppType !== "" && needsTypedArrayInit(value))
     ) {
       return this.generateExpression(value);
@@ -25060,6 +25085,26 @@ export class CodeGenerator {
     return this.libraryArrayElement(name);
   }
 
+  /** Whether an array type's element type is an interface (`IEC_ITF`). */
+  private isInterfaceArrayElement(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): boolean {
+    const element = this.arrayElementAccess(
+      typeName,
+      ownerTypeName,
+      fieldName,
+      declaredType,
+    );
+    return (
+      element !== undefined &&
+      (element.referenceKind ?? "none") === "none" &&
+      this.isInterfaceType(element.name)
+    );
+  }
+
   /** Whether an array type's element type is REFERENCE TO (or an alias of one). */
   private isReferenceArrayElement(
     typeName: string | undefined,
@@ -25171,6 +25216,31 @@ export class CodeGenerator {
           return `strucpp::iec_shared_ref_bind((${shared}).value, ${shared})`;
         }
         return `strucpp::ref_bind(${this.referenceBindTarget(value.operand)})`;
+      },
+      arrayElementIsInterface: (
+        typeName: string | undefined,
+        ownerTypeName?: string,
+        fieldName?: string,
+        declaredType?: ArrayInitTypeInfo,
+      ): boolean =>
+        this.isInterfaceArrayElement(
+          typeName,
+          ownerTypeName,
+          fieldName,
+          declaredType,
+        ),
+      emitArrayInterface: (
+        value: Expression,
+        elementCppType: string | undefined,
+      ): string | undefined => {
+        if (elementCppType === undefined) return undefined;
+        if (
+          value.kind === "LiteralExpression" &&
+          (value.literalType === "NULL" || value.asNull === true)
+        ) {
+          return `static_cast<${elementCppType}>(IEC_NULL)`;
+        }
+        return `static_cast<${elementCppType}>(${this.generateExpression(value)})`;
       },
     };
     return this.structInitEmitter;
