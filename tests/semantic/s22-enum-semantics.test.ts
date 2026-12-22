@@ -32,15 +32,14 @@ VAR
   ok : BOOL;
   arr : ARRAY[0..3] OF INT := [10, 20, 30, 40];
   initInt : E_INT := 2;
-  initOther : E_DINT := E_INT#B;
-  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+  initSame : E_INT := E_INT#B;
+  initArr : ARRAY[0..1] OF E_INT := [1, E_INT#B];
   initStruct : S := (e := 2);
 END_VAR
 e := 1;
 e := i;
 e := wd;
-e := r;
-w := e;
+w := 1;
 wd := e;
 i := e;
 i := TakeInt(e);
@@ -55,10 +54,53 @@ END_PROGRAM
 `;
 
 describe("S22 item 4: enumeration semantics", () => {
-  it("accepts integer, bit-string and other-enum assignments, comparisons and array indexes in the default flavour", () => {
+  it("accepts integer and bit-string enum assignments, comparisons and array indexes in the default flavour", () => {
     const r = compile(SOURCE, { headerFileName: "generated.hpp" });
     expect(r.errors.map((e) => e.message)).toEqual([]);
     expect(r.cppCode).toContain("static_cast<");
+  });
+
+  it("refuses assigning, initializing or passing one enumeration as another in every dialect", () => {
+    const source = `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
+TYPE E_DINT : DINT (X := 0, Y := 2); END_TYPE
+TYPE E_WORD : WORD (W0 := 0, W1 := 1); END_TYPE
+FUNCTION TakeEnum : INT
+VAR_INPUT v : E_INT; END_VAR
+TakeEnum := TO_INT(v);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT v : E_INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR
+  e : E_INT; r : E_DINT; w : E_WORD; i : INT;
+  initOther : E_DINT := E_INT#B;
+  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+END_VAR
+e := r;
+w := e;
+i := TakeEnum(E_DINT#Y);
+END_PROGRAM
+`;
+    const expected = [
+      "Cannot assign E_INT to E_DINT",
+      "Cannot assign E_DINT to E_INT",
+      "Cannot assign E_INT to E_WORD",
+      "Cannot assign E_DINT to parameter 'v' of type E_INT",
+    ];
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      const messages = compile(source, {
+        headerFileName: "generated.hpp",
+        ...options,
+      }).errors.map((e) => e.message);
+      for (const message of expected) {
+        expect(messages, JSON.stringify(options)).toContain(message);
+      }
+    }
   });
 
   it.each([
@@ -70,9 +112,7 @@ describe("S22 item 4: enumeration semantics", () => {
       ...options,
     }).errors.map((e) => e.message);
     expect(messages).toContain("Cannot assign INT to E_INT");
-    expect(messages).toContain("Cannot assign E_INT to E_WORD");
     expect(messages).toContain("Cannot assign E_INT to WORD");
-    expect(messages).toContain("Cannot assign E_DINT to E_INT");
     expect(messages).toContain(
       "Cannot compare E_INT with E_DINT; an enumeration compares only with a value of its own enumeration",
     );

@@ -77,10 +77,10 @@ describe("an alias of an enumeration", () => {
     expect(r.headerCode).not.toContain("IECVar<E2A>");
   });
 
-  it("takes another enumeration and a number only outside iec-3", () => {
-    expect(errorsFor("a := E3#X;")).toEqual([]);
-    expect(errorsFor("a := other;")).toEqual([]);
+  it("takes a number only outside iec-3 and refuses another enumeration in every dialect", () => {
     expect(errorsFor("a := 1;")).toEqual([]);
+    expect(errorsFor("a := E3#X;")).toEqual(["Cannot assign E3 to E2"]);
+    expect(errorsFor("a := other;")).toEqual(["Cannot assign E3 to E2"]);
     expect(errorsFor("a := E3#X;", { dialect: "iec-3" })).toEqual([
       "Cannot assign E3 to E2",
     ]);

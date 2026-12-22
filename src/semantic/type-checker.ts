@@ -9831,8 +9831,9 @@ export class TypeChecker {
   }
 
   /**
-   * TwinCAT/CODESYS assignments between an enumeration and an integer, a bit
-   * string or another enumeration; refused under iec-3 and --strict.
+   * TwinCAT/CODESYS assignments between an enumeration and an integer or a bit
+   * string, in either direction; refused under iec-3 and --strict. Different
+   * enumerations do not convert to each other.
    */
   private relaxedEnumConversion(
     targetType: IECType,
@@ -9846,13 +9847,7 @@ export class TypeChecker {
       const targetName = typeNameUtil(targetType).toUpperCase();
       const targetBase = this.enumBaseName(targetType);
       if (valueType.typeKind === "enum") {
-        if (typeNameUtil(valueType).toUpperCase() === targetName) return true;
-        if (targetBase !== undefined) {
-          value.enumBaseCast = targetBase.toUpperCase();
-        }
-        value.enumBaseFrom = typeNameUtil(valueType).toUpperCase();
-        value.enumTargetCast = targetName;
-        return true;
+        return typeNameUtil(valueType).toUpperCase() === targetName;
       }
       if (this.integerOrBitBase(valueType) !== undefined) {
         if (targetBase !== undefined) {

@@ -17,8 +17,8 @@ TYPE E_WORD : WORD (W0 := 0, W1 := 1); END_TYPE
 TYPE S : STRUCT e : E_INT; END_STRUCT END_TYPE
 TYPE SD : STRUCT
   a : E_INT := 2;
-  b : E_DINT := E_INT#B;
-  c : E_INT := E_DINT#Y;
+  b : E_DINT := 2;
+  c : E_INT := E_INT#B;
 END_STRUCT END_TYPE
 TYPE Range : INT (0..10); END_TYPE
 FUNCTION TakeInt : INT
@@ -38,8 +38,8 @@ VAR
   ok : BOOL;
   arr : ARRAY[0..3] OF INT := [10, 20, 30, 40];
   initInt : E_INT := 1;
-  initOther : E_DINT := E_INT#B;
-  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+  initOther : E_DINT := 2;
+  initArr : ARRAY[0..1] OF E_INT := [1, E_INT#B];
   initStruct : S := (e := 2);
   sd : SD;
   rng : Range;
@@ -48,8 +48,6 @@ VAR
   out : ARRAY[0..14] OF INT;
 END_VAR
 e := 2;
-r := e;
-w := e;
 i := e;
 i := i + TakeInt(E_INT#B);
 i := i + TakeEnum(1);
@@ -62,7 +60,7 @@ out[2] := initInt;
 out[3] := initOther;
 out[4] := initArr[0] + initArr[1];
 out[5] := initStruct.e;
-e := E_WORD#W1;
+e := E_INT#B;
 out[6] := e;
 e := i;
 wd := e;
@@ -109,6 +107,38 @@ int main() {
 }
 `,
     });
-    expect(stdout).toBe("15 99 1 1 3 2 1 15 1 15 16 2 1 2 4");
+    expect(stdout).toBe("15 99 1 2 2 2 1 15 1 15 16 2 2 1 4");
+  });
+
+  it("refuses cross-enumeration assignments, initializers and arguments", () => {
+    const r = compile(
+      `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
+TYPE E_DINT : DINT (X := 0, Y := 2); END_TYPE
+FUNCTION TakeEnum : INT
+VAR_INPUT v : E_INT; END_VAR
+TakeEnum := TO_INT(v);
+END_FUNCTION
+PROGRAM Main
+VAR
+  e : E_INT; r : E_DINT; i : INT;
+  initOther : E_DINT := E_INT#B;
+  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+END_VAR
+e := r;
+r := e;
+i := TakeEnum(E_DINT#Y);
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors.map((e) => e.message)).toContain(
+      "Cannot assign E_DINT to E_INT",
+    );
+    expect(r.errors.map((e) => e.message)).toContain(
+      "Cannot assign E_INT to E_DINT",
+    );
+    expect(r.errors.map((e) => e.message)).toContain(
+      "Cannot assign E_DINT to parameter 'v' of type E_INT",
+    );
   });
 });

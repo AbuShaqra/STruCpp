@@ -47,7 +47,9 @@ describe("enumeration misuse", () => {
     expect(errors("i := arr[c] + arr[ca] + arr[Col#A];", {})).toEqual([]);
     expect(errors("i := FI(c) + FI(k := ca);", {})).toEqual([]);
     expect(errors("f(k := c);", {})).toEqual([]);
-    expect(errors("i := FE(ez);", {})).toEqual([]);
+    expect(errors("i := FE(ez);", {})).toEqual([
+      "Cannot assign E2 to parameter 'k' of type Col",
+    ]);
   });
 
   for (const [label, options] of REFUSING_MODES) {
