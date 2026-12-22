@@ -27,7 +27,7 @@ This file is the summary; that file is the detail.
   analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
   `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
   UNION and a BIT-field STRUCT initialiser that fail g++.
-- **`qualified_only_attribute` own names (2026-12-22, `fix/qualified-only-own-names`, not merged):** a qualified-only enumeration
+- **`qualified_only_attribute` own names (2026-12-22, `fix/qualified-only-own-names`, merged):** a qualified-only enumeration
   takes its bare default (`TYPE E : (Idle, Run) := Run;`; `qualifyOwnDefault`, `qualified-only.ts`). A list's declarations name
   its own variables bare: `markOwnNames` (`global-lists.ts`) sets `ownList` on those nodes and leaves the text alone;
   `array-bounds.ts`, `struct-defaults.ts` and `GlobalListResolver` read the mark before the bare namespace. Do not rewrite the
