@@ -306,4 +306,37 @@ END_PROGRAM
       "Undeclared variable 'A'",
     ]);
   });
+
+  it.each([
+    ["alone", ""],
+    [
+      "beside enumerations with the same member",
+      "TYPE F : (Run, Z); END_TYPE\nTYPE G : (Run, Y); END_TYPE\n",
+    ],
+  ])("takes its own member as its bare default, %s", (_what, others) => {
+    const r = compile(
+      `${others}{attribute 'qualified_only'}
+TYPE E_Mode : (Idle := 2, Run := 5) := Run; END_TYPE
+PROGRAM Main
+VAR m : E_Mode; END_VAR
+m := E_Mode.Idle;
+END_PROGRAM
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(r.headerCode).toContain("E_MODE::RUN");
+  });
+
+  it("still refuses a default that is none of its members", () => {
+    const r = compile(
+      `{attribute 'qualified_only'}
+TYPE E_Mode : (Idle, Run) := Nope; END_TYPE
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "The default value of enumeration 'E_Mode' must be one of its values",
+    ]);
+  });
 });

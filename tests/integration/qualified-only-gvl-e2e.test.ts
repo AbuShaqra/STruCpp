@@ -124,4 +124,135 @@ int main() {
     // Two scans: station 2 * (1 + 6), derived 2 * 1, nested set to 40 then + 1.
     expect(stdout).toBe("14 14 2 41 200");
   });
+
+  it("reads a list's own bare names and an enumeration's bare default", () => {
+    const r = compile(
+      `{attribute 'qualified_only'}
+TYPE E_State : (Idle := 2, Run := 5) := Run; END_TYPE
+TYPE E_Other : (Run := 9, Stop); END_TYPE
+{attribute 'qualified_only'}
+VAR_GLOBAL CONSTANT
+N : INT := 3;
+M : INT := N * 2;
+END_VAR
+{attribute 'qualified_only'}
+VAR_GLOBAL
+v : INT := M + 1;
+a : ARRAY[1..N] OF INT := [N, M, 7];
+s : STRING(N) := 'abcdef';
+p : POINTER TO INT := ADR(v);
+state : E_State;
+END_VAR
+PROGRAM Main
+VAR sum : INT; viaPtr : INT; len : INT; both : INT; st : INT; END_VAR
+sum := GVL.a[1] + GVL.a[2] + GVL.a[GVL.N];
+viaPtr := GVL.p^;
+len := LEN(GVL.s);
+both := v + PLAIN.v + GVL.v;
+st := GVL.state;
+END_PROGRAM
+`,
+      {
+        fileName: "GVL.st",
+        headerFileName: "generated.hpp",
+        features: ["+named_global_lists"],
+        additionalSources: [
+          {
+            fileName: "PLAIN.st",
+            source: "VAR_GLOBAL v : INT := 100; END_VAR",
+          },
+        ],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "qualified_only_gvl_own_names",
+      mainCode: `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.SUM.get() << " " << p.VIAPTR.get() << " " << p.LEN.get()
+              << " " << p.BOTH.get() << " " << p.ST.get() << std::endl;
+    return 0;
+}
+`,
+    });
+    // 3 + 6 + 7, v = 7, 'abc', 100 + 100 + 7, Run = 5
+    expect(stdout).toBe("16 7 3 207 5");
+  });
+
+  it("prefers an enumeration target's value and its own list's name", () => {
+    const r = compile(
+      `TYPE E : (Idle, Run, Stop); END_TYPE
+TYPE ST_E : STRUCT e : E; END_STRUCT END_TYPE
+TYPE ST_D : STRUCT d : INT := GVL.K; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB_A
+METHOD PUBLIC Get : INT
+Get := 8;
+END_METHOD
+END_FUNCTION_BLOCK
+{attribute 'qualified_only'}
+VAR_GLOBAL CONSTANT N : INT := 3; K : INT := N * 2; END_VAR
+{attribute 'qualified_only'}
+VAR_GLOBAL
+Run : E := Stop;
+bare : E := Run;
+field : ST_E := (e := Run);
+Go : INT := 1;
+inlined : (Go, Off) := Go;
+w : INT := 1;
+z : INT := w;
+nested : ARRAY[0..1] OF ARRAY[1..N] OF INT := [[1, 2, N], [4, 5, K]];
+kind : (Low := N, High) := High;
+f : FB_A;
+got : INT := f.Get();
+END_VAR
+PROGRAM Main
+VAR a : INT; b : INT; c : INT; d : INT; e1 : INT; g : INT; h : INT; k : INT; dflt : ST_D; END_VAR
+a := GVL.bare;
+b := GVL.field.e;
+c := GVL.inlined;
+d := GVL.z;
+e1 := GVL.nested[0][3] + GVL.nested[1][3];
+g := GVL.kind;
+h := GVL.got;
+k := dflt.d;
+END_PROGRAM
+`,
+      {
+        fileName: "GVL.st",
+        headerFileName: "generated.hpp",
+        features: ["+named_global_lists", "+array_of_arrays"],
+        additionalSources: [
+          {
+            fileName: "C.st",
+            source: "VAR_GLOBAL CONSTANT N : INT := 1; END_VAR",
+          },
+        ],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "qualified_only_gvl_precedence",
+      mainCode: `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.A.get() << " " << p.B.get() << " " << p.C.get() << " "
+              << p.D.get() << " " << p.E1.get() << " " << p.G.get() << " "
+              << p.H.get() << " " << p.K.get() << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(stdout).toBe("1 1 0 1 9 4 8 6");
+  });
 });

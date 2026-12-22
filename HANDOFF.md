@@ -11,15 +11,39 @@ This file is the summary; that file is the detail.
 
 ## State (2026-12-22)
 
-- **Open: `qualified_only_attribute` still refuses valid TwinCAT code (found 2026-12-22, not fixed).** Keep it off in the
-  toolkit profile until (1) and (2) are fixed; both gave hundreds of false errors on local-only samples.
-  (1) A qualified-only enumeration's own default written bare, `TYPE E : (Idle, Run) := Idle;`, reports `Undeclared
-  variable 'Idle'` (or `Ambiguous enum member` when other enumerations have that member).
-  (2) A qualified-only list cannot name its own members bare: with `N` a constant of the list, `v : INT := N` reports
-  `Undeclared variable 'N'` and `ARRAY[1..N]` reports `'N' is not a constant`.
-  (3) A bare name declared in one plain and one qualified-only list is called ambiguous; only the plain one is visible.
-  (4) The internal name is accepted as a direct call: `GVL__FB();` passes, because `checkCalleeDeclared` does not consult
-  `qualifiedOnlyInternalNames` (`GVL__FB.M()` is refused).
+- **Decisions (user, 2026-12-22), not implemented yet.** (a) TwinCAT only: an enumeration may be assigned, passed or used as
+  a CASE label where another enumeration *of the same base type* is expected; different base types stay refused, and the other
+  dialects keep the #571 refusal. (b) TwinCAT only: a leading dot (`.x`, the global namespace operator) and a doubled `;` in a
+  declaration are accepted; this reverses the 2026-12-19 ruling for TwinCAT, and the other dialects keep refusing both.
+  (c) An integer stored into a POINTER TO and CASE labels after ELSE stay errors in every dialect.
+- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (2) the enumeration rule above, and enumeration + enumeration
+  arithmetic following Beckhoff's `strict` attribute; (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
+  only; (4) accepted ST that gives invalid C++: a constant used as a function in a STRUCT default, a UNION over an ARRAY of a
+  STRING alias, an INTERFACE reached twice as a C++ base, a type named `ENUM`, a PROPERTY initialiser (`f : FB := (Pr := 3)`);
+  (5) libraries: same-named types of two libraries are incompatible and the message prints one name twice, a bare duplicated
+  name in a group compile is `Undefined type`, a single-library compile clashes with a renamed declaration of a `-L` archive;
+  (5b) library features refused today: a library STRUCT in a UNION, a library INTERFACE reached more than once, exporting a
+  STRUCT with BIT members (`structBitMemberErrors`); (6) group compile time: refuse BIT members before codegen, an
+  analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
+  `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
+  UNION and a BIT-field STRUCT initialiser that fail g++.
+- **`qualified_only_attribute` own names (2026-12-22, `fix/qualified-only-own-names`, not merged):** a qualified-only enumeration
+  takes its bare default (`TYPE E : (Idle, Run) := Run;`; `qualifyOwnDefault`, `qualified-only.ts`). A list's declarations name
+  its own variables bare: `markOwnNames` (`global-lists.ts`) sets `ownList` on those nodes and leaves the text alone;
+  `array-bounds.ts`, `struct-defaults.ts` and `GlobalListResolver` read the mark before the bare namespace. Do not rewrite the
+  names to `LIST.name` text instead: that was tried, and a program, TYPE or global named like the list then caught them, and a
+  bare enumeration value silently read the list's variable of that name. `settleOwnNames` drops the mark where the
+  target is an enumeration with that value: once on the written types, before constants are folded, and once in the analyzer
+  (`settleOwnListNames`: call, METHOD and FB_init arguments). Where the first pass cannot resolve the target type, a name that
+  is also an enumeration value is that value, so a folded constant and the stored one cannot differ. Elsewhere the list's
+  variable hides an enumeration value of its name, as a local does (`v : INT := Run`). Qualified-only variables no longer make a plain global of the same name
+  ambiguous, for bare uses and VAR_EXTERNAL; a direct call of the internal name (`GVL__FB();`) is `Undeclared function`.
+  Local-only samples with the feature on: 219 → 107 and 504 → 142 errors, none left from this feature. Known limits: the
+  attribute marks only the VAR_GLOBAL block after it, so a second block of the same list stays bare-visible; a repeat count
+  written as a constant (`[N(7)]`) is refused.
+- **Open: on Windows `dist/node/cli.js` finds no bundled library (found 2026-12-22, not fixed).** `findBundledLibsDir`
+  (`src/node/build-utils.ts:135`, and the runtime lookup at :70) takes `new URL(import.meta.url).pathname`, which is `/D:/...`;
+  `fileURLToPath` is the fix. The bundle is not affected. It fails one test each in `cli-union` and `cli-fb-init`.
 - **Stale baseline tests fixed (2026-12-22, `fix/stale-baseline-tests`):** `tests/frontend/testing-doc-examples.test.ts` normalizes `docs/TESTING.md` line endings to LF before matching fenced blocks (Windows CRLF checkouts); `tests/semantic/s21-item-121-struct-default-globals.test.ts` and `tests/semantic/s20-library-fb-init.test.ts` now expect the `'LH.q'`/`'lg.q'` member paths emitted by `struct-defaults.ts` since PR #562. `tests/semantic` + `tests/frontend`: 338 files / 7800 tests pass; lint/typecheck/purity/prettier pass.
 - **Doubled `;;` in a declaration reports one parse error (2026-12-22, `fix/double-semicolon-declaration-diagnostic`):** `parser.ts` `varDeclaration` and the optional `PROPERTY` header semicolon consume any extra semicolons with one `MismatchedTokenException` at the first extra `;` (`Unexpected extra ';' after a declaration/property header; remove the duplicate ';'`) instead of block/POU cascades (`Expected END_VAR, found ';'` then `Expected END_PROGRAM, found END_VAR`, or the property `GET`/`END_PROPERTY` cascade); still rejected in VAR, VAR_INPUT, VAR_OUTPUT, VAR_INST, VAR_GLOBAL, METHOD, PROPERTY header and STRUCT field blocks, and valid single-semicolon declarations are unchanged. Added `tests/frontend/double-semicolon-declaration.test.ts` (10 tests covering parse and compile positions, several extras with later declarations still parsed, PROPERTY headers with `;;`/`;;;`, and single-semicolon acceptance).
 - **CASE ELSE stays accepted (2026-12-22, `fix/case-else-regression`):** no compiler change; `ELSE` as the default branch after case labels, with multiple labels, with no labels, in an empty branch and in a nested CASE already parsed and code-generated `default:`; added `tests/semantic/case-else.test.ts` (7 tests across default, `--strict` and `--dialect iec-3`, plus enumeration) and `tests/integration/case-else-e2e.test.ts` (2 g++ runs in default and `--strict`; prints `20 2 3 0 5 6`).
@@ -2289,9 +2313,13 @@ what to do instead. Delete an entry once the trap itself is gone.
   without the change, before calling it a regression or a flake.
 - **g++ e2e tests fail at random with `exited with 2304` on the user's Windows machine** (2026-12-22). The output is right
   and the program differs per run: `runProgramRaw` starts programs through Git Bash's `timeout`, which returned 2304 for
-  23 of 120 freshly built hello-world programs. Re-run the file before calling it a regression. Failing there on an
-  unchanged head too: `line-directives` (1), `bool-logic-of-comparisons-e2e` (1), `s20-ref-fault-name-e2e` (1),
-  `cli-dialect` (1, symlink EPERM).
+  23 of 120 freshly built hello-world programs. With a `timeout` first on PATH that fails `--version` (Windows'
+  `System32/timeout.exe`), `runProgramRaw` starts programs directly and 2304 is gone; do not drop `/usr/bin` from PATH, the g++
+  check then skips every e2e test. `did not finish within 5000 ms` stays: a new program's first start takes up to 16 s there
+  (about 1 in 12, any version), always with the right output; a 60 s limit clears it. Failing on an unchanged head too:
+  `line-directives` (1), `bool-logic-of-comparisons-e2e` (1), `s20-ref-fault-name-e2e` (1), `cli-dialect` (1, symlink EPERM),
+  `cli-union` and `cli-fb-init` (1 each, the bundled-library path above), `inout-composite-global-cpp` (1, expects `\n`, the
+  program writes `\r\n`), `global-initial-trace-e2e` (1, stale: stores an integer into a POINTER TO, refused since #572).
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Editing `src/`
   during a run does the same: the rebuild happened at the start, later files see the edit, and the gate result is

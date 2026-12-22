@@ -673,6 +673,8 @@ export interface TypeReference extends ASTNode {
   anyRefused?: true;
   /** Set by library namespace lowering: the library a bare qualified type name came from. */
   libraryQualified?: string;
+  /** `maxLength` / `elementMaxLength` names a qualified-only constant of this list, which declares the type (qualifyOwnNames). */
+  ownList?: string;
 }
 
 // =============================================================================
@@ -1035,6 +1037,8 @@ export interface FunctionCallExpression extends TypedNode {
   bareCaret?: true;
   /** Set when written with a global variable list prefix (`LIST.fb()`), which was removed. */
   globalList?: string;
+  /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
+  ownList?: string;
   /** Set by the type checker: the library whose FUNCTION of a standard function's name is called. */
   libraryFunction?: string;
   /** Set when written qualified by a library namespace (`NS.F()`), which was removed: that library's name. */
@@ -1211,6 +1215,8 @@ export interface VariableExpression extends TypedNode {
   bareCaretSpan?: SourceSpan;
   /** Set when written with a global variable list prefix (`LIST.var`), which was removed. */
   globalList?: string;
+  /** Names a qualified-only variable of the global variable list declaring this expression (qualifyOwnNames). */
+  ownList?: string;
   /** Set by the type checker when the storage reached lies in a UNION's storage (feature union). */
   unionMember?: true;
   /**
