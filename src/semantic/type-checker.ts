@@ -3368,6 +3368,16 @@ export class TypeChecker {
           }
         }
       }
+      if (
+        t.defaultValue &&
+        t.definition.kind === "ArrayDefinition" &&
+        t.defaultValue.kind === "ArrayLiteralExpression"
+      ) {
+        this.checkArrayTypeDefaultEnum(
+          { name: t.name, referenceKind: "none" },
+          t.defaultValue,
+        );
+      }
       if (t.defaultValue) {
         this.typeInitializerNots(
           { name: t.name, referenceKind: "none" },
@@ -4556,6 +4566,33 @@ export class TypeChecker {
       fail(
         `Cannot assign ${typeNameUtil(valueType)} to ${typeNameUtil(target)}`,
       );
+    }
+  }
+
+  /**
+   * An ARRAY TYPE's default literal: each element is checked as an enumeration
+   * variable's initial value, so cross-enumeration elements are refused in
+   * every dialect.
+   */
+  private checkArrayTypeDefaultEnum(
+    type: AccessType,
+    value: Expression,
+    depth = 0,
+  ): void {
+    if (depth > 32) return;
+    if (value.kind === "ArrayLiteralExpression") {
+      const element = this.initializerElementType(type);
+      if (element === undefined) return;
+      for (const e of value.elements) {
+        this.checkArrayTypeDefaultEnum(element, e, depth + 1);
+      }
+      if (value.fillRest !== undefined) {
+        this.checkArrayTypeDefaultEnum(element, value.fillRest, depth + 1);
+      }
+      return;
+    }
+    if (this.resolveNamedType(type.name).typeKind === "enum") {
+      this.checkEnumInitialValue(type.name, value);
     }
   }
 
@@ -23427,10 +23464,6 @@ export class TypeChecker {
   }
 
   /**
-   * An argument of one STRUCT type bound to a VAR_INPUT or VAR_IN_OUT of
-   * another (aliases name the same type). Only STRUCTs this compile declares.
-   */
-  /**
    * Two distinct enumeration types (through aliases, source or library) in a
    * parameter/variable pair, as names to report; undefined for the same
    * enumeration or anything else.
@@ -23507,6 +23540,10 @@ export class TypeChecker {
     });
   }
 
+  /**
+   * An argument of one STRUCT type bound to a VAR_INPUT or VAR_IN_OUT of
+   * another (aliases name the same type). Only STRUCTs this compile declares.
+   */
   private validateStructArguments(
     inputs: CallInput[] | undefined,
     args: readonly Argument[],
@@ -24108,11 +24145,18 @@ export class TypeChecker {
       upper === "THIS" || upper === "SUPER"
         ? this.selfAccessSymbol(value)
         : scope.lookup(value.name);
-    if (!sym) {
-      if (value.resolvedType?.typeKind === "enum") fail("an enumeration value");
+    const enumValue =
+      value.typedLiteral === true ||
+      value.enumType !== undefined ||
+      sym?.kind === "enumValue" ||
+      (sym?.kind === "type" &&
+        value.fieldAccess.length === 1 &&
+        value.resolvedType?.typeKind === "enum");
+    if (enumValue) {
+      fail("an enumeration value");
       return;
     }
-    if (sym.kind !== "variable") return;
+    if (!sym || sym.kind !== "variable") return;
     if (
       sym.isInput &&
       !sym.isGlobal &&
@@ -26154,6 +26198,12 @@ export class TypeChecker {
     const same =
       actual.chain.join(" ") === expected.chain.join(" ") && tBase === vBase;
     if (dims && same) return false;
+    const tEnum = this.resolveNamedType(tBase);
+    const vEnum = this.resolveNamedType(vBase);
+    const distinctEnums =
+      tEnum.typeKind === "enum" &&
+      vEnum.typeKind === "enum" &&
+      typeNameUtil(tEnum).toUpperCase() !== typeNameUtil(vEnum).toUpperCase();
     // --strict: only an exact widening of each element (SINT into INT, REAL
     // into LREAL) passes, as for a scalar
     if (
@@ -26166,7 +26216,8 @@ export class TypeChecker {
     ) {
       return false;
     }
-    let error = !dims || this.strict || (throughDereference && !same);
+    let error =
+      !dims || this.strict || distinctEnums || (throughDereference && !same);
     if (!error) {
       const t = ELEMENTARY_TYPES[tBase];
       const v = ELEMENTARY_TYPES[vBase];

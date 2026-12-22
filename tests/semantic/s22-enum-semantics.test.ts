@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 /**
- * S22 item 4: TwinCAT/CODESYS enumeration assignments between integers,
- * bit strings and other enumerations, comparisons, array indexes, and
- * unqualified members of inline enumerations in initializers and targets.
+ * S22 item 4: TwinCAT/CODESYS enumeration conversions with integers and bit
+ * strings, comparisons (also between enumerations), array indexes, and
+ * unqualified members of inline enumerations in initializers and targets;
+ * assigning one enumeration as another is refused in every dialect.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -142,6 +143,125 @@ END_PROGRAM
     }
   });
 
+  it("refuses enumeration literals and enumerators as writable VAR_IN_OUT arguments", () => {
+    const source = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+FUNCTION FI : INT
+VAR_IN_OUT v : E1; END_VAR
+FI := TO_INT(v);
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_IN_OUT v : E1; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR i : INT; e1 : E1; fb : FB; END_VAR
+i := FI(E2#Y);
+i := FI(E2.Y);
+i := FI(Y);
+i := FI(E1#B);
+i := FI(e1);
+fb(v := E2#Y);
+END_PROGRAM
+`;
+    const enumValue =
+      "VAR_IN_OUT 'v' must be bound to a variable, not an enumeration value";
+    for (const options of [
+      { features: ["+enum_dot_qualify"] },
+      { strict: true, features: ["+enum_dot_qualify"] },
+      {
+        dialect: "iec-3" as const,
+        features: ["+enum_dot_qualify"],
+      },
+    ]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(Array.from({ length: 5 }, () => enumValue));
+    }
+  });
+
+  it("refuses whole-array assignment between arrays of distinct enumerations", () => {
+    const source = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+PROGRAM Main
+VAR arr1 : ARRAY[0..1] OF E1; arr2 : ARRAY[0..1] OF E2; END_VAR
+arr1 := arr2;
+END_PROGRAM
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([
+        "Cannot store ARRAY[0..1] OF E2 in a variable of type ARRAY[0..1] OF E1",
+      ]);
+    }
+  });
+
+  it("checks array type-alias defaults element by element", () => {
+    const types = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+`;
+    const source = (defaultValue: string): string =>
+      `${types}TYPE EA : ARRAY[0..1] OF E1 := ${defaultValue}; END_TYPE
+PROGRAM Main END_PROGRAM
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      expect(
+        compile(source("[E2#Y]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign E2 to E1"]);
+      expect(
+        compile(source("[E1#B]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors,
+        JSON.stringify(options),
+      ).toEqual([]);
+    }
+    expect(
+      compile(source("[2]"), { headerFileName: "generated.hpp" }).errors,
+    ).toEqual([]);
+    for (const options of [{ dialect: "iec-3" as const }, { strict: true }]) {
+      expect(
+        compile(source("[2]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign INT to E1"]);
+    }
+    const built = compileStlib(
+      [
+        {
+          fileName: "L.st",
+          source: `${types}TYPE EA : ARRAY[0..1] OF E1 := [E2#Y]; END_TYPE`,
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "l" },
+    );
+    expect(built.errors.map((e) => e.message)).toEqual([
+      "Cannot assign E2 to E1",
+    ]);
+  });
+
   it("checks enumeration type defaults through aliases", () => {
     const types = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
 TYPE E2 : INT (X := 0, Y := 1); END_TYPE
@@ -261,6 +381,30 @@ END_PROGRAM`,
         ).errors,
         JSON.stringify(options),
       ).toEqual([]);
+    }
+    const literals = `TYPE EL2 : INT (Z := 0); END_TYPE
+PROGRAM Main VAR i : INT; END_VAR
+i := FI(EL2#Z);
+i := FI(EL#X);
+END_PROGRAM`;
+    expect(
+      compile(literals, {
+        headerFileName: "generated.hpp",
+        libraries: [built.archive!],
+      }).errors.map((e) => e.message),
+    ).toEqual(["Cannot assign EL2 to EL"]);
+    for (const options of [{ strict: true }, { dialect: "iec-3" as const }]) {
+      expect(
+        compile(literals, {
+          headerFileName: "generated.hpp",
+          libraries: [built.archive!],
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([
+        "VAR_IN_OUT 'v' must be bound to a variable, not an enumeration value",
+        "VAR_IN_OUT 'v' must be bound to a variable, not an enumeration value",
+      ]);
     }
   });
 
