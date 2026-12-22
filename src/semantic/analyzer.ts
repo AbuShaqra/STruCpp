@@ -9899,6 +9899,8 @@ export class SemanticAnalyzer {
           // A library-namespace name, lowered or refused by that lowering
         } else if (this.listRefused.has(expr)) {
           // A global-list error reported the callee already
+        } else if (expr.globalList !== undefined) {
+          // `LIST.fb.M()`: the list access resolved the object already
         } else if (expr.functionName.includes(".")) {
           const objName = expr.functionName.substring(
             0,

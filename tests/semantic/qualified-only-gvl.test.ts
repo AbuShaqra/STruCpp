@@ -7,6 +7,7 @@
  */
 import { describe, it, expect } from "vitest";
 import { compile, parseTestFile, analyzeTestFile } from "../../src/index.js";
+import { resolveDialect } from "../../src/dialect.js";
 import { resolveTestFileArrayBounds } from "../../src/semantic/test-file-bounds.js";
 
 const ON = { features: ["+named_global_lists"] } as const;
@@ -572,6 +573,109 @@ END_TEST`,
     );
     expect(diagnostics.map((d) => d.message)).toEqual([
       "The bounds of an ARRAY must be integer constants: 'GVL.K' is not a constant",
+    ]);
+  });
+
+  const METHOD_FB = `FUNCTION_BLOCK FB_Counter
+VAR_INPUT start : INT; END_VAR
+VAR_OUTPUT total : INT; END_VAR
+METHOD PUBLIC Cyclic
+total := total + 1;
+END_METHOD
+METHOD PUBLIC Add : INT
+VAR_INPUT a : INT; b : INT; END_VAR
+total := total + a * b;
+Add := total;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Derived EXTENDS FB_Counter
+END_FUNCTION_BLOCK
+TYPE ST_Cell : STRUCT fb : FB_Counter; END_STRUCT END_TYPE
+{attribute 'qualified_only'}
+VAR_GLOBAL
+fbStation : FB_Counter;
+fbDerived : FB_Derived;
+cell : ST_Cell;
+units : ARRAY[0..2] OF FB_Counter;
+END_VAR
+`;
+  const compileCall = (body: string, features = ["+named_global_lists"]) =>
+    compile(
+      `${METHOD_FB}PROGRAM Main
+VAR x : INT; END_VAR
+${body}
+END_PROGRAM
+`,
+      { fileName: "GVL.st", headerFileName: "generated.hpp", features },
+    );
+
+  it.each([
+    ["GVL.fbStation.Cyclic();", "GVL__FBSTATION.CYCLIC()"],
+    ["GVL.fbDerived.Cyclic();", "GVL__FBDERIVED.CYCLIC()"],
+    ["x := GVL.fbStation.Add(2, 3);", "GVL__FBSTATION.ADD(2, 3)"],
+    ["x := GVL.fbStation.Add(b := 3, a := 2);", "GVL__FBSTATION.ADD(2, 3)"],
+    ["GVL.cell.fb.Cyclic();", "GVL__CELL.FB.CYCLIC()"],
+    ["GVL.cell.fb(start := 1);", "GVL__CELL.FB.START = 1"],
+    ["GVL.units[1].Cyclic();", ".CYCLIC()"],
+    [
+      "IF GVL.fbStation.Add(1, 1) > 0 THEN x := 1; END_IF;",
+      "GVL__FBSTATION.ADD(1, 1)",
+    ],
+  ])("calls through a qualified-only member: %s", (body, cpp) => {
+    const r = compileCall(body);
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(r.cppCode).toContain(cpp);
+  });
+
+  it("still checks the arguments of a call through a qualified-only member", () => {
+    const r = compileCall(
+      "x := GVL.fbStation.Add(GVL.fbStation.Add(1, 1), missing);",
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "Undeclared variable 'missing'",
+    ]);
+  });
+
+  it.each([
+    ["fbStation.Cyclic();", "Undeclared variable 'fbStation'"],
+    ["fbStation();", "Undeclared function 'fbStation'"],
+    ["GVL__FBSTATION.Cyclic();", "Undeclared variable 'GVL.FBSTATION'"],
+    [
+      "GVL.nope.Cyclic();",
+      "'NOPE' is not a variable of global variable list 'GVL'",
+    ],
+    [
+      "GVL.fbStation.Nope();",
+      "Function block 'FB_Counter' has no method 'NOPE'",
+    ],
+  ])("refuses with one error: %s", (body, message) => {
+    const r = compileCall(body);
+    expect(r.errors.map((e) => e.message)).toEqual([message]);
+  });
+
+  it("reports only the feature refusal for a method call with the GVL feature off", () => {
+    const r = compileCall("GVL.fbStation.Cyclic();", []);
+    expect(r.errors.map((e) => e.message)).toEqual([
+      "Global variable list access 'GVL.fbStation' needs the feature named_global_lists",
+    ]);
+  });
+
+  it("calls methods through a qualified-only member in a test file", () => {
+    const source = compileCall("x := 1;");
+    expect(source.errors).toEqual([]);
+    const errorsOf = (body: string): string[] => {
+      const parsed = parseTestFile(`TEST 't'\n${body}\nEND_TEST`, "t.st");
+      expect(parsed.errors).toEqual([]);
+      return analyzeTestFile(
+        parsed.testFile!,
+        source.symbolTables!,
+        source.ast,
+        resolveDialect({ features: ["+named_global_lists"] }),
+      ).errors.map((e) => e.message);
+    };
+    expect(errorsOf("GVL.fbStation.Cyclic();")).toEqual([]);
+    expect(errorsOf("GVL__FBSTATION.Cyclic();")).toEqual([
+      "Undeclared variable 'GVL.FBSTATION'",
     ]);
   });
 });

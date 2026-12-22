@@ -54,4 +54,74 @@ int main() {
     });
     expect(stdout).toBe("7");
   });
+
+  it("runs methods on the instances of the list", () => {
+    const r = compile(
+      `FUNCTION_BLOCK FB_Counter
+VAR_INPUT start : INT; END_VAR
+VAR_OUTPUT total : INT; END_VAR
+METHOD PUBLIC Cyclic
+total := total + 1;
+END_METHOD
+METHOD PUBLIC Add : INT
+VAR_INPUT a : INT; b : INT; END_VAR
+total := total + a * b;
+Add := total;
+END_METHOD
+total := start;
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_Derived EXTENDS FB_Counter
+END_FUNCTION_BLOCK
+TYPE ST_Cell : STRUCT fb : FB_Counter; END_STRUCT END_TYPE
+{attribute 'qualified_only'}
+VAR_GLOBAL
+fbStation : FB_Counter;
+fbDerived : FB_Derived;
+cell : ST_Cell;
+END_VAR
+PROGRAM Main
+VAR
+  fbStation : FB_Counter;
+  station : INT; derived : INT; nested : INT; own : INT; ret : INT;
+END_VAR
+GVL.fbStation.Cyclic();
+ret := GVL.fbStation.Add(b := 3, a := 2);
+GVL.fbDerived.Cyclic();
+GVL.cell.fb(start := 40);
+GVL.cell.fb.Cyclic();
+fbStation.Add(10, 10);
+station := GVL.fbStation.total;
+derived := GVL.fbDerived.total;
+nested := GVL.cell.fb.total;
+own := fbStation.total;
+END_PROGRAM
+`,
+      {
+        fileName: "GVL.st",
+        headerFileName: "generated.hpp",
+        features: ["+named_global_lists"],
+      },
+    );
+    expect(r.errors).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      testName: "qualified_only_gvl_methods",
+      mainCode: `#include <iostream>
+int main() {
+    strucpp::Program_MAIN p;
+    p.run();
+    p.run();
+    std::cout << p.STATION.get() << " " << p.RET.get() << " "
+              << p.DERIVED.get() << " " << p.NESTED.get() << " "
+              << p.OWN.get() << std::endl;
+    return 0;
+}
+`,
+    });
+    // Two scans: station 2 * (1 + 6), derived 2 * 1, nested set to 40 then + 1.
+    expect(stdout).toBe("14 14 2 41 200");
+  });
 });
