@@ -38,11 +38,13 @@ describe.skipIf(!libsAvailable)("library FUNCTION of a standard name", () => {
     describe(label, () => {
       it("calls the library ROUND(IN, N) for two arguments", () => {
         const r = compileBody(
-          "y := ROUND(x, 2);\ny := ROUND(IN := x, N := 3);\ny := ROUND(N := 1, IN := x);",
+          "y := ROUND(x, 2);\ny := ROUND(IN := x, N := 2);\ny := ROUND(IN := x, N := 3);\ny := ROUND(N := 1, IN := x);",
           options,
         );
         expect(r.errors).toEqual([]);
         expect(r.cppCode).toContain("Y = ROUND(X, 2);");
+        expect(r.cppCode).toContain("Y = ROUND(X, 3);");
+        expect(r.cppCode).toContain("Y = ROUND(X, 1);");
       });
 
       it("keeps the standard ROUND for one argument", () => {

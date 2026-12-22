@@ -16,11 +16,12 @@ const LIBS_DIR = path.resolve(__dirname, "../../libs");
 const libsAvailable = fs.existsSync(path.join(LIBS_DIR, "oscat-basic.stlib"));
 
 const SOURCE = `PROGRAM Main
-VAR x : REAL := 3.14159; a : REAL; b : REAL; c : REAL; d : REAL; END_VAR
+VAR x : REAL := 3.14159; a : REAL; b : REAL; c : REAL; d : REAL; e : REAL; END_VAR
 a := ROUND(x, 2);
 b := ROUND(N := 3, IN := x);
 c := ROUND(x);
 d := ROUND(2.5);
+e := ROUND(IN := x, N := 2);
 END_PROGRAM
 `;
 
@@ -59,12 +60,12 @@ int main() {
     static strucpp::Program_MAIN p;
     p.run();
     std::cout << p.A.get() << " " << p.B.get() << " " << p.C.get() << " "
-              << p.D.get() << std::endl;
+              << p.D.get() << " " << p.E.get() << std::endl;
     return 0;
 }
 `,
         });
-        expect(stdout).toBe("3.14 3.142 3 3");
+        expect(stdout).toBe("3.14 3.142 3 3 3.14");
       });
     }
   },
