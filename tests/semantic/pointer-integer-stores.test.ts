@@ -380,6 +380,56 @@ END_PROGRAM
     ).toEqual(expected);
   });
 
+  it("refuses pointer-alias and nested array pointer defaults in a STRUCT", () => {
+    const source = `TYPE PI : POINTER TO INT; END_TYPE
+TYPE S1 : STRUCT pa : PI := 5; END_STRUCT END_TYPE
+TYPE S2 : STRUCT a : ARRAY[0..1] OF ARRAY[0..1] OF POINTER TO INT := [[5, 5], [5, 5]]; END_STRUCT END_TYPE
+PROGRAM Main
+VAR s1 : S1; s2 : S2; END_VAR
+END_PROGRAM
+`;
+    const expected = Array.from({ length: 5 }, () => integer);
+    expect(messages(source)).toEqual(expected);
+    expect(messages(source, { strict: true })).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" }).filter((m) => m === integer),
+    ).toEqual(expected);
+  });
+
+  it("accepts 64-bit integer outputs captured into a POINTER TO target", () => {
+    const source = `FUNCTION_BLOCK FB
+VAR_OUTPUT o : LWORD; u : ULINT; l : LINT; END_VAR
+END_FUNCTION_BLOCK
+TYPE S : STRUCT p : POINTER TO INT; END_STRUCT END_TYPE
+PROGRAM Main
+VAR fb : FB; p : POINTER TO INT; ps : POINTER TO S; s : S; END_VAR
+fb(o => p);
+fb(o => s.p);
+fb(o => ps);
+fb(u => p);
+fb(l => p);
+END_PROGRAM
+`;
+    for (const options of [{}, { strict: true }]) {
+      const r = compile(source, {
+        headerFileName: "generated.hpp",
+        ...options,
+      });
+      expect(r.errors, JSON.stringify(options)).toEqual([]);
+      expect(r.warnings, JSON.stringify(options)).toEqual([]);
+    }
+    const iec3 = compile(source, {
+      headerFileName: "generated.hpp",
+      dialect: "iec-3",
+    });
+    expect(
+      iec3.errors.filter(
+        (e) => !e.message.includes("needs the feature pointer_to"),
+      ),
+    ).toEqual([]);
+    expect(iec3.warnings).toEqual([]);
+  });
+
   it("reports one error for a STRUCT pointer default", () => {
     expect(
       messages(`TYPE S : STRUCT p : POINTER TO INT := 5; END_STRUCT END_TYPE
