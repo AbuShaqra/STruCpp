@@ -3334,6 +3334,39 @@ export class TypeChecker {
           this.refuseElementOfOtherKind(t.name, t.defaultValue, true);
           this.checkEnumElementAssignment(t.name, t.defaultValue);
         }
+        if (
+          t.definition.arrayDimensions === undefined &&
+          (t.definition.referenceKind ?? "none") === "none"
+        ) {
+          const enumTarget = this.resolveNamedType(t.definition.name);
+          if (enumTarget.typeKind === "enum") {
+            const value = t.defaultValue;
+            this.settleBareValue(
+              value,
+              t.definition.name,
+              this.symbolTables.globalScope,
+            );
+            const valueType = this.resolveExprType(
+              value,
+              this.symbolTables.globalScope,
+            );
+            if (valueType !== undefined) {
+              this.validateAssignment(
+                enumTarget,
+                valueType,
+                {
+                  kind: "VariableExpression",
+                  sourceSpan: value.sourceSpan,
+                  name: t.name,
+                  fieldAccess: [],
+                  subscripts: [],
+                  isDereference: false,
+                },
+                value,
+              );
+            }
+          }
+        }
       }
       if (t.defaultValue) {
         this.typeInitializerNots(
@@ -11756,7 +11789,11 @@ export class TypeChecker {
       expr.arguments,
       binding,
     );
-    this.validateEnumArguments(inputs, expr.arguments, binding);
+    this.validateEnumArguments(
+      inputs ?? this.argumentInputs(expr, scope),
+      expr.arguments,
+      binding,
+    );
     this.validateReferenceToArguments(inputs, expr.arguments, scope, binding);
     this.validateInOutArguments(
       inputs ?? this.stringInOutInputs(expr, scope),
@@ -23394,6 +23431,35 @@ export class TypeChecker {
    * another (aliases name the same type). Only STRUCTs this compile declares.
    */
   /**
+   * Two distinct enumeration types (through aliases, source or library) in a
+   * parameter/variable pair, as names to report; undefined for the same
+   * enumeration or anything else.
+   */
+  private differentEnumAssignment(
+    paramType: AccessType,
+    argType: AccessType,
+  ): { param: string; arg: string } | undefined {
+    if (
+      (paramType.referenceKind ?? "none") !== "none" ||
+      paramType.arrayDimensions !== undefined ||
+      (argType.referenceKind ?? "none") !== "none" ||
+      argType.arrayDimensions !== undefined
+    ) {
+      return undefined;
+    }
+    const param = this.resolveNamedType(paramType.name);
+    const arg = this.resolveNamedType(argType.name);
+    if (param?.typeKind !== "enum" || arg?.typeKind !== "enum") {
+      return undefined;
+    }
+    const paramName = typeNameUtil(param).toUpperCase();
+    const argName = typeNameUtil(arg).toUpperCase();
+    return paramName === argName
+      ? undefined
+      : { param: paramName, arg: argName };
+  }
+
+  /**
    * An enumeration value bound to an input of another type (an integer, or
    * another enumeration), or a value of another type bound to an enumeration
    * input: the C++ enum class converts neither way.
@@ -23937,7 +24003,7 @@ export class TypeChecker {
       }
     }
     const valueType = value.resolvedType ?? this.resolveExprType(value, scope);
-    if (valueType === undefined || valueType.typeKind === "enum") return;
+    if (valueType === undefined) return;
     const targetType = this.resolveNamedType(input.type.name);
     if (targetType === undefined) return;
     const target: VariableExpression = {
@@ -24077,6 +24143,16 @@ export class TypeChecker {
       ? resolveAccessType(declared.type, value, this.memberOrPropertyLookup)
       : declared.type;
     if (!argType) return;
+    const enumMismatch = this.differentEnumAssignment(input.type, argType);
+    if (enumMismatch !== undefined) {
+      this.addError(
+        `Cannot assign ${enumMismatch.arg} to parameter '${input.name}' of type ${enumMismatch.param}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
     this.refuseArrayBinding(
       `VAR_IN_OUT '${input.name}'`,
       input.type,
@@ -24332,18 +24408,6 @@ export class TypeChecker {
       return;
     }
     this.validateLibraryInOutTemp(input, value, scope);
-    if (valueType?.typeKind === "enum" && targetType !== undefined) {
-      const target: VariableExpression = {
-        kind: "VariableExpression",
-        sourceSpan: value.sourceSpan,
-        name: input.name,
-        subscripts: [],
-        fieldAccess: [],
-        isDereference: false,
-        resolvedType: targetType,
-      };
-      this.validateAssignment(targetType, valueType, target, value);
-    }
   }
 
   /** Validate an array literal passed to a read-only in-out: its shape and elements. */
@@ -31549,7 +31613,8 @@ export class TypeChecker {
       return (
         isStringBase(upper) ||
         ELEMENTARY_TYPES[upper] !== undefined ||
-        this.libraryAliasDefinition(upper) !== undefined
+        this.libraryAliasDefinition(upper) !== undefined ||
+        this.resolveNamedType(input.type.name)?.typeKind === "enum"
       );
     };
     const pointer = (input: CallInput): boolean =>

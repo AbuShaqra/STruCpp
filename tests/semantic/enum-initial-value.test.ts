@@ -25,13 +25,22 @@ describe("initial value of an enumeration variable", () => {
     ["e : E2 := E3#C;", "Cannot assign E3 to E2"],
     ["e : E2 := E3.C;", "Cannot assign E3 to E2"],
     ["e : E2 := C;", "Cannot assign E3 to E2"],
+    ["ar : ARRAY[0..1] OF E2 := [E2#A, E3#C];", "Cannot assign E3 to E2"],
+    ["s : S1 := (e := E3#C);", "Cannot assign E3 to E2"],
+  ])(
+    "refuses the cross-enumeration initializer %s in every dialect",
+    (decl, message) => {
+      expect(errorsFor(decl)).toEqual([message]);
+      expect(errorsFor(decl, "iec-3")).toEqual([message]);
+    },
+  );
+
+  it.each([
     ["e : E2 := 5;", "Cannot assign INT to E2"],
     ["e : E2 := INT#1;", "Cannot assign INT to E2"],
-    ["ar : ARRAY[0..1] OF E2 := [E2#A, E3#C];", "Cannot assign E3 to E2"],
     ["ar : ARRAY[0..1] OF E2 := [A, 1];", "Cannot assign INT to E2"],
-    ["s : S1 := (e := E3#C);", "Cannot assign E3 to E2"],
     ["s : S1 := (e := 3, n := 1);", "Cannot assign INT to E2"],
-  ])("takes %s only outside iec-3", (decl, message) => {
+  ])("takes the integer initializer %s only outside iec-3", (decl, message) => {
     expect(errorsFor(decl)).toEqual([]);
     expect(errorsFor(decl, "iec-3")).toEqual([message]);
   });
@@ -46,7 +55,7 @@ describe("initial value of an enumeration variable", () => {
     expect(errorsFor(decl, "iec-3")).toEqual([message]);
   });
 
-  it("takes it in every declaring scope only outside iec-3", () => {
+  it("refuses the cross-enumeration initializer in every declaring scope", () => {
     const source = `${TYPES}VAR_GLOBAL g : E2 := E3#C; END_VAR
 FUNCTION F : INT VAR l : E2 := E3#C; END_VAR END_FUNCTION
 FUNCTION_BLOCK FB VAR mv : E2 := E3#C; END_VAR
@@ -55,10 +64,11 @@ END_FUNCTION_BLOCK
 TYPE S2 : STRUCT f : E2 := E3#C; END_STRUCT END_TYPE
 PROGRAM Main END_PROGRAM
 `;
-    expect(compile(source, {}).errors.map((e) => e.message)).toEqual([]);
+    const expected = Array.from({ length: 5 }, () => "Cannot assign E3 to E2");
+    expect(compile(source, {}).errors.map((e) => e.message)).toEqual(expected);
     expect(
       compile(source, { dialect: "iec-3" }).errors.map((e) => e.message),
-    ).toEqual(Array.from({ length: 5 }, () => "Cannot assign E3 to E2"));
+    ).toEqual(expected);
   });
 
   it("accepts a value of the enumeration", () => {

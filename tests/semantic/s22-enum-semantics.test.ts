@@ -6,7 +6,7 @@
  * unqualified members of inline enumerations in initializers and targets.
  */
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { compile, compileStlib } from "../../src/index.js";
 
 type Options = Parameters<typeof compile>[1];
 
@@ -60,8 +60,8 @@ describe("S22 item 4: enumeration semantics", () => {
     expect(r.cppCode).toContain("static_cast<");
   });
 
-  it("refuses assigning, initializing or passing one enumeration as another in every dialect", () => {
-    const source = `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
+  it("refuses cross-enumeration initializers, assignments and call arguments in every dialect", () => {
+    const types = `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
 TYPE E_DINT : DINT (X := 0, Y := 2); END_TYPE
 TYPE E_WORD : WORD (W0 := 0, W1 := 1); END_TYPE
 FUNCTION TakeEnum : INT
@@ -72,34 +72,195 @@ FUNCTION_BLOCK FB
 VAR_INPUT v : E_INT; END_VAR
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR
-  e : E_INT; r : E_DINT; w : E_WORD; i : INT;
+`;
+    const initSource = `${types}VAR
   initOther : E_DINT := E_INT#B;
-  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+  initArr : ARRAY[0..1] OF E_INT := [E_INT#A, E_DINT#Y];
 END_VAR
+END_PROGRAM
+`;
+    const bodySource = `${types}VAR e : E_INT; r : E_DINT; w : E_WORD; i : INT; END_VAR
 e := r;
 w := e;
 i := TakeEnum(E_DINT#Y);
 END_PROGRAM
 `;
-    const expected = [
-      "Cannot assign E_INT to E_DINT",
-      "Cannot assign E_DINT to E_INT",
-      "Cannot assign E_INT to E_WORD",
-      "Cannot assign E_DINT to parameter 'v' of type E_INT",
-    ];
     for (const options of [
       {},
       { dialect: "iec-3" as const },
       { strict: true },
     ]) {
-      const messages = compile(source, {
-        headerFileName: "generated.hpp",
-        ...options,
-      }).errors.map((e) => e.message);
-      for (const message of expected) {
-        expect(messages, JSON.stringify(options)).toContain(message);
-      }
+      const messages = (source: string): string[] =>
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message);
+      expect(messages(initSource), JSON.stringify(options)).toEqual([
+        "Cannot assign E_INT to E_DINT",
+        "Cannot assign E_DINT to E_INT",
+      ]);
+      expect(messages(bodySource), JSON.stringify(options)).toEqual([
+        "Cannot assign E_DINT to E_INT",
+        "Cannot assign E_INT to E_WORD",
+        "Cannot assign E_DINT to parameter 'v' of type E_INT",
+      ]);
+    }
+  });
+
+  it("refuses a different enumeration as a VAR_IN_OUT or VAR_IN_OUT CONSTANT argument", () => {
+    const source = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+FUNCTION FI : INT
+VAR_IN_OUT v : E1; END_VAR
+FI := TO_INT(v);
+END_FUNCTION
+FUNCTION FC : INT
+VAR_IN_OUT CONSTANT v : E1; END_VAR
+FC := TO_INT(v);
+END_FUNCTION
+PROGRAM Main
+VAR x2 : E2; i : INT; END_VAR
+i := FI(x2);
+i := FC(x2);
+END_PROGRAM
+`;
+    for (const options of [
+      { features: ["+var_in_out_constant"] },
+      { strict: true, features: ["+var_in_out_constant"] },
+      { dialect: "iec-3" as const, features: ["+var_in_out_constant"] },
+    ]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([
+        "Cannot assign E2 to parameter 'v' of type E1",
+        "Cannot assign E2 to E1",
+      ]);
+    }
+  });
+
+  it("checks enumeration type defaults through aliases", () => {
+    const types = `TYPE E1 : INT (A := 0, B := 1); END_TYPE
+TYPE E2 : INT (X := 0, Y := 1); END_TYPE
+`;
+    const source = (aliasDecl: string): string =>
+      `${types}TYPE E1A : ${aliasDecl}; END_TYPE
+PROGRAM Main VAR a : E1A; END_VAR END_PROGRAM
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      expect(
+        compile(source("E1 := E2#Y"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign E2 to E1"]);
+      expect(
+        compile(source("E1 := E1#B"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors,
+        JSON.stringify(options),
+      ).toEqual([]);
+    }
+    expect(
+      compile(source("E1 := 2"), { headerFileName: "generated.hpp" }).errors,
+    ).toEqual([]);
+    for (const options of [{ dialect: "iec-3" as const }, { strict: true }]) {
+      expect(
+        compile(source("E1 := 2"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign INT to E1"]);
+    }
+    const built = compileStlib(
+      [
+        {
+          fileName: "L.st",
+          source: `${types}TYPE E1A : E1 := E2#Y; END_TYPE`,
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "l" },
+    );
+    expect(built.errors.map((e) => e.message)).toEqual([
+      "Cannot assign E2 to E1",
+    ]);
+  });
+
+  it("checks library FUNCTION enumeration inputs and in-outs", () => {
+    const built = compileStlib(
+      [
+        {
+          fileName: "L.st",
+          source: `TYPE EL : INT (X := 0, Y := 1); END_TYPE
+FUNCTION FL : INT
+VAR_INPUT v : EL; END_VAR
+FL := TO_INT(v);
+END_FUNCTION
+FUNCTION FI : INT
+VAR_IN_OUT v : EL; END_VAR
+FI := TO_INT(v);
+END_FUNCTION
+FUNCTION FC : INT
+VAR_IN_OUT CONSTANT v : EL; END_VAR
+FC := TO_INT(v);
+END_FUNCTION`,
+        },
+      ],
+      { name: "L", version: "1.0.0", namespace: "l" },
+    );
+    expect(built.errors).toEqual([]);
+    const source = `TYPE EL2 : INT (Z := 0); END_TYPE
+PROGRAM Main
+VAR x2 : EL2; i : INT; END_VAR
+i := FL(x2);
+i := FL(EL2#Z);
+i := FI(x2);
+i := FC(x2);
+END_PROGRAM
+`;
+    for (const options of [
+      { features: ["+var_in_out_constant"] },
+      { strict: true, features: ["+var_in_out_constant"] },
+      { dialect: "iec-3" as const, features: ["+var_in_out_constant"] },
+    ]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          libraries: [built.archive!],
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([
+        "Cannot assign EL2 to parameter 'v' of type EL",
+        "Cannot assign EL2 to parameter 'v' of type EL",
+        "Cannot assign EL2 to parameter 'v' of type EL",
+        "Cannot assign EL2 to EL",
+      ]);
+      expect(
+        compile(
+          `PROGRAM Main VAR e : EL; i : INT; END_VAR
+i := FL(e);
+i := FI(e);
+i := FC(e);
+END_PROGRAM`,
+          {
+            headerFileName: "generated.hpp",
+            libraries: [built.archive!],
+            ...options,
+          },
+        ).errors,
+        JSON.stringify(options),
+      ).toEqual([]);
     }
   });
 

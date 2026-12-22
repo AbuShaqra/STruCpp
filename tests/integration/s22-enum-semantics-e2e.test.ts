@@ -110,35 +110,52 @@ int main() {
     expect(stdout).toBe("15 99 1 2 2 2 1 15 1 15 16 2 2 1 4");
   });
 
-  it("refuses cross-enumeration assignments, initializers and arguments", () => {
-    const r = compile(
-      `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
+  it("refuses cross-enumeration initializers, assignments, arguments and in-outs", () => {
+    const types = `TYPE E_INT : INT (A := 0, B := 1); END_TYPE
 TYPE E_DINT : DINT (X := 0, Y := 2); END_TYPE
 FUNCTION TakeEnum : INT
 VAR_INPUT v : E_INT; END_VAR
 TakeEnum := TO_INT(v);
 END_FUNCTION
+FUNCTION TakeInOut : INT
+VAR_IN_OUT v : E_INT; END_VAR
+TakeInOut := TO_INT(v);
+END_FUNCTION
 PROGRAM Main
-VAR
-  e : E_INT; r : E_DINT; i : INT;
+`;
+    const initSource = `${types}VAR
   initOther : E_DINT := E_INT#B;
-  initArr : ARRAY[0..1] OF E_INT := [1, E_DINT#Y];
+  initArr : ARRAY[0..1] OF E_INT := [E_INT#A, E_DINT#Y];
 END_VAR
+END_PROGRAM
+`;
+    const bodySource = `${types}VAR e : E_INT; r : E_DINT; i : INT; END_VAR
 e := r;
 r := e;
 i := TakeEnum(E_DINT#Y);
+i := TakeInOut(r);
 END_PROGRAM
-`,
-      { headerFileName: "generated.hpp" },
-    );
-    expect(r.errors.map((e) => e.message)).toContain(
-      "Cannot assign E_DINT to E_INT",
-    );
-    expect(r.errors.map((e) => e.message)).toContain(
-      "Cannot assign E_INT to E_DINT",
-    );
-    expect(r.errors.map((e) => e.message)).toContain(
-      "Cannot assign E_DINT to parameter 'v' of type E_INT",
-    );
+`;
+    for (const options of [
+      {},
+      { dialect: "iec-3" as const },
+      { strict: true },
+    ]) {
+      const messages = (source: string): string[] =>
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message);
+      expect(messages(initSource), JSON.stringify(options)).toEqual([
+        "Cannot assign E_INT to E_DINT",
+        "Cannot assign E_DINT to E_INT",
+      ]);
+      expect(messages(bodySource), JSON.stringify(options)).toEqual([
+        "Cannot assign E_DINT to E_INT",
+        "Cannot assign E_INT to E_DINT",
+        "Cannot assign E_DINT to parameter 'v' of type E_INT",
+        "Cannot assign E_DINT to parameter 'v' of type E_INT",
+      ]);
+    }
   });
 });
