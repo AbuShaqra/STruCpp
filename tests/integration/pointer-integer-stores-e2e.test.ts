@@ -132,6 +132,50 @@ END_PROGRAM
     ).toEqual([4, 5]);
   });
 
+  it("captures 64-bit integer outputs into POINTER TO targets", () => {
+    const result = compile(
+      `TYPE PI : POINTER TO INT; END_TYPE
+FUNCTION F : INT
+VAR_OUTPUT o : LWORD; END_VAR
+o := 0;
+F := 1;
+END_FUNCTION
+FUNCTION_BLOCK FB
+METHOD M : INT
+VAR_OUTPUT o : ULINT; END_VAR
+o := 0;
+M := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR fb : FB; p : POINTER TO INT; pa : PI; n : INT; END_VAR
+n := F(o => p);
+n := fb.M(o => pa);
+END_PROGRAM
+`,
+      { strict: true, headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "ptrint_wide_capture",
+      mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.N.get() << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(stdout).toBe("2");
+  });
+
   it("moves a POINTER TO BYTE under --strict", () => {
     const result = compile(
       `PROGRAM Main

@@ -27045,7 +27045,16 @@ export class TypeChecker {
       this.elementaryAliasName((paramType as ElementaryType).name) === "LTIME";
     if (ltimeIntoTime) this.ltimeCaptures.add(output);
     this.syntheticOutputs.add(output);
-    if (this.checkIntegerCaptureIntoPointer(value, paramType, scope)) return;
+    const pointerCapture = this.checkIntegerCaptureIntoPointer(
+      value,
+      paramType,
+      scope,
+    );
+    if (pointerCapture === "refused") return;
+    if (pointerCapture === "wide") {
+      arg.inOutCopy = true;
+      return;
+    }
     this.validateAssignment(boundType, paramType, value, output);
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
@@ -28845,17 +28854,17 @@ export class TypeChecker {
   /**
    * An integer (or address difference type) output captured with `=>` into a
    * POINTER TO target: a narrow one is refused, a 64-bit one is accepted and
-   * skips the scalar assignment check. True when this handled the capture.
+   * skips the scalar assignment check.
    */
   private checkIntegerCaptureIntoPointer(
     target: Expression,
     sourceType: IECType | undefined,
     scope: Scope,
-  ): boolean {
-    if (sourceType?.typeKind !== "elementary") return false;
+  ): "wide" | "refused" | "none" {
+    if (sourceType?.typeKind !== "elementary") return "none";
     const alias = this.isPointerAliasTarget(target, scope);
     const shape = this.declaredReferenceShape(target, scope);
-    if (shape?.chain[0] !== "pointer_to" && !alias) return false;
+    if (shape?.chain[0] !== "pointer_to" && !alias) return "none";
     const base = canonicalElementaryName(
       this.subrangeBase(this.aliasBase((sourceType as ElementaryType).name)),
     );
@@ -28864,14 +28873,14 @@ export class TypeChecker {
       !XWORD_NAMES.includes(base) &&
       base !== "PVOID"
     ) {
-      return false;
+      return "none";
     }
     if (
       addressFit(base, []) === "wide" ||
       XWORD_NAMES.includes(base) ||
       base === "PVOID"
     ) {
-      return true;
+      return "wide";
     }
     this.addError(
       "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
@@ -28879,7 +28888,7 @@ export class TypeChecker {
       target.sourceSpan.startCol,
       target.sourceSpan.file,
     );
-    return true;
+    return "refused";
   }
 
   /**
@@ -31321,8 +31330,12 @@ export class TypeChecker {
       };
       if (convertsLtime) this.ltimeCaptures.add(output);
       this.syntheticOutputs.add(output);
-      if (this.checkIntegerCaptureIntoPointer(arg.value, outType, scope))
-        continue;
+      const pointerCapture = this.checkIntegerCaptureIntoPointer(
+        arg.value,
+        outType,
+        scope,
+      );
+      if (pointerCapture !== "none") continue;
       this.validateAssignment(boundType, outType, arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),
