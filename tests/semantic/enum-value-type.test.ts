@@ -69,7 +69,7 @@ describe("an enumeration value is not an integer", () => {
     },
   );
 
-  it("takes a value of another enumeration only in the default flavour", () => {
+  it("refuses a value of another enumeration in every dialect", () => {
     for (const body of [
       "en := E3#C;",
       "en := C;",
@@ -77,7 +77,7 @@ describe("an enumeration value is not an integer", () => {
       "s.e := E3#C;",
       "ae[0] := E3#C;",
     ]) {
-      expect(errorsFor(body), body).toEqual([]);
+      expect(errorsFor(body), body).toEqual(["Cannot assign E3 to E2"]);
       expect(errorsFor(body, "iec-3"), body).toEqual([
         "Cannot assign E3 to E2",
       ]);
