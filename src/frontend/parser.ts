@@ -11,6 +11,7 @@ import {
   CstParser,
   CstNode,
   EOF,
+  MismatchedTokenException,
   type IToken,
   type TokenType,
 } from "chevrotain";
@@ -726,6 +727,24 @@ export class STParser extends CstParser {
       this.SUBRULE(this.initializerExpression);
     });
     this.CONSUME(tokens.Semicolon);
+    // `VAR x : INT;;`: one clear error at the extra `;` instead of cascading.
+    this.OPTION9(() => {
+      const extra = this.LA(1);
+      this.CONSUME2(tokens.Semicolon);
+      this.ACTION(() => {
+        this.errors = [
+          ...this.errors,
+          new MismatchedTokenException(
+            "Unexpected extra ';' after a declaration; remove the duplicate ';'",
+            extra,
+            this.LA(0),
+          ),
+        ];
+      });
+      this.MANY(() => {
+        this.CONSUME3(tokens.Semicolon);
+      });
+    });
   });
 
   /**
