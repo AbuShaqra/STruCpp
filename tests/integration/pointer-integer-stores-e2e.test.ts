@@ -135,6 +135,7 @@ END_PROGRAM
   it("captures 64-bit integer outputs into POINTER TO targets", () => {
     const result = compile(
       `TYPE PI : POINTER TO INT; END_TYPE
+TYPE PAR : POINTER TO ARRAY[0..1] OF INT; END_TYPE
 FUNCTION F : INT
 VAR_OUTPUT o : LWORD; END_VAR
 o := 0;
@@ -148,8 +149,11 @@ M := 2;
 END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM Main
-VAR fb : FB; p : POINTER TO INT; pa : PI; n : INT; END_VAR
+VAR fb : FB; p : POINTER TO INT; pa : PI; par : PAR;
+  pin : POINTER TO ARRAY[0..1] OF INT; n : INT; END_VAR
 n := F(o => p);
+n := F(o => par);
+n := F(o => pin);
 n := fb.M(o => pa);
 END_PROGRAM
 `,

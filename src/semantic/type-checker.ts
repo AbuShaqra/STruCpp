@@ -28347,11 +28347,7 @@ export class TypeChecker {
             ? inputs[i]
             : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
-      const inputShape = this.referenceShapeOfType(input.type);
-      const expanded =
-        inputShape !== undefined && inputShape.chain.length === 0
-          ? this.aliasExpandedShape(inputShape)
-          : inputShape;
+      const expanded = this.pointerShapeOfType(input.type);
       const level = expanded?.chain[0];
       if (
         level !== "pointer_to" &&
@@ -28826,7 +28822,7 @@ export class TypeChecker {
     scope: Scope,
   ): boolean {
     const alias = this.isPointerAliasTarget(target, scope);
-    const shape = this.declaredReferenceShape(target, scope);
+    const shape = this.pointerTargetShape(target, scope);
     if (shape?.chain[0] !== "pointer_to" && !alias) return false;
     if (isUntypedZero(value)) return false;
     // One diagnostic for a selection already refused
@@ -28863,7 +28859,7 @@ export class TypeChecker {
   ): "wide" | "refused" | "none" {
     if (sourceType?.typeKind !== "elementary") return "none";
     const alias = this.isPointerAliasTarget(target, scope);
-    const shape = this.declaredReferenceShape(target, scope);
+    const shape = this.pointerTargetShape(target, scope);
     if (shape?.chain[0] !== "pointer_to" && !alias) return "none";
     const base = canonicalElementaryName(
       this.subrangeBase(this.aliasBase((sourceType as ElementaryType).name)),
@@ -30117,6 +30113,37 @@ export class TypeChecker {
       base: display,
       arrayKey: this.arrayStorageIdentityFromType(type) ?? display,
     };
+  }
+
+  /** A POINTER TO shape, inline `POINTER TO ARRAY[...]` and TYPE aliases included. */
+  private pointerShapeOfType(type: AccessType): ReferenceShape | undefined {
+    if (type.referenceKind === "pointer_to") {
+      return (
+        this.referenceArrayShape(type) ?? referenceShapeOf(type) ?? undefined
+      );
+    }
+    const shape = this.referenceShapeOfType(type);
+    if (shape === undefined) return undefined;
+    return shape.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
+  }
+
+  /** A store target's POINTER TO shape, inline pointer arrays and aliases included. */
+  private pointerTargetShape(
+    target: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const shape = this.declaredReferenceShape(target, scope);
+    if (shape?.chain[0] === "pointer_to") return shape;
+    if (shape !== undefined && shape.chain.length === 0) {
+      const expanded = this.aliasExpandedShape(shape);
+      if (expanded.chain[0] === "pointer_to") return expanded;
+    }
+    const declared = this.storeTargetDeclaredType(target, scope);
+    if (declared !== undefined) {
+      const fromType = this.pointerShapeOfType(declared);
+      if (fromType?.chain[0] === "pointer_to") return fromType;
+    }
+    return shape;
   }
 
   /**

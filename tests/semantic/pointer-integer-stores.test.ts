@@ -288,6 +288,52 @@ END_PROGRAM
     ).toEqual(expected);
   });
 
+  it("refuses them for inline POINTER TO ARRAY targets and their aliases", () => {
+    const source = `TYPE PAR : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+TYPE S : STRUCT p : POINTER TO ARRAY[0..1] OF INT; pa : PAR; END_STRUCT END_TYPE
+FUNCTION F : INT
+VAR_INPUT p : POINTER TO ARRAY[0..1] OF INT; END_VAR
+F := 1;
+END_FUNCTION
+FUNCTION BP : INT
+VAR_INPUT p : PAR; END_VAR
+BP := 1;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_OUTPUT o : INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR i : INT; d : DINT; d2 : DINT; p : POINTER TO ARRAY[0..1] OF INT;
+  pa : PAR; s : S; n : INT; fb : FB; END_VAR
+p := i;
+pa := 5;
+s.p := ADR(d) - ADR(d2);
+n := F(i);
+n := BP(i);
+fb(o => p);
+fb(o => pa);
+END_PROGRAM
+`;
+    const input =
+      "An integer cannot be passed to the POINTER TO input 'p'; pass an address (ADR) or 0";
+    const expected = [
+      integer,
+      integer,
+      difference,
+      input,
+      input,
+      integer,
+      integer,
+    ];
+    expect(messages(source)).toEqual(expected);
+    expect(messages(source, { strict: true })).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" }).filter(
+        (m) => m === integer || m === difference || m === input,
+      ),
+    ).toEqual(expected);
+  });
+
   it("refuses an address difference passed to a POINTER TO input", () => {
     const source = `TYPE PINT : POINTER TO INT; END_TYPE
 FUNCTION F : INT
@@ -401,11 +447,15 @@ END_PROGRAM
 VAR_OUTPUT o : LWORD; u : ULINT; l : LINT; END_VAR
 END_FUNCTION_BLOCK
 TYPE S : STRUCT p : POINTER TO INT; END_STRUCT END_TYPE
+TYPE PAR : POINTER TO ARRAY[0..1] OF INT; END_TYPE
 PROGRAM Main
-VAR fb : FB; p : POINTER TO INT; ps : POINTER TO S; s : S; END_VAR
+VAR fb : FB; p : POINTER TO INT; ps : POINTER TO S; s : S;
+  par : PAR; pin : POINTER TO ARRAY[0..1] OF INT; END_VAR
 fb(o => p);
 fb(o => s.p);
 fb(o => ps);
+fb(o => par);
+fb(o => pin);
 fb(u => p);
 fb(l => p);
 END_PROGRAM
