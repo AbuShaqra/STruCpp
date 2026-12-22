@@ -4634,6 +4634,10 @@ export class TypeChecker {
       }
       return;
     }
+    if (value.kind === "StructInitializerExpression") {
+      this.checkInitializerElements(element, value, undefined, true);
+      return;
+    }
     if (this.resolveNamedType(element.name).typeKind === "enum") {
       this.checkEnumInitialValue(element.name, value);
     }

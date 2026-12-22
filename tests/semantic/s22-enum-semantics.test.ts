@@ -261,6 +261,11 @@ PROGRAM Main END_PROGRAM
       `${types}TYPE EA : ARRAY[0..1, 0..1] OF E1 := ${defaultValue}; END_TYPE
 PROGRAM Main END_PROGRAM
 `;
+    const struct = (defaultValue: string): string =>
+      `${types}TYPE S : STRUCT a : E1; END_STRUCT END_TYPE
+TYPE SA : ARRAY[0..1] OF S := ${defaultValue}; END_TYPE
+PROGRAM Main END_PROGRAM
+`;
     for (const options of [
       {},
       { dialect: "iec-3" as const },
@@ -287,18 +292,35 @@ PROGRAM Main END_PROGRAM
         }).errors.map((e) => e.message),
         JSON.stringify(options),
       ).toEqual(["Cannot assign E2 to E1"]);
+      expect(
+        compile(struct("[(a := E2#Y)]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual(["Cannot assign E2 to E1"]);
+      expect(
+        compile(struct("[(a := E1#B)]"), {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors,
+        JSON.stringify(options),
+      ).toEqual([]);
     }
     const built = compileStlib(
       [
         {
           fileName: "L.st",
           source: `${types}TYPE AA : ARRAY[0..1] OF E1; END_TYPE
-TYPE EA : AA := [E2#Y]; END_TYPE`,
+TYPE EA : AA := [E2#Y]; END_TYPE
+TYPE S : STRUCT a : E1; END_STRUCT END_TYPE
+TYPE SA : ARRAY[0..1] OF S := [(a := E2#Y)]; END_TYPE`,
         },
       ],
       { name: "L", version: "1.0.0", namespace: "l" },
     );
     expect(built.errors.map((e) => e.message)).toEqual([
+      "Cannot assign E2 to E1",
       "Cannot assign E2 to E1",
     ]);
   });
