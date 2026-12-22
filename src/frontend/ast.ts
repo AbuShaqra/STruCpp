@@ -640,7 +640,7 @@ export interface TypeReference extends ASTNode {
   platformTypeName?: string;
   /** In a test file: the platform type written for the element where `elementTypeName` is lowered. */
   platformElementTypeName?: string;
-  /** Set when a `REFERENCE TO ARRAY[..]` is written (or held as an element) where no variable, input or member is declared. */
+  /** Set when a `REFERENCE TO ARRAY[..]` is written (or held as an element) where no variable, input, member or PROPERTY is declared. */
   misplacedReferenceArray?: true;
   /** Set when a `REF_TO ARRAY[..]` is written where no variable, input, STRUCT member or TYPE is declared. */
   misplacedRefToArray?: true;

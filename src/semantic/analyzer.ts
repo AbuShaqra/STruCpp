@@ -7747,7 +7747,7 @@ export class SemanticAnalyzer {
     const where = context ? " in " + context : "";
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
-      message = `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE${where}`;
+      message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     } else if (typeRef.referenceKind === "reference_to") {

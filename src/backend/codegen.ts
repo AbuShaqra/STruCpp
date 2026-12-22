@@ -302,6 +302,14 @@ interface InOutCopyArg {
   sharedElement?: true;
 }
 
+/** A property write through `set_<name>`; a REFERENCE TO property passes a bound reference wrapper. */
+interface PropertyWriteTarget {
+  objectCode: string;
+  propertyName: string;
+  /** The C++ reference wrapper type of a REFERENCE TO property. */
+  referenceType?: string;
+}
+
 /** The receiver and owner for evaluating a call's instance-dependent defaults. */
 interface CallDefaultContext {
   ownerType?: string;
@@ -8431,9 +8439,7 @@ export class CodeGenerator {
     const propWrite = this.detectPropertyWrite(stmt.target);
     if (propWrite) {
       const value = this.generateExpression(stmt.value);
-      this.emit(
-        `${indent}${propWrite.objectCode}set_${propWrite.propertyName}(${value});`,
-      );
+      this.emit(`${indent}${this.propertySetterCall(propWrite, value)};`);
       return;
     }
 
@@ -9287,7 +9293,7 @@ export class CodeGenerator {
         : tmp;
       return {
         declaration: `${cppType} ${tmp};`,
-        copyOut: `${propWrite.objectCode}set_${propWrite.propertyName}(${outValue});`,
+        copyOut: `${this.propertySetterCall(propWrite, outValue)};`,
       };
     }
     const read = this.generateVariableExpression(arg);
@@ -9484,12 +9490,23 @@ export class CodeGenerator {
     const propWrite = this.detectPropertyWrite(baseVar);
     if (propWrite) {
       const name = propWrite.propertyName;
+      const valueType = (get: string): string =>
+        propWrite.referenceType !== undefined
+          ? `typename ${propWrite.referenceType}::value_type`
+          : `decltype(${get})`;
       if (once && propWrite.objectCode.endsWith(".")) {
         const get = `__bo.get_${name}()`;
-        return `{ auto&& __bo = ${propWrite.objectCode.slice(0, -1)}; __bo.set_${name}(static_cast<decltype(${get})>(${bit(get)})); }`;
+        const set = this.propertySetterCall(
+          propWrite,
+          `static_cast<${valueType(get)}>(${bit(get)})`,
+        );
+        return `{ auto&& __bo = ${propWrite.objectCode.slice(0, -1)}; ${set}; }`;
       }
       const read = this.generateExpression(baseVar);
-      return `${propWrite.objectCode}set_${name}(static_cast<decltype(${read})>(${bit(read)}));`;
+      return `${this.propertySetterCall(
+        propWrite,
+        `static_cast<${valueType(read)}>(${bit(read)})`,
+      )};`;
     }
     const baseCode = this.generateLvalue(baseVar);
     if (once) return `{ auto& __bv = ${baseCode}; __bv = ${bit("__bv")}; }`;
@@ -17917,7 +17934,7 @@ export class CodeGenerator {
       typeName === undefined
         ? undefined
         : this.propertyDeclType(typeName, prop);
-    if (t === undefined || t.arrayDimensions !== undefined) return false;
+    if (t === undefined) return false;
     return (
       t.referenceKind === "reference_to" ||
       ((t.referenceKind ?? "none") === "none" &&
@@ -21493,7 +21510,7 @@ export class CodeGenerator {
    */
   private detectPropertyWrite(
     target: Expression,
-  ): { objectCode: string; propertyName: string } | undefined {
+  ): PropertyWriteTarget | undefined {
     if (target.kind !== "VariableExpression") return undefined;
     // `h.P^ := v` writes where the property's pointer points
     const steps = target.accessChain;
@@ -21667,7 +21684,34 @@ export class CodeGenerator {
         : `${base}.`;
     }
 
-    return { objectCode, propertyName: propName };
+    const propWrite: PropertyWriteTarget = {
+      objectCode,
+      propertyName: propName,
+    };
+    if (
+      currentType !== undefined &&
+      this.isReferenceProperty(currentType, propName)
+    ) {
+      const declared = this.propertyDeclType(currentType, propName);
+      if (declared !== undefined) {
+        propWrite.referenceType = this.mapTypeRefToCpp(declared);
+      }
+    }
+    return propWrite;
+  }
+
+  /**
+   * A call to a property setter. A REFERENCE TO property's setter takes the
+   * reference wrapper, so the assigned value is bound through a temporary copy.
+   */
+  private propertySetterCall(
+    propWrite: PropertyWriteTarget,
+    value: string,
+  ): string {
+    const call = `${propWrite.objectCode}set_${propWrite.propertyName}`;
+    if (propWrite.referenceType === undefined) return `${call}(${value})`;
+    const tmp = `__pref_${this.tempVarCounter++}`;
+    return `([&]() { typename ${propWrite.referenceType}::target_type ${tmp} = ${value}; ${call}(strucpp::ref_bind(${tmp})); }())`;
   }
 
   /**
@@ -23643,9 +23687,7 @@ export class CodeGenerator {
     // A property (`o(q => pp.P)`): its setter
     const propWrite = this.detectPropertyWrite(target);
     if (propWrite) {
-      this.emit(
-        `${indent}${propWrite.objectCode}set_${propWrite.propertyName}(${source});`,
-      );
+      this.emit(`${indent}${this.propertySetterCall(propWrite, source)};`);
       return;
     }
     this.emit(`${indent}${this.generateLvalue(target)} = ${source};`);

@@ -163,7 +163,7 @@ END_PROGRAM
 
   it("is refused at a use the inline form is refused at", () => {
     const misplaced = (at: string, where: string): string =>
-      `${at}: REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE in ${where}`;
+      `${at}: REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in ${where}`;
     expect(
       diags(`TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
 TYPE AA : ARRAY[0..1] OF RA; END_TYPE
