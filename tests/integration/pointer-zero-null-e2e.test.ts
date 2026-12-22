@@ -102,8 +102,12 @@ VAR pq : POINTER TO FB_Q; ps : POINTER TO ST_A; END_VAR
 ${body}
 END_PROGRAM`,
       ).errors.map((e) => e.message);
-    expect(errors("pq := 1;")).toEqual(["Cannot assign INT to FB_Q"]);
-    expect(errors("ps := INT#0;")).toEqual(["Cannot assign INT to ST_A"]);
+    expect(errors("pq := 1;")).toEqual([
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+    ]);
+    expect(errors("ps := INT#0;")).toEqual([
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+    ]);
   });
 });
 
