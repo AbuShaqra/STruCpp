@@ -94,6 +94,18 @@ export interface StructInitEmitter {
     value: Expression,
     elementCppType: string | undefined,
   ): string | undefined;
+  /** True when an array type's elements are interface type (IEC_ITF). */
+  arrayElementIsInterface?(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): boolean;
+  /** Emit an interface element (FB instance, interface variable or NULL); undefined leaves emitValue. */
+  emitArrayInterface?(
+    value: Expression,
+    elementCppType: string | undefined,
+  ): string | undefined;
 }
 
 /**
@@ -170,10 +182,22 @@ export function generateInitializerValue(
         context?.fieldName,
         context?.declaredType,
       ) === true;
+    const interfaceElement =
+      !rows &&
+      emitter.arrayElementIsInterface?.(
+        stTypeName,
+        context?.ownerTypeName,
+        context?.fieldName,
+        context?.declaredType,
+      ) === true;
     const elements = value.elements.map((element) => {
       if (referenceElement) {
         const bound = emitter.emitArrayReference?.(element, elementCppType);
         if (bound !== undefined) return bound;
+      }
+      if (interfaceElement) {
+        const wrapped = emitter.emitArrayInterface?.(element, elementCppType);
+        if (wrapped !== undefined) return wrapped;
       }
       return generateInitializerValue(
         element,

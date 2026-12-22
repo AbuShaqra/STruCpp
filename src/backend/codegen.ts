@@ -24775,12 +24775,21 @@ export class CodeGenerator {
         undefined,
         declaredType,
       );
+    const interfaceArrayValue =
+      value.kind === "ArrayLiteralExpression" &&
+      this.isInterfaceArrayElement(
+        stTypeName,
+        undefined,
+        undefined,
+        declaredType,
+      );
     if (
       value.kind === "ArrayLiteralExpression" &&
       value.fillRest !== undefined &&
       cppType !== "" &&
       !isStructInitializerValue(value) &&
       !referenceArrayValue &&
+      !interfaceArrayValue &&
       !needsTypedArrayInit(value)
     ) {
       return headInitializerCpp(
@@ -24792,6 +24801,7 @@ export class CodeGenerator {
     if (
       !isStructInitializerValue(value) &&
       !referenceArrayValue &&
+      !interfaceArrayValue &&
       !(cppType !== "" && needsTypedArrayInit(value))
     ) {
       return this.generateExpression(value);
@@ -25060,6 +25070,26 @@ export class CodeGenerator {
     return this.libraryArrayElement(name);
   }
 
+  /** Whether an array type's element type is an interface (`IEC_ITF`). */
+  private isInterfaceArrayElement(
+    typeName: string | undefined,
+    ownerTypeName?: string,
+    fieldName?: string,
+    declaredType?: ArrayInitTypeInfo,
+  ): boolean {
+    const element = this.arrayElementAccess(
+      typeName,
+      ownerTypeName,
+      fieldName,
+      declaredType,
+    );
+    return (
+      element !== undefined &&
+      (element.referenceKind ?? "none") === "none" &&
+      this.isInterfaceType(element.name)
+    );
+  }
+
   /** Whether an array type's element type is REFERENCE TO (or an alias of one). */
   private isReferenceArrayElement(
     typeName: string | undefined,
@@ -25171,6 +25201,31 @@ export class CodeGenerator {
           return `strucpp::iec_shared_ref_bind((${shared}).value, ${shared})`;
         }
         return `strucpp::ref_bind(${this.referenceBindTarget(value.operand)})`;
+      },
+      arrayElementIsInterface: (
+        typeName: string | undefined,
+        ownerTypeName?: string,
+        fieldName?: string,
+        declaredType?: ArrayInitTypeInfo,
+      ): boolean =>
+        this.isInterfaceArrayElement(
+          typeName,
+          ownerTypeName,
+          fieldName,
+          declaredType,
+        ),
+      emitArrayInterface: (
+        value: Expression,
+        elementCppType: string | undefined,
+      ): string | undefined => {
+        if (elementCppType === undefined) return undefined;
+        if (
+          value.kind === "LiteralExpression" &&
+          (value.literalType === "NULL" || value.asNull === true)
+        ) {
+          return `static_cast<${elementCppType}>(IEC_NULL)`;
+        }
+        return `static_cast<${elementCppType}>(${this.generateExpression(value)})`;
       },
     };
     return this.structInitEmitter;

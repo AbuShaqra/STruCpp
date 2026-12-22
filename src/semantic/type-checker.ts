@@ -2115,6 +2115,7 @@ export class TypeChecker {
     this.checkStructReferenceDefaults(ast);
     this.checkStructDefaultOverflow(ast);
     this.markGlobalVendorOperators(ast);
+    this.checkGlobalInterfaceInitializers(ast);
     this.warnReferenceOutputs(ast);
 
     // Init arguments of global FB instances (feature fb_init)
@@ -3345,6 +3346,10 @@ export class TypeChecker {
   ): void {
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
+      if (nested && this.isInterfaceDeclType(type)) {
+        this.checkInterfaceInitializer(type, value, scope);
+        return;
+      }
       const targetShape = this.referenceShapeOfType(type);
       const iecType = this.accessTypeToIECType(type);
       const kind =
@@ -13644,6 +13649,58 @@ export class TypeChecker {
   }
 
   /**
+   * Top-level and CONFIGURATION globals of interface type: their initial value
+   * is NULL, 0 (`interface_zero`) or an implementing FB instance / extending
+   * interface, checked as an assignment to the global is.
+   */
+  private checkGlobalInterfaceInitializers(ast: CompilationUnit): void {
+    const lists: Array<{ blocks: readonly VarBlock[]; scope: Scope }> = [
+      { blocks: ast.globalVarBlocks, scope: this.symbolTables.globalScope },
+      ...ast.configurations.map((c) => ({
+        blocks: c.varBlocks,
+        scope: this.configurationGlobalScope(c.varBlocks),
+      })),
+    ];
+    for (const { blocks, scope } of lists) {
+      for (const decl of blocks.flatMap((b) => b.declarations)) {
+        const value = decl.initialValue;
+        if (value === undefined || !this.isInterfaceDeclType(decl.type)) {
+          continue;
+        }
+        this.checkInterfaceInitializer(decl.type, value, scope);
+      }
+    }
+  }
+
+  /**
+   * An initial value of interface type `target`: NULL, 0 (`interface_zero`),
+   * an implementing FB instance or a compatible interface variable.
+   */
+  private checkInterfaceInitializer(
+    target: AccessType,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (value.kind === "LiteralExpression") {
+      if (value.literalType === "NULL") return;
+      if (
+        value.literalType === "INT" &&
+        value.typePrefix === undefined &&
+        value.value === 0
+      ) {
+        this.checkInterfaceZero(target.name, value);
+        return;
+      }
+    }
+    const valueType = this.resolveExprType(value, scope);
+    this.checkInterfaceValue(
+      this.interfaceNameOf(target.name) ?? target.name,
+      valueType,
+      value,
+    );
+  }
+
+  /**
    * `__ISVALIDREF` and `XSIZEOF` in a top-level or CONFIGURATION global's
    * initial value; the initial value of an elementary global is checked as
    * an assignment to the global, as a POU variable's is.
@@ -17079,26 +17136,8 @@ export class TypeChecker {
           }
           continue;
         }
-        if (
-          this.isInterfaceDeclType(decl.type) &&
-          isUntypedZero(decl.initialValue)
-        ) {
-          this.checkInterfaceZero(decl.type.name, decl.initialValue);
-          continue;
-        }
-        if (
-          this.isInterfaceDeclType(decl.type) &&
-          !(
-            decl.initialValue.kind === "LiteralExpression" &&
-            decl.initialValue.literalType === "NULL"
-          )
-        ) {
-          this.addError(
-            `Interface initializers other than NULL are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
-            decl.initialValue.sourceSpan.startLine,
-            decl.initialValue.sourceSpan.startCol,
-            decl.initialValue.sourceSpan.file,
-          );
+        if (this.isInterfaceDeclType(decl.type)) {
+          this.checkInterfaceInitializer(decl.type, decl.initialValue, scope);
           continue;
         }
         // `r : REFERENCE TO T := REF(x)` binds r to x, checked as `r REF= x`;

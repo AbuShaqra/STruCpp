@@ -221,15 +221,31 @@ describe("interface-typed variables: refusals", () => {
     ]);
   });
 
-  it("a non-NULL initializer", () => {
+  it("an FB instance implementing the interface as an initializer", () => {
     const source = `${TYPES}PROGRAM MAIN
 VAR a : FB_A; ia : IA := a; END_VAR
 END_PROGRAM
 `;
-    const line = TYPES.split("\n").length + 1;
-    expect(messages(source, { dialect: "iec-3" })).toEqual([
-      `${line}:26 Interface initializers other than NULL are not supported; assign 'IA' in the body instead`,
+    for (const mode of MODES) {
+      expect(messages(source, mode.options)).toEqual([]);
+    }
+  });
+
+  it("an initializer that does not implement the interface or is no instance", () => {
+    const source = (value: string): string => `${TYPES}PROGRAM MAIN
+VAR a : FB_A; p : FB_Plain; b : IB; c : IC; x : INT; ia : IA := ${value}; END_VAR
+END_PROGRAM
+`;
+    const errorsOf = (value: string): string[] =>
+      compile(source(value), { dialect: "iec-3" }).errors.map((e) => e.message);
+    expect(errorsOf("p")).toEqual([
+      "Cannot assign FB_Plain to IA: FB_Plain does not implement IA",
     ]);
+    expect(errorsOf("b")).toEqual([
+      "Cannot assign IB to IA: IB does not extend IA",
+    ]);
+    expect(errorsOf("x")).toEqual(["Cannot assign INT to IA"]);
+    expect(errorsOf("c")).toEqual([]);
   });
 
   it("errors carry the file name", () => {
