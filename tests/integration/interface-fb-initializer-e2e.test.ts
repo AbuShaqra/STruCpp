@@ -171,12 +171,14 @@ Get := x;
 END_METHOD
 END_FUNCTION_BLOCK
 TYPE S : STRUCT ips : ARRAY[0..1] OF I; END_STRUCT END_TYPE
+TYPE SD : STRUCT ips : ARRAY[0..1] OF I := [NULL, NULL]; END_STRUCT END_TYPE
 PROGRAM Main
 VAR fb : FB; ips : ARRAY[0..1] OF I := [fb, fb];
-  s : S := (ips := [fb, fb]); r1, r2 : INT; END_VAR
+  s : S := (ips := [fb, fb]); sd : SD; r1, r2 : INT; b : BOOL; END_VAR
 fb.x := 14;
 r1 := ips[1].Get();
 r2 := s.ips[0].Get();
+b := sd.ips[0] = NULL;
 END_PROGRAM
 `,
       { headerFileName: "generated.hpp" },
@@ -193,12 +195,63 @@ END_PROGRAM
 int main() {
     strucpp::Program_MAIN m;
     m.run();
-    std::cout << TO_DINT(m.R1) << " " << TO_DINT(m.R2) << std::endl;
+    std::cout << TO_DINT(m.R1) << " " << TO_DINT(m.R2) << " "
+              << TO_BOOL(m.B) << std::endl;
     return 0;
 }
 `,
     });
-    expect(stdout).toBe("14 14");
+    expect(stdout).toBe("14 14 1");
+  });
+
+  it("binds a CONFIGURATION VAR_GLOBAL interface initializer", () => {
+    const r = compile(
+      `INTERFACE I
+METHOD Get : INT
+END_METHOD
+END_INTERFACE
+FUNCTION_BLOCK FB IMPLEMENTS I
+VAR PUBLIC x : INT := 5; END_VAR
+METHOD Get : INT
+Get := x;
+END_METHOD
+END_FUNCTION_BLOCK
+VAR_GLOBAL gfb : FB; END_VAR
+PROGRAM Main
+VAR_EXTERNAL gip : I; END_VAR
+VAR_OUTPUT r : INT; END_VAR
+gfb.x := 21;
+r := gip.Get();
+END_PROGRAM
+CONFIGURATION Cfg
+VAR_GLOBAL gip : I := gfb; END_VAR
+RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM inst WITH T : Main;
+END_RESOURCE
+END_CONFIGURATION
+`,
+      { headerFileName: "generated.hpp" },
+    );
+    expect(r.errors).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: r.headerCode,
+      cppCode: r.cppCode,
+      timeout: 15000,
+      testName: "itf_fb_config",
+      mainCode: `#include <iostream>
+int main() {
+    using namespace strucpp;
+    Configuration_CFG c;
+    c.INST.run();
+    std::cout << TO_DINT(c.INST.R) << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(stdout).toBe("21");
   });
 
   it("binds a library FB instance", () => {

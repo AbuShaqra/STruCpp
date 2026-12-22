@@ -3289,12 +3289,24 @@ export class TypeChecker {
       }
     };
     for (const fb of ast.functionBlocks) {
-      inScope(this.symbolTables.getFBScope(fb.name), () => visit(fb, fb.name));
+      const fbScope = this.symbolTables.getFBScope(fb.name);
+      for (const method of fb.methods) {
+        inScope(
+          this.symbolTables.getMethodScope(fb.name, method.name) ?? fbScope,
+          () => visit(method, fb.name),
+        );
+      }
+      inScope(fbScope, () => visit(fb, fb.name));
     }
     for (const p of ast.programs) {
-      inScope(this.symbolTables.getProgramScope(p.name), () =>
-        visit(p, undefined),
-      );
+      const progScope = this.symbolTables.getProgramScope(p.name);
+      for (const method of p.methods) {
+        inScope(
+          this.symbolTables.getMethodScope(p.name, method.name) ?? progScope,
+          () => visit(method, undefined),
+        );
+      }
+      inScope(progScope, () => visit(p, undefined));
     }
     for (const f of ast.functions) {
       inScope(this.symbolTables.getFunctionScope(f.name), () =>
@@ -22861,6 +22873,17 @@ export class TypeChecker {
       if (!bareThis || this.currentFBName === undefined) return;
       source = this.currentFBName;
     } else if (valueType.typeKind === "reference") {
+      const ref = valueType as ReferenceType;
+      if (!ref.isImplicitDeref) {
+        this.addError(
+          `Cannot assign ${typeNameUtil(ref)} to ${target}`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+        return;
+      }
+      this.checkInterfaceValue(target, ref.referencedType, value);
       return;
     } else {
       source = typeNameUtil(valueType);

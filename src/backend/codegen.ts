@@ -7740,13 +7740,28 @@ export class CodeGenerator {
 
   /** One CONFIGURATION global's file-scope storage. */
   private emitConfigurationGlobal(gvar: ProjectVarDeclaration): void {
-    const cppType = this.mapTypeRefToCpp(this.projectVarToTypeRef(gvar));
+    const typeRef = this.projectVarToTypeRef(gvar);
+    const cppType = this.mapTypeRefToCpp(typeRef);
     // GlobalVar's initialising constructor is a template
     // (`template<typename T> explicit GlobalVar(T)`), so a bare braced list
-    // has nothing to deduce from — name the type for aggregate initialisers
-    // (array literals) and pass everything else straight through.
+    // has nothing to deduce from - name the type for aggregate initialisers
+    // (array literals) and pass everything else straight through. A direct
+    // interface initializer is wrapped first: the by-value constructor
+    // parameter would otherwise bind the interface to that local copy.
     const rawInit = this.projectVarInitializer(gvar) ?? "";
-    const initVal = rawInit.startsWith("{") ? `${cppType}${rawInit}` : rawInit;
+    const directInterface =
+      rawInit !== "" &&
+      (typeRef.referenceKind ?? "none") === "none" &&
+      typeRef.arrayDimensions === undefined &&
+      this.isInterfaceType(typeRef.name);
+    const initVal =
+      rawInit === ""
+        ? ""
+        : directInterface
+          ? `static_cast<${cppType}>(${rawInit})`
+          : rawInit.startsWith("{")
+            ? `${cppType}${rawInit}`
+            : rawInit;
     // Must stay a real object — generated_debug.cpp takes `&name` into PROGMEM.
     this.emitHeader(
       `inline GlobalVar<${cppType}> ${globalCppName(gvar.name)}{${initVal}};`,

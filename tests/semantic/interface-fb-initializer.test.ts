@@ -192,6 +192,69 @@ END_PROGRAM`),
     ).toEqual(["Assigning 0 to interface IA needs the feature interface_zero"]);
   });
 
+  it("validates nested interface initializers in METHOD/PROPERTY scopes and type defaults", () => {
+    expect(
+      errorsOf(`${BASE}
+FUNCTION_BLOCK H
+VAR p : Plain; END_VAR
+METHOD M : INT
+VAR pl : Plain; ips : ARRAY[0..1] OF IA := [pl, NULL]; END_VAR
+VAR CONSTANT k : FB; END_VAR
+VAR ks : ARRAY[0..1] OF IA := [k, NULL]; END_VAR
+M := 0;
+END_METHOD
+PROPERTY P : INT
+GET
+VAR pl : Plain; ips : ARRAY[0..1] OF IA := [pl, NULL]; END_VAR
+P := 0;
+END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : H; END_VAR END_PROGRAM`),
+    ).toEqual([
+      "Cannot assign Plain to IA: Plain does not implement IA",
+      "The CONSTANT instance 'k' cannot be bound to interface IA: a method called through it could change it",
+      "Cannot assign Plain to IA: Plain does not implement IA",
+    ]);
+    expect(
+      errorsOf(`${BASE}
+FUNCTION_BLOCK H
+VAR p : Plain; END_VAR
+METHOD M : INT
+VAR p : FB; ips : ARRAY[0..1] OF IA := [p, NULL]; END_VAR
+M := 0;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR h : H; r : INT; END_VAR r := h.M(); END_PROGRAM`),
+    ).toEqual([]);
+    expect(
+      errorsOf(`${BASE}
+TYPE S : STRUCT ips : ARRAY[0..1] OF IA := [NULL, NULL]; END_STRUCT END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM`),
+    ).toEqual([]);
+    const zero = compile(
+      `${BASE}
+TYPE S : STRUCT ips : ARRAY[0..1] OF IA := [0, 0]; END_STRUCT END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM`,
+      { headerFileName: "generated.hpp", features: ["+interface_zero"] },
+    );
+    expect(zero.errors).toEqual([]);
+    expect(zero.headerCode).toContain("static_cast<typename Array1D");
+  });
+
+  it("refuses REF() values stored in an interface variable or initializer", () => {
+    expect(
+      errorsOf(`${BASE}
+PROGRAM Main
+VAR fb : FB; ip : IA := REF(fb); END_VAR
+ip := REF(fb);
+END_PROGRAM`),
+    ).toEqual([
+      "Cannot assign REF_TO FB to IA",
+      "Cannot assign REF_TO FB to IA",
+    ]);
+  });
+
   it("accepts a library FB implementing an interface and a library interface", () => {
     const built = compileStlib(
       [
