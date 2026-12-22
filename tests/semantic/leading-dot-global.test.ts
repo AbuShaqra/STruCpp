@@ -30,25 +30,36 @@ END_PROGRAM`);
     expect(errors.join("\n")).toContain("Unexpected `.` after `:=`");
   });
 
-  it("refuses .gvl_hmi_manuell.x even with named global lists enabled", () => {
-    for (const body of [
-      "r := .gvl_hmi_manuell.x;",
-      "r := .gvl_hmi_manuell.x + 1;",
-      "r := F(.gvl_hmi_manuell.x);",
-      "CASE r OF .gvl_hmi_manuell.x: r := 1; END_CASE;",
-    ]) {
-      const errors = errorsOf(
-        `${GLOBAL}FUNCTION F : INT
+  it("refuses .gvl_hmi_manuell.x in expressions while the bare list name is accepted", () => {
+    const source = (expr: string, body: string): string =>
+      `VAR_GLOBAL CONSTANT k : INT := 1; x : INT := 1; END_VAR
+FUNCTION F : INT
 VAR_INPUT a : INT; END_VAR
 F := a;
 END_FUNCTION
 PROGRAM Main
 VAR r : INT; END_VAR
-${body}
-END_PROGRAM`,
-        { fileName: "gvl_hmi_manuell.st" },
+${body.replace("EXPR", expr)}
+END_PROGRAM`;
+    for (const body of [
+      "r := EXPR;",
+      "r := EXPR + 1;",
+      "r := F(EXPR);",
+      "CASE r OF EXPR: r := 1; END_CASE;",
+    ]) {
+      expect(
+        errorsOf(source("gvl_hmi_manuell.k", body), {
+          fileName: "gvl_hmi_manuell.st",
+        }),
+        body,
+      ).toEqual([]);
+      const dotErrors = errorsOf(source(".gvl_hmi_manuell.k", body), {
+        fileName: "gvl_hmi_manuell.st",
+      });
+      expect(dotErrors.length, body).toBeGreaterThan(0);
+      expect(dotErrors.join("\n"), body).not.toContain(
+        "not a constant expression",
       );
-      expect(errors.length, body).toBeGreaterThan(0);
     }
   });
 
