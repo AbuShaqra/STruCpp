@@ -236,6 +236,7 @@ int main() {
           {
             fileName: "L.st",
             source: `TYPE RA : REFERENCE TO ARRAY[0..2] OF INT; END_TYPE
+TYPE A : ARRAY[0..2] OF INT; END_TYPE
 INTERFACE I
 PROPERTY P : REFERENCE TO ARRAY[0..2] OF INT
 GET END_GET
@@ -245,6 +246,13 @@ FUNCTION_BLOCK LFB IMPLEMENTS I
 VAR PUBLIC arr : ARRAY[0..2] OF INT := [1, 2, 3]; END_VAR
 PROPERTY P : RA
 GET P REF= arr; END_GET
+END_PROPERTY
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK LFB2
+VAR PUBLIC arr : A := [4, 5, 6]; END_VAR
+PROPERTY P : REFERENCE TO A
+GET P REF= arr; END_GET
+SET arr := P; END_SET
 END_PROPERTY
 END_FUNCTION_BLOCK`,
           },
@@ -259,13 +267,16 @@ END_FUNCTION_BLOCK`,
       expect(built.errors).toEqual([]);
       const r = compile(
         `PROGRAM Main
-VAR fb : LFB; itf : I; r1, r2, r3 : INT; END_VAR
+VAR fb : LFB; fb2 : LFB2; itf : I; a : ARRAY[0..2] OF INT := [7, 8, 9];
+  r1, r2, r3, r4 : INT; END_VAR
 fb.P[1] := 7;
 r1 := fb.P[1];
 itf := fb;
 itf.P[2] := 8;
 r2 := fb.arr[2];
 r3 := itf.P[0] * 100 + itf.P[1] * 10 + itf.P[2];
+fb2.P := a;
+r4 := fb2.P[1];
 END_PROGRAM
 `,
         {
@@ -287,13 +298,13 @@ int main() {
     strucpp::Program_MAIN m;
     m.run();
     std::cout << TO_DINT(m.R1) << " " << TO_DINT(m.R2) << " "
-              << TO_DINT(m.R3) << std::endl;
+              << TO_DINT(m.R3) << " " << TO_DINT(m.R4) << std::endl;
     return 0;
 }
 `,
       });
-      // r1=7, r2=8, r3=178
-      expect(stdout).toBe("7 8 178");
+      // r1=7, r2=8, r3=178, r4=8
+      expect(stdout).toBe("7 8 178 8");
     });
   },
 );

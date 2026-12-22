@@ -306,8 +306,10 @@ interface InOutCopyArg {
 interface PropertyWriteTarget {
   objectCode: string;
   propertyName: string;
-  /** The C++ reference wrapper type of a REFERENCE TO property. */
-  referenceType?: string;
+  /** The C++ object expression (no trailing member separator) for `decltype`. */
+  objectExpr: string;
+  /** Whether the property type is a REFERENCE TO. */
+  referenceProperty?: true;
 }
 
 /** The receiver and owner for evaluating a call's instance-dependent defaults. */
@@ -9491,8 +9493,8 @@ export class CodeGenerator {
     if (propWrite) {
       const name = propWrite.propertyName;
       const valueType = (get: string): string =>
-        propWrite.referenceType !== undefined
-          ? `typename ${propWrite.referenceType}::value_type`
+        propWrite.referenceProperty === true
+          ? `typename std::remove_reference_t<decltype(${get})>::value_type`
           : `decltype(${get})`;
       if (once && propWrite.objectCode.endsWith(".")) {
         const get = `__bo.get_${name}()`;
@@ -21684,18 +21686,21 @@ export class CodeGenerator {
         : `${base}.`;
     }
 
+    const objectExpr = objectCode.endsWith(".")
+      ? objectCode.slice(0, -1)
+      : objectCode === "this->" || objectCode.endsWith("::")
+        ? "*this"
+        : objectCode;
     const propWrite: PropertyWriteTarget = {
       objectCode,
       propertyName: propName,
+      objectExpr,
     };
     if (
       currentType !== undefined &&
       this.isReferenceProperty(currentType, propName)
     ) {
-      const declared = this.propertyDeclType(currentType, propName);
-      if (declared !== undefined) {
-        propWrite.referenceType = this.mapTypeRefToCpp(declared);
-      }
+      propWrite.referenceProperty = true;
     }
     return propWrite;
   }
@@ -21709,9 +21714,17 @@ export class CodeGenerator {
     value: string,
   ): string {
     const call = `${propWrite.objectCode}set_${propWrite.propertyName}`;
-    if (propWrite.referenceType === undefined) return `${call}(${value})`;
-    const tmp = `__pref_${this.tempVarCounter++}`;
-    return `([&]() { typename ${propWrite.referenceType}::target_type ${tmp} = ${value}; ${call}(strucpp::ref_bind(${tmp})); }())`;
+    if (propWrite.referenceProperty !== true) return `${call}(${value})`;
+    const id = this.tempVarCounter++;
+    const refType = `__pref_type_${id}`;
+    const tmp = `__pref_${id}`;
+    return (
+      `([&]() { using ${refType} = typename strucpp::setter_parameter<` +
+      `decltype(&std::remove_reference_t<decltype(${propWrite.objectExpr})>::` +
+      `set_${propWrite.propertyName})>::type; ` +
+      `typename ${refType}::target_type ${tmp} = ${value}; ` +
+      `${call}(strucpp::ref_bind(${tmp})); }())`
+    );
   }
 
   /**
