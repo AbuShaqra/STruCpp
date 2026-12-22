@@ -107,6 +107,31 @@ describe.skipIf(!hasGpp)("pointer and argument stores — g++ e2e", () => {
     expect(stdout).toBe("1 1 1 7 65535 0 1 1 7");
   });
 
+  it("refuses assigning an integer to a POINTER TO in every dialect", () => {
+    const source = `TYPE PI : POINTER TO INT; END_TYPE
+PROGRAM Main
+VAR i : INT; p : POINTER TO INT; pa : PI; END_VAR
+p := i + 4;
+pa := i;
+END_PROGRAM
+`;
+    const message =
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+    for (const options of [{}, { strict: true }]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => `${e.line}: ${e.message}`),
+      ).toEqual([`4: ${message}`, `5: ${message}`]);
+    }
+    expect(
+      compile(source, { headerFileName: "generated.hpp", dialect: "iec-3" })
+        .errors.filter((e) => e.message === message)
+        .map((e) => e.line),
+    ).toEqual([4, 5]);
+  });
+
   it("moves a POINTER TO BYTE under --strict", () => {
     const result = compile(
       `PROGRAM Main

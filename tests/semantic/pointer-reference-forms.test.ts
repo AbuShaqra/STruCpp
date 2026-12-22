@@ -14,7 +14,7 @@
  * - REFERENCE TO POINTER TO T accepted, its bindings checked;
  * - a library STRING(n) alias REFERENCE TO bound to another length;
  * - a FOR loop over a POINTER TO with a pointer-alias end gets no warning.
- * Pinned: `p := 5` warns by default and is an error under --strict.
+ * Pinned: `p := 5` is an error in every dialect.
  */
 import { describe, it, expect } from "vitest";
 import { compile, compileStlib } from "../../src/index.js";
@@ -340,13 +340,18 @@ describe("pinned: a non-zero integer into a POINTER TO", () => {
   const message =
     "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
 
-  it("warns by default and is an error under --strict", () => {
+  it("is an error in every dialect", () => {
     expect(run("", "p : POINTER TO INT;", "p := 5;")).toEqual({
-      errors: [],
-      warnings: [`1: ${message}`],
+      errors: [`1: ${message}`],
+      warnings: [],
     });
     expect(
       run("", "p : POINTER TO INT;", "p := 5;", { strict: true }).errors,
+    ).toEqual([`1: ${message}`]);
+    expect(
+      run("", "p : POINTER TO INT;", "p := 5;", {
+        dialect: "iec-3",
+      }).errors.filter((e) => e.includes("An integer is not an address")),
     ).toEqual([`1: ${message}`]);
   });
 });

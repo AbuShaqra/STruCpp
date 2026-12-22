@@ -6,8 +6,8 @@
  *   (`n := p`) warns by default and is refused under iec-3 and --strict; into
  *   LWORD, ULINT or LINT it is accepted (a REF_TO there builds as its address);
  * - an integer narrower than an address, or a difference of two addresses,
- *   assigned to a POINTER TO warns by default and is refused under iec-3 and
- *   --strict; a 64-bit integer there is accepted without a narrowing warning;
+ *   assigned to a POINTER TO is refused in every dialect; a 64-bit integer
+ *   there is accepted without a narrowing warning;
  * - a misaligning move of a POINTER TO is refused also in a global's initial
  *   value and for a POINTER TO ARRAY or STRUCT;
  * - `pb := pb + 1` on a POINTER TO BYTE is no BYTE arithmetic under --strict.
@@ -111,12 +111,20 @@ describe("an integer assigned to a POINTER TO", () => {
     `5: ${integer}`,
   ];
 
-  it("warns by default", () => {
-    expect(run("", vars, body, {})).toEqual({ errors: [], warnings: expected });
-  });
-
-  it("refuses it under --strict", () => {
-    expect(run("", vars, body, { strict: true }).errors).toEqual(expected);
+  it("refuses it in every dialect", () => {
+    expect(run("", vars, body, {})).toEqual({
+      errors: expected,
+      warnings: [],
+    });
+    expect(run("", vars, body, { strict: true })).toEqual({
+      errors: expected,
+      warnings: [],
+    });
+    expect(
+      run("", vars, body, { dialect: "iec-3" }).errors.filter((e) =>
+        e.includes("address"),
+      ),
+    ).toEqual(expected);
   });
 
   for (const options of [{}, { strict: true }] as Options[]) {
@@ -188,6 +196,52 @@ describe("POINTER TO BYTE arithmetic under --strict", () => {
   });
 });
 
+describe("an integer in a POINTER TO array literal or STRUCT initializer", () => {
+  const decls = "TYPE S : STRUCT p : POINTER TO INT; END_STRUCT END_TYPE\n";
+  const integer =
+    "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+  const source = `${decls}PROGRAM Main
+VAR arr : ARRAY[0..1] OF POINTER TO INT := [5, 5]; s : S := (p := 7); END_VAR
+END_PROGRAM
+`;
+
+  it("is refused in every dialect", () => {
+    for (const options of [{}, { strict: true }]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([integer, integer, integer]);
+    }
+    expect(
+      compile(source, {
+        headerFileName: "generated.hpp",
+        dialect: "iec-3",
+      }).errors.filter((e) => e.message === integer).length,
+    ).toBe(3);
+  });
+
+  it("accepts 0, a pointer, an address and a 64-bit integer", () => {
+    const accepted = `${decls}PROGRAM Main
+VAR x : INT; lw : LWORD; px : POINTER TO INT;
+  arr : ARRAY[0..1] OF POINTER TO INT := [0, ADR(x)];
+  arr2 : ARRAY[0..1] OF POINTER TO INT := [lw, ADR(x)];
+  s : S := (p := px);
+END_VAR
+END_PROGRAM
+`;
+    for (const options of [{}, { strict: true }]) {
+      expect(
+        compile(accepted, { headerFileName: "generated.hpp", ...options })
+          .errors,
+        JSON.stringify(options),
+      ).toEqual([]);
+    }
+  });
+});
+
 describe("library references (pinned)", () => {
   const LIB = `TYPE LS : STRUCT i : INT; d : DINT; END_STRUCT END_TYPE
 FUNCTION F_R : INT
@@ -256,10 +310,10 @@ END_FUNCTION
   const body =
     "pst := ADR(q);\nq.p := lw;\nq.p := udi;\npst^.p := dw;\npst^.p := lw;\nqa[1].p := lw;";
 
-  it("takes an integer into a STRUCT member as into a variable (it is the same IEC_Ptr)", () => {
+  it("refuses an integer into a STRUCT member as into a variable (it is the same IEC_Ptr)", () => {
     expect(run(decls, vars, body, {})).toEqual({
-      errors: [],
-      warnings: [`3: ${integer}`, `4: ${integer}`],
+      errors: [`3: ${integer}`, `4: ${integer}`],
+      warnings: [],
     });
     expect(run(decls, vars, body, { strict: true }).errors).toEqual([
       `3: ${integer}`,
@@ -267,10 +321,10 @@ END_FUNCTION
     ]);
   });
 
-  it("warns about a narrow integer into a pointer alias or from a function result", () => {
+  it("refuses a narrow integer into a pointer alias or from a function result", () => {
     expect(run(decls, vars, "ppd := udi;\npd := F_DW();", {})).toEqual({
-      errors: [],
-      warnings: [`1: ${integer}`, `2: ${integer}`],
+      errors: [`1: ${integer}`, `2: ${integer}`],
+      warnings: [],
     });
     expect(
       run(decls, vars, "ppd := udi;\npd := F_DW();", { strict: true }).errors,
@@ -298,17 +352,17 @@ TYPE ST_Q : STRUCT p : POINTER TO DINT; pa : PINT; END_STRUCT END_TYPE
   it("follows the alias rule for a member of a POINTER TO alias type (it converts)", () => {
     expect(
       run(decls, vars, "q.pa := lw;\nqa[1].pa := lw;\nq.pa := udi;", {}),
-    ).toEqual({ errors: [], warnings: [`3: ${integer}`] });
+    ).toEqual({ errors: [`3: ${integer}`], warnings: [] });
     expect(
       run(decls, vars, "q.pa := lw;\nq.pa := udi;", { strict: true }).errors,
     ).toEqual([`2: ${integer}`]);
   });
 
-  it("takes an integer into a member reached through a REFERENCE TO as into a variable", () => {
+  it("refuses an integer into a member reached through a REFERENCE TO as into a variable", () => {
     expect(run(decls, vars, "rq REF= q;\nrq.p := lw;\nrq.p := 7;", {})).toEqual(
       {
-        errors: [],
-        warnings: [`3: ${integer}`],
+        errors: [`3: ${integer}`],
+        warnings: [],
       },
     );
     expect(

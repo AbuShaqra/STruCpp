@@ -19917,7 +19917,8 @@ export class TypeChecker {
         if (this.refuseRefToIntoPointer(stmt.target, stmt.value, scope)) {
           break;
         }
-        if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
+        if (this.refuseIntegerIntoPointer(stmt.target, stmt.value, scope))
+          break;
         if (this.refuseValueIntoPointerAlias(stmt.target, stmt.value, scope)) {
           break;
         }
@@ -22009,31 +22010,45 @@ export class TypeChecker {
         base === "PVOID"
       );
     };
-    const integerLike = (
+    const integerElement = (
       shape: ReferenceShape | undefined,
       expr: Expression,
-    ): boolean => {
-      if (shape !== undefined && shape.chain.length === 0) {
-        if (integerBase(shape.base)) return true;
-      }
+    ): "ok" | "refuse" | "none" => {
       if (
         isUntypedZero(expr) ||
         this.foldIntegerConstant(expr, scope, 0) === 0n
       ) {
-        return true;
+        return "ok";
       }
+      const shapeBase =
+        shape !== undefined &&
+        shape.chain.length === 0 &&
+        integerBase(shape.base)
+          ? canonicalElementaryName(this.aliasBase(shape.base)).toUpperCase()
+          : undefined;
+      if (expr.resolvedType === undefined) this.resolveExprType(expr, scope);
+      const difference = this.isAddressDifference(expr);
+      const integer = difference
+        ? undefined
+        : (this.storedIntegerBase(expr, scope) ?? shapeBase);
+      if (!difference && integer === undefined) return "none";
       if (
-        this.integerValueBase(expr, scope) !== undefined ||
-        this.isIntegerValue(expr, scope)
+        integer !== undefined &&
+        (addressFit(integer, []) === "wide" ||
+          XWORD_NAMES.includes(integer) ||
+          integer === "PVOID")
       ) {
-        return true;
+        return "ok";
       }
-      let type = expr.resolvedType;
-      if (type === undefined) type = this.resolveExprType(expr, scope);
-      if (type?.typeKind === "elementary") {
-        return integerBase((type as ElementaryType).name);
-      }
-      return false;
+      this.addError(
+        difference
+          ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
+          : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return "refuse";
     };
     const notRefMessage = (sourceText: string): boolean => {
       this.addError(
@@ -22069,9 +22084,11 @@ export class TypeChecker {
           });
     };
     if (inner.kind === "LiteralExpression") {
-      if (inner.literalType === "NULL" || inner.literalType === "INT") {
-        return false;
-      }
+      if (inner.literalType === "NULL") return false;
+      const integer = integerElement(undefined, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
+      if (inner.literalType === "INT") return false;
       return pointerMessage("a literal");
     }
     if (inner.kind === "RefExpression") {
@@ -22097,7 +22114,9 @@ export class TypeChecker {
       if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
         return notRefMessage(describeReferenceShape(shape));
       }
-      if (integerLike(shape, inner)) return false;
+      const integer = integerElement(shape, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage(
         shape !== undefined && shape.chain.length > 0
           ? describeReferenceShape(shape)
@@ -22113,13 +22132,17 @@ export class TypeChecker {
       if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
         return notRefMessage(describeReferenceShape(shape));
       }
-      if (integerLike(shape, inner)) return false;
+      const integer = integerElement(shape, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage(
         shape !== undefined ? describeReferenceShape(shape) : "a value",
       );
     }
     if (inner.kind === "UnaryExpression" || inner.kind === "BinaryExpression") {
-      if (integerLike(undefined, inner)) return false;
+      const integer = integerElement(undefined, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage("a value");
     }
     return false;
@@ -28525,7 +28548,9 @@ export class TypeChecker {
         }
         if ((type.referenceKind ?? "none") !== "none") return false;
         if (this.isPointerAlias(type)) return false;
-        const base = canonicalElementaryName(this.aliasBase(type.name));
+        const base = canonicalElementaryName(
+          this.subrangeBase(this.aliasBase(type.name)),
+        );
         return (
           INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
         );
@@ -28741,12 +28766,11 @@ export class TypeChecker {
 
   /**
    * `p := i + 4` or `p := ADR(a) - ADR(b)`: an integer narrower than an
-   * address, or a byte count, stored into a POINTER TO (or its alias). C++
-   * converts it, so a warning by default, an error under iec-3 and --strict.
-   * A 64-bit integer (`p := lw`) may hold an address and is accepted (true,
-   * with no narrowing warning to the target's type).
+   * address, or a byte count, stored into a POINTER TO (or its alias) is an
+   * error in every dialect. A 64-bit integer (`p := lw`) may hold an address
+   * and is accepted (true, with no narrowing warning to the target's type).
    */
-  private warnIntegerIntoPointer(
+  private refuseIntegerIntoPointer(
     target: Expression,
     value: Expression,
     scope: Scope,
@@ -28783,11 +28807,7 @@ export class TypeChecker {
     const message = difference
       ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
-    if (this.strict || this.inOutErrors) {
-      this.addError(message, span.startLine, span.startCol, span.file);
-    } else {
-      this.addWarning(message, span.startLine, span.startCol, span.file);
-    }
+    this.addError(message, span.startLine, span.startCol, span.file);
     return true;
   }
 
@@ -28858,7 +28878,7 @@ export class TypeChecker {
     const t = value.resolvedType;
     if (t?.typeKind !== "elementary") return undefined;
     const base = canonicalElementaryName(
-      this.aliasBase((t as ElementaryType).name),
+      this.subrangeBase(this.aliasBase((t as ElementaryType).name)),
     );
     return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
@@ -28894,7 +28914,7 @@ export class TypeChecker {
     const t = value.resolvedType;
     if (t?.typeKind !== "elementary") return undefined;
     const name = canonicalElementaryName(
-      this.aliasBase((t as ElementaryType).name),
+      this.subrangeBase(this.aliasBase((t as ElementaryType).name)),
     );
     return INTEGER_STORAGE[name] !== undefined || XWORD_NAMES.includes(name)
       ? name

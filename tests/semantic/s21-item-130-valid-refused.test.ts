@@ -770,7 +770,10 @@ arr := [5, 5];
 arr := [x, x];
 END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual([
+      "3: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      "4: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+    ]);
     expect(
       errorsOf(`PROGRAM Main
 VAR x : INT; r1 : REF_TO INT; arr : ARRAY[0..1] OF POINTER TO INT := [r1, r1]; END_VAR
@@ -791,7 +794,13 @@ arr := [x + 1, x + 1];
 arr := [INT_TO_DINT(x), INT_TO_DINT(x)];
 END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual(
+      Array.from(
+        { length: 6 },
+        (_, i) =>
+          `${i + 3}: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0`,
+      ),
+    );
     expect(
       errorsOf(`PROGRAM Main
 VAR x : INT(0..10); p : POINTER TO INT; arr : ARRAY[0..1] OF POINTER TO INT; END_VAR
@@ -799,7 +808,10 @@ p := x;
 arr := [x, x];
 END_PROGRAM
 `),
-    ).toEqual([]);
+    ).toEqual([
+      "3: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      "4: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+    ]);
     expect(
       errorsOf(`TYPE PA : POINTER TO ARRAY[0..1] OF INT; END_TYPE
 PROGRAM Main
