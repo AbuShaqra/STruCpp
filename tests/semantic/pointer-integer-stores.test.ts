@@ -242,6 +242,155 @@ END_PROGRAM
   });
 });
 
+describe("an integer or address difference on every POINTER TO store path", () => {
+  const integer =
+    "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+  const difference =
+    "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0";
+  const messages = (source: string, options: Options = {}): string[] =>
+    compile(source, { headerFileName: "generated.hpp", ...options }).errors.map(
+      (e) => e.message,
+    );
+
+  it("refuses them for ARRAY, STRUCT, FB and enum pointees", () => {
+    const source = `TYPE AR : ARRAY[0..1] OF INT; END_TYPE
+TYPE E : (A, B); END_TYPE
+TYPE ST : STRUCT par : POINTER TO AR; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR i : INT; d : DINT; d2 : DINT; p : POINTER TO AR; s : ST;
+  pe : POINTER TO E; pst : POINTER TO ST; pfb : POINTER TO FB; END_VAR
+p := i;
+p := 5;
+p := ADR(d) - ADR(d2);
+s.par := 5;
+pe := 5;
+pst := ADR(d) - ADR(d2);
+pfb := ADR(d) - ADR(d2);
+END_PROGRAM
+`;
+    const expected = [
+      integer,
+      integer,
+      difference,
+      integer,
+      integer,
+      difference,
+      difference,
+    ];
+    expect(messages(source)).toEqual(expected);
+    expect(messages(source, { strict: true })).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" }).filter(
+        (m) => m === integer || m === difference,
+      ),
+    ).toEqual(expected);
+  });
+
+  it("refuses an address difference passed to a POINTER TO input", () => {
+    const source = `TYPE PINT : POINTER TO INT; END_TYPE
+FUNCTION F : INT
+VAR_INPUT p : POINTER TO INT; END_VAR
+F := 1;
+END_FUNCTION
+FUNCTION FP : INT
+VAR_INPUT p : PINT; END_VAR
+FP := 1;
+END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_INPUT p : POINTER TO INT; END_VAR
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR d : DINT; d2 : DINT; n : INT; fb : FB; END_VAR
+n := F(ADR(d) - ADR(d2));
+n := FP(ADR(d) - ADR(d2));
+fb(p := ADR(d) - ADR(d2));
+END_PROGRAM
+`;
+    const input =
+      "An integer cannot be passed to the POINTER TO input 'p'; pass an address (ADR) or 0";
+    const expected = [input, input, input];
+    expect(messages(source)).toEqual(expected);
+    expect(messages(source, { strict: true })).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" }).filter((m) => m === input),
+    ).toEqual(expected);
+  });
+
+  it("refuses integer outputs captured into a POINTER TO target", () => {
+    const source = `TYPE PI : POINTER TO INT; END_TYPE
+TYPE S : STRUCT p : POINTER TO INT; END_STRUCT END_TYPE
+FUNCTION_BLOCK FB
+VAR_OUTPUT n : INT; END_VAR
+METHOD M : INT
+VAR_OUTPUT o : INT; END_VAR
+M := 1;
+END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION FO : INT
+VAR_OUTPUT o : INT; END_VAR
+FO := 1;
+END_FUNCTION
+PROGRAM Main
+VAR fb : FB; p : POINTER TO INT; pa : PI; s : S; n : INT; END_VAR
+fb(n => p);
+fb(n => pa);
+fb(n => s.p);
+n := FO(o => p);
+n := fb.M(o => p);
+END_PROGRAM
+`;
+    const expected = Array.from({ length: 5 }, () => integer);
+    expect(messages(source)).toEqual(expected);
+    expect(messages(source, { strict: true })).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" }).filter((m) => m === integer),
+    ).toEqual(expected);
+  });
+
+  it("refuses function results, conversions and address differences initialising an alias", () => {
+    const source = `TYPE PI : POINTER TO INT; END_TYPE
+FUNCTION F_DW : DWORD
+F_DW := 0;
+END_FUNCTION
+FUNCTION F : INT
+VAR a : PI := F_DW(); END_VAR
+F := 0;
+END_FUNCTION
+PROGRAM Main
+VAR i : INT; d : DINT; d2 : DINT;
+  a : PI := F_DW();
+  b : PI := INT_TO_DINT(i);
+  c : PI := ADR(d) - ADR(d2);
+  e : PI := ADR(d);
+  z : PI := 0;
+END_VAR
+END_PROGRAM
+`;
+    const init = (name: string): string =>
+      `An integer cannot initialise the POINTER TO '${name}'; use 0 or ADR(...), or assign it in the body`;
+    const expected = [init("a"), init("a"), init("b"), init("c")].sort();
+    expect(messages(source).sort()).toEqual(expected);
+    expect(messages(source, { strict: true }).sort()).toEqual(expected);
+    expect(
+      messages(source, { dialect: "iec-3" })
+        .filter((m) => m.startsWith("An integer cannot initialise"))
+        .sort(),
+    ).toEqual(expected);
+  });
+
+  it("reports one error for a STRUCT pointer default", () => {
+    expect(
+      messages(`TYPE S : STRUCT p : POINTER TO INT := 5; END_STRUCT END_TYPE
+PROGRAM Main END_PROGRAM
+`),
+    ).toEqual([
+      "POINTER TO initializers are not supported in a STRUCT; assign 'S.p' in the body instead",
+    ]);
+  });
+});
+
 describe("library references (pinned)", () => {
   const LIB = `TYPE LS : STRUCT i : INT; d : DINT; END_STRUCT END_TYPE
 FUNCTION F_R : INT

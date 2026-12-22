@@ -3270,6 +3270,7 @@ export class TypeChecker {
             decl.initialValue,
             context,
             fieldDecls.has(decl),
+            fieldDecls.has(decl),
           );
           // An LTIME initial value of a TIME: converted, a warning by default
           decl.initialValue = this.ltimeElementIntoTime(
@@ -3409,6 +3410,8 @@ export class TypeChecker {
     context?: string,
     /** `value` is an element of an array or structure initializer. */
     nested = false,
+    /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
+    fieldDefault = false,
   ): void {
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
@@ -3430,6 +3433,7 @@ export class TypeChecker {
       if (
         nested &&
         kind === "pointer_to" &&
+        !fieldDefault &&
         this.refusePointerElement(iecType, value, scope)
       ) {
         return;
@@ -3466,7 +3470,13 @@ export class TypeChecker {
             visit(e, above - 1);
             return;
           }
-          this.checkInitializerElements(element, e, context, true);
+          this.checkInitializerElements(
+            element,
+            e,
+            context,
+            true,
+            fieldDefault,
+          );
           list.elements[i] = this.ltimeElementIntoTime(element, e);
         });
       };
@@ -3475,7 +3485,13 @@ export class TypeChecker {
         // One default pads many lists: its own diagnostics once
         if (!this.checkedPadding.has(value.fillRest)) {
           this.checkedPadding.add(value.fillRest);
-          this.checkInitializerElements(element, value.fillRest, context, true);
+          this.checkInitializerElements(
+            element,
+            value.fillRest,
+            context,
+            true,
+            fieldDefault,
+          );
         }
         value.fillRest = this.ltimeElementIntoTime(element, value.fillRest);
       }
@@ -17231,14 +17247,22 @@ export class TypeChecker {
         if (this.isPointerAlias(decl.type)) {
           if (isUntypedZero(decl.initialValue)) {
             decl.initialValue.asNull = true;
-          } else if (this.isIntegerValue(decl.initialValue, scope)) {
-            this.addError(
-              `An integer cannot initialise the POINTER TO '${(decl.names[0] ?? "").toUpperCase()}'; use 0 or ADR(...), or assign it in the body`,
-              decl.initialValue.sourceSpan.startLine,
-              decl.initialValue.sourceSpan.startCol,
-              decl.initialValue.sourceSpan.file,
-            );
-            continue;
+          } else {
+            if (decl.initialValue.resolvedType === undefined) {
+              this.resolveExprType(decl.initialValue, scope);
+            }
+            if (
+              this.isAddressDifference(decl.initialValue) ||
+              this.storedIntegerBase(decl.initialValue, scope) !== undefined
+            ) {
+              this.addError(
+                `An integer cannot initialise the POINTER TO '${(decl.names[0] ?? "").toUpperCase()}'; use 0 or ADR(...), or assign it in the body`,
+                decl.initialValue.sourceSpan.startLine,
+                decl.initialValue.sourceSpan.startCol,
+                decl.initialValue.sourceSpan.file,
+              );
+              continue;
+            }
           }
         }
         // An address stored in an integer, also in an array literal or
@@ -27007,6 +27031,7 @@ export class TypeChecker {
       this.elementaryAliasName((paramType as ElementaryType).name) === "LTIME";
     if (ltimeIntoTime) this.ltimeCaptures.add(output);
     this.syntheticOutputs.add(output);
+    if (this.refuseIntegerCaptureIntoPointer(value, paramType, scope)) return;
     this.validateAssignment(boundType, paramType, value, output);
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
@@ -28347,8 +28372,9 @@ export class TypeChecker {
       }
       if (
         isUntypedZero(arg.value) ||
-        // A function result, conversion or dereference of an integer too
-        (!this.isIntegerValue(arg.value, scope) &&
+        // A function result, conversion, dereference or difference of addresses too
+        (!this.isAddressDifference(arg.value) &&
+          !this.isIntegerValue(arg.value, scope) &&
           this.integerValueBase(arg.value, scope) === undefined)
       ) {
         return;
@@ -28418,6 +28444,7 @@ export class TypeChecker {
       if (
         others.some(
           (o) =>
+            this.isAddressDifference(o) ||
             this.isIntegerValue(o, scope) ||
             this.integerValueBase(o, scope) !== undefined,
         )
@@ -28781,16 +28808,6 @@ export class TypeChecker {
     if (isUntypedZero(value)) return false;
     // One diagnostic for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
-    // A STRUCT or FB target refuses an integer through the assignment check.
-    if (
-      !alias &&
-      (shape?.chain.length !== 1 ||
-        ELEMENTARY_TYPES[
-          canonicalElementaryName(this.aliasBase(shape.base))
-        ] === undefined)
-    ) {
-      return false;
-    }
     const difference = this.isAddressDifference(value);
     const integer = difference
       ? undefined
@@ -28808,6 +28825,38 @@ export class TypeChecker {
       ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
     this.addError(message, span.startLine, span.startCol, span.file);
+    return true;
+  }
+
+  /**
+   * An integer output captured with `=>` into a POINTER TO target is not an
+   * address. A 64-bit integer output is accepted. True when refused.
+   */
+  private refuseIntegerCaptureIntoPointer(
+    target: Expression,
+    sourceType: IECType | undefined,
+    scope: Scope,
+  ): boolean {
+    if (sourceType?.typeKind !== "elementary") return false;
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((sourceType as ElementaryType).name)),
+    );
+    if (
+      (INTEGER_STORAGE[base] === undefined && !XWORD_NAMES.includes(base)) ||
+      addressFit(base, []) === "wide" ||
+      XWORD_NAMES.includes(base)
+    ) {
+      return false;
+    }
+    const alias = this.isPointerAliasTarget(target, scope);
+    const shape = this.declaredReferenceShape(target, scope);
+    if (shape?.chain[0] !== "pointer_to" && !alias) return false;
+    this.addError(
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      target.sourceSpan.startLine,
+      target.sourceSpan.startCol,
+      target.sourceSpan.file,
+    );
     return true;
   }
 
@@ -31250,6 +31299,8 @@ export class TypeChecker {
       };
       if (convertsLtime) this.ltimeCaptures.add(output);
       this.syntheticOutputs.add(output);
+      if (this.refuseIntegerCaptureIntoPointer(arg.value, outType, scope))
+        continue;
       this.validateAssignment(boundType, outType, arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),
