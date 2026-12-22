@@ -355,7 +355,7 @@ describe("REFERENCE TO ARRAY forms that are not supported", () => {
   const messages = (source: string): string[] =>
     compile(source).errors.map((e) => `${e.line}: ${e.message}`);
   const misplaced = (where: string): string =>
-    `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE in ${where}`;
+    `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE in ${where}`;
 
   it("refuses one as a result, an array element and REFERENCE TO elements (a TYPE of it is an alias of the inline form)", () => {
     expect(

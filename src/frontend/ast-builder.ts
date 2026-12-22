@@ -948,6 +948,11 @@ export class ASTBuilder {
           isReference: false,
           referenceKind: "none",
         };
+    // A PROPERTY may return REFERENCE TO ARRAY (its getter returns the reference
+    // wrapper); only REF_TO ARRAY stays misplaced in this position.
+    if (type.referenceKind === "reference_to") {
+      delete type.misplacedReferenceArray;
+    }
 
     // GET block
     let getter: Statement[] | undefined;

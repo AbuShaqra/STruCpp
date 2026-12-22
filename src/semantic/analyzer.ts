@@ -7736,22 +7736,73 @@ export class SemanticAnalyzer {
   }
 
   /**
-   * `REFERENCE TO ARRAY[..] OF T` is a variable, an input or a STRUCT member:
-   * not a result, an array element or a TYPE, not `ARRAY[*]`, and not of
-   * REFERENCE TO elements.
+   * `REFERENCE TO ARRAY[..] OF T` is a variable, an input, a STRUCT member or a
+   * PROPERTY: not a FUNCTION or METHOD result, an array element or a TYPE, not
+   * `ARRAY[*]`, and not of REFERENCE TO elements. `REF_TO ARRAY` is refused as
+   * a PROPERTY too, through an alias.
    */
   private refuseReferenceArrayForms(
     typeRef: TypeReference,
     context: string,
   ): void {
     const where = context ? " in " + context : "";
+    const definitionOf = (name: string) =>
+      this.symbolTables.lookupType(name.toUpperCase())?.declaration?.definition;
+    const vlaAlias = (name: string): boolean => {
+      let current = name.toUpperCase();
+      const seen = new Set<string>();
+      for (let depth = 0; depth < 32 && !seen.has(current); depth++) {
+        seen.add(current);
+        if (current.startsWith("__VLA_")) return true;
+        const def = definitionOf(current);
+        if (def === undefined) return false;
+        if (def.kind === "ArrayDefinition") {
+          return def.dimensions.some((d) => d.isVariableLength);
+        }
+        if (
+          def.kind !== "TypeReference" ||
+          (def.referenceKind ?? "none") !== "none" ||
+          def.referenceChain !== undefined
+        ) {
+          return false;
+        }
+        current = def.name.toUpperCase();
+      }
+      return false;
+    };
+    const refToArrayAlias = (name: string): boolean => {
+      let current = name.toUpperCase();
+      const seen = new Set<string>();
+      for (let depth = 0; depth < 32 && !seen.has(current); depth++) {
+        seen.add(current);
+        const def = definitionOf(current);
+        if (def?.kind !== "TypeReference") return false;
+        if (
+          def.misplacedRefToArray === true ||
+          (def.referenceKind === "ref_to" && def.arrayDimensions !== undefined)
+        ) {
+          return true;
+        }
+        if (
+          (def.referenceKind ?? "none") !== "none" ||
+          def.referenceChain !== undefined
+        ) {
+          return false;
+        }
+        current = def.name.toUpperCase();
+      }
+      return false;
+    };
     let message: string | undefined;
     if (typeRef.misplacedReferenceArray === true) {
-      message = `REFERENCE TO ARRAY can only be declared as a variable, an input or a STRUCT member, not as a result, an array element or a TYPE${where}`;
+      message = `REFERENCE TO ARRAY can only be declared as a variable, an input, a STRUCT member or a PROPERTY, not as a FUNCTION or METHOD result, an array element or a TYPE${where}`;
     } else if (typeRef.misplacedRefToArray === true) {
       message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     } else if (typeRef.referenceKind === "reference_to") {
-      if (typeRef.name.toUpperCase().startsWith("__VLA_")) {
+      if (
+        typeRef.name.toUpperCase().startsWith("__VLA_") ||
+        (typeRef.arrayDimensions === undefined && vlaAlias(typeRef.name))
+      ) {
         message = `REFERENCE TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
       } else if (
         typeRef.arrayDimensions !== undefined &&
@@ -7764,6 +7815,14 @@ export class SemanticAnalyzer {
       typeRef.name.toUpperCase().startsWith("__VLA_")
     ) {
       message = `REF_TO ARRAY[*] is not supported${where}; declare a VAR_IN_OUT ARRAY[*] instead`;
+    } else if (
+      (typeRef.referenceKind ?? "none") === "none" &&
+      typeRef.arrayDimensions === undefined &&
+      typeRef.referenceChain === undefined &&
+      context.startsWith("PROPERTY") &&
+      refToArrayAlias(typeRef.name)
+    ) {
+      message = `REF_TO ARRAY can only be declared as a variable, an input, a STRUCT member or a TYPE, not as a result or an array element${where}`;
     }
     if (message === undefined) return;
     this.addError(
