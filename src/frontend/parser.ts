@@ -11,6 +11,7 @@ import {
   CstParser,
   CstNode,
   EOF,
+  MismatchedTokenException,
   type IToken,
   type TokenType,
 } from "chevrotain";
@@ -486,6 +487,22 @@ export class STParser extends CstParser {
     // TwinCAT accepts a trailing semicolon after the property header.
     this.OPTION3(() => {
       this.CONSUME(tokens.Semicolon);
+      // `PROPERTY P : INT;;`: one clear error instead of a cascade.
+      this.OPTION4(() => {
+        const previous = this.LA(0);
+        const extra = this.LA(1);
+        this.CONSUME2(tokens.Semicolon);
+        this.ACTION(() => {
+          this.recordExtraDeclarationSemicolon(
+            extra,
+            previous,
+            "property header",
+          );
+        });
+        this.MANY2(() => {
+          this.CONSUME3(tokens.Semicolon);
+        });
+      });
     });
     // GET and/or SET blocks; GET and SET are identifiers, accessors only here
     this.MANY({
@@ -569,6 +586,22 @@ export class STParser extends CstParser {
   public internalVisibility = this.RULE("internalVisibility", () => {
     this.CONSUME(tokens.Identifier);
   });
+
+  /** Record one parse error at the first extra `;` after a declaration or header. */
+  private recordExtraDeclarationSemicolon(
+    extra: IToken,
+    previous: IToken,
+    what: string,
+  ): void {
+    this.errors = [
+      ...this.errors,
+      new MismatchedTokenException(
+        `Unexpected extra ';' after a ${what}; remove the duplicate ';'`,
+        extra,
+        previous,
+      ),
+    ];
+  }
 
   // ==========================================================================
   // Variable declarations
@@ -726,6 +759,18 @@ export class STParser extends CstParser {
       this.SUBRULE(this.initializerExpression);
     });
     this.CONSUME(tokens.Semicolon);
+    // `VAR x : INT;;`: one clear error at the extra `;` instead of cascading.
+    this.OPTION9(() => {
+      const previous = this.LA(0);
+      const extra = this.LA(1);
+      this.CONSUME2(tokens.Semicolon);
+      this.ACTION(() => {
+        this.recordExtraDeclarationSemicolon(extra, previous, "declaration");
+      });
+      this.MANY(() => {
+        this.CONSUME3(tokens.Semicolon);
+      });
+    });
   });
 
   /**
