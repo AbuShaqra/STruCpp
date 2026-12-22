@@ -71,10 +71,15 @@ describe("S20 item 84: address arithmetic as an integer, stored", () => {
     }
   });
 
-  it("stores a narrower result into a POINTER TO as di + n", () => {
-    expect(diagnostics("p2 := TO_UDINT(p) + 2;").warnings).toContain(
-      "1: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
-    );
+  it("refuses a narrower result into a POINTER TO as di + n", () => {
+    expect(diagnostics("p2 := TO_UDINT(p) + 2;")).toEqual({
+      errors: [
+        "1: An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      ],
+      warnings: [
+        "1: TO_UDINT of an address keeps only part of it: UDINT cannot hold a 64-bit address; convert to __XWORD, LWORD or ULINT to keep it",
+      ],
+    });
   });
 
   it("stores TO_LWORD(r) +- n into a REF_TO as lw + n", () => {

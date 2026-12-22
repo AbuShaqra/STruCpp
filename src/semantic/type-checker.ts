@@ -3265,11 +3265,23 @@ export class TypeChecker {
         if (seen.has(decl)) return;
         seen.add(decl);
         if (decl.initialValue) {
+          const isField = fieldDecls.has(decl);
+          const fieldKind = isField
+            ? this.structReferenceFieldKind(decl)
+            : "none";
+          const fieldDefaultRefused =
+            isField &&
+            fieldKind !== "none" &&
+            !(
+              fieldKind !== "reference_to" &&
+              isNullInitializer(decl.initialValue)
+            );
           this.checkInitializerElements(
             decl.type,
             decl.initialValue,
             context,
-            fieldDecls.has(decl),
+            isField,
+            fieldDefaultRefused,
           );
           // An LTIME initial value of a TIME: converted, a warning by default
           decl.initialValue = this.ltimeElementIntoTime(
@@ -3409,6 +3421,8 @@ export class TypeChecker {
     context?: string,
     /** `value` is an element of an array or structure initializer. */
     nested = false,
+    /** `value` is a STRUCT field's own default, already refused if a pointer or reference. */
+    fieldDefault = false,
   ): void {
     if (type !== undefined) {
       const scope = this.initializerScope ?? this.symbolTables.globalScope;
@@ -3430,6 +3444,7 @@ export class TypeChecker {
       if (
         nested &&
         kind === "pointer_to" &&
+        !fieldDefault &&
         this.refusePointerElement(iecType, value, scope)
       ) {
         return;
@@ -3466,7 +3481,13 @@ export class TypeChecker {
             visit(e, above - 1);
             return;
           }
-          this.checkInitializerElements(element, e, context, true);
+          this.checkInitializerElements(
+            element,
+            e,
+            context,
+            true,
+            fieldDefault,
+          );
           list.elements[i] = this.ltimeElementIntoTime(element, e);
         });
       };
@@ -3475,7 +3496,13 @@ export class TypeChecker {
         // One default pads many lists: its own diagnostics once
         if (!this.checkedPadding.has(value.fillRest)) {
           this.checkedPadding.add(value.fillRest);
-          this.checkInitializerElements(element, value.fillRest, context, true);
+          this.checkInitializerElements(
+            element,
+            value.fillRest,
+            context,
+            true,
+            fieldDefault,
+          );
         }
         value.fillRest = this.ltimeElementIntoTime(element, value.fillRest);
       }
@@ -17008,6 +17035,44 @@ export class TypeChecker {
     }
   }
 
+  /** The reference level of a STRUCT field's type or array element; "none" otherwise. */
+  private structReferenceFieldKind(field: VarDeclaration): ReferenceKind {
+    const arrayElement: AccessType | undefined =
+      field.type.arrayDimensions !== undefined &&
+      field.type.elementTypeName !== undefined
+        ? {
+            name: field.type.elementTypeName,
+            referenceKind: field.type.elementReferenceChain?.[0] ?? "none",
+            ...((field.type.elementReferenceChain?.length ?? 0) > 1
+              ? {
+                  referenceChain: [...(field.type.elementReferenceChain ?? [])],
+                }
+              : {}),
+          }
+        : this.accessLookup.arrayElement(field.type.name);
+    let arrayElementKind: ReferenceKind | undefined =
+      arrayElement?.referenceKind;
+    if (
+      arrayElement !== undefined &&
+      (arrayElementKind === undefined || arrayElementKind === "none")
+    ) {
+      const elementShape = this.referenceShapeOfType(arrayElement);
+      if (elementShape !== undefined) {
+        const expanded =
+          elementShape.chain.length === 0
+            ? this.aliasExpandedShape(elementShape)
+            : elementShape;
+        arrayElementKind = expanded.chain[0];
+      }
+    }
+    const baseKind = field.type.referenceChain?.[0] ?? field.type.referenceKind;
+    return (
+      (baseKind === undefined || baseKind === "none"
+        ? arrayElementKind
+        : baseKind) ?? "none"
+    );
+  }
+
   /**
    * A POINTER TO, REF_TO or REFERENCE TO field of a STRUCT takes no address
    * or reference as its default: the type is created before any variable, and a copy of the
@@ -17027,42 +17092,7 @@ export class TypeChecker {
         ) {
           continue;
         }
-        const arrayElement: AccessType | undefined =
-          field.type.arrayDimensions !== undefined &&
-          field.type.elementTypeName !== undefined
-            ? {
-                name: field.type.elementTypeName,
-                referenceKind: field.type.elementReferenceChain?.[0] ?? "none",
-                ...((field.type.elementReferenceChain?.length ?? 0) > 1
-                  ? {
-                      referenceChain: [
-                        ...(field.type.elementReferenceChain ?? []),
-                      ],
-                    }
-                  : {}),
-              }
-            : this.accessLookup.arrayElement(field.type.name);
-        let arrayElementKind: ReferenceKind | undefined =
-          arrayElement?.referenceKind;
-        if (
-          arrayElement !== undefined &&
-          (arrayElementKind === undefined || arrayElementKind === "none")
-        ) {
-          const elementShape = this.referenceShapeOfType(arrayElement);
-          if (elementShape !== undefined) {
-            const expanded =
-              elementShape.chain.length === 0
-                ? this.aliasExpandedShape(elementShape)
-                : elementShape;
-            arrayElementKind = expanded.chain[0];
-          }
-        }
-        const baseKind =
-          field.type.referenceChain?.[0] ?? field.type.referenceKind;
-        const kind =
-          (baseKind === undefined || baseKind === "none"
-            ? arrayElementKind
-            : baseKind) ?? "none";
+        const kind = this.structReferenceFieldKind(field);
         const spelled = {
           pointer_to: "POINTER TO",
           ref_to: "REF_TO",
@@ -17231,14 +17261,22 @@ export class TypeChecker {
         if (this.isPointerAlias(decl.type)) {
           if (isUntypedZero(decl.initialValue)) {
             decl.initialValue.asNull = true;
-          } else if (this.isIntegerValue(decl.initialValue, scope)) {
-            this.addError(
-              `An integer cannot initialise the POINTER TO '${(decl.names[0] ?? "").toUpperCase()}'; use 0 or ADR(...), or assign it in the body`,
-              decl.initialValue.sourceSpan.startLine,
-              decl.initialValue.sourceSpan.startCol,
-              decl.initialValue.sourceSpan.file,
-            );
-            continue;
+          } else {
+            if (decl.initialValue.resolvedType === undefined) {
+              this.resolveExprType(decl.initialValue, scope);
+            }
+            if (
+              this.isAddressDifference(decl.initialValue) ||
+              this.storedIntegerBase(decl.initialValue, scope) !== undefined
+            ) {
+              this.addError(
+                `An integer cannot initialise the POINTER TO '${(decl.names[0] ?? "").toUpperCase()}'; use 0 or ADR(...), or assign it in the body`,
+                decl.initialValue.sourceSpan.startLine,
+                decl.initialValue.sourceSpan.startCol,
+                decl.initialValue.sourceSpan.file,
+              );
+              continue;
+            }
           }
         }
         // An address stored in an integer, also in an array literal or
@@ -19917,7 +19955,8 @@ export class TypeChecker {
         if (this.refuseRefToIntoPointer(stmt.target, stmt.value, scope)) {
           break;
         }
-        if (this.warnIntegerIntoPointer(stmt.target, stmt.value, scope)) break;
+        if (this.refuseIntegerIntoPointer(stmt.target, stmt.value, scope))
+          break;
         if (this.refuseValueIntoPointerAlias(stmt.target, stmt.value, scope)) {
           break;
         }
@@ -22009,31 +22048,45 @@ export class TypeChecker {
         base === "PVOID"
       );
     };
-    const integerLike = (
+    const integerElement = (
       shape: ReferenceShape | undefined,
       expr: Expression,
-    ): boolean => {
-      if (shape !== undefined && shape.chain.length === 0) {
-        if (integerBase(shape.base)) return true;
-      }
+    ): "ok" | "refuse" | "none" => {
       if (
         isUntypedZero(expr) ||
         this.foldIntegerConstant(expr, scope, 0) === 0n
       ) {
-        return true;
+        return "ok";
       }
+      const shapeBase =
+        shape !== undefined &&
+        shape.chain.length === 0 &&
+        integerBase(shape.base)
+          ? canonicalElementaryName(this.aliasBase(shape.base)).toUpperCase()
+          : undefined;
+      if (expr.resolvedType === undefined) this.resolveExprType(expr, scope);
+      const difference = this.isAddressDifference(expr);
+      const integer = difference
+        ? undefined
+        : (this.storedIntegerBase(expr, scope) ?? shapeBase);
+      if (!difference && integer === undefined) return "none";
       if (
-        this.integerValueBase(expr, scope) !== undefined ||
-        this.isIntegerValue(expr, scope)
+        integer !== undefined &&
+        (addressFit(integer, []) === "wide" ||
+          XWORD_NAMES.includes(integer) ||
+          integer === "PVOID")
       ) {
-        return true;
+        return "ok";
       }
-      let type = expr.resolvedType;
-      if (type === undefined) type = this.resolveExprType(expr, scope);
-      if (type?.typeKind === "elementary") {
-        return integerBase((type as ElementaryType).name);
-      }
-      return false;
+      this.addError(
+        difference
+          ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
+          : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return "refuse";
     };
     const notRefMessage = (sourceText: string): boolean => {
       this.addError(
@@ -22069,9 +22122,11 @@ export class TypeChecker {
           });
     };
     if (inner.kind === "LiteralExpression") {
-      if (inner.literalType === "NULL" || inner.literalType === "INT") {
-        return false;
-      }
+      if (inner.literalType === "NULL") return false;
+      const integer = integerElement(undefined, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
+      if (inner.literalType === "INT") return false;
       return pointerMessage("a literal");
     }
     if (inner.kind === "RefExpression") {
@@ -22097,7 +22152,9 @@ export class TypeChecker {
       if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
         return notRefMessage(describeReferenceShape(shape));
       }
-      if (integerLike(shape, inner)) return false;
+      const integer = integerElement(shape, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage(
         shape !== undefined && shape.chain.length > 0
           ? describeReferenceShape(shape)
@@ -22113,13 +22170,17 @@ export class TypeChecker {
       if (shape?.chain[0] === "ref_to" || shape?.chain[0] === "reference_to") {
         return notRefMessage(describeReferenceShape(shape));
       }
-      if (integerLike(shape, inner)) return false;
+      const integer = integerElement(shape, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage(
         shape !== undefined ? describeReferenceShape(shape) : "a value",
       );
     }
     if (inner.kind === "UnaryExpression" || inner.kind === "BinaryExpression") {
-      if (integerLike(undefined, inner)) return false;
+      const integer = integerElement(undefined, inner);
+      if (integer === "ok") return false;
+      if (integer === "refuse") return true;
       return pointerMessage("a value");
     }
     return false;
@@ -26984,6 +27045,16 @@ export class TypeChecker {
       this.elementaryAliasName((paramType as ElementaryType).name) === "LTIME";
     if (ltimeIntoTime) this.ltimeCaptures.add(output);
     this.syntheticOutputs.add(output);
+    const pointerCapture = this.checkIntegerCaptureIntoPointer(
+      value,
+      paramType,
+      scope,
+    );
+    if (pointerCapture === "refused") return;
+    if (pointerCapture === "wide") {
+      arg.inOutCopy = true;
+      return;
+    }
     this.validateAssignment(boundType, paramType, value, output);
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
@@ -28276,11 +28347,7 @@ export class TypeChecker {
             ? inputs[i]
             : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input || input.inOut) return;
-      const inputShape = this.referenceShapeOfType(input.type);
-      const expanded =
-        inputShape !== undefined && inputShape.chain.length === 0
-          ? this.aliasExpandedShape(inputShape)
-          : inputShape;
+      const expanded = this.pointerShapeOfType(input.type);
       const level = expanded?.chain[0];
       if (
         level !== "pointer_to" &&
@@ -28324,8 +28391,9 @@ export class TypeChecker {
       }
       if (
         isUntypedZero(arg.value) ||
-        // A function result, conversion or dereference of an integer too
-        (!this.isIntegerValue(arg.value, scope) &&
+        // A function result, conversion, dereference or difference of addresses too
+        (!this.isAddressDifference(arg.value) &&
+          !this.isIntegerValue(arg.value, scope) &&
           this.integerValueBase(arg.value, scope) === undefined)
       ) {
         return;
@@ -28395,6 +28463,7 @@ export class TypeChecker {
       if (
         others.some(
           (o) =>
+            this.isAddressDifference(o) ||
             this.isIntegerValue(o, scope) ||
             this.integerValueBase(o, scope) !== undefined,
         )
@@ -28525,7 +28594,9 @@ export class TypeChecker {
         }
         if ((type.referenceKind ?? "none") !== "none") return false;
         if (this.isPointerAlias(type)) return false;
-        const base = canonicalElementaryName(this.aliasBase(type.name));
+        const base = canonicalElementaryName(
+          this.subrangeBase(this.aliasBase(type.name)),
+        );
         return (
           INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
         );
@@ -28741,32 +28812,21 @@ export class TypeChecker {
 
   /**
    * `p := i + 4` or `p := ADR(a) - ADR(b)`: an integer narrower than an
-   * address, or a byte count, stored into a POINTER TO (or its alias). C++
-   * converts it, so a warning by default, an error under iec-3 and --strict.
-   * A 64-bit integer (`p := lw`) may hold an address and is accepted (true,
-   * with no narrowing warning to the target's type).
+   * address, or a byte count, stored into a POINTER TO (or its alias) is an
+   * error in every dialect. A 64-bit integer (`p := lw`) may hold an address
+   * and is accepted (true, with no narrowing warning to the target's type).
    */
-  private warnIntegerIntoPointer(
+  private refuseIntegerIntoPointer(
     target: Expression,
     value: Expression,
     scope: Scope,
   ): boolean {
     const alias = this.isPointerAliasTarget(target, scope);
-    const shape = this.declaredReferenceShape(target, scope);
+    const shape = this.pointerTargetShape(target, scope);
     if (shape?.chain[0] !== "pointer_to" && !alias) return false;
     if (isUntypedZero(value)) return false;
     // One diagnostic for a selection already refused
     if (this.refusedSelections.has(unparenthesized(value))) return true;
-    // A STRUCT or FB target refuses an integer through the assignment check.
-    if (
-      !alias &&
-      (shape?.chain.length !== 1 ||
-        ELEMENTARY_TYPES[
-          canonicalElementaryName(this.aliasBase(shape.base))
-        ] === undefined)
-    ) {
-      return false;
-    }
     const difference = this.isAddressDifference(value);
     const integer = difference
       ? undefined
@@ -28783,12 +28843,48 @@ export class TypeChecker {
     const message = difference
       ? "A difference of two addresses is a byte count, not an address; a POINTER TO takes ADR(...), another pointer or 0"
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
-    if (this.strict || this.inOutErrors) {
-      this.addError(message, span.startLine, span.startCol, span.file);
-    } else {
-      this.addWarning(message, span.startLine, span.startCol, span.file);
-    }
+    this.addError(message, span.startLine, span.startCol, span.file);
     return true;
+  }
+
+  /**
+   * An integer (or address difference type) output captured with `=>` into a
+   * POINTER TO target: a narrow one is refused, a 64-bit one is accepted and
+   * skips the scalar assignment check.
+   */
+  private checkIntegerCaptureIntoPointer(
+    target: Expression,
+    sourceType: IECType | undefined,
+    scope: Scope,
+  ): "wide" | "refused" | "none" {
+    if (sourceType?.typeKind !== "elementary") return "none";
+    const alias = this.isPointerAliasTarget(target, scope);
+    const shape = this.pointerTargetShape(target, scope);
+    if (shape?.chain[0] !== "pointer_to" && !alias) return "none";
+    const base = canonicalElementaryName(
+      this.subrangeBase(this.aliasBase((sourceType as ElementaryType).name)),
+    );
+    if (
+      INTEGER_STORAGE[base] === undefined &&
+      !XWORD_NAMES.includes(base) &&
+      base !== "PVOID"
+    ) {
+      return "none";
+    }
+    if (
+      addressFit(base, []) === "wide" ||
+      XWORD_NAMES.includes(base) ||
+      base === "PVOID"
+    ) {
+      return "wide";
+    }
+    this.addError(
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
+      target.sourceSpan.startLine,
+      target.sourceSpan.startCol,
+      target.sourceSpan.file,
+    );
+    return "refused";
   }
 
   /**
@@ -28858,7 +28954,7 @@ export class TypeChecker {
     const t = value.resolvedType;
     if (t?.typeKind !== "elementary") return undefined;
     const base = canonicalElementaryName(
-      this.aliasBase((t as ElementaryType).name),
+      this.subrangeBase(this.aliasBase((t as ElementaryType).name)),
     );
     return INTEGER_STORAGE[base] !== undefined || XWORD_NAMES.includes(base)
       ? base
@@ -28894,7 +28990,7 @@ export class TypeChecker {
     const t = value.resolvedType;
     if (t?.typeKind !== "elementary") return undefined;
     const name = canonicalElementaryName(
-      this.aliasBase((t as ElementaryType).name),
+      this.subrangeBase(this.aliasBase((t as ElementaryType).name)),
     );
     return INTEGER_STORAGE[name] !== undefined || XWORD_NAMES.includes(name)
       ? name
@@ -30017,6 +30113,37 @@ export class TypeChecker {
       base: display,
       arrayKey: this.arrayStorageIdentityFromType(type) ?? display,
     };
+  }
+
+  /** A POINTER TO shape, inline `POINTER TO ARRAY[...]` and TYPE aliases included. */
+  private pointerShapeOfType(type: AccessType): ReferenceShape | undefined {
+    if (type.referenceKind === "pointer_to") {
+      return (
+        this.referenceArrayShape(type) ?? referenceShapeOf(type) ?? undefined
+      );
+    }
+    const shape = this.referenceShapeOfType(type);
+    if (shape === undefined) return undefined;
+    return shape.chain.length === 0 ? this.aliasExpandedShape(shape) : shape;
+  }
+
+  /** A store target's POINTER TO shape, inline pointer arrays and aliases included. */
+  private pointerTargetShape(
+    target: Expression,
+    scope: Scope,
+  ): ReferenceShape | undefined {
+    const shape = this.declaredReferenceShape(target, scope);
+    if (shape?.chain[0] === "pointer_to") return shape;
+    if (shape !== undefined && shape.chain.length === 0) {
+      const expanded = this.aliasExpandedShape(shape);
+      if (expanded.chain[0] === "pointer_to") return expanded;
+    }
+    const declared = this.storeTargetDeclaredType(target, scope);
+    if (declared !== undefined) {
+      const fromType = this.pointerShapeOfType(declared);
+      if (fromType?.chain[0] === "pointer_to") return fromType;
+    }
+    return shape;
   }
 
   /**
@@ -31230,6 +31357,12 @@ export class TypeChecker {
       };
       if (convertsLtime) this.ltimeCaptures.add(output);
       this.syntheticOutputs.add(output);
+      const pointerCapture = this.checkIntegerCaptureIntoPointer(
+        arg.value,
+        outType,
+        scope,
+      );
+      if (pointerCapture !== "none") continue;
       this.validateAssignment(boundType, outType, arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),

@@ -107,6 +107,79 @@ describe.skipIf(!hasGpp)("pointer and argument stores — g++ e2e", () => {
     expect(stdout).toBe("1 1 1 7 65535 0 1 1 7");
   });
 
+  it("refuses assigning an integer to a POINTER TO in every dialect", () => {
+    const source = `TYPE PI : POINTER TO INT; END_TYPE
+PROGRAM Main
+VAR i : INT; p : POINTER TO INT; pa : PI; END_VAR
+p := i + 4;
+pa := i;
+END_PROGRAM
+`;
+    const message =
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+    for (const options of [{}, { strict: true }]) {
+      expect(
+        compile(source, {
+          headerFileName: "generated.hpp",
+          ...options,
+        }).errors.map((e) => `${e.line}: ${e.message}`),
+      ).toEqual([`4: ${message}`, `5: ${message}`]);
+    }
+    expect(
+      compile(source, { headerFileName: "generated.hpp", dialect: "iec-3" })
+        .errors.filter((e) => e.message === message)
+        .map((e) => e.line),
+    ).toEqual([4, 5]);
+  });
+
+  it("captures 64-bit integer outputs into POINTER TO targets", () => {
+    const result = compile(
+      `TYPE PI : POINTER TO INT; END_TYPE
+TYPE PAR : POINTER TO ARRAY[0..1] OF INT; END_TYPE
+FUNCTION F : INT
+VAR_OUTPUT o : LWORD; END_VAR
+o := 0;
+F := 1;
+END_FUNCTION
+FUNCTION_BLOCK FB
+METHOD M : INT
+VAR_OUTPUT o : ULINT; END_VAR
+o := 0;
+M := 2;
+END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main
+VAR fb : FB; p : POINTER TO INT; pa : PI; par : PAR;
+  pin : POINTER TO ARRAY[0..1] OF INT; n : INT; END_VAR
+n := F(o => p);
+n := F(o => par);
+n := F(o => pin);
+n := fb.M(o => pa);
+END_PROGRAM
+`,
+      { strict: true, headerFileName: "generated.hpp" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+    const stdout = compileAndRunStandalone({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "ptrint_wide_capture",
+      mainCode: `
+#include <iostream>
+int main() {
+    static strucpp::Program_MAIN p;
+    p.run();
+    std::cout << p.N.get() << std::endl;
+    return 0;
+}
+`,
+    });
+    expect(stdout).toBe("2");
+  });
+
   it("moves a POINTER TO BYTE under --strict", () => {
     const result = compile(
       `PROGRAM Main

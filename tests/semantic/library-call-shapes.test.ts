@@ -526,19 +526,30 @@ END_FUNCTION_BLOCK
     }
   });
 
-  it("lowers only the literal 0 into a POINTER TO alias to NULL; another integer assigned is kept as before", () => {
-    const r = compile(
-      `${LIB2}\nFUNCTION FA : INT\nVAR_INPUT p : PINT; END_VAR\nFA := 1;\nEND_FUNCTION\n${prog(
+  it("lowers only the literal 0 into a POINTER TO alias to NULL; another integer assigned is refused", () => {
+    const lib = `${LIB2}\nFUNCTION FA : INT\nVAR_INPUT p : PINT; END_VAR\nFA := 1;\nEND_FUNCTION\n`;
+    const zero = compile(
+      `${lib}${prog(
         "p : PINT; q : POINTER TO INT;",
-        "p := 0; q := 0; n := FA(0) + FA(p := 0); p := 5; q := 5;",
+        "p := 0; q := 0; n := FA(0) + FA(p := 0);",
       )}`,
     );
-    expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("P = IEC_NULL;");
-    expect(r.cppCode).toContain("Q = IEC_NULL;");
-    expect(r.cppCode).toContain("FA(IEC_NULL)");
-    expect(r.cppCode).toContain("P = 5;");
-    expect(r.cppCode).toContain("Q = 5;");
+    expect(zero.errors).toEqual([]);
+    expect(zero.cppCode).toContain("P = IEC_NULL;");
+    expect(zero.cppCode).toContain("Q = IEC_NULL;");
+    expect(zero.cppCode).toContain("FA(IEC_NULL)");
+    const integer =
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
+    for (const options of [{}, { strict: true }]) {
+      const r = compile(
+        `${lib}${prog("p : PINT; q : POINTER TO INT;", "p := 5; q := 5;")}`,
+        options,
+      );
+      expect(
+        r.errors.map((e) => e.message),
+        JSON.stringify(options),
+      ).toEqual([integer, integer]);
+    }
   });
 
   it("lowers 0 into a POINTER TO alias and declares its IEC_ wrapper as the alias", () => {

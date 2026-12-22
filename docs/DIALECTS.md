@@ -439,11 +439,13 @@ A named inner ARRAY type is accepted everywhere.
 
 **Addresses and argument types.** Under `--dialect iec-3`, and under `--strict` in any dialect, a few stores
 that build in C++ but lose or misread a value are errors; with no dialect flag and under a profile that extends
-`iec-3` they are warnings. A REF_TO (or POINTER TO) value assigned to an integer narrower than an address
+`iec-3` they are warnings: a REF_TO (or POINTER TO) value assigned to an integer narrower than an address
 (`n := r` into a DWORD, INT or UDINT; `A REF_TO value gives a 64-bit address, which DWORD cannot hold; ...`),
-an integer narrower than an address or a difference of two addresses assigned to a POINTER TO (`An integer is
-not an address; a POINTER TO takes ADR(...), another pointer or 0`), and an argument of a type the assignment
-refuses but C++ converts (`F_UI(si)` with a SINT into a UINT input: `Cannot assign SINT to UINT`).
+and an argument of a type the assignment refuses but C++ converts (`F_UI(si)` with a SINT into a UINT input:
+`Cannot assign SINT to UINT`). An integer narrower than an address or a difference of two addresses assigned
+to a POINTER TO, stored in a STRUCT initializer field or an element of an ARRAY OF POINTER TO literal
+(`An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0`) is an error in every
+dialect.
 
 **Warnings.** Forms Ed. 3 deprecates or leaves to the implementer are accepted with a warning, one per
 occurrence:
