@@ -26,7 +26,7 @@ TYPE S : STRUCT a : INT := LH.Q; END_STRUCT END_TYPE
 PROGRAM MAIN VAR s : S; END_VAR END_PROGRAM
 `),
     ).toEqual([
-      "The default of STRUCT field 'S.a' must be a constant expression: 'LH' is a global variable, not a constant",
+      "The default of STRUCT field 'S.a' must be a constant expression: 'LH.q' is a global variable, not a constant",
     ]);
   });
 
@@ -161,7 +161,7 @@ TYPE LS : STRUCT a : INT := LH.Q; END_STRUCT END_TYPE`,
       { name: "L2", version: "1.0.0", namespace: "L2" },
     );
     expect(lib.errors.map((e) => e.message)).toEqual([
-      "The default of STRUCT field 'LS.a' must be a constant expression: 'LH' is a global variable, not a constant",
+      "The default of STRUCT field 'LS.a' must be a constant expression: 'LH.q' is a global variable, not a constant",
     ]);
   });
 });
