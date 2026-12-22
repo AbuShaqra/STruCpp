@@ -790,9 +790,8 @@ END_PROGRAM
     expect(bareGood.cppCode).toContain("__program_P.X = 5;");
   });
 
-  it("refuses omitted named VAR_OUTPUT arguments with := across call paths", () => {
-    const r = compile(
-      `PROGRAM P
+  it("accepts omitted named VAR_OUTPUT arguments with := across call paths and refuses values", () => {
+    const source = (value: string): string => `PROGRAM P
 VAR_INPUT a : INT := 1; END_VAR
 VAR_OUTPUT o : INT; END_VAR
 END_PROGRAM
@@ -803,7 +802,7 @@ FUNCTION_BLOCK FB
 VAR PUBLIC inner : Inner; END_VAR
 VAR PUBLIC arr : ARRAY[0..1] OF P; END_VAR
 METHOD M
-  THIS.inner.p(a := 1, o := );
+  THIS.inner.p(a := 1, o := ${value});
 END_METHOD
 END_FUNCTION_BLOCK
 FUNCTION_BLOCK B
@@ -824,37 +823,45 @@ END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM MAIN
 VAR p : P; h : FB; blk : B; m : M; x : INT; END_VAR
-p(a := 1, o := );
-h.inner.p(a := 1, o := );
-h.arr[0](a := 1, o := );
-blk(a := 1, o := );
-x := F(a := 1, o := );
-x := m.mm(a := 1, o := );
+p(a := 1, o := ${value});
+h.inner.p(a := 1, o := ${value});
+h.arr[0](a := 1, o := ${value});
+blk(a := 1, o := ${value});
+x := F(a := 1, o := ${value});
+x := m.mm(a := 1, o := ${value});
+h.M();
 END_PROGRAM
-`,
-      { headerFileName: "generated.hpp" },
-    );
-    expect(r.errors.map((e) => e.message)).toEqual(
+`;
+    const r = compile(source(""), { headerFileName: "generated.hpp" });
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    const refused = compile(source("5"), { headerFileName: "generated.hpp" });
+    expect(refused.errors.map((e) => e.message)).toEqual(
       Array.from(
         { length: 7 },
         () => "'o' is a VAR_OUTPUT: capture it with '=>'",
       ),
     );
 
-    const bare = compile(
-      `PROGRAM P
+    const bare = (value: string): string => `PROGRAM P
 VAR_INPUT a : INT := 1; END_VAR
 VAR_OUTPUT o : INT; END_VAR
 END_PROGRAM
 PROGRAM MAIN
-P(a := 1, o := );
+P(a := 1, o := ${value});
 END_PROGRAM
-`,
-      { headerFileName: "generated.hpp", features: ["+program_methods"] },
-    );
-    expect(bare.errors.map((e) => e.message)).toEqual([
-      "'o' is a VAR_OUTPUT of PROGRAM 'P': capture it with '=>'",
-    ]);
+`;
+    expect(
+      compile(bare(""), {
+        headerFileName: "generated.hpp",
+        features: ["+program_methods"],
+      }).errors,
+    ).toEqual([]);
+    expect(
+      compile(bare("5"), {
+        headerFileName: "generated.hpp",
+        features: ["+program_methods"],
+      }).errors.map((e) => e.message),
+    ).toEqual(["'o' is a VAR_OUTPUT of PROGRAM 'P': capture it with '=>'"]);
   });
 
   it("binds omitted FB, function and method input slots to the next free parameter", () => {
