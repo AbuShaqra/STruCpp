@@ -42,7 +42,7 @@ describe.skipIf(!libsAvailable)("library FUNCTION of a standard name", () => {
           options,
         );
         expect(r.errors).toEqual([]);
-        expect(r.cppCode).toContain("Y = ROUND(X, 2);");
+        expect(r.cppCode.match(/Y = ROUND\(X, 2\);/g) ?? []).toHaveLength(2);
         expect(r.cppCode).toContain("Y = ROUND(X, 3);");
         expect(r.cppCode).toContain("Y = ROUND(X, 1);");
       });
