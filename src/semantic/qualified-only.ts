@@ -7,7 +7,7 @@
  */
 
 import type { IToken } from "chevrotain";
-import type { CompilationUnit } from "../frontend/ast.js";
+import type { CompilationUnit, TypeDeclaration } from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
@@ -108,6 +108,31 @@ function offsetOf(source: string, line: number, column: number): number {
 }
 
 /**
+ * `TYPE E : (A, B) := B;`: B is in scope in its own declaration, but not in
+ * the bare global namespace the later passes read, so write it as `E.B`.
+ */
+function qualifyOwnDefault(type: TypeDeclaration): void {
+  const value = type.defaultValue;
+  if (
+    type.definition.kind !== "EnumDefinition" ||
+    value?.kind !== "VariableExpression" ||
+    value.fieldAccess.length > 0 ||
+    value.subscripts.length > 0 ||
+    value.isDereference
+  ) {
+    return;
+  }
+  const member = value.name;
+  const upper = member.toUpperCase();
+  if (!type.definition.members.some((m) => m.name.toUpperCase() === upper)) {
+    return;
+  }
+  value.name = type.name;
+  value.fieldAccess = [member];
+  value.accessChain = [{ kind: "field", name: member }];
+}
+
+/**
  * Mark each TYPE enumeration or top-level VAR_GLOBAL block an attribute
  * immediately precedes with `qualifiedOnly`.
  */
@@ -138,6 +163,7 @@ export function markQualifiedOnly(
       ),
       mark: () => {
         type.qualifiedOnly = true;
+        qualifyOwnDefault(type);
       },
     });
   }

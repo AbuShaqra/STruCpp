@@ -2093,7 +2093,11 @@ function runPipeline(
     ast = mergeCompilationUnits(units);
     markImplicitParameters(ast, implicitPragmas);
     if (qualifiedOnlyEnabled) {
-      for (const d of renameQualifiedOnlyGlobals(ast, sourcesByFile)) {
+      for (const d of renameQualifiedOnlyGlobals(
+        ast,
+        sourcesByFile,
+        mergedOptions.libraries ?? [],
+      )) {
         if (d.featureRefusal) continue;
         errors.push({
           message: d.message,

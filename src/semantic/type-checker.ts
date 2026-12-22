@@ -19528,10 +19528,14 @@ export class TypeChecker {
     ].some((d) => d.name.toUpperCase() === upper);
   }
 
-  /** `typeName` (through aliases) is an enumeration that has the value `name`. */
-  private enumValueOfTarget(
+  /**
+   * `typeName` (through aliases) is an enumeration that has the value `name`;
+   * a qualified-only one has none written bare, but does `qualified` by its name.
+   */
+  enumValueOfTarget(
     name: string,
     typeName: string | undefined,
+    qualified = false,
   ): boolean {
     if (typeName === undefined) return false;
     const upper = name.toUpperCase();
@@ -19542,9 +19546,10 @@ export class TypeChecker {
       if (sym.resolvedType?.typeKind === "enum") {
         const type = sym.resolvedType as EnumType;
         if (
-          (sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
+          !qualified &&
+          ((sym.declaration as TypeDeclaration | undefined)?.qualifiedOnly ===
             true ||
-          this.isQualifiedOnlyEnumType(type.name)
+            this.isQualifiedOnlyEnumType(type.name))
         ) {
           return false;
         }
@@ -30988,6 +30993,32 @@ export class TypeChecker {
       (typeName !== undefined
         ? this.libraryMethodInputs(typeName, parts[1]!)
         : undefined)
+    );
+  }
+
+  /**
+   * The type each argument of `expr` is passed as, by its place; undefined
+   * when the callee is not known. `owner` is the type a method is called on.
+   */
+  boundArgumentTypes(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+    owner?: string,
+  ): Array<AccessType | undefined> | undefined {
+    let inputs: CallInput[] | undefined;
+    if (expr.kind === "FunctionCallExpression") {
+      inputs = this.argumentInputs(expr, scope);
+    } else if (owner !== undefined) {
+      inputs =
+        this.methodInputsOf(owner, expr.methodName) ??
+        this.interfaceMethodInputs(owner, expr.methodName) ??
+        this.libraryMethodInputs(owner, expr.methodName);
+    }
+    return (
+      inputs &&
+      expr.arguments.map((arg, i) =>
+        arg.isOutput ? undefined : boundInput(inputs, arg, i)?.type,
+      )
     );
   }
 

@@ -10,6 +10,7 @@
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
 import type {
+  AccessStep,
   Argument,
   ASTNode,
   IECType,
@@ -98,6 +99,9 @@ import {
   recoverGlobalLists,
   type GlobalListDiagnostic,
   type GlobalLists,
+  listQualifiedName,
+  settleOwnNames,
+  type OwnNameTargets,
 } from "./global-lists.js";
 import {
   flattenStructExtends,
@@ -1320,6 +1324,7 @@ export class SemanticAnalyzer {
     this.forEachPouBody(ast, (body, scope, ctx) => {
       resolver.rewriteStatements(body, listScope(scope, ctx));
     });
+    this.settleOwnListNames(ast);
     // Initial values and init argument lists, in the scope that declares them.
     this.forEachVarBlocks(ast, (blocks, scope, ctx) => {
       resolver.rewriteDeclarations(blocks, listScope(scope, ctx));
@@ -1426,6 +1431,16 @@ export class SemanticAnalyzer {
       }
     }
     // VAR_EXTERNAL cannot name a global two lists declare.
+    const configGlobals = new Set(
+      ast.configurations.flatMap((c) =>
+        c.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      ),
+    );
+    const declaredElsewhere = (name: string): boolean =>
+      configGlobals.has(name.toUpperCase()) ||
+      globalScope.lookupLocal(name) !== undefined;
     const pous = [...ast.programs, ...ast.functions, ...ast.functionBlocks];
     for (const pou of pous) {
       const blocks = [
@@ -1436,9 +1451,172 @@ export class SemanticAnalyzer {
         if (block.blockType !== "VAR_EXTERNAL") continue;
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            resolver.checkExternal(name, decl.sourceSpan);
+            resolver.checkExternal(
+              name,
+              decl.sourceSpan,
+              declaredElsewhere(name),
+            );
           }
         }
+      }
+    }
+  }
+
+  /**
+   * In a list's declarations a name that is both one of its variables and an
+   * enumeration value is the value where its target is that enumeration
+   * (`m : E := Run`), and so is `E.Run` beside a variable `E`: drop the
+   * `ownList` mark there.
+   */
+  private settleOwnListNames(ast: CompilationUnit): void {
+    this.typeChecker.useUnit(ast);
+    const globalScope = this.symbolTables.globalScope;
+    const targets: OwnNameTargets<string> = {
+      member: (typeName, name) => {
+        const type = this.typeChecker.initializedMemberType(typeName, name);
+        return type && this.declaredTypeName(type);
+      },
+      element: (typeName) => resolveArrayElementType(typeName, ast) ?? typeName,
+      hasValue: (typeName, name) =>
+        this.typeChecker.enumValueOfTarget(name, typeName),
+    };
+    const settle = (expr: Expression, typeName: string | undefined): void =>
+      settleOwnNames(expr, typeName, targets);
+    /** With the callee not known, a name that is an enumeration value is that value. */
+    const settleArguments = (
+      args: readonly Argument[],
+      types: ReadonlyArray<AccessType | undefined> | undefined,
+    ): void =>
+      args.forEach((arg, i) => {
+        const type = types?.[i];
+        if (type !== undefined) settle(arg.value, this.declaredTypeName(type));
+        else if (types === undefined) {
+          settleOwnNames<string>(arg.value, undefined, {
+            ...targets,
+            hasValue: (_type, name) =>
+              this.enumMemberMap.has(name.toUpperCase()),
+          });
+        }
+      });
+    /** The type of the global variable, or part of one, a method is called on. */
+    const ownerType = (object: Expression): string | undefined => {
+      if (object.kind === "ParenthesizedExpression") {
+        return ownerType(object.expression);
+      }
+      if (object.kind !== "VariableExpression") return undefined;
+      const variable = (name: string): AccessType | undefined => {
+        const sym = globalScope.lookupLocal(name);
+        return sym?.kind === "variable" || sym?.kind === "constant"
+          ? sym.declaration?.type
+          : undefined;
+      };
+      let steps: AccessStep[] =
+        object.accessChain ??
+        object.fieldAccess.map((name) => ({ kind: "field", name }));
+      let type = variable(
+        object.ownList === undefined
+          ? object.name
+          : listQualifiedName(object.ownList, object.name),
+      );
+      const first = steps[0];
+      if (type === undefined && first?.kind === "field") {
+        // `LIST.f`
+        type =
+          variable(listQualifiedName(object.name, first.name)) ??
+          variable(first.name);
+        steps = steps.slice(1);
+      }
+      for (const step of steps) {
+        if (type === undefined) return undefined;
+        const name = this.declaredTypeName(type) ?? type.name;
+        if (step.kind === "field") {
+          type = this.typeChecker.initializedMemberType(name, step.name);
+        } else if (step.kind === "subscript") {
+          const element = resolveArrayElementType(name, ast);
+          type =
+            element === undefined
+              ? undefined
+              : { name: element, referenceKind: "none" };
+        }
+      }
+      return type?.name;
+    };
+    const settleQualified = (root: Expression): void => {
+      walkAST(root, (node) => {
+        if (node.kind === "MethodCallExpression") {
+          const call = node as MethodCallExpression;
+          settleArguments(
+            call.arguments,
+            this.typeChecker.boundArgumentTypes(
+              call,
+              globalScope,
+              ownerType(call.object),
+            ),
+          );
+          return;
+        }
+        if (node.kind === "FunctionCallExpression") {
+          const call = node as FunctionCallExpression;
+          const dot = call.functionName.indexOf(".");
+          const own =
+            call.ownList === undefined || dot < 0
+              ? call.functionName
+              : listQualifiedName(
+                  call.ownList,
+                  call.functionName.slice(0, dot),
+                ) + call.functionName.slice(dot);
+          const types = this.typeChecker.boundArgumentTypes(
+            { ...call, functionName: own },
+            globalScope,
+          );
+          // A standard FUNCTION's inputs name no enumeration
+          if (types !== undefined || dot > 0) {
+            settleArguments(call.arguments, types);
+          }
+          return;
+        }
+        if (node.kind !== "VariableExpression") return;
+        const v = node as VariableExpression;
+        const field = v.fieldAccess[0];
+        if (
+          v.ownList !== undefined &&
+          field !== undefined &&
+          this.typeChecker.enumValueOfTarget(field, v.name, true)
+        ) {
+          delete v.ownList;
+        }
+        // The walk reaches the access chain's copies of the indices only
+        if (v.accessChain) v.subscripts.forEach(settleQualified);
+      });
+    };
+    const blocks = new FbInitPlan(
+      ast,
+      symbolTableFbInitLookup(this.symbolTables),
+    ).chainFbs;
+    for (const block of ast.globalVarBlocks) {
+      for (const decl of block.declarations) {
+        const args = decl.fbInitArguments ?? [];
+        const inputs =
+          args.length === 0
+            ? []
+            : fbInitInputs(
+                blocks,
+                resolveArrayElementType(decl.type.name, ast) ?? decl.type.name,
+              );
+        args.forEach((arg, i) => {
+          const upper = arg.name?.toUpperCase();
+          const input =
+            upper === undefined
+              ? inputs[i]
+              : inputs.find((d) =>
+                  d.names.some((n) => n.toUpperCase() === upper),
+                );
+          if (input) settle(arg.value, this.declaredTypeName(input.type));
+          settleQualified(arg.value);
+        });
+        if (decl.initialValue === undefined) continue;
+        settle(decl.initialValue, this.declaredTypeName(decl.type));
+        settleQualified(decl.initialValue);
       }
     }
   }
@@ -9899,6 +10077,8 @@ export class SemanticAnalyzer {
           // A library-namespace name, lowered or refused by that lowering
         } else if (this.listRefused.has(expr)) {
           // A global-list error reported the callee already
+        } else if (expr.globalList !== undefined) {
+          // `LIST.fb.M()`: the list access resolved the object already
         } else if (expr.functionName.includes(".")) {
           const objName = expr.functionName.substring(
             0,
@@ -10537,6 +10717,29 @@ export class SemanticAnalyzer {
     if (refusedOperatorCalls.has(call)) return;
     const upper = name.toUpperCase();
     const hit = scope.lookup(upper);
+    // The internal `LIST__NAME` of a qualified-only global is no name to call
+    if (
+      call.globalList === undefined &&
+      this.qualifiedOnlyInternalNames.has(upper) &&
+      hit === this.symbolTables.globalScope.lookupLocal(upper) &&
+      !this.isOwnMethod(upper, ctx)
+    ) {
+      const span = call.sourceSpan;
+      const reported = this.errors.some(
+        (e) =>
+          e.line === span.startLine &&
+          e.column === span.startCol &&
+          e.file === span.file,
+      );
+      if (reported) return;
+      this.addError(
+        `Undeclared function '${upper}'`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
     if (hit && hit.kind !== "enumValue") {
       if (hit.kind === "program") {
         call.bareInstance = true;

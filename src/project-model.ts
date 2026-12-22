@@ -1203,6 +1203,20 @@ export class ProjectModelBuilder {
     name: string,
   ): { list: string; member: string } | undefined {
     const upper = name.toUpperCase();
+    // A plain global of the name is the one a VAR_EXTERNAL reaches
+    const plain =
+      this.libraryGlobals.has(upper) ||
+      [
+        ...(this.unit?.globalVarBlocks ?? []),
+        ...(this.unit?.configurations.flatMap((c) => c.varBlocks) ?? []),
+      ].some(
+        (block) =>
+          block.qualifiedOnly !== true &&
+          block.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+      );
+    if (plain) return undefined;
     for (const block of this.unit?.globalVarBlocks ?? []) {
       if (block.qualifiedOnly !== true) continue;
       for (const decl of block.declarations) {

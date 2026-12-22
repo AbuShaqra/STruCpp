@@ -30,15 +30,23 @@
  */
 
 import type {
+  ArrayDefinition,
   CompilationUnit,
   Expression,
   FunctionCallExpression,
   MethodCallExpression,
   Statement,
+  TypeReference,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
+import type {
+  LibraryTypeEntry,
+  StlibArchive,
+} from "../library/library-manifest.js";
+import { isElementaryType } from "./type-registry.js";
+import { resolveFieldDeclaration } from "./type-utils.js";
 
 /** An IEC 61131-3 identifier; a list name must be one to be usable. */
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -96,7 +104,7 @@ export type GlobalListDiagnostic =
 export interface GlobalLists {
   /** Lists by upper-case name. */
   lists: Map<string, GlobalList>;
-  /** Upper-case variable name → names of the lists declaring it (two or more). */
+  /** Upper-case variable name → names of the lists declaring it bare (two or more; qualified-only blocks excepted). */
   ambiguous: Map<string, string[]>;
   /** Internal names of renamed globals that the program also declares. */
   clashing: Set<string>;
@@ -188,6 +196,8 @@ export function prepareGlobalLists(
           continue;
         }
         list.variables.set(upper, varName);
+        // Not in the bare namespace, so it makes no bare name ambiguous
+        if (block.qualifiedOnly === true) continue;
         const owners = declaredBy.get(upper) ?? new Set<string>();
         owners.add(list.name.toUpperCase());
         declaredBy.set(upper, owners);
@@ -236,11 +246,6 @@ export function prepareGlobalLists(
   return { lists, ambiguous, clashing };
 }
 
-/**
- * Rename the declarations of qualified-only top-level VAR_GLOBAL blocks to
- * their internal `LIST__NAME` names before pre-analysis passes read them.
- * Returns diagnostics for blocks whose list name is not an identifier.
- */
 function sourceSpelling(
   sources: ReadonlyMap<string, string> | undefined,
   span:
@@ -263,13 +268,280 @@ function sourceSpelling(
   return isGlobalListName(spelling) ? spelling : undefined;
 }
 
+/** What {@link settleOwnNames} asks of a target type `T`. */
+export interface OwnNameTargets<T> {
+  /** The type of a STRUCT's or FUNCTION_BLOCK's member. */
+  member(type: T, name: string): T | undefined;
+  /** The element type of an ARRAY type; the type itself for another; undefined when not known. */
+  element(type: T): T | undefined;
+  /** Whether `type` is an enumeration with the bare value `name`; with an unknown type, whether to read `name` as one. */
+  hasValue(type: T | undefined, name: string): boolean;
+}
+
+/**
+ * A marked name (`ownList`) that is also a value of the enumeration it is
+ * stored in is that value (`m : E := Run`): drop its mark.
+ */
+export function settleOwnNames<T>(
+  expr: Expression,
+  type: T | undefined,
+  targets: OwnNameTargets<T>,
+): void {
+  const settle = (e: Expression, t: T | undefined): void =>
+    settleOwnNames(e, t, targets);
+  switch (expr.kind) {
+    case "ParenthesizedExpression":
+      settle(expr.expression, type);
+      break;
+    case "StructInitializerExpression":
+      for (const el of expr.elements) {
+        settle(el.value, type && targets.member(type, el.name));
+      }
+      break;
+    case "ArrayLiteralExpression": {
+      const element = type && targets.element(type);
+      for (const el of expr.elements) settle(el, element);
+      if (expr.fillRest !== undefined) settle(expr.fillRest, element);
+      break;
+    }
+    case "FunctionCallExpression": {
+      // These give one of their inputs; SEL's and MUX's first one selects it
+      const name = expr.functionName.toUpperCase();
+      const selects = name === "SEL" || name === "MUX";
+      if (!selects && !["MAX", "MIN", "LIMIT"].includes(name)) break;
+      expr.arguments.forEach((arg, i) => {
+        const written = arg.name?.toUpperCase();
+        if (written === undefined ? i === 0 : ["G", "K"].includes(written)) {
+          if (selects) return;
+        }
+        settle(arg.value, type);
+      });
+      break;
+    }
+    case "VariableExpression":
+      if (
+        expr.ownList !== undefined &&
+        expr.fieldAccess.length === 0 &&
+        expr.subscripts.length === 0 &&
+        targets.hasValue(type, expr.name)
+      ) {
+        delete expr.ownList;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+/**
+ * {@link OwnNameTargets} before the symbol tables: types as the sources write
+ * them. A value stored in a type not known here is the enumeration's, so what
+ * is folded and what runs agree.
+ */
+function writtenTargets(
+  ast: CompilationUnit,
+  libraries: readonly StlibArchive[],
+): OwnNameTargets<TypeReference> {
+  const types = new Map(ast.types.map((t) => [t.name.toUpperCase(), t]));
+  const libraryTypes = new Map(
+    libraries.flatMap((a) =>
+      a.manifest.types.map((t) => [t.name.toUpperCase(), t] as const),
+    ),
+  );
+  const blocks = new Set(ast.functionBlocks.map((f) => f.name.toUpperCase()));
+  const has = (members: ReadonlyArray<{ name: string }>, name: string) =>
+    members.some((m) => m.name.toUpperCase() === name.toUpperCase());
+  /** The bare values of every enumeration. */
+  const bareValues = new Set(
+    [
+      ...ast.types.map((t) =>
+        t.qualifiedOnly !== true && t.definition.kind === "EnumDefinition"
+          ? t.definition.members
+          : [],
+      ),
+      ...[...libraryTypes.values()].map((t) =>
+        t.qualifiedOnly !== true ? (t.members ?? []) : [],
+      ),
+    ].flatMap((members) => members.map((m) => m.name.toUpperCase())),
+  );
+  /** A library's TYPE, through its aliases; one of the sources hides it. */
+  const libraryType = (name: string): LibraryTypeEntry | undefined => {
+    let entry = libraryTypes.get(name.toUpperCase());
+    for (let i = 0; entry?.kind === "alias" && i < 32; i++) {
+      const base = libraryTypes.get((entry.baseType ?? "").toUpperCase());
+      if (base === undefined) break;
+      entry = base;
+    }
+    return entry;
+  };
+  const innermost = (def: ArrayDefinition): TypeReference =>
+    def.elementArray === undefined
+      ? def.elementType
+      : innermost(def.elementArray.definition);
+  /** The type an alias (chain) stands for. */
+  const target = (type: TypeReference, depth = 0): TypeReference => {
+    const def = types.get(type.name.toUpperCase())?.definition;
+    return def?.kind === "TypeReference" && depth < 32
+      ? target(def, depth + 1)
+      : type;
+  };
+  return {
+    member: (type, name) => {
+      let owner: string | undefined = target(type).name;
+      for (let i = 0; owner !== undefined && i < 32; i++) {
+        const field = resolveFieldDeclaration(owner, name, ast);
+        if (field !== undefined) return field.type;
+        const base: TypeReference | undefined = types.get(
+          owner.toUpperCase(),
+        )?.extends;
+        if (base === undefined) break;
+        owner = target(base).name;
+      }
+      const field = libraryType(owner ?? "")?.fields?.find(
+        (f) => f.name.toUpperCase() === name.toUpperCase(),
+      );
+      return (
+        field && {
+          kind: "TypeReference",
+          sourceSpan: type.sourceSpan,
+          name: field.type,
+          isReference: field.referenceKind !== undefined,
+          referenceKind: field.referenceKind ?? "none",
+          ...(field.elementTypeName !== undefined && {
+            elementTypeName: field.elementTypeName,
+          }),
+          ...(field.elementReferenceChain !== undefined && {
+            elementReferenceChain: field.elementReferenceChain,
+          }),
+        }
+      );
+    },
+    element: (written) => {
+      const type = target(written);
+      if (type.elementArray !== undefined) {
+        return innermost(type.elementArray.definition);
+      }
+      const def = types.get(type.name.toUpperCase())?.definition;
+      if (def?.kind === "ArrayDefinition") return innermost(def);
+      const array =
+        type.elementTypeName !== undefined ? type : libraryType(type.name);
+      if (array === undefined) return type;
+      if (array.elementTypeName === undefined) return undefined;
+      return {
+        kind: "TypeReference",
+        sourceSpan: type.sourceSpan,
+        name: array.elementTypeName,
+        isReference: array.elementReferenceChain !== undefined,
+        referenceKind: array.elementReferenceChain?.[0] ?? "none",
+      };
+    },
+    hasValue: (written, name) => {
+      const unknown = bareValues.has(name.toUpperCase());
+      if (written === undefined) return unknown;
+      const type = target(written);
+      if (type.referenceKind !== "none") return false;
+      const inline = type.inlineDefinition;
+      if (inline !== undefined) {
+        return inline.kind === "EnumDefinition" && has(inline.members, name);
+      }
+      const decl = types.get(type.name.toUpperCase());
+      if (decl !== undefined) {
+        return (
+          decl.qualifiedOnly !== true &&
+          decl.definition.kind === "EnumDefinition" &&
+          has(decl.definition.members, name)
+        );
+      }
+      if (
+        type.elementTypeName !== undefined ||
+        isElementaryType(type.name) ||
+        blocks.has(type.name.toUpperCase())
+      ) {
+        return false;
+      }
+      const entry = libraryType(type.name);
+      if (entry === undefined) return unknown;
+      if (entry.kind !== "enum") return false;
+      if (entry.qualifiedOnly === true) return false;
+      return entry.members === undefined ? unknown : has(entry.members, name);
+    },
+  };
+}
+
+/**
+ * A list's declarations see its own variables bare. Mark each bare use of a
+ * qualified-only one with its list (`ownList`): the passes that resolve names
+ * read it before the bare namespace, which does not have it.
+ */
+function markOwnNames(
+  ast: CompilationUnit,
+  libraries: readonly StlibArchive[],
+): void {
+  const own = new Map<string, Set<string>>();
+  const blocks = listBlocks(ast);
+  for (const [block, list] of blocks) {
+    if (block.qualifiedOnly !== true) continue;
+    const names = own.get(list.toUpperCase()) ?? new Set<string>();
+    for (const n of block.declarations.flatMap((d) => d.names)) {
+      names.add(n.toUpperCase());
+    }
+    own.set(list.toUpperCase(), names);
+  }
+  if (own.size === 0) return;
+  const targets = writtenTargets(ast, libraries);
+  for (const [block, list] of blocks) {
+    const names = own.get(list.toUpperCase());
+    if (names === undefined) continue;
+    const seen = new Set<object>();
+    const named = (name: unknown): boolean =>
+      typeof name === "string" && names.has(name.toUpperCase());
+    const mark = (node: unknown): void => {
+      if (typeof node !== "object" || node === null || seen.has(node)) return;
+      seen.add(node);
+      const part = node as Partial<
+        VariableExpression | FunctionCallExpression | TypeReference
+      >;
+      if (part.kind === "VariableExpression") {
+        if (part.typedLiteral !== true && named(part.name)) part.ownList = list;
+      } else if (part.kind === "FunctionCallExpression") {
+        // `f.Get()`; a bare callee is a FUNCTION, no variable has a value to call
+        const dot = part.functionName?.indexOf(".") ?? -1;
+        if (dot > 0 && named(part.functionName?.slice(0, dot))) {
+          part.ownList = list;
+        }
+      } else if (part.kind === "TypeReference") {
+        if (named(part.maxLength) || named(part.elementMaxLength)) {
+          part.ownList = list;
+        }
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (key !== "sourceSpan") mark(value);
+      }
+    };
+    mark(block.declarations);
+    // Constants are folded before the analyzer settles the rest
+    for (const decl of block.declarations) {
+      if (decl.initialValue !== undefined) {
+        settleOwnNames(decl.initialValue, decl.type, targets);
+      }
+    }
+  }
+}
+
+/**
+ * Rename the declarations of qualified-only top-level VAR_GLOBAL blocks to
+ * their internal `LIST__NAME` names before pre-analysis passes read them.
+ * Returns diagnostics for blocks whose list name is not an identifier.
+ */
 export function renameQualifiedOnlyGlobals(
   ast: CompilationUnit,
   sources?: ReadonlyMap<string, string>,
+  libraries: readonly StlibArchive[] = [],
 ): GlobalListDiagnostic[] {
   const diagnostics: GlobalListDiagnostic[] = [];
   const seen = new Set<string>();
   const used = new Set<string>();
+  markOwnNames(ast, libraries);
   for (const block of ast.globalVarBlocks) {
     if (block.blockType !== "VAR_GLOBAL" || block.qualifiedOnly !== true) {
       continue;
@@ -337,7 +609,7 @@ export function recoverGlobalLists(ast: CompilationUnit): GlobalLists {
         // Only a rename gives LIST__NAME; a name declared so stays itself
         const own = decl.listRenames?.[upper]?.toUpperCase() ?? upper;
         list.variables.set(own, varName);
-        if (own !== upper) {
+        if (own !== upper && block.qualifiedOnly !== true) {
           declaredBy.set(own, [...(declaredBy.get(own) ?? []), list.name]);
         }
       }
@@ -425,10 +697,23 @@ export class GlobalListResolver {
     });
   }
 
-  /** Report a VAR_EXTERNAL of a name a list declares only qualified or two lists declare. */
-  checkExternal(name: string, span: SourceSpan): void {
+  /**
+   * Report a VAR_EXTERNAL of a name a list declares only qualified or two
+   * lists declare. `declaredElsewhere`: a CONFIGURATION or library global has the name.
+   */
+  checkExternal(
+    name: string,
+    span: SourceSpan,
+    declaredElsewhere = false,
+  ): void {
     const upper = name.toUpperCase();
-    for (const list of this.lists.lists.values()) {
+    const owners = this.lists.ambiguous.get(upper);
+    const all = [...this.lists.lists.values()];
+    // A variable still declared under its own name is the plain global
+    const plain =
+      declaredElsewhere ||
+      all.some((l) => l.variables.get(upper)?.toUpperCase() === upper);
+    for (const list of owners || plain ? [] : all) {
       if (list.qualifiedOnly !== true || !list.variables.has(upper)) continue;
       this.report({
         message: `VAR_EXTERNAL '${name}' names a variable of qualified-only global variable list '${list.name}'; access it as ${list.name}.${name} instead`,
@@ -437,7 +722,6 @@ export class GlobalListResolver {
       });
       return;
     }
-    const owners = this.lists.ambiguous.get(upper);
     if (!owners) return;
     this.report({
       message: `VAR_EXTERNAL '${name}' is ambiguous: it is declared in lists ${owners.join(" and ")}; access it as ${owners.map((o) => `${o}.${name}`).join(" or ")} instead`,
@@ -679,12 +963,31 @@ export class GlobalListResolver {
     return undefined;
   }
 
+  /** The variable a list's own declarations name bare, under its internal name (markOwnNames). */
+  private ownVariable(
+    ownList: string | undefined,
+    name: string,
+  ): { list: string; name: string } | undefined {
+    if (ownList === undefined) return undefined;
+    const list = this.lists.lists.get(ownList.toUpperCase());
+    const declared = list?.variables.get(name.toUpperCase());
+    return list === undefined || declared === undefined
+      ? undefined
+      : { list: list.name, name: declared };
+  }
+
   /** `LIST.var...` becomes `<name>...`, exactly as the parser builds `var...`. */
   private rewriteVariable(
     expr: VariableExpression,
     scope: GlobalListScope,
   ): void {
     if (expr.globalList !== undefined) return;
+    const own = this.ownVariable(expr.ownList, expr.name);
+    if (own !== undefined) {
+      expr.globalList = own.list;
+      expr.name = own.name;
+      return;
+    }
     const chain = expr.accessChain;
     const first = chain ? chain[0] : undefined;
     const member = chain
@@ -720,6 +1023,12 @@ export class GlobalListResolver {
     if (expr.globalList !== undefined) return;
     const parts = expr.functionName.split(".");
     const head = parts[0] ?? "";
+    const own = this.ownVariable(expr.ownList, head);
+    if (own !== undefined) {
+      expr.globalList = own.list;
+      expr.functionName = [own.name, ...parts.slice(1)].join(".");
+      return;
+    }
     const member = parts[1];
     const list = member === undefined ? undefined : this.listFor(head, scope);
     if (member === undefined || !list) {

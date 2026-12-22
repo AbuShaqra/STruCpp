@@ -22,6 +22,7 @@ import type {
   LibraryTypeEntry,
   StlibArchive,
 } from "../library/library-manifest.js";
+import { listQualifiedName } from "./global-lists.js";
 import { ELEMENTARY_TYPES, resolveArrayShape } from "./type-utils.js";
 import { typeUntypedNot } from "./untyped-not.js";
 
@@ -65,6 +66,18 @@ function collect(blocks: readonly VarBlock[], into: Globals): void {
   }
 }
 
+/** The internal name of the variable a list's own declarations name bare (`ownList`). */
+function ownName(
+  expr: VariableExpression,
+  globals: Globals,
+): string | undefined {
+  if (expr.ownList === undefined) return undefined;
+  const internal = listQualifiedName(expr.ownList, expr.name);
+  return globals.constants.has(internal) || globals.variables.has(internal)
+    ? internal
+    : undefined;
+}
+
 /** The global a plain or list-qualified name refers to, upper case. */
 function globalName(
   expr: VariableExpression,
@@ -72,6 +85,8 @@ function globalName(
   namedGlobalLists: boolean,
 ): string | undefined {
   if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
+  const own = ownName(expr, globals);
+  if (own !== undefined) return expr.fieldAccess.length === 0 ? own : undefined;
   if (expr.fieldAccess.length === 0) return expr.name.toUpperCase();
   if (
     expr.fieldAccess.length === 1 &&
@@ -134,7 +149,11 @@ class Folder {
           ) {
             return expr;
           }
-          if (!this.namedGlobalLists && this.globals.lists.has(root)) {
+          if (
+            !this.namedGlobalLists &&
+            expr.ownList === undefined &&
+            this.globals.lists.has(root)
+          ) {
             const path = `${expr.name}.${expr.fieldAccess[0]}`;
             this.errors.push({
               message: `The default of STRUCT field '${field}' must be a constant expression: '${path}' reads a global variable list, which needs the feature named_global_lists`,
@@ -151,8 +170,13 @@ class Folder {
         const name = globalName(expr, this.globals, this.namedGlobalLists);
         if (name === undefined) {
           // A global variable reached through a member or element (`lh.q`)
-          const root = expr.name.toUpperCase();
-          if (expr.fieldAccess.length > 0 && this.globals.lists.has(root)) {
+          const own = ownName(expr, this.globals);
+          const root = own ?? expr.name.toUpperCase();
+          if (
+            own === undefined &&
+            expr.fieldAccess.length > 0 &&
+            this.globals.lists.has(root)
+          ) {
             const member = expr.fieldAccess[0]!.toUpperCase();
             if (this.globals.variables.has(member)) {
               this.constant(member, expr, field);
@@ -333,7 +357,9 @@ class Folder {
       const written =
         at.fieldAccess.length > 0
           ? [at.name, ...at.fieldAccess].join(".")
-          : name;
+          : at.ownList !== undefined
+            ? at.name
+            : name;
       this.errors.push({
         message: `The default of STRUCT field '${field}' must be a constant expression: '${written}' is a global variable, not a constant`,
         line: at.sourceSpan.startLine,

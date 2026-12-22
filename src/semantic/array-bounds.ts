@@ -30,6 +30,7 @@ import type {
 import type { StlibArchive } from "../library/library-manifest.js";
 import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
+import { listQualifiedName } from "./global-lists.js";
 import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
 
 /**
@@ -1085,12 +1086,55 @@ class BoundResolver {
   usedLibrary = false;
 
   /**
+   * What a list's own declarations name bare (`ownList`, set by markOwnNames);
+   * undefined for a name that is none of its qualified-only variables.
+   */
+  private ownConstant(
+    name: string,
+    ownList: string | undefined,
+  ): Evaluated | undefined {
+    if (ownList === undefined) return undefined;
+    const internal = listQualifiedName(ownList, name);
+    const entry = this.globals.get(internal);
+    if (entry === undefined) return undefined;
+    const upper = name.toUpperCase();
+    if (entry === VARIABLE) {
+      // A variable hides the constants of its name, not an enumeration value
+      const member = this.bareMembers.get(upper);
+      return typeof member === "number" && this.bareKnown.has(upper)
+        ? { value: member }
+        : { unknown: upper };
+    }
+    const result = this.constant(internal, "global", true);
+    return "value" in result ? result : { ...result, unknown: upper };
+  }
+
+  /** The value of `v` where it is a name its own list declares; undefined for any other. */
+  ownValue(v: VariableExpression): Evaluated | undefined {
+    const upper = v.name.toUpperCase();
+    // An enumeration's own member names win over its list's
+    if (this.enumContext?.has(upper) === true) return undefined;
+    const own = this.ownConstant(v.name, v.ownList);
+    if (own === undefined || v.fieldAccess.length === 0) return own;
+    return this.enumNames.has(upper)
+      ? undefined
+      : { unknown: `${upper}.${(v.fieldAccess[0] ?? "").toUpperCase()}` };
+  }
+
+  /** Whether `name` is one `ownList` declares. */
+  isOwnName(name: string, ownList: string | undefined): boolean {
+    return this.ownConstant(name, ownList) !== undefined;
+  }
+
+  /**
    * The value of a STRING length written as a constant's name, when it names
    * an ST constant in scope; undefined for a caller-supplied constant (the
    * C++ names it) or anything else.
    */
-  stringLength(name: string): number | undefined {
+  stringLength(name: string, ownList?: string): number | undefined {
     const upper = name.toUpperCase();
+    const own = this.ownConstant(name, ownList);
+    if (own !== undefined) return "value" in own ? own.value : undefined;
     const local = this.namesLocal(upper);
     if (!local && this.suppliedNames.has(upper)) return undefined;
     if (!local && !this.globals.has(upper) && !this.library.has(upper)) {
@@ -1177,6 +1221,14 @@ class BoundResolver {
         if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
         if (expr.libraryQualified !== undefined)
           return safe(this.evaluate(expr));
+        const own = this.ownValue(expr);
+        if (own !== undefined) {
+          if (!("value" in own)) return undefined;
+          const internal = listQualifiedName(expr.ownList ?? "", expr.name);
+          return this.globals.get(internal) === VARIABLE
+            ? safe(own)
+            : this.exactConstant(internal, depth, "global", true);
+        }
         if (expr.fieldAccess.length === 0) {
           return this.exactConstant(expr.name.toUpperCase(), depth);
         }
@@ -1493,6 +1545,8 @@ class BoundResolver {
         if (expr.subscripts.length > 0 || expr.isDereference) {
           return { unknown: expr.name.toUpperCase() };
         }
+        const own = this.ownValue(expr);
+        if (own !== undefined) return own;
         if (expr.fieldAccess.length === 0) {
           return this.constant(
             expr.name,
@@ -1842,8 +1896,17 @@ export function resolveArrayBounds(
   };
   const stringLength = (type: TypeReference): void => {
     const length = (name: string, written: string): number | string => {
-      const value = resolver.stringLength(name);
+      const value = resolver.stringLength(name, type.ownList);
       if (value !== undefined) return value;
+      if (resolver.isOwnName(name, type.ownList)) {
+        errors.push(
+          diagnostic(
+            type,
+            `The length of ${written}(${name}) must be an integer constant whose value is known here: '${name}' has none`,
+          ),
+        );
+        return 1;
+      }
       // The element TYPE of an array of arrays is declared outside its POU,
       // where none of the POU's names is in scope
       if (elementScope !== undefined && resolver.namesLocal(name)) {
@@ -2331,9 +2394,16 @@ export function resolveArrayBounds(
       }
       resolver.usedLibrary = false;
       const result = resolver.evaluate(member.value);
+      let ownName = false;
+      walkAST(member.value, (node) => {
+        if (node.kind === "VariableExpression") {
+          ownName ||=
+            resolver.ownValue(node as VariableExpression) !== undefined;
+        }
+      });
       if (
         "value" in result &&
-        resolver.usedLibrary &&
+        (resolver.usedLibrary || ownName) &&
         Number.isSafeInteger(result.value)
       ) {
         fold(member, result.value);
@@ -2345,6 +2415,11 @@ export function resolveArrayBounds(
         if (localVariable !== undefined) return false;
         if (node.kind !== "VariableExpression") return true;
         const v = node as VariableExpression;
+        const own = resolver.ownValue(v);
+        if (own !== undefined) {
+          if (!("value" in own)) localVariable = own.unknown;
+          return false;
+        }
         let enumRef = resolver.enumReference(v);
         if (enumRef?.library === true && sourceDeclaration(v.name, scope)) {
           enumRef = undefined;
