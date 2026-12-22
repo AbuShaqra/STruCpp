@@ -139,6 +139,14 @@ Supported features and known gaps are tracked in `docs/IEC_COMPLIANCE.md`.
 
 ## Dialect feature registry
 
+**Every TwinCAT behaviour that differs from IEC 61131-3 gets its own feature switch** (user, 2026-12-23): anything the compiler
+accepts, refuses or does differently because TwinCAT does.
+
+- The switch is on in `dialects/twincat3.json` and off under `--dialect iec-3`, and a test shows both.
+- Never accept or refuse a form in every dialect because TwinCAT does, not even as part of a bug fix.
+- Reuse an existing switch only when the form is what that switch describes; `--strict` is no substitute for one.
+- A fix that makes the compiler follow IEC 61131-3 needs no switch.
+
 Keep the feature registry current in the same change as every dialect-gated behaviour:
 
 - add or update the `FeatureDef` in `src/dialect/features.ts` (`summary`, `docs`, `constructs`);
