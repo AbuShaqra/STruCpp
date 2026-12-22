@@ -310,7 +310,7 @@ END_PROGRAM`,
         " c.INST.run();\n std::cout << GAX.value.POS.get() << ' ' << GAX.value.CNT.get() << std::endl;\n c.INST.run();\n std::cout << GAX.value.POS.get() << ' ' << GAX.value.CNT.get() << std::endl;\n c.INST.run();\n std::cout << GAX.value.POS.get() << ' ' << GAX.value.CNT.get() << ' ' << c.INST.S.get() << std::endl;",
         "io_case_branches",
       );
-      expect(out).toBe("1 0\n3 3\n3 13 0");
+      expect(out.replace(/\r\n/g, "\n")).toBe("1 0\n3 3\n3 13 0");
     });
 
     it("the generated text binds the in-outs to the globals' storage", () => {

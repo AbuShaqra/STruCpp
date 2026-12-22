@@ -162,7 +162,7 @@ describe.skipIf(!hasGpp)("PLC memory layout through pointers", () => {
         mainCode: MAIN,
         extraFlags: [opt],
       });
-      expect(out.split("\n")).toEqual(EXPECTED);
+      expect(out.split(/\r?\n/)).toEqual(EXPECTED);
     });
   }
 

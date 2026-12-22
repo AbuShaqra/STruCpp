@@ -20349,7 +20349,7 @@ export class TypeChecker {
           if (level === "pointer_to") {
             for (const bound of [stmt.start, stmt.end]) {
               if (
-                this.isAddressArgument(bound, scope) ||
+                this.yieldsAddress(bound, scope) ||
                 this.isPointerAliasTarget(bound, scope)
               ) {
                 addressBound.add(bound);
@@ -22947,6 +22947,27 @@ export class TypeChecker {
         i.name.toUpperCase() === upper ||
         i.aliases?.some((alias) => alias.toUpperCase() === upper) === true,
     );
+  }
+
+  /** The method `methodName` of the interface `typeName` (or its alias) or of one it extends. */
+  private interfaceMethodNamed(
+    typeName: string,
+    methodName: string,
+  ): MethodDeclaration | undefined {
+    const upper = methodName.toUpperCase();
+    const pending = [this.aliasBase(typeName).toUpperCase()];
+    // The list grows by each interface's bases, once each
+    for (const name of pending) {
+      const itf = this.interfaceNamed(name);
+      const method = itf?.methods.find((m) => m.name.toUpperCase() === upper);
+      if (method !== undefined) return method;
+      for (const base of itf?.extends ?? []) {
+        if (!pending.includes(base.toUpperCase())) {
+          pending.push(base.toUpperCase());
+        }
+      }
+    }
+    return undefined;
   }
 
   /** The emitted interface name `name` denotes, for comparing aliases and emitted declarations. */
@@ -28941,7 +28962,7 @@ export class TypeChecker {
     value: Expression,
     scope: Scope,
   ): string | undefined {
-    if (this.isAddressArgument(value, scope)) return undefined;
+    if (this.yieldsAddress(value, scope)) return undefined;
     // A pointer or REF_TO selection is typed by its target, not an integer
     if (this.selectionResultAccessType(unparenthesized(value), scope)) {
       return undefined;
@@ -28976,7 +28997,7 @@ export class TypeChecker {
     scope: Scope,
   ): string | undefined {
     const base = this.integerValueBase(value, scope);
-    if (base !== undefined || this.isAddressArgument(value, scope)) {
+    if (base !== undefined || this.yieldsAddress(value, scope)) {
       return base;
     }
     const operand = (e: Expression): boolean => {
@@ -28988,7 +29009,11 @@ export class TypeChecker {
           operand(v.right)
         );
       }
-      return this.integerValueBase(e, scope) !== undefined;
+      // Arithmetic does not read a METHOD's or PROPERTY's pointer as an address
+      return (
+        this.integerValueBase(e, scope) !== undefined ||
+        this.memberResultIsAddress(e, scope)
+      );
     };
     const v = unparenthesized(value);
     if (v.kind !== "BinaryExpression" || !operand(v)) return undefined;
@@ -29000,6 +29025,55 @@ export class TypeChecker {
     return INTEGER_STORAGE[name] !== undefined || XWORD_NAMES.includes(name)
       ? name
       : undefined;
+  }
+
+  /** `isAddressArgument`, or a METHOD or PROPERTY result that is a POINTER TO or REF_TO. */
+  private yieldsAddress(value: Expression, scope: Scope): boolean {
+    return (
+      this.isAddressArgument(value, scope) ||
+      this.memberResultIsAddress(value, scope)
+    );
+  }
+
+  /** A METHOD or PROPERTY result that is a POINTER TO or REF_TO. */
+  private memberResultIsAddress(value: Expression, scope: Scope): boolean {
+    const member = this.memberResultType(value, scope);
+    const levels =
+      member === undefined ? [] : this.referenceLevelsOfType(member);
+    const kind = levels[0] === "reference_to" ? levels[1] : levels[0];
+    return kind === "pointer_to" || kind === "ref_to";
+  }
+
+  /** The declared type of a METHOD's result or a PROPERTY read; undefined for any other value. */
+  private memberResultType(
+    value: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const v = unparenthesized(value);
+    if (v.kind === "MethodCallExpression") return this.callResultType(v, scope);
+    if (v.kind === "FunctionCallExpression") {
+      if (v.instance !== undefined) return undefined;
+      const [head = "", name = "", ...rest] = v.functionName.split(".");
+      if (name === "") return this.ownMethod(head)?.returnType;
+      const sym = rest.length === 0 ? scope.lookup(head) : undefined;
+      const owner =
+        sym?.kind === "variable" ? sym.declaration?.type?.name : undefined;
+      return (
+        this.callResultType(v, scope) ??
+        (owner === undefined
+          ? undefined
+          : this.interfaceMethodNamed(owner, name)?.returnType)
+      );
+    }
+    if (v.kind !== "VariableExpression") return undefined;
+    const declared = this.declaredVariableType(v, scope);
+    if (
+      declared === undefined ||
+      resolveAccessType(declared, v, this.accessLookup) !== undefined
+    ) {
+      return undefined;
+    }
+    return resolveAccessType(declared, v, this.memberOrPropertyLookup);
   }
 
   /** `target` is a variable or member declared with a POINTER TO alias of this unit (`p : PINT`). */
@@ -30199,6 +30273,18 @@ export class TypeChecker {
       const chain =
         inner.chain[0] === "reference_to" ? inner.chain.slice(1) : inner.chain;
       return { ...inner, chain: ["ref_to", ...chain] };
+    }
+    if (
+      expr.kind === "FunctionCallExpression" ||
+      expr.kind === "MethodCallExpression"
+    ) {
+      const result = this.memberResultType(expr, scope);
+      if (
+        result !== undefined &&
+        this.referenceLevelsOfType(result).length > 0
+      ) {
+        return this.referenceShapeOfType(result);
+      }
     }
     if (expr.kind === "FunctionCallExpression") {
       const fn = this.findUserFunction(expr.functionName);
@@ -35342,7 +35428,7 @@ export class TypeChecker {
     if (
       arg === undefined ||
       this.isAddressOffset(arg.value) ||
-      !this.isAddressArgument(arg.value, scope)
+      !this.yieldsAddress(arg.value, scope)
     ) {
       return;
     }
@@ -35565,7 +35651,7 @@ export class TypeChecker {
     // A UNION input has its own check (validateStructArguments).
     if (kind === undefined || this.isUnionType(name)) return false;
     let what: string | undefined;
-    if (this.isAddressArgument(value, scope)) {
+    if (this.yieldsAddress(value, scope)) {
       what = "an address";
     } else if (value.resolvedType?.typeKind === "elementary") {
       const base = canonicalElementaryName(

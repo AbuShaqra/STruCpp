@@ -16,7 +16,7 @@ This file is the summary; that file is the detail.
   dialects keep the #571 refusal. (b) TwinCAT only: a leading dot (`.x`, the global namespace operator) and a doubled `;` in a
   declaration are accepted; this reverses the 2026-12-19 ruling for TwinCAT, and the other dialects keep refusing both.
   (c) An integer stored into a POINTER TO and CASE labels after ELSE stay errors in every dialect.
-- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (2) the enumeration rule above, and enumeration + enumeration
+- **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) the enumeration rule above, and enumeration + enumeration
   arithmetic following Beckhoff's `strict` attribute; (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) accepted ST that gives invalid C++: a constant used as a function in a STRUCT default, a UNION over an ARRAY of a
   STRING alias, an INTERFACE reached twice as a C++ base, a type named `ENUM`, a PROPERTY initialiser (`f : FB := (Pr := 3)`);
@@ -41,9 +41,23 @@ This file is the summary; that file is the detail.
   Local-only samples with the feature on: 219 → 107 and 504 → 142 errors, none left from this feature. Known limits: the
   attribute marks only the VAR_GLOBAL block after it, so a second block of the same list stays bare-visible; a repeat count
   written as a constant (`[N(7)]`) is refused.
-- **Open: on Windows `dist/node/cli.js` finds no bundled library (found 2026-12-22, not fixed).** `findBundledLibsDir`
-  (`src/node/build-utils.ts:135`, and the runtime lookup at :70) takes `new URL(import.meta.url).pathname`, which is `/D:/...`;
-  `fileURLToPath` is the fix. The bundle is not affected. It fails one test each in `cli-union` and `cli-fb-init`.
+- **Pointer results of METHODs and PROPERTYs (2026-12-22, `fix/pointer-results-and-windows-paths`, merged):** #572 refused
+  `t := h.GetP()` and `t := h.P` with a POINTER TO result as an integer store. `memberResultType`/`yieldsAddress` now read the
+  declared result of a METHOD (own, inherited, interface, library) and PROPERTY, for the uses F6 lists; a REF_TO result still
+  does not fit a POINTER TO, nor the reverse. `pointer-zero-null-e2e` was out of date and `pointer-layout-e2e` read CRLF
+  output as different; `pointer-byte-arithmetic-e2e` needs `-lasan`, which WinLibs g++ lacks (3 failures there). Same branch: `build-utils.ts` uses `fileURLToPath`, so
+  `dist/node/cli.js` finds the bundled libraries and the runtime on Windows.
+- **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
+  `development`, then the next. New findings go to the end of the list and are done after the original batches.
+- **New findings, after batch 7:** (F1) `SEL(TRUE, t, g.GetP())` with a METHOD result that is a pointer is refused as mixing
+  `POINTER TO INT and INT`; (F2) `k := FP();` stores a POINTER TO result in an INT with no error; (F3) `line-directives` fails on
+  Windows, cause unknown; (F4) a library FUNCTION called in a global's initial value (`v : INT := LF(1, X)`) gives C++ that g++
+  rejects (`'LF' was not declared in this scope`).
+- **New finding F6, after batch 7:** a pointer result of a METHOD or PROPERTY is not seen as an address outside stores, pointer
+  inputs, narrowing conversions, FOR bounds and STRUCT inputs (`yieldsAddress` in `type-checker.ts`). Accepted, but g++ rejects
+  the C++: `h.GetP() = t`, `h.GetPS() = 0` (STRUCT target), and without `--strict` a BOOL/INT/LWORD input given `h.GetP()`.
+  Refused though valid: `EQ(h.P, 0)`. Widening `isAddressArgument` itself is not the fix: a review of that found programs newly
+  accepted with bad C++ (`GT(h.P, l)`, `t := h.GetP() + 2`).
 - **Stale baseline tests fixed (2026-12-22, `fix/stale-baseline-tests`):** `tests/frontend/testing-doc-examples.test.ts` normalizes `docs/TESTING.md` line endings to LF before matching fenced blocks (Windows CRLF checkouts); `tests/semantic/s21-item-121-struct-default-globals.test.ts` and `tests/semantic/s20-library-fb-init.test.ts` now expect the `'LH.q'`/`'lg.q'` member paths emitted by `struct-defaults.ts` since PR #562. `tests/semantic` + `tests/frontend`: 338 files / 7800 tests pass; lint/typecheck/purity/prettier pass.
 - **Doubled `;;` in a declaration reports one parse error (2026-12-22, `fix/double-semicolon-declaration-diagnostic`):** `parser.ts` `varDeclaration` and the optional `PROPERTY` header semicolon consume any extra semicolons with one `MismatchedTokenException` at the first extra `;` (`Unexpected extra ';' after a declaration/property header; remove the duplicate ';'`) instead of block/POU cascades (`Expected END_VAR, found ';'` then `Expected END_PROGRAM, found END_VAR`, or the property `GET`/`END_PROPERTY` cascade); still rejected in VAR, VAR_INPUT, VAR_OUTPUT, VAR_INST, VAR_GLOBAL, METHOD, PROPERTY header and STRUCT field blocks, and valid single-semicolon declarations are unchanged. Added `tests/frontend/double-semicolon-declaration.test.ts` (10 tests covering parse and compile positions, several extras with later declarations still parsed, PROPERTY headers with `;;`/`;;;`, and single-semicolon acceptance).
 - **CASE ELSE stays accepted (2026-12-22, `fix/case-else-regression`):** no compiler change; `ELSE` as the default branch after case labels, with multiple labels, with no labels, in an empty branch and in a nested CASE already parsed and code-generated `default:`; added `tests/semantic/case-else.test.ts` (7 tests across default, `--strict` and `--dialect iec-3`, plus enumeration) and `tests/integration/case-else-e2e.test.ts` (2 g++ runs in default and `--strict`; prints `20 2 3 0 5 6`).
@@ -2318,8 +2332,7 @@ what to do instead. Delete an entry once the trap itself is gone.
   check then skips every e2e test. `did not finish within 5000 ms` stays: a new program's first start takes up to 16 s there
   (about 1 in 12, any version), always with the right output; a 60 s limit clears it. Failing on an unchanged head too:
   `line-directives` (1), `bool-logic-of-comparisons-e2e` (1), `s20-ref-fault-name-e2e` (1), `cli-dialect` (1, symlink EPERM),
-  `cli-union` and `cli-fb-init` (1 each, the bundled-library path above), `inout-composite-global-cpp` (1, expects `\n`, the
-  program writes `\r\n`), `global-initial-trace-e2e` (1, stale: stores an integer into a POINTER TO, refused since #572).
+  and nothing else once started that way (2026-12-22).
 - **Two test runs in one worktree corrupt each other.** Vitest's globalSetup rewrites `dist/` non-atomically, so an
   overlapping second run reads a half-written build and fails at random (found in S16 batch D, #224). Editing `src/`
   during a run does the same: the rebuild happened at the start, later files see the edit, and the gate result is
