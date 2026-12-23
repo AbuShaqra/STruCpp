@@ -67,10 +67,11 @@ describe("an enumeration standing for another", () => {
     );
   });
 
-  it("keeps an output captured into another enumeration refused", () => {
+  it("captures an output into another enumeration unless that one is narrower", () => {
     const run = (call: string): string[] =>
       compile(
-        `${TYPES}FUNCTION_BLOCK FO
+        `${TYPES}TYPE ES : SINT (S0, S1); END_TYPE
+FUNCTION_BLOCK FO
 VAR_OUTPUT e : EA; END_VAR
 METHOD M
 VAR_OUTPUT e : EA; END_VAR
@@ -80,7 +81,7 @@ FUNCTION FE : INT
 VAR_OUTPUT e : EA; END_VAR
 END_FUNCTION
 PROGRAM Main
-VAR f : FO; a : EA; b : EB; i : INT; END_VAR
+VAR f : FO; a : EA; b : EB; n : ES; i : INT; END_VAR
 ${call}
 END_PROGRAM
 `,
@@ -88,7 +89,8 @@ END_PROGRAM
       ).errors.map((e) => e.message);
     for (const to of ["f(e => X);", "f.M(e => X);", "i := FE(e => X);"]) {
       expect(run(to.replace("X", "a"))).toEqual([]);
-      expect(run(to.replace("X", "b"))).toEqual(["Cannot assign EA to EB"]);
+      expect(run(to.replace("X", "b"))).toEqual([]);
+      expect(run(to.replace("X", "n"))).toEqual(["Cannot assign EA to ES"]);
     }
   });
 

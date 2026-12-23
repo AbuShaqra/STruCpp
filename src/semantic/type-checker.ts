@@ -10104,11 +10104,7 @@ export class TypeChecker {
     valueType: IECType,
     value: Expression,
   ): boolean {
-    // An output capture has no expression to cast: it stays refused
-    if (
-      this.enumFitsEnum(targetType, valueType) &&
-      !this.syntheticOutputs.has(value)
-    ) {
+    if (this.enumFitsEnum(targetType, valueType)) {
       if (value.enumTargetCast === undefined) {
         this.addWarning(
           `Implicit conversion from one enumeration type (${typeNameUtil(valueType)}) to another (${typeNameUtil(targetType)})`,
@@ -17199,7 +17195,9 @@ export class TypeChecker {
         if (
           value === undefined ||
           spelled === undefined ||
-          (kind !== "reference_to" && isNullInitializer(value))
+          (kind !== "reference_to" && isNullInitializer(value)) ||
+          (kind === "pointer_to" &&
+            this.startsAtInteger(value, this.symbolTables.globalScope))
         ) {
           continue;
         }
@@ -17344,6 +17342,12 @@ export class TypeChecker {
           !isNullInitializer(decl.initialValue) &&
           !(outerKind === "pointer_to" && isAddressOf(decl.initialValue))
         ) {
+          if (
+            outerKind === "pointer_to" &&
+            this.startsAtInteger(decl.initialValue, scope)
+          ) {
+            continue;
+          }
           const kindText = outerKind === "ref_to" ? "REF_TO" : "POINTER TO";
           this.addError(
             `${kindText} initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
@@ -17795,7 +17799,8 @@ export class TypeChecker {
         if (
           shape.chain[0] === "pointer_to" &&
           decl.initialValue !== undefined &&
-          !isNullInitializer(decl.initialValue)
+          !isNullInitializer(decl.initialValue) &&
+          !this.startsAtInteger(decl.initialValue, scope)
         ) {
           const value = unparenthesized(decl.initialValue);
           let bad = value.kind === "RefExpression";
@@ -19188,6 +19193,13 @@ export class TypeChecker {
       for (const { method } of inits) {
         const input = fbInitInput(method, name);
         if (!input) continue;
+        if (this.pointerShapeOfType(input.type)?.chain[0] === "pointer_to") {
+          this.refuseIntegerPointerArguments(
+            [{ name, type: input.type, inOut: false }],
+            [arg],
+            scope,
+          );
+        }
         const target =
           ELEMENTARY_TYPES[input.type.name.toUpperCase()] ??
           this.symbolTables.lookupType(input.type.name)?.resolvedType;
@@ -27179,6 +27191,7 @@ export class TypeChecker {
       return;
     }
     this.validateAssignment(boundType, paramType, value, output);
+    if (this.captureEnum(value, output)) arg.inOutCopy = true;
     const captureCopy = this.structBaseCopy(
       typeNameUtil(boundType),
       paramType === undefined ? "" : typeNameUtil(paramType),
@@ -27204,6 +27217,21 @@ export class TypeChecker {
     ) {
       arg.inOutCopy = true;
     }
+  }
+
+  /** Keep on `target` the casts of the enumeration `output` captured into it; true when there are any. */
+  private captureEnum(target: Expression, output: Expression): boolean {
+    delete target.enumCapture;
+    const { enumBaseCast, enumBaseFrom, enumTargetCast } = output;
+    if (enumBaseCast === undefined && enumTargetCast === undefined) {
+      return false;
+    }
+    target.enumCapture = {
+      ...(enumBaseCast !== undefined ? { base: enumBaseCast } : {}),
+      ...(enumBaseFrom !== undefined ? { from: enumBaseFrom } : {}),
+      ...(enumTargetCast !== undefined ? { target: enumTargetCast } : {}),
+    };
+    return true;
   }
 
   /** A STRING or WSTRING output of the default length bound to one declared with a length. */
@@ -29010,6 +29038,14 @@ export class TypeChecker {
       this.warnIntegerAsAddress(constant ? undefined : base, value.sourceSpan);
     }
     return true;
+  }
+
+  /** `p : POINTER TO INT := 5`: an integer literal, no named constant, as the start address. */
+  private startsAtInteger(value: Expression, scope: Scope): boolean {
+    return (
+      exactIntegerValue(value) !== undefined &&
+      this.integerMayPoint(value, scope)
+    );
   }
 
   private warnIntegerAsAddress(
@@ -31636,6 +31672,7 @@ export class TypeChecker {
       );
       if (pointerCapture !== "none") continue;
       this.validateAssignment(boundType, outType, arg.value, output);
+      this.captureEnum(arg.value, output);
       const captureCopy = this.structBaseCopy(
         typeNameUtil(boundType),
         typeNameUtil(outType),

@@ -119,9 +119,7 @@ This file is the summary; that file is the detail.
 - **Work order (user, 2026-12-22):** go through the open batches without waiting for input, one PR each, squash-merged into
   `development`, then the next. New findings go to the end of the list and are done after the original batches.
 - **More findings from TwinCAT, after batch 7 (2026-12-22):** (F12) `.FN()`, `.E_A.A1` and other POUs, types and enumeration values
-  reached past a local of their name are valid, we refuse them (`dotTarget`); (F13) `STRING(.K)` is valid, we refuse it; (F14)
-  `f(o => b)` into another enumeration (C0327) and `f(o => i)` of an enumeration into an INT are valid: the first is refused, the
-  second gives C++ that g++ rejects; (F15) two equal CASE labels are an error (C0216), we warn; (F16) a dot before a CONFIGURATION
+  reached past a local of their name are valid, we refuse them (`dotTarget`); (F13) `STRING(.K)` is valid, we refuse it; (F15) two equal CASE labels are an error (C0216), we warn; (F16) a dot before a CONFIGURATION
   global is refused even with a VAR_EXTERNAL (no such globals in TwinCAT, low priority).
 - **Found while fixing batch 4, after batch 7:** (F17) an element given twice in an initial value (`f : FB := (Pr := 3, Pr := 4)`)
   is valid in TwinCAT, we refuse it also with `repeated_named_args`; (F18) `TYPE BOOL : STRUCT ...` is accepted and gives C++
@@ -136,8 +134,7 @@ This file is the summary; that file is the detail.
   name has its BIT runs and UNION helpers renamed with it (`cppNamesOf`, `clash-renames.ts`). A library INTERFACE reached by more than one
   path becomes a virtual base in the emitted copy of the library's classes (`withSharedBases`, `codegen.ts`). Tests:
   `library-struct-interface-e2e.test.ts`.
-- **Found while fixing batch 5, after batch 7:** (F20) an alias of another library's enumeration (`TYPE EC : EN`, EN of a `-L`
-  library) is unusable in a program: `Cannot assign EN to EC`; (F21) a program using two libraries' different TYPEs of a runtime
+- **Found while fixing batch 5, after batch 7:** (F21) a program using two libraries' different TYPEs of a runtime
   name (`MID`) is refused, `Cannot assign MID__L to parameter 'x' of type MID`; (F22) `LA.SH` in a library compiled against LA
   that declares a different `SH` is refused ("hides here"); (F23) TwinCAT does not compare a PROPERTY's type with the interface's
   at all (STRING(80) for STRING(255), DWORD for a DINT alias), we refuse; (F24) OVERRIDE compares types exactly, aliases not asked;
@@ -145,17 +142,15 @@ This file is the summary; that file is the detail.
   `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
   (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
-  pointer with a DINT (C0066); (F33) `q : POINTER TO INT := 5` is valid in TwinCAT, we refuse it (`POINTER TO initializers are not
-  supported`); `p := pr` of another pointee warns of a narrowing.
-- **Found by the review of batch 5b, all older than it, after batch 7:** (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
-  FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
+  pointer with a DINT (C0066); (F33) `p := pr` of another pointee warns of a narrowing.
+- **Found by the review of batch 5b, all older than it, after batch 7:** (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
   own FUNCTION; (F43) in a test file `LA.I_A` is refused as a
   variable's type, and `FT(...).x` with a BIT `x` fails g++.
 - **Found by the review of batch 6a, after batch 7:** (F45) constant expressions in a POINTER TO: TwinCAT takes
   `DINT#12 / 2`, `TO_DINT(5)`, `SHL(DINT#1, 3)`, `SIZEOF(i)`, which we refuse, and refuses (C0032) a named 32-bit constant in an operation
-  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++.
+  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning.
 - **Fixed ahead of batch 7 (branch `fix/findings-wrong-values`, merged):** a library alias's structured default is recorded as
   ST text (`structuredDefaultText`, `library-compiler.ts`); a call's effects count PROPERTY accessors, `FB_init` and members' initial
   values (`creationEffects`, `codegen.ts`); a pointer result is judged as a pointer variable (`checkPointerValueStore`), an error for
@@ -192,7 +187,16 @@ This file is the summary; that file is the detail.
 - **Found by the probe of 2026-12-23, after batch 7:** (F52) a FUNCTION and a FUNCTION_BLOCK of one name are accepted, TwinCAT refuses
   the use (C0177); (F53) `e.GetP()^` of a METHOD returning `POINTER TO INT` is valid in TwinCAT, we ask for a variable first; (F54)
   `SEL(g, p, pr)` of pointers to other types is valid in TwinCAT, we refuse it; (F55) TwinCAT accepts an inherited METHOD whose input
-  type differs from the interface's (DINT for INT), we refuse it for own blocks.
+  type differs from the interface's (DINT for INT), we refuse it for own blocks; (F56) two TYPEs of one
+  name in a program are not reported (two FUNCTIONs are), the TwinCAT rule not asked.
+- **A library's values in a program (branch `fix/findings-accepted-forms`, merged):** a global whose initial value calls a library
+  FUNCTION is set after the library's code is declared (`usesLateLibraryCode`, `codegen.ts`); such a call in a STRUCT field's default is
+  refused as the program's own is; `=` and `<>` compare library STRUCTs field by field (`comparedFieldsOf`); a UNION member goes to a
+  library FUNCTION's in-out or output by copy. Tests: `library-values-in-programs-e2e.test.ts`.
+- **Outputs and start addresses (same branch):** a call's output may be captured into a variable of another type when one of the two is
+  an enumeration (`captureEnum`, `enumCapture` in `ast.ts`), another enumeration only with `enum_conversions`. An integer literal is an
+  initial value of a POINTER TO (`startsAtInteger`) also in a STRUCT or global, and of a pointer input of FB_init; named constants stay
+  refused, as in TwinCAT. Tests: `enum-output-captures-e2e.test.ts`.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the
   enumeration's base is C0032 (`a := di`), we take it; (F9) an enumeration without a base type is always INT (a value of 100000 is
   C0032), `implicitEnumBaseName` switches to DINT; (F10) a VAR_IN_OUT takes another enumeration of the same base type; (F11)
@@ -201,14 +205,11 @@ This file is the summary; that file is the detail.
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
 - **New findings, after batch 7:** (F3) `line-directives` fails on
-  Windows, cause unknown; (F4) a library FUNCTION called in a global's initial value (`v : INT := LF(1, X)`) gives C++ that g++
-  rejects (`'LF' was not declared in this scope`); (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
+  Windows, cause unknown; (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
   arithmetic on such an enumeration and stores of other types into it.
-- **New finding F6, after batch 7:** a pointer result of a METHOD or PROPERTY is not seen as an address outside stores, pointer
-  inputs, narrowing conversions, FOR bounds and STRUCT inputs (`yieldsAddress` in `type-checker.ts`). Accepted, but g++ rejects
-  the C++: `h.GetP() = t`, `h.GetPS() = 0` (STRUCT target), and without `--strict` a BOOL/INT/LWORD input given `h.GetP()`.
-  Refused though valid: `EQ(h.P, 0)`. Widening `isAddressArgument` itself is not the fix: a review of that found programs newly
-  accepted with bad C++ (`GT(h.P, l)`, `t := h.GetP() + 2`).
+- **What is left of finding F6, after batch 7:** `h.GetPS() = 0` of a METHOD returning a `POINTER TO` STRUCT fails g++, and `EQ(h.P, 0)` is
+  refused though valid. Widening `isAddressArgument` is not the fix: a review found programs newly accepted with bad C++
+  (`GT(h.P, l)`, `t := h.GetP() + 2`).
 - **Stale baseline tests fixed (2026-12-22, `fix/stale-baseline-tests`):** `tests/frontend/testing-doc-examples.test.ts` normalizes `docs/TESTING.md` line endings to LF before matching fenced blocks (Windows CRLF checkouts); `tests/semantic/s21-item-121-struct-default-globals.test.ts` and `tests/semantic/s20-library-fb-init.test.ts` now expect the `'LH.q'`/`'lg.q'` member paths emitted by `struct-defaults.ts` since PR #562. `tests/semantic` + `tests/frontend`: 338 files / 7800 tests pass; lint/typecheck/purity/prettier pass.
 - **Doubled `;;` in a declaration reports one parse error (2026-12-22, `fix/double-semicolon-declaration-diagnostic`):** `parser.ts` `varDeclaration` and the optional `PROPERTY` header semicolon consume any extra semicolons with one `MismatchedTokenException` at the first extra `;` (`Unexpected extra ';' after a declaration/property header; remove the duplicate ';'`) instead of block/POU cascades (`Expected END_VAR, found ';'` then `Expected END_PROGRAM, found END_VAR`, or the property `GET`/`END_PROPERTY` cascade); still rejected in VAR, VAR_INPUT, VAR_OUTPUT, VAR_INST, VAR_GLOBAL, METHOD, PROPERTY header and STRUCT field blocks, and valid single-semicolon declarations are unchanged. Added `tests/frontend/double-semicolon-declaration.test.ts` (10 tests covering parse and compile positions, several extras with later declarations still parsed, PROPERTY headers with `;;`/`;;;`, and single-semicolon acceptance).
 - **CASE ELSE stays accepted (2026-12-22, `fix/case-else-regression`):** no compiler change; `ELSE` as the default branch after case labels, with multiple labels, with no labels, in an empty branch and in a nested CASE already parsed and code-generated `default:`; added `tests/semantic/case-else.test.ts` (7 tests across default, `--strict` and `--dialect iec-3`, plus enumeration) and `tests/integration/case-else-e2e.test.ts` (2 g++ runs in default and `--strict`; prints `20 2 3 0 5 6`).

@@ -1024,7 +1024,7 @@ PROGRAM Main VAR s : S; w : INT; END_VAR w := s.F; END_PROGRAM`,
       { headerFileName: "generated.hpp", libraries: [lib.archive!] },
     );
     expect(r.errors.map((e) => e.message)).toContain(
-      "The default of STRUCT field 'S.F' must be a constant expression: 'g' is a global variable, not a constant",
+      "The default of STRUCT field 'S.F' must be a constant expression: 'REF' is a FUNCTION call",
     );
     expect(r.headerCode).not.toContain("IEC_INT F = REF(G)");
   });
