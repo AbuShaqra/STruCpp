@@ -676,8 +676,8 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
-    expect(r.headerCode).toContain("static_cast<E>");
-    expect(r.cppCode).toContain("static_cast<E>");
+    expect(r.headerCode).toMatch(/static_cast<(::strucpp::)?E>/);
+    expect(r.cppCode).toMatch(/static_cast<(::strucpp::)?E>/);
   });
   it("binds named-then-positional, inherited and alias-receiver FB inputs", () => {
     const r = compile(

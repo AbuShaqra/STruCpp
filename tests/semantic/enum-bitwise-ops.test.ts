@@ -206,7 +206,7 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
-    expect(r.cppCode).toContain("static_cast<E>");
+    expect(r.cppCode).toMatch(/static_cast<(::strucpp::)?E>/);
     expect(r.cppCode).toContain("static_cast<INT_t>");
     const gated: Record<string, string> = {
       NOT: `PROGRAM Main VAR e1 : E; r : E; END_VAR r := NOT (e1); END_PROGRAM`,
@@ -245,7 +245,7 @@ END_PROGRAM`,
       { headerFileName: "generated.hpp" },
     );
     expect(r.errors.map((e) => e.message)).toEqual([]);
-    expect(r.cppCode).toContain("static_cast<E>");
+    expect(r.cppCode).toMatch(/static_cast<(::strucpp::)?E>/);
     expect(r.cppCode).toContain("SUB_");
     const iec3 = compile(
       `TYPE SUB : INT(0..10); END_TYPE

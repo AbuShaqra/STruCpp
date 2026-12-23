@@ -475,6 +475,8 @@ export interface TypeDeclaration extends ASTNode {
   extendsKeywordSpan?: SourceSpan;
   /** Set by `{attribute 'qualified_only'}`: an enumeration's members are reached only qualified. */
   qualifiedOnly?: true;
+  /** Set by `{attribute 'strict'}`: an enumeration takes its own values only and no arithmetic. */
+  strictEnum?: true;
   /** Set on a TYPE hoisted from an inline enumeration or subrange. */
   inline?: InlineTypeOrigin;
   /** Set on a TYPE hoisted from the element of an array of arrays: the element as written. */
@@ -842,6 +844,8 @@ export interface CaseLabel extends ASTNode {
  */
 export interface ForStatement extends ASTNode {
   kind: "ForStatement";
+  /** Set by the type checker for an enumeration as control variable: it steps by its numbers. */
+  enumControl?: { type: string; base: string };
   unterminated?: UnterminatedEnd;
   controlVariable: string;
   start: Expression;

@@ -4,10 +4,16 @@
  * `{attribute 'qualified_only'}` on a TYPE enumeration or a top-level
  * VAR_GLOBAL block: its members are reached only through their qualified
  * name and not through the unqualified global namespace.
+ * `{attribute 'strict'}` on a TYPE enumeration: it takes its own values only
+ * and no arithmetic.
  */
 
 import type { IToken } from "chevrotain";
-import type { CompilationUnit, TypeDeclaration } from "../frontend/ast.js";
+import type {
+  CompilationUnit,
+  TypeDeclaration,
+  VarBlock,
+} from "../frontend/ast.js";
 import { pragmaSourceText } from "../frontend/lexer.js";
 
 const QUALIFIED_ONLY = /^\{\s*attribute\s+'qualified_only'\s*\}$/i;
@@ -17,7 +23,9 @@ export function isQualifiedOnlyAttribute(text: string): boolean {
   return QUALIFIED_ONLY.test(text);
 }
 
-/** One qualified-only attribute position in a source file. */
+const STRICT = /^\{\s*attribute\s+'strict'\s*\}$/i;
+
+/** One qualified-only or strict attribute position in a source file. */
 export interface QualifiedOnlyPragma {
   file: string;
   startOffset: number;
@@ -26,16 +34,34 @@ export interface QualifiedOnlyPragma {
   startColumn: number;
 }
 
+/** The `{attribute 'strict'}` pragmas among a file's pragma tokens. */
+export function strictEnumPragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, (text) => STRICT.test(text));
+}
+
 /** The qualified-only attributes among a file's pragma tokens. */
 export function qualifiedOnlyPragmas(
   pragmas: ReadonlyArray<IToken>,
   source: string,
   file: string,
 ): QualifiedOnlyPragma[] {
+  return attributePragmas(pragmas, source, file, isQualifiedOnlyAttribute);
+}
+
+function attributePragmas(
+  pragmas: ReadonlyArray<IToken>,
+  source: string,
+  file: string,
+  matches: (text: string) => boolean,
+): QualifiedOnlyPragma[] {
   const out: QualifiedOnlyPragma[] = [];
   for (const tok of pragmas) {
     const text = pragmaSourceText(tok, source);
-    if (!isQualifiedOnlyAttribute(text)) continue;
+    if (!matches(text)) continue;
     out.push({
       file,
       startOffset: tok.startOffset,
@@ -142,6 +168,42 @@ export function markQualifiedOnly(
   source: string,
   tokens: ReadonlyArray<IToken> = [],
 ): Set<number> {
+  return markDeclarations(ast, pragmas, source, tokens, {
+    type: (type) => {
+      type.qualifiedOnly = true;
+      qualifyOwnDefault(type);
+    },
+    block: (block) => {
+      block.qualifiedOnly = true;
+    },
+  });
+}
+
+/** Mark each TYPE enumeration such an attribute precedes with `strictEnum`. */
+export function markStrictEnums(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+  tokens: ReadonlyArray<IToken> = [],
+): Set<number> {
+  return markDeclarations(ast, pragmas, source, tokens, {
+    type: (type) => {
+      if (type.definition.kind === "EnumDefinition") type.strictEnum = true;
+    },
+  });
+}
+
+/** Mark what each attribute stands before; the offsets of those that count. */
+function markDeclarations(
+  ast: CompilationUnit,
+  pragmas: readonly QualifiedOnlyPragma[],
+  source: string,
+  tokens: ReadonlyArray<IToken>,
+  marks: {
+    type: (type: TypeDeclaration) => void;
+    block?: (block: VarBlock) => void;
+  },
+): Set<number> {
   const applied = new Set<number>();
   if (pragmas.length === 0) return applied;
   type Candidate = {
@@ -161,12 +223,10 @@ export function markQualifiedOnly(
         type.sourceSpan.startLine,
         type.sourceSpan.startCol,
       ),
-      mark: () => {
-        type.qualifiedOnly = true;
-        qualifyOwnDefault(type);
-      },
+      mark: () => marks.type(type),
     });
   }
+  const markBlock = marks.block;
   for (const block of ast.globalVarBlocks) {
     if (block.blockType !== "VAR_GLOBAL") continue;
     candidates.push({
@@ -177,9 +237,7 @@ export function markQualifiedOnly(
         block.sourceSpan.startLine,
         block.sourceSpan.startCol,
       ),
-      mark: () => {
-        block.qualifiedOnly = true;
-      },
+      mark: () => markBlock?.(block),
     });
   }
   candidates.sort((a, b) => a.start - b.start);

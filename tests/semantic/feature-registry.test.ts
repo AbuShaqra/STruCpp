@@ -84,6 +84,8 @@ const EXPECTED_FEATURE_IDS = [
   "fb_input_read",
   "default_var_external_access",
   "qualified_only_attribute",
+  "enum_as_number",
+  "strict_enumerations",
   "var_in_out_constant",
 ];
 

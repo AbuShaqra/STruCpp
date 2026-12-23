@@ -217,8 +217,12 @@ This file is the summary; that file is the detail.
   (C0206), POINTER (C0205) or REFERENCE target (C0272); this settles the open question of BIT outside STRUCTs. For F5
   (`{attribute 'strict'}`): storing an integer or another enumeration in it is C0358, arithmetic C0359; reading it is fine, and so
   are the literals 0 and 1 where they are values of it, comparisons and CASE labels.
-- **New findings, after batch 7:** (F5) `{attribute 'strict'}` on an enumeration is ignored: TwinCAT refuses
-  arithmetic on such an enumeration and stores of other types into it.
+- **Enumerations as in TwinCAT (branch `feature/twincat-strict-enumerations`, merged):** two features, on in `dialects/twincat3.json` only.
+  `strict_enumerations` (`{attribute 'strict'}`: `refuseStrictEnumStore`, `refuseStrictEnumArithmetic`, `type-checker.ts`) and
+  `enum_as_number` (integer CASE labels of an enumeration and the reverse, an enumeration as FOR control variable, stored in a REAL, and
+  in the numeric standard functions, whose arguments are wrapped in `TO_<base>`: `enumArgumentsAsNumbers`). Checked against 137 statements
+  of a TwinCAT probe; still accepted here and refused there: `e := DINT#5`, `e := ES#S1`, `by := e` (an INT enumeration into a BYTE) and
+  `x : INT := S1 + 1` of a strict one. Tests: `enumeration-numbers-e2e.test.ts`.
 - **Pointer results (branch `fix/findings-pointers-and-names`, merged):** `GetA()^` takes a result declared by an alias of a pointer
   (with `call_result_access`); a comparison with a returned pointer to a STRUCT compares the pointer (`comparesReferences`); a POINTER TO
   stores one to any other type without a warning, as in TwinCAT; SEL and MUX of pointers to different types need the new feature

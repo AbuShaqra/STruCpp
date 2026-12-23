@@ -1809,6 +1809,7 @@ function buildLibraryManifest(
             const members = enumMembers(t.definition);
             if (members !== undefined) entry.members = members;
             if (t.qualifiedOnly === true) entry.qualifiedOnly = true;
+            if (t.strictEnum === true) entry.strict = true;
             const defaultMember = enumDefaultName(t);
             if (defaultMember !== undefined)
               entry.defaultMember = defaultMember;

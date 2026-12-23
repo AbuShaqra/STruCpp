@@ -389,6 +389,23 @@ export const FEATURES = Object.freeze(
         "{attribute 'qualified_only'} on an enumeration TYPE or VAR_GLOBAL block",
       constructs: ["{attribute 'qualified_only'}"],
     },
+    enum_as_number: {
+      docs: "an enumeration's number where TwinCAT takes it: integer `CASE` labels for an enumeration, an enumeration's values as labels for an integer, an enumeration as `FOR` control variable, stored in a REAL or LREAL, and as argument of the numeric standard functions, beside an integer in `SEL`, `MUX`, `MAX`, `MIN` and `LIMIT` included (with `enum_integer_ops`)",
+      summary:
+        "an enumeration's number in CASE labels, as FOR control variable, in a REAL and in the numeric standard functions",
+      constructs: [
+        "Integer CASE label of an enumeration selector",
+        "Enumeration value as CASE label of an integer selector",
+        "Enumeration as FOR control variable",
+        "Enumeration argument of a numeric standard function",
+      ],
+    },
+    strict_enumerations: {
+      docs: "the `{attribute 'strict'}` pragma on a TYPE enumeration: a variable of it takes the enumeration's own values only, and no arithmetic uses it ([below](#strict-enumerations)); without the feature the pragma is ignored with a warning",
+      summary:
+        "{attribute 'strict'} on an enumeration TYPE: only its own values are stored in it, no arithmetic",
+      constructs: ["{attribute 'strict'}"],
+    },
     var_in_out_constant: {
       docs: "`VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it",
       summary: "VAR_IN_OUT CONSTANT read-only reference parameters",
