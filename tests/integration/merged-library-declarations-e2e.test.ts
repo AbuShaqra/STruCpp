@@ -160,9 +160,7 @@ describe("identical declarations of several libraries", () => {
       `${own}PROGRAM Main\nVAR i : INT; END_VAR\ni := FE();\nEND_PROGRAM\n`,
       { libraries: [ld], features },
     );
-    expect(messages(program)).toEqual([
-      expect.stringMatching(/^'MID' is declared here and also by library 'LD'/),
-    ]);
+    expect(messages(program)).toEqual([]);
   });
 });
 

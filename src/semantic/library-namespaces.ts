@@ -152,6 +152,8 @@ export interface LibraryNamespaceOptions {
    * archive must not record renamed names), such a name is refused.
    */
   clashRenames?: ClashRenames;
+  /** The program is compiled already, with these renames: a name takes only one of them, or one its archives hold. */
+  compiled?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Sibling libraries sharing a multi-library group compile. */
   siblings?: readonly SiblingLibraryNamespace[];
   /** Explicit logical source file -> owning library for a group compile. */
@@ -441,6 +443,7 @@ export function lowerLibraryNamespaces(
     }
     namespaces.set(ns, info);
   }
+  const archiveNames = new Set(libraryOwner.keys());
   for (const sibling of options.siblings ?? []) {
     const ns = sibling.stNamespace.toUpperCase();
     const existing = namespaces.get(ns);
@@ -514,13 +517,20 @@ export function lowerLibraryNamespaces(
       declared = new Set<string>();
       declaredByOwner.set(sibling.name.toUpperCase(), declared);
     }
+    // Emitted under a name of its own, it leaves the bare name to a loaded library
+    const besideArchive = (name: string): boolean =>
+      archiveNames.has(name) &&
+      (info.emittedTypeNames.has(name) ||
+        info.emittedValueNames.has(name) ||
+        info.emittedFunctionNames.has(name));
     for (const name of sibling.declared) {
       declared.add(name);
-      if (!sourceOwnerByName.has(name)) {
+      if (!sourceOwnerByName.has(name) && !besideArchive(name)) {
         sourceOwnerByName.set(name, sibling.name);
       }
     }
     for (const name of sibling.names) {
+      if (besideArchive(name)) continue;
       owner.set(name, sibling.name);
       if (sibling.name !== STD_FUNCTIONS_LIBRARY) {
         libraryOwner.set(name, sibling.name);
@@ -740,6 +750,17 @@ export function lowerLibraryNamespaces(
       locals.has(upper) ||
       (!groupMode && ownDeclared.has(upper) && !selfTarget)
     ) {
+      const hidden = archives.find((a) => a.manifest.name === info.library);
+      if (
+        options.clashRenames !== undefined &&
+        hidden !== undefined &&
+        info.library !== STD_FUNCTIONS_LIBRARY &&
+        clashRenameRefusal(hidden, upper, archives, true) === undefined &&
+        clashRenameTakenBy(archives, upper, info.library) === undefined &&
+        !ownDeclared.has(clashRenamedName(upper, info.library))
+      ) {
+        return renameBeside(info.library, upper, written, span);
+      }
       report(
         `'${written}' names the '${name}' of library ${info.library}, which a declaration of the same name hides here`,
         span,
@@ -771,6 +792,17 @@ export function lowerLibraryNamespaces(
           : (info.emittedValueNames.get(upper) ??
             info.emittedFunctionNames.get(upper) ??
             info.emittedTypeNames.get(upper));
+    const owning = archives.find((a) => a.manifest.name === info.library);
+    // Its C++ name is an earlier library's too (`MID__L`): renamed beside it
+    if (
+      recordedEmitted !== undefined &&
+      owning !== undefined &&
+      options.clashRenames !== undefined &&
+      clashRenameRefusal(owning, upper, archives) === undefined &&
+      clashRenameTakenBy(archives, upper, info.library) === undefined
+    ) {
+      return renameBeside(info.library, upper, written, span);
+    }
     if (recordedEmitted !== undefined) {
       renamedDeclarations.set(recordedEmitted, {
         library: info.library,
@@ -790,7 +822,7 @@ export function lowerLibraryNamespaces(
       const renamable =
         used !== STD_FUNCTIONS_LIBRARY &&
         archive !== undefined &&
-        clashRenameRefusal(archive, upper) === undefined;
+        clashRenameRefusal(archive, upper, archives) === undefined;
       if (renamable && options.clashRenames === undefined) {
         report(
           `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}': ` +
@@ -815,10 +847,7 @@ export function lowerLibraryNamespaces(
         return undefined;
       }
       if (renamable && options.clashRenames !== undefined) {
-        addClashRename(options.clashRenames, info.library, upper);
-        const renamed = clashRenamedName(upper, info.library);
-        renamedDeclarations.set(renamed, { library: info.library, upper });
-        return renamed;
+        return renameBeside(info.library, upper, written, span);
       }
       report(
         `'${written}' names the '${name}' of library ${info.library}, but library ${used} also declares '${name}' and its one is used; a name two libraries declare cannot be qualified`,
@@ -828,6 +857,38 @@ export function lowerLibraryNamespaces(
     }
     return name;
   };
+
+  /** Library `library`'s `upper` under its name beside another declaration; undefined (reported) where a compiled program lacks it. */
+  function renameBeside(
+    library: string,
+    upper: string,
+    written: string,
+    span: SourceSpan,
+  ): string | undefined {
+    const renamed = clashRenamedName(upper, library);
+    const manifest = archives.find(
+      (a) => a.manifest.name === library,
+    )?.manifest;
+    if (
+      options.compiled !== undefined &&
+      options.compiled.get(library)?.has(upper) !== true &&
+      ![
+        ...(manifest?.types ?? []),
+        ...(manifest?.functionBlocks ?? []),
+        ...(manifest?.functions ?? []),
+        ...(manifest?.globals ?? []),
+      ].some((d) => (d.cppName ?? d.name).toUpperCase() === renamed)
+    ) {
+      report(
+        `'${written}' names a declaration of library ${library} beside another '${upper}': a test file can name it only where the program's sources write '${written}' too`,
+        span,
+      );
+      return undefined;
+    }
+    addClashRename(options.clashRenames!, library, upper);
+    renamedDeclarations.set(renamed, { library, upper });
+    return renamed;
+  }
 
   // A qualified call names a FUNCTION; a TYPE or FUNCTION_BLOCK is refused
   const reportTypeCall = (
@@ -870,6 +931,34 @@ export function lowerLibraryNamespaces(
     }
   };
 
+  /**
+   * A bare `X` of a program under the name `LA.X` is lowered to, LA being the
+   * first library declaring it: its archive names its own X so (`X__LA`).
+   */
+  const bareLibraryType = (name: string): string => {
+    const upper = name.toUpperCase();
+    const library = owner.get(upper);
+    if (
+      library === undefined ||
+      !options.enabled ||
+      groupMode ||
+      options.clashRenames === undefined ||
+      declared.has(upper)
+    ) {
+      return name;
+    }
+    const emitted = [...namespaces.values()]
+      .find((n) => n.library === library)
+      ?.emittedTypeNames.get(upper);
+    if (emitted?.toUpperCase() !== clashRenamedName(upper, library)) {
+      return name;
+    }
+    renamedDeclarations.set(emitted, { library, upper });
+    return emitted;
+  };
+
+  /** The operands of SIZEOF: a name there may be a type's. */
+  const typeOperands = new WeakSet<VariableExpression>();
   const none: ReadonlySet<string> = new Set();
   /**
    * `bound`: an inline ARRAY bound, where a `LIST.K` naming a declaration of
@@ -928,6 +1017,7 @@ export function lowerLibraryNamespaces(
             const arg = call.arguments[0]?.value;
             if (arg?.kind === "VariableExpression") {
               const v = arg;
+              typeOperands.add(v);
               dropOuterNamespaces(v, locals);
               const first = v.fieldAccess[0];
               const step = v.accessChain?.[0];
@@ -1016,6 +1106,13 @@ export function lowerLibraryNamespaces(
           const v = n as VariableExpression;
           dropOuterNamespaces(v, locals);
           const step = v.accessChain?.[0];
+          // `EE.v`, `SIZEOF(T)`: a library type named bare
+          if (
+            (v.fieldAccess.length > 0 || typeOperands.has(v)) &&
+            !locals.has(v.name.toUpperCase())
+          ) {
+            v.name = bareLibraryType(v.name);
+          }
           if (
             v.fieldAccess[0] === undefined ||
             (step !== undefined && step.kind !== "field")
@@ -1027,10 +1124,9 @@ export function lowerLibraryNamespaces(
           const upper = first.toUpperCase();
           if (
             bound &&
-            (declaringNamespace(v.name.toUpperCase(), upper)?.names.has(
+            declaringNamespace(v.name.toUpperCase(), upper)?.names.has(
               upper,
-            ) !== true ||
-              (!groupMode && declaredForSpan(v.sourceSpan).has(upper)))
+            ) !== true
           ) {
             break;
           }
@@ -1096,7 +1192,12 @@ export function lowerLibraryNamespaces(
             const m = /^(__INLINE_ARRAY_|__VLA_\d+D_)?([^.]+)\.([^.]+)$/.exec(
               text,
             );
-            if (m === null) continue;
+            if (m === null) {
+              const [, made = "", name = ""] =
+                /^(__INLINE_ARRAY_|__VLA_\d+D_)?([\s\S]*)$/.exec(text)!;
+              t[key] = `${made}${bareLibraryType(name)}`;
+              continue;
+            }
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none, "type");
             if (bare !== undefined) {
               t[key] = `${m[1] ?? ""}${bare}`;
@@ -1153,7 +1254,7 @@ export function lowerLibraryNamespaces(
       .slice(outerNamespaceCount(parts, span, none))
       .join(".");
     const dot = written.indexOf(".");
-    if (dot <= 0) return written;
+    if (dot <= 0) return bareLibraryType(written);
     const reported = errors.length;
     const bare = resolve(
       written.slice(0, dot),
@@ -1189,6 +1290,7 @@ export function lowerLibraryNamespaces(
       base.name = parts.slice(count).join(".");
     }
     const dot = base?.name.indexOf(".") ?? -1;
+    if (base !== undefined && dot < 0) base.name = bareLibraryType(base.name);
     if (base === undefined || dot <= 0) continue;
     const reported = errors.length;
     const bare = resolve(
@@ -1364,7 +1466,9 @@ export function lowerTestFileLibraryNamespaces(
   };
   const errors = lowerLibraryNamespaces(synthetic, archives, {
     ...options,
-    ...(options.clashRenames === undefined ? { clashRenames: new Map() } : {}),
+    ...(options.clashRenames === undefined
+      ? { clashRenames: new Map(), compiled: options.compiled ?? new Map() }
+      : {}),
   });
   testFile.libraryNamespacesLowered = true;
   return errors;

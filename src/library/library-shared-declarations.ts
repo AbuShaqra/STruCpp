@@ -40,7 +40,16 @@ import type {
   LibraryGroupOwnership,
   LibraryTopLevelKind,
 } from "./library-ownership.js";
-import type { LibraryFBEntry, StlibArchive } from "./library-manifest.js";
+import type {
+  LibraryFBEntry,
+  LibraryManifest,
+  StlibArchive,
+} from "./library-manifest.js";
+import { libraryStNamespace } from "../semantic/library-namespaces.js";
+import {
+  assignLibraryGroupOwnership,
+  LibraryOwnershipIndex,
+} from "./library-ownership.js";
 
 /** One duplicated declaration renamed for the shared group compile. */
 export interface SharedDeclarationRename {
@@ -117,6 +126,40 @@ export type NamedElsewhere = (
   upper: string,
   kind: "function" | "other",
 ) => boolean;
+
+/**
+ * `ownership` with the names loaded `archives` declare that a member declares
+ * too, so that the member's is planned a name of its own. The bundled
+ * libraries are left out: a member's block of such a name replaces theirs,
+ * and a FUNCTION named like a standard one is renamed when it is emitted.
+ */
+export function besideLoadedLibraries(
+  ownership: LibraryGroupOwnership,
+  archives: readonly StlibArchive[],
+): LibraryGroupOwnership {
+  const own = new Set(ownership.declarations.map((d) => d.name.toUpperCase()));
+  const theirs = archives.flatMap(({ manifest }) =>
+    manifest.isBuiltin
+      ? []
+      : [...manifestNames(manifest)]
+          .filter((upper) => own.has(upper))
+          .map((name) => foreignDeclaration(name, manifest.name)),
+  );
+  return theirs.length === 0
+    ? ownership
+    : new LibraryOwnershipIndex(ownership.libraries, ownership.sourceOwners, [
+        ...ownership.declarations,
+        ...theirs,
+      ]);
+}
+
+/** A loaded library's declaration as an entry of an ownership index. */
+function foreignDeclaration(
+  name: string,
+  library: string,
+): LibraryDeclarationOwner {
+  return { kind: "type", name, library, line: 0, column: 0 };
+}
 
 /** Plan library-scoped names for names more than one member exports. */
 export function planSharedDeclarationNames(
@@ -272,6 +315,72 @@ export function planSharedDeclarationNames(
   return { byLibrary, borrowed, byEmitted, renames };
 }
 
+/** Upper-cased top-level names `manifest` declares. */
+function manifestNames(manifest: LibraryManifest): Set<string> {
+  return new Set(
+    [
+      ...manifest.functions,
+      ...manifest.functionBlocks,
+      ...manifest.types,
+      ...(manifest.interfaces ?? []),
+      ...(manifest.globals ?? []),
+    ].map((d) => d.name.toUpperCase()),
+  );
+}
+
+/**
+ * Give each declaration of the library `name` whose dependency's namesake
+ * its `sources` write as `NS.X` a C++ name of its own (`X__NAME`), as a
+ * group's shared names have, so that `NS.X` can be lowered to `X`. Returns
+ * the plan, undefined when nothing is written so.
+ */
+export function separateFromDependencies(
+  ast: CompilationUnit,
+  name: string,
+  sources: ReadonlyMap<string, string>,
+  dependencies: readonly StlibArchive[],
+): SharedDeclarationPlan | undefined {
+  const metadata: LibraryGroupCompileMetadata = {
+    libraries: [
+      { name, version: "", namespace: name, stNamespace: name, files: [] },
+    ],
+    sourceOwners: [...sources.keys()].map((fileName) => ({
+      fileName,
+      library: name,
+    })),
+  };
+  const text = [...sources.values()]
+    .join("\n")
+    .replace(/\(\*[\s\S]*?\*\)|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, " ")
+    .toUpperCase();
+  const written = new Set(
+    [...text.matchAll(/([A-Z_]\w*)\s*\.\s*(?=([A-Z_]\w*))/g)].map(
+      (m) => `${m[1]}.${m[2]}`,
+    ),
+  );
+  const theirs: LibraryDeclarationOwner[] = [];
+  for (const { manifest, ...archive } of dependencies) {
+    const ns = libraryStNamespace({ manifest, ...archive }).toUpperCase();
+    for (const upper of manifestNames(manifest)) {
+      if (!written.has(`${ns}.${upper}`)) continue;
+      theirs.push(foreignDeclaration(upper, manifest.name));
+    }
+  }
+  if (theirs.length === 0) return undefined;
+  const { ownership, errors } = assignLibraryGroupOwnership(ast, metadata);
+  if (errors.length > 0) return undefined;
+  const plan = planSharedDeclarationNames(
+    new LibraryOwnershipIndex(ownership.libraries, ownership.sourceOwners, [
+      ...ownership.declarations,
+      ...theirs,
+    ]),
+    metadata,
+  );
+  if (plan.renames.length === 0) return undefined;
+  applySharedDeclarationNames(ast, metadata, plan, dependencies);
+  return plan;
+}
+
 /** Rewrite a type-like name in `map`, including an inline-array prefix. */
 function mappedTypeName(
   map: ReadonlyMap<string, NamePlan> | undefined,
@@ -416,11 +525,32 @@ export function applySharedDeclarationNames(
     list.push(fb);
     sourceFbByUpper.set(key, list);
   }
+  /** Upper-cased library name → its upper-cased ST namespace. */
+  const namespaceOf = new Map(
+    metadata.libraries.map((l) => [
+      l.name.toUpperCase(),
+      (l.stNamespace ?? l.name).toUpperCase(),
+    ]),
+  );
+  /** `NS.X` not lowered yet, or a bare `X`. */
+  const qualified = (written: string): { ns?: string; upper: string } => {
+    const text = written.toUpperCase();
+    const dot = text.lastIndexOf(".");
+    return dot < 0
+      ? { upper: text }
+      : { ns: text.slice(0, dot), upper: text.slice(dot + 1) };
+  };
   const libraryFbEntry = (
     written: string,
   ): { entry: LibraryFBEntry; archive: StlibArchive } | undefined => {
-    const upper = written.toUpperCase();
+    const { ns, upper } = qualified(written);
     for (const archive of dependencies) {
+      if (
+        ns !== undefined &&
+        libraryStNamespace(archive).toUpperCase() !== ns
+      ) {
+        continue;
+      }
       const entry = archive.manifest.functionBlocks.find(
         (fb) =>
           fb.name.toUpperCase() === upper ||
@@ -434,8 +564,14 @@ export function applySharedDeclarationNames(
     written: string,
     fromLibrary: string | undefined,
   ): FunctionBlockDeclaration | undefined => {
-    const upper = written.toUpperCase();
+    const { ns, upper } = qualified(written);
     const direct = sourceFbByUpper.get(upper);
+    if (ns !== undefined) {
+      return direct?.find((fb) => {
+        const library = libraryOf(fb)?.toUpperCase();
+        return library !== undefined && namespaceOf.get(library) === ns;
+      });
+    }
     if (direct !== undefined && direct.length > 0) {
       if (fromLibrary !== undefined) {
         const same = direct.find(

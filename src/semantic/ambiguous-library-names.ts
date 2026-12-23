@@ -139,7 +139,7 @@ export function ambiguousLibraryNames(
           (first ||
             archiveHasCppName(archive, upper) ||
             (options.libraryCompile !== true &&
-              clashRenameRefusal(archive, upper) === undefined)),
+              clashRenameRefusal(archive, upper, effective) === undefined)),
       });
       byName.set(upper, list);
     }

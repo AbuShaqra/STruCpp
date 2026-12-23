@@ -12,6 +12,7 @@ import { canonicalElementaryName } from "./type-utils.js";
 import { INTEGER_RANGES } from "./integer-ranges.js";
 import { nestedScope, type NameScope } from "./nested-scope.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import { internalToOtherLibrary } from "./group-internal.js";
 import { convertibleInSignature } from "./differing-signatures.js";
 import {
   checkStaticVariables,
@@ -8029,12 +8030,16 @@ export class SemanticAnalyzer {
   // resolveStructFieldType and resolveArrayElementType removed
   // — use resolveFieldType() and resolveArrayElementType() from type-utils.ts
 
+  /** The unit validateAccessModifiers checks. */
+  private accessUnit: CompilationUnit | undefined;
+
   /**
    * Validate access modifier enforcement for method calls.
    * PRIVATE methods only callable from within same FB.
    * PROTECTED only from same FB or derived FBs.
    */
   private validateAccessModifiers(ast: CompilationUnit): void {
+    this.accessUnit = ast;
     // Build method visibility map: "FBNAME.METHODNAME" → Visibility
     const methodVisibility = new Map<string, Visibility>();
     for (const fb of ast.functionBlocks) {
@@ -8304,6 +8309,26 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** The type of the global `upper`, unless a base of `callerFB` may declare a variable of the name. */
+  private globalInstanceType(
+    upper: string,
+    callerFB: string | null,
+    getAncestors: (fbName: string) => Set<string>,
+  ): TypeReference | undefined {
+    for (const name of callerFB === null ? [] : getAncestors(callerFB)) {
+      const base = this.symbolTables.lookupFunctionBlock(name);
+      if (
+        base === undefined ||
+        base.libraryName !== undefined ||
+        this.buildVarTypeMap(base.declaration.varBlocks).has(upper)
+      ) {
+        return undefined;
+      }
+    }
+    const symbol = this.symbolTables.globalScope.lookupLocal(upper);
+    return symbol?.kind === "variable" ? symbol.declaration.type : undefined;
+  }
+
   /**
    * Check a dotted FunctionCallExpression (e.g., functionName="m.InternalCalc")
    * for access modifier violations.
@@ -8329,7 +8354,10 @@ export class SemanticAnalyzer {
           ? [...getAncestors(callerFB)][0]
           : dotIndex < 0
             ? undefined
-            : varTypeMap.get(self)?.name.toUpperCase();
+            : (
+                varTypeMap.get(self) ??
+                this.globalInstanceType(self, callerFB, getAncestors)
+              )?.name.toUpperCase();
     if (!calleeFBType) return;
     // A bare name a variable of the FB holds is an instance call, not a method
     if (
@@ -8369,7 +8397,20 @@ export class SemanticAnalyzer {
     );
     if (owner === undefined) return;
     const visibility = methodVisibility.get(`${owner}.${upper}`);
-    if (visibility === "PRIVATE") {
+    const block = this.accessUnit && blockNamed(this.accessUnit, owner);
+    const method = block?.methods.find((m) => m.name.toUpperCase() === upper);
+    const internal =
+      block &&
+      method &&
+      internalToOtherLibrary(this.accessUnit, block, method, sourceSpan.file);
+    if (internal !== undefined) {
+      this.addError(
+        internal,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+    } else if (visibility === "PRIVATE") {
       if (callerFB !== owner) {
         this.addError(
           `Cannot call PRIVATE method '${methodName}' of '${owner}' from outside '${owner}'.`,
@@ -8412,9 +8453,11 @@ export class SemanticAnalyzer {
     const varExpr = call.object as { name: string; fieldAccess: string[] };
     if (varExpr.fieldAccess.length > 0) return; // skip chained access for now
 
-    const calleeFBType = varTypeMap
-      .get(varExpr.name.toUpperCase())
-      ?.name.toUpperCase();
+    const upper = varExpr.name.toUpperCase();
+    const calleeFBType = (
+      varTypeMap.get(upper) ??
+      this.globalInstanceType(upper, callerFB, getAncestors)
+    )?.name.toUpperCase();
     if (!calleeFBType) return;
     this.checkMethodVisibility(
       calleeFBType,
@@ -12023,6 +12066,7 @@ export class SemanticAnalyzer {
         featureMessage: (construct) =>
           this.featureMessage(FEATURES.library_namespaces, construct),
         lowerWhenDisabled: true,
+        compiled: sourceSymbolTables.clashRenames,
       },
     );
     this.errors.push(...namespaceErrors);

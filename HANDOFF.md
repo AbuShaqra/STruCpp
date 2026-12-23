@@ -127,12 +127,7 @@ This file is the summary; that file is the detail.
   name has its BIT runs and UNION helpers renamed with it (`cppNamesOf`, `clash-renames.ts`). A library INTERFACE reached by more than one
   path becomes a virtual base in the emitted copy of the library's classes (`withSharedBases`, `codegen.ts`). Tests:
   `library-struct-interface-e2e.test.ts`.
-- **Found while fixing batch 5, after batch 7:** (F21) a program using two libraries' different TYPEs of a runtime
-  name (`MID`) is refused, `Cannot assign MID__L to parameter 'x' of type MID`; (F22) `LA.SH` in a library compiled against LA
-  that declares a different `SH` is refused ("hides here"); (F23, F24, F55) see "Differing signatures" below;
-  (F28) in a program using group archives a bare name and the qualified one are different types (`s : SS; t : LA.SS; s := t;`:
-  `Cannot assign SS__LA to SS`); (F29) a sibling's block or type hides a loaded archive's of its name when only one sibling has it
-  (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error.
+- **Found while fixing batch 5, after batch 7:** (F21, F22, F28 to F30) see "Names declared twice" below; (F23, F24, F55) see "Differing signatures" below.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F37) fixed on `fix/findings-pointers`: a METHOD or PROPERTY a block inherits
   from a library's block counts for an INTERFACE it implements (`emitInheritedInterfaceOverrides`, `validateImplementedProperties`); a
   library METHOD's parameters are not compared with the interface's; (F38) F21 also stops passing a library's TYPE of a runtime name to its
@@ -340,11 +335,7 @@ This file is the summary; that file is the detail.
   element is an address; `Tc2_Standard.TON` and `Tc2_Standard.LEN` name the compiler's own standard blocks and FUNCTIONs, which the pack of that
   library leaves out (`standsForStandard`, `library-namespaces.ts`: the names in `STANDARD_NAMES`, unless another library replaces the bundled block). Tests: `library-types-in-signatures-e2e`, `property-instance-calls-e2e`,
   `names-and-null-e2e`, `null-and-init-refusals`, `standard-library-namespace`.
-- **Open from that review, each with an error and none with a wrong value unless said:** (F122) two libraries declaring one TYPE name, `-L` only:
-  the checker reads a member of the second library's global (`gd.e`) or nested array (`dd.a[1]`) as the first library's type, so g++ or the
-  checker refuses it; a value only the second library's enumeration has needs its namespace; a library group takes no enumeration
-  value of a renamed TYPE as an array bound. (F123) is fixed, see "References of calls and NULL".
-  (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
+- **Open from that review, each with an error and none with a wrong value unless said:** (F122, F124) see "Names declared twice" below. (F123) is fixed, see "References of calls and NULL". (F125) An enumeration of a 32-bit
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
 - **From the second review of those forms:** (F128 to F130) see "References of calls and NULL", (F126) "Declarations" below.
   (F133, done, branch `fix/findings-iec-words`, merged) `iec-3` refuses every keyword of Ed. 3 as a name (6.1.3, Annex A; `KEYWORDS_READ_AS_NAMES`,
@@ -405,6 +396,28 @@ This file is the summary; that file is the detail.
   has a standard function's name (`Max`), `UNTIL F(x) > 8` with an omitted output of F, `FOR l := ADR(a) TO ADR(a[2])` with an LWORD `l`, `F() = s` of a
   returned REFERENCE TO a STRUCT, a library block named like a standard function called as a library global.
   Tests: `test-bodies-as-programs-e2e`, `test-body-refusals`.
+- **Names declared twice (F21, F22, F28, F29, F30, F122, F124, branch `fix/findings-libraries`, merged):** one C++ name for each of two
+  declarations of one ST name. In a program the library's is renamed, `X__NS`, when the sources declare X too, when an earlier library emits the
+  same C++ name (`MID__L`), or when the program needs it through what the library declares (`renameClashingDeclarations`, `clash-renames.ts`;
+  `addHiddenLibraryTypes`, `renameNeededClashes`, `index.ts`). A library being compiled gives its own the name `X__LIB` when its sources write a
+  dependency's `NS.X` (`separateFromDependencies`, `library-shared-declarations.ts`); a group counts the loaded archives too
+  (`besideLoadedLibraries`, with `library_namespaces` only and without the bundled libraries, whose blocks a member's replace) and gets its shared
+  names before the namespaces are lowered. A manifest names a declaration by its C++ name (`X__LB`); a bare `X` in it is what is emitted as `X`, a
+  dependency's too (`rename` in `renameClashingDeclarations`), and a program's bare `X` takes the qualified form (`bareLibraryType`,
+  `library-namespaces.ts`). A missing dependency is an error with both libraries' names
+  (`shakeLibraryChunks`). INTERNAL is checked between the libraries of a group (`group-internal.ts`). An FB_init argument several calls take is
+  evaluated once, in the order written (`fbInitCallLines`, `heldParts`). PRIVATE, PROTECTED and INTERNAL methods of a global instance are
+  checked (`globalInstanceType`, `analyzer.ts`). Still refused ("hides here"): a global, an INTERFACE or a standard function the sources declare too.
+  `LA.ABS(1)` without the standard-functions archive is the runtime's ABS; the CLI always loads that archive and refuses it. No new switch:
+  qualifying needs `library_namespaces` as before. Open, low: a library member (FB variable, STRUCT field, METHOD) named like the library's own renamed type is refused.
+  Tables of library types are keyed by the declared name and by the C++ name, the first library's entry winning (`typeKeys`, `index.ts`; `registerLibraryTypes`, `codegen.ts`;
+  `type-sizes.ts`). A test build emits a library declaration the program hides when its C++ name differs; a test file may name `LB.X` only when the program's C++ holds it (`renameBeside`,
+  `library-namespaces.ts`; `SymbolTables.clashRenames`).
+  Left, all older than this work: (F193) an enumeration value of the program named like a library's TYPE (`TYPE Mode : (Off, EE := 4) INT`, the library declares a TYPE EE) used as an index or
+  in arithmetic (`m[EE]`, `EE + 1`) reaches g++ ("no match for 'operator+'"); (F194) `k := [Rx(), 2]` as an FB_init argument, Rx returning REFERENCE TO, reaches g++; a PROPERTY given to a
+  REFERENCE TO input of two blocks' FB_init runs its GET twice (by value: once); (F195) a bare `TON` takes the bundled block when `LB.TON` is also written; (F196) messages about a test file show the C++ name
+  (`SH__LB`) of a renamed type; (F197) a PRIVATE METHOD called through an alias of the block, and a PROTECTED one on another instance, reach g++.
+  Tests: `library-names-declared-twice-e2e`, `library-names-in-manifests-e2e`.
 - **Declarations, objects and names (F25, F52, F59, F86, F126, F149, F162, F165 to F178, branch `fix/findings-declarations-2`, merged):**
   New switches `string_length_expressions` (`STRING(GVL.n + 1)`, `STRING(SIZEOF(T))`; Ed. 3 takes only a number) and `signed_negation` (`-ud` of 32
   or 64 bits is signed, Probe69), both in `twincat3.json`, off in `iec-3` and by default. No switch, Ed. 3 allows them: MAX, MIN, LIMIT, ABS, ADD, SUB,
@@ -2774,6 +2787,10 @@ TEST variables their type default and completes their lists. Its review found th
 
 Things that cost real time or effort and could catch the next session. One entry each: what happened, what it cost,
 what to do instead. Delete an entry once the trap itself is gone.
+
+- **A test's cleanup can delete the working tree (2026-12-23).** `afterAll` ran `fs.rmSync(path.dirname(pch), { recursive: true })` after a
+  `beforeAll` that had failed, so `pch` was still `""` and the target was `.`; only a Windows lock saved the tree. Delete only the folder
+  `mkdtempSync` returned, and only when it is set (`if (dir !== "")`).
 
 - **Feature registry docs table (2026-12-20).** The `docs/DIALECTS.md` Features table is generated from `FEATURES.docs`/`summary` by `npm run build && npm run docs:dialect`; `docs:dialect:check` compares the generated section only. Never run Prettier over the whole `docs/DIALECTS.md`: it rewrites prose emphasis/code spacing (`FUNCTION_BLOCK` -> `FUNCTION*BLOCK`, `1)` -> `1.`). Keep markdown code tokens in `docs` strings: bare `__NAME` in table cells becomes bold `**NAME**`. New default-set S21 feature ids must also be added to the external TwinCAT/CODESYS add-on profiles (they extend `iec-3`, so the default set does not flow into them).
 - **An operator/keyword name collides across every pass (item 160, 2026-12-19).** Allowing `Ref` as an ordinary name

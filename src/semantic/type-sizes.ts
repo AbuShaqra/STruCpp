@@ -117,7 +117,14 @@ export class TypeSizes {
     for (const library of options.libraries) {
       this.byLibrary.set(
         library,
-        new Map(library.manifest.types.map((t) => [t.name.toUpperCase(), t])),
+        new Map(
+          [
+            ...library.manifest.types.map(
+              (t) => [t.cppName ?? t.name, t] as const,
+            ),
+            ...library.manifest.types.map((t) => [t.name, t] as const),
+          ].map(([name, t]) => [name.toUpperCase(), t]),
+        ),
       );
     }
   }

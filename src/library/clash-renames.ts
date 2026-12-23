@@ -12,6 +12,11 @@
  * C++ text of its chunks, along with the C++ names derived from it
  * (`IEC_X`, `X_MIN`, `X_MAX`); so are the references to it in the chunks of
  * every library that depends on it. A qualified `NS.X` is lowered to `X__NS`.
+ * One emitted under a C++ name of its own (`MID` as `MID__L`) is renamed when
+ * an earlier library has that C++ name too, its C++ name to `MID__NS`.
+ *
+ * A library's declaration is renamed the same way when the program declares
+ * its name too and either writes `NS.X` or uses what depends on it.
  *
  * Archives with nothing renamed are handed back unchanged, so a program
  * without such a clash compiles exactly as before.
@@ -47,24 +52,80 @@ export function addClashRename(
   return true;
 }
 
+/** `archive`'s FUNCTION, FUNCTION_BLOCK or TYPE declared as `upper`. */
+function clashEntry(
+  archive: StlibArchive,
+  upper: string,
+): { name: string; cppName?: string } | undefined {
+  const m = archive.manifest;
+  return [...m.functions, ...m.functionBlocks, ...m.types].find(
+    (d) => d.name.toUpperCase() === upper,
+  );
+}
+
+/** The upper-cased C++ name of `archive`'s declaration `upper`: its chunk's name. */
+function emittedName(archive: StlibArchive | undefined, upper: string): string {
+  const entry = archive && clashEntry(archive, upper);
+  return entry?.cppName?.toUpperCase() ?? upper;
+}
+
+/** The declared name of `archive`'s declaration emitted as `emitted` (upper-cased). */
+export function declaredNameOfEmitted(
+  archive: StlibArchive,
+  emitted: string,
+): string {
+  const m = archive.manifest;
+  const entry = [...m.functions, ...m.functionBlocks, ...m.types].find(
+    (d) => d.cppName?.toUpperCase() === emitted,
+  );
+  return entry?.name.toUpperCase() ?? emitted;
+}
+
+/** Whether a library loaded before `archive` emits a declaration under the C++ name of `archive`'s `upper`. */
+export function sharesCppName(
+  archives: readonly StlibArchive[],
+  archive: StlibArchive,
+  upper: string,
+): boolean {
+  const emitted = emittedName(archive, upper);
+  if (emitted === upper) return false;
+  for (const other of archives) {
+    if (other.manifest.name === archive.manifest.name) return false;
+    if ((other.chunks ?? []).some((c) => c.name.toUpperCase() === emitted)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Why `archive`'s declaration `upper` cannot be renamed, or undefined when it
- * can: a FUNCTION, FUNCTION_BLOCK or TYPE with a chunk of its own and no C++
- * name of its own.
+ * can: a FUNCTION, FUNCTION_BLOCK or TYPE with a chunk of its own, and no C++
+ * name of its own unless another library of `archives` emits that one too.
  */
 export function clashRenameRefusal(
   archive: StlibArchive,
   upper: string,
+  archives: readonly StlibArchive[],
+  /** The program declares the name itself: a C++ name of its own is replaced too. */
+  hidden = false,
 ): string | undefined {
   const m = archive.manifest;
   const is = (d: { name: string }): boolean => d.name.toUpperCase() === upper;
   if ((m.globals ?? []).some(is)) return "a global";
   if ((m.interfaces ?? []).some(is)) return "an INTERFACE";
-  const entry = [...m.functions, ...m.functionBlocks, ...m.types].find(is);
+  const entry = clashEntry(archive, upper);
   if (entry === undefined) return "not a FUNCTION, FUNCTION_BLOCK or TYPE";
-  if (entry.cppName !== undefined) return "emitted under a C++ name of its own";
+  if (
+    entry.cppName !== undefined &&
+    !hidden &&
+    !sharesCppName(archives, archive, upper)
+  ) {
+    return "emitted under a C++ name of its own";
+  }
+  const emitted = emittedName(archive, upper);
   const chunk = (archive.chunks ?? []).find(
-    (c) => c.name.toUpperCase() === upper,
+    (c) => c.name.toUpperCase() === emitted,
   );
   if (chunk === undefined || chunk.kind === "inlineGlobal") {
     return "not emitted as a declaration of its own";
@@ -115,6 +176,8 @@ export function clashRenameTakenBy(
   const renamed = clashRenamedName(upper, library);
   for (const a of archives) {
     const m = a.manifest;
+    // Its own C++ name already
+    if (m.name === library && emittedName(a, upper) === renamed) continue;
     if (
       (a.chunks ?? []).some((c) => c.name.toUpperCase() === renamed) ||
       [
@@ -156,9 +219,11 @@ function renameIdentifiers(
   names: ReadonlyMap<string, string>,
   cpp: boolean,
 ): string {
-  // String and character literals are kept as written
+  // String and character literals are kept as written; ST escapes with `$`
   return text.replace(
-    /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_]*/g,
+    cpp
+      ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_][A-Za-z0-9_]*/g
+      : /"(?:\$.|[^"$])*"|'(?:\$.|[^'$])*'|[A-Za-z_][A-Za-z0-9_]*/g,
     (tok: string, offset: number) => {
       if (tok.startsWith('"') || tok.startsWith("'")) return tok;
       const renamed = names.get(cpp ? tok : tok.toUpperCase());
@@ -195,6 +260,8 @@ function isMemberPosition(
   before: string,
   names: ReadonlyMap<string, string>,
 ): boolean {
+  // `-> T` with a blank is a lambda's result type
+  if (/->[ \t]+$/.test(before)) return false;
   const m = /(\.|->|([A-Za-z_][A-Za-z0-9_]*)?[ \t]*::)[ \t]*$/.exec(before);
   if (m === null) return false;
   if (m[1] === "." || m[1] === "->") return true;
@@ -240,6 +307,7 @@ function renamedManifest(
   manifest: LibraryManifest,
   names: ReadonlyMap<string, string>,
   own: ReadonlySet<string>,
+  library: string,
 ): LibraryManifest {
   const walk = (value: unknown, key: string | undefined): unknown => {
     if (typeof value === "string") {
@@ -259,7 +327,9 @@ function renamedManifest(
   for (const list of [copy.functions, copy.functionBlocks, copy.types]) {
     for (const d of list) {
       const upper = d.name.toUpperCase();
-      if (own.has(upper)) d.name = names.get(upper)!;
+      if (!own.has(upper)) continue;
+      d.name = clashRenamedName(upper, library);
+      delete d.cppName;
     }
   }
   for (const [i, t] of copy.types.entries()) {
@@ -346,24 +416,46 @@ export function renameClashingDeclarations(
     archives
       .find((a) => a.manifest.name === lib)
       ?.chunks?.find((c) => c.name.toUpperCase() === upper);
+  /** The declared name of what library `lib` emits as `emitted`. */
+  const declaredIn = (lib: string, emitted: string): string => {
+    const archive = archives.find((a) => a.manifest.name === lib);
+    return archive === undefined
+      ? emitted
+      : declaredNameOfEmitted(archive, emitted);
+  };
   const result: StlibArchive[] = [];
   for (const archive of archives) {
     const lib = archive.manifest.name;
     const own = renames.get(lib) ?? new Set<string>();
-    /** Upper-cased declaration name → its new name, own and depended on. */
+    /** Upper-cased C++ name → its new name, own and depended on. */
     const names = new Map<string, string>();
+    /** The same by declared name too, as a manifest names a type. */
+    const typeNames = new Map<string, string>();
     /** The library each renamed name is depended on from. */
     const from = new Map<string, string>();
-    for (const upper of own) {
-      names.set(upper, clashRenamedName(upper, lib));
-      from.set(upper, lib);
-    }
+    /** The C++ names the archive's chunks and dependencies are emitted under. */
+    const emittedHere = new Set(
+      (archive.chunks ?? []).flatMap((c) => [
+        c.name.toUpperCase(),
+        ...c.deps.map((d) => d.name.toUpperCase()),
+      ]),
+    );
+    const rename = (emitted: string, declaredAs: string, of: string): void => {
+      const to = clashRenamedName(declaredAs, of);
+      names.set(emitted, to);
+      typeNames.set(emitted, to);
+      // A bare `X` is what is emitted as `X`, beside an `X` emitted as `X__LB`
+      if (!emittedHere.has(declaredAs)) typeNames.set(declaredAs, to);
+      from.set(emitted, of);
+    };
+    for (const upper of own) rename(emittedName(archive, upper), upper, lib);
     for (const chunk of archive.chunks ?? []) {
       for (const dep of chunk.deps) {
         const upper = dep.name.toUpperCase();
+        const declaredAs = declaredIn(dep.library, upper);
         if (
           dep.library === lib ||
-          renames.get(dep.library)?.has(upper) !== true
+          renames.get(dep.library)?.has(declaredAs) !== true
         ) {
           continue;
         }
@@ -375,8 +467,7 @@ export function renameClashingDeclarations(
           );
           continue;
         }
-        names.set(upper, clashRenamedName(upper, dep.library));
-        from.set(upper, dep.library);
+        rename(upper, declaredAs, dep.library);
       }
     }
     if (names.size === 0) {
@@ -400,7 +491,9 @@ export function renameClashingDeclarations(
     for (const [upper, renamed] of names) {
       const owner = archives.find((a) => a.manifest.name === from.get(upper));
       const spelled =
-        owner === undefined ? upper : declaredSpelling(owner, upper);
+        owner === undefined
+          ? upper
+          : declaredSpelling(owner, declaredNameOfEmitted(owner, upper));
       if (members.has(upper)) {
         errors.push(
           `Library '${lib}' has a member named '${spelled}', like the '${spelled}' of library '${from.get(upper)}' ` +
@@ -408,7 +501,7 @@ export function renameClashingDeclarations(
         );
       }
       // The new name is not shown: diagnostics show it as the declaration
-      if (declared.has(renamed)) {
+      if (declared.has(renamed) && renamed !== upper) {
         errors.push(
           `'${spelled}' of library '${from.get(upper)}' cannot be renamed beside another library's: ` +
             `a library declares the name it would take`,
@@ -436,9 +529,10 @@ export function renameClashingDeclarations(
     }
     const chunks: LibraryChunk[] = (archive.chunks ?? []).map((c) => ({
       ...c,
-      name: own.has(c.name.toUpperCase())
-        ? names.get(c.name.toUpperCase())!
-        : c.name,
+      name:
+        from.get(c.name.toUpperCase()) === lib
+          ? names.get(c.name.toUpperCase())!
+          : c.name,
       header: renameIdentifiers(c.header, cppNames, true),
       cpp: renameIdentifiers(c.cpp, cppNames, true),
       deps: c.deps.map((d) => {
@@ -450,7 +544,7 @@ export function renameClashingDeclarations(
     }));
     result.push({
       ...archive,
-      manifest: renamedManifest(archive.manifest, names, own),
+      manifest: renamedManifest(archive.manifest, typeNames, own, lib),
       chunks,
     });
   }

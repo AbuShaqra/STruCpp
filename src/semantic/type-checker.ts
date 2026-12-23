@@ -10,6 +10,7 @@
  * Sub-Phase C: Validates type rules (assignment compatibility, conditions, FOR vars, function args).
  */
 
+import { internalToOtherLibrary } from "./group-internal.js";
 import { isInlineElementType } from "../frontend/lower-inline-array-elements.js";
 import { subrangeKey, withInlineTypeKeys } from "./inline-type-keys.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
@@ -3224,11 +3225,18 @@ export class TypeChecker {
       }
       const prop = fb.properties.find((p) => p.name.toUpperCase() === upper);
       if (prop !== undefined) {
-        if (prop.visibility === "PUBLIC") return;
+        const internal = internalToOtherLibrary(
+          this.ast,
+          fb,
+          prop,
+          expr.sourceSpan.file,
+        );
+        if (prop.visibility === "PUBLIC" && internal === undefined) return;
         if (this.testBody && !library) return;
         const owner = fb.name.toUpperCase();
         const inside =
           !this.testBody &&
+          internal === undefined &&
           context !== undefined &&
           (prop.visibility === "PRIVATE"
             ? context.toUpperCase() === owner
@@ -3239,11 +3247,12 @@ export class TypeChecker {
         if (this.unknownMemberReported.has(key)) return;
         this.unknownMemberReported.add(key);
         this.addError(
-          this.testBody
-            ? `Cannot access ${prop.visibility} property '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
-            : prop.visibility === "PRIVATE"
-              ? `Cannot access PRIVATE property '${member}' of '${fb.name}' from outside '${fb.name}'.`
-              : `Cannot access PROTECTED property '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`,
+          internal ??
+            (this.testBody
+              ? `Cannot access ${prop.visibility} property '${member}' of library FUNCTION_BLOCK '${fb.name}' from a test; a test reaches only the PUBLIC properties of a library block`
+              : prop.visibility === "PRIVATE"
+                ? `Cannot access PRIVATE property '${member}' of '${fb.name}' from outside '${fb.name}'.`
+                : `Cannot access PROTECTED property '${member}' of '${fb.name}' from '${context ?? "PROGRAM"}'.`),
           span.startLine,
           span.startCol,
           span.file,
@@ -15274,11 +15283,22 @@ export class TypeChecker {
     error: (message: string, span: SourceSpan) => void,
   ): void {
     // A test reaches the internals of the project's blocks
-    if (method.visibility === "PUBLIC" || !this.ast || this.testBody) return;
+    if (!this.ast || this.testBody) return;
+    if (method.visibility === "PUBLIC" && method.internal !== true) return;
     const declaring = this.ast.functionBlocks.find((f) =>
       f.methods.includes(method),
     );
     if (!declaring) return;
+    if (method.visibility === "PUBLIC") {
+      const refusal = internalToOtherLibrary(
+        this.ast,
+        declaring,
+        method,
+        span.file,
+      );
+      if (refusal !== undefined) error(refusal, span);
+      return;
+    }
     if (this.currentFBName?.toUpperCase() === declaring.name.toUpperCase()) {
       return;
     }
@@ -21030,6 +21050,21 @@ export class TypeChecker {
     const stored = plan.storedInstance(decl.type);
     const inits = stored ? fbInitChain(plan.chainFbs, stored.name) : [];
     for (const arg of decl.fbInitArguments ?? []) {
+      const argName = arg.name?.toUpperCase();
+      const taken = inits.flatMap(
+        ({ method }) =>
+          (argName !== undefined && fbInitInput(method, argName)) || [],
+      );
+      if (
+        taken.length > 0 &&
+        taken.every(
+          ({ type }) =>
+            this.referenceLevelsOfType(type).length === 0 &&
+            type.anyConstraint === undefined,
+        )
+      ) {
+        arg.value = this.returnedReferenceTarget(arg.value, scope);
+      }
       const valueType = this.resolveExprType(arg.value, scope);
       if (arg.name === undefined || arg.isOutput || !valueType) continue;
       const name = arg.name.toUpperCase();

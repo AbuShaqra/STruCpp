@@ -218,9 +218,16 @@ export function archivesWithCppNames(
   archives: readonly StlibArchive[],
   names: LibraryCppNames,
 ): StlibArchive[] {
-  if (names.types.size === 0 && names.functions.size === 0) {
-    return [...archives];
-  }
+  // A later library's `cppName` is in no list of names: the bare name is the first's
+  const renamed = archives.some(({ manifest: m }) =>
+    [
+      ...m.functions,
+      ...m.functionBlocks,
+      ...m.types,
+      ...(m.interfaces ?? []),
+    ].some((e) => e.cppName !== undefined),
+  );
+  if (!renamed) return [...archives];
   const renamer = new PouRenamer(
     names.types,
     new Map(),
