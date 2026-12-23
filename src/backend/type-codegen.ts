@@ -115,6 +115,8 @@ export interface TypeCodeGenOptions {
   isLibrarySubrange?: ((typeName: string) => boolean) | undefined;
   /** The C++ of a call in a STRUCT default, as a body would emit it (`INT_TO_REAL(3)` as `TO_REAL(3)`). */
   callToCpp?: ((call: FunctionCallExpression) => string) | undefined;
+  /** The elementary type a call yields, in a default no type checker saw. */
+  callType?: ((call: FunctionCallExpression) => string | undefined) | undefined;
   /** The C++ name of a STRUCT type or alias of one this unit or a library declares. */
   structCppName?: ((typeName: string) => string | undefined) | undefined;
   /** The PROPERTY `field` of block `owner`, as declared; undefined when it names none. */
@@ -534,6 +536,13 @@ export class TypeCodeGenerator {
       upper = next;
     }
     return upper;
+  }
+
+  /** The integer an enumeration's value is cast to as an operand. */
+  private enumOperandBase(expr: Expression): string | undefined {
+    return expr.enumBaseCast === undefined
+      ? undefined
+      : this.bitStringBase(expr.enumBaseCast);
   }
 
   /** The integer or bit string (BYTE..LWORD) a type name is, through aliases. */
@@ -1172,7 +1181,8 @@ export class TypeCodeGenerator {
 
   /** Casts the type checker attached to an expression (enumeration conversions). */
   private enumCastsToCpp(expr: Expression, code: string): string {
-    if (expr.enumResultCast !== undefined) {
+    if (expr.enumWide === "operand") return code;
+    if (expr.enumResultCast !== undefined && expr.enumWide === undefined) {
       if (expr.enumResultBase !== undefined) {
         code = `static_cast<${this.mapTypeToCpp(expr.enumResultBase)}>(${code})`;
       }
@@ -1181,7 +1191,7 @@ export class TypeCodeGenerator {
     if (expr.enumBaseCast !== undefined) {
       const base = this.mapTypeToCpp(expr.enumBaseCast);
       const inner =
-        expr.enumBaseFrom !== undefined
+        expr.enumBaseFrom !== undefined && expr.enumWide === undefined
           ? `static_cast<${expr.enumBaseFrom}>(${code})`
           : code;
       code = `static_cast<${base}>(${inner})`;
@@ -1230,7 +1240,11 @@ export class TypeCodeGenerator {
           expr.arguments[0]!.name === undefined
         ) {
           const arg = expr.arguments[0]!.value;
-          return this.notToCpp(arg, `(${this.expressionToCpp(arg)})`);
+          return this.notToCpp(
+            arg,
+            `(${this.expressionToCpp(arg)})`,
+            expr.unsignedNot,
+          );
         }
         {
           // SIZEOF(T) / XSIZEOF(T) of a type: its size, as in a body
@@ -1493,6 +1507,12 @@ export class TypeCodeGenerator {
     let integers = true;
     let wide = false;
     const visit = (e: Expression): void => {
+      // `2000000000 * 2` beside a typed operand: wide by its own value
+      const constant = untypedIntegerConstant(e)?.value;
+      if (constant !== undefined) {
+        wide ||= constant > 2147483647n || constant < -2147483648n;
+        return;
+      }
       if (e.kind === "ParenthesizedExpression" && e.foldedConstant !== true) {
         visit(e.expression);
       } else if (e.kind === "UnaryExpression" && e.operator !== "NOT") {
@@ -1504,18 +1524,16 @@ export class TypeCodeGenerator {
         visit(e.left);
         visit(e.right);
       } else {
-        const literal =
-          e.kind === "ParenthesizedExpression"
-            ? undefined
-            : untypedIntegerConstant(e)?.value;
-        const base = this.elementaryBase(e) ?? "";
-        if (literal !== undefined) {
-          wide ||= literal > 2147483647n || literal < -2147483648n;
-        } else {
-          typed = true;
-          if (WRAPPING_COMPUTE_TYPE[base] === undefined) integers = false;
-          wide ||= base === "LINT";
-        }
+        const base =
+          this.enumOperandBase(e) ??
+          this.elementaryBase(e) ??
+          (e.kind === "FunctionCallExpression"
+            ? this.options.callType?.(e)
+            : undefined) ??
+          "";
+        typed = true;
+        if (WRAPPING_COMPUTE_TYPE[base] === undefined) integers = false;
+        wide ||= base === "LINT";
       }
     };
     visit(expr);
@@ -1527,15 +1545,20 @@ export class TypeCodeGenerator {
    * NOT of a typed bit string other than BOOL (an alias included) is its
    * complement in that width, as in a body; any other operand keeps `!`.
    */
-  private notToCpp(operandExpr: Expression, operand: string): string {
+  private notToCpp(
+    operandExpr: Expression,
+    operand: string,
+    unsigned?: string,
+  ): string {
     // NOT of an untyped constant that untypedNotTarget gives no type is logical
     const base = isUntypedIntegerConstant(operandExpr)
       ? undefined
-      : this.operandBitString(operandExpr);
+      : (this.enumOperandBase(operandExpr) ??
+        this.operandBitString(operandExpr));
     // NOT of an integer is its complement in its type, as in a body
     return base === undefined
       ? `!${operand}`
-      : `static_cast<${base}_t>(~static_cast<${base}_t>(${operand}))`;
+      : `static_cast<${unsigned ?? base}_t>(~static_cast<${base}_t>(${operand}))`;
   }
 
   /** The integer or bit-string type an operand is known to have: its type, or a typed literal's prefix. */
@@ -1589,7 +1612,9 @@ export class TypeCodeGenerator {
     if (contextType !== undefined) {
       return untypedNotCpp(contextType, operand);
     }
-    if (expr.operator === "NOT") return this.notToCpp(expr.operand, operand);
+    if (expr.operator === "NOT") {
+      return this.notToCpp(expr.operand, operand, expr.unsignedNot);
+    }
 
     const opMap: Record<string, string> = {
       NOT: "!",

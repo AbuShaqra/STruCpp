@@ -15,6 +15,7 @@ import { typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   Expression,
+  IECType,
   LiteralExpression,
   VarBlock,
   VariableExpression,
@@ -115,6 +116,8 @@ class Folder {
     private readonly supplied: Readonly<Record<string, number>>,
     private readonly errors: CompileError[],
     private readonly namedGlobalLists = true,
+    private readonly unit?: CompilationUnit,
+    private readonly libraries: readonly StlibArchive[] = [],
   ) {}
 
   /** Whether a field of the STRUCT hides the global `upper` that `expr` names. */
@@ -364,7 +367,10 @@ class Folder {
       // The constant keeps its declared type (NOT GB of a BYTE is bitwise)
       const typeName = this.globals.types.get(name);
       const type =
-        typeName !== undefined ? ELEMENTARY_TYPES[typeName] : undefined;
+        typeName !== undefined
+          ? (ELEMENTARY_TYPES[typeName] ??
+            numberTypeOf(this.unit, typeName, this.libraries))
+          : undefined;
       return {
         kind: "ParenthesizedExpression",
         sourceSpan: at.sourceSpan,
@@ -434,6 +440,56 @@ function integerValue(expr: Expression): bigint | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** The elementary type an alias or subrange TYPE of the unit holds. */
+function numberTypeOf(
+  unit: CompilationUnit | undefined,
+  name: string,
+  libraries: readonly StlibArchive[],
+): IECType | undefined {
+  let upper = name.toUpperCase();
+  for (let i = 0; i < 32; i++) {
+    const def = typeNamed(unit, upper)?.definition;
+    const type = def?.kind === "SubrangeDefinition" ? def.baseType : def;
+    if (
+      type?.kind !== "TypeReference" ||
+      type.arrayDimensions !== undefined ||
+      (type.referenceKind ?? "none") !== "none"
+    ) {
+      const base = def === undefined && libraryAliasBase(upper, libraries);
+      if (!base) break;
+      upper = base.toUpperCase();
+      continue;
+    }
+    upper = type.name.toUpperCase();
+  }
+  return ELEMENTARY_TYPES[upper];
+}
+
+/** The base type of the alias or subrange `name` (`LA.AD` or `AD`) of a library. */
+function libraryAliasBase(
+  name: string,
+  libraries: readonly StlibArchive[],
+): string | undefined {
+  const dot = name.lastIndexOf(".");
+  const bare = name.slice(dot + 1);
+  for (const { manifest } of libraries) {
+    if (
+      dot >= 0 &&
+      (manifest.stNamespace ?? manifest.name).toUpperCase() !==
+        name.slice(0, dot)
+    ) {
+      continue;
+    }
+    const entry = manifest.types.find(
+      (t) =>
+        t.kind === "alias" &&
+        [t.name, t.cppName].some((n) => n?.toUpperCase() === bare),
+    );
+    if (entry?.baseType !== undefined) return entry.baseType;
+  }
+  return undefined;
 }
 
 /** A type name through the unit's aliases, upper case. */
@@ -570,7 +626,14 @@ export function foldStructFieldDefaults(
     }
   }
   const errors: CompileError[] = [];
-  const folder = new Folder(globals, supplied, errors, namedGlobalLists);
+  const folder = new Folder(
+    globals,
+    supplied,
+    errors,
+    namedGlobalLists,
+    unit,
+    libraries,
+  );
   for (const type of unit.types) {
     if (type.definition.kind !== "StructDefinition") continue;
     // A default may name another field of the STRUCT (own or inherited,

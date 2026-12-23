@@ -70,6 +70,13 @@ export interface TypedNode extends ASTNode {
   enumResultCast?: string;
   /** The base elementary type of {@link enumResultCast}, cast to before it. */
   enumResultBase?: string;
+  /**
+   * Set on enumeration arithmetic used as a number wider than its base type:
+   * "operand" keeps the value uncut, "target" casts it to enumBaseCast only.
+   */
+  enumWide?: "operand" | "target";
+  /** Set on NOT of a signed integer (feature unsigned_not): the unsigned type of its value. */
+  unsignedNot?: string;
   /** Set when a value is stored in an enumeration type: that C++ enum's name. */
   enumTargetCast?: string;
   /** Set when a CHAR is compared with an integer under the vendor relaxation. */

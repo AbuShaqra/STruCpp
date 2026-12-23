@@ -92,6 +92,7 @@ const EXPECTED_FEATURE_IDS = [
   "literal_references",
   "reference_zero",
   "null_as_number",
+  "unsigned_not",
   "action_override",
   "enum_as_number",
   "strict_enumerations",

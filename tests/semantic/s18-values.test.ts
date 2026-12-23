@@ -56,7 +56,7 @@ END_PROGRAM
       "LW = (ROR(static_cast<IEC_LWORD>(static_cast<LWORD_t>(1)), 1)) | (0);",
     );
     expect(r.cppCode).toContain(
-      "LW2 = TO_LWORD(ROL(static_cast<IEC_DWORD>(static_cast<DWORD_t>(1)), 31));",
+      "LW2 = TO_LWORD(static_cast<DWORD_t>(ROL(static_cast<IEC_DWORD>(static_cast<DWORD_t>(1)), 31)));",
     );
     expect(r.cppCode).toContain(
       "D2 = MOVE(ROR(static_cast<IEC_DWORD>(static_cast<DWORD_t>(1)), 1));",

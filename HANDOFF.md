@@ -276,10 +276,25 @@ This file is the summary; that file is the detail.
   Enumeration values are numbers in a library TYPE's default in parentheses, SEL, MUX, MAX, MIN, LIMIT and ABS, in ARRAY defaults, and as
   initial values of integer aliases and subranges. A member hides an enumeration value or global of its name in a structured initial value.
   Tests: `initial-value-forms.test.ts`; `initial-values-in-place`, `pointer-initial-value-forms` (`-e2e.test.ts`).
-- **Left by the fifth review, open, low:** (F95) a STRUCT field's default `KD + KD` into a LINT, and `NOT V7` of an enumeration value,
-  differ from the same expression in a body (`struct-defaults.ts`, `type-codegen.ts`); (F96) `fa[FX(e)] := FX(e)` with a copied
-  enumeration in/out loses an update; (F97) `LIMIT(0, ki, 200) + k2` wraps at 16 bits; (F98) `U2 + U2` of a USINT enumeration is 146 in a
-  body and 402 as a library default. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
+- **Widths of values (branch `fix/findings-values-2`, merged), as TwinCAT's machine code computes them (probes 44 and 48):** (F95) a STRUCT
+  default `KD + KD` into a LINT wraps at 32 bits as in a body (a folded constant keeps its type, `untypedIntegerConstant`); (F97) `LIMIT` of
+  integers has a type, so `LIMIT(0, k, 200) + m` is computed in 32 bits; (F98) enumeration arithmetic is cut to its base type only where it is
+  stored in it (`enumWide`, `keepEnumArithmeticWide`); (F96) an array access whose indices change each other's variables computes them from left to
+  right, INTs too (`indicesMeet`, `sequencedAccesses`), with the copy of an in/out around each call. NOT of a signed number is unsigned in its
+  width: new switch `unsigned_not`, TwinCAT only (the default keeps the sign, `iec-3` refuses it). `NULL + 1` is an ULINT (`settleNullOperand`).
+  SIZEOF of a REFERENCE TO, a returned one too, is the size of its target (probes 49 and 50; `iec_size_of_type`).
+  From the review, measured in probes 51 to 53: `X_TO_Y(v)` takes `v` as an X first (`INT_TO_DINT` of the UINT 65528 is -8); a sum of 8- or
+  16-bit enumerations is cut by a conversion only, not by MAX, LIMIT, SHL or AND/OR; `NOT i = -8` is FALSE and `CASE NOT i OF -8` no match for an
+  INT, both match for a DINT; `ABS` of an unsigned difference is that difference in TwinCAT (-200), ours its absolute value.
+  (F139) the indices of an element given to a VAR_IN_OUT, ADR or an FB's input run in order (`orderedElements`), but for a shared CONFIGURATION
+  global. A second review: an element of an ARRAY a PROPERTY returns by value is read as a value (`passesPropertyValue`; a reference dangled at -O2
+  only), an in/out passed by copy computes its indices once, NOT keeps its sign in a subrange (`keepNotSigned`), X_TO_Y goes through aliases, a
+  selection of sums of one enumeration is a number. Open: (F162, new) an FB's output target `q(ou => m[FI(k), FI(k)])` takes its indices right to left. (F145, new) TwinCAT also cuts a sum to its operands' type as the argument of an integer conversion (`TO_DINT(i + j)`,
+  `INT_TO_DINT(i + j)` of INTs; not `INT_TO_REAL`); ours passes the 32-bit sum. (F146, new) `d = NOT d1` and `d = ud` compare 32 bits in
+  TwinCAT (TRUE for the same bits), ours by value with a warning; `CASE NOT i OF -10..-5` and `CASE NOT e OF -8` never match there, ours do.
+  (F147, new) a STRUCT field whose default names itself (`K1 : DINT := K1` beside a global K1) reads its own storage without an error. (F140, new, speed) a program of 10,700
+  lines takes 13 s: `nodeToSourceSpan` is 11% and `walkAST`/`getChildren` another 11% of it; for after the findings.
+  Tests: `value-widths-e2e.test.ts`. On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
   under load (`test-helpers.ts`), another program each time; rerun it alone.
 - **Forms of a third project (branch `fix/findings-remaining`, merged), each checked in a TwinCAT probe build:** INTERNAL METHODs and
   PROPERTYs are PUBLIC in the project and not reachable for a library's consumer (`internal`, `ast-builder.ts`; `manifestVisibility`,
@@ -320,9 +335,8 @@ This file is the summary; that file is the detail.
 - **Open from that review, each with an error and none with a wrong value unless said:** (F122) two libraries declaring one TYPE name, `-L` only:
   the checker reads a member of the second library's global (`gd.e`) or nested array (`dd.a[1]`) as the first library's type, so g++ or the
   checker refuses it; a value only the second library's enumeration has needs its namespace; a library group takes no enumeration
-  value of a renamed TYPE as an array bound. (F123) `r REF= f.GetRef()` does not parse (assign the reference to a PROPERTY or go through an input);
-  `SIZEOF(f.GetRef())` gives the size of a pointer (wrong value; what TwinCAT gives is not probed); `LEN(P)` in the accessor of a REFERENCE TO STRING PROPERTY and
-  `NULL + 1` reach g++. (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
+  value of a renamed TYPE as an array bound. (F123) `r REF= f.GetRef()` of a METHOD or FUNCTION does not parse, TwinCAT builds it (assign the reference to a PROPERTY or go through an input).
+  (F124) A library group lets one library call another's INTERNAL METHOD; an init argument with a side effect runs twice when the block has members with an FB_init. (F125) An enumeration of a 32-bit
   base type is accepted in a POINTER TO; what TwinCAT does is not probed.
 - **Open from the second review of those forms:** (F126) A global `NAME` of a named list and a value `NAME` of an enumeration that is not
   qualified-only: "Symbol 'NAME' already defined in scope 'global'"; TwinCAT is not probed. (F128) Calls through a PROPERTY not lowered: a PROPERTY behind a PROPERTY (`f.H1.Cfg(...)`), one whose type is an alias of a REFERENCE TO (both
