@@ -232,6 +232,7 @@ import {
   type BlockAncestor,
   type SignaturePlan,
 } from "./signature-adapters.js";
+import { valuesStoredLate } from "./initial-value-order.js";
 
 // =============================================================================
 // Located Variable Support
@@ -6798,6 +6799,45 @@ export class CodeGenerator {
     }
   }
 
+  /**
+   * The members of `blocks` whose initial value reads one declared later (or
+   * each other): stored in the constructor's body, in this order. Each value
+   * is filled in with the C++ member and initial value.
+   */
+  private lateInitialValues(
+    blocks: readonly VarBlock[],
+  ): Map<string, [string, string] | undefined> {
+    const members = blocks
+      .filter(
+        (b) =>
+          b.blockType !== "VAR_EXTERNAL" &&
+          b.blockType !== "VAR_IN_OUT" &&
+          b.isStatic !== true,
+      )
+      .flatMap((b) => b.declarations)
+      .flatMap((d) =>
+        d.names.map((n) => ({
+          name: n.toUpperCase(),
+          value:
+            d.type.referenceKind === "reference_to"
+              ? undefined
+              : d.initialValue,
+        })),
+      );
+    return new Map(valuesStoredLate(members).map((n) => [n, undefined]));
+  }
+
+  /** The stores of {@link lateInitialValues}, in a constructor's body. */
+  private emitLateInitialValues(
+    late: ReadonlyMap<string, [string, string] | undefined>,
+  ): void {
+    for (const store of late.values()) {
+      if (store === undefined) continue;
+      const [member, value] = store;
+      this.emit(`    ${member} = decltype(${member})(${value});`);
+    }
+  }
+
   private generateFBImplementationBody(
     fb: CompilationUnit["functionBlocks"][0],
   ): void {
@@ -6846,6 +6886,7 @@ export class CodeGenerator {
     }
     // Members named like their type are reached by their C++ names.
     this.enterScope(fb.varBlocks);
+    const late = this.lateInitialValues(fb.varBlocks);
     for (const block of fb.varBlocks) {
       // An in-out refers to the caller's variable: nothing to initialise.
       if (
@@ -6865,7 +6906,11 @@ export class CodeGenerator {
           );
           for (const name of decl.names) {
             const memberName = this.mangleMemberIfNeeded(name, decl.type.name);
-            fbInits.push(`${memberName}(${initExpr})`);
+            if (late.has(name.toUpperCase())) {
+              late.set(name.toUpperCase(), [memberName, initExpr]);
+            } else {
+              fbInits.push(`${memberName}(${initExpr})`);
+            }
           }
         }
       }
@@ -6881,6 +6926,7 @@ export class CodeGenerator {
       this.emit(`${fb.name}::${fb.name}() {`);
     }
     this.emit("    // Initialize variables");
+    this.emitLateInitialValues(late);
     this.emit("}");
     this.emit("");
     this.emitSelfBoundCopy(fb, externalDecls.length > 0);
@@ -7496,6 +7542,7 @@ export class CodeGenerator {
       this.externalPointerSuffix = "_ref";
       // Members typed as the body sees them (a REFERENCE TO member read through)
       const restore = this.withProgramMemberTypes(astProg);
+      const late = this.lateInitialValues(astProg?.varBlocks ?? []);
       for (const decl of prog.varDeclarations) {
         if (decl.isInOut === true) continue;
         const initVal = this.projectVarInitializer(decl);
@@ -7504,9 +7551,12 @@ export class CodeGenerator {
           // `scale : Scale` is a collision (ST names are case-insensitive) and
           // is declared `SCALE_`, so an initializer list naming `SCALE` does not
           // compile. The FUNCTION_BLOCK constructor already does this.
-          inits.push(
-            `${this.mangleMemberIfNeeded(decl.name, decl.typeName)}(${initVal})`,
-          );
+          const member = this.mangleMemberIfNeeded(decl.name, decl.typeName);
+          if (late.has(decl.name.toUpperCase())) {
+            late.set(decl.name.toUpperCase(), [member, initVal]);
+          } else {
+            inits.push(`${member}(${initVal})`);
+          }
         }
       }
       restore();
@@ -7523,6 +7573,7 @@ export class CodeGenerator {
         this.emit(`    : ${combined.join(", ")}`);
       }
       this.emit("{");
+      this.emitLateInitialValues(late);
 
       // Initialize located variable pointers
       this.generateLocatedVarPointerInit(prog.name);
@@ -7534,6 +7585,7 @@ export class CodeGenerator {
       // Initializer list for local variables
       const inits: string[] = [];
       const restore = this.withProgramMemberTypes(astProg);
+      const late = this.lateInitialValues(astProg?.varBlocks ?? []);
       for (const decl of prog.varDeclarations) {
         if (decl.isInOut === true) continue;
         const initVal = this.projectVarInitializer(decl);
@@ -7542,9 +7594,12 @@ export class CodeGenerator {
           // `scale : Scale` is a collision (ST names are case-insensitive) and
           // is declared `SCALE_`, so an initializer list naming `SCALE` does not
           // compile. The FUNCTION_BLOCK constructor already does this.
-          inits.push(
-            `${this.mangleMemberIfNeeded(decl.name, decl.typeName)}(${initVal})`,
-          );
+          const member = this.mangleMemberIfNeeded(decl.name, decl.typeName);
+          if (late.has(decl.name.toUpperCase())) {
+            late.set(decl.name.toUpperCase(), [member, initVal]);
+          } else {
+            inits.push(`${member}(${initVal})`);
+          }
         }
       }
       restore();
@@ -7552,6 +7607,7 @@ export class CodeGenerator {
         this.emit(`    : ${inits.join(", ")}`);
       }
       this.emit("{");
+      this.emitLateInitialValues(late);
 
       // Initialize located variable pointers
       this.generateLocatedVarPointerInit(prog.name);
@@ -9314,6 +9370,31 @@ export class CodeGenerator {
         d.names.map((n) => [n.toUpperCase(), d] as const),
       ),
     );
+    // One of a cycle is declared with its default value first, stored after
+    const cyclic = new Set<VarDeclaration>();
+    const open = new Set<VarDeclaration>();
+    const visited = new Set<VarDeclaration>();
+    const visit = (decl: VarDeclaration): void => {
+      if (open.has(decl)) cyclic.add(decl);
+      if (visited.has(decl)) return;
+      visited.add(decl);
+      open.add(decl);
+      if (decl.initialValue !== undefined) {
+        walkAST(decl.initialValue, (n) => {
+          if (n.kind !== "VariableExpression") return;
+          const named = owner.get((n as VariableExpression).name.toUpperCase());
+          if (named !== undefined) visit(named);
+        });
+      }
+      open.delete(decl);
+    };
+    declared.forEach(visit);
+    for (const decl of cyclic) {
+      const bare = { ...decl };
+      delete bare.initialValue;
+      if (outputs.has(decl)) declareOutput(bare);
+      else declareLocal(bare);
+    }
     const done = new Set<VarDeclaration>();
     const declare = (decl: VarDeclaration): void => {
       if (done.has(decl)) return;
@@ -9325,7 +9406,20 @@ export class CodeGenerator {
           if (named !== undefined) declare(named);
         });
       }
-      if (outputs.has(decl)) declareOutput(decl);
+      if (cyclic.has(decl)) {
+        const cppType = outputs.has(decl)
+          ? this.inOutParamType(decl.type)
+          : this.mapTypeRefToCpp(decl.type);
+        const value = this.generateInitializer(
+          decl.initialValue!,
+          cppType,
+          decl.type.name,
+          decl.type,
+        );
+        for (const name of decl.names) {
+          this.emit(`    ${this.localCppName(name)} = ${cppType}(${value});`);
+        }
+      } else if (outputs.has(decl)) declareOutput(decl);
       else declareLocal(decl);
     };
     declared.forEach(declare);

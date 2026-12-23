@@ -94,7 +94,7 @@ END_FUNCTION`);
       "Y = W(strucpp::iec_any(__SYSTEM_TYPE_CLASS::TYPE_INT, F_S_result.A));",
     );
     expect(own.cppCode).toMatch(
-      /Z = W\(strucpp::iec_any\(__SYSTEM_TYPE_CLASS::TYPE_LREAL, \(\*.*F_P_result.*\)\)\);/,
+      /Z = W\(strucpp::iec_any\(__SYSTEM_TYPE_CLASS::TYPE_LREAL, strucpp::iec_pointee_var\(\(\*.*F_P_result.*\)\)\)\);/,
     );
     expect(own.cppCode).not.toContain("TYPE_NONE");
   });
