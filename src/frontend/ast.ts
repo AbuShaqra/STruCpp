@@ -1140,6 +1140,8 @@ export interface CallResultAccessExpression extends TypedNode {
   accessChain: AccessStep[];
   /** Set by the type checker: `f()^` of an elementary target bound to an output or VAR_IN_OUT (iec_var_at). */
   inOutPointee?: true | "value";
+  /** Set by the type checker on a store's target: its declared type, for a subrange check. */
+  storeType?: Omit<TypeReference, "kind" | "sourceSpan" | "isReference">;
   /** Where the first selector's `.` or `[` is written; a refusal is reported there. */
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
