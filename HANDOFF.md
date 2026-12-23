@@ -267,6 +267,23 @@ This file is the summary; that file is the detail.
   binding a reference to an inherited variable of an alias failed g++ (`declaredStoreType` now looks inherited members up). A METHOD
   returning an alias of BOOL is a condition. A TEST body reaches a PROPERTY through an INTERFACE variable (`initFromAST`). Tests: `static-variable-values.test.ts`; `static-variable-effects`, `bit-results`,
   `interface-adapters-inherited`, `pointers-behind-properties` (`-e2e.test.ts`); `cli-test-interface-properties.test.ts`.
+- **After the fifth review (branch `fix/findings-review-4`, merged):** an initial value reading a later variable is built in the
+  variable itself (`emitLateInitialValues`, `codegen.ts`), so an instance keeps its pointers into itself and a constant works; it counts
+  what it reads through `f.M()`, `p^`, a REFERENCE TO, `ADR(y)` in a call and the block's own METHODs (`namesRead`, `readsOf`,
+  `initial-value-order.ts`), and the variables of a cycle start at their TYPE's default. A PROGRAM dropped pointer initial values other
+  than `ADR()` (`projectVarInitializer`). `f.MP()`, sums in lists and aliases of POINTER TO ARRAY are pointer initial values;
+  `u : ULINT := p + 2` works. An archive records an alias of several pointer levels (`referenceShape`), and a `^` on one of an older
+  archive is no longer refused. A METHOD input default `ADR(member)` passes the member itself (`byReference`, `lower-input-defaults.ts`).
+  Enumeration values are numbers in a library TYPE's default in parentheses, SEL, MUX, MAX, MIN, LIMIT and ABS, in ARRAY defaults, and as
+  initial values of integer aliases and subranges. A member hides an enumeration value or global of its name in a structured initial value.
+  Tests: `initial-value-forms.test.ts`; `initial-values-in-place`, `pointer-initial-value-forms` (`-e2e.test.ts`).
+- **Left by the fifth review, open, low:** (F95) a STRUCT field's default `KD + KD` into a LINT, and `NOT V7` of an enumeration value,
+  differ from the same expression in a body (`struct-defaults.ts`, `type-codegen.ts`); (F96) `fa[FX(e)] := FX(e)` with a copied
+  enumeration in/out loses an update; (F97) `LIMIT(0, ki, 200) + k2` wraps at 16 bits; (F98) `U2 + U2` of a USINT enumeration is 146 in a
+  body and 402 as a library default; (F99) a METHOD's VAR_INST naming another VAR_INST in its initial value fails g++; (F100) a
+  VAR_INST named as another METHOD of the block fails g++; (F101) an initial value `.gx` in a library's block fails g++ in its consumer
+  (`LA__GX` not declared). On Windows a compiled test program may end with 2304 after printing the right values: the `timeout` wrapper
+  under load (`test-helpers.ts`), another program each time; rerun it alone.
 - **Left by the fourth review, open, low:** (F92) `b[Nx()] S= v`, `R=` and `a := b[Nx()] := v` evaluate the index twice, so the wrong
   element is read or set (`buildAssignmentStatement`, `ast-builder.ts`, repeats the target); (F94) a PROPERTY typed as a subrange where the INTERFACE has its base type is
   refused with `differing_signatures`.

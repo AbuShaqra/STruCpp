@@ -377,6 +377,9 @@ export interface LibraryTypeEntry {
   name: string;
   /** For an alias of `REFERENCE TO ARRAY[..] OF T`: that type. Such an alias has no C++ of its own: a consumer writes the inline form for it. */
   referenceArray?: LibraryVarType;
+  /** An alias of several reference levels (`TYPE PP : POINTER TO POINTER TO INT`);
+   *  absent for other types and in older archives. */
+  referenceShape?: LibraryVarType;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /** The library whose identical declaration this is; it has no C++ of its own here. */

@@ -28,6 +28,7 @@ import type {
   InterfaceDeclaration,
   MethodDeclaration,
   ProgramDeclaration,
+  RefExpression,
   Statement,
   TypeReference,
   VarBlock,
@@ -90,6 +91,8 @@ interface InstanceParam {
   name: string;
   argName: string;
   type: TypeReference;
+  /** Its address is taken or a reference bound to it: passed as the variable itself. */
+  byReference?: true;
 }
 
 /** What the generated FUNCTION of a default carries. */
@@ -289,6 +292,18 @@ class InputDefaults {
     const instanceByName = new Map<string, InstanceParam>();
     const instanceBound: Array<{ apply: () => void }> = [];
     let freshInstance = 0;
+    // Operands of ADR() and REF(), and what a REFERENCE TO input is bound to
+    const referred = new Set<Expression>();
+    if (this.isReferenceTo(input.type)) referred.add(value);
+    walkAST(value, (n) => {
+      if (n.kind === "RefExpression") {
+        referred.add((n as RefExpression).operand);
+      } else if (n.kind === "FunctionCallExpression") {
+        const call = n as FunctionCallExpression;
+        if (call.functionName.toUpperCase() !== "ADR") return;
+        for (const a of call.arguments) referred.add(a.value);
+      }
+    });
     const visit = (
       expr: Expression,
       from: number,
@@ -334,6 +349,7 @@ class InputDefaults {
             instanceByName.set(key, param);
             instanceParams.push(param);
           }
+          if (referred.has(use)) param.byReference = true;
           const paramName = param.name;
           const target = use;
           instanceBound.push({
@@ -571,7 +587,7 @@ class InputDefaults {
     for (const param of locals.params) {
       blocks.push(
         varBlock(
-          "VAR_INPUT",
+          param.byReference === true ? "VAR_IN_OUT" : "VAR_INPUT",
           false,
           {
             kind: "VarDeclaration",
@@ -662,7 +678,7 @@ class InputDefaults {
     for (const param of locals.params) {
       blocks.push(
         varBlock(
-          "VAR_INPUT",
+          param.byReference === true ? "VAR_IN_OUT" : "VAR_INPUT",
           false,
           {
             kind: "VarDeclaration",
