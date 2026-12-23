@@ -21,7 +21,7 @@ END_METHOD
 END_INTERFACE
 
 INTERFACE IStep
-METHOD Step
+METHOD Advance
 END_METHOD
 END_INTERFACE
 
@@ -35,7 +35,7 @@ VAR n : INT; END_VAR
 METHOD Value : INT
   Value := n;
 END_METHOD
-METHOD Step
+METHOD Advance
   n := n + 1;
 END_METHOD
 METHOD Name : INT
@@ -44,7 +44,7 @@ END_METHOD
 END_FUNCTION_BLOCK
 
 FUNCTION_BLOCK FB_Tens EXTENDS FB_Ones
-METHOD OVERRIDE Step
+METHOD OVERRIDE Advance
   n := n + 10;
 END_METHOD
 METHOD OVERRIDE Name : INT
@@ -56,7 +56,7 @@ FUNCTION_BLOCK FB_User
 VAR_INPUT c : ICounterStep; END_VAR
 VAR_OUTPUT seen : INT; END_VAR
   IF c <> NULL THEN
-    c.Step();
+    c.Advance();
     seen := c.Value();
   ELSE
     seen := -1;
@@ -78,7 +78,7 @@ VAR k : INT := 40; END_VAR
 METHOD Value : INT
   Value := k;
 END_METHOD
-METHOD Step
+METHOD Advance
   k := k + 2;
 END_METHOD
 METHOD Name : INT
@@ -130,7 +130,7 @@ END_VAR
   holder.held := ones;
   E := holder.held.Value();
   gItf := ones;
-  gItf.Step();
+  gItf.Advance();
   F := ones.Value();
   SAME := ic = both;
   DIFF := ic <> both;
@@ -179,7 +179,7 @@ describeIfGpp("interface-typed variables end to end", () => {
   // steps the instance it holds (gItf steps ones once more per cycle).
   // A: ones 1, 3 (gItf stepped it once), tens 10, 20; B: tens.n + 1000;
   // C: tens Name; D: FB_Self via THIS, k 42, 44...; E/F: ones before and
-  // after gItf.Step; G: tens through a reassigned variable.
+  // after gItf.Advance; G: tens through a reassigned variable.
   const EXPECTED = [
     "1 1000 10 42 1 2 0 1 0 1",
     "3 1000 10 44 3 4 0 1 0 1",
@@ -272,8 +272,8 @@ END_METHOD
 END_FUNCTION_BLOCK
 PROGRAM MAIN
 VAR ones : FB_Ones; tens : FB_Tens; f : FB_InOut; ic : ICounter; X : INT; Y : INT; Z : INT; END_VAR
-  ones.Step();
-  tens.Step();
+  ones.Advance();
+  tens.Advance();
   f(io := ones);
   X := f.got;
   ic := tens;

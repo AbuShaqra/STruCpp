@@ -13,14 +13,14 @@ import { compile } from "../../src/index.js";
 import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 
 const SOURCE = `PROGRAM Main
-VAR t : TIME := T#1h2m3s4ms; lt : LTIME := LTIME#1d2h; d : DATE := D#2024-03-05; tod : TOD := TOD#12:34:56.789;
-  dt : DT := DT#2024-03-05-12:34:56; b : BOOL := TRUE; ld : LDATE := LDATE#2024-03-05; z : TIME := T#0s;
-  ng : LTIME := LTIME#-1500ms; ltod : LTOD := LTOD#01:02:03.000456; ldt : LDT := LDT#2000-01-01-00:00:00.5;
+VAR t : TIME := T#1h2m3s4ms; lt : LTIME := LTIME#1d2h; d : DATE := D#2024-03-05; tdv : TOD := TOD#12:34:56.789;
+  dm : DT := DT#2024-03-05-12:34:56; b : BOOL := TRUE; ld : LDATE := LDATE#2024-03-05; z : TIME := T#0s;
+  ng : LTIME := LTIME#-1500ms; ltdv : LTOD := LTOD#01:02:03.000456; ldv : LDT := LDT#2000-01-01-00:00:00.5;
   old : DATE := D#1970-01-01;
   s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15 : STRING; END_VAR
-s1 := TIME_TO_STRING(t); s2 := LTIME_TO_STRING(lt); s3 := DATE_TO_STRING(d); s4 := TOD_TO_STRING(tod);
-s5 := DT_TO_STRING(dt); s6 := BOOL_TO_STRING(b); s7 := LDATE_TO_STRING(ld); s8 := TIME_TO_STRING(z);
-s9 := TO_STRING(ng); s10 := LTOD_TO_STRING(ltod); s11 := LDT_TO_STRING(ldt); s12 := DATE_TO_STRING(old);
+s1 := TIME_TO_STRING(t); s2 := LTIME_TO_STRING(lt); s3 := DATE_TO_STRING(d); s4 := TOD_TO_STRING(tdv);
+s5 := DT_TO_STRING(dm); s6 := BOOL_TO_STRING(b); s7 := LDATE_TO_STRING(ld); s8 := TIME_TO_STRING(z);
+s9 := TO_STRING(ng); s10 := LTOD_TO_STRING(ltdv); s11 := LDT_TO_STRING(ldv); s12 := DATE_TO_STRING(old);
 s13 := BOOL_TO_STRING(TRUE); s14 := TO_STRING(FALSE); s15 := TIME_TO_STRING(T#1h2m3s4ms);
 END_PROGRAM
 `;
@@ -88,13 +88,13 @@ int main() {
   it("reads its own text back: a negative LTIME and a fraction of a second of an LDT", () => {
     const result = compile(
       `PROGRAM Main
-VAR t : TIME := T#1s500ms; lt : LTIME := LTIME#-1d1ns; dt : DT := DT#2024-03-05-12:34:56;
-  ldt : LDT := LDT#2000-01-01-00:00:00.000000001; p : TIME := T#1h2m3s4ms;
+VAR t : TIME := T#1s500ms; lt : LTIME := LTIME#-1d1ns; dm : DT := DT#2024-03-05-12:34:56;
+  ldv : LDT := LDT#2000-01-01-00:00:00.000000001; p : TIME := T#1h2m3s4ms;
   rt, rp : TIME; rl : LTIME; rdt : DT; rldt : LDT; a, b, c, d, e : STRING; END_VAR
 rt := STRING_TO_TIME(TIME_TO_STRING(t)); a := TIME_TO_STRING(rt);
 rl := STRING_TO_LTIME(LTIME_TO_STRING(lt)); b := LTIME_TO_STRING(rl);
-rdt := STRING_TO_DT(DT_TO_STRING(dt)); c := DT_TO_STRING(rdt);
-rldt := STRING_TO_LDT(LDT_TO_STRING(ldt)); d := LDT_TO_STRING(rldt);
+rdt := STRING_TO_DT(DT_TO_STRING(dm)); c := DT_TO_STRING(rdt);
+rldt := STRING_TO_LDT(LDT_TO_STRING(ldv)); d := LDT_TO_STRING(rldt);
 rp := STRING_TO_TIME(TIME_TO_STRING(p)); e := TIME_TO_STRING(rp);
 END_PROGRAM
 `,

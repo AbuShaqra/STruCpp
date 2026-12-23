@@ -12,7 +12,7 @@ FUNCTION_BLOCK PID_Controller
     kp : REAL := 1.0;     (* Proportional gain *)
     ki : REAL := 0.1;     (* Integral gain *)
     kd : REAL := 0.01;    (* Derivative gain *)
-    dt : REAL := 0.1;     (* Sample time in seconds *)
+    cycleTime : REAL := 0.1;     (* Sample time in seconds *)
     outMin : REAL := 0.0; (* Minimum output *)
     outMax : REAL := 100.0; (* Maximum output *)
     enable : BOOL := TRUE; (* Enable controller *)
@@ -46,11 +46,11 @@ FUNCTION_BLOCK PID_Controller
     pTerm := kp * error;
     
     (* Integral term with anti-windup *)
-    integral := integral + (error * dt);
+    integral := integral + (error * cycleTime);
     iTerm := ki * integral;
     
     (* Derivative term *)
-    derivative := (error - prevError) / dt;
+    derivative := (error - prevError) / cycleTime;
     dTerm := kd * derivative;
     
     (* Calculate output *)
@@ -61,13 +61,13 @@ FUNCTION_BLOCK PID_Controller
       output := outMax;
       (* Anti-windup: prevent integral from growing *)
       IF error > 0.0 THEN
-        integral := integral - (error * dt);
+        integral := integral - (error * cycleTime);
       END_IF;
     ELSIF output < outMin THEN
       output := outMin;
       (* Anti-windup: prevent integral from shrinking *)
       IF error < 0.0 THEN
-        integral := integral - (error * dt);
+        integral := integral - (error * cycleTime);
       END_IF;
     END_IF;
     

@@ -27,8 +27,8 @@ const TWINCAT3: DialectProfile = {
   semantics: {},
 };
 
-const VARS = `t : TIME := T#1s; lt : LTIME; d : DATE; tod : TOD; dt : DT;
-ld : LDATE; ltod : LTOD; ldt : LDT; n : DINT := 2; r : REAL := 2.0;
+const VARS = `t : TIME := T#1s; lt : LTIME; d : DATE; tdv : TOD; dm : DT;
+ld : LDATE; ltdv : LTOD; ldv : LDT; n : DINT := 2; r : REAL := 2.0;
 u : UDINT; b : BOOL;`;
 
 const errors = (body: string, opts: Partial<CompileOptions> = {}): string[] =>
@@ -52,22 +52,22 @@ const MODES: Array<[string, Partial<CompileOptions>]> = [
 
 /** Each refused statement and the operand types its message names. */
 const REFUSED: Array<[string, string, string, string]> = [
-  ["dt := dt + dt;", "+", "DT", "DT"],
-  ["dt := DT#2020-01-01-00:00:00 + DT#2020-01-01-00:00:00;", "+", "DT", "DT"],
-  ["tod := tod + tod;", "+", "TOD", "TOD"],
+  ["dm := dm + dm;", "+", "DT", "DT"],
+  ["dm := DT#2020-01-01-00:00:00 + DT#2020-01-01-00:00:00;", "+", "DT", "DT"],
+  ["tdv := tdv + tdv;", "+", "TOD", "TOD"],
   ["d := d + d;", "+", "DATE", "DATE"],
-  ["t := t - dt;", "-", "TIME", "DT"],
+  ["t := t - dm;", "-", "TIME", "DT"],
   ["t := T#1s - D#2020-01-01;", "-", "TIME", "DATE"],
-  ["t := dt - tod;", "-", "DT", "TOD"],
-  ["dt := dt * 2;", "*", "DT", "INT"],
-  ["tod := tod * n;", "*", "TOD", "DINT"],
-  ["dt := 2 * dt;", "*", "INT", "DT"],
+  ["t := dm - tdv;", "-", "DT", "TOD"],
+  ["dm := dm * 2;", "*", "DT", "INT"],
+  ["tdv := tdv * n;", "*", "TOD", "DINT"],
+  ["dm := 2 * dm;", "*", "INT", "DT"],
   ["d := d / 2;", "/", "DATE", "INT"],
-  ["tod := tod / r;", "/", "TOD", "REAL"],
-  ["u := dt / dt;", "/", "DT", "DT"],
+  ["tdv := tdv / r;", "/", "TOD", "REAL"],
+  ["u := dm / dm;", "/", "DT", "DT"],
   ["d := d MOD d;", "MOD", "DATE", "DATE"],
-  ["ldt := ldt + ldt;", "+", "LDT", "LDT"],
-  ["ltod := ltod * 2;", "*", "LTOD", "INT"],
+  ["ldv := ldv + ldv;", "+", "LDT", "LDT"],
+  ["ltdv := ltdv * 2;", "*", "LTOD", "INT"],
   ["lt := lt - ld;", "-", "LTIME", "LDATE"],
   ["lt := lt * lt;", "*", "LTIME", "LTIME"],
 ];
@@ -88,13 +88,13 @@ describe("date and time arithmetic outside Table 35", () => {
       expect(
         errors(
           `t := t + T#1s; t := t - T#1s; t := T#2s - t;
-dt := dt + t; dt := dt - t; dt := t + dt; tod := tod + t; tod := tod - t; tod := t + tod;
+dm := dm + t; dm := dm - t; dm := t + dm; tdv := tdv + t; tdv := tdv - t; tdv := t + tdv;
 d := d + T#1d; d := d - T#1d; d := T#1d + d;
-t := dt - dt; t := tod - tod; t := d - d; t := DT#2020-01-02-00:00:00 - dt;
-ldt := ldt + lt; ldt := dt + lt; lt := ldt - dt; lt := ld - ld; ld := ld - t; ltod := ltod + lt;
+t := dm - dm; t := tdv - tdv; t := d - d; t := DT#2020-01-02-00:00:00 - dm;
+ldv := ldv + lt; ldv := dm + lt; lt := ldv - dm; lt := ld - ld; ld := ld - t; ltdv := ltdv + lt;
 t := t * 2; t := t * r; t := t / n; t := t / 2.0; u := TIME_TO_UDINT(t / t);
 lt := lt * n; lt := lt / 4;
-t := t MOD T#300ms; tod := tod MOD T#1h; dt := dt MOD T#1h; t := t MOD n;
+t := t MOD T#300ms; tdv := tdv MOD T#1h; dm := dm MOD T#1h; t := t MOD n;
 t := t + SEL(b, T#1s, T#2s);`,
           opts,
         ),
@@ -117,7 +117,7 @@ t := t + SEL(b, T#1s, T#2s);`,
     it(`refuses a number +/- a TIME, DATE, TOD or DT (${label})`, () => {
       expect(
         errors(
-          "t := t + 100;\nt := t - n;\nt := n + t;\nt := 5 - t;\nd := d + 1;\ndt := dt - 1;\ntod := tod + n;",
+          "t := t + 100;\nt := t - n;\nt := n + t;\nt := 5 - t;\nd := d + 1;\ndm := dm - 1;\ntdv := tdv + n;",
           opts,
         ),
       ).toEqual([
@@ -133,7 +133,7 @@ t := t + SEL(b, T#1s, T#2s);`,
   }
 
   const LONG_NUMBER_FORMS =
-    "ld := ld + 1;\nlt := lt - n;\nltod := ltod + 1;\nldt := ldt - 1;\ntod := tod MOD 300;";
+    "ld := ld + 1;\nlt := lt - n;\nltdv := ltdv + 1;\nldv := ldv - 1;\ntdv := tdv MOD 300;";
 
   it("accepts a number +/- an L form and TOD MOD a number by default", () => {
     expect(errors(LONG_NUMBER_FORMS)).toEqual([]);

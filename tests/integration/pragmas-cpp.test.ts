@@ -16,9 +16,9 @@ import { hasGpp, createPCH, compileAndRunStandalone } from "./test-helpers.js";
 const describeIfGpp = hasGpp ? describe : describe.skip;
 
 const PLAIN = `FUNCTION_BLOCK Acc
-VAR_INPUT step : INT; END_VAR
+VAR_INPUT incr : INT; END_VAR
 VAR_OUTPUT total : INT; END_VAR
-total := total + step;
+total := total + incr;
 END_FUNCTION_BLOCK
 VAR_GLOBAL n : INT; END_VAR
 PROGRAM Main
@@ -27,7 +27,7 @@ VAR
   i : INT;
 END_VAR
 FOR i := 1 TO 4 DO
-  acc(step := i);
+  acc(incr := i);
 END_FOR;
 n := acc.total * 2;
 END_PROGRAM
@@ -35,10 +35,10 @@ END_PROGRAM
 
 const WITH_PRAGMAS = `{attribute 'scoped'}
 FUNCTION_BLOCK Acc
-VAR_INPUT {attribute 'hide'} step : INT; END_VAR
+VAR_INPUT {attribute 'hide'} incr : INT; END_VAR
 VAR_OUTPUT total : INT; END_VAR
 {attribute 'nocheck'}
-total := total + {inline note} step;
+total := total + {inline note} incr;
 END_FUNCTION_BLOCK
 {attribute 'keep'}
 VAR_GLOBAL n : INT; END_VAR
@@ -51,7 +51,7 @@ VAR
   i : INT;
 END_VAR
 FOR i := 1 TO 4 DO
-  acc(step := i); {attribute 'trailing'}
+  acc(incr := i); {attribute 'trailing'}
 END_FOR;
 n := acc.total * 2;
 END_PROGRAM
@@ -70,7 +70,10 @@ describeIfGpp("pragmas end to end", () => {
   });
 
   function run(source: string, opts: CompileOptions, name: string): string {
-    const result = compile(source, { ...opts, headerFileName: "generated.hpp" });
+    const result = compile(source, {
+      ...opts,
+      headerFileName: "generated.hpp",
+    });
     expect(result.errors.map((e) => e.message)).toEqual([]);
     return compileAndRunStandalone({
       tempDir,

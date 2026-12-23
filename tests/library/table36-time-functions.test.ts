@@ -24,20 +24,20 @@ const MODES: Array<[string, Options]> = [
 
 const SOURCE = `PROGRAM Main
 VAR
-  d : DATE; t : TOD; lt : LTOD; dt : DT; ldt : LDT; x : INT; ok : BOOL;
+  d : DATE; t : TOD; lt : LTOD; dm : DT; ldv : LDT; x : INT; ok : BOOL;
   y : UINT; mo : USINT; dd : USINT; h : USINT; mi : USINT; s : USINT; ms : UINT;
 END_VAR
 d := CONCAT_DATE(2024, 2, 29);
 t := CONCAT_TOD(12, 30, 15, 250);
 lt := CONCAT_LTOD(12, 30, 15, 250);
-dt := CONCAT_DT(2024, 2, 29, 12, 30, 15, 250);
-ldt := CONCAT_LDT(2024, 2, 29, 12, 30, 15, 250);
-ldt := CONCAT_DATE_LTOD(d, lt);
+dm := CONCAT_DT(2024, 2, 29, 12, 30, 15, 250);
+ldv := CONCAT_LDT(2024, 2, 29, 12, 30, 15, 250);
+ldv := CONCAT_DATE_LTOD(d, lt);
 ok := SPLIT_DATE(IN := d, YEAR => y, MONTH => mo, DAY => dd);
 ok := SPLIT_TOD(IN := t, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
 ok := SPLIT_LTOD(IN := lt, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
-ok := SPLIT_DT(IN := dt, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
-ok := SPLIT_LDT(IN := ldt, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
+ok := SPLIT_DT(IN := dm, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
+ok := SPLIT_LDT(IN := ldv, YEAR => y, MONTH => mo, DAY => dd, HOUR => h, MINUTE => mi, SECOND => s, MILLISECOND => ms);
 x := DAY_OF_WEEK(d);
 END_PROGRAM
 `;
@@ -176,10 +176,16 @@ END_PROGRAM
       );
       // An LTIME output into a TIME is converted: a warning by default
       expect(r.errors.map((e) => e.message)).toEqual(
-        label === "no dialect" ? [] : ["Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME"],
+        label === "no dialect"
+          ? []
+          : [
+              "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+            ],
       );
       if (label === "no dialect") {
-        expect(r.warnings.map((w) => w.message)).toContain("Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME");
+        expect(r.warnings.map((w) => w.message)).toContain(
+          "Cannot assign LTIME to TIME without a conversion; use LTIME_TO_TIME",
+        );
       }
     });
   }

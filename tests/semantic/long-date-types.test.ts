@@ -17,7 +17,7 @@ const MODES: Array<[string, Options]> = [
 
 const program = (body: string): string => `PROGRAM Main
 VAR
-  ld : LDATE; lt : LTOD; ldt : LDT; d : DATE; t : TOD; dt1 : DT;
+  ld : LDATE; lt : LTOD; ldv : LDT; d : DATE; t : TOD; dt1 : DT;
   dur : LTIME; tm : TIME; n : LINT; x : BOOL;
 END_VAR
 ${body}
@@ -37,27 +37,27 @@ describe("LDATE, LTOD and LDT", () => {
 ld := LD#2024-1-5;
 lt := LTOD#12:30:15.5;
 lt := LTIME_OF_DAY#1:2:3;
-ldt := LDT#2024-01-15-12:30:00;
-ldt := LDATE_AND_TIME#2024-01-16-00:00:00;`,
+ldv := LDT#2024-01-15-12:30:00;
+ldv := LDATE_AND_TIME#2024-01-16-00:00:00;`,
           options,
         );
         expect(r.errors).toEqual([]);
         expect(r.cppCode).toContain("LD = 19737LL;");
         expect(r.cppCode).toContain("LT = 45015500000000LL;");
-        expect(r.cppCode).toContain("LDT = 1705321800000000000LL;");
+        expect(r.cppCode).toContain("LDV = 1705321800000000000LL;");
         expect(r.headerCode).toContain("IEC_LDATE LD;");
         expect(r.headerCode).toContain("IEC_LTOD LT;");
-        expect(r.headerCode).toContain("IEC_LDT LDT;");
+        expect(r.headerCode).toContain("IEC_LDT LDV;");
       });
 
       it("converts the short forms to the long ones implicitly, not back", () => {
         expect(
-          errors("ld := d;\nlt := t;\nldt := dt1;\nx := ldt > dt1;", options),
+          errors("ld := d;\nlt := t;\nldv := dt1;\nx := ldv > dt1;", options),
         ).toEqual([]);
         expect(errors("d := ld;", options)).toEqual([
           "Cannot assign LDATE to DATE",
         ]);
-        expect(errors("dt1 := ldt;", options)).toEqual([
+        expect(errors("dt1 := ldv;", options)).toEqual([
           "Cannot assign LDT to DT",
         ]);
       });
@@ -65,12 +65,12 @@ ldt := LDATE_AND_TIME#2024-01-16-00:00:00;`,
       it("gives LTIME for the difference of long instants, and moves them by a duration", () => {
         expect(
           errors(
-            "dur := ldt - ldt;\ndur := ldt - dt1;\ndur := lt - lt;\ndur := ld - ld;\nldt := ldt + LT#1h;\nldt := dt1 + LT#1h;\nlt := lt - T#1s;\nld := ld + LT#1d;",
+            "dur := ldv - ldv;\ndur := ldv - dt1;\ndur := lt - lt;\ndur := ld - ld;\nldv := ldv + LT#1h;\nldv := dt1 + LT#1h;\nlt := lt - T#1s;\nld := ld + LT#1d;",
             options,
           ),
         ).toEqual([]);
         // Converted as LTIME_TO_TIME: a warning by default
-        expect(errors("tm := ldt - ldt;", options)).toEqual(
+        expect(errors("tm := ldv - ldv;", options)).toEqual(
           label === "no dialect"
             ? []
             : [
@@ -81,32 +81,40 @@ ldt := LDATE_AND_TIME#2024-01-16-00:00:00;`,
 
       it("splits and joins long instants in conversions", () => {
         const r = result(
-          "ld := LDT_TO_LDATE(ldt);\nlt := LDT_TO_LTOD(ldt);\nldt := LDATE_TO_LDT(ld);\nd := LDATE_TO_DATE(ld);\nldt := DT_TO_LDT(dt1);\nn := LDT_TO_LINT(ldt);\nn := LDATE_TO_LINT(ld);",
+          "ld := LDT_TO_LDATE(ldv);\nlt := LDT_TO_LTOD(ldv);\nldv := LDATE_TO_LDT(ld);\nd := LDATE_TO_DATE(ld);\nldv := DT_TO_LDT(dt1);\nn := LDT_TO_LINT(ldv);\nn := LDATE_TO_LINT(ld);",
           options,
         );
         expect(r.errors).toEqual([]);
         expect(r.cppCode).toContain(
-          "LD = TO_LDATE(IEC_LDATE(iec_floor_div(static_cast<int64_t>(LDT), 86400000000000LL)));",
+          "LD = TO_LDATE(IEC_LDATE(iec_floor_div(static_cast<int64_t>(LDV), 86400000000000LL)));",
         );
         expect(r.cppCode).toContain(
-          "LT = TO_LTOD(IEC_LTOD(TOD_NORMALIZE(static_cast<int64_t>(LDT))));",
+          "LT = TO_LTOD(IEC_LTOD(TOD_NORMALIZE(static_cast<int64_t>(LDV))));",
         );
         expect(r.cppCode).toContain(
-          "LDT = TO_LDT(IEC_LDT((static_cast<int64_t>(LD)) * 86400000000000LL));",
+          "LDV = TO_LDT(IEC_LDT((static_cast<int64_t>(LD)) * 86400000000000LL));",
         );
         expect(r.cppCode).toContain(
-          "LDT = TO_LDT(IEC_LDT(iec_long_value(static_cast<DT_t>(DT1))));",
+          "LDV = TO_LDT(IEC_LDT(iec_long_value(static_cast<DT_t>(DT1))));",
         );
         expect(r.cppCode).toContain("N = TO_LINT(DATE_TO_NS(IEC_LDATE(LD)));");
       });
 
-      it("keeps a variable named like a long type", () => {
+      it("keeps a variable named like a long type, except under iec-3", () => {
         expect(
           compile(
             "VAR_GLOBAL ldate : INT; END_VAR\nPROGRAM Main\nVAR_EXTERNAL ldate : INT; END_VAR\nVAR ltod : INT; END_VAR\nldate := 1; ltod := ldate;\nEND_PROGRAM\n",
             options,
           ).errors,
-        ).toEqual([]);
+        ).toEqual(
+          options.dialect === "iec-3"
+            ? ["ldate", "ldate", "ltod"].map((name) =>
+                expect.objectContaining({
+                  message: `Identifier '${name}' is not allowed in IEC 61131-3 Ed. 3: an identifier may not be a keyword; rename it`,
+                }),
+              )
+            : [],
+        );
       });
     });
   }

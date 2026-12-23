@@ -55,6 +55,58 @@ const trailing = (name: string): string =>
 const doubled = (name: string): string =>
   `Identifier '${name}' is not allowed in IEC 61131-3 Ed. 3: an identifier may not contain two consecutive underscores; rename it`;
 
+describe("iec-3: keywords as names (Ed. 3, 6.1.3)", () => {
+  const keyword = (name: string): string =>
+    `Identifier '${name}' is not allowed in IEC 61131-3 Ed. 3: an identifier may not be a keyword; rename it`;
+  const variable = (name: string): string =>
+    `PROGRAM Main VAR ${name} : INT; END_VAR ${name} := 1; END_PROGRAM\n`;
+  const WORDS = [
+    ...["CLASS", "NAMESPACE", "END_NAMESPACE", "USING", "INTERNAL", "FROM"],
+    ...["VAR_ACCESS", "VAR_CONFIG", "READ_ONLY", "READ_WRITE", "OVERLAP"],
+    ...["R_EDGE", "F_EDGE", "Step", "INITIAL_STEP", "Transition"],
+    ...["SINGLE", "Interval", "Priority", "INT", "Date", "dt", "WCHAR"],
+  ];
+
+  it.each(WORDS)("refuses a variable %s in iec-3 only", (word) => {
+    expect(errorsOf(variable(word), { dialect: "iec-3" })).toEqual([
+      `1:18: ${keyword(word)}`,
+    ]);
+    expect(errorsOf(variable(word), {})).toEqual([]);
+  });
+
+  it("refuses fields, inputs, METHODs and enumeration values", () => {
+    const source = `TYPE T : STRUCT Step : INT; END_STRUCT END_TYPE
+TYPE E : (Single, Other); END_TYPE
+FUNCTION_BLOCK F
+VAR_INPUT Priority : INT; END_VAR
+METHOD PUBLIC Transition : INT Transition := 1; END_METHOD
+END_FUNCTION_BLOCK
+`;
+    expect(errorsOf(source, { dialect: "iec-3" })).toEqual([
+      `1:17: ${keyword("Step")}`,
+      `2:11: ${keyword("Single")}`,
+      `4:11: ${keyword("Priority")}`,
+      `5:15: ${keyword("Transition")}`,
+    ]);
+  });
+
+  it("takes INTERVAL and PRIORITY of a TASK, and type names as types", () => {
+    const source = `PROGRAM Main VAR a : INT; d : DATE; END_VAR a := INT#1; END_PROGRAM
+CONFIGURATION C
+RESOURCE R ON PLC
+TASK t(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM p1 WITH t : Main;
+END_RESOURCE
+END_CONFIGURATION
+`;
+    expect(errorsOf(source, { dialect: "iec-3" })).toEqual([]);
+  });
+
+  it("refuses them under --dialect iec-3, not under a profile extending it", () => {
+    expect(errorsOf(variable("Step"), { dialectProfile: CHILD })).toEqual([]);
+  });
+});
+
 describe("iec-3: identifiers (C5)", () => {
   const CASES: Array<{ what: string; source: string; errors: string[] }> = [
     {

@@ -434,7 +434,10 @@ profiles that extend it.
 **Identifiers** (Ed. 3, 6.1.2). A name that contains two consecutive underscores (`my__var`, `__lead`) or
 ends with an underscore (`count_`) is an error at its declaration, with the name as written:
 `Identifier 'count_' is not allowed in IEC 61131-3 Ed. 3: an identifier may not end with an underscore;
-rename it` (or `... may not contain two consecutive underscores; rename it`). Every declared name is
+rename it` (or `... may not contain two consecutive underscores; rename it`). A keyword of the standard (6.1.3)
+is refused the same way (`... may not be a keyword; rename it`), also one this compiler has no use for or reads as a
+name in other profiles: `CLASS`, `NAMESPACE`, `USING`, `STEP`, `TRANSITION`, `INTERVAL`, `PRIORITY`, `SINGLE`, the elementary
+type names (`INT : INT`) and the like. The names of standard functions and blocks, and of their inputs, are not keywords. Every declared name is
 checked: POUs, methods, properties, actions, interfaces, types, STRUCT fields, enumeration members (inline
 ones too), variables and parameters, global variables, the CONFIGURATION, RESOURCE, TASK and program
 instance names, and the labels of an Instruction List body (at the label); a use of the name (a `JMP` to

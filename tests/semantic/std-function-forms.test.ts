@@ -169,7 +169,7 @@ describe("functional bitwise forms (review)", () => {
 describe("date and time forms", () => {
   it("warns on a number minus an L form by default", () => {
     const d = diags(
-      body("ldt : LDT; r : LDT;", "r := 5 - ldt;\nr := ldt - 5;"),
+      body("ldv : LDT; r : LDT;", "r := 5 - ldv;\nr := ldv - 5;"),
     );
     expect(d.errors).toEqual([]);
     expect(d.warnings).toEqual([
@@ -188,8 +188,8 @@ describe("date and time forms", () => {
   });
   it("types a number + an L form as the L form; refused under iec-3 and --strict", () => {
     const src = body(
-      "ldt : LDT; r : LDT; lt : LTIME; q : LTIME;",
-      "r := 1 + ldt;\nq := 2 + lt;",
+      "ldv : LDT; r : LDT; lt : LTIME; q : LTIME;",
+      "r := 1 + ldv;\nq := 2 + lt;",
     );
     expect(diags(src).errors).toEqual([]);
     for (const [, options] of MODES.slice(1)) {
