@@ -9,6 +9,7 @@
 
 import { nestedScope, type NameScope } from "./nested-scope.js";
 import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
+import { convertibleInSignature } from "./differing-signatures.js";
 import { typeThroughAliases } from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
@@ -2219,7 +2220,8 @@ export class SemanticAnalyzer {
         const span = own.has(property) ? property.sourceSpan : fb.sourceSpan;
         if (
           typeKey(this.throughAliases(property.type)) !==
-          typeKey(this.throughAliases(req.type))
+            typeKey(this.throughAliases(req.type)) &&
+          !this.mayDiffer(property.type, req.type)
         ) {
           this.addError(
             `Property '${property.name}' of FUNCTION_BLOCK '${fb.name}' has type ${property.type.name}, but '${ifaceName}' declares it ${req.type.name}.`,
@@ -5762,6 +5764,7 @@ export class SemanticAnalyzer {
 
       // Collect parent methods for OVERRIDE / FINAL validation
       const parentMethods = this.collectParentMethods(fb, fbMap);
+      this.checkRedeclaredResults(fb, fbMap, parentMethods);
 
       // Cannot extend a FINAL FB
       if (fb.extends) {
@@ -5915,6 +5918,90 @@ export class SemanticAnalyzer {
     }
   }
 
+  /** Feature differing_signatures: `a` may stand where the INTERFACE declares `b`. */
+  private mayDiffer(a: TypeReference, b: TypeReference): boolean {
+    return (
+      hasFeature(this.features, FEATURES.differing_signatures) &&
+      convertibleInSignature(this.throughAliases(a), this.throughAliases(b))
+    );
+  }
+
+  /**
+   * A METHOD or PROPERTY redeclared without OVERRIDE and with another result
+   * type. With the feature it hides the base's: a call through the base block
+   * runs the base's own.
+   */
+  private checkRedeclaredResults(
+    fb: FunctionBlockDeclaration,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
+    parentMethods: ReadonlyMap<string, MethodDeclaration>,
+  ): void {
+    if (fb.extends === undefined) return;
+    const text = (t: TypeReference | undefined): string =>
+      t === undefined ? "nothing" : typeText(t);
+    const key = (t: TypeReference | undefined): string =>
+      t === undefined ? "" : cppTypeKey(this.throughAliases(t));
+    const check = (
+      kind: "Method" | "Property",
+      own: MethodDeclaration | PropertyDeclaration,
+      type: TypeReference | undefined,
+      base: TypeReference | undefined,
+    ): void => {
+      if (sameCppType(key(type), key(base))) return;
+      const what = `${kind} '${own.name}' of FUNCTION_BLOCK '${fb.name}' has the result type ${text(type)}, the one it redeclares ${text(base)}`;
+      const { startLine, startCol, file } = own.sourceSpan;
+      if (hasFeature(this.features, FEATURES.differing_signatures)) {
+        this.addWarning(
+          `${what}: a call through the base block runs the base's`,
+          startLine,
+          startCol,
+          file,
+        );
+      } else {
+        this.addError(what, startLine, startCol, file);
+      }
+    };
+    const libraryMethods = this.libraryBaseMethods(fb, fbMap) ?? [];
+    for (const method of fb.methods) {
+      if (method.isOverride || method.fromAction === true) continue;
+      const upper = method.name.toUpperCase();
+      const base =
+        parentMethods.get(upper) ??
+        libraryMethods.find((m) => m.name.toUpperCase() === upper);
+      if (base === undefined || base.fromAction === true) continue;
+      // Other parameters make another C++ method
+      const inputs = (m: MethodDeclaration): string[] =>
+        signatureParams(m).map((q) => key(q.type));
+      const own = inputs(method);
+      const theirs = inputs(base);
+      if (
+        own.length !== theirs.length ||
+        !own.every((k, i) => sameCppType(k, theirs[i]!))
+      ) {
+        continue;
+      }
+      check("Method", method, method.returnType, base.returnType);
+    }
+    for (const property of fb.properties) {
+      const upper = property.name.toUpperCase();
+      const seen = new Set<string>();
+      let base = this.symbolTables.lookupFunctionBlock(fb.extends);
+      while (base !== undefined && !seen.has(base.name.toUpperCase())) {
+        seen.add(base.name.toUpperCase());
+        const declared: FunctionBlockDeclaration | undefined =
+          fbMap.get(base.name.toUpperCase()) ?? base.declaration;
+        const found = declared?.properties.find(
+          (q) => q.name.toUpperCase() === upper,
+        );
+        if (found !== undefined) {
+          check("Property", property, property.type, found.type);
+          break;
+        }
+        base = this.symbolTables.lookupFunctionBlockBase(base);
+      }
+    }
+  }
+
   /** {@link typeThroughAliases} with this analysis's symbols. */
   private throughAliases(type: TypeReference): TypeReference {
     return typeThroughAliases(type, this.symbolTables);
@@ -5980,7 +6067,13 @@ export class SemanticAnalyzer {
           }
           const compared = (type: TypeReference): string =>
             cppTypeKey(byRef ? type : this.throughAliases(type));
-          if (!sameCppType(compared(a.type), compared(b.type))) {
+          if (
+            !sameCppType(compared(a.type), compared(b.type)) &&
+            // TwinCAT compares the inputs of the block's own METHOD only
+            (byRef ||
+              fb.methods.includes(method) ||
+              !this.mayDiffer(a.type, b.type))
+          ) {
             fail(
               `parameter ${i + 1} '${a.name}' is ${typeText(a.type)}, the interface's '${b.name}' is ${typeText(b.type)}`,
             );
@@ -6107,9 +6200,11 @@ export class SemanticAnalyzer {
 
     // Compare return types by the C++ type they spell: an inline ARRAY's
     // bounds and element shape are in the type, not in its synthetic name
-    const childReturn = method.returnType ? cppTypeKey(method.returnType) : "";
+    const childReturn = method.returnType
+      ? cppTypeKey(this.throughAliases(method.returnType))
+      : "";
     const parentReturn = parentMethod.returnType
-      ? cppTypeKey(parentMethod.returnType)
+      ? cppTypeKey(this.throughAliases(parentMethod.returnType))
       : "";
     if (!sameCppType(childReturn, parentReturn)) {
       mismatch = true;
@@ -6146,7 +6241,7 @@ export class SemanticAnalyzer {
             params.push({
               name,
               type: typeText(decl.type),
-              key: cppTypeKey(decl.type),
+              key: cppTypeKey(this.throughAliases(decl.type)),
             });
           }
         }

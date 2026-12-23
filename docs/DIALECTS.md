@@ -165,6 +165,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `default_var_external_access` | reading, writing and calling through default `VAR` members (no access specifier) of a source `FUNCTION_BLOCK` or `PROGRAM` from outside it (default set)                                                                                                                                                                                                           |
 | `qualified_only_attribute`    | the `{attribute 'qualified_only'}` pragma on a TYPE enumeration or a `VAR_GLOBAL` block (default set)                                                                                                                                                                                                                                                              |
 | `bit_variables`               | `BIT` as the type of a FUNCTION_BLOCK's variable, input or output and of a METHOD's or PROPERTY's result, stored as a BOOL ([below](#bit-members))                                                                                                                                                                                                                 |
+| `differing_signatures`        | a PROPERTY, or a METHOD inherited from a base block, whose types differ from those of the INTERFACE it stands for, integers and bit strings, REAL and LREAL or strings of other lengths; and a METHOD or PROPERTY redeclared with another result type ([below](#differing-signatures))                                                                             |
 | `enum_as_number`              | an enumeration's number where TwinCAT takes it: integer `CASE` labels for an enumeration, an enumeration's values as labels for an integer, an enumeration as `FOR` control variable, stored in a REAL or LREAL, and as argument of the numeric standard functions, beside an integer in `SEL`, `MUX`, `MAX`, `MIN` and `LIMIT` included (with `enum_integer_ops`) |
 | `strict_enumerations`         | the `{attribute 'strict'}` pragma on a TYPE enumeration: a variable of it takes the enumeration's own values only, and no arithmetic uses it ([below](#strict-enumerations)); without the feature the pragma is ignored with a warning                                                                                                                             |
 | `var_in_out_constant`         | `VAR_IN_OUT CONSTANT`, a read-only reference parameter, with `ADR()` of it (default set)                                                                                                                                                                                                                                                                           |
@@ -1502,6 +1503,19 @@ END_STRUCT END_TYPE
   other members are.
 - A library exports a STRUCT with BIT members (manifest `types[].fields[].bit`), and a consumer uses it like its
   own: members, initializers, EXTENDS, a UNION over it and the debugger.
+
+## Differing signatures
+
+IEC 61131-3 has a block provide an INTERFACE's members, and redeclare its base block's, with the same types.
+TwinCAT does not compare all of them. With `differing_signatures` (TwinCAT profile only):
+
+- A PROPERTY may have another type than the INTERFACE's, and a METHOD inherited from a base block other types
+  of its `VAR_INPUT`s, when the values convert: integers and bit strings, REAL and LREAL, STRINGs or WSTRINGs of
+  other lengths. A call through the INTERFACE converts them, cutting off what the narrower type cannot hold.
+  The block's own METHOD must still match (TwinCAT: C0539), as must result types, the number of parameters,
+  `VAR_OUTPUT` and `VAR_IN_OUT`; TwinCAT accepts those of an inherited METHOD, this compiler does not.
+- A METHOD or PROPERTY may be redeclared in a derived block with another result type, with a warning: a call
+  through the base block runs the base's, where TwinCAT runs the derived one. Without the feature it is an error.
 
 ## Strict checks a feature relaxes
 
