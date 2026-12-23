@@ -508,6 +508,86 @@ export function ambiguousBareNameWarnings(
     locate,
     siblingNamespaces,
   );
+  collectUses(c, ast, ast, archives);
+  return c.warnings;
+}
+
+/**
+ * The same warnings inside a multi-library group: a bare name a library does
+ * not declare but two of its siblings do. `standsFor` gives the library whose
+ * declaration a sibling's is: identical copies are one and do not warn.
+ */
+export function siblingBareNameWarnings(
+  ast: CompilationUnit,
+  siblings: readonly SiblingLibraryNamespace[],
+  ownerOf: (node: ASTNode) => string | undefined,
+  standsFor: (upper: string, library: string) => string,
+  archives: readonly StlibArchive[],
+  locate?: NameLocator,
+  elsewhere: (upper: string) => boolean = () => false,
+): CompileError[] {
+  const declarers = new Map<string, SiblingLibraryNamespace[]>();
+  const namespaces = new Map<string, ReadonlySet<string>>();
+  for (const sibling of siblings) {
+    namespaces.set(sibling.stNamespace.toUpperCase(), sibling.names);
+    for (const upper of sibling.names) {
+      const list = declarers.get(upper) ?? [];
+      list.push(sibling);
+      declarers.set(upper, list);
+    }
+  }
+  const ambiguous = new Map<string, AmbiguousName>();
+  for (const [upper, list] of declarers) {
+    const distinct = new Set(
+      list.map((s) => standsFor(upper, s.name).toUpperCase()),
+    );
+    if (distinct.size < 2 || elsewhere(upper)) continue;
+    ambiguous.set(upper, {
+      name: upper,
+      declarers: list.map((s) => ({
+        library: s.name,
+        namespace: s.stNamespace,
+        qualifiable: true,
+      })),
+    });
+  }
+  if (ambiguous.size === 0) return [];
+  const warnings: CompileError[] = [];
+  for (const sibling of siblings) {
+    const library = sibling.name.toUpperCase();
+    const owned = <T extends ASTNode>(nodes: readonly T[]): T[] =>
+      nodes.filter((node) => ownerOf(node) === library);
+    const view: CompilationUnit = {
+      ...ast,
+      programs: owned(ast.programs),
+      functions: owned(ast.functions),
+      functionBlocks: owned(ast.functionBlocks),
+      interfaces: owned(ast.interfaces),
+      types: owned(ast.types),
+      actions: owned(ast.actions),
+      configurations: owned(ast.configurations),
+      globalVarBlocks: owned(ast.globalVarBlocks),
+    };
+    const c = new UseCollector(
+      ambiguous,
+      namespaces,
+      declaredNames(view),
+      locate,
+      new Set(namespaces.keys()),
+    );
+    collectUses(c, view, ast, archives);
+    warnings.push(...c.warnings);
+  }
+  return warnings;
+}
+
+/** Every bare name used in `ast`, a part of `unit`, given to `c`. */
+function collectUses(
+  c: UseCollector,
+  ast: CompilationUnit,
+  unit: CompilationUnit,
+  archives: readonly StlibArchive[],
+): void {
   /** A PROGRAM's or block's bodies, each with its own variables beside the members. */
   const walkPou = (
     pou: ProgramDeclaration | FunctionBlockDeclaration,
@@ -544,7 +624,7 @@ export function ambiguousBareNameWarnings(
     const key = `${pou.kind}:${pou.name.toUpperCase()}`;
     let names = memberCache.get(key);
     if (names === undefined) {
-      names = pouMemberNames(pou, ast, archives);
+      names = pouMemberNames(pou, unit, archives);
       memberCache.set(key, names);
     }
     return names;
@@ -577,7 +657,6 @@ export function ambiguousBareNameWarnings(
     c.walk(b.globalListName ?? "VAR_GLOBAL", b, new Set());
   }
   for (const cfg of ast.configurations) c.walk(cfg.name, cfg, new Set());
-  return c.warnings;
 }
 
 /**

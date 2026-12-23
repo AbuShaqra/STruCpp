@@ -311,6 +311,17 @@ export function lowerLibraryNamespaces(
       span.file !== undefined && span.file !== "" ? `${span.file}:` : "";
     return ` declared at ${file}${span.startLine}:${span.startCol}`;
   };
+  /** The namespace `ns`, or that of the library whose declaration its `upper` is. */
+  const declaringNamespace = (
+    ns: string,
+    upper: string,
+  ): NamespaceInfo | undefined => {
+    const info = namespaces.get(ns);
+    const from = archives.find((a) => a.manifest.name === info?.library)
+      ?.reexports?.[upper];
+    if (from === undefined) return info;
+    return [...namespaces.values()].find((n) => n.library === from) ?? info;
+  };
   /** Each upper-cased name → the library whose declaration is used (the first). */
   const owner = new Map<string, string>();
   /** The same, among the libraries other than the standard functions'. */
@@ -521,7 +532,7 @@ export function lowerLibraryNamespaces(
     expected: "type" | "call" | "value" = "value",
   ): string | undefined => {
     const nsUpper = ns.toUpperCase();
-    const info = namespaces.get(nsUpper);
+    const info = declaringNamespace(nsUpper, name.toUpperCase());
     const ownDeclared = declaredForSpan(span);
     const takenHere = groupMode ? takenForSpan(span) : taken;
     if (
@@ -777,13 +788,15 @@ export function lowerLibraryNamespaces(
           const upper = first.toUpperCase();
           if (
             bound &&
-            (namespaces.get(v.name.toUpperCase())?.names.has(upper) !== true ||
+            (declaringNamespace(v.name.toUpperCase(), upper)?.names.has(
+              upper,
+            ) !== true ||
               (!groupMode && declaredForSpan(v.sourceSpan).has(upper)))
           ) {
             break;
           }
           const reported = errors.length;
-          const qualifierInfo = namespaces.get(v.name.toUpperCase());
+          const qualifierInfo = declaringNamespace(v.name.toUpperCase(), upper);
           const memberField =
             v.fieldAccess[1] ??
             (v.accessChain?.[1]?.kind === "field"
@@ -847,7 +860,10 @@ export function lowerLibraryNamespaces(
             const bare = resolve(m[2]!, m[3]!, t.sourceSpan, none, "type");
             if (bare !== undefined) {
               t[key] = `${m[1] ?? ""}${bare}`;
-              const info = namespaces.get(m[2]!.toUpperCase());
+              const info = declaringNamespace(
+                m[2]!.toUpperCase(),
+                m[3]!.toUpperCase(),
+              );
               const library =
                 renamedDeclarations.get(bare)?.library ??
                 info?.library ??

@@ -36,6 +36,7 @@ import { FEATURES, hasFeature, resolveDialect } from "../dialect.js";
 import { defaultStringLength } from "../semantic/string-default-length.js";
 import { buildChunks, buildGroupChunks } from "./library-chunks.js";
 import type { LibraryGroupSourceFile } from "./library-group.js";
+import { addReexports } from "./library-merged-declarations.js";
 import { compileLibraryGroup } from "./library-group-compiler.js";
 import { isLtimeConstantExpression } from "../semantic/type-checker.js";
 import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
@@ -2253,6 +2254,13 @@ export function compileLibrary(
     nativeFunctionBlocks: nativeEntries.functionBlocks,
   });
 
+  addReexports(
+    builtManifest,
+    chunks,
+    emitted.libraryReexports ?? [],
+    dependencies,
+  );
+
   // Guard AFTER both lists are assembled: the ST symbols and the native ones
   // come from separate compiles, so this is the first point where a collision
   // between them is visible.
@@ -2815,6 +2823,20 @@ export function compileLibraries(
       archive.pragmaDefines = { ...(options.pragmaDefines ?? {}) };
     }
     archives.push(archive);
+  }
+  const reexports = emittedResult.libraryReexports ?? [];
+  for (const archive of archives) {
+    addReexports(archive.manifest, archive.chunks, reexports, archives);
+    for (const { library, from } of reexports) {
+      const version = memberVersions.get(from.toUpperCase());
+      if (
+        library.toUpperCase() === archive.manifest.name.toUpperCase() &&
+        version !== undefined &&
+        !archive.dependencies.some((d) => d.name === version.name)
+      ) {
+        archive.dependencies.push(version);
+      }
+    }
   }
   if (
     manifestErrors.length > 0 ||

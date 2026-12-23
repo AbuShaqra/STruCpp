@@ -364,6 +364,9 @@ export interface CompileResult {
   /** Declaration and chunk ownership of a multi-library group compile. */
   libraryOwnership?: import("./library/library-ownership.js").LibraryGroupOwnership;
 
+  /** Declarations a compiled library exports that are another library's. */
+  libraryReexports?: readonly import("./library/library-merged-declarations.js").LibraryReexport[];
+
   /**
    * Per-project debugger pointer-table C++ source. Write to
    * `generated_debug.cpp` in the build directory. Consumed by
