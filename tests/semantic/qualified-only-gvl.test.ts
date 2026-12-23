@@ -300,7 +300,7 @@ END_CONFIGURATION
     ]);
   });
 
-  it("rejects list-qualified enum values that are not known constants", () => {
+  it("rejects list-qualified enum values that are not known constants, takes a constant's member", () => {
     const featureOff = compile(
       `{attribute 'qualified_only'}
 VAR_GLOBAL CONSTANT K : INT := 5; END_VAR
@@ -335,7 +335,6 @@ TYPE E : INT (A := GVL.S.f, B := GVL.K.4); END_TYPE
       { fileName: "GVL.st", headerFileName: "generated.hpp", ...ON },
     );
     expect(chains.errors.map((e) => e.message)).toEqual([
-      "The value of 'A' in enumeration 'E' must be a constant expression: 'GVL.S.f' is not a constant",
       "The value of 'B' in enumeration 'E' must be a constant expression: 'GVL.K.4' is not a constant",
     ]);
   });
@@ -950,7 +949,13 @@ TYPE LARR : ARRAY[0..1] OF LP; END_TYPE`,
           fileName: "l1.st",
         },
       ],
-      { name: "L1", version: "1.0.0", namespace: "strucpp", stNamespace: "L1", dependencies: [] },
+      {
+        name: "L1",
+        version: "1.0.0",
+        namespace: "strucpp",
+        stNamespace: "L1",
+        dependencies: [],
+      },
     );
     expect(lib.errors).toEqual([]);
     const r = compile(

@@ -211,6 +211,8 @@ export interface LibraryMethodEntry {
   fromAction?: true;
   /** Declared FINAL: no derived block may declare it again. Absent in older archives, whose C++ says so. */
   isFinal?: true;
+  /** Declared ABSTRACT: a block with instances gives it a body. Absent in older archives. */
+  isAbstract?: true;
   /** Set by the loader on an older archive's method whose C++ prototype gave
    *  every STRING length; never written. */
   prototypeShapes?: true;
@@ -231,6 +233,10 @@ export interface LibraryPropertyEntry {
   /** Declared visibility when not PUBLIC. Optional, no format bump: absent
    *  (an older archive, or a PUBLIC property) reads as PUBLIC. */
   visibility?: "PRIVATE" | "PROTECTED";
+  /** Declared FINAL. Absent in older archives. */
+  isFinal?: true;
+  /** Declared ABSTRACT. Absent in older archives. */
+  isAbstract?: true;
 }
 
 /**
@@ -241,6 +247,8 @@ export interface LibraryFBEntry {
   name: string;
   /** Declared FINAL: no block may extend it. Absent in older archives. */
   isFinal?: true;
+  /** Declared ABSTRACT: it has no instances. Absent in older archives. */
+  isAbstract?: true;
   /** The C++ name, when it is not `name`: one that cannot keep its name beside the runtime (`NAME__L`). Absent in older archives. */
   cppName?: string;
   /**

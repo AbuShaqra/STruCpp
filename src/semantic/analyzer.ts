@@ -6035,18 +6035,35 @@ export class SemanticAnalyzer {
     }
   }
 
-  /** The blocks `fb` extends that this unit declares, nearest first. */
+  /** The blocks `fb` extends, nearest first; a library's with the methods and properties its archive records. */
   private baseBlocks(
     fb: FunctionBlockDeclaration,
     fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
   ): FunctionBlockDeclaration[] {
     const bases: FunctionBlockDeclaration[] = [];
-    for (
-      let base = fb.extends && fbMap.get(fb.extends.toUpperCase());
-      base && base !== fb && !bases.includes(base);
-      base = base.extends && fbMap.get(base.extends.toUpperCase())
-    ) {
-      bases.push(base);
+    const seen = new Set<FunctionBlockDeclaration | FunctionBlockSymbol>([fb]);
+    let name = fb.extends;
+    let library: FunctionBlockSymbol | undefined;
+    while (name !== undefined) {
+      const own =
+        library === undefined ? fbMap.get(name.toUpperCase()) : undefined;
+      if (own !== undefined) {
+        if (seen.has(own)) break;
+        seen.add(own);
+        bases.push(own);
+        name = own.extends;
+        continue;
+      }
+      library =
+        library === undefined
+          ? this.symbolTables.lookupFunctionBlock(name)
+          : this.symbolTables.lookupFunctionBlockBase(library);
+      if (library?.libraryName === undefined || seen.has(library)) break;
+      seen.add(library);
+      const { declaration, libraryMethods } = library;
+      if (declaration === undefined) break;
+      bases.push({ ...declaration, methods: libraryMethods?.() ?? [] });
+      name = declaration.extends;
     }
     return bases;
   }
@@ -6099,11 +6116,14 @@ export class SemanticAnalyzer {
       member: MethodDeclaration | PropertyDeclaration;
       get: boolean;
       set: boolean;
+      /** A library's block has it: checked when the library was compiled. */
+      library: boolean;
     };
     const given = new Map<string, Given>();
     const refuse = (message: string, at: SourceSpan): void =>
       this.addError(message, at.startLine, at.startCol, at.file);
     for (const block of [fb, ...this.baseBlocks(fb, fbMap)]) {
+      const library = fbMap.get(block.name.toUpperCase()) !== block;
       for (const [kind, member] of [
         ...block.methods.map((m) => ["method", m] as const),
         ...block.properties.map((p) => ["property", p] as const),
@@ -6114,7 +6134,7 @@ export class SemanticAnalyzer {
         const get = property && member.getter !== undefined;
         const set = property && member.setter !== undefined;
         if (own === undefined) {
-          given.set(upper, { kind, member, get, set });
+          given.set(upper, { kind, member, get, set, library });
           if (member.isAbstract !== true || block === fb) continue;
           refuse(
             `FUNCTION_BLOCK '${fb.name}' does not provide the ABSTRACT ${kind} '${member.name}' of '${block.name}'; declare '${fb.name}' ABSTRACT or give it one`,
@@ -6122,7 +6142,11 @@ export class SemanticAnalyzer {
           );
           continue;
         }
-        if (member.isAbstract === true && own.member.isAbstract !== true) {
+        if (
+          member.isAbstract === true &&
+          own.member.isAbstract !== true &&
+          !own.library
+        ) {
           const what = `the ABSTRACT ${kind} '${member.name}' of '${block.name}'`;
           const at = own.member.sourceSpan;
           if (own.kind !== kind) {
@@ -6658,17 +6682,32 @@ export class SemanticAnalyzer {
     return params;
   }
 
+  /** The ABSTRACT blocks of the sources and the loaded libraries, by upper-case name. */
+  private abstractBlockNames(ast: CompilationUnit): Set<string> {
+    const names = new Set<string>();
+    for (const symbol of this.symbolTables.globalScope.getSymbolsByKind(
+      "functionBlock",
+    )) {
+      if (
+        symbol.libraryName !== undefined &&
+        symbol.declaration?.isAbstract === true
+      ) {
+        names.add(symbol.name.toUpperCase());
+      }
+    }
+    for (const fb of ast.functionBlocks) {
+      const upper = fb.name.toUpperCase();
+      if (fb.isAbstract) names.add(upper);
+      else names.delete(upper);
+    }
+    return names;
+  }
+
   /**
    * Validate that abstract function blocks are not instantiated directly.
    */
   private validateAbstractInstantiation(ast: CompilationUnit): void {
-    // Build set of abstract FB names
-    const abstractFBs = new Set<string>();
-    for (const fb of ast.functionBlocks) {
-      if (fb.isAbstract) {
-        abstractFBs.add(fb.name.toUpperCase());
-      }
-    }
+    const abstractFBs = this.abstractBlockNames(ast);
     if (abstractFBs.size === 0) return;
 
     // Check variable declarations in programs
@@ -13412,11 +13451,7 @@ export class SemanticAnalyzer {
     testFile: TestFile,
     sourceAst: CompilationUnit,
   ): void {
-    const abstractFBs = new Set(
-      sourceAst.functionBlocks
-        .filter((fb) => fb.isAbstract)
-        .map((fb) => fb.name.toUpperCase()),
-    );
+    const abstractFBs = this.abstractBlockNames(sourceAst);
     if (abstractFBs.size === 0) return;
     const { setup, teardown, testCases } = testFile;
     this.checkVarBlocksForAbstractInstantiation(

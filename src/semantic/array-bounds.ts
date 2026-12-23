@@ -33,6 +33,14 @@ import type { CompileError } from "../types.js";
 import { walkAST } from "../ast-utils.js";
 import { mergeInlineElementTypes } from "../frontend/lower-inline-array-elements.js";
 import { listQualifiedName } from "./global-lists.js";
+import {
+  arrayElementType,
+  constantLookupOf,
+} from "../library/constant-lookup.js";
+import {
+  constantPathInitializer,
+  type ConstantLookup,
+} from "../library/constant-values.js";
 import { TypeSizes, type TypeSizeOptions } from "./type-sizes.js";
 import { exactIntegerValue, integerTypeRange } from "../literal-utils.js";
 
@@ -111,6 +119,8 @@ export interface LibraryConstant {
   shared: boolean;
   /** Some library records a value for a constant of this name. */
   recorded: boolean;
+  /** The declared type of a constant one library declares. */
+  type?: string;
 }
 
 /**
@@ -126,6 +136,7 @@ export function libraryConstantTable(
   const first = new Map<string, number | undefined | null>();
   const constantNames = new Set<string>();
   const recorded = new Set<string>();
+  const types = new Map<string, string>();
   for (const { manifest: m } of archives) {
     const constants = new Map<string, number | undefined>();
     for (const g of m.globals ?? []) {
@@ -135,6 +146,7 @@ export function libraryConstantTable(
         const upper = written.toUpperCase();
         if (!constants.has(upper)) constants.set(upper, g.value);
         constantNames.add(upper);
+        if (!types.has(upper)) types.set(upper, g.type.toUpperCase());
         if (g.value !== undefined) recorded.add(upper);
       }
     }
@@ -158,6 +170,7 @@ export function libraryConstantTable(
       value: first.get(name) ?? undefined,
       shared: (declaredBy.get(name)?.size ?? 0) > 1,
       recorded: recorded.has(name),
+      ...(declaredBy.get(name)?.size === 1 ? { type: types.get(name)! } : {}),
     });
   }
   return out;
@@ -284,6 +297,9 @@ function valueRange(name: string): { min: bigint; max: bigint } | undefined {
       : { min: 0n, max: (1n << BigInt(bits)) - 1n })
   );
 }
+
+/** The type of a constant whose declaration is not known here. */
+const UNKNOWN_TYPE = "?";
 
 /** A result's value as an exact integer, when its double holds one (2^53 included). */
 function safe(result: Evaluated): bigint | undefined {
@@ -1255,7 +1271,8 @@ class BoundResolver {
         if (operand === undefined) return undefined;
         if (expr.operator === "-") return -operand;
         if (expr.operator === "+") return operand;
-        if (expr.operator === "NOT") return ~operand;
+        if (expr.operator === "NOT")
+          return this.inverted(expr.operand, operand);
         return undefined;
       }
       case "BinaryExpression": {
@@ -1309,13 +1326,18 @@ class BoundResolver {
           return standard.fold(args);
         }
         const conv = this.conversionCall(expr);
-        if (conv === undefined) return undefined;
-        const value = this.exact(conv.arg, depth + 1);
+        if (conv === undefined) return this.truncated(expr);
+        const value =
+          this.exact(conv.arg, depth + 1) ??
+          this.rounded(conv.arg, conv.target);
         return value === undefined
           ? undefined
           : this.convertExact(value, conv.target);
       }
       case "VariableExpression": {
+        const element = this.exactElement(expr, depth);
+        if (element !== undefined) return element;
+        if (this.constantElement(expr) !== undefined) return undefined;
         if (expr.subscripts.length > 0 || expr.isDereference) return undefined;
         if (expr.libraryQualified !== undefined)
           return safe(this.evaluate(expr));
@@ -1501,6 +1523,389 @@ class BoundResolver {
     });
   }
 
+  /**
+   * The value of `KA[1]`, `KS.m` or `LIST.KA[1].m`, a member or element of a
+   * constant of the sources; undefined where `expr` names no such one.
+   */
+  private constantElement(expr: VariableExpression): Evaluated | undefined {
+    return this.readElement(expr, (value, type) => {
+      const result = this.evaluate(value);
+      return "value" in result && !holdsValue(this.ast, type, result.value)
+        ? undefined
+        : result;
+    });
+  }
+
+  /** {@link constantElement} as an exact integer. */
+  private exactElement(
+    expr: VariableExpression,
+    depth: number,
+  ): bigint | undefined {
+    return this.readElement(expr, (initial, type) => {
+      const value = this.exact(initial, depth + 1);
+      const range = valueRange(baseTypeName(this.ast, type));
+      return value !== undefined &&
+        range !== undefined &&
+        (value < range.min || value > range.max)
+        ? undefined
+        : value;
+    });
+  }
+
+  /** What `read` gives for the value `expr` ends at, in the scope it is written in, and its type. */
+  private readElement<T>(
+    expr: VariableExpression,
+    read: (value: Expression, type: string) => T | undefined,
+    of: "number" | "BOOL" = "number",
+  ): T | undefined {
+    if (
+      expr.isDereference ||
+      expr.libraryQualified !== undefined ||
+      (expr.fieldAccess.length === 0 && expr.subscripts.length === 0)
+    ) {
+      return undefined;
+    }
+    const found = this.constantRoot(expr);
+    if (found === undefined) return undefined;
+    const { root, levels, path } = found;
+    if (path.fieldAccess.length === 0 && path.subscripts.length === 0) {
+      return undefined;
+    }
+    const at = constantPathInitializer(path, root, this.elementLookup());
+    if (at === undefined || this.evaluating.has(at.value)) return undefined;
+    const base = baseTypeName(this.ast, at.type.name);
+    if (of === "BOOL" ? base !== "BOOL" : /^(BOOL|L?REAL)$/.test(base)) {
+      return undefined;
+    }
+    this.evaluating.add(at.value);
+    const outer = this.locals;
+    // A TYPE's default names no constant of the POU
+    this.locals = at.typeDefault ? [] : levels;
+    try {
+      return read(at.value, at.type.name);
+    } finally {
+      this.locals = outer;
+      this.evaluating.delete(at.value);
+    }
+  }
+
+  /** The constant a path starts at, the levels its value is read in and the path without a list's name. */
+  private constantRoot(expr: VariableExpression):
+    | {
+        root: VarDeclaration;
+        levels: readonly LocalLevel[];
+        path: VariableExpression;
+      }
+    | undefined {
+    const head = expr.name.toUpperCase();
+    const global = (
+      name: string,
+      path = expr,
+    ): ReturnType<BoundResolver["constantRoot"]> => {
+      const root = this.globalDecls.get(name);
+      return root === undefined || root === VARIABLE
+        ? undefined
+        : { root, levels: [], path };
+    };
+    if (expr.ownList !== undefined) {
+      const own = global(listQualifiedName(expr.ownList, expr.name));
+      if (own !== undefined) return own;
+    }
+    if (expr.globalDot === undefined) {
+      for (let i = this.locals.length - 1; i >= 0; i--) {
+        const root = this.locals[i]!.decls.get(head);
+        if (root === undefined) {
+          if (this.locals[i]!.externals?.has(head) === true) {
+            return global(head);
+          }
+          if (this.locals[i]!.constants.has(head)) return undefined;
+          continue;
+        }
+        return root === VARIABLE
+          ? undefined
+          : { root, levels: this.locals.slice(0, i + 1), path: expr };
+      }
+    }
+    if (!this.hiddenInternalNames.has(head)) {
+      if (this.globalDecls.has(head)) return global(head);
+    }
+    const member = expr.fieldAccess[0]?.toUpperCase();
+    if (
+      member === undefined ||
+      !this.namedGlobalLists ||
+      !this.globalListNames.has(head) ||
+      this.enumNames.has(head) ||
+      (expr.subscripts.length > 0 && expr.accessChain === undefined)
+    ) {
+      return undefined;
+    }
+    const { accessChain, ...rest } = expr;
+    const internal = listQualifiedName(head, member);
+    return global(this.globalDecls.has(internal) ? internal : member, {
+      ...rest,
+      name: member,
+      fieldAccess: expr.fieldAccess.slice(1),
+      ...(accessChain !== undefined
+        ? { accessChain: accessChain.slice(1) }
+        : {}),
+    });
+  }
+
+  private elements: ConstantLookup | undefined;
+
+  /** How the constants' types are read, with the bounds and indices this resolver folds. */
+  private elementLookup(): ConstantLookup {
+    this.elements ??= {
+      ...constantLookupOf(this.ast, { dependencies: [] }, (value) => value),
+      index: (index): bigint | undefined => this.exact(index),
+      array: (type): ReturnType<ConstantLookup["array"]> => {
+        const element = arrayElementType(type, this.ast);
+        const bounds = this.boundsOf(type);
+        return element === undefined || bounds === undefined
+          ? undefined
+          : { bounds, element };
+      },
+    };
+    return this.elements;
+  }
+
+  /** The bounds of ARRAY `type`, through aliases; undefined where one is not known. */
+  private boundsOf(type: TypeReference): Array<[bigint, bigint]> | undefined {
+    let current = type;
+    for (let depth = 0; depth < 32; depth++) {
+      if (current.arrayDimensions !== undefined) {
+        return current.arrayDimensions.map((d) => [
+          BigInt(d.start),
+          BigInt(d.end),
+        ]);
+      }
+      const def = typeNamed(this.ast, current.name)?.definition;
+      const written =
+        current.unresolvedArray?.dimensions ??
+        (def?.kind === "ArrayDefinition" ? def.dimensions : undefined);
+      if (written !== undefined) {
+        const bounds: Array<[bigint, bigint]> = [];
+        for (const { start, end } of written) {
+          const low = start && this.exact(start);
+          const high = end && this.exact(end);
+          if (low === undefined || high === undefined) return undefined;
+          bounds.push([low, high]);
+        }
+        return bounds;
+      }
+      if (def?.kind !== "TypeReference") return undefined;
+      current = def;
+    }
+    return undefined;
+  }
+
+  /** The type of an operation on types `a` and `b`: the wider of one kind, else UNKNOWN_TYPE. */
+  private joinedType(
+    a: string | undefined,
+    b: string | undefined,
+  ): string | undefined {
+    if (a === undefined || b === undefined || a === b) return a ?? b;
+    const [x, y] = [valueRange(a), valueRange(b)];
+    if (x === undefined || y === undefined) return UNKNOWN_TYPE;
+    const same =
+      a in BIT_STRING_BITS === b in BIT_STRING_BITS &&
+      (x.min === 0n) === (y.min === 0n);
+    return same ? (x.max > y.max ? a : b) : UNKNOWN_TYPE;
+  }
+
+  /**
+   * The type `values` have together, UNKNOWN_TYPE where an untyped number
+   * among them does not fit it or, with `chosen`, may be the result as written.
+   */
+  private commonType(
+    values: readonly Expression[],
+    chosen = false,
+  ): string | undefined {
+    const types = values.map((v) => this.writtenType(v));
+    const type = types.reduce((a, b) => this.joinedType(a, b), undefined);
+    if (type === undefined || types.every((t) => t !== undefined)) return type;
+    const range = valueRange(type);
+    const fits = values.every((v, i) => {
+      if (types[i] !== undefined) return true;
+      const value = this.exact(v);
+      return (
+        value !== undefined &&
+        range !== undefined &&
+        value >= range.min &&
+        value <= range.max
+      );
+    });
+    return fits && !chosen ? type : UNKNOWN_TYPE;
+  }
+
+  /**
+   * The integer or bit-string type `expr` is written with, or its constant's;
+   * undefined for an untyped number, UNKNOWN_TYPE where it is not known.
+   */
+  private writtenType(expr: Expression): string | undefined {
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.writtenType(expr.expression);
+      case "LiteralExpression":
+        return expr.typePrefix?.toUpperCase();
+      case "UnaryExpression":
+        return this.writtenType(expr.operand);
+      case "BinaryExpression": {
+        const type = this.commonType([expr.left, expr.right]);
+        // Calculated in 32 bits at run time, past these types' ends
+        return /^US?INT$/.test(type ?? "") &&
+          /^(\+|-|\*|\/|MOD)$/.test(expr.operator)
+          ? UNKNOWN_TYPE
+          : type;
+      }
+      case "FunctionCallExpression": {
+        const args = this.standardCall(expr)?.args;
+        const name = expr.functionName.toUpperCase();
+        if (args === undefined) {
+          return /^X?SIZEOF$/.test(name)
+            ? undefined
+            : (this.conversionCall(expr)?.target ?? UNKNOWN_TYPE);
+        }
+        if (/^(SHL|SHR|ROL|ROR)$/.test(name)) return this.writtenType(args[0]!);
+        // MUX's selector gives no type
+        return this.commonType(
+          name === "MUX" ? args.slice(1) : args,
+          name === "MUX" || name === "SEL",
+        );
+      }
+      case "VariableExpression": {
+        const found = this.constantRoot(expr);
+        if (found === undefined) {
+          const plain =
+            expr.fieldAccess.length === 0 && expr.subscripts.length === 0;
+          return plain &&
+            (expr.libraryQualified !== undefined ||
+              !this.namesVariable(expr.name))
+            ? (this.library.get(expr.name.toUpperCase())?.type ?? UNKNOWN_TYPE)
+            : UNKNOWN_TYPE;
+        }
+        const { path, root } = found;
+        const type =
+          path.fieldAccess.length === 0 && path.subscripts.length === 0
+            ? root.type
+            : constantPathInitializer(path, root, this.elementLookup())?.type;
+        return type ? baseTypeName(this.ast, type.name) : UNKNOWN_TYPE;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** `SHL(IN, N)` and the like in the width of IN's type; undefined where the type matters and is not written. */
+  private shifted(
+    name: string,
+    input: Expression,
+    value: bigint,
+    count: bigint,
+  ): bigint | undefined {
+    if (count < 0n || value < 0n) return undefined;
+    const type = this.writtenType(input);
+    const range = type === undefined ? undefined : valueRange(type);
+    if (range === undefined && type !== undefined) return undefined;
+    if (range === undefined) {
+      // An untyped number: its bits stay clear of any type's end
+      if (name === "SHR") return count > 64n ? 0n : value >> count;
+      const moved = count > 31n ? undefined : value << count;
+      return name === "SHL" && moved !== undefined && moved < 1n << 31n
+        ? moved
+        : undefined;
+    }
+    if (value > range.max) return undefined;
+    const bits = BigInt(range.max.toString(2).length);
+    if (range.min !== 0n) {
+      // A signed number: only bits that stay clear of its sign
+      if (count > bits) return undefined;
+      if (name === "SHR") return value >> count;
+      const moved = value << count;
+      return name === "SHL" && moved <= range.max ? moved : undefined;
+    }
+    if (name === "SHR") return count >= bits ? 0n : value >> count;
+    if (name === "SHL")
+      return count >= bits ? 0n : (value << count) & range.max;
+    const by = name === "ROL" ? count % bits : (bits - (count % bits)) % bits;
+    return ((value << by) & range.max) | (value >> (bits - by));
+  }
+
+  /** The BOOL `expr` as 1 or 0, where it is a constant. */
+  private truth(expr: Expression): bigint | undefined {
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.truth(expr.expression);
+      case "LiteralExpression":
+        if (expr.literalType === "BOOL") return expr.value === true ? 1n : 0n;
+        return expr.literalType === "INT" &&
+          expr.typePrefix === undefined &&
+          (expr.value === 0 || expr.value === 1)
+          ? BigInt(expr.value)
+          : undefined;
+      case "FunctionCallExpression": {
+        // `NOT (a > b)`
+        const not =
+          expr.functionName.toUpperCase() === "NOT" &&
+          expr.instance === undefined &&
+          expr.arguments.length === 1
+            ? this.truth(expr.arguments[0]!.value)
+            : undefined;
+        return not === undefined ? undefined : 1n - not;
+      }
+      case "UnaryExpression": {
+        const operand =
+          expr.operator === "NOT" ? this.truth(expr.operand) : undefined;
+        return operand === undefined ? undefined : 1n - operand;
+      }
+      case "BinaryExpression": {
+        if (["=", "<>", "<", ">", "<=", ">="].includes(expr.operator)) {
+          return this.exact(expr);
+        }
+        const left = this.truth(expr.left);
+        const right = this.truth(expr.right);
+        if (left === undefined || right === undefined) return undefined;
+        if (expr.operator === "AND" || expr.operator === "AND_THEN") {
+          return left & right;
+        }
+        if (expr.operator === "OR" || expr.operator === "OR_ELSE") {
+          return left | right;
+        }
+        return expr.operator === "XOR" ? left ^ right : undefined;
+      }
+      case "VariableExpression": {
+        const element = this.readElement(
+          expr,
+          (value) => this.truth(value),
+          "BOOL",
+        );
+        if (element !== undefined) return element;
+        const found = this.constantRoot(expr);
+        if (found === undefined) return undefined;
+        const { root, levels, path } = found;
+        const value = root.initialValue;
+        if (
+          path.fieldAccess.length > 0 ||
+          path.subscripts.length > 0 ||
+          baseTypeName(this.ast, root.type.name) !== "BOOL"
+        ) {
+          return undefined;
+        }
+        if (value === undefined) return 0n;
+        if (this.evaluating.has(value)) return undefined;
+        this.evaluating.add(value);
+        const outer = this.locals;
+        this.locals = levels;
+        const result = this.truth(value);
+        this.locals = outer;
+        this.evaluating.delete(value);
+        return result;
+      }
+      default:
+        return undefined;
+    }
+  }
+
   /** An integer conversion call over one expression, e.g. `USINT_TO_UINT(x)` or `TO_INT(x)`. */
   /** The value `read` gives outside every POU. */
   private inGlobalScope(read: () => Evaluated): number | undefined {
@@ -1576,7 +1981,26 @@ class BoundResolver {
       }
     | undefined {
     const name = expr.functionName.toUpperCase();
-    const standard = INTEGER_FUNCTIONS.get(name);
+    const arg = (i: number): Expression => expr.arguments[i]!.value;
+    const standard =
+      INTEGER_FUNCTIONS.get(name) ??
+      (["SHL", "SHR", "ROL", "ROR"].includes(name)
+        ? {
+            min: 2,
+            max: 2,
+            fold: (v: readonly bigint[]): bigint | undefined =>
+              this.shifted(name, arg(0), v[0]!, v[1]!),
+          }
+        : name === "SEL"
+          ? {
+              min: 3,
+              max: 3,
+              fold: (v: readonly bigint[]): bigint | undefined => {
+                const second = this.truth(arg(0));
+                return second === undefined ? undefined : v[Number(second)];
+              },
+            }
+          : undefined);
     if (
       standard === undefined ||
       expr.instance !== undefined ||
@@ -1590,7 +2014,11 @@ class BoundResolver {
     ) {
       return undefined;
     }
-    return { args: expr.arguments.map((a) => a.value), fold: standard.fold };
+    return {
+      // SEL's BOOL is read by `truth`
+      args: expr.arguments.slice(name === "SEL" ? 1 : 0).map((a) => a.value),
+      fold: standard.fold,
+    };
   }
 
   private conversionCall(
@@ -1615,7 +2043,9 @@ class BoundResolver {
       const from = name.slice(0, sep);
       const to = name.slice(sep + 4);
       if (
-        INTEGER_CONVERSION_TYPES.has(from) &&
+        (INTEGER_CONVERSION_TYPES.has(from) ||
+          (/^L?REAL$/.test(from) &&
+            this.rounded(args[0]!.value) !== undefined)) &&
         INTEGER_CONVERSION_TYPES.has(to)
       ) {
         target = to;
@@ -1627,6 +2057,83 @@ class BoundResolver {
       target = name.slice(3);
     }
     return target === undefined ? undefined : { target, arg: args[0]!.value };
+  }
+
+  /** `NOT` of `value`, which `operand` has: a bit string keeps its width (`NOT BYTE#16#F0` is 15). */
+  private inverted(operand: Expression, value: bigint): bigint {
+    const type = this.writtenType(operand);
+    const bits = type === undefined ? undefined : BIT_STRING_BITS[type];
+    return bits === undefined ? ~value : BigInt.asUintN(bits, ~value);
+  }
+
+  /**
+   * The integer nearest a REAL literal, `TO_INT(4.0)`; undefined halfway
+   * between two, past 2^31 and outside `target`, where the run time clamps.
+   */
+  private rounded(expr: Expression, target?: string): bigint | undefined {
+    if (target !== undefined) {
+      const value = this.rounded(expr);
+      const range = valueRange(baseTypeName(this.ast, target));
+      return value !== undefined &&
+        range !== undefined &&
+        value >= range.min &&
+        value <= range.max
+        ? value
+        : undefined;
+    }
+    const value = this.realValue(expr);
+    if (value === undefined) return undefined;
+    const nearest = Math.round(value);
+    return Math.abs(value - Math.trunc(value)) === 0.5 ||
+      !(Math.abs(nearest) < 2 ** 31)
+      ? undefined
+      : BigInt(nearest);
+  }
+
+  /** `TRUNC(3.9)` of the standard function; undefined for any other call and past 2^31. */
+  private truncated(expr: FunctionCallExpression): bigint | undefined {
+    const arg = expr.arguments[0];
+    if (
+      expr.functionName.toUpperCase() !== "TRUNC" ||
+      expr.instance !== undefined ||
+      expr.libraryFunction !== undefined ||
+      expr.arguments.length !== 1 ||
+      arg === undefined ||
+      this.libraryFunctions.has("TRUNC") ||
+      this.ast.functions.some((f) => f.name.toUpperCase() === "TRUNC") ||
+      (this.owner !== undefined && this.ownerHasMember(this.owner, "TRUNC"))
+    ) {
+      return undefined;
+    }
+    const value = this.realValue(arg.value);
+    return value !== undefined && Math.abs(value) < 2 ** 31
+      ? BigInt(Math.trunc(value))
+      : undefined;
+  }
+
+  /** The value of a REAL literal or of a constant that is one, a sign before it included. */
+  private realValue(expr: Expression): number | undefined {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.realValue(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression" && expr.operator === "-") {
+      const operand = this.realValue(expr.operand);
+      return operand === undefined ? undefined : -operand;
+    }
+    if (expr.kind === "VariableExpression") {
+      const found = this.constantRoot(expr);
+      const initial = found?.root.initialValue;
+      return found !== undefined &&
+        found.path.fieldAccess.length + found.path.subscripts.length === 0 &&
+        /^L?REAL$/.test(baseTypeName(this.ast, found.root.type.name)) &&
+        initial !== undefined &&
+        initial.kind !== "VariableExpression"
+        ? this.realValue(initial)
+        : undefined;
+    }
+    return expr.kind === "LiteralExpression" && expr.literalType === "REAL"
+      ? Number(expr.value)
+      : undefined;
   }
 
   /** `value` converted to integer type `target`, truncating to its width. */
@@ -1679,10 +2186,14 @@ class BoundResolver {
         }
         const conv = this.conversionCall(expr);
         if (conv === undefined) {
-          return { unknown: `${expr.functionName}(...)` };
+          const whole = this.truncated(expr);
+          return whole === undefined
+            ? { unknown: `${expr.functionName}(...)` }
+            : { value: Number(whole) };
         }
         const arg = this.evaluate(conv.arg);
-        const exactArg = this.exact(conv.arg);
+        const exactArg =
+          this.exact(conv.arg) ?? this.rounded(conv.arg, conv.target);
         if (exactArg !== undefined) {
           const converted = this.convertExact(exactArg, conv.target);
           if (
@@ -1715,7 +2226,12 @@ class BoundResolver {
         if ("unknown" in operand) return operand;
         if (expr.operator === "-") return { value: -operand.value };
         if (expr.operator === "+") return operand;
-        if (expr.operator === "NOT") return { value: ~operand.value };
+        if (expr.operator === "NOT") {
+          const value = safe(operand);
+          return value === undefined
+            ? { unknown: expr.operator }
+            : { value: Number(this.inverted(expr.operand, value)) };
+        }
         return { unknown: expr.operator };
       }
       case "BinaryExpression": {
@@ -1759,6 +2275,8 @@ class BoundResolver {
         }
       }
       case "VariableExpression": {
+        const element = this.constantElement(expr);
+        if (element !== undefined) return element;
         if (expr.subscripts.length > 0 || expr.isDereference) {
           return { unknown: expr.name.toUpperCase() };
         }
@@ -1856,6 +2374,17 @@ const INTEGER_FUNCTIONS: ReadonlyMap<
   ["ADD", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a + b) }],
   ["MUL", { min: 2, max: Infinity, fold: (v) => v.reduce((a, b) => a * b) }],
   ["SUB", { min: 2, max: 2, fold: (v) => v[0]! - v[1]! }],
+  [
+    "MUX",
+    {
+      min: 2,
+      max: Infinity,
+      fold: (v) =>
+        v[0]! < 0n || v[0]! > BigInt(v.length - 2)
+          ? undefined
+          : v[Number(v[0]!) + 1],
+    },
+  ],
   [
     "DIV",
     {
@@ -2048,6 +2577,10 @@ export function resolveArrayBounds(
     `'${name}' is declared by more than one library, so it carries no value here`;
   const memberNote = (name: string): string =>
     `'${name}' is a constant of a library FUNCTION_BLOCK, which carries no value here`;
+  const noValue = (name: string): string =>
+    libraryConstants.get(name.split(".")[0]!.toUpperCase())?.recorded === false
+      ? `'${name}' is a library constant, which carries no value here`
+      : `'${name}' is not a constant`;
   const sizeofNote = (unknown: string): string | undefined =>
     !/^X?SIZEOF\(/i.test(unknown)
       ? undefined
@@ -2119,7 +2652,7 @@ export function resolveArrayBounds(
           ? sharedNote(result.unknown)
           : result.libraryMember === true
             ? memberNote(result.unknown)
-            : `'${result.unknown}' is not a constant`)
+            : noValue(result.unknown))
       }`,
       line: expr.sourceSpan.startLine,
       column: expr.sourceSpan.startCol,
@@ -2309,7 +2842,7 @@ export function resolveArrayBounds(
                   ? sharedNote(result.unknown)
                   : result.libraryMember === true
                     ? memberNote(result.unknown)
-                    : `'${result.unknown}' is not a constant`))
+                    : noValue(result.unknown)))
               : `it is ${result.value}`
           }`,
         ),
@@ -3104,12 +3637,12 @@ export function resolveArrayBounds(
       visit(method, [...scope, { blocks: method.varBlocks }]);
     }
     for (const property of "properties" in pou ? pou.properties : []) {
-      for (const blocks of [
-        property.getterVarBlocks,
-        property.setterVarBlocks,
-      ]) {
-        for (const block of blocks ?? []) {
-          visit(block, [...scope, { blocks: blocks ?? [] }]);
+      for (const [blocks, body] of [
+        [property.getterVarBlocks, property.getter],
+        [property.setterVarBlocks, property.setter],
+      ] as const) {
+        for (const part of [...(blocks ?? []), ...(body ?? [])]) {
+          visit(part, [...scope, { blocks: blocks ?? [] }]);
         }
       }
     }

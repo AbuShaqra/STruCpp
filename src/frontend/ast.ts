@@ -882,6 +882,10 @@ export interface CaseLabel extends ASTNode {
   kind: "CaseLabel";
   start: Expression;
   end?: Expression;
+  /** The selector compared with `start`, where their signs differ (set by the type checker). */
+  startTest?: BinaryExpression;
+  /** The selector compared with `end`, likewise. */
+  endTest?: BinaryExpression;
 }
 
 /**

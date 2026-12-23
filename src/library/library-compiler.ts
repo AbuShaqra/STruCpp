@@ -1140,6 +1140,8 @@ function serializeProperty(prop: PropertyDeclaration): LibraryPropertyEntry {
     ...(prop.getter !== undefined ? { get: true as const } : {}),
     ...(prop.setter !== undefined ? { set: true as const } : {}),
     ...manifestVisibility(prop),
+    ...(prop.isFinal === true ? { isFinal: true as const } : {}),
+    ...(prop.isAbstract === true ? { isAbstract: true as const } : {}),
   };
 }
 
@@ -1195,6 +1197,7 @@ function serializeMethod(
     ...manifestVisibility(method),
     ...(method.fromAction === true ? { fromAction: true as const } : {}),
     ...(method.isFinal ? { isFinal: true as const } : {}),
+    ...(method.isAbstract ? { isAbstract: true as const } : {}),
   };
 }
 
@@ -1573,6 +1576,7 @@ function buildLibraryManifest(
                   ...serializeTemps(fb),
                   ...fbInitFields(input.result.fbInitBlocks, fb.name),
                   ...(fb.isFinal ? { isFinal: true as const } : {}),
+                  ...(fb.isAbstract ? { isAbstract: true as const } : {}),
                   ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
                   ...(fb.implements !== undefined && fb.implements.length > 0
                     ? { implements: [...fb.implements] }

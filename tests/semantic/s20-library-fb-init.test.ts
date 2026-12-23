@@ -137,16 +137,13 @@ END_PROGRAM`;
 });
 
 describe("refusals now cover library blocks with FB_init work", () => {
-  it("VAR_TEMP and a FUNCTION local, not a STRUCT field", () => {
+  it("none of VAR_TEMP, a FUNCTION local and a STRUCT field", () => {
     const src = `TYPE S : STRUCT p : FB_P; END_STRUCT; END_TYPE
 FUNCTION F : INT VAR y : FB_Y; END_VAR F := 0; END_FUNCTION
 PROGRAM Main VAR_TEMP t : FB_Q; END_VAR VAR s : S; END_VAR END_PROGRAM`;
     const { analysis, compile: errors } = errorsOf(src, [L1]);
     expect(analysis).toEqual([]);
-    expect(errors).toEqual([
-      "3:23 FB_init of 't' is not supported yet: it is in VAR_TEMP",
-      "2:22 FB_init of 'y' is not supported yet: it is local to FUNCTION 'F'",
-    ]);
+    expect(errors).toEqual([]);
   });
 
   it("a global initial value reading a library instance before its FB_init", () => {
@@ -178,6 +175,18 @@ PROGRAM Main VAR q : FB_Q(s := 1); y : FB_Y; b : FB_B2; u : FB_U; END_VAR END_PR
       `2:46 FB_init of 'b' cannot run: the library does not record the METHOD FB_init of 'FB_B0'; ${rebuild}`,
       `1:25 FB_init of 'm' cannot run: the library does not record the METHOD FB_init of 'FB_P'; ${rebuild}`,
     ]);
+  });
+
+  it("refuses at compile a local instance too", () => {
+    const src = `FUNCTION F : INT VAR y : FB_Q; END_VAR F := 0; END_FUNCTION
+PROGRAM Main VAR_TEMP t : FB_Y; END_VAR END_PROGRAM`;
+    expect(errorsOf(src, [OLD])).toEqual({
+      analysis: [],
+      compile: [
+        `2:23 FB_init of 't' cannot run: the library does not record the FB_init of the members of 'FB_Y'; ${rebuild}`,
+        `1:22 FB_init of 'y' cannot run: the library does not record the METHOD FB_init of 'FB_Q'; ${rebuild}`,
+      ],
+    });
   });
 
   it("accepts its blocks without FB_init work, and everything with the feature off", () => {

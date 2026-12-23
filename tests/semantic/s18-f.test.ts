@@ -78,8 +78,8 @@ END_PROGRAM`),
 });
 
 describe("F3: shift/rotate calls in a constant context", () => {
-  it("refuses an enum value computed with SHL or ROL", () => {
-    for (const call of ["SHL(1, 4)", "ROL(1, 4)"]) {
+  it("takes an enum value computed with SHL or ROL, and refuses one whose width is not written", () => {
+    for (const call of ["SHL(1, 4)", "ROL(BYTE#1, 4)", "ROL(1, 4)"]) {
       const r = compile(
         `TYPE E : INT (A := ${call}, B := 2); END_TYPE
 PROGRAM P
@@ -87,22 +87,26 @@ VAR e : E; END_VAR
 e := A;
 END_PROGRAM`,
       );
-      expect(r.errors.map((e) => e.message)).toContain(
-        `The value of 'A' in enumeration 'E' must be a constant expression: '${call.slice(0, 3)}' is not a C++ constant`,
-      );
+      if (call === "ROL(1, 4)") {
+        expect(r.errors.map((e) => e.message)).toContain(
+          "The value of 'A' in enumeration 'E' must be a constant expression: 'ROL' is not a C++ constant",
+        );
+      } else {
+        expect(r.errors).toEqual([]);
+        expect(r.headerCode).toContain("A = 16");
+      }
     }
   });
 
-  it("refuses a CASE label naming a constant computed with SHL or ROL", () => {
-    for (const call of ["SHL(1, 4)", "ROL(1, 4)"]) {
+  it("compares with a CASE label naming a constant computed with SHL or ROL", () => {
+    for (const call of ["SHL(1, 4)", "ROL(WORD#1, 4)"]) {
       const r = compile(`PROGRAM P
 VAR CONSTANT C : DINT := ${call}; END_VAR
 VAR x : DINT; r : INT; END_VAR
 CASE x OF C: r := 1; END_CASE;
 END_PROGRAM`);
-      expect(r.errors.map((e) => e.message)).toContain(
-        `CASE label is not a constant expression: '${call.slice(0, 3)}' is not a C++ constant`,
-      );
+      expect(r.errors).toEqual([]);
+      expect(r.cppCode).toMatch(/__case_sel_\d+ == C\b/);
     }
   });
 
@@ -301,25 +305,21 @@ END_PROGRAM`),
 });
 
 describe("F3: indirect and inline constant expressions", () => {
-  it("refuses an enum value naming a constant computed with SHL", () => {
+  it("takes an enum value naming a constant computed with SHL", () => {
     expect(
       errors(`VAR_GLOBAL CONSTANT C : DINT := SHL(1, 4); END_VAR
 TYPE E : INT (A := C, B := 2); END_TYPE
 PROGRAM P VAR e : E; END_VAR e := A; END_PROGRAM`),
-    ).toEqual([
-      "The value of 'A' in enumeration 'E' must be a constant expression: 'SHL' is not a C++ constant",
-    ]);
+    ).toEqual([]);
   });
 
-  it("refuses an inline enum value computed with SHL", () => {
+  it("takes an inline enum value computed with SHL", () => {
     expect(
       errors(`PROGRAM P
 VAR e : (A := SHL(1, 4), B := 2); END_VAR
 e := A;
 END_PROGRAM`),
-    ).toEqual([
-      "The value of 'A' in an inline enumeration must be a constant expression: 'SHL' is not a C++ constant",
-    ]);
+    ).toEqual([]);
   });
 
   it("accepts a comparison-lowered CASE range with a SHL constant", () => {

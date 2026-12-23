@@ -75,7 +75,7 @@ describe("VAR_STAT in the checker", () => {
     ]);
   });
 
-  it("refuses RETAIN, a PROGRAM and an instance with FB_init", () => {
+  it("refuses RETAIN and a PROGRAM, not an instance with FB_init", () => {
     expect(errorsOf(withFunction("VAR_STAT RETAIN n : INT; END_VAR"))).toEqual([
       "VAR_STAT cannot be RETAIN or PERSISTENT",
     ]);
@@ -100,7 +100,7 @@ VAR f : FB; END_VAR
 f();
 END_PROGRAM
 `),
-    ).toEqual(["FB_init of 'a' is not supported yet: it is in VAR_STAT"]);
+    ).toEqual([]);
   });
 });
 

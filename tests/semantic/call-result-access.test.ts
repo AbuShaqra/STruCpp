@@ -316,19 +316,16 @@ VAR x : INT; f : FB_W; END_VAR
     compile(`${SRC}${body}\nEND_PROGRAM\n`).errors.map((e) => e.message);
 
   it("compiles on a function block result, with no feature", () => {
-    expect(errors("x := FW().Run(1) + f.Me().Run(n := 2);")).toEqual([]);
+    expect(
+      errors("x := FW().Run(1) + f.Me().Run(n := 2) + RF().Run(3);"),
+    ).toEqual([]);
   });
 
   it.each([
     [
-      "a REFERENCE TO result",
-      "x := RF().Run(1);",
-      "Cannot call method 'Run' on 'RF()': its result is a REFERENCE TO or POINTER TO; assign the result to a variable first",
-    ],
-    [
       "a POINTER TO result",
       "x := PF().Run(1);",
-      "Cannot call method 'Run' on 'PF()': its result is a REFERENCE TO or POINTER TO; assign the result to a variable first",
+      "Cannot call method 'Run' on 'PF()': its result is a POINTER TO or REF_TO; assign the result to a variable first",
     ],
     [
       "a STRUCT result",
