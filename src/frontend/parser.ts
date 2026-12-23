@@ -1968,8 +1968,9 @@ export class STParser extends CstParser {
   /**
    * Lookahead helper to detect if the current position starts a CASE label.
    * Scans forward, however far, for a bare Colon (:) before finding Assign
-   * (:=), REF=, Semicolon, or LParen — which would indicate a statement, not a
-   * label. Handles: `42:`, `x:`, `MyEnum.RED:`, `1..5:`, long label lists.
+   * (:=), REF= or Semicolon — which would indicate a statement, not a label.
+   * Handles: `42:`, `x:`, `MyEnum.RED:`, `1..5:`, `MAX(K, 8):`, `(K + 1):`,
+   * long label lists.
    */
   private isCaseLabelStart(): boolean {
     const la1Type = this.LA(1).tokenType;
@@ -1985,13 +1986,14 @@ export class STParser extends CstParser {
       la1Type !== tokens.StringLiteral &&
       la1Type !== tokens.WideStringLiteral &&
       la1Type !== tokens.TypedStringLiteral &&
+      la1Type !== tokens.LParen &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;
     }
     // Scan to the label list's colon. A label list (`1, 2:`, `1..10:`,
-    // `E.A, E.B, E.C:`, `NOT 16#00F0, 16#3 AND 16#1:`) holds no `:=`, `REF=`,
-    // `;` or `(`, and every statement reaches one of them (or the CASE's ELSE
+    // `E.A, E.B, E.C:`, `NOT 16#00F0, 16#3 AND 16#1:`) holds no `:=`, `REF=`
+    // or `;` outside parentheses, and every statement reaches one of them (or the CASE's ELSE
     // / END_CASE) before any colon: no fixed window is needed. The values and
     // operators must also alternate: two values in a row (`k k`), two binary
     // operators in a row (`AND OR`) or a repeated prefix (`NOT NOT`) end it.
@@ -2006,13 +2008,17 @@ export class STParser extends CstParser {
         t === tokens.Assign ||
         t === tokens.RefAssign ||
         t === tokens.Semicolon ||
-        t === tokens.LParen ||
         t === tokens.END_CASE ||
         t === tokens.ELSE
       ) {
         return false;
       }
-      if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
+      if (t === tokens.LParen) {
+        // A call's arguments, or a value in parentheses
+        i = this.closingParen(i);
+        if (i === 0) return false;
+        needValue = false;
+      } else if (t === tokens.NOT || (t === tokens.Minus && needValue)) {
         // A prefix: only where a value is due, and never right after another
         // prefix (the expression grammar has no `- -x`, `NOT NOT x` or `-NOT x`).
         if (!needValue || previousPrefix !== undefined) return false;
@@ -2031,11 +2037,27 @@ export class STParser extends CstParser {
       } else if (this.isLabelOperand(t)) {
         if (!needValue) return false;
         needValue = false;
+      } else if (t === tokens.RBracket) {
+        needValue = false;
       } else {
         // `.`, `,`, `..`, `-` and the other operators join two values.
         needValue = true;
       }
       previousPrefix = undefined;
+    }
+  }
+
+  /** The place of the `)` that closes the `(` at LA(`open`); 0 when the statement ends before it. */
+  private closingParen(open: number): number {
+    let depth = 0;
+    for (let i = open; ; i++) {
+      const t = this.LA(i).tokenType;
+      if (t === tokens.LParen) depth++;
+      else if (t === tokens.RParen) {
+        if (--depth === 0) return i;
+      } else if (t === EOF || t === tokens.Semicolon || t === tokens.END_CASE) {
+        return 0;
+      }
     }
   }
 

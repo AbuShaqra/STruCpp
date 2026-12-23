@@ -41,6 +41,8 @@ export interface ConstantLookup {
   /** The elementary type `name` ends at through aliases and subranges, upper case. */
   elementary: (name: string) => string;
   withoutNamespace: (value: Expression) => Expression;
+  /** The value of an ARRAY index, where the caller reads it itself. */
+  index?: (index: Expression) => bigint | undefined;
   /** The length of a STRING or WSTRING `type`, through aliases. */
   stringLength: (type: TypeReference) => number | undefined;
   /**
@@ -136,6 +138,21 @@ export function constantPathValue(
     : { value, type: at.type };
 }
 
+/**
+ * The value written for the member or element of constant `root` that `path`
+ * ends at (its type's default where none is: `typeDefault`), and its type;
+ * `path` is without a list's name.
+ */
+export function constantPathInitializer(
+  path: VariableExpression,
+  root: VarDeclaration,
+  lookup: ConstantLookup,
+):
+  | { value: Expression; type: TypeReference; typeDefault: boolean }
+  | undefined {
+  return constantReader(lookup).constantAt(path, root);
+}
+
 /** The type of the global constant, member or element `path` names. */
 export function constantPathType(
   path: VariableExpression,
@@ -176,7 +193,9 @@ interface ConstantReader {
   constantAt: (
     path: VariableExpression,
     root: VarDeclaration,
-  ) => { value: Expression; type: TypeReference } | undefined;
+  ) =>
+    | { value: Expression; type: TypeReference; typeDefault: boolean }
+    | undefined;
 }
 
 function constantReader(lookup: ConstantLookup): ConstantReader {
@@ -295,8 +314,11 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
   const constantAt = (
     path: VariableExpression,
     root: VarDeclaration,
-  ): { value: Expression; type: TypeReference } | undefined => {
+  ):
+    | { value: Expression; type: TypeReference; typeDefault: boolean }
+    | undefined => {
     const steps = accessSteps(path);
+    let typeDefault = false;
     let at: { value: Expression | undefined; type: TypeReference } = {
       value: root.initialValue,
       type: root.type,
@@ -320,6 +342,7 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
         ) {
           return undefined;
         }
+        typeDefault ||= given === undefined;
         at = { value: given ?? member.initialValue, type: member.type };
       } else if (step.kind === "subscript") {
         const array = lookup.array(at.type);
@@ -347,9 +370,11 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
         for (const [i, index] of step.indices.entries()) {
           const outer = numeric;
           numeric = true;
-          const read = visit(index, undefined, true);
+          const read = lookup.index ? undefined : visit(index, undefined, true);
           numeric = outer;
-          const n = read === undefined ? undefined : integerOf(read);
+          const n = lookup.index
+            ? lookup.index(index)
+            : read && integerOf(read);
           const [low, high] = array.bounds[i]!;
           if (n === undefined || n < low || n > high) return undefined;
           place = place * (high - low + 1n) + (n - low);
@@ -369,7 +394,9 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
         };
       } else return undefined;
     }
-    if (at.value !== undefined) return { value: at.value, type: at.type };
+    if (at.value !== undefined) {
+      return { value: at.value, type: at.type, typeDefault };
+    }
     // A TYPE's name may have its own default
     const unset =
       at.type.arrayDimensions === undefined &&
@@ -377,7 +404,9 @@ function constantReader(lookup: ConstantLookup): ConstantReader {
       !lookup.hasDefault(at.type.name)
         ? defaultOf(lookup.elementary(at.type.name), path)
         : undefined;
-    return unset === undefined ? undefined : { value: unset, type: at.type };
+    return unset === undefined
+      ? undefined
+      : { value: unset, type: at.type, typeDefault };
   };
 
   const visit = (

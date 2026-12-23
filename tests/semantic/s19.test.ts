@@ -585,7 +585,7 @@ END_PROGRAM`,
     expect(r.errors).toEqual([]);
   });
 
-  it("folds a literal POU constant in an inline enum, refuses a SHL one", () => {
+  it("folds a literal POU constant in an inline enum, and a SHL one", () => {
     const src = (value: string): string => `PROGRAM P
 VAR CONSTANT C : DINT := ${value}; END_VAR
 VAR e : (A := C, B); r : INT; END_VAR
@@ -594,9 +594,9 @@ END_PROGRAM`;
     const ok = compile(src("16"), {});
     expect(ok.errors).toEqual([]);
     expect(ok.headerCode).toContain("A = 16");
-    expect(compile(src("SHL(1, 4)"), {}).errors.map((e) => e.message)).toEqual([
-      "The value of 'A' in an inline enumeration must be a constant expression: 'SHL' is not a C++ constant",
-    ]);
+    const shifted = compile(src("SHL(1, 5)"), {});
+    expect(shifted.errors).toEqual([]);
+    expect(shifted.headerCode).toContain("A = 32");
   });
 
   it("refuses a function call reached through a POU constant in an inline enum", () => {
@@ -649,14 +649,13 @@ END_PROGRAM`,
 VAR CONSTANT C : DINT := 16; END_VAR
 END_PROGRAM
 PROGRAM P2
-VAR CONSTANT C : DINT := SHL(1, 4); END_VAR
+VAR CONSTANT C : DINT := SHL(1, 5); END_VAR
 VAR e : (A := C, B); END_VAR
 END_PROGRAM`,
       {},
     );
-    expect(two.errors.map((e) => e.message)).toEqual([
-      "The value of 'A' in an inline enumeration must be a constant expression: 'SHL' is not a C++ constant",
-    ]);
+    expect(two.errors).toEqual([]);
+    expect(two.headerCode).toContain("A = 32");
     const variable = compile(
       `PROGRAM P1
 VAR CONSTANT C : DINT := 16; END_VAR

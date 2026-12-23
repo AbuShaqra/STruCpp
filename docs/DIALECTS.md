@@ -235,8 +235,9 @@ With the feature off, the refusal is the only error an access gets: its member a
 A method call on a call result, `obj.GetItf().Run()` and `F().M()`, needs no feature. It is checked like a
 call through a variable: `Function block 'FB_W' has no method 'NOPE'`, the parameter names and count, and
 `Cannot call method 'M' on 'FS()': it is not a function block instance` for a STRUCT or elementary result.
-A REFERENCE TO or POINTER TO result is refused (`Cannot call method 'RUN' on 'RF()': its result is a
-REFERENCE TO or POINTER TO; assign the result to a variable first`), and so is invoking a function block
+A REFERENCE TO result is read as what it refers to, so a METHOD may be called on it (`RF().Run(1)`, `f.Self().Self().Run()`).
+A POINTER TO or REF_TO result is refused (`Cannot call method 'RUN' on 'PF()': its result is a
+POINTER TO or REF_TO; assign the result to a variable first`), and so is invoking a function block
 member of a call result. Refused with the feature on (at the first `.` or `[`): a selector on a result that is a REFERENCE TO or POINTER TO (`Member
 access on a call result needs a STRUCT or FUNCTION_BLOCK, not a REFERENCE TO or POINTER TO; assign the
 result to a variable first`), an index on a result that is not an ARRAY, a STRING included (`An array
@@ -965,9 +966,12 @@ END_PROGRAM
   input of at least one of them. Because the base's FB_init runs on its own, an FB_init that calls
   `SUPER.FB_init(...)` (or `SUPER^.FB_init(...)`) is refused by compile: `FB_init of the base runs
   automatically; remove the explicit call SUPER.FB_init`.
-- Not supported yet (refused by compile only, so `--check` accepts them): an instance whose type has
-  FB_init work (an FB_init in it or in a member) when it is local to a FUNCTION or METHOD (`FB_init of
-  'L' is not supported yet: it is local to FUNCTION 'F_X'`), in VAR_TEMP (`... it is in VAR_TEMP`).
+- **Local instances.** An instance in `VAR` of a FUNCTION, METHOD or PROPERTY, or in `VAR_TEMP`, runs its FB_init at
+  every call, one in `VAR_STAT` once. Its init arguments may read the inputs of the call.
+- Not supported yet (refused by compile only, so `--check` accepts it): an instance whose type has
+  FB_init work (an FB_init in it or in a member) as a `VAR_OUTPUT` of a FUNCTION or METHOD (`FB_init of
+  'O' is not supported yet: it is a VAR_OUTPUT of FUNCTION 'F_X'`), in `VAR_INST`, or in a `VAR_STAT` whose type
+  stores an instance of the block that declares it.
   A CONFIGURATION `VAR_GLOBAL` cannot hold a FUNCTION_BLOCK, as before.
 - **Objects of `__NEW` and results.** `__NEW(FB_A)`, `__NEW(FB_A(p := 1))` and `__NEW(ST_A, 3)` run the FB_init of the new
   object and of the instances it holds, and so does a FUNCTION, METHOD or PROPERTY whose result is a block or a STRUCT
@@ -1578,7 +1582,7 @@ a property accessor.
 - The initial value is stored once, at start-up or at the first call, and must be a constant (TwinCAT: C0549);
   `ADR()` of another VAR_STAT variable is one. `VAR_STAT CONSTANT` is accepted, RETAIN and PERSISTENT are not (C0175).
 - In a PROGRAM, whose variables are kept anyway, it is an error, as in TwinCAT (C0172).
-- An instance whose block has an FB_init is refused: `FB_init of 'a' is not supported yet: it is in VAR_STAT`.
+- An instance whose block has an FB_init runs it once, before the first use.
 - The debugger does not list the ones of a FUNCTION or METHOD.
 
 ## Strict checks a feature relaxes

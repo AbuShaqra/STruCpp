@@ -105,7 +105,7 @@ describe("library constants: namespaces, shadowing and held values", () => {
     expect(
       run(program("a : ARRAY[0..N] OF INT;"), stripped, ns).errors,
     ).toEqual([
-      "The bounds of an ARRAY must be integer constants: 'N' is not a constant",
+      "The bounds of an ARRAY must be integer constants: 'N' is a library constant, which carries no value here",
     ]);
     expect(run(program("s : INT(0..N);"), stripped, ns).errors).toEqual([
       "The bounds of a subrange must be integer constants: 'N' is a library constant, which carries no value here",
@@ -244,8 +244,11 @@ END_FUNCTION_BLOCK`,
     );
     for (const strip of [false, true]) {
       const one = [lib("lc", LC, strip)];
-      expect(run(source, one)).toEqual({ errors: [], warnings: [] });
-      expect(run(source, one, { strict: true }).errors).toEqual([]);
+      const refused = [
+        "CASE label is not a constant expression: 'N' is a variable",
+      ];
+      expect(run(source, one)).toEqual({ errors: refused, warnings: [] });
+      expect(run(source, one, { strict: true }).errors).toEqual(refused);
     }
     const single = program(
       "N : INT := 7; x : INT := 7; r : INT;",

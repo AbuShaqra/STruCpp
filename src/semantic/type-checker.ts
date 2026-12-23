@@ -52,6 +52,7 @@ import type {
   DeleteStatement,
   Expression,
   BinaryExpression,
+  CaseLabel,
   BinaryOperator,
   UnaryExpression,
   LiteralExpression,
@@ -1366,14 +1367,6 @@ const FUNCTION_COMPARISON_FUNCTIONS: ReadonlySet<string> = new Set([
   "LIMIT",
   "SEL",
   "MUX",
-]);
-
-/** Shift and rotate functions, which no C++ constant expression can use. */
-const SHIFT_ROTATE_FUNCTIONS: ReadonlySet<string> = new Set([
-  "SHL",
-  "SHR",
-  "ROL",
-  "ROR",
 ]);
 
 /** `POINTER TO POINTER TO INT` from a reference chain and its innermost type. */
@@ -14580,14 +14573,15 @@ export class TypeChecker {
    * a method or action of the block or of a base, or a member (an FB instance).
    */
   private checkLibraryMethodCall(
-    type: VarDeclaration["type"],
+    type: AccessType,
     methodName: string,
     span: FunctionCallExpression["sourceSpan"],
   ): void {
     if (
       type.arrayDimensions !== undefined ||
       type.referenceChain !== undefined ||
-      (type.referenceKind !== "none" && type.referenceKind !== "reference_to")
+      ((type.referenceKind ?? "none") !== "none" &&
+        type.referenceKind !== "reference_to")
     ) {
       return;
     }
@@ -15153,9 +15147,17 @@ export class TypeChecker {
     };
     const upper = owner.name.toUpperCase();
     // A call result held by reference or address: `^` cannot follow a call.
+    // A REFERENCE TO is read as what it refers to
+    if (
+      object.callResult === true &&
+      owner.referenceKind === "reference_to" &&
+      owner.arrayDimensions === undefined
+    ) {
+      owner = { ...owner, referenceKind: "none" };
+    }
     if (object.callResult === true && owner.referenceKind !== "none") {
       error(
-        `Cannot call method '${expr.methodName}' on '${object.text}': its result is a REFERENCE TO or POINTER TO; assign the result to a variable first`,
+        `Cannot call method '${expr.methodName}' on '${object.text}': its result is a POINTER TO or REF_TO; assign the result to a variable first`,
         object.span,
       );
       return undefined;
@@ -15237,11 +15239,31 @@ export class TypeChecker {
         expr.sourceSpan,
         error,
       );
-      return this.libraryChainMethod(upper, expr.methodName);
+      const recorded = this.libraryChainMethod(upper, expr.methodName);
+      if (recorded !== undefined) {
+        this.checkChainMethodArguments(expr, recorded, owner.name, error);
+      } else if (report) {
+        this.checkLibraryMethodCall(
+          owner,
+          expr.methodName,
+          expr.methodNameSpan ?? expr.sourceSpan,
+        );
+      }
+      return recorded;
     }
     if (found === "action") return undefined;
     this.checkChainMethodAccess(found, expr.sourceSpan, error);
+    this.checkChainMethodArguments(expr, found, owner.name, error);
+    return found;
+  }
 
+  /** The names and number of the arguments of `expr`, a call of `found` of the block `owner`. */
+  private checkChainMethodArguments(
+    expr: MethodCallExpression,
+    found: MethodDeclaration,
+    owner: string,
+    error: (message: string, span: SourceSpan) => void,
+  ): void {
     const params = found.varBlocks
       .filter(
         (b) =>
@@ -15256,7 +15278,7 @@ export class TypeChecker {
     );
     for (const arg of this.unknownMethodArguments(found, args)) {
       error(
-        `Method '${found.name}' of '${owner.name}' has no parameter named '${arg.name ?? ""}'`,
+        `Method '${found.name}' of '${owner}' has no parameter named '${arg.name ?? ""}'`,
         arg.sourceSpan,
       );
     }
@@ -15264,11 +15286,10 @@ export class TypeChecker {
     const extra = positional[params.length];
     if (extra) {
       error(
-        `Method '${found.name}' of '${owner.name}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length}`,
+        `Method '${found.name}' of '${owner}' takes ${params.length} argument${params.length === 1 ? "" : "s"}, got ${positional.length}`,
         extra.sourceSpan,
       );
     }
-    return found;
   }
 
   /**
@@ -38142,42 +38163,18 @@ export class TypeChecker {
     stmt: Extract<Statement, { kind: "CaseStatement" }>,
     scope: Scope,
   ): void {
-    // Mark first: a library constant label lowers the CASE to comparisons
-    for (const c of stmt.cases) {
-      for (const label of c.labels) {
-        this.markLibraryConstantLabel(label.start, scope);
-        if (label.end !== undefined) {
-          this.markLibraryConstantLabel(label.end, scope);
-        }
-      }
-    }
-    const libraryConstant = (e: Expression | undefined): boolean =>
-      e?.kind === "VariableExpression" && e.caseLibraryConstant === true;
-    const comparisons = stmt.cases.some((c) =>
-      c.labels.some(
-        (l) =>
-          libraryConstant(l.start) ||
-          libraryConstant(l.end) ||
-          (l.end !== undefined &&
-            (!this.isLiteralLabel(l.start) || !this.isLiteralLabel(l.end))),
-      ),
-    );
     const enums = new Set<string>();
     const ranges: Array<{ lo: number; hi: number; named: boolean }> = [];
     for (const c of stmt.cases) {
       for (const label of c.labels) {
-        this.markLibraryConstantLabel(label.start, scope);
         // A range bound that is a variable lowers to runtime comparisons
-        if (label.end === undefined) {
-          this.refuseVariableCaseLabel(label.start, scope);
-        }
-        this.markCaseLabelConstant(label.start, scope);
-        // A range of non-literal bounds lowers to runtime comparisons, not switch
-        if (!comparisons) this.refuseNonConstantCaseLabel(label.start, scope);
-        if (label.end !== undefined) {
-          this.markLibraryConstantLabel(label.end, scope);
-          this.markCaseLabelConstant(label.end, scope);
-          if (!comparisons) this.refuseNonConstantCaseLabel(label.end, scope);
+        for (const value of [label.start, label.end]) {
+          if (value === undefined) continue;
+          this.markLibraryConstantLabel(value, scope);
+          const variable = this.refuseVariableCaseLabel(value, scope);
+          this.markCaseLabelConstant(value, scope);
+          if (!variable) this.refuseCalledCaseLabel(value);
+          this.checkMixedSignLabel(stmt.selector, label, value);
         }
         let named =
           !this.isLiteralLabel(label.start) ||
@@ -38239,6 +38236,31 @@ export class TypeChecker {
     }
   }
 
+  /**
+   * A label `value` of another sign than the selector is compared as `=`,
+   * `>=` or `<=` compares the two, by codegen with `startTest` or `endTest`.
+   */
+  private checkMixedSignLabel(
+    selector: Expression,
+    label: CaseLabel,
+    value: Expression,
+  ): void {
+    const end = value === label.end;
+    delete label[end ? "endTest" : "startTest"];
+    if (value.caseCompare !== true && label.end?.caseCompare !== true) return;
+    const test: BinaryExpression = {
+      kind: "BinaryExpression",
+      sourceSpan: value.sourceSpan,
+      operator: end ? "<=" : label.end === undefined ? "=" : ">=",
+      left: selector,
+      right: value,
+    };
+    this.checkMixedSignComparison(test);
+    if (test.compareAs !== undefined || test.compareByValue !== undefined) {
+      label[end ? "endTest" : "startTest"] = test;
+    }
+  }
+
   /** A CASE label's symbol: in scope, else an inherited base FB member. */
   private caseLabelSymbol(name: string, scope: Scope): AnySymbol | undefined {
     return scope.lookup(name) ?? scope.lookupStorage(name);
@@ -38258,10 +38280,37 @@ export class TypeChecker {
   }
 
   /** A CASE label reading a variable is refused: a label must be constant. */
-  private refuseVariableCaseLabel(expr: Expression, scope: Scope): void {
+  private refuseVariableCaseLabel(expr: Expression, scope: Scope): boolean {
     let variable: string | undefined;
+    let refused = false;
     walkAST(expr, (node): boolean | void => {
       if (variable !== undefined) return false;
+      // The size and bounds of a variable are constants, an ARRAY[*]'s are not
+      if (node.kind === "FunctionCallExpression") {
+        const call = node as FunctionCallExpression;
+        if (/^X?SIZEOF$/i.test(call.functionName)) return false;
+        if (/^(UPPER|LOWER)_BOUND$/i.test(call.functionName)) {
+          const array = call.arguments[0]?.value;
+          const dimension = call.arguments[1]?.value;
+          const type =
+            array?.kind === "VariableExpression"
+              ? this.caseLabelSymbol(array.name, scope)
+              : undefined;
+          if (
+            array?.kind === "VariableExpression" &&
+            type?.kind === "variable" &&
+            /^__VLA_/i.test(type.declaration?.type.name ?? "")
+          ) {
+            variable = array.name;
+          } else if (dimension !== undefined) {
+            if (this.refuseVariableCaseLabel(dimension, scope)) {
+              refused = true;
+              variable = "";
+            }
+          }
+          return false;
+        }
+      }
       if (node.kind !== "VariableExpression") return;
       const v = node as VariableExpression;
       if (v.typedLiteral || v.enumType !== undefined || v.namesType) return;
@@ -38269,19 +38318,33 @@ export class TypeChecker {
         this.refuseUnknownEnumValue(v);
         return;
       }
+      if (v.name.toUpperCase() === "THIS" && v.fieldAccess.length > 0) {
+        const member = v.fieldAccess[0]!;
+        const sym = scope.lookup(member);
+        if (isConstantSymbol(sym) && !this.namesOwnProperty(v, sym, member)) {
+          return;
+        }
+        variable = member;
+        return false;
+      }
       const sym = this.caseLabelSymbol(v.name, scope);
-      if (!isConstantSymbol(sym) && sym?.kind === "variable") {
+      if (
+        (!isConstantSymbol(sym) && sym?.kind === "variable") ||
+        this.namesOwnProperty(v, sym)
+      ) {
         variable = v.name;
         return false;
       }
     });
-    if (variable === undefined) return;
+    if (refused) return true;
+    if (variable === undefined) return false;
     this.addError(
       `CASE label is not a constant expression: '${variable}' is a variable`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
+    return true;
   }
 
   /**
@@ -38290,22 +38353,39 @@ export class TypeChecker {
    */
   private markCaseLabelConstant(expr: Expression, scope: Scope): void {
     let named = false;
+    const plain =
+      expr.kind === "LiteralExpression" ||
+      (expr.kind === "UnaryExpression" &&
+        expr.operator === "-" &&
+        expr.operand.kind === "LiteralExpression");
     walkAST(expr, (node): boolean | void => {
       if (named) return false;
+      if (node.kind === "FunctionCallExpression") named = true;
+      // `INT#4 + 5`, `(INT#4)`, `2 ** 3`: no C++ constant, unlike `-INT#4`
+      if (
+        (node.kind === "LiteralExpression" &&
+          (node as LiteralExpression).typePrefix !== undefined &&
+          !plain) ||
+        (node.kind === "BinaryExpression" &&
+          (node as BinaryExpression).operator === "**")
+      ) {
+        named = true;
+      }
       if (node.kind !== "VariableExpression") return;
       const v = node as VariableExpression;
       if (
         v.typedLiteral ||
         v.enumType !== undefined ||
         v.namesType ||
-        v.subscripts.length > 0 ||
-        v.fieldAccess.length > 0 ||
-        v.isDereference
+        v.isDereference ||
+        this.qualifiedEnumLabel(v) !== undefined
       ) {
         return;
       }
       const sym = this.caseLabelSymbol(v.name, scope);
       if (
+        v.subscripts.length > 0 ||
+        v.accessChain !== undefined ||
         sym?.kind === "constant" ||
         (sym?.kind === "variable" &&
           (sym.declaration as VarDeclaration | undefined)?.libraryConstant ===
@@ -38318,57 +38398,46 @@ export class TypeChecker {
     if (named) expr.caseCompare = true;
   }
 
-  /**
-   * A CASE label must be a C++ constant expression. A shift or rotate call —
-   * or a constant whose initial value uses one — makes the switch fail g++.
-   */
-  private refuseNonConstantCaseLabel(expr: Expression, scope: Scope): void {
-    const call = this.shiftRotateCallIn(expr, scope, 0);
-    if (call === undefined) return;
+  /** Whether `v` reads a PROPERTY of the block being checked, which hides a global constant of its name. */
+  private namesOwnProperty(
+    v: VariableExpression,
+    sym: AnySymbol | undefined,
+    name = v.name,
+  ): boolean {
+    const block = this.currentFBName;
+    return (
+      block !== undefined &&
+      v.globalDot === undefined &&
+      ((sym?.kind !== "variable" && sym?.kind !== "constant") ||
+        this.symbolTables.globalScope.lookupLocal(name) === sym) &&
+      this.fbPropertyType(block, name) !== undefined
+    );
+  }
+
+  /** A CASE label calling anything but a standard function of its arguments is no constant expression. */
+  private refuseCalledCaseLabel(expr: Expression): boolean {
+    let called: string | undefined;
+    walkAST(expr, (node): void => {
+      if (node.kind !== "FunctionCallExpression") return;
+      const call = node as FunctionCallExpression;
+      if (
+        call.instance !== undefined ||
+        call.arguments.length === 0 ||
+        !this.stdRegistry?.isStandardFunction(call.functionName) ||
+        !this.isStandardFunctionName(call.functionName) ||
+        this.ownMethod(call.functionName) !== undefined
+      ) {
+        called ??= call.functionName;
+      }
+    });
+    if (called === undefined) return false;
     this.addError(
-      `CASE label is not a constant expression: '${call}' is not a C++ constant`,
+      `CASE label is not a constant expression: the value of '${called}(...)' is not known to the compiler`,
       expr.sourceSpan.startLine,
       expr.sourceSpan.startCol,
       expr.sourceSpan.file,
     );
-  }
-
-  private shiftRotateCallIn(
-    expr: Expression,
-    scope: Scope,
-    depth: number,
-  ): string | undefined {
-    if (depth > 32) return undefined;
-    let found: string | undefined;
-    walkAST(expr, (node): boolean | void => {
-      if (found !== undefined) return false;
-      if (node.kind === "FunctionCallExpression") {
-        const name = (node as FunctionCallExpression).functionName;
-        if (SHIFT_ROTATE_FUNCTIONS.has(name.toUpperCase())) {
-          found = name;
-          return false;
-        }
-      }
-      if (node.kind !== "VariableExpression") return;
-      const v = node as VariableExpression;
-      if (
-        v.fieldAccess.length > 0 ||
-        v.subscripts.length > 0 ||
-        v.isDereference
-      ) {
-        return;
-      }
-      const sym = scope.lookup(v.name);
-      if (sym?.kind !== "constant") return;
-      const initial = sym.declaration?.initialValue;
-      if (initial === undefined) return;
-      const inner = this.shiftRotateCallIn(initial, scope, depth + 1);
-      if (inner !== undefined) {
-        found = inner;
-        return false;
-      }
-    });
-    return found;
+    return true;
   }
 
   /** `e` names `sym`, the global a library registered (no declaration hides it). */

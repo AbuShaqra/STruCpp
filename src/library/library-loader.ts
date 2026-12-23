@@ -1070,7 +1070,7 @@ export function registerLibrarySymbols(
           kind: "FunctionBlockDeclaration",
           sourceSpan: createDefaultSourceSpan(),
           name: fb.name,
-          isAbstract: false,
+          isAbstract: fb.isAbstract === true,
           isFinal: fb.isFinal === true,
           ...(fb.extends !== undefined ? { extends: fb.extends } : {}),
           ...(Array.isArray(fb.implements)
@@ -1086,6 +1086,8 @@ export function registerLibrarySymbols(
             visibility: p.visibility ?? ("PUBLIC" as const),
             ...(p.get === true ? { getter: [] } : {}),
             ...(p.set === true ? { setter: [] } : {}),
+            ...(p.isFinal === true ? { isFinal: true as const } : {}),
+            ...(p.isAbstract === true ? { isAbstract: true as const } : {}),
           })),
           actions: [],
           body: [],

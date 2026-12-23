@@ -5258,7 +5258,8 @@ export class CodeGenerator {
             block.blockType === "VAR_IN_OUT"
               ? ""
               : this.scalarTypeInit(decl.type);
-          // A VAR_STAT is defined after the constructor (emitStaticMembers)
+          // A VAR_STAT is defined after the constructor (emitStaticMembers);
+          // one with FB_init after the class, before a global instance runs it
           this.emitHeader(
             block.isStatic === true
               ? `    static ${cppType} ${memberName};`
@@ -5360,6 +5361,17 @@ export class CodeGenerator {
 
     this.emitHeader("};");
     this.emitHeaderLineReset();
+    for (const block of fb.varBlocks) {
+      if (block.isStatic !== true) continue;
+      for (const decl of block.declarations) {
+        if (!this.startsWithFbInit(decl)) continue;
+        for (const name of decl.names) {
+          this.emitHeader(
+            `inline ${this.mapTypeRefToCpp(decl.type)} ${fb.name}::${this.mangleMemberIfNeeded(name, decl.type.name)};`,
+          );
+        }
+      }
+    }
     this.emitHeader("");
     this.emitSignatureAdapters(fb, false);
   }
@@ -6918,6 +6930,25 @@ export class CodeGenerator {
     );
   }
 
+  /** Whether the VAR_STAT `decl` has FB_init work and no other initial value. */
+  private startsWithFbInit(decl: VarDeclaration): boolean {
+    return (
+      decl.initialValue === undefined &&
+      this.fbInitInstanceLines(decl, decl.names[0] ?? "").length > 0
+    );
+  }
+
+  /** `lines`, the FB_init calls of the VAR_STAT `name`, run once: at its first use. */
+  private emitStartedOnce(lines: readonly string[], name: string): void {
+    if (lines.length === 0) return;
+    // Set first: FB_init of the block's own type comes here again
+    this.emit(`    static bool __started_${name} = false;`);
+    this.emit(`    if (!__started_${name}) {`);
+    this.emit(`        __started_${name} = true;`);
+    for (const line of lines) this.emit(`        ${line}`);
+    this.emit("    }");
+  }
+
   /** The definitions of a block's VAR_STAT variables, with their initial values. */
   private emitStaticMembers(fb: CompilationUnit["functionBlocks"][0]): void {
     if (!fb.varBlocks.some((b) => b.isStatic === true)) return;
@@ -6986,7 +7017,7 @@ export class CodeGenerator {
     };
     for (const { name, reads } of order) {
       const { decl, isStatic } = declared.get(name)!;
-      if (!isStatic) continue;
+      if (!isStatic || this.startsWithFbInit(decl)) continue;
       // A constant that is a member of each instance is declared for the value alone
       const constants = reads.filter((r) => !declared.get(r)!.isStatic);
       if (constants.length === 0) {
@@ -7313,12 +7344,17 @@ export class CodeGenerator {
       }
       // The FB_init inputs come last, so they shadow members of the same name.
       this.enterScope([...fb.varBlocks, this.fbInitInputBlock(fb.name)]);
+      const kept = new Set(
+        fb.varBlocks
+          .filter((b) => b.isStatic === true)
+          .flatMap((b) => b.declarations),
+      );
       for (const decl of this.fbInitPlan.memberDeclarations(fb)) {
         for (const name of decl.names) {
           const member = this.mangleMemberIfNeeded(name, decl.type.name);
-          for (const line of this.fbInitInstanceLines(decl, member)) {
-            this.emit(`    ${line}`);
-          }
+          const start = this.fbInitInstanceLines(decl, member);
+          if (kept.has(decl)) this.emitStartedOnce(start, member);
+          else for (const line of start) this.emit(`    ${line}`);
         }
       }
       this.exitScope();
@@ -7426,6 +7462,9 @@ export class CodeGenerator {
                 ? `    iec_reset_in_place(${target});`
                 : `    ::new (strucpp::iec_destroyed(${target})) ${cppType}(${initValue});`,
           );
+          for (const line of this.fbInitInstanceLines(decl, target)) {
+            this.emit(`    ${line}`);
+          }
         }
       }
     }
@@ -9732,6 +9771,29 @@ export class CodeGenerator {
       return;
     }
 
+    // `f.r.b S= c` through a PROPERTY: reached once, when `c` is TRUE
+    const condition = this.setResetCondition(stmt);
+    if (condition !== undefined && this.setsProperty(stmt)) {
+      const { setReset, ...store } = stmt;
+      const set = setReset === "S";
+      this.emit(`${indent}if (${this.generateExpression(condition)}) {`);
+      this.generateAssignmentStatement(
+        {
+          ...store,
+          value: {
+            kind: "LiteralExpression",
+            sourceSpan: stmt.value.sourceSpan,
+            literalType: "BOOL",
+            value: set,
+            rawValue: set ? "TRUE" : "FALSE",
+          },
+        },
+        indent + this.options.indent,
+      );
+      this.emit(`${indent}}`);
+      return;
+    }
+
     // Composite / array shared-global WRITE (VAR_EXTERNAL to a composite
     // VAR_GLOBAL): take the global's own mutex and write the canonical directly
     // through with_lock. The RHS is computed into a temp first, so any
@@ -10079,6 +10141,10 @@ export class CodeGenerator {
     const kept = new Set(
       blocks.filter((b) => b.isStatic === true).flatMap((b) => b.declarations),
     );
+    // An input's default is a value: no FB_init runs on it (markLateProperties)
+    const isDefault = isInputDefaultFunction(this.currentFunctionName ?? "");
+    const startLines = (decl: VarDeclaration, cppName: string): string[] =>
+      isDefault ? [] : this.fbInitInstanceLines(decl, cppName);
     const declareLocal = (decl: VarDeclaration): void => {
       const cppType = this.mapTypeRefToCpp(decl.type);
       const storage = kept.has(decl) ? "static " : "";
@@ -10086,9 +10152,14 @@ export class CodeGenerator {
         const initValue = decl.initialValue
           ? ` = ${this.generateInitializer(decl.initialValue, cppType, decl.type.name, decl.type)}`
           : this.scalarTypeInit(decl.type);
-        this.emit(
-          `    ${storage}${cppType} ${this.localCppName(name)}${initValue};`,
-        );
+        const cppName = this.localCppName(name);
+        this.emit(`    ${storage}${cppType} ${cppName}${initValue};`);
+        const start = startLines(decl, cppName);
+        if (storage === "") {
+          for (const line of start) this.emit(`    ${line}`);
+        } else {
+          this.emitStartedOnce(start, cppName);
+        }
       }
     };
     // In source order, but after what the initial value names: an output not
@@ -10107,8 +10178,11 @@ export class CodeGenerator {
     const isEnumerator = this.enumeratorAmong(declared);
     const namedIn = (decl: VarDeclaration): VarDeclaration[] => {
       const named: VarDeclaration[] = [];
-      if (decl.initialValue === undefined) return named;
-      walkAST(decl.initialValue, (n) => {
+      const read = [
+        ...(decl.initialValue !== undefined ? [decl.initialValue] : []),
+        ...initArgumentLists(decl).flatMap((args) => args.map((a) => a.value)),
+      ];
+      const visitNode = (n: ASTNode): void => {
         if (n.kind === "FunctionCallExpression") {
           // `f.GetC()` of an instance f
           const [root = ""] = (n as FunctionCallExpression).functionName
@@ -10122,7 +10196,8 @@ export class CodeGenerator {
         const v = n as VariableExpression;
         const of = owner.get(v.name.toUpperCase());
         if (of !== undefined && !isEnumerator(v)) named.push(of);
-      });
+      };
+      for (const value of read) walkAST(value, visitNode);
       return named;
     };
     // One of a cycle is declared with its default value first, stored after
@@ -10158,14 +10233,25 @@ export class CodeGenerator {
         const cppType = outputs.has(decl)
           ? this.inOutParamType(decl.type)
           : this.mapTypeRefToCpp(decl.type);
-        const value = this.generateInitializer(
-          decl.initialValue!,
-          cppType,
-          decl.type.name,
-          decl.type,
-        );
+        const value =
+          decl.initialValue === undefined
+            ? undefined
+            : this.generateInitializer(
+                decl.initialValue,
+                cppType,
+                decl.type.name,
+                decl.type,
+              );
         for (const name of decl.names) {
-          this.emit(`    ${this.localCppName(name)} = ${cppType}(${value});`);
+          const cppName = this.localCppName(name);
+          const start = [
+            ...(value === undefined
+              ? []
+              : [`${cppName} = ${cppType}(${value});`]),
+            ...(outputs.has(decl) ? [] : startLines(decl, cppName)),
+          ];
+          if (kept.has(decl)) this.emitStartedOnce(start, cppName);
+          else for (const line of start) this.emit(`    ${line}`);
         }
       } else if (outputs.has(decl)) declareOutput(decl);
       else declareLocal(decl);
@@ -14244,10 +14330,22 @@ export class CodeGenerator {
     for (const caseElement of stmt.cases) {
       this.emitLineDirective(caseElement.sourceSpan.startLine);
       const caseLabelLine = this.currentLine;
+      const value = (e: Expression): string => {
+        const cpp = this.caseLabelCpp(e, selectorType);
+        return e.kind === "BinaryExpression" ? `(${cpp})` : cpp;
+      };
+      const compared = (
+        e: Expression,
+        operator: string,
+        test: BinaryExpression | undefined,
+      ): string =>
+        test !== undefined
+          ? this.binaryExpressionCpp(test, sel, value(e))
+          : `${sel} ${operator} ${value(e)}`;
       const tests = caseElement.labels.map((label) =>
         label.end
-          ? `(${sel} >= ${this.caseLabelCpp(label.start, selectorType)} && ${sel} <= ${this.caseLabelCpp(label.end, selectorType)})`
-          : `(${sel} == ${this.caseLabelCpp(label.start, selectorType)})`,
+          ? `(${compared(label.start, ">=", label.startTest)} && ${compared(label.end, "<=", label.endTest)})`
+          : `(${compared(label.start, "==", label.startTest)})`,
       );
       this.emit(
         `${innerIndent}${first ? "" : "} else "}if (${tests.join(" || ")}) {`,
@@ -14774,11 +14872,13 @@ export class CodeGenerator {
     }
   }
 
-  /** `f.P S= b` or `f.P R= b` of a PROPERTY: its value is never read. */
+  /** `f.P S= b` of a PROPERTY, or `f.P.x R= b` through one: its value is never read. */
   private setsProperty(stmt: AssignmentStatement): boolean {
     return (
       this.setResetCondition(stmt) !== undefined &&
-      this.detectPropertyWrite(stmt.target) !== undefined
+      (this.detectPropertyWrite(stmt.target) !== undefined ||
+        (stmt.target.kind === "VariableExpression" &&
+          this.propertyAccessEffects(stmt.target) !== undefined))
     );
   }
 
@@ -19870,11 +19970,54 @@ export class CodeGenerator {
     );
   }
 
-  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
-    const obj = this.referencePropertyTarget(
-      expr.object,
-      this.generateExpression(expr.object),
+  /** Whether `object` is a call that returns a REFERENCE TO. */
+  private returnsReference(
+    object: Expression,
+  ): object is MethodCallExpression | FunctionCallExpression {
+    let declared: TypeReference | undefined;
+    if (object.kind === "MethodCallExpression") {
+      declared = this.findMethodDeclaration(
+        this.methodCallOwnerType(object.object),
+        object.methodName,
+      )?.returnType;
+    } else if (object.kind === "FunctionCallExpression") {
+      const dot = object.functionName.indexOf(".");
+      const own = this.ownMethodCalled(object);
+      declared =
+        own !== undefined
+          ? own.returnType
+          : dot >= 0
+            ? this.findMethodDeclaration(
+                this.dottedCallOwnerType(object.functionName.slice(0, dot)),
+                object.functionName.slice(dot + 1),
+              )?.returnType
+            : (
+                this.ast?.functions.find(
+                  (f) =>
+                    f.name.toUpperCase() === object.functionName.toUpperCase(),
+                ) ??
+                this._symbolTables?.lookupFunction(object.functionName)
+                  ?.declaration
+              )?.returnType;
+      if (declared === undefined) {
+        const type = object.resolvedType;
+        return (
+          type?.typeKind === "reference" &&
+          (type as ReferenceType).isImplicitDeref
+        );
+      }
+    }
+    return (
+      declared?.arrayDimensions === undefined &&
+      declared?.referenceKind === "reference_to"
     );
+  }
+
+  private generateMethodCallExpressionCore(expr: MethodCallExpression): string {
+    const read = this.generateExpression(expr.object);
+    const obj = this.returnsReference(expr.object)
+      ? this.refTarget(`(${read})`, this.callResultName(expr.object), expr)
+      : this.referencePropertyTarget(expr.object, read);
     // Try type-specific resolution first (avoids collisions when two FBs share a method name)
     const ownerType = this.methodOwnerTypeName(
       this.methodCallOwnerType(expr.object),
@@ -20150,6 +20293,27 @@ export class CodeGenerator {
     return true;
   }
 
+  /** The type of the member or PROPERTY `steps` end at from the result of `call`. */
+  private resultPathType(
+    call: Expression,
+    steps: readonly AccessStep[],
+  ): string | undefined {
+    const result = call.resolvedType;
+    let owner =
+      result?.typeKind === "reference"
+        ? typeNameUtil((result as ReferenceType).referencedType)
+        : result !== undefined
+          ? typeNameUtil(result)
+          : this.methodCallOwnerType(call);
+    for (const step of steps) {
+      if (owner === undefined || step.kind !== "field") return undefined;
+      owner =
+        this.resolveMemberType(owner, step.name) ??
+        this.propertyTypeName(owner, step.name);
+    }
+    return owner;
+  }
+
   /**
    * The type that owns the method of a method call on `object`: a variable's
    * declared type, the type a member chain lands on (`a.b`, `arr[i]`,
@@ -20169,9 +20333,17 @@ export class CodeGenerator {
         !object.functionName.includes(".") &&
         object.instance === undefined)
     ) {
-      return object.resolvedType
-        ? typeNameUtil(object.resolvedType)
-        : undefined;
+      const type = object.resolvedType;
+      if (type === undefined) {
+        return object.kind === "CallResultAccessExpression"
+          ? this.resultPathType(object.call, object.accessChain)
+          : undefined;
+      }
+      return typeNameUtil(
+        type.typeKind === "reference"
+          ? (type as ReferenceType).referencedType
+          : type,
+      );
     }
     // `a.M().N()`, `F().M().N()`: the declared result of the receiving method.
     if (object.kind === "MethodCallExpression") {
@@ -20277,8 +20449,6 @@ export class CodeGenerator {
       : undefined;
   }
 
-  /** The type name of PROPERTY `prop` (a POINTER TO's target name), as resolveMemberType gives a member's. */
-  /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
   /**
    * `generated` for `object`, or, when `object` reads a REFERENCE TO
    * property (`o.P`), the object it refers to, as a member access reads it.
@@ -20287,6 +20457,16 @@ export class CodeGenerator {
     object: Expression,
     generated: string,
   ): string {
+    if (object.kind === "CallResultAccessExpression") {
+      const chain = object.accessChain;
+      const step = chain[chain.length - 1];
+      if (step?.kind !== "field") return generated;
+      const owner = this.resultPathType(object.call, chain.slice(0, -1));
+      const prop = this.resolvePropertyName(owner, step.name);
+      return prop !== undefined && this.isReferenceProperty(owner, prop)
+        ? this.refTarget(generated, prop, object)
+        : generated;
+    }
     if (object.kind !== "VariableExpression") return generated;
     const last = object.fieldAccess[object.fieldAccess.length - 1];
     const chain = object.accessChain;
@@ -20308,6 +20488,7 @@ export class CodeGenerator {
       : generated;
   }
 
+  /** PROPERTY `prop` of `typeName` is a REFERENCE TO a single value. */
   private isReferenceProperty(
     typeName: string | undefined,
     prop: string,
@@ -20377,7 +20558,9 @@ export class CodeGenerator {
     if (
       ret === undefined ||
       ret.arrayDimensions !== undefined ||
-      (ret.referenceKind !== undefined && ret.referenceKind !== "none")
+      (ret.referenceKind !== undefined &&
+        ret.referenceKind !== "none" &&
+        ret.referenceKind !== "reference_to")
     ) {
       return undefined;
     }

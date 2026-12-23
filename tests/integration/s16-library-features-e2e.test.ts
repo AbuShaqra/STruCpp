@@ -60,7 +60,7 @@ describe("library constants with values", () => {
     });
     expect(r.errors.map((e) => e.message)).toEqual([
       "The bounds of a subrange must be integer constants: 'KM' is a library constant, which carries no value here",
-      "The bounds of an ARRAY must be integer constants: 'KN' is not a constant",
+      "The bounds of an ARRAY must be integer constants: 'KN' is a library constant, which carries no value here",
     ]);
   });
 
@@ -271,18 +271,22 @@ END_PROGRAM`,
       ]);
     });
 
-    it("a CASE range bound by a variable hiding a library constant", () => {
-      const r = run(
+    it("refuses a CASE range bound by a variable hiding a library constant", () => {
+      const errors = compile(
         `PROGRAM MAIN
 VAR N : INT := 4; x : INT := 3; R : INT; END_VAR
-N := 2;
-CASE x OF 1..N: R := 1; 3..5: R := 2; ELSE R := 3; END_CASE;
+CASE x OF 1..N: R := 1; ELSE R := 3; END_CASE;
 END_PROGRAM`,
-        [named("lh", "VAR_GLOBAL CONSTANT N : INT := 4; END_VAR")],
-        ["R"],
-        "s16g4_hide",
-      );
-      expect(r).toEqual({ out: "2", warnings: [] });
+        {
+          libraries: [
+            ...BUNDLED,
+            named("lh", "VAR_GLOBAL CONSTANT N : INT := 4; END_VAR"),
+          ],
+        },
+      ).errors.map((e) => e.message);
+      expect(errors).toEqual([
+        "CASE label is not a constant expression: 'N' is a variable",
+      ]);
     });
   },
 );

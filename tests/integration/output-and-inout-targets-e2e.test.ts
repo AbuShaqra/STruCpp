@@ -120,7 +120,7 @@ describe("targets of outputs and in/outs in the checker", () => {
     },
   );
 
-  it("reports FB_init of an aliased ARRAY local to a FUNCTION", () => {
+  it("takes an aliased ARRAY with FB_init local to a FUNCTION", () => {
     const { errors } = compile(
       `${DECLARATIONS}FUNCTION FL : INT
 VAR k : AG; END_VAR
@@ -131,9 +131,7 @@ END_PROGRAM
 `,
       { features: FEATURES },
     );
-    expect(errors.map((e) => e.message)).toEqual([
-      "FB_init of 'k' is not supported yet: it is local to FUNCTION 'FL'",
-    ]);
+    expect(errors.map((e) => e.message)).toEqual([]);
   });
 });
 

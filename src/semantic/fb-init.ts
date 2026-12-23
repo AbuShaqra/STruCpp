@@ -1248,6 +1248,29 @@ export class FbInitPlan {
     return undefined;
   }
 
+  /** Whether an instance of `name`, a block or STRUCT, holds one of block `target` or extends it. */
+  stores(name: string, target: string, seen = new Set<string>()): boolean {
+    const upper = name.toUpperCase();
+    if (upper === target.toUpperCase()) return true;
+    if (seen.has(upper)) return false;
+    seen.add(upper);
+    const held = [
+      ...(this.structDefinition(upper)?.fields ?? []),
+      ...fbChain(this.chainFbs, upper).flatMap((fb) => [
+        ...this.memberDeclarations(fb),
+      ]),
+    ];
+    return (
+      fbChain(this.chainFbs, upper).some(
+        (fb) => fb.name.toUpperCase() === target.toUpperCase(),
+      ) ||
+      held.some((d) => {
+        const stored = this.storedInstance(d.type)?.name;
+        return stored !== undefined && this.stores(stored, target, seen);
+      })
+    );
+  }
+
   /** Whether STRUCT `name` stores an instance of a FUNCTION_BLOCK, itself or in a STRUCT. */
   holdsBlock(name: string, seen = new Set<string>()): boolean {
     const upper = name.toUpperCase();
@@ -1288,7 +1311,7 @@ export class FbInitPlan {
 
 /**
  * What compile cannot do yet although analysis accepts it (feature on): an
- * instance with FB_init work local to a FUNCTION or METHOD or in VAR_TEMP; an
+ * instance with FB_init work that is an output of a FUNCTION or METHOD; an
  * instance whose library FB does not record its FB_init
  * work (`library`, see {@link FbInitPlan.unrecordedWork}); and an explicit
  * SUPER.FB_init call in an FB_init.
@@ -1328,19 +1351,40 @@ export function fbInitLoweringErrors(
       }
       if (!plan.needs(upper)) continue;
       if (localTo !== undefined) {
-        refuse(decl, `it is local to ${localTo}`);
+        // An output is the caller's instance
+        if (
+          block.blockType === "VAR_OUTPUT" ||
+          block.blockType === "VAR_INST"
+        ) {
+          // An accessor's VAR_INST is kept in a METHOD made for it
+          const of = /^METHOD '__[GS]ET_/.test(localTo)
+            ? "a PROPERTY"
+            : localTo;
+          refuse(decl, `it is a ${block.blockType} of ${of}`);
+        }
         continue;
       }
       if (block.isConstant && plan.structDefinition(upper) !== undefined) {
         refuse(decl, "it is CONSTANT");
-      } else if (block.blockType === "VAR_TEMP") {
-        refuse(decl, "it is in VAR_TEMP");
-      } else if (block.isStatic === true) {
-        refuse(decl, "it is in VAR_STAT");
       }
     }
   }
   for (const fb of ast.functionBlocks) {
+    for (const block of fb.varBlocks) {
+      if (block.isStatic !== true) continue;
+      for (const decl of block.declarations) {
+        const stored = plan.storedInstance(decl.type)?.name;
+        if (
+          stored !== undefined &&
+          stored.toUpperCase() !== fb.name.toUpperCase() &&
+          plan.needs(stored) &&
+          plan.stores(stored, fb.name)
+        ) {
+          refuse(decl, `'${stored}' stores an instance of '${fb.name}'`);
+        }
+      }
+    }
+
     const method = ownFbInit(fb);
     if (!method) continue;
     for (const stmt of method.body) {
