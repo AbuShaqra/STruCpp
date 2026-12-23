@@ -1196,6 +1196,34 @@ function integerLiteralValue(expr: Expression): number | undefined {
   return Number.isSafeInteger(v) ? v : undefined;
 }
 
+/** The number of `member` in enumeration `type` of the library or a dependency, and its base type. */
+function enumMemberValue(
+  type: string,
+  member: string,
+  ast: CompilationUnit,
+  input: Pick<LibraryManifestBuildInput, "dependencies">,
+): { value: bigint; base: string } | undefined {
+  const upper = type.toUpperCase();
+  const def = typeNamed(ast, upper)?.definition;
+  const entry =
+    def === undefined
+      ? input.dependencies
+          .flatMap((d) => d.manifest.types)
+          .find((t) => t.kind === "enum" && t.name.toUpperCase() === upper)
+      : undefined;
+  const members =
+    def?.kind === "EnumDefinition" ? enumMembers(def) : entry?.members;
+  let value = -1n;
+  for (const m of members ?? []) {
+    value = m.value === undefined ? value + 1n : BigInt(m.value);
+    if (m.name.toUpperCase() !== member.toUpperCase()) continue;
+    const base =
+      def?.kind === "EnumDefinition" ? def.baseType?.name : entry?.baseType;
+    return { value, base: aliasElementary(base ?? "INT", ast) };
+  }
+  return undefined;
+}
+
 /** An enumeration's values for the manifest; undefined when a value is not an integer literal. */
 function enumMembers(
   def: EnumDefinition,
@@ -1660,6 +1688,19 @@ function buildLibraryManifest(
         : upper;
     },
     withoutNamespace: (value) => withoutNamespace(value, stNamespace, ast),
+    stringLength: (type) => {
+      let current: TypeReference | undefined = type;
+      for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+        if (typeof current.maxLength === "number") return current.maxLength;
+        const def: TypeDeclaration["definition"] | undefined = typeNamed(
+          ast,
+          current.name,
+        )?.definition;
+        current = def?.kind === "TypeReference" ? def : undefined;
+      }
+      return undefined;
+    },
+    enumMember: (type, member) => enumMemberValue(type, member, ast, input),
   };
   return {
     name: input.identity.name,

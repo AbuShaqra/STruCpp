@@ -241,9 +241,26 @@ This file is the summary; that file is the detail.
   A TYPE named CHAR or WCHAR is renamed in C++ (`wrapperNameIsTaken`). Tests: `copied-in-outs-e2e.test.ts`.
 - **Left by that review, open:** (F73) `.FU()` in a block that has a METHOD `FU` is refused, TwinCAT calls the FUNCTION; (F74) the earlier
   of two values for one member of an initial value is dropped unchecked, an undeclared name in it too (`dropRepeatedElement`,
-  `standard-parameter-names.ts`); (F78) a PROPERTY, or a library's global, named as its own block type fails g++ when a METHOD is called on
-  it; (F80) one variable bound to two enumeration
+  `standard-parameter-names.ts`); (F78) a library's global named as its own block type fails g++ when a METHOD is called on
+  it (TwinCAT refuses the same of a PROPERTY, C0185); (F80) one variable bound to two enumeration
   in/outs of a call is copied twice, by reference in TwinCAT.
+- **After the third review (branch `fix/findings-review-2`, merged):** the right operand of AND_THEN and OR_ELSE no longer runs when the
+  left one decides and both touch the same variable (`sequencedBinaries`), and an in/out passed by copy there, or beside a call changing its
+  index, is copied where it is called (`globalInOutCallWraps`). A FOR over an enumeration takes any integer start, counts in a FUNCTION's own
+  result, and ends when it counts down in an unsigned base. Names of enumerations renamed in C++ are renamed in FOR and in in/out copies
+  (`pou-naming.ts`). An output declared by an alias of a pointer is captured into an LWORD or PVOID. Initial values and defaults of a STRUCT,
+  ARRAY or TYPE compute typed constants as a body does (`typeInitializerValues`; `computeType`, `type-codegen.ts`: `NOT KB` and `KI * KI` were
+  wrong), and a library's TYPE default naming an enumeration value is stored as its number (`enumNumber`, `constant-values.ts`). A getter
+  stores into members of its own value. `METHOD OVERRIDE` in a block extending a library's block is checked against the library's METHOD.
+  Tests: `enum-loops-and-guarded-copies`, `typed-type-defaults`, `struct-default-arithmetic`, `own-value-members`,
+  `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
+- **Left by the third review, open:** (F83) a POINTER TO variable's initial value other than ADR(x), such as another pointer, `ADR(x) + 2` or a
+  FUNCTION call, is refused and accepted by TwinCAT; (F84) a member behind a returned REFERENCE TO passed to a library's in/out
+  (`LA.FIO(f.GRR().i)`) loses the store, and is refused when the callee is not a library's (`libraryInOutNeedsTemp`); (F85) `p := REF(A1)` and
+  `p := ADR((A1))` of an enumeration value fail g++; (F86) a TYPE named CHAR takes no initial value ("Cannot assign CHAR to CHAR"); (F87)
+  CASE labels giving one number twice through enumeration values are not reported; (F88) a STRUCT field's default `LA.KS.b[0]`, an ARRAY bound
+  `LA.E.V0` of a library's enumeration and a difference of returned pointers (`(F(p) + 4) - F(p)`) are refused; (F89) an alias in one library
+  of an enumeration in another is not seen as that enumeration; (F90) a METHOD reading a PROPERTY named as an enumeration value or type.
 - **Returned pointers (F76, F77, branch `fix/findings-returned-pointers`, merged):** pointer and reference members behind a returned
   pointer (`f.GS()^.p := ADR(i)`, `f.GS()^.ps^.k`, `f.GS()^.pa^[1]`) are typed and stored as on a pointer variable (`inferCallResultAccessType`,
   `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.

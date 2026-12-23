@@ -203,6 +203,9 @@ END_PROGRAM
 VAR_INPUT s : WSTRING; END_VAR
 WW := UINT_TO_INT(LEN(s));
 END_FUNCTION
+FUNCTION_BLOCK FB
+VAR_OUTPUT s : WSTRING := "abc"; l : INT := UINT_TO_INT(LEN(s)); END_VAR
+END_FUNCTION_BLOCK
 `);
     const older = {
       ...la,
@@ -215,14 +218,14 @@ END_FUNCTION
     expect(
       run(
         `PROGRAM Main
-VAR r : ARRAY[0..0] OF INT; END_VAR
-r[0] := LA.WW("abc");
+VAR r : ARRAY[0..1] OF INT; f : LA.FB; END_VAR
+r[0] := LA.WW("abc"); r[1] := f.l;
 END_PROGRAM
 `,
-        1,
+        2,
         [older],
       ),
-    ).toBe("3");
+    ).toBe("3 3");
   }, 120_000);
 
   it("starts an output at the value of another output or a local", () => {

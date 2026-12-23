@@ -665,3 +665,26 @@ export function parenthesizedCpp(
   }
   return `(${inner})`;
 }
+
+/** The runtime helper that computes +, - or * so that it wraps instead of overflowing. */
+export const WRAPPING_ARITHMETIC: Readonly<Record<string, string>> = {
+  "+": "iec_add",
+  "-": "iec_sub",
+  "*": "iec_mul",
+};
+
+/**
+ * The integer type +, -, * and unary minus are computed in, by the operand
+ * type: DINT and LINT in their own width, the narrow types in DINT (they are
+ * cut only where the result is stored). Unsigned 32/64-bit types need none.
+ */
+export const WRAPPING_COMPUTE_TYPE: Readonly<Record<string, string>> = {
+  SINT: "DINT",
+  INT: "DINT",
+  USINT: "DINT",
+  UINT: "DINT",
+  BYTE: "DINT",
+  WORD: "DINT",
+  DINT: "DINT",
+  LINT: "LINT",
+};

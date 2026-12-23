@@ -157,7 +157,7 @@ END_FUNCTION_BLOCK
           errors(
             "",
             options,
-            `${outer}PROGRAM P3\nVAR h : FB_O; x : INT; END_VAR\n  h.inner(i := 1);\n  x := h.inner.Own();\n  h.open(i := 1);\nEND_PROGRAM\n`,
+            `${outer}PROGRAM P3\nVAR h : FB_O; x : INT; END_VAR\n  h.inner(i := 1, io := x);\n  x := h.inner.Own();\n  h.open(i := 1, io := x);\nEND_PROGRAM\n`,
           ),
         ).toEqual(label === "no dialect" ? [] : [msg, msg, msg]);
       });

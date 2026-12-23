@@ -38,7 +38,11 @@ export function isUntypedIntegerConstant(expr: Expression): boolean {
     case "LiteralExpression":
       return expr.literalType === "INT" && (expr.typePrefix ?? "") === "";
     case "ParenthesizedExpression":
-      return isUntypedIntegerConstant(expr.expression);
+      // A named constant in a STRUCT default keeps its declared type
+      return (
+        expr.foldedConstant !== true &&
+        isUntypedIntegerConstant(expr.expression)
+      );
     case "UnaryExpression":
       return expr.operator === "NOT" && isUntypedIntegerConstant(expr.operand);
     case "BinaryExpression":
