@@ -46,8 +46,12 @@ export interface RunProgramOptions {
   cwd?: string;
 }
 
-/** The coreutils `timeout` command, when the platform has one. */
+/**
+ * The coreutils `timeout` command, when the platform has one. Not on Windows:
+ * Node ends the program itself at its deadline, and Git's `timeout` makes each run slower.
+ */
 const TIMEOUT_BINARY: string | undefined = (() => {
+  if (process.platform === 'win32') return undefined;
   try {
     return spawnSync('timeout', ['--version'], { stdio: 'ignore' }).status === 0
       ? 'timeout'
