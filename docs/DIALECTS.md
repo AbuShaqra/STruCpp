@@ -149,6 +149,7 @@ The table is generated from `FEATURES` in `src/dialect/features.ts`; the `(defau
 | `case_else_anywhere`          | labels after the `ELSE` branch of a `CASE`, or an `ELSE` before the first one; the branch still runs only when no label matches                                                                                                                                                                                 |
 | `repeated_named_args`         | a parameter given more than once, `fb(a := 1, a := 2)`, in a FUNCTION_BLOCK call, or an output given twice in any call: a warning, and the last value is the one passed; the others are still checked                                                                                                           |
 | `integer_into_pointer`        | an integer stored in a `POINTER TO`: assignments, initial values, input arguments and captured outputs take 8-, 16- and 64-bit integers and integer constants, with a warning unless the integer is 64 bits wide; 32-bit variables and differences of addresses stay errors                                     |
+| `unused_declarations`         | errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention counts as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM                                             |
 | `enum_conversions`            | a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`) |
 | `memory_builtins`             | the `MEMSET`, `MEMMOVE` and `MEMCMP` memory built-ins, and read-only `ADR(constant)` operands of `MEMCPY` `SRC`, `MEMMOVE` `SRCADDR` and `MEMCMP` `PBUF1`/`PBUF2` (default set)                                                                                                                                 |
 | `library_inout_arguments`     | literals and expressions passed to a library `VAR_IN_OUT` through a temporary copy (default set)                                                                                                                                                                                                                |
@@ -466,6 +467,13 @@ to a POINTER TO, stored in a STRUCT initializer field or an element of an ARRAY 
 (`An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0`) is an error, unless
 `integer_into_pointer` is on: then 8- and 16-bit integers and integer constants of any width are taken with a
 warning, 64-bit ones without, also as a POINTER TO input; 32-bit variables and differences stay errors.
+
+**Declarations no PROGRAM uses.** With `unused_declarations` (TwinCAT add-on) an error in a FUNCTION,
+FUNCTION_BLOCK, INTERFACE, TYPE or named global variable list that no PROGRAM reaches, directly or through
+others, is a warning ending in `(a warning: no PROGRAM uses FUNCTION_BLOCK 'FB1', so it is not compiled)`, and
+that declaration and the ones using it are left out of the C++. Any mention counts as a use, in a type, an
+expression or a METHOD nobody calls. Syntax errors stay errors, a source without a PROGRAM and a library are
+checked whole, and with `--test` what the test files name counts as used.
 
 **Warnings.** Forms Ed. 3 deprecates or leaves to the implementer are accepted with a warning, one per
 occurrence:

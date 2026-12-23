@@ -301,6 +301,12 @@ export const FEATURES = Object.freeze(
         "an integer stored in a POINTER TO, with a warning; 32-bit variables stay errors",
       constructs: ["Integer stored in a POINTER TO"],
     },
+    unused_declarations: {
+      docs: "errors in a declaration no PROGRAM reaches, directly or through others: warnings, and the declaration and those using it are left out of the C++; any mention counts as a use, and syntax errors stay errors. Not in a library compile or where there is no PROGRAM",
+      summary:
+        "errors in declarations no PROGRAM uses are warnings, and those are not compiled",
+      constructs: ["Error in a declaration no PROGRAM uses"],
+    },
     enum_conversions: {
       docs: "a value of one enumeration where another one with a base type at least as wide is expected, with a warning: assignments, initial values, input arguments and `CASE` labels; arithmetic and bitwise operators also combine two enumerations of different base types, giving an integer (with `enum_integer_ops`)",
       summary:

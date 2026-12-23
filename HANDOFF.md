@@ -43,7 +43,15 @@ This file is the summary; that file is the detail.
   "no error" means nothing until those cases are out. `S` and `R` cannot be names there. Results of 4026.22 used below: C0xxx.
 - **User decisions (2026-12-22), TwinCAT mode only, one PR each before batch 7:** (6a) an integer stored in a POINTER TO is a
   warning, not an error (elsewhere it stays an error): done, see `integer_into_pointer`; (6b) errors in the body of a block no PROGRAM reaches are warnings, as
-  TwinCAT does not compile such a block. Not started.
+  TwinCAT does not compile such a block: done, see `unused_declarations`.
+- **`unused_declarations` (2026-12-22, `feature/twincat-unused-declarations`, merged; TwinCAT profile only):** TwinCAT compiles only
+  what a task's PROGRAM reaches, and any mention reaches (a POINTER TO, SIZEOF, a base, a local of an uncalled METHOD).
+  `unusedDeclarations` (`src/semantic/unused-declarations.ts`) finds the FUNCTIONs, FUNCTION_BLOCKs, INTERFACEs, TYPEs and whole
+  global lists no PROGRAM reaches, by the words written in them, so a shared name counts as a use. When a compile has errors in
+  one, `withoutUnused` (`src/index.ts`) runs it again without it and those using it, and reports the errors as warnings; an unused
+  declaration without errors is compiled as before. Not done: syntax errors stay errors and `linkalways` is not looked at (TwinCAT
+  skips the first and compiles the second). A library compile checks everything; in a test build the `--test` files' names count as uses
+  (`usedNames`). Tests: `unused-declarations.test.ts`, `cli-unused-declarations.test.ts`.
 - **`integer_into_pointer` (2026-12-22, `feature/twincat-integer-into-pointer`, merged; TwinCAT profile only):** follows XAE
   4026.22, asked for 73 forms: 8- and 16-bit integers and integer constants of any width are taken (`integerMayPoint`,
   `type-checker.ts`), with a warning by the user's ruling (TwinCAT warns, C0195, only for signed ones); 64-bit ones without one, now
@@ -139,7 +147,8 @@ This file is the summary; that file is the detail.
   (`TON`), the archive's is used when two have it; (F30) a loaded archive whose dependency is missing gives a g++ error;
   (F31) a REAL, BOOL or BIT stored in a POINTER TO is accepted (C0032); so is `p := SEL(g, ADR(i), di)` with a DINT, and comparing a
   pointer with a DINT (C0066); (F32) `p = lw` with an LWORD variable gives C++ that g++ rejects; (F33) `q : POINTER TO INT := 5` and
-  a constant selection `SEL(g, p2, 5)` are valid in TwinCAT, we refuse them; `p := pr` of another pointee warns of a narrowing.
+  a constant selection `SEL(g, p2, 5)` are valid in TwinCAT, we refuse them; `p := pr` of another pointee warns of a narrowing; (F44)
+  `TO_LWORD(q)` of a pointer declared by an alias of an alias (`PJ : PI`) fails g++.
 - **Found by the review of batch 5b, all older than it, after batch 7:** (F34) **wrong value:** the default of a library's alias of
   a STRUCT is lost; (F35) `=` and `<>` of library STRUCTs fail g++ (no `operator==`); (F36) a UNION member passed to a library
   FUNCTION's VAR_IN_OUT or VAR_OUTPUT fails g++; (F37) a PROPERTY a block inherits from a library's block does not count for an
@@ -148,9 +157,10 @@ This file is the summary; that file is the detail.
   member whose alias is a REFERENCE TO fails g++; (F41) an initial value of a library's UNION naming two members is accepted;
   (F42) RETAIN of a library's alias of a STRUCT holding a UNION is accepted; (F43) in a test file `LA.I_A` is refused as a
   variable's type, and `FT(...).x` with a BIT `x` fails g++.
-- **Found by the review of batch 6a, after batch 7:** (F45) 32-bit constant expressions other than `+ - *` and names (`KD / 2`, `KD MOD 5`,
-  `TO_DINT(5)`, `SIZEOF(i)`) are refused in a POINTER TO, not asked of TwinCAT; (F46) `SEL(g, p2, ui)` and `MUX(k, p2, ui)` with a pointer
-  variable are refused, with `ADR(i)` accepted; (F47) `IF q = 5` with a POINTER TO, and `TO_LWORD(f.Q)` of a PROPERTY of a pointer alias,
+- **Found by the review of batch 6a, after batch 7:** (F45) constant expressions in a POINTER TO: TwinCAT takes
+  `DINT#12 / 2`, `TO_DINT(5)`, `SHL(DINT#1, 3)`, `SIZEOF(i)`, which we refuse, and refuses (C0032) a named 32-bit constant in an operation
+  (`KD + 1`, `-KD`, `KI + 70000`) and any named constant as an initial value, which we take with the warning; (F46) `SEL(g, p2, ui)`,
+  `MUX(k, p2, ui)` and `SEL(g, p2, 5)` with a pointer variable are valid in TwinCAT, we refuse them; (F47) `IF q = 5` with a POINTER TO (valid in TwinCAT; with a DINT C0066), and `TO_LWORD(f.Q)` of a PROPERTY of a pointer alias,
   fail g++; (F48) `f : FB(p := 5)` with a pointer input of `FB_init` fails g++; (F49) **wrong value:** the initial value of a FUNCTION's
   or METHOD's VAR_OUTPUT (`o : UINT := 5`) is ignored, the caller gets 0.
 - **New findings from TwinCAT, after batch 7:** (F7) `ADR()` of a constant is accepted, we refuse it; (F8) an integer wider than the

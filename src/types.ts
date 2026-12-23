@@ -128,6 +128,13 @@ export interface CompileOptions {
   isTestBuild?: boolean;
 
   /**
+   * Names used from outside the sources, as by a test file: declarations they
+   * reach count as used (feature `unused_declarations`). A test build without
+   * them treats every declaration as used.
+   */
+  usedNames?: readonly string[];
+
+  /**
    * The generated C++ is built with STRUCPP_THREADED (each task on its own
    * thread). The warnings about a shared global reached by reference then
    * apply even to a single-task CONFIGURATION. The CLI sets it for `--build`

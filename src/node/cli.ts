@@ -63,6 +63,7 @@ import {
   compileStlib,
   checkLibraries,
   compileLibraries,
+  wordsInText,
   parseLibraryGroupManifest,
 } from "../index.js";
 import {
@@ -1307,6 +1308,13 @@ function prepareTestRun(options: CLIOptions): PreparedTestRun {
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
+  compileOptions.usedNames = options.test.flatMap((file) => {
+    try {
+      return wordsInText(readFileSync(resolve(file), "utf-8"));
+    } catch {
+      return []; // Reported where the test files are parsed
+    }
+  });
 
   const result = compile(source, compileOptions);
   result.errors = withDefaultLibraryNotes(result.errors, options);
