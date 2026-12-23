@@ -263,7 +263,9 @@ END_PROGRAM`,
         { headerFileName: "generated.hpp" },
       );
       expect(result.errors).toEqual([]);
-      expect(result.cppCode).toContain("N = TO_LINT(DATE_TO_NS(IEC_LDATE(D)));");
+      expect(result.cppCode).toContain(
+        "N = TO_LINT(DATE_TO_NS(IEC_LDATE(D)));",
+      );
       expect(result.cppCode).toContain("D = TO_LDATE(DATE_FROM_NS(N));");
       expect(result.cppCode).toContain("N = TO_LINT(T);");
       expect(result.cppCode).toContain("N = TO_LINT(DT);");
@@ -381,7 +383,7 @@ END_PROGRAM`,
       expect(result.cppCode).toMatch(/DIVIDE\(10, 3, R\)/);
     });
 
-    it("should warn when output argument is not a variable", () => {
+    it("refuses an output argument that is not a variable", () => {
       const result = compile(`
         FUNCTION Divide : INT
           VAR_INPUT dividend : INT; divisor : INT; END_VAR
@@ -396,12 +398,9 @@ END_PROGRAM`,
         END_PROGRAM
       `);
 
-      expect(result.success).toBe(true);
-      const outputWarnings = result.warnings.filter((w) =>
-        w.message.includes("should be a variable"),
-      );
-      expect(outputWarnings.length).toBe(1);
-      expect(outputWarnings[0]!.message).toContain("remainder");
+      expect(result.errors.map((e) => e.message)).toEqual([
+        "'remainder' output must be bound to a variable",
+      ]);
     });
 
     it("should warn when => is used on a VAR_INPUT parameter", () => {

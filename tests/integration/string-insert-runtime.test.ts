@@ -2,7 +2,7 @@
 // Copyright (c) 2025 Autonomy®
 /**
  * Runtime: INSERT(IN1, IN2, P) puts IN2 after the first P characters of IN1
- * (IEC 61131-3), for every STRING overload and for WINSERT. Built with g++ and run.
+ * (IEC 61131-3), for every STRING overload and for a WSTRING. Built with g++ and run.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -88,14 +88,14 @@ ${body}
     expect(stdout).toBe("ABXYC|ABXYC|ABXYC|ABXYC|ABXYC|ABXYC|ABXYC|XYABC");
   });
 
-  it("WINSERT inserts after the first P characters", () => {
+  it("INSERT of a WSTRING inserts after the first P characters", () => {
     const stdout = run(
       "wstring_winsert_position",
       `
     IECWString<10> a(u"ABC");
     IECWString<10> x(u"XY");
-    std::cout << (WINSERT(a, x, 2) == u"ABXYC") << (WINSERT(a, x, 0) == u"XYABC")
-              << (WINSERT(a, x, 3) == u"ABCXY") << (WINSERT(a, x, 7) == u"ABCXY");`,
+    std::cout << (INSERT(a, x, 2) == u"ABXYC") << (INSERT(a, x, 0) == u"XYABC")
+              << (INSERT(a, x, 3) == u"ABCXY") << (INSERT(a, x, 7) == u"ABCXY");`,
     );
     expect(stdout).toBe("1111");
   });

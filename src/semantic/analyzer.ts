@@ -10168,12 +10168,14 @@ export class SemanticAnalyzer {
         // `SIZEOF(T)` of a type: its operand is no variable to check
         if (this.settleSizeofTypeOperand(expr, scope, ctx)) break;
         for (const arg of expr.arguments) {
+          this.checkOutputTarget(arg);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
       case "MethodCallExpression":
         this.checkExpressionForUndeclaredVars(expr.object, scope, ctx);
         for (const arg of expr.arguments) {
+          this.checkOutputTarget(arg);
           this.checkExpressionForUndeclaredVars(arg.value, scope, ctx);
         }
         break;
@@ -10798,8 +10800,24 @@ export class SemanticAnalyzer {
       isElementaryType(upper) ||
       this.stdRegistry.isStandardFunction(upper) ||
       this.symbolTables.lookupFunction(upper) !== undefined ||
+      // A FUNCTION_BLOCK of the same name hides the FUNCTION's symbol
+      this.undeclaredUnit?.functions.some(
+        (f) => f.name.toUpperCase() === upper,
+      ) === true ||
       RUNTIME_CALLABLE_NAMES.has(upper) ||
       TABLE35_FUNCTIONS.has(upper)
+    );
+  }
+
+  /** `f(o => 5)`: an output is stored in a variable (ENO: checked with EN). */
+  private checkOutputTarget(arg: Argument): void {
+    if (!arg.isOutput || isEnoArgument(arg) || this.isLValue(arg.value)) return;
+    const span = arg.value.sourceSpan;
+    this.addError(
+      `'${arg.name ?? ""}' output must be bound to a variable`,
+      span.startLine,
+      span.startCol,
+      span.file,
     );
   }
 
@@ -10895,13 +10913,16 @@ export class SemanticAnalyzer {
           }
           return;
         }
-      } else if (hit.kind === "type") {
+      } else if (hit.kind === "type" || hit.kind === "functionBlock") {
         if (
           !this.namesFunction(upper) &&
           !this.isContextName(upper, ctx) &&
           !this.isOwnMethod(upper, ctx)
         ) {
-          this.refuseCallee(call, "a type");
+          this.refuseCallee(
+            call,
+            hit.kind === "type" ? "a type" : "a FUNCTION_BLOCK type",
+          );
         }
         return;
       } else if (hit.kind !== "constant" || upper !== "REF") {
