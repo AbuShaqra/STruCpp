@@ -24396,6 +24396,18 @@ export class TypeChecker {
         value.sourceSpan.startCol,
         value.sourceSpan.file,
       );
+    if (
+      value.kind === "CallResultAccessExpression" &&
+      this.bindResultTarget(
+        `VAR_IN_OUT '${input.name}'`,
+        input.type,
+        value,
+        scope,
+        input.fromLibrary === true,
+      )
+    ) {
+      return;
+    }
     if (value.kind !== "VariableExpression") {
       fail(value.kind === "LiteralExpression" ? "a literal" : "an expression");
       return;
@@ -27030,6 +27042,92 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * `f.GetP()^` or `f.GetS()^.a` bound by reference to an output or in/out of
+   * type `param`: the variable the result points to, which must be of that
+   * type. False when `value` does not go through a returned pointer.
+   */
+  private bindResultTarget(
+    what: string,
+    param: AccessType,
+    value: CallResultAccessExpression,
+    scope: Scope,
+    fromLibrary = false,
+  ): boolean {
+    delete value.inOutPointee;
+    const chain = value.accessChain;
+    if (
+      !hasFeature(this.features, FEATURES.call_result_access) ||
+      !chain.some((s) => s.kind === "dereference")
+    ) {
+      return false;
+    }
+    const result = this.callResultType(value.call, scope);
+    if (result === undefined) return false;
+    const reached = (steps: AccessStep[]): AccessType | undefined =>
+      resolveAccessType(
+        result,
+        {
+          kind: "VariableExpression",
+          sourceSpan: value.sourceSpan,
+          name: "",
+          fieldAccess: [],
+          subscripts: [],
+          isDereference: false,
+          accessChain: steps,
+        },
+        this.accessLookup,
+      );
+    const text = (t: AccessType): string => {
+      const shape = referenceShapeOf(t);
+      if (shape !== undefined && shape.chain.length > 0) {
+        return describeReferenceShape(shape);
+      }
+      const length = t.maxLength === undefined ? "" : `(${t.maxLength})`;
+      return `${t.name.toUpperCase()}${length}`;
+    };
+    const refuse = (target: string): true => {
+      this.addError(
+        `${what} of type ${text(param)} cannot be bound to ${target} reached through a call result: assign the result to a variable first`,
+        value.selectorSpan.startLine,
+        value.selectorSpan.startCol,
+        value.selectorSpan.file,
+      );
+      return true;
+    };
+    const last = chain[chain.length - 1]!;
+    if (
+      value.namedBitIndex === true ||
+      (last.kind === "field" && /^\d+$/.test(last.name))
+    ) {
+      return refuse("a bit");
+    }
+    const type = reached(chain);
+    if (type === undefined) return false;
+    const inUnion = chain.some((s, i) => {
+      const owner = s.kind === "field" ? reached(chain.slice(0, i)) : undefined;
+      return owner !== undefined && this.isUnionType(owner.name);
+    });
+    if (inUnion) return refuse("a UNION member");
+    if (
+      this.inOutTypeMismatch(param, type, fromLibrary) !== undefined ||
+      this.stringElementLengthsDiffer(param, type)
+    ) {
+      return refuse(`a variable of type ${text(type)}`);
+    }
+    const base = this.aliasBase(type.name).toUpperCase();
+    if (
+      last.kind === "dereference" &&
+      type.arrayDimensions === undefined &&
+      (type.referenceKind ?? "none") === "none" &&
+      (ELEMENTARY_TYPES[base] !== undefined ||
+        this.resolveNamedType(type.name).typeKind === "enum")
+    ) {
+      value.inOutPointee = true;
+    }
+    return true;
+  }
+
   /** One output binding (see checkOutputBindings). */
   private checkOutputBinding(
     param: AccessType,
@@ -27037,6 +27135,15 @@ export class TypeChecker {
     scope: Scope,
   ): void {
     const value = arg.value;
+    if (value.kind === "CallResultAccessExpression") {
+      this.bindResultTarget(
+        "A function or method's output",
+        param,
+        value,
+        scope,
+      );
+      return;
+    }
     if (value.kind !== "VariableExpression") return;
     // A POINTER TO ARRAY carries the pointee's dimensions; a plain ARRAY is checked by refuseArrayBinding
     if (

@@ -1128,6 +1128,8 @@ export interface CallResultAccessExpression extends TypedNode {
   call: FunctionCallExpression | MethodCallExpression;
   /** The selectors after the call, in source order (fields and subscripts only). */
   accessChain: AccessStep[];
+  /** Set by the type checker: `f()^` of an elementary target bound to an output or VAR_IN_OUT (iec_var_at). */
+  inOutPointee?: true;
   /** Where the first selector's `.` or `[` is written; a refusal is reported there. */
   selectorSpan: SourceSpan;
   /** Set by the type checker when the last field is a bit selected by a named constant. */
