@@ -10171,7 +10171,10 @@ export class SemanticAnalyzer {
             expr.functionName.indexOf("."),
           );
           this.checkNameDeclared(objName, scope, ctx, expr.sourceSpan);
-          if (!expr.instance) this.checkSelfQualifiedCall(expr, scope, ctx);
+          if (!expr.instance) {
+            this.checkBlockTypeCall(expr, scope, ctx);
+            this.checkSelfQualifiedCall(expr, scope, ctx);
+          }
         }
         // An FB instance reached through an expression (`units[0]()`) — check
         // the instance and its subscripts, which are ordinary variables.
@@ -10812,6 +10815,30 @@ export class SemanticAnalyzer {
       span.startLine,
       span.startCol,
       span.file,
+    );
+  }
+
+  /** `FB_X.M()` on the block's type: a method runs on an instance. */
+  private checkBlockTypeCall(
+    expr: FunctionCallExpression,
+    scope: Scope,
+    ctx: UndeclaredVarContext,
+  ): void {
+    const parts = expr.functionName.split(".");
+    if (parts.length < 2) return;
+    const name = parts[0]!;
+    if (
+      scope.lookup(name)?.kind !== "functionBlock" ||
+      this.inheritsMember(name.toUpperCase(), ctx) ||
+      this.isFbProperty(name.toUpperCase(), ctx, parts[1]!)
+    ) {
+      return;
+    }
+    this.addError(
+      `Cannot call '${parts.slice(1).join(".")}' of function block '${name}' directly — declare a variable of type '${name}' first.`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
     );
   }
 

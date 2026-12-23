@@ -599,10 +599,11 @@ export function storedInstance(
     if (seen.has(upper)) break;
     seen.add(upper);
     const def = typeDefinition(ast, upper, libraryTypes);
-    if (def?.kind !== "ArrayDefinition") break;
-    const element = def.elementType;
+    // `TYPE AG : AF`: an alias stores what the type it names stores
+    if (def?.kind !== "ArrayDefinition" && def?.kind !== "TypeReference") break;
+    const element = def.kind === "ArrayDefinition" ? def.elementType : def;
     if ((element.referenceKind ?? "none") !== "none") return undefined;
-    dims += def.dimensions.length;
+    if (def.kind === "ArrayDefinition") dims += def.dimensions.length;
     name = element.elementTypeName ?? element.name;
     dims += element.arrayDimensions?.length ?? 0;
   }

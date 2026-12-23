@@ -169,10 +169,13 @@ This file is the summary; that file is the detail.
   in `strucpp::legacy`, called only by the code of older archives (`withLegacyCalls`).
 - **Rule (user, 2026-12-23, #578):** every TwinCAT behaviour that differs from IEC 61131-3 gets its own feature switch (`CLAUDE.md`,
   "Dialect feature registry").
-- **Older problems the same review saw, after batch 7:** (F57) an in/out bound to an indexed UNION member evaluates its index again at
-  copy-back; (F58) a local whose type is an alias of an ARRAY of blocks with FB_init is accepted, but FB_init never runs; (F59) `=` of a
-  STRUCT holding a UNION, a block or an alias of an alias of an ARRAY fails g++; (F60) a STRING(3) output bound to a UNION's STRING(8)
-  member fails g++; (F61) `FX(o => f.PP()^)` fails g++; (F62) `FBY.M()` on a FUNCTION_BLOCK's type name is accepted.
+- **Targets of outputs and in/outs (branch `fix/findings-outputs-and-instances`, merged):** `F(o => fb.GetP()^)`, `F(fb.GetS()^.a)`
+  bind the variable a returned pointer points to (`bindResultTarget`, `type-checker.ts`), with `call_result_access`; one of another
+  type, a bit or a UNION member there is refused. The index of a UNION member given to an in/out is evaluated once, and a
+  UNION's STRING(8) takes a STRING(3) output. FB_init runs for instances declared through an alias of an ARRAY (`storedInstance`);
+  `FB_X.M()` on a block's type is refused in every dialect (`checkBlockTypeCall`). Tests:
+  `output-and-inout-targets-e2e.test.ts`. Still open from that review, low priority because TwinCAT refuses comparing STRUCTs:
+  (F59) `=` of a STRUCT holding a UNION, a block or an alias of an alias of an ARRAY fails g++.
 - **Pointer values in expressions (branch `fix/findings-pointers`, merged):** SEL and MUX take a METHOD's or PROPERTY's pointer
   (`selectionAccessType`), and with `integer_into_pointer` an integer beside a POINTER TO, by the width rule of a store
   (`selectsAsAddress`; `mux_address` in `iec_std_lib.hpp`). A pointer is compared with an integer variable as a 64-bit value on either
@@ -212,8 +215,11 @@ This file is the summary; that file is the detail.
   `mixed_pointer_selection` (TwinCAT profile only). `EQ(f.P, 0)` stays refused: TwinCAT has no `EQ()` in ST (C0189). Tests:
   `pointer-results-e2e.test.ts`.
 - **Asked of TwinCAT on 2026-12-23 (XAE 4026.22):** `=` of two STRUCTs is C0066 and of two ARRAYs C0068, whatever they hold;
-  `FB_X.M()` on a block's type is C0080; a STRING(3) output into a UNION's STRING(8) member and an output into `f.GetP()^` are valid;
-  a POINTER TO into an enumeration, BOOL, BYTE or INT is C0032, into a REAL it is accepted.
+  a POINTER TO into an enumeration, BOOL, BYTE or INT is C0032, into a REAL it is accepted. For F55: a block's own METHOD must have the
+  interface's return type and its input names and types (C0539; an alias of the type and further inputs are fine), of an inherited
+  one only the return type is compared. For F7: `ADR()` of a constant, qualified ones too, is accepted, of a literal or a computed value it is
+  C0131. For F8: a DINT or 70000 into an INT enumeration is C0032, a WORD a warning (C0196), a DINT into a DINT enumeration is
+  accepted, an LWORD not. For F10: an INT in/out takes an INT enumeration, the reverse and another INT enumeration too; a DINT one is C0201.
 - **Stale baseline tests fixed (2026-12-22, `fix/stale-baseline-tests`):** `tests/frontend/testing-doc-examples.test.ts` normalizes `docs/TESTING.md` line endings to LF before matching fenced blocks (Windows CRLF checkouts); `tests/semantic/s21-item-121-struct-default-globals.test.ts` and `tests/semantic/s20-library-fb-init.test.ts` now expect the `'LH.q'`/`'lg.q'` member paths emitted by `struct-defaults.ts` since PR #562. `tests/semantic` + `tests/frontend`: 338 files / 7800 tests pass; lint/typecheck/purity/prettier pass.
 - **Doubled `;;` in a declaration reports one parse error (2026-12-22, `fix/double-semicolon-declaration-diagnostic`):** `parser.ts` `varDeclaration` and the optional `PROPERTY` header semicolon consume any extra semicolons with one `MismatchedTokenException` at the first extra `;` (`Unexpected extra ';' after a declaration/property header; remove the duplicate ';'`) instead of block/POU cascades (`Expected END_VAR, found ';'` then `Expected END_PROGRAM, found END_VAR`, or the property `GET`/`END_PROPERTY` cascade); still rejected in VAR, VAR_INPUT, VAR_OUTPUT, VAR_INST, VAR_GLOBAL, METHOD, PROPERTY header and STRUCT field blocks, and valid single-semicolon declarations are unchanged. Added `tests/frontend/double-semicolon-declaration.test.ts` (10 tests covering parse and compile positions, several extras with later declarations still parsed, PROPERTY headers with `;;`/`;;;`, and single-semicolon acceptance).
 - **CASE ELSE stays accepted (2026-12-22, `fix/case-else-regression`):** no compiler change; `ELSE` as the default branch after case labels, with multiple labels, with no labels, in an empty branch and in a nested CASE already parsed and code-generated `default:`; added `tests/semantic/case-else.test.ts` (7 tests across default, `--strict` and `--dialect iec-3`, plus enumeration) and `tests/integration/case-else-e2e.test.ts` (2 g++ runs in default and `--strict`; prints `20 2 3 0 5 6`).

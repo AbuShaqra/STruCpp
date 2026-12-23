@@ -1426,7 +1426,7 @@ export class CodeGenerator {
    *  are copied in and out around the call itself (wrapGlobalInOutCall). */
   private globalInOutCallWraps: Map<Expression, InOutCopyArg[]> = new Map();
   /** `p^` in-out arguments being generated inside their iec_var_at. */
-  private pointeeBinding = new Set<VariableExpression>();
+  private pointeeBinding = new Set<Expression>();
   /** Aliased in-out references being rendered (see renderAliasedReference). */
   private aliasedReferenceBinding = new Set<VariableExpression>();
   /** Other inputs' values and the receiver while generating a call's input default. */
@@ -9461,7 +9461,12 @@ export class CodeGenerator {
     copyArg: InOutCopyArg,
     tmp: string,
   ): { declaration: string; copyOut: string } {
-    if (copyArg.sharedElement !== true && copyArg.once !== true) {
+    // A UNION member is read and written through two proxies, so its index is read once too
+    if (
+      copyArg.sharedElement !== true &&
+      copyArg.once !== true &&
+      copyArg.value.unionMember !== true
+    ) {
       return this.inOutCopyCore(copyArg, tmp);
     }
     // `F(o => ga[Tick()])`: the index is read once, before the lock, and the
@@ -11762,8 +11767,19 @@ export class CodeGenerator {
         (arg.isOutput || param.blockType === "VAR_OUTPUT") &&
         (isCompositeGlobal(value) || isUnionMember(value))
       ) {
+        // A UNION's STRING(8) bound to a STRING(3) output: a temporary of the output's type
+        const otherSize =
+          isUnionMember(value) &&
+          (arg.inOutCopy === true ||
+            otherLength ||
+            (this.sizedStringLength(param.type) !== undefined &&
+              !this.hasStringLength(
+                value,
+                this.sizedStringLength(param.type)!,
+              )));
         result.push({
           value,
+          ...(otherSize ? { cppType: this.inOutParamType(param.type) } : {}),
           ...(isCompositeGlobal(value) ? { sharedElement: true as const } : {}),
         });
       } else if (
@@ -13200,6 +13216,15 @@ export class CodeGenerator {
   }
 
   private generateCallResultAccess(expr: CallResultAccessExpression): string {
+    // `f()^` bound to an output or VAR_IN_OUT: the target as the IECVar the parameter binds
+    if (expr.inOutPointee === true && !this.pointeeBinding.has(expr)) {
+      this.pointeeBinding.add(expr);
+      try {
+        return `::strucpp::iec_var_at(${this.generateCallResultAccess(expr)})`;
+      } finally {
+        this.pointeeBinding.delete(expr);
+      }
+    }
     const call = this.generateExpression(expr.call);
     const resultType = expr.call.resolvedType;
     const implicitReference =
