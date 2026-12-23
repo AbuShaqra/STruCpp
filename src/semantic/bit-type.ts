@@ -4,8 +4,10 @@
  * The feature bit_type: `BIT` as the type of a STRUCT member. A BIT member
  * holds a BOOL value in one bit. A run of consecutive BIT members fills bytes
  * from the least significant bit, 8 per byte; a member of another type ends
- * the run. BIT is accepted nowhere else. A TYPE or POU named BIT (in the
- * sources or a library) wins in every dialect. See docs/DIALECTS.md.
+ * the run. The feature bit_variables: `BIT` as the type of a FUNCTION_BLOCK's
+ * variable and of a METHOD's or PROPERTY's result, stored as a BOOL. BIT is
+ * accepted nowhere else. A TYPE or POU named BIT (in the sources or a library)
+ * wins in every dialect. See docs/DIALECTS.md.
  */
 
 import type {
@@ -13,7 +15,11 @@ import type {
   StructDefinition,
   TypeReference,
 } from "../frontend/ast.js";
-import { FEATURES, featureRefusalMessage } from "../dialect.js";
+import {
+  FEATURES,
+  featureRefusalMessage,
+  type FeatureDef,
+} from "../dialect.js";
 import type { CompileError } from "../types.js";
 
 function isBitName(name: string | undefined): boolean {
@@ -52,16 +58,91 @@ function structs(ast: CompilationUnit): StructDefinition[] {
   return out;
 }
 
+/** The blocks of a FUNCTION_BLOCK whose variables may be a BIT. */
+const BIT_BLOCKS: readonly string[] = ["VAR", "VAR_INPUT", "VAR_OUTPUT"];
+
+/** The types a FUNCTION_BLOCK or INTERFACE may write as BIT, with what each is. */
+function blockTypes(ast: CompilationUnit): Array<[TypeReference, string]> {
+  const out: Array<[TypeReference, string]> = [];
+  const result = "BIT as the result of a METHOD or PROPERTY";
+  for (const fb of ast.functionBlocks) {
+    for (const block of fb.varBlocks) {
+      if (!BIT_BLOCKS.includes(block.blockType)) continue;
+      for (const d of block.declarations) {
+        out.push([d.type, "BIT as a FUNCTION_BLOCK variable"]);
+      }
+    }
+  }
+  for (const owner of [...ast.functionBlocks, ...ast.interfaces]) {
+    for (const m of owner.methods) {
+      if (m.returnType !== undefined) out.push([m.returnType, result]);
+    }
+    for (const p of owner.properties ?? []) out.push([p.type, result]);
+  }
+  return out;
+}
+
+/** Write `BIT` where a TYPE that is a plain BIT (`TYPE AL_B : BIT`) is named, and drop its own BIT. */
+function expandBitAliases(ast: CompilationUnit): Set<TypeReference> {
+  const aliases = new Set<string>();
+  const definitions = new Set<TypeReference>();
+  for (let found = true; found; ) {
+    found = false;
+    for (const t of ast.types) {
+      const def = t.definition;
+      if (
+        def.kind === "TypeReference" &&
+        !definitions.has(def) &&
+        (isPlainBit(def) ||
+          (aliases.has(def.name.toUpperCase()) &&
+            isPlainBit({ ...def, name: "BIT" })))
+      ) {
+        aliases.add(t.name.toUpperCase());
+        definitions.add(def);
+        found = true;
+      }
+    }
+  }
+  if (aliases.size === 0) return definitions;
+  visitTypes(ast, (ref) => {
+    if (definitions.has(ref)) return;
+    if (aliases.has(ref.name.toUpperCase())) ref.name = "BIT";
+    if (aliases.has(ref.elementTypeName?.toUpperCase() ?? "")) {
+      ref.elementTypeName = "BIT";
+    }
+  });
+  for (const def of definitions) def.name = "BOOL";
+  return definitions;
+}
+
+function visitTypes(root: object, on: (ref: TypeReference) => void): void {
+  const seen = new Set<object>();
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if ((node as TypeReference).kind === "TypeReference") {
+      on(node as TypeReference);
+    }
+    for (const value of Object.values(node)) visit(value);
+  };
+  visit(root);
+}
+
 /**
- * Mark each STRUCT member of type BIT and give it the type BOOL. With the
- * feature off such a member is refused (and still marked, so its uses add no
- * error); with it on, BIT written anywhere else is refused.
+ * Mark each STRUCT member of type BIT and give it the type BOOL; the same for
+ * a FUNCTION_BLOCK's variables and results. With the feature off such a type
+ * is refused (and still marked, so its uses add no error); with one of them
+ * on, BIT written anywhere else is refused.
  */
 export function lowerBitType(
   ast: CompilationUnit,
-  enabled: boolean,
+  enabled: { members: boolean; variables: boolean },
   declaredElsewhere: (nameUpper: string) => boolean,
-  profiles: readonly string[] = [],
+  profilesOf: (feature: FeatureDef) => readonly string[] = () => [],
 ): CompileError[] {
   const declared = [
     ...ast.types,
@@ -72,18 +153,19 @@ export function lowerBitType(
   if (declared || declaredElsewhere("BIT")) return [];
   const errors: CompileError[] = [];
   const members = new Set<TypeReference>();
+  if (enabled.variables) expandBitAliases(ast);
   for (const def of structs(ast)) {
     for (const field of def.fields) {
       if (!isPlainBit(field.type) || members.has(field.type)) continue;
       members.add(field.type);
-      if (!enabled) {
+      if (!enabled.members) {
         errors.push(
           error(
             field.type,
             featureRefusalMessage(
               FEATURES.bit_type,
               "BIT as a STRUCT member",
-              profiles,
+              profilesOf(FEATURES.bit_type),
             ),
           ),
         );
@@ -92,29 +174,28 @@ export function lowerBitType(
       field.type.bit = true;
     }
   }
-  if (!enabled) return errors;
-  const seen = new Set<object>();
-  const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null || seen.has(node)) return;
-    seen.add(node);
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item);
-      return;
-    }
-    const ref = node as TypeReference;
-    if (
-      ref.kind === "TypeReference" &&
-      !members.has(ref) &&
-      (isBitName(ref.name) || isBitName(ref.elementTypeName))
-    ) {
-      errors.push(
-        error(ref, "BIT is allowed only as the type of a STRUCT member"),
+  if (!enabled.members && !enabled.variables) return errors;
+  for (const [type, what] of blockTypes(ast)) {
+    if (!isPlainBit(type)) continue;
+    if (!enabled.variables) {
+      const message = featureRefusalMessage(
+        FEATURES.bit_variables,
+        what,
+        profilesOf(FEATURES.bit_variables),
       );
-      if (isBitName(ref.name)) ref.name = "BOOL";
-      if (isBitName(ref.elementTypeName)) ref.elementTypeName = "BOOL";
+      errors.push(error(type, message));
     }
-    for (const value of Object.values(node)) visit(value);
-  };
-  visit(ast);
+    type.name = "BOOL";
+    type.bitVariable = true;
+  }
+  const places = enabled.variables
+    ? "a STRUCT member, a FUNCTION_BLOCK's VAR, VAR_INPUT or VAR_OUTPUT, or a METHOD or PROPERTY result"
+    : "a STRUCT member";
+  visitTypes(ast, (ref) => {
+    if (!isBitName(ref.name) && !isBitName(ref.elementTypeName)) return;
+    errors.push(error(ref, `BIT is allowed only as the type of ${places}`));
+    if (isBitName(ref.name)) ref.name = "BOOL";
+    if (isBitName(ref.elementTypeName)) ref.elementTypeName = "BOOL";
+  });
   return errors;
 }

@@ -19,6 +19,7 @@ const EXPECTED_FEATURES = [
   "array_of_arrays",
   "bare_self_caret",
   "bit_type",
+  "bit_variables",
   "call_result_access",
   "case_else_anywhere",
   "char_integer_compare",

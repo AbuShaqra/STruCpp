@@ -83,7 +83,7 @@ END_PROGRAM
       "1:35: BIT is allowed only as the type of a STRUCT member",
       "1:59: BIT is allowed only as the type of a STRUCT member",
       "2:22: BIT is allowed only as the type of a STRUCT member",
-      "4:9: BIT is allowed only as the type of a STRUCT member",
+      "4:9: BIT as a FUNCTION_BLOCK variable needs the feature bit_variables",
       "7:9: BIT is allowed only as the type of a STRUCT member",
     ]);
   });

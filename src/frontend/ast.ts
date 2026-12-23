@@ -655,6 +655,8 @@ export interface TypeReference extends ASTNode {
   misplacedRefToArray?: true;
   /** A STRUCT member written `BIT` (feature bit_type): `name` is BOOL, stored as one packed bit. */
   bit?: true;
+  /** A variable or result written `BIT` in a FUNCTION_BLOCK (feature bit_variables): `name` is BOOL, stored as one. */
+  bitVariable?: true;
   /** STRING / WSTRING length of an inline array's element (`ARRAY[0..1] OF STRING(10)`). */
   elementMaxLength?: number | string;
   /** Set when `maxLength` is the dialect's default (feature string_default_80), none written. */
