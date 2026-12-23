@@ -7,6 +7,7 @@
  * and records the emitted name as `cppName`.
  */
 
+import { declarationsRenamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   CompilationUnit,
@@ -932,6 +933,7 @@ export function applySharedDeclarationNames(
     const original = type.name;
     const entry = map.get(original.toUpperCase())?.types;
     type.name = entry?.emittedName ?? original;
+    declarationsRenamed();
     record(type, original);
     visit(type, { map, shadow: new Set(), library: libraryOf(type) });
   }
@@ -941,6 +943,7 @@ export function applySharedDeclarationNames(
     const original = type.name;
     const entry = map.get(original.toUpperCase())?.types;
     type.name = entry?.emittedName ?? original;
+    declarationsRenamed();
     record(type, original);
     visit(type, { map, shadow: new Set(), library: libraryOf(type) });
   }

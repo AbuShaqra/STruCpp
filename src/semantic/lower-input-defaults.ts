@@ -17,6 +17,7 @@
  * has: a variable or METHOD of the instance, another parameter.
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   EnumType,
@@ -448,9 +449,7 @@ class InputDefaults {
         current.kind === "FunctionBlockDeclaration"
           ? current.extends?.toUpperCase()
           : undefined;
-      current = this.ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === base,
-      );
+      current = blockNamed(this.ast, base);
     }
     return levels;
   }
@@ -503,7 +502,7 @@ class InputDefaults {
     if (use.kind !== "VariableExpression") return false;
     const value = use.fieldAccess[0]?.toUpperCase();
     if (value === undefined) return false;
-    const own = this.ast.types.find((t) => t.name.toUpperCase() === name);
+    const own = typeNamed(this.ast, name);
     if (own !== undefined) {
       return (
         own.definition.kind === "EnumDefinition" &&
@@ -756,7 +755,7 @@ class InputDefaults {
       }
       const upper = current.name.toUpperCase();
       const definition = (
-        this.ast.types.find((t) => t.name.toUpperCase() === upper) ??
+        typeNamed(this.ast, upper) ??
         this.tables?.lookupType(upper)?.declaration
       )?.definition;
       if (definition?.kind !== "TypeReference") return false;

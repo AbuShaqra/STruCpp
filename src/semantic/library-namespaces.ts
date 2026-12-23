@@ -12,6 +12,7 @@
  * other than a letter, digit or underscore as `_`. See docs/DIALECTS.md.
  */
 
+import { blockNamed } from "../frontend/declaration-index.js";
 import type {
   ASTNode,
   CompilationUnit,
@@ -1128,7 +1129,7 @@ function blockMemberNames(
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
     const upper: string = current;
-    const own = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const own = blockNamed(ast, upper);
     if (own === undefined) break;
     for (const n of variableNames(own.varBlocks, own)) names.add(n);
     for (const m of [...own.methods, ...own.properties, ...own.actions]) {

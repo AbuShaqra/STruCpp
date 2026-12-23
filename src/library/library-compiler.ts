@@ -1283,6 +1283,8 @@ interface LibraryManifestBuildInput {
     documentation?: string;
   }>;
   globalConstants?: Record<string, number>;
+  /** `globalConstantValues` of `ast`, when the caller has them. */
+  constantValues?: ReadonlyMap<string, number>;
   nativeFunctionBlocks?: readonly LibraryFBEntry[];
   /** Group compile: restrict exported declarations to this owning library. */
   scope?: { library: string; ownership: LibraryGroupOwnership };
@@ -1373,7 +1375,9 @@ function buildLibraryManifest(
   const declaredParameterName = (name: string): string =>
     spellingsOf(ast)?.spellings().get(name.toUpperCase()) ?? name;
   // An integer constant's value, for consumers' bounds and labels
-  const constantValues = globalConstantValues(ast, input.globalConstants ?? {});
+  const constantValues =
+    input.constantValues ??
+    globalConstantValues(ast, input.globalConstants ?? {});
   return {
     name: input.identity.name,
     version: input.identity.version,
@@ -2609,6 +2613,22 @@ function deriveGroupDependencies(
 }
 
 /**
+ * Parse and analyse a library group as {@link compileLibraries} does, without
+ * generating C++ or building archives.
+ */
+export function checkLibraries(
+  manifest: unknown,
+  sources: readonly LibraryGroupSourceFile[],
+  options: CompileLibrariesOptions = {},
+): Omit<CompileLibrariesResult, "archives"> {
+  const { success, errors, warnings } = compileLibraryGroup(manifest, sources, {
+    ...options,
+    analyzeOnly: true,
+  });
+  return { success, errors, warnings };
+}
+
+/**
  * Validate a multi-library group manifest and its source coverage, then
  * compile the group and partition the shared result into one archive per
  * library in manifest order.
@@ -2744,6 +2764,10 @@ export function compileLibraries(
       });
     }
   }
+  const constantValues = globalConstantValues(
+    declaredAst,
+    options.globalConstants ?? {},
+  );
   for (const library of group.libraries) {
     const librarySources = sourcesByLibrary.get(library.name) ?? [];
     const chunks = groupChunks.chunksByLibrary.get(library.name) ?? [];
@@ -2761,6 +2785,7 @@ export function compileLibraries(
       chunks,
       dependencies,
       sources: librarySources,
+      constantValues,
       ...(options.globalConstants !== undefined
         ? { globalConstants: options.globalConstants }
         : {}),

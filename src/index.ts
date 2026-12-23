@@ -4044,6 +4044,7 @@ export type {
 
 // Re-export library system
 export {
+  checkLibraries,
   compileLibrary,
   compileLibraries,
   compileStlib,

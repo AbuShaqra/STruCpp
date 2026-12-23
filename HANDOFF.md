@@ -47,10 +47,16 @@ This file is the summary; that file is the detail.
 - **Open batches, one PR each (planned 2026-12-22 from the user's reports).** (1) is the own-names entry below. (2) is (a) above. (3) leading dot, `;;`, and a parameter given twice as a warning, TwinCAT
   only; (4) done, see the next entry;
   (5) done, see "Identical declarations of several libraries";
-  (5b) done, see "Library STRUCTs and INTERFACEs"; (6) group compile time: an
-  analysis-only mode, no second full compile when `runtimeCollidingNames` renames; (7) re-pin the toolkit compiler, turn
+  (5b) done, see "Library STRUCTs and INTERFACEs"; (6) done, see "Library group compile time"; (7) re-pin the toolkit compiler, turn
   `qualified_only_attribute` on in its profile, recompile the local-only samples. Not reproduced, source needed: a `UINT128`
   UNION and a BIT-field STRUCT initialiser that fail g++.
+- **Library group compile time (2026-12-22, `fix/library-group-compile-time`, merged):** 76 real libraries (1.5 M characters)
+  compile in 4.7 s, before 40.5 s, with byte-identical archives. A unit's TYPE or FUNCTION_BLOCK is looked up with `typeNamed` /
+  `blockNamed` (`frontend/declaration-index.ts`), not `ast.types.find`: code that renames one in place must call
+  `declarationsRenamed()` (`pou-naming.ts` and `library-shared-declarations.ts` do). A scope over the globals is a `nestedScope`,
+  not a copy of them. `--check --compile-libs <manifest>` (`checkLibraries`) analyses a group without C++ or archives, 3.2 s for
+  the same libraries. Kept on purpose: the second full compile when a name collides with the runtime's (`runtimeCollidingNames`);
+  analysis is two thirds of a compile, so replacing the first one saves little.
 - **Identical declarations of several libraries (2026-12-22, `feature/shared-library-declarations`, merged):** TYPEs and
   INTERFACEs written alike in several libraries are one type, as TwinCAT treats its system types (XAE 4026.22: assignment, FB
   input, ADR and REF= between two libraries' copies). `library-merged-declarations.ts` finds them (`identicalDeclarations` for a

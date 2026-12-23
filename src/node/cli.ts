@@ -61,6 +61,7 @@ import {
   compile,
   getVersion,
   compileStlib,
+  checkLibraries,
   compileLibraries,
   parseLibraryGroupManifest,
 } from "../index.js";
@@ -495,7 +496,10 @@ function parseArgs(args: string[]): CLIOptions {
       [options.libStNamespaceSpecified, "--lib-st-namespace"],
       [options.inputs.length > 0, "input files"],
       [options.testSpecified, "--test"],
-      [options.check, "--check"],
+      [
+        options.check && options.output !== undefined,
+        "--check and -o/--output",
+      ],
       [options.decompileLibSpecified, "--decompile-lib"],
       [options.importLibSpecified, "--import-lib"],
       [options.listTests, "--list-tests"],
@@ -1101,30 +1105,31 @@ function compileLibraryMode(options: CLIOptions): void {
   console.log("Library compilation successful!");
 }
 
-/**
- * Multi-library compilation mode: validate the JSON manifest, read each
- * library's source files relative to the manifest folder, then compile the
- * group.
- */
-function compileLibrariesMode(options: CLIOptions): void {
+interface LibraryGroupInput {
+  manifest: LibraryGroupManifest;
+  sources: LibraryGroupSourceFile[];
+  compileOptions: CompileLibrariesOptions;
+}
+
+/** Read the `--compile-libs` manifest and its source files; `fail` ends the run. */
+function readLibraryGroup(
+  options: CLIOptions,
+  fail: (message: string) => never,
+): LibraryGroupInput {
   const manifestArg = options.compileLibs!;
   const manifestPath = resolve(manifestArg);
-  const outputDir =
-    options.output !== undefined ? resolve(options.output) : process.cwd();
   let json: string;
   try {
     json = readFileSync(manifestPath, "utf-8");
   } catch {
-    console.error(`Error: Cannot read library manifest: ${manifestPath}`);
-    process.exit(1);
+    return fail(`Cannot read library manifest: ${manifestPath}`);
   }
 
   let manifest: LibraryGroupManifest;
   try {
     manifest = parseLibraryGroupManifest(json, manifestArg);
   } catch (e) {
-    console.error(`Error: ${e instanceof Error ? e.message : String(e)}`);
-    process.exit(1);
+    return fail(e instanceof Error ? e.message : String(e));
   }
 
   const manifestDir = dirname(manifestPath);
@@ -1135,10 +1140,9 @@ function compileLibrariesMode(options: CLIOptions): void {
       const filePath = resolve(manifestDir, file);
       const prior = resolvedFiles.get(filePath);
       if (prior !== undefined) {
-        console.error(
-          `Error: duplicate source file '${file}' of library '${library.name}' (same path as '${prior}')`,
+        fail(
+          `duplicate source file '${file}' of library '${library.name}' (same path as '${prior}')`,
         );
-        process.exit(1);
       }
       resolvedFiles.set(filePath, `${library.name}:${file}`);
       try {
@@ -1148,10 +1152,9 @@ function compileLibrariesMode(options: CLIOptions): void {
           source: readFileSync(filePath, "utf-8"),
         });
       } catch {
-        console.error(
-          `Error: Cannot read source file '${file}' of library '${library.name}': ${filePath}`,
+        fail(
+          `Cannot read source file '${file}' of library '${library.name}': ${filePath}`,
         );
-        process.exit(1);
       }
     }
   }
@@ -1176,7 +1179,24 @@ function compileLibrariesMode(options: CLIOptions): void {
   if (Object.keys(options.defines).length > 0) {
     compileOptions.globalConstants = options.defines;
   }
+  return { manifest, sources, compileOptions };
+}
 
+/**
+ * Multi-library compilation mode: validate the JSON manifest, read each
+ * library's source files relative to the manifest folder, then compile the
+ * group.
+ */
+function compileLibrariesMode(options: CLIOptions): void {
+  const outputDir =
+    options.output !== undefined ? resolve(options.output) : process.cwd();
+  const { manifest, sources, compileOptions } = readLibraryGroup(
+    options,
+    (message) => {
+      console.error(`Error: ${message}`);
+      process.exit(1);
+    },
+  );
   const result = compileLibraries(manifest, sources, compileOptions);
   const warnings = (result.warnings ?? []).map((w) =>
     toDiagnostic(w, "warning"),
@@ -1973,7 +1993,7 @@ function sortForCheck(
  */
 function checkMode(options: CLIOptions): never {
   let dialectId: string | null = null;
-  const files = options.inputs;
+  let files = options.inputs;
 
   const report = (diags: CompileError[]): CheckReport => ({
     dialect: dialectId,
@@ -2004,7 +2024,6 @@ function checkMode(options: CLIOptions): never {
   const conflicts: Array<[boolean, string]> = [
     [options.build, "--build"],
     [options.compileLib, "--compile-lib"],
-    [options.compileLibs !== undefined, "--compile-libs"],
     [options.test.length > 0, "--test"],
     [options.decompileLib !== undefined, "--decompile-lib"],
     [options.importLib !== undefined, "--import-lib"],
@@ -2013,7 +2032,8 @@ function checkMode(options: CLIOptions): never {
   for (const [present, flag] of conflicts) {
     if (present) cannotRun(`--check cannot be combined with ${flag}`);
   }
-  if (files.length === 0) cannotRun("--check needs at least one input file");
+  if (files.length === 0 && options.compileLibs === undefined)
+    cannotRun("--check needs at least one input file");
 
   const dialectOptions = dialectCompileOptions(options);
   try {
@@ -2029,6 +2049,44 @@ function checkMode(options: CLIOptions): never {
     cannotRun(e.message);
   }
 
+  let diags: CompileError[];
+  const finish = (sources: DiagnosticSource[]): never => {
+    const out = report(diags);
+    if (options.json) {
+      console.log(JSON.stringify(out, null, 2));
+    } else {
+      printDiagnostics(diags, sources);
+      console.log(
+        `${out.summary.errors} error(s), ${out.summary.warnings} warning(s)`,
+      );
+    }
+    process.exit(out.summary.errors > 0 ? 1 : 0);
+  };
+
+  if (options.compileLibs !== undefined) {
+    const group = readLibraryGroup(options, cannotRun);
+    files = group.sources.map((s) => s.fileName);
+    try {
+      const result = checkLibraries(
+        group.manifest,
+        group.sources,
+        group.compileOptions,
+      );
+      diags = sortForCheck(
+        [
+          ...result.errors.map((e) => toDiagnostic(e)),
+          ...result.warnings.map((w) => toDiagnostic(w, "warning")),
+        ],
+        files,
+      );
+    } catch (e) {
+      return cannotRun(
+        `check failed: ${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+    return finish(group.sources);
+  }
+
   const sources: DiagnosticSource[] = [];
   for (const file of files) {
     try {
@@ -2041,7 +2099,6 @@ function checkMode(options: CLIOptions): never {
     }
   }
 
-  let diags: CompileError[];
   try {
     const analyzeOptions: Partial<CompileOptions> = {
       strict: options.strict,
@@ -2074,16 +2131,7 @@ function checkMode(options: CLIOptions): never {
     );
   }
 
-  const out = report(diags);
-  if (options.json) {
-    console.log(JSON.stringify(out, null, 2));
-  } else {
-    printDiagnostics(diags, sources);
-    console.log(
-      `${out.summary.errors} error(s), ${out.summary.warnings} warning(s)`,
-    );
-  }
-  process.exit(out.summary.errors > 0 ? 1 : 0);
+  return finish(sources);
 }
 
 async function main(): Promise<void> {

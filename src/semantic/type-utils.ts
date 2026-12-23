@@ -12,6 +12,7 @@
  * - codegen.ts (IEC_TYPE_BITS, IEC_TYPE_CAT, canImplicitWiden, resolveMemberType)
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   AccessStep,
   IECType,
@@ -593,7 +594,7 @@ export function undeclaredFbAncestor(
   while (current !== undefined && !seen.has(current)) {
     seen.add(current);
     const upper: string = current;
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const fb = blockNamed(ast, upper);
     if (!fb) return declared ? upper : undefined;
     declared = true;
     current = fb.extends?.toUpperCase();
@@ -612,14 +613,10 @@ export function resolveFieldDeclaration(
     decl.names.some((name) => name.toUpperCase() === fieldUpper);
 
   // Struct type definitions
-  for (const td of ast.types) {
-    if (
-      td.name.toUpperCase() === typeUpper &&
-      td.definition.kind === "StructDefinition"
-    ) {
-      const field = td.definition.fields.find(named);
-      if (field) return field;
-    }
+  const struct = typeNamed(ast, typeUpper)?.definition;
+  if (struct?.kind === "StructDefinition") {
+    const field = struct.fields.find(named);
+    if (field) return field;
   }
 
   // FB members, then the members each EXTENDS ancestor adds
@@ -628,7 +625,7 @@ export function resolveFieldDeclaration(
   while (fbName !== undefined && !seen.has(fbName)) {
     seen.add(fbName);
     const upper: string = fbName;
-    const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+    const fb = blockNamed(ast, upper);
     if (!fb) break;
     for (const block of fb.varBlocks) {
       const decl = block.declarations.find(named);
@@ -842,9 +839,7 @@ export function astAccessLookup(ast: CompilationUnit): AccessLookup {
     arrayElement: (typeName) => resolveArrayElementAccessType(typeName, ast),
     typeAlias: (typeName) => {
       const upper = typeName.toUpperCase();
-      const def = ast.types.find(
-        (t) => t.name.toUpperCase() === upper,
-      )?.definition;
+      const def = typeNamed(ast, upper)?.definition;
       return def?.kind === "TypeReference" ? def : undefined;
     },
   };

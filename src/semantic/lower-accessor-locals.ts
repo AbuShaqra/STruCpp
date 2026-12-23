@@ -19,6 +19,7 @@
  * An accessor without declarations is left alone.
  */
 
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import type {
   Argument,
   AssignmentStatement,
@@ -236,9 +237,8 @@ function bindsMember(
       if (kinds.some((k) => k === "pointer_to" || k === "ref_to")) return false;
       if (current.arrayDimensions !== undefined) return false;
       const def =
-        unit.types.find(
-          (t) => t.name.toUpperCase() === current.name.toUpperCase(),
-        )?.definition ?? libraryTypeDefinition?.(current.name.toUpperCase());
+        typeNamed(unit, current.name.toUpperCase())?.definition ??
+        libraryTypeDefinition?.(current.name.toUpperCase());
       if (def?.kind !== "TypeReference") return false;
       current = def;
     }
@@ -313,10 +313,7 @@ function getterChangesInstance(
     let base: string | undefined = current.extends?.toUpperCase();
     library = undefined;
     ownerBlock = undefined;
-    current =
-      base === undefined
-        ? undefined
-        : unit.functionBlocks.find((f) => f.name.toUpperCase() === base);
+    current = base === undefined ? undefined : blockNamed(unit, base);
     // A library base, and its own bases
     while (current === undefined && base !== undefined && !seen.has(base)) {
       seen.add(base);
@@ -327,10 +324,7 @@ function getterChangesInstance(
       library = shape.library;
       ownerBlock = base;
       base = shape.extends?.toUpperCase();
-      current =
-        base === undefined
-          ? undefined
-          : unit.functionBlocks.find((f) => f.name.toUpperCase() === base);
+      current = base === undefined ? undefined : blockNamed(unit, base);
     }
   }
   // An interface result refers to an instance: bound in a const getter, the

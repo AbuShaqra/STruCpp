@@ -12,6 +12,7 @@
  * has no initial value, and an initial value of the UNION names one member.
  */
 
+import { blockNamed } from "../frontend/declaration-index.js";
 import type {
   CompilationUnit,
   Expression,
@@ -603,7 +604,7 @@ export function unionLoweringErrors(
     } else if (def?.kind === "TypeReference" && decl !== undefined) {
       return heldUnion(def, seen);
     } else {
-      const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      const fb = blockNamed(ast, upper);
       if (fb) {
         fields = fb.varBlocks
           .filter(

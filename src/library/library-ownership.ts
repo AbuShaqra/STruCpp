@@ -491,17 +491,17 @@ export function attributeLibraryGroupDiagnostics(
   }
 }
 
-/** Markers' generated line (1-based) for a chunk candidate, 0 when not found. */
-function markerLine(
-  code: string,
-  kind: string,
-  name: string,
-  lineEnding: string,
-): number {
-  const marker = `//@chunk:begin:${kind}:${name}`;
-  const lines = code.split(lineEnding);
-  const index = lines.findIndex((line) => line.trim() === marker);
-  return index >= 0 ? index + 1 : 0;
+/** The first generated line (1-based) of each chunk's begin marker, by `kind:name`. */
+function markerLines(code: string, lineEnding: string): Map<string, number> {
+  const prefix = "//@chunk:begin:";
+  const lines = new Map<string, number>();
+  code.split(lineEnding).forEach((line, i) => {
+    const text = line.trim();
+    if (!text.startsWith(prefix)) return;
+    const key = text.slice(prefix.length);
+    if (!lines.has(key)) lines.set(key, i + 1);
+  });
+  return lines;
 }
 
 /** Extra compiler facts needed to resolve chunks without inferring origins from names. */
@@ -814,6 +814,8 @@ export function collectLibraryChunkOwnership(
     ...header.slices.keys(),
     ...[...cpp.slices.keys()].filter((key) => !header.slices.has(key)),
   ];
+  const headerMarkers = markerLines(headerCode, lineEnding);
+  const cppMarkers = markerLines(cppCode, lineEnding);
   const slicesByUpper = new Map<
     string,
     Array<{ kind: string; name: string; line: number }>
@@ -822,9 +824,7 @@ export function collectLibraryChunkOwnership(
     const slice = header.slices.get(key) ?? cpp.slices.get(key);
     if (slice === undefined) continue;
     const upper = `${slice.kind}:${slice.name.toUpperCase()}`;
-    const line =
-      markerLine(headerCode, slice.kind, slice.name, lineEnding) ||
-      markerLine(cppCode, slice.kind, slice.name, lineEnding);
+    const line = headerMarkers.get(key) ?? cppMarkers.get(key) ?? 0;
     const list = slicesByUpper.get(upper) ?? [];
     list.push({ kind: slice.kind, name: slice.name, line });
     slicesByUpper.set(upper, list);
@@ -860,9 +860,7 @@ export function collectLibraryChunkOwnership(
     const list = candidates.byUpper.get(upper);
     const candidate = list?.length === 1 ? list[0] : undefined;
     if (candidate === undefined) {
-      const line =
-        markerLine(headerCode, slice.kind, slice.name, lineEnding) ||
-        markerLine(cppCode, slice.kind, slice.name, lineEnding);
+      const line = headerMarkers.get(key) ?? cppMarkers.get(key) ?? 0;
       errors.push({
         message: `Cannot determine owning library for emitted ${slice.kind} chunk '${slice.name}' in a multi-library group compile`,
         line,

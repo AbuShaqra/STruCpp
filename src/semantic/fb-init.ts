@@ -13,6 +13,10 @@
  * generation cannot do yet (refused by compile only).
  */
 
+import {
+  declarationsByName,
+  typeNamed,
+} from "../frontend/declaration-index.js";
 import type {
   AssignmentStatement,
   CompilationUnit,
@@ -395,7 +399,7 @@ export function creationFbInitReads(
         .filter((b) => ["VAR", "VAR_INPUT", "VAR_OUTPUT"].includes(b.blockType))
         .flatMap((b) => b.declarations),
     );
-    const declared = ast.types.find((t) => t.name.toUpperCase() === upper);
+    const declared = typeNamed(ast, upper);
     const def = declared?.definition ?? libraryType(upper);
     if (def?.kind === "StructDefinition") members.push(...def.fields);
     if (def?.kind === "ArrayDefinition") addType(def.elementType);
@@ -415,13 +419,8 @@ export function creationFbInitReads(
 /** The FUNCTION_BLOCKs of the unit by upper-case name (first declaration wins). */
 export function fbIndex(
   ast: CompilationUnit,
-): Map<string, FunctionBlockDeclaration> {
-  const map = new Map<string, FunctionBlockDeclaration>();
-  for (const fb of ast.functionBlocks) {
-    const upper = fb.name.toUpperCase();
-    if (!map.has(upper)) map.set(upper, fb);
-  }
-  return map;
+): ReadonlyMap<string, FunctionBlockDeclaration> {
+  return declarationsByName(ast.functionBlocks);
 }
 
 /** `name` and its EXTENDS bases `fbs` finds, base first; empty when it finds no `name`. */
@@ -616,7 +615,7 @@ function typeDefinition(
   upper: string,
   libraryTypes: TypeDefinitionLookup | undefined,
 ): TypeDeclaration["definition"] | undefined {
-  const own = ast.types.find((t) => t.name.toUpperCase() === upper);
+  const own = typeNamed(ast, upper);
   return own !== undefined ? own.definition : libraryTypes?.(upper);
 }
 
@@ -938,7 +937,7 @@ function fbInitArgumentChecker(
  */
 export class FbInitPlan {
   /** The unit's own FUNCTION_BLOCKs. */
-  readonly fbs: Map<string, FunctionBlockDeclaration>;
+  readonly fbs: ReadonlyMap<string, FunctionBlockDeclaration>;
   /** The unit's FUNCTION_BLOCKs, then the library ones `library` finds. */
   readonly chainFbs: FbLookup;
   private readonly memo = new Map<string, boolean>();

@@ -7,6 +7,8 @@
  * Builds symbol tables, performs type checking, and validates IEC semantics.
  */
 
+import { nestedScope, type NameScope } from "./nested-scope.js";
+import { blockNamed, typeNamed } from "../frontend/declaration-index.js";
 import { typeThroughAliases } from "./interface-signature-aliases.js";
 import { TABLE35_FUNCTIONS } from "./table35-functions.js";
 import { isQueryInterfaceBase } from "./query-interface.js";
@@ -1021,7 +1023,7 @@ export class SemanticAnalyzer {
       const ownerUpper = conflict.owner.name.toUpperCase();
       const methodUpper = conflict.method.toUpperCase();
       const decl =
-        ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerUpper) ??
+        blockNamed(ast, ownerUpper) ??
         ast.interfaces.find(
           (i) =>
             i.name.toUpperCase() === ownerUpper ||
@@ -2136,7 +2138,7 @@ export class SemanticAnalyzer {
    */
   private validateImplementedProperties(
     fb: FunctionBlockDeclaration,
-    fbMap: Map<string, FunctionBlockDeclaration>,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
     ifaceDecls: Map<string, InterfaceDeclaration>,
   ): void {
     if (!hasFeature(this.features, FEATURES.property) || !fb.implements) return;
@@ -2667,7 +2669,7 @@ export class SemanticAnalyzer {
         return undefined;
       }
       const upper = def.name.toUpperCase();
-      const own = ast.types.find((t) => t.name.toUpperCase() === upper);
+      const own = typeNamed(ast, upper);
       if (own === undefined) {
         const sym = this.symbolTables.lookupType(upper);
         return sym !== undefined &&
@@ -3402,8 +3404,7 @@ export class SemanticAnalyzer {
    */
   private validateStringLiteralLengths(ast: CompilationUnit): void {
     const typeDef = (name: string): TypeDeclaration["definition"] | undefined =>
-      ast.types.find((t) => t.name.toUpperCase() === name.toUpperCase())
-        ?.definition;
+      typeNamed(ast, name.toUpperCase())?.definition;
     // STRING / WSTRING and its length, through aliases of STRING(n)
     const capacity = (
       type: TypeReference | undefined,
@@ -3445,9 +3446,7 @@ export class SemanticAnalyzer {
       return def?.kind === "TypeReference" ? elementOf(def) : undefined;
     };
     const findFb = (name: string): FunctionBlockDeclaration | undefined =>
-      ast.functionBlocks.find(
-        (f) => f.name.toUpperCase() === name.toUpperCase(),
-      );
+      blockNamed(ast, name.toUpperCase());
     /**
      * The variable blocks `fb` inherits through EXTENDS, root ancestor first;
      * undefined when an ancestor is not in this unit or the chain loops.
@@ -3539,7 +3538,7 @@ export class SemanticAnalyzer {
     /** The declared type a variable access reaches, or undefined when unsure. */
     const pathType = (
       expr: Expression,
-      scope: Map<string, TypeReference>,
+      scope: NameScope<TypeReference>,
     ): TypeReference | undefined => {
       if (expr.kind !== "VariableExpression") return undefined;
       let type = scope.get(expr.name.toUpperCase());
@@ -3661,7 +3660,7 @@ export class SemanticAnalyzer {
     const globals = new Map<string, TypeReference>();
     const addDecls = (
       blocks: readonly VarBlock[],
-      into: Map<string, TypeReference>,
+      into: NameScope<TypeReference>,
     ): void => {
       for (const block of blocks) {
         for (const decl of block.declarations) {
@@ -3742,7 +3741,7 @@ export class SemanticAnalyzer {
     };
     const callInputs = (
       call: FunctionCallExpression,
-      scope: Map<string, TypeReference>,
+      scope: NameScope<TypeReference>,
       ownMethod?: (name: string) => MethodDeclaration | undefined,
     ): ReturnType<typeof inputsOf> | undefined => {
       // An FB instance reached by an expression, `arr[0](...)`
@@ -3785,7 +3784,9 @@ export class SemanticAnalyzer {
       withGlobals = true,
       ownMethod?: (name: string) => MethodDeclaration | undefined,
     ): void => {
-      const scope = new Map(withGlobals ? globals : []);
+      const scope = nestedScope<TypeReference>(
+        withGlobals ? globals : new Map(),
+      );
       for (const block of outer) {
         for (const decl of block.declarations) {
           for (const name of decl.names)
@@ -3926,7 +3927,7 @@ export class SemanticAnalyzer {
     const globals = new Map<string, TypeReference>();
     const addDecls = (
       blocks: VarBlock[],
-      into: Map<string, TypeReference>,
+      into: NameScope<TypeReference>,
     ): void => {
       for (const block of blocks) {
         for (const decl of block.declarations) {
@@ -3952,7 +3953,7 @@ export class SemanticAnalyzer {
 
     // Per-POU: the subscript counts in its body.
     const checkPou = (blocks: VarBlock[], bodies: Statement[][]): void => {
-      const scope = new Map(globals);
+      const scope = nestedScope(globals);
       addDecls(blocks, scope);
       for (const body of bodies) this.checkSubscriptCounts(body, scope, ast);
     };
@@ -4327,7 +4328,7 @@ export class SemanticAnalyzer {
    */
   private checkSubscriptCounts(
     statements: Statement[],
-    scope: Map<string, TypeReference>,
+    scope: NameScope<TypeReference>,
     ast: CompilationUnit,
   ): void {
     const seen = new Set<Expression>();
@@ -4349,7 +4350,7 @@ export class SemanticAnalyzer {
    */
   private checkVariableSubscripts(
     expr: VariableExpression,
-    scope: Map<string, TypeReference>,
+    scope: NameScope<TypeReference>,
     ast: CompilationUnit,
   ): void {
     const declared = scope.get(expr.name.toUpperCase());
@@ -5945,7 +5946,7 @@ export class SemanticAnalyzer {
    */
   private libraryBaseMethodNames(
     fb: FunctionBlockDeclaration,
-    fbMap: Map<string, FunctionBlockDeclaration>,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
   ): string[] | undefined {
     const names: string[] = [];
     type Step =
@@ -5980,7 +5981,7 @@ export class SemanticAnalyzer {
 
   private collectParentMethods(
     fb: FunctionBlockDeclaration,
-    fbMap: Map<string, FunctionBlockDeclaration>,
+    fbMap: ReadonlyMap<string, FunctionBlockDeclaration>,
   ): Map<string, MethodDeclaration> {
     const methods = new Map<string, MethodDeclaration>();
     let current = fb.extends;
@@ -6178,8 +6179,7 @@ export class SemanticAnalyzer {
       let current = name.toUpperCase();
       for (let depth = 0; depth < 16; depth++) {
         const def =
-          ast.types.find((td) => td.name.toUpperCase() === current)
-            ?.definition ??
+          typeNamed(ast, current)?.definition ??
           this.symbolTables.lookupType(current)?.declaration?.definition;
         if (
           def?.kind !== "TypeReference" ||
@@ -6211,8 +6211,7 @@ export class SemanticAnalyzer {
           return undefined;
         }
         const def =
-          ast.types.find((td) => td.name.toUpperCase() === t.name.toUpperCase())
-            ?.definition ??
+          typeNamed(ast, t.name.toUpperCase())?.definition ??
           this.symbolTables.lookupType(t.name)?.declaration?.definition;
         if (def?.kind !== "TypeReference") return undefined;
         t = def;
@@ -6241,7 +6240,7 @@ export class SemanticAnalyzer {
       while (!seen.has(current)) {
         seen.add(current);
         const fb =
-          ast.functionBlocks.find((f) => f.name.toUpperCase() === current) ??
+          blockNamed(ast, current) ??
           this.symbolTables.lookupFunctionBlock(current)?.declaration;
         if (fb !== undefined) {
           const found = findIn(fb.varBlocks);
@@ -6252,7 +6251,7 @@ export class SemanticAnalyzer {
           }
         }
         const struct =
-          ast.types.find((t) => t.name.toUpperCase() === current)?.definition ??
+          typeNamed(ast, current)?.definition ??
           this.symbolTables.lookupType(current)?.declaration?.definition;
         if (struct?.kind === "StructDefinition") {
           const found = findIn([{ declarations: struct.fields }]);
@@ -9836,7 +9835,7 @@ export class SemanticAnalyzer {
    * An input of the holder's FB_init shadows the variable; calls are not followed.
    */
   private warnFbInitMemberReads(
-    fbs: Map<string, FunctionBlockDeclaration>,
+    fbs: ReadonlyMap<string, FunctionBlockDeclaration>,
     fb: FunctionBlockDeclaration,
   ): void {
     const assigned = fbInitAssignedNames(fbs, fb.name);
@@ -10459,7 +10458,7 @@ export class SemanticAnalyzer {
       }
       const upper = name.toUpperCase();
       const def: TypeDefinition | undefined =
-        ast?.types.find((t) => t.name.toUpperCase() === upper)?.definition ??
+        typeNamed(ast, upper)?.definition ??
         this.symbolTables.lookupType(upper)?.declaration?.definition;
       if (def?.kind === "StructDefinition") {
         return def.fields.some((f) =>
@@ -10474,17 +10473,17 @@ export class SemanticAnalyzer {
       }
       if (def !== undefined) return false;
       {
-        let fbDecl: FunctionBlockDeclaration | undefined =
-          ast?.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+        let fbDecl: FunctionBlockDeclaration | undefined = blockNamed(
+          ast,
+          upper,
+        );
         let fbSym = this.symbolTables.lookupFunctionBlock(upper);
         if (fbDecl !== undefined || fbSym !== undefined) {
           const seen = new Set<string>();
           let current: string | undefined = upper;
           while (current !== undefined && !seen.has(current)) {
             seen.add(current);
-            fbDecl = ast?.functionBlocks.find(
-              (f) => f.name.toUpperCase() === current,
-            );
+            fbDecl = blockNamed(ast, current);
             fbSym = this.symbolTables.lookupFunctionBlock(current);
             if (
               fbDecl !== undefined &&
@@ -11928,9 +11927,7 @@ export class SemanticAnalyzer {
       depth: number,
     ): TestTypeShape => {
       if (depth > 32) return { name, refs };
-      const def = sourceAst?.types.find(
-        (td) => td.name.toUpperCase() === name.toUpperCase(),
-      )?.definition;
+      const def = typeNamed(sourceAst, name.toUpperCase())?.definition;
       if (def?.kind === "ArrayDefinition") {
         const element = shapeFromTypeRef(def.elementType, depth + 1);
         return element === undefined ? { name, refs } : { name, refs, element };
@@ -12050,8 +12047,9 @@ export class SemanticAnalyzer {
             applyShape(shapeFromName(member.type, 0, 0));
             continue;
           }
-          const struct = sourceAst?.types.find(
-            (t) => t.name.toUpperCase() === typeName.toUpperCase(),
+          const struct = typeNamed(
+            sourceAst,
+            typeName.toUpperCase(),
           )?.definition;
           if (struct?.kind === "StructDefinition") {
             const field = struct.fields.find((decl) =>
@@ -12840,7 +12838,7 @@ export function rewriteAmbiguousRefCalls(
     const owner =
       ownerName === undefined
         ? undefined
-        : (ast.functionBlocks.find((f) => f.name.toUpperCase() === ownerName) ??
+        : (blockNamed(ast, ownerName) ??
           ast.programs.find((p) => p.name.toUpperCase() === ownerName));
     rewriteRefExpressions(action.body, predicateFor(owner));
   }
