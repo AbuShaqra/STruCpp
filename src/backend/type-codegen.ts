@@ -813,12 +813,24 @@ export class TypeCodeGenerator {
           // STRUCT element fell through to expressionToCpp's `0` fallback and
           // the `isArrayType` guard below turned it into `{}` — the declared
           // values were dropped with no diagnostic.
-          const initVal = generateInitializerValue(
+          const lowered = generateInitializerValue(
             field.initialValue,
             cppType,
             field.type.name,
             this.structInitEmitter,
           );
+          // An address converts from an integer only when written out
+          let value = field.initialValue;
+          while (
+            value.integerAddress !== true &&
+            value.kind === "ParenthesizedExpression"
+          ) {
+            value = value.expression;
+          }
+          const initVal =
+            value.integerAddress === true
+              ? `strucpp::selected_address(${lowered})`
+              : lowered;
           // Array types can't be initialized with = 0; use {} instead
           const isArrayType = /^Array[123]D</.test(cppType);
           if (isArrayType && initVal === "0") {

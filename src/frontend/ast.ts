@@ -52,6 +52,9 @@ export interface TypedNode extends ASTNode {
    * address to the input's pointer type.
    */
   selectedAddress?: true;
+
+  /** An integer stored in a POINTER TO (feature integer_into_pointer). */
+  integerAddress?: true;
   /**
    * Set by the type checker on an enumeration value stored in its base
    * elementary type (`u := E.A`): the base type name, cast to in C++.

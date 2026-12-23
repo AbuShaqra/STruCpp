@@ -8849,11 +8849,16 @@ export class TypeChecker {
           return undefined;
         }
         const symbol = scope.lookup(e.name);
-        const value =
+        const declaration =
           symbol?.kind === "constant" || symbol?.kind === "variable"
-            ? symbol.declaration?.initialValue
+            ? symbol.declaration
             : undefined;
-        if (symbol?.kind !== "constant" || value === undefined) {
+        const value = declaration?.initialValue;
+        // An archive's CONSTANT is a variable symbol with its recorded value
+        if (
+          value === undefined ||
+          (symbol?.kind !== "constant" && declaration?.libraryConstant !== true)
+        ) {
           return undefined;
         }
         return this.foldIntegerConstant(value, scope, depth + 1);
@@ -17336,8 +17341,9 @@ export class TypeChecker {
               this.resolveExprType(decl.initialValue, scope);
             }
             if (
-              this.isAddressDifference(decl.initialValue) ||
-              this.storedIntegerBase(decl.initialValue, scope) !== undefined
+              !this.integerMayPoint(decl.initialValue, scope) &&
+              (this.isAddressDifference(decl.initialValue) ||
+                this.storedIntegerBase(decl.initialValue, scope) !== undefined)
             ) {
               this.addError(
                 `An integer cannot initialise the POINTER TO '${(decl.names[0] ?? "").toUpperCase()}'; use 0 or ADR(...), or assign it in the body`,
@@ -22131,10 +22137,11 @@ export class TypeChecker {
         : (this.storedIntegerBase(expr, scope) ?? shapeBase);
       if (!difference && integer === undefined) return "none";
       if (
-        integer !== undefined &&
-        (addressFit(integer, []) === "wide" ||
-          XWORD_NAMES.includes(integer) ||
-          integer === "PVOID")
+        this.integerMayPoint(expr, scope) ||
+        (integer !== undefined &&
+          (addressFit(integer, []) === "wide" ||
+            XWORD_NAMES.includes(integer) ||
+            integer === "PVOID"))
       ) {
         return "ok";
       }
@@ -28444,6 +28451,10 @@ export class TypeChecker {
       ) {
         return;
       }
+      if (level !== "ref_to" && this.integerMayPoint(arg.value, scope)) {
+        arg.value.selectedAddress = true;
+        return;
+      }
       this.addError(
         level === "ref_to"
           ? `An integer cannot be passed to the REF_TO input '${input.name}'; pass REF(...) or 0`
@@ -28504,7 +28515,13 @@ export class TypeChecker {
         return;
       }
     }
-    const others = selected.others.filter((o) => !isUntypedZero(o));
+    const others = selected.others.filter(
+      (o) =>
+        !isUntypedZero(o) &&
+        (level === "ref_to" || !this.integerMayPoint(o, scope)),
+    );
+    // The selection is converted as a whole
+    for (const o of selected.others) delete o.integerAddress;
     if (others.length > 0) {
       if (
         others.some(
@@ -28878,6 +28895,7 @@ export class TypeChecker {
       ? undefined
       : this.storedIntegerBase(value, scope);
     if (!difference && integer === undefined) return false;
+    if (this.integerMayPoint(value, scope)) return true;
     const span = value.sourceSpan;
     // A 64-bit integer may hold an address: no narrowing to the target type.
     if (
@@ -28891,6 +28909,47 @@ export class TypeChecker {
       : "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0";
     this.addError(message, span.startLine, span.startCol, span.file);
     return true;
+  }
+
+  /** Whether feature `integer_into_pointer` takes a variable of integer type `base` as an address. */
+  private pointsAsInteger(base: string): boolean {
+    return (
+      hasFeature(this.features, FEATURES.integer_into_pointer) &&
+      INTEGER_STORAGE[base] !== undefined &&
+      elementarySize(base)?.bytes !== 4n
+    );
+  }
+
+  /**
+   * Feature `integer_into_pointer`: an integer stored in a POINTER TO, warned
+   * once unless it is 64 bits wide. TwinCAT refuses 32-bit variables and
+   * address differences, and takes constants of any width.
+   */
+  private integerMayPoint(value: Expression, scope: Scope): boolean {
+    if (!hasFeature(this.features, FEATURES.integer_into_pointer)) return false;
+    if (this.isAddressDifference(value)) return false;
+    if (value.resolvedType === undefined) this.resolveExprType(value, scope);
+    const base = this.storedIntegerBase(value, scope);
+    if (base === undefined) return false;
+    const constant = this.foldIntegerConstant(value, scope, 0) !== undefined;
+    if (!constant && !this.pointsAsInteger(base)) return false;
+    value.integerAddress = true;
+    if (constant || elementarySize(base)?.bytes !== 8n) {
+      this.warnIntegerAsAddress(constant ? undefined : base, value.sourceSpan);
+    }
+    return true;
+  }
+
+  private warnIntegerAsAddress(
+    base: string | undefined,
+    span: SourceSpan,
+  ): void {
+    this.addWarning(
+      `${base === undefined ? "An integer constant" : `An integer (${base})`} is stored as an address in a POINTER TO; take ADR(...) of a variable, or 0`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
   }
 
   /**
@@ -28922,6 +28981,10 @@ export class TypeChecker {
       XWORD_NAMES.includes(base) ||
       base === "PVOID"
     ) {
+      return "wide";
+    }
+    if (this.pointsAsInteger(base)) {
+      this.warnIntegerAsAddress(base, target.sourceSpan);
       return "wide";
     }
     this.addError(
@@ -29376,19 +29439,28 @@ export class TypeChecker {
   private isPointerAlias(type: AccessType): boolean {
     if ((type.referenceKind ?? "none") !== "none") return false;
     if (type.arrayDimensions !== undefined) return false;
-    const upper = type.name.toUpperCase();
-    // This unit's TYPE, else a library's (archives with `pointerTarget`).
-    const def =
-      typeNamed(this.ast, upper)?.definition ??
-      (this.symbolTables.globalScope.definedByLibrary(upper)
-        ? this.symbolTables.lookupType(upper)?.declaration?.definition
-        : undefined);
-    return (
-      def?.kind === "TypeReference" &&
-      def.arrayDimensions === undefined &&
-      def.referenceKind === "pointer_to" &&
-      (def.referenceChain?.length ?? 1) === 1
-    );
+    let upper = type.name.toUpperCase();
+    for (let depth = 0; depth < 32; depth++) {
+      // This unit's TYPE, else a library's (archives with `pointerTarget`).
+      const def =
+        typeNamed(this.ast, upper)?.definition ??
+        (this.symbolTables.globalScope.definedByLibrary(upper)
+          ? this.symbolTables.lookupType(upper)?.declaration?.definition
+          : undefined);
+      if (def?.kind !== "TypeReference" || def.arrayDimensions !== undefined) {
+        return false;
+      }
+      if ((def.referenceKind ?? "none") !== "none") {
+        return (
+          def.referenceKind === "pointer_to" &&
+          (def.referenceChain?.length ?? 1) === 1
+        );
+      }
+      const next = def.name.toUpperCase();
+      if (next === upper) return false;
+      upper = next;
+    }
+    return false;
   }
 
   /** `shape` with every TYPE alias of this unit naming reference levels expanded into its chain. */

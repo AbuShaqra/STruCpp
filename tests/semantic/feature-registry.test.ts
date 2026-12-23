@@ -68,6 +68,7 @@ const EXPECTED_FEATURE_IDS = [
   "repeated_semicolons",
   "case_else_anywhere",
   "repeated_named_args",
+  "integer_into_pointer",
   "enum_conversions",
   "memory_builtins",
   "library_inout_arguments",
