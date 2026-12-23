@@ -700,13 +700,13 @@ END_PROGRAM`,
           x := DIV(counter.CV, 10);
         END_PROGRAM
       `);
-      // counter.CV is INT — literal must cast to IEC_INT, NOT
+      // counter.CV is INT: built as `counter.CV / 10`, never cast to
       // IEC_CTU (which doesn't exist as an alias).
-      expect(result.cppCode).toContain("static_cast<IEC_INT>(10)");
+      expect(result.cppCode).toContain("(COUNTER.CV / 10)");
       expect(result.cppCode).not.toContain("IEC_CTU>");
     });
 
-    it("casts bare INT literal even when paired with an INT variable (template deduction)", () => {
+    it("builds MUL of an INT variable and a bare literal as their product", () => {
       const result = compileAndCheck(`
         PROGRAM Main
           VAR
@@ -716,9 +716,8 @@ END_PROGRAM`,
           r := MUL(a, 10);
         END_PROGRAM
       `);
-      // Without the cast, MUL<T>(T, T) sees IECVar<int> vs int and
-      // fails to deduce.
-      expect(result.cppCode).toContain("static_cast<IEC_INT>(10)");
+      expect(result.cppCode).not.toContain("MUL(");
+      expect(result.cppCode).toMatch(/iec_mul<DINT_t>\(\{A, 10\}\)/);
     });
 
     it("casts bare REAL literal paired with a REAL variable", () => {

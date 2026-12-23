@@ -75,7 +75,7 @@ describe("SEL and MUX nested in a generic call", () => {
     );
     expect(r.errors).toEqual([]);
     expect(r.cppCode).not.toContain("IEC_ANY");
-    expect(r.cppCode).toContain("static_cast<IEC_INT>(2)");
+    expect(r.cppCode).toContain("% 2");
   });
   it("leaves SEL of constants only to its use (no --strict refusal)", () => {
     expect(

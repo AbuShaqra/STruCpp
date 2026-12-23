@@ -1087,7 +1087,7 @@ export interface FunctionCallExpression extends TypedNode {
   queryInstance?: true;
   /** Set by the type checker: an ANY_REAL function (SQRT, LN, SIN, ...) given an integer, which is passed as an LREAL. */
   integerAsLreal?: true;
-  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, built as this comparison. */
+  /** Set by the type checker: EQ, NE, GT, GE, LT or LE of a pointer or address operand, or ADD, SUB, MUL, DIV or MOD of different types, built as this operator. */
   comparisonOperator?: BinaryExpression;
   /** Set by the type checker: date and time arithmetic of IEC 61131-3 Table 35 (MUL/DIV of a duration by a number, ADD/SUB and their typed names), built as this operator. */
   durationOperator?: "*" | "/" | "+" | "-";
@@ -1169,6 +1169,10 @@ export interface CallResultAccessExpression extends TypedNode {
   namedBitIndex?: true;
   /** Set by the type checker on a `REF=` target: the REFERENCE TO property it sets. */
   reboundProperty?: string;
+  /** The block or INTERFACE `reboundProperty` belongs to. */
+  reboundPropertyOwner?: string;
+  /** The PROPERTY is reached through a REFERENCE TO member or PROPERTY of the result. */
+  reboundThroughReference?: true;
 }
 
 /**

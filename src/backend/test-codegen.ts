@@ -508,7 +508,7 @@ export class TestCodeGenerator extends CodeGenerator {
 
   /** Generate C++ statement(s) and append to output buffer. */
   emitStatement(stmt: Statement, indent: string): void {
-    this.generateStatement(stmt, indent);
+    this.generateStatements([stmt], indent);
   }
 
   /** Emit a nested ASSERT_* through `emitter` (undefined: drop it, as in a POU). */

@@ -70,6 +70,11 @@ export interface StructInitEmitter {
     fieldName: string,
     ownerTypeName: string | undefined,
   ): ArrayInitTypeInfo | undefined;
+  /** Whether that PROPERTY is a REFERENCE TO, whose SET takes a reference. */
+  propertyIsReference?(
+    fieldName: string,
+    ownerTypeName: string | undefined,
+  ): boolean;
   /** ST type name of `fieldName` on `ownerTypeName`, when resolvable. */
   fieldTypeName(
     fieldName: string,
@@ -366,9 +371,20 @@ function structInPlace(
     if (property !== undefined) {
       const setter = `set_${property}`;
       const type = emitter.propertyType?.(element.name, stTypeName);
+      const parameter = `typename strucpp::setter_parameter<decltype(&std::remove_reference_t<decltype(${target})>::${setter})>::type`;
+      if (
+        element.value.kind === "VariableExpression" &&
+        emitter.propertyIsReference?.(element.name, stTypeName) === true
+      ) {
+        const bound =
+          emitter.emitBindTarget?.(element.value) ??
+          emitter.emitValue(element.value);
+        const tmp = `__pi${depth}`;
+        return `{ ${parameter} ${tmp}; ${tmp}.bind(${bound}); ${target}.${setter}(${tmp}); }`;
+      }
       const value = generateInitializerValue(
         element.value,
-        `typename strucpp::setter_parameter<decltype(&std::remove_reference_t<decltype(${target})>::${setter})>::type`,
+        parameter,
         type?.name,
         emitter,
         depth + 1,

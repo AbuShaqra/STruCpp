@@ -256,7 +256,10 @@ class PropertyCalls {
     stmt: FunctionCallStatement,
     fb: FunctionBlockDeclaration | undefined,
     locals: readonly VarBlock[],
-  ): { source: VariableExpression; type: string } | undefined {
+  ):
+    | { source: VariableExpression; type: string }
+    | { refusal: string }
+    | undefined {
     const { call } = stmt;
     let steps: AccessStep[];
     if (call.kind === "MethodCallExpression") {
@@ -314,14 +317,16 @@ class PropertyCalls {
       }
     }
     at = this.through(at);
+    // Whether a PROPERTY giving an address is behind the block called
+    let behind = false;
     for (const step of walked) {
       if (at === undefined) return undefined;
+      behind ||= at.isProperty === true && at.refs.length > 0;
       // A REFERENCE TO is what it refers to
       const refs: readonly string[] =
         at.refs[0] === "reference_to" ? at.refs.slice(1) : at.refs;
       if (step.kind === "dereference") {
         // `THIS^`: the block itself
-        if (at.isProperty === true) return undefined;
         if (at.isSelf === true) at = { name: at.name, refs: [] };
         else if (refs.length === 0) return undefined;
         else {
@@ -331,7 +336,7 @@ class PropertyCalls {
             ...(at.element !== undefined ? { element: at.element } : {}),
           };
         }
-      } else if (at.isProperty === true || refs.length > 0) {
+      } else if (refs.length > 0) {
         return undefined;
       } else if (step.kind === "subscript") {
         at = at.element;
@@ -341,10 +346,18 @@ class PropertyCalls {
       }
       at = this.through(at);
     }
+    // `f.Sr.c(...)`: a block in what the PROPERTY `Sr` refers to
+    const held = behind && at?.isProperty !== true && at?.refs.length === 0;
     if (
-      at?.isProperty !== true ||
-      at.refs.length !== 1 ||
-      at.refs[0] !== "reference_to" ||
+      at === undefined ||
+      at.isSelf === true ||
+      !(
+        held ||
+        (at.isProperty === true &&
+          (at.refs.length === 0
+            ? behind
+            : at.refs.length === 1 && at.refs[0] === "reference_to"))
+      ) ||
       at.element !== undefined ||
       (blockNamed(this.unit, at.name.toUpperCase()) === undefined &&
         this.libraryBlock(at.name.toUpperCase()) === undefined)
@@ -352,6 +365,12 @@ class PropertyCalls {
       return undefined;
     }
     const plain = rest.filter((s) => s.kind === "field");
+    if (at.isProperty === true && at.refs.length === 0) {
+      const path = [root.name, ...plain.map((s) => s.name)].join(".");
+      return {
+        refusal: `'${path}' is a PROPERTY of type ${at.name}, a copy of the block: only a PROPERTY of type REFERENCE TO ${at.name} can be called`,
+      };
+    }
     return {
       type: at.name,
       source: {
@@ -384,7 +403,7 @@ class PropertyCalls {
   }
 }
 
-/** Lowers every call of a function block through a PROPERTY of `unit`. Refuses nothing. */
+/** Lowers every call of a function block through a PROPERTY of `unit`; refuses one of a copy behind another PROPERTY. */
 export function lowerPropertyCalls(
   unit: CompilationUnit,
   libraries: readonly LibraryManifest[],
@@ -392,6 +411,7 @@ export function lowerPropertyCalls(
 ): CompileError[] {
   const calls = new PropertyCalls(unit, libraries, libraryBlock);
   if (!calls.present()) return [];
+  const errors: CompileError[] = [];
   let count = 0;
   const lower = (
     body: readonly Statement[] | undefined,
@@ -406,6 +426,16 @@ export function lowerPropertyCalls(
       const target = calls.target(stmt, fb, locals);
       if (target === undefined) return undefined;
       const span = stmt.sourceSpan;
+      if ("refusal" in target) {
+        errors.push({
+          message: target.refusal,
+          line: span.startLine,
+          column: span.startCol,
+          file: span.file,
+          severity: "error",
+        });
+        return undefined;
+      }
       const name = `__CALLED_${owner.toUpperCase()}_${count++}`;
       blocks().push({
         kind: "VarBlock",
@@ -509,5 +539,5 @@ export function lowerPropertyCalls(
       );
     }
   }
-  return [];
+  return errors;
 }

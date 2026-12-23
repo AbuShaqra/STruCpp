@@ -116,7 +116,8 @@ END_PROGRAM
 `);
     expect(cpp).toContain("ADD(UD, static_cast<IEC_UDINT>(-1))");
     expect(cpp).toContain("XOR(W, static_cast<IEC_WORD>(-1))");
-    expect(cpp).toContain("SUB(I, static_cast<IEC_INT>(40000))");
+    // Of 8 and 16 bits: built as `i - 40000`
+    expect(cpp).not.toContain("SUB(");
     expect(cpp).toContain(
       "MAX(W, static_cast<IEC_WORD>(70000), static_cast<IEC_WORD>(5))",
     );
