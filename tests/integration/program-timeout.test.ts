@@ -3,7 +3,8 @@
 /**
  * A compiled test program runs under a hard timeout: a program that loops is
  * killed at the deadline (not left running after its test), and a runner that
- * is itself killed cannot orphan it (coreutils `timeout` outlives the runner).
+ * is itself killed cannot orphan it (coreutils `timeout` outlives the runner;
+ * not on Windows, where the program is started without it).
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import * as fs from "fs";
@@ -20,7 +21,8 @@ describe.skipIf(!hasGpp)("A compiled test program's timeout", () => {
   beforeAll(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-timeout-"));
     const src = path.join(dir, "loop.cpp");
-    bin = path.join(dir, "loop");
+    const extension = process.platform === "win32" ? ".exe" : "";
+    bin = path.join(dir, `loop${process.pid}${extension}`);
     fs.writeFileSync(src, LOOP);
     const compile = spawnSync("g++", [`-std=${CXX_STD}`, src, "-o", bin], {
       encoding: "utf-8",
@@ -37,8 +39,16 @@ describe.skipIf(!hasGpp)("A compiled test program's timeout", () => {
     // The timeout is not the program's lifetime: it was killed at the deadline
     expect(Date.now() - started).toBeLessThan(5000);
     // Nothing of it is left running
-    const left = spawnSync("pgrep", ["-f", bin], { encoding: "utf-8" });
-    expect(left.stdout.trim()).toBe("");
+    const name = path.basename(bin);
+    const left =
+      process.platform === "win32"
+        ? spawnSync("tasklist", ["/FI", `IMAGENAME eq ${name}`, "/NH"], {
+            encoding: "utf-8",
+          })
+        : spawnSync("pgrep", ["-f", bin], { encoding: "utf-8" });
+    expect(left.error).toBeUndefined();
+    expect(left.stdout).not.toContain(name);
+    if (process.platform !== "win32") expect(left.stdout.trim()).toBe("");
   });
 
   it("reports a timeout through runProgramRaw", () => {

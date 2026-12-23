@@ -927,7 +927,7 @@ This file is the summary; that file is the detail.
     timeout.** `compileAndRunStandalone` ran each binary through `execSync`, whose timeout kills only the shell: three
     item-124 test programs kept looping after their tests ended (15–18 h, stopped by hand). `tests/integration/test-helpers.ts`
     has `runProgram`/`runProgramRaw`/`runProgramMerged` (`spawnSync`, SIGKILL at the deadline, wrapped in coreutils
-    `timeout -k 1` so the program dies even if the runner is killed); every test that runs a compiled binary uses one
+    `timeout -k 1` so the program dies even if the runner is killed; on Windows without it, by the user's decision of 2026-12-24: 6 instead of 33 ms a run, but a runner killed while a program loops leaves that program running); every test that runs a compiled binary uses one
     (37 files), `runE2ETestPipeline` keeps a signal-killed program's exit code 1 (a deadline kill throws), and
     `tests/integration/program-timeout.test.ts` checks an endless loop is killed and leaves no process. Left: the default
     deadlines (5 s standalone, 10 s pipeline) are unchanged, so a very slow target still trips them.
