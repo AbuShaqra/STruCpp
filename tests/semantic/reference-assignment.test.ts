@@ -192,7 +192,7 @@ describe("pointer and reference initializers", () => {
     ],
     [
       "p : POINTER TO INT := dw;",
-      "POINTER TO initializers are not supported; assign 'p' in the body instead",
+      "An integer is not an address; a POINTER TO takes ADR(...), another pointer or 0",
     ],
   ])("rejects %s", (decl, message) => {
     expect(errors(decl)).toEqual([message]);

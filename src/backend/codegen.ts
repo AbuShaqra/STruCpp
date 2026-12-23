@@ -6815,7 +6815,29 @@ export class CodeGenerator {
               : d.initialValue,
         })),
       );
-    return new Map(valuesStoredLate(members).map((n) => [n, undefined]));
+    const isEnumerator = this.enumeratorAmong(
+      blocks.flatMap((b) => b.declarations),
+    );
+    return new Map(
+      valuesStoredLate(members, isEnumerator).map((n) => [n, undefined]),
+    );
+  }
+
+  /** Whether a name in an initial value of `declarations` is an enumeration value, not the variable of that name. */
+  private enumeratorAmong(
+    declarations: readonly VarDeclaration[],
+  ): (v: VariableExpression) => boolean {
+    const types = new Map(
+      declarations.flatMap((d) =>
+        d.names.map((n) => [n.toUpperCase(), d.type] as const),
+      ),
+    );
+    return (v) =>
+      v.enumType !== undefined ||
+      this.enumInitialNames.has(v) ||
+      (v.fieldAccess.length === 0 &&
+        (v.accessChain?.length ?? 0) === 0 &&
+        this.namesValueOfOwnEnum(types.get(v.name.toUpperCase()), v.name));
   }
 
   /** The stores of {@link lateInitialValues}, in a constructor's body. */
@@ -9361,6 +9383,18 @@ export class CodeGenerator {
         d.names.map((n) => [n.toUpperCase(), d] as const),
       ),
     );
+    const isEnumerator = this.enumeratorAmong(declared);
+    const namedIn = (decl: VarDeclaration): VarDeclaration[] => {
+      const named: VarDeclaration[] = [];
+      if (decl.initialValue === undefined) return named;
+      walkAST(decl.initialValue, (n) => {
+        if (n.kind !== "VariableExpression") return;
+        const v = n as VariableExpression;
+        const of = owner.get(v.name.toUpperCase());
+        if (of !== undefined && !isEnumerator(v)) named.push(of);
+      });
+      return named;
+    };
     // One of a cycle is declared with its default value first, stored after
     const cyclic = new Set<VarDeclaration>();
     const open = new Set<VarDeclaration>();
@@ -9370,13 +9404,7 @@ export class CodeGenerator {
       if (visited.has(decl)) return;
       visited.add(decl);
       open.add(decl);
-      if (decl.initialValue !== undefined) {
-        walkAST(decl.initialValue, (n) => {
-          if (n.kind !== "VariableExpression") return;
-          const named = owner.get((n as VariableExpression).name.toUpperCase());
-          if (named !== undefined) visit(named);
-        });
-      }
+      namedIn(decl).forEach(visit);
       open.delete(decl);
     };
     declared.forEach(visit);
@@ -9390,13 +9418,7 @@ export class CodeGenerator {
     const declare = (decl: VarDeclaration): void => {
       if (done.has(decl)) return;
       done.add(decl);
-      if (decl.initialValue !== undefined) {
-        walkAST(decl.initialValue, (n) => {
-          if (n.kind !== "VariableExpression") return;
-          const named = owner.get((n as VariableExpression).name.toUpperCase());
-          if (named !== undefined) declare(named);
-        });
-      }
+      namedIn(decl).forEach(declare);
       if (cyclic.has(decl)) {
         const cppType = outputs.has(decl)
           ? this.inOutParamType(decl.type)
@@ -14904,12 +14926,25 @@ export class CodeGenerator {
 
   /** The variable `upper` of the scope is of an enumeration (or alias) that has a value `upper`. */
   private isVariableOfItsEnum(upper: string): boolean {
-    const type = this.currentScopeVarTypeRefs.get(upper);
+    return this.namesValueOfOwnEnum(
+      this.currentScopeVarTypeRefs.get(upper),
+      upper,
+    );
+  }
+
+  /** A variable `name` of `type`, an enumeration with a value `name`. */
+  private namesValueOfOwnEnum(
+    type: TypeReference | undefined,
+    name: string,
+  ): boolean {
     return (
       type !== undefined &&
       (type.referenceKind ?? "none") === "none" &&
       type.arrayDimensions === undefined &&
-      (this.enumTypeMembers.get(type.name.toUpperCase())?.has(upper) ?? false)
+      (this.enumTypeMembers
+        .get(type.name.toUpperCase())
+        ?.has(name.toUpperCase()) ??
+        false)
     );
   }
 

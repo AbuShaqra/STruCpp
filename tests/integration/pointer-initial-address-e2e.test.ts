@@ -160,13 +160,13 @@ END_FUNCTION`),
   it("still refuses a REF_TO initial value and a non-address pointer value", () => {
     const decl = (d: string): string[] =>
       errorsFor(
-        `PROGRAM Main\nVAR x : INT; q : POINTER TO INT; ${d} END_VAR\nEND_PROGRAM`,
+        `PROGRAM Main\nVAR x : INT; q : REAL; ${d} END_VAR\nEND_PROGRAM`,
       );
     expect(decl("r : REF_TO INT := REF(x);")).toEqual([
       "REF_TO initializers are not supported; assign 'r' in the body instead",
     ]);
     expect(decl("p : POINTER TO INT := q;")).toEqual([
-      "POINTER TO initializers are not supported; assign 'p' in the body instead",
+      "A REAL is not an address; a POINTER TO takes ADR(...), another pointer or 0",
     ]);
   });
 

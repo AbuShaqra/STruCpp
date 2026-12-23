@@ -254,13 +254,19 @@ This file is the summary; that file is the detail.
   stores into members of its own value. `METHOD OVERRIDE` in a block extending a library's block is checked against the library's METHOD.
   Tests: `enum-loops-and-guarded-copies`, `typed-type-defaults`, `struct-default-arithmetic`, `own-value-members`,
   `result-members-named-as-types`, `arrays-named-as-element-type`, `own-enumeration-result-loop`, `override-library-method` (`-e2e.test.ts`).
-- **Left by the third review, open:** (F83) a POINTER TO variable's initial value other than ADR(x), such as another pointer, `ADR(x) + 2` or a
-  FUNCTION call, is refused and accepted by TwinCAT; (F84) a member behind a returned REFERENCE TO passed to a library's in/out
-  (`LA.FIO(f.GRR().i)`) loses the store, and is refused when the callee is not a library's (`libraryInOutNeedsTemp`); (F85) `p := REF(A1)` and
-  `p := ADR((A1))` of an enumeration value fail g++; (F86) a TYPE named CHAR takes no initial value ("Cannot assign CHAR to CHAR"); (F87)
-  CASE labels giving one number twice through enumeration values are not reported; (F88) a STRUCT field's default `LA.KS.b[0]`, an ARRAY bound
-  `LA.E.V0` of a library's enumeration and a difference of returned pointers (`(F(p) + 4) - F(p)`) are refused; (F89) an alias in one library
-  of an enumeration in another is not seen as that enumeration; (F90) a METHOD reading a PROPERTY named as an enumeration value or type.
+- **Left by the third review, open:** (F85) `p := REF(A1)` and `p := ADR((A1))` of an enumeration value fail g++; (F86) a TYPE named
+  CHAR takes no initial value ("Cannot assign CHAR to CHAR"); (F88) a STRUCT field's default `LA.KS.b[0]`, an ARRAY bound `LA.E.V0` of a
+  library's enumeration and a difference of returned pointers (`(F(p) + 4) - F(p)`) are refused; (F89) an alias in one library of an
+  enumeration in another is not seen as that enumeration; (F90) a METHOD reading a PROPERTY named as an enumeration value or type; (F91)
+  a call returning REFERENCE TO used as a variable itself: `FIO(f.GI())` is refused from the sources and fails g++ with a library, and
+  `f.GI() := 9` is a syntax error; XAE 4026.22 accepts both, and a returned STRUCT's member as VAR_IN_OUT. F87 (duplicate CASE labels
+  through enumeration values not reported) is closed: XAE reports no duplicate CASE label at all.
+- **Initial values of pointers (F83, F84, branch `fix/findings-pointer-values`, merged):** a POINTER TO's initial value is checked as
+  `p := value` is (`checkPointerInitialValue`, `type-checker.ts`): another pointer, `ADR(x) + 2`, a call, a PVOID, also array elements and
+  globals; a named constant's stays refused. `l : LWORD := p` works too. A member behind a returned REFERENCE TO is bound to an in/out as a
+  variable (`reachesResultTarget`). An initial value naming an enumeration value took a variable of that name declared later, since
+  `fix/findings-initial-values` (`enumeratorAmong`, `codegen.ts`). An output the callee never writes gives the caller its default, 0, not
+  the caller's old value: `s16-missing-checks-e2e` expected the old value.
 - **Returned pointers (F76, F77, branch `fix/findings-returned-pointers`, merged):** pointer and reference members behind a returned
   pointer (`f.GS()^.p := ADR(i)`, `f.GS()^.ps^.k`, `f.GS()^.pa^[1]`) are typed and stored as on a pointer variable (`inferCallResultAccessType`,
   `storeType` on the node); a METHOD returning POINTER TO a subrange no longer range-checks the address, and a store through it is checked.

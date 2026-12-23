@@ -821,7 +821,7 @@ inline typename first_pointer<std::decay_t<Args>...>::type mux_address(
     using P = typename first_pointer<std::decay_t<Args>...>::type;
     const P values[] = {static_cast<P>(inputs)...};
     const auto i = iec_unwrap(k);
-    const auto last = static_cast<decltype(i)>(sizeof...(Args) - 1);
+    const auto last = static_cast<std::remove_const_t<decltype(i)>>(sizeof...(Args) - 1);
     return values[i < 0 || i > last ? last : i];
 }
 

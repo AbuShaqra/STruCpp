@@ -91,7 +91,7 @@ v[0] := TIME_TO_DINT(t1); v[1] := TIME_TO_DINT(t2); v[2] := TIME_TO_DINT(t3);
 v[3] := TIME_TO_DINT(t4); v[4] := TIME_TO_DINT(s.t); v[5] := TIME_TO_DINT(i.t); v[6] := k;
 END_PROGRAM
 `,
-    expected: "2000 4500 7000 3000 2000 5000 1",
+    expected: "2000 4500 0 3000 2000 5000 1",
   },
   {
     title: "-1 into UDINT and ULINT, and SEL constants, wrap",

@@ -18088,6 +18088,10 @@ export class TypeChecker {
           ) {
             continue;
           }
+          if (outerKind === "pointer_to" && !block.isConstant) {
+            this.checkPointerInitialValue(decl, decl.initialValue, scope);
+            continue;
+          }
           const kindText = outerKind === "ref_to" ? "REF_TO" : "POINTER TO";
           this.addError(
             `${kindText} initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
@@ -18133,6 +18137,7 @@ export class TypeChecker {
           ) {
             continue;
           }
+          this.markPointerIntoInteger(decl, scope);
         }
         // `p : POINTER TO T := ADR(x);` takes an address of any target type.
         if (outerKind === "pointer_to" && isAddressOf(decl.initialValue)) {
@@ -18496,6 +18501,7 @@ export class TypeChecker {
           }
           continue;
         }
+        this.markPointerIntoInteger(decl, scope);
         const shape = this.aliasExpandedShape(
           referenceShapeOf(decl.type) ?? { chain: [], base: decl.type.name },
         );
@@ -18540,7 +18546,9 @@ export class TypeChecker {
           shape.chain[0] === "pointer_to" &&
           decl.initialValue !== undefined &&
           !isNullInitializer(decl.initialValue) &&
-          !this.startsAtInteger(decl.initialValue, scope)
+          !this.startsAtInteger(decl.initialValue, scope) &&
+          (this.pointsAsConstant(decl.initialValue, scope) ||
+            !this.integerMayPoint(decl.initialValue, scope))
         ) {
           const value = unparenthesized(decl.initialValue);
           let bad = value.kind === "RefExpression";
@@ -18559,7 +18567,10 @@ export class TypeChecker {
                 ? []
                 : this.referenceLevelsOfType(valueType);
             bad =
-              levels.length === 0 ||
+              (levels.length === 0 &&
+                !XWORD_NAMES.includes(
+                  this.aliasBase(valueType?.name ?? "").toUpperCase(),
+                )) ||
               levels[0] === "ref_to" ||
               levels[0] === "reference_to";
           } else if (
@@ -18622,6 +18633,7 @@ export class TypeChecker {
             }
             bad = kind !== "pointer_to";
           }
+          this.markXwordAddress(decl.initialValue);
           if (bad) {
             this.addError(
               `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
@@ -23119,6 +23131,8 @@ export class TypeChecker {
       );
     }
     if (inner.kind === "UnaryExpression" || inner.kind === "BinaryExpression") {
+      // `ADR(x) + 2`, `p - 2`: an address
+      if (this.isAddressArgument(inner, scope)) return false;
       const integer = integerElement(undefined, inner);
       if (integer === "ok") return false;
       if (integer === "refuse") return true;
@@ -25159,13 +25173,25 @@ export class TypeChecker {
     this.validateAssignment(targetType, valueType, target, value);
   }
 
+  /** `f.GetP()^.a`, or `f.GetR().a` of a REFERENCE TO result: a variable, not a temporary. */
+  private reachesResultTarget(
+    value: CallResultAccessExpression,
+    scope: Scope,
+  ): boolean {
+    return (
+      value.accessChain.some((s) => s.kind === "dereference") ||
+      this.callResultReferenceShape(value.call, scope)?.chain[0] ===
+        "reference_to"
+    );
+  }
+
   /** Whether a library in-out argument must be passed through a temporary copy. */
   private libraryInOutNeedsTemp(value: Expression, scope: Scope): boolean {
     // `f.GetP()^`: the variable pointed to (bindResultTarget)
     if (
       value.kind === "CallResultAccessExpression" &&
       hasFeature(this.features, FEATURES.call_result_access) &&
-      value.accessChain.some((s) => s.kind === "dereference") &&
+      this.reachesResultTarget(value, scope) &&
       this.callResultAccessType(value, value.accessChain, scope) !== undefined
     ) {
       return false;
@@ -27985,7 +28011,7 @@ export class TypeChecker {
     const chain = value.accessChain;
     if (
       !hasFeature(this.features, FEATURES.call_result_access) ||
-      !chain.some((s) => s.kind === "dereference")
+      !this.reachesResultTarget(value, scope)
     ) {
       return false;
     }
@@ -30320,6 +30346,81 @@ export class TypeChecker {
       this.warnIntegerAsAddress(constant ? undefined : base, value.sourceSpan);
     }
     return true;
+  }
+
+  /** `p : POINTER TO INT := q`: checked as the assignment `p := q` is. */
+  private checkPointerInitialValue(
+    decl: VarDeclaration,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    if (value.resolvedType === undefined) this.resolveExprType(value, scope);
+    // A constant expression is a start address only when it is a literal
+    if (this.pointsAsConstant(value, scope)) {
+      this.addError(
+        `POINTER TO initializers are not supported; assign '${decl.names[0] ?? ""}' in the body instead`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return;
+    }
+    this.checkStatementKind(
+      {
+        kind: "AssignmentStatement",
+        sourceSpan: decl.sourceSpan,
+        target: {
+          kind: "VariableExpression",
+          sourceSpan: decl.sourceSpan,
+          name: decl.names[0] ?? "",
+          subscripts: [],
+          fieldAccess: [],
+          isDereference: false,
+        },
+        value,
+      },
+      scope,
+    );
+    this.markXwordAddress(value);
+  }
+
+  /** `l : LWORD := p`: a declaration converts a pointer only when written out. */
+  private markPointerIntoInteger(decl: VarDeclaration, scope: Scope): void {
+    const value = decl.initialValue;
+    if (
+      value === undefined ||
+      (decl.type.referenceKind ?? "none") !== "none" ||
+      decl.type.arrayDimensions !== undefined
+    ) {
+      return;
+    }
+    const integer = this.aliasBase(decl.type.name).toUpperCase();
+    if (
+      this.addressFitOf(decl.type.name) !== "wide" &&
+      !XWORD_NAMES.includes(integer)
+    ) {
+      return;
+    }
+    if (value.resolvedType === undefined) this.resolveExprType(value, scope);
+    if (!this.holdsXword(value) && this.isAddressArgument(value, scope)) {
+      value.addressInto = integer;
+    }
+  }
+
+  /** A value of the address integer type (PVOID, __XWORD). */
+  private holdsXword(value: Expression): boolean {
+    const type = value.resolvedType;
+    return (
+      type?.typeKind === "elementary" &&
+      XWORD_NAMES.includes(
+        this.aliasBase((type as ElementaryType).name).toUpperCase(),
+      )
+    );
+  }
+
+  /** `p : POINTER TO INT := pv`: a declaration converts a PVOID only when written out. */
+  private markXwordAddress(value: Expression): void {
+    if (this.holdsXword(value)) value.integerAddress = true;
   }
 
   /** `p : POINTER TO INT := 5`: an integer literal, no named constant, as the start address. */
